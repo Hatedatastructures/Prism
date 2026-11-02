@@ -1,3 +1,4 @@
+import { Records, RecordRows, OpenOverviewDetails } from './Presentation';
 import { expect, test, type Page } from '@playwright/test';
 
 type FixtureReply = Readonly<{ Status?: number; Body: unknown; Abort?: boolean }>;
@@ -198,8 +199,7 @@ test('Session relations show failures, recover and paginate without inventing an
     });
     await page.goto('/sessions?source=live');
     await page.getByRole('button', { name: '暂停刷新', exact: true }).click();
-    await page.getByRole('row').filter({ has: page.getByRole('button', { name: '55', exact: true }) })
-        .click({ position: { x: 300, y: 10 } });
+    await RecordRows(Records(page, 'Session 列表')).filter({ has: page.getByRole('button', { name: '55', exact: true }) }).getByRole('button', { name: '55', exact: true }).click();
     await expect(page).toHaveURL(/session=55.*process=42.*identity_worker=7.*identity_account=8.*generation=6/);
     const SessionDetail = page.getByRole('region', { name: 'Session 55 详情', exact: true });
     await expect(SessionDetail).toBeVisible();
@@ -229,7 +229,7 @@ test('Events pause freezes its loaded window, then severity and Back/Forward cle
         throw new Error('No Events fixture for this endpoint.');
     });
     await page.goto('/events?source=live&range=15m&severity=warning');
-    const VisibleEventList = page.getByRole('table');
+    const VisibleEventList = Records(page, '事件记录');
     await expect(VisibleEventList.getByText('warning-row', { exact: true })).toBeVisible();
     const WorkerLink = VisibleEventList.getByRole('link', { name: '7', exact: true }).first();
     const WorkerHref = await WorkerLink.getAttribute('href');
@@ -562,9 +562,8 @@ test('Session snapshots retain observed exits for review without treating a miss
     });
     await page.goto('/sessions?source=live');
     await page.getByRole('button', { name: '暂停刷新', exact: true }).click();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(1);
-    await page.getByRole('row').filter({ has: page.getByRole('button', { name: '55', exact: true }) })
-        .click({ position: { x: 300, y: 10 } });
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
+    await RecordRows(Records(page, 'Session 列表')).filter({ has: page.getByRole('button', { name: '55', exact: true }) }).getByRole('button', { name: '55', exact: true }).click();
     const SelectedDetail = page.getByRole('region', { name: 'Session 55 详情', exact: true });
     await expect(SelectedDetail).toContainText('Process 42 · Generation 6');
     await expect(SelectedDetail).toContainText('活动中');
@@ -576,16 +575,16 @@ test('Session snapshots retain observed exits for review without treating a miss
     }
     RefreshRequested = true;
     await page.getByRole('button', { name: '刷新列表', exact: true }).click();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('56');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('56');
     const RecentTab = page.getByRole('tab', { name: /最近离开.*1/ });
     await expect(RecentTab).toBeVisible();
     await RecentTab.click();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('55');
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('未见于最新快照');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('55');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('未见于最新快照');
     if (Width <= 767) {
-        await page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')
-            .filter({ has: page.getByRole('button', { name: '55', exact: true }) }).click();
+        await Records(page, 'Session 列表').locator('tbody > tr, :scope > li')
+            .filter({ has: page.getByRole('button', { name: '55', exact: true }) }).getByRole('button', { name: '55', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Session 55 详情', exact: true })).toBeVisible();
     }
     await expect(page.getByRole('region', { name: /^Session .* 详情$/ })).toContainText('已退出当前活动清单');
@@ -609,13 +608,13 @@ test('Session snapshots retain observed exits for review without treating a miss
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(ScopeButton).toBeFocused();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).not.toContainText('已结束');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).not.toContainText('已结束');
     await page.getByRole('button', { name: '清空本页留存', exact: true }).click();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(0);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(0);
     await expect(page.getByText('本页暂无最近离开的连接', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: '刷新列表', exact: true }).click();
     await expect(page.getByRole('tab', { name: /最近离开.*0/ })).toBeVisible();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(0);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(0);
     expect(ListReads).toBe(4);
     expect(ExactReads).toBeGreaterThan(Width <= 767 ? 0 : 1);
     ExpectMockWasReadOnly(Log);
@@ -802,7 +801,7 @@ test('operation from a previous incarnation is not queried in the current proces
     await page.goto('/operations?source=live&range=1h');
     await page.getByRole('button', { name: /DrainWorker/ }).click();
     await expect(page).toHaveURL(new RegExp(`operation=17.*process=42.*incarnation=${CurrentIncarnation}`));
-    const SelectedOperation = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'DrainWorker 17', exact: true }) });
+    const SelectedOperation = page.getByRole('list', { name: '操作列表', exact: true, includeHidden: true }).getByRole('listitem', { includeHidden: true }).filter({ has: page.getByRole('button', { name: 'DrainWorker 17', exact: true, includeHidden: true }) });
     await expect(SelectedOperation).toContainText('已接收');
     await expect(page.getByRole('tabpanel', { name: '结果', exact: true })).toContainText('Mock operation record');
     await expect(page.getByRole('tab', { name: '结果', exact: true })).toBeVisible();
@@ -832,7 +831,7 @@ test('Overview manual refresh reports a collection failure without claiming an u
     });
 
     await page.goto('/?source=live&range=1h');
-    await expect(page.locator('main h1')).toHaveText('运行概览');
+    await expect(page.locator('#main-content h1')).toHaveText('运行概览');
     const RefreshButton = page.locator('.overview-refresh-button');
     await expect(RefreshButton).toBeEnabled();
     await expect(RefreshButton).toHaveText('刷新');
@@ -861,6 +860,7 @@ test('overview shows scoped backend readings and marks stale samples', async ({ 
         throw new Error(`No overview fixture for ${Url.pathname}.`);
     });
     await page.goto('/?source=live');
+    await OpenOverviewDetails(page);
     const Status = page.getByRole('region', { name: '运行状态与数据质量' });
     await expect(Status).toContainText('运行快照已过期');
     await expect(Status).toContainText('Process 42 · G6');
@@ -871,8 +871,10 @@ test('overview shows scoped backend readings and marks stale samples', async ({ 
     await expect(DownRate.nth(0)).toHaveText('0 B/s');
     await expect(DownRate.nth(1)).toHaveText('累计 0 B');
     await expect(Metrics).toContainText('UDP 未提供 · QUIC 未提供');
-    await expect(page.getByRole('columnheader', { name: '派发队列满（累计）' })).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: '命令失败（累计）' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true })).toContainText('累计派发队列满');
+    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true })).toContainText('命令失败');
+    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true }).getByText(/累计派发队列满/)).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Worker 调度', exact: true }).getByText(/命令失败/)).toBeVisible();
     const Overview = OverviewWire() as { [Key: string]: unknown; traffic: Record<string, unknown> };
     await page.route('**/Operations/Overview', async Route => {
         const Value = { ...Overview, traffic: { ...Overview.traffic, available: false, up_bytes_per_second: '123', down_bytes_per_second: '456' } };
@@ -910,7 +912,7 @@ test('resource charts use verified live samples for allocator rates and admissio
     });
     await page.goto('/resources?source=live');
     await expect(page.getByText('内存分配耗时未采集；分位值为整数毫秒桶下界。')).toBeVisible();
-    const WorkerCoverage = page.locator('details').filter({ hasText: 'Worker TrackingResource' });
+    const WorkerCoverage = Records(page, 'Worker 受追踪分配表').locator('details').filter({ hasText: 'Worker TrackingResource' });
     await WorkerCoverage.locator('summary').click();
     await expect(WorkerCoverage).toContainText('Worker TrackingResource');
     await page.locator('details').filter({ hasText: '诊断明细' }).locator('summary').click();
@@ -983,7 +985,7 @@ test('unavailable Overview traffic stays unknown in live rate and resource readi
     });
 
     await page.goto('/?source=live&range=1h');
-    await expect(page.locator('main h1')).toHaveText('运行概览');
+    await expect(page.locator('#main-content h1')).toHaveText('运行概览');
     const Readings = page.getByRole('region', { name: '运行指标', exact: true });
     await expect(Readings.getByText('下行速率', { exact: true }).locator('..').locator('dd').first()).toHaveText('—');
     await expect(Readings.getByText('上行速率', { exact: true }).locator('..').locator('dd').first()).toHaveText('—');
@@ -1100,14 +1102,14 @@ test('configuration Apply stays locked through terminal status and unlocks only 
     await expect(Editor).toHaveAttribute('readonly', '');
     await expect(page.getByRole('button', { name: '校验草稿', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: '应用配置', exact: true })).toBeDisabled();
-    await expect(page.locator('.configuration-workflow-step.is-complete')).toHaveCount(2);
+    await expect(page.getByRole('list', { name: '配置应用流程', exact: true }).locator('li[data-state="complete"]')).toHaveCount(2);
 
     expect(ReleaseConfigurationReadback).toBeDefined();
     ReleaseConfigurationReadback?.();
 
     await expect(Editor).toHaveValue(JSON.stringify(DraftConfiguration, null, 2));
     await expect(Editor).not.toHaveAttribute('readonly', '');
-    await expect(page.locator('.configuration-workflow-step.is-complete')).toHaveCount(3);
+    await expect(page.getByRole('list', { name: '配置应用流程', exact: true }).locator('li[data-state="complete"]')).toHaveCount(3);
     await expect(page.getByText('基于 Generation 7；已有连接继续持有其所属版本。', { exact: true })).toBeVisible();
     expect(CommandBodies).toHaveLength(2);
     expect(CommandBodies[0]).toMatchObject({ mode: 'validate_only', base_generation: '6', configuration: DraftConfiguration });
@@ -1116,7 +1118,7 @@ test('configuration Apply stays locked through terminal status and unlocks only 
     const NextDraftText = JSON.stringify(PublicConfiguration(3_000), null, 2);
     await Editor.fill(NextDraftText);
     await expect(Editor).toHaveValue(NextDraftText);
-    await expect(page.locator('.configuration-workflow-step').filter({ hasText: '应用配置' })).not.toHaveClass(/is-complete/);
+    await expect(page.getByRole('list', { name: '配置应用流程', exact: true }).getByRole('listitem').filter({ hasText: '应用配置' })).not.toHaveAttribute('data-state', 'complete');
     await expect(page.getByText('本次准确文本已通过校验并应用。', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '校验草稿', exact: true })).toBeEnabled();
     await expect(page.getByRole('button', { name: '应用配置', exact: true })).toBeDisabled();

@@ -35,25 +35,44 @@ namespace Prism::Memory::Detail
 
     /**
      * @brief 由池与租约共同持有的存储 owner。
-     * @details 位图按容量上限在冷路径一次分配；真实存储按 InitialBlockCount 起步，
-     *          耗尽后在增长锁内按 GrowthBlockCount 分段扩容。构建目标必须提供无锁的 64 位原子操作。
-     *          常态租用轮转扫描已提交位图，每个字有限预约尝试，不等待占用者。
+     * @details 位图按容量上限在冷路径一次分配；真实存储构造时为零，首次请求在增长锁内
+     *          提交 InitialBlockCount，耗尽后按 GrowthBlockCount 分段扩容。
+     *          构建目标必须提供无锁的 64 位原子操作。
+     *          常态租用轮转扫描已提交位图；只要位图仍有空位，就持续重试竞争中的原子预约。
      *          release/acquire 保护复用交接；尾部无效位永远不参与准入和观察。
      *          任意线程可获取或归还不同租约，同一租约仍需调用者串行访问。
-     *          已分配分段不会缩回，保证已租约 span 的地址稳定。
+     *          空闲维护只回收没有租约的分段，已租约 span 的地址始终稳定。
      */
     class BytePoolState final
     {
     public:
-        /** @brief 冷构造初始存储；无效配置或初始分配失败向启动边界抛出异常。 */
+        /** @brief 同一块内独占的一段存储；掩码为零时表示整个块。 */
+        struct CompactReservation final
+        {
+            std::size_t Index;
+            std::size_t Offset;
+            std::size_t Capacity;
+            std::uint64_t Mask;
+        };
+
+        /** @brief 冷构造容量控制器；不提交真实字节存储，无效配置向启动边界抛出异常。 */
         explicit BytePoolState(const BytePoolOptions Options);
         ~BytePoolState() noexcept;
 
         /** @brief 尝试预约现有块，必要时增长一段；增长分配失败或达到上限时返回空。 */
         [[nodiscard]] auto TryReserve() noexcept -> std::optional<std::size_t>;
 
+        /** @brief 在相同池预算中预约连续分片；不支持分片的配置退回整块。 */
+        [[nodiscard]] auto TryReserveCompact(std::size_t Size) noexcept -> std::optional<CompactReservation>;
+
         /** @brief 归还调用者独占的有效块；不分配、不等待、不清除业务数据。 */
         auto Release(std::size_t Index) noexcept -> void;
+
+        /** @brief 归还分片；最后一份租约归还其底层块。 */
+        auto ReleaseCompact(std::size_t Index, std::uint64_t Mask) noexcept -> void;
+
+        /** @brief 推进一次空闲维护，渐进释放长期空闲分段；可与租约并发。 */
+        auto ReclaimIdle() noexcept -> void;
 
         /** @brief 借用已预约块的完整字节范围；期限受对应租约约束。 */
         [[nodiscard]] auto Block(const std::size_t Index) noexcept -> std::span<std::byte>
@@ -70,7 +89,7 @@ namespace Prism::Memory::Detail
         /** @brief 返回当前已经分配的真实字节容量，不包含状态与标记数组开销。 */
         [[nodiscard]] auto CapacityBytes() const noexcept -> std::size_t
         {
-            return Options_.BlockSize * CommittedBlocks_.load(std::memory_order_acquire);
+            return Options_.BlockSize * AllocatedBlocks_.load(std::memory_order_acquire);
         }
 
         /** @brief 返回配置允许的最大真实字节容量。 */
@@ -79,14 +98,14 @@ namespace Prism::Memory::Detail
             return Options_.BlockSize * Options_.BlockCount;
         }
 
-        /** @brief 返回有效位的逐字占用观察；并发时非一致快照，但永不超总块数。 */
+        /** @brief 返回活动租约数观察；并发时非一致快照。 */
         [[nodiscard]] auto UsedBlocks() const noexcept -> std::size_t;
 
         /** @brief 返回当前已分配但未占用块数；实际准入以 TryReserve 为准。 */
         [[nodiscard]] auto AvailableBlocks() const noexcept -> std::size_t
         {
             const auto Used = UsedBlocks();
-            const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
+            const auto Committed = AllocatedBlocks_.load(std::memory_order_acquire);
             return Committed > Used ? Committed - Used : 0;
         }
 
@@ -94,8 +113,15 @@ namespace Prism::Memory::Detail
         [[nodiscard]] auto Metrics() const noexcept -> BytePoolMetrics;
 
     private:
+        struct ChunkRange final
+        {
+            std::size_t Begin;
+            std::size_t End;
+        };
+
         static constexpr std::size_t WordBits = std::numeric_limits<std::uint64_t>::digits;
-        static constexpr std::size_t AttemptsPerWord = 4;
+        static constexpr std::size_t CompactSlots = 16U;
+        static constexpr std::uint64_t NoCompactGroup = (std::numeric_limits<std::uint64_t>::max)();
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
         static_assert(std::atomic<std::byte*>::is_always_lock_free);
@@ -119,7 +145,18 @@ namespace Prism::Memory::Detail
 
         [[nodiscard]] auto TryReserveCommitted() noexcept -> std::optional<std::size_t>;
 
+        [[nodiscard]] auto TryReserveCompactCommitted(std::size_t Slots) noexcept
+            -> std::optional<CompactReservation>;
+
         [[nodiscard]] auto GrowAndReserve() noexcept -> std::optional<std::size_t>;
+
+        [[nodiscard]] auto RangeMask(std::size_t Word, ChunkRange Range) const noexcept -> std::uint64_t;
+
+        [[nodiscard]] auto ClaimRange(ChunkRange Range) noexcept -> bool;
+
+        auto ClearRange(ChunkRange Range) noexcept -> void;
+
+        [[nodiscard]] auto RangeForChunk(std::size_t Chunk) const noexcept -> ChunkRange;
 
         [[nodiscard]] auto ChunkForBlock(std::size_t Index) noexcept -> std::byte*;
 
@@ -134,9 +171,16 @@ namespace Prism::Memory::Detail
         const std::size_t ChunkCount_;
         std::unique_ptr<std::atomic<std::byte*>[]> Chunks_;
         std::unique_ptr<std::atomic<std::uint64_t>[]> Occupied_;
+        std::unique_ptr<std::atomic<std::uint64_t>[]> CompactGroups_;
+        std::unique_ptr<std::atomic<std::uint64_t>[]> LastUseTicks_;
         std::mutex Growth_;
+        std::atomic<std::uint64_t> MutationEpoch_{0};
+        std::atomic<std::uint64_t> MaintenanceTick_{0};
+        std::atomic<std::size_t> AllocatedBlocks_{0};
+        /** @brief 可扫描范围的末端；中间的未提交空洞始终保留位图占位。 */
         std::atomic<std::size_t> CommittedBlocks_{0};
         std::atomic<std::uint64_t> Hint_{0};
+        std::atomic<std::uint64_t> CompactHint_{0};
         std::atomic<std::size_t> ActiveBlocks_{0};
         std::atomic<std::size_t> PeakUsedBlocks_{0};
         std::atomic<std::size_t> PeakCommittedBlocks_{0};

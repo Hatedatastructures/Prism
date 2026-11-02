@@ -20,12 +20,19 @@
 namespace Prism::Application::Configuration
 {
 
+    struct RecognitionConfiguration final
+    {
+        std::string Mode{"Configured"};
+        std::int32_t ConfiguredCandidate{-1};
+    };
+
     struct ListenerEndpoint final
     {
         std::string Id;
         std::string Address{"0.0.0.0"};
         std::uint16_t Port{0};
         std::uint32_t Timeout{5000};
+        RecognitionConfiguration Recognition{};
     };
 
     struct ListenersConfiguration final
@@ -55,8 +62,8 @@ namespace Prism::Application::Configuration
     /** @brief 进程和全部 worker 共用的按需增长内存池边界。 */
     struct BytePoolConfiguration final
     {
-        std::uint64_t InitialBytes{4ULL * 1024ULL * 1024ULL};
-        std::uint64_t GrowthBytes{4ULL * 1024ULL * 1024ULL};
+        std::uint64_t InitialBytes{BytePoolBlockBytes};
+        std::uint64_t GrowthBytes{BytePoolBlockBytes};
         std::uint64_t LimitBytes{128ULL * 1024ULL * 1024ULL};
     };
 
@@ -112,12 +119,6 @@ namespace Prism::Application::Configuration
         std::string Name;
         std::vector<std::string> Requires;
         std::vector<std::string> Provides;
-    };
-
-    struct RecognitionConfiguration final
-    {
-        std::string Mode{"MixedTrial"};
-        std::int32_t ConfiguredCandidate{-1};
     };
 
     /** @brief 配置文件中稳定、按字符串持久化的账户组 ID。 */
@@ -218,7 +219,6 @@ namespace Prism::Application::Configuration
         std::vector<Prism::Contract::ProtocolConfiguration> Protocols;
         std::vector<Prism::Contract::CarrierConfiguration> Carriers;
         std::vector<Prism::Contract::ProtocolBindingConfiguration> ProtocolBindings;
-        RecognitionConfiguration Recognition{};
         std::vector<AccountGroupConfiguration> AccountGroups;
         std::vector<AccountConfiguration> Accounts;
         std::map<std::string, std::string> Secrets;

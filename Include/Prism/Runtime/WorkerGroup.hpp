@@ -15,6 +15,7 @@
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
 #include <Prism/Foundation/Memory/BytePoolModels.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Net/Dns/Config.hpp>
 
 #include <boost/asio/awaitable.hpp>
@@ -43,6 +44,8 @@ namespace Prism::Runtime
             /** @brief 构造时共享给各 Worker 的进程级发布 owner。 */
             std::shared_ptr<GenerationPublication> Publication;
             Prism::Memory::BytePoolOptions Bytes{};
+            /** @brief Process 的共享运行时池；独立构造时由本组创建单一池供所有 Worker 共用。 */
+            std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
         };
 
         WorkerGroup();
@@ -78,6 +81,9 @@ namespace Prism::Runtime
         /** @brief 按稳定 WorkerId 查找 worker；返回指针借用本组持有的 Worker。 */
         [[nodiscard]] auto Find(Prism::WorkerId Id) noexcept -> Worker *;
         [[nodiscard]] auto Find(Prism::WorkerId Id) const noexcept -> const Worker *;
+
+        /** @brief 请求各 worker 在所属执行域采样并回收完全空闲的 PMR 池。 */
+        auto RequestReclaimIdle() const -> void;
 
         /**
          * @brief 向指定 worker 执行器提交拥有型命令。

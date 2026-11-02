@@ -67,6 +67,13 @@ namespace Prism::Runtime
         std::atomic<Worker*> Owner;
     };
 
+    struct Worker::DispatchWaiter final
+    {
+        explicit DispatchWaiter(std::shared_ptr<DispatchSignal> Value) : Signal(std::move(Value)) {}
+        std::weak_ptr<DispatchSignal> Signal;
+        std::shared_ptr<DispatchWaiter> Next;
+    };
+
     Detail::WorkerTaskSnapshotGate::WorkerTaskSnapshotGate(
         boost::asio::any_io_executor Executor)
         : Released_(std::move(Executor), 1U)
@@ -146,7 +153,7 @@ namespace Prism::Runtime
     Worker::Worker(Options Value)
         : WorkerSessionTraceOwner(Value.Process, Value.Id),
           Resources_(Prism::Resource::WorkerResources::Options{
-              Value.Process, Value.Id, Value.Generation, Value.Bytes}),
+              Value.Process, Value.Id, Value.Generation, Value.Bytes, std::move(Value.SharedBytes)}),
           Scheduler_(Net::make_strand(Net::any_io_executor(Resources_.Execution->Io.get_executor()))),
           Work_(Net::any_io_executor(Scheduler_)),
           Publication_(std::move(Value.Publication)),
@@ -210,6 +217,17 @@ namespace Prism::Runtime
         return Accepting_.load(std::memory_order_acquire);
     }
 
+    auto Worker::RequestReclaimIdle() const -> void
+    {
+        const auto Owner = Resources_.Execution;
+        if (!Owner || !IsRunning() || !Owner->Pool.NeedsReclamation()) return;
+        const auto Weak = std::weak_ptr<Prism::Executor::ContextOwner>(Owner);
+        Net::post(Scheduler_, [Weak]
+        {
+            if (const auto Current = Weak.lock()) (void)Current->Pool.ReclaimIdle();
+        });
+    }
+
     auto Worker::Resources() noexcept -> Prism::Resource::WorkerResources&
     {
         return Resources_;
@@ -244,6 +262,28 @@ namespace Prism::Runtime
         Record(Result);
         if (Result == WorkerDispatchResult::Accepted) Notify();
         return Result;
+    }
+
+    auto Worker::NotifyWhenDispatchAvailable(std::shared_ptr<DispatchSignal> Signal) noexcept -> bool
+    {
+        if (!Signal) return false;
+        try
+        {
+            auto Waiter = std::make_shared<DispatchWaiter>(std::move(Signal));
+            auto Previous = DispatchWaiters_.load(std::memory_order_acquire);
+            do
+            {
+                Waiter->Next = Previous;
+            } while (!DispatchWaiters_.compare_exchange_weak(
+                Previous, Waiter, std::memory_order_release, std::memory_order_acquire));
+        }
+        catch (...)
+        {
+            return false;
+        }
+        // 注册后重新检查，覆盖注册与 drain/close 并发导致的通知丢失。
+        if (!IsAccepting() || Mailbox_->Size() < Mailbox_->Capacity()) WakeDispatchWaiters();
+        return true;
     }
 
     auto Worker::TryReserveAdmission(const Prism::GenerationId Generation)
@@ -365,6 +405,7 @@ namespace Prism::Runtime
         Accepting_.store(false, std::memory_order_release);
         AdmissionFence_->Seal();
         Mailbox_->Close();
+        WakeDispatchWaiters();
     }
 
     auto Worker::Shutdown() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
@@ -577,6 +618,27 @@ namespace Prism::Runtime
             CommandValue = {};
         }
         DrainPosted_.store(false, std::memory_order_release);
+        WakeDispatchWaiters();
         if (Mailbox_->Size() != 0 && IsAccepting()) Notify();
+    }
+
+    auto Worker::WakeDispatchWaiters() noexcept -> void
+    {
+        if (!DispatchWaiters_.load(std::memory_order_acquire)) return;
+        auto Waiter = DispatchWaiters_.exchange({}, std::memory_order_acq_rel);
+        while (Waiter)
+        {
+            auto Next = std::move(Waiter->Next);
+            try
+            {
+                if (const auto Signal = Waiter->Signal.lock())
+                    (void)Signal->try_send(boost::system::error_code{});
+            }
+            catch (...)
+            {
+                // 保留 worker 关闭路径的 noexcept 契约。
+            }
+            Waiter = std::move(Next);
+        }
     }
 }

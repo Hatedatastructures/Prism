@@ -43,9 +43,9 @@ export function AccountUsagePanel(Input: Readonly<{ Account: AccountRecord; Rela
         return Result;
     };
     return <section className="usage-section space-y-5" aria-label="账户周期额度">
-        {ShowBalance && <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">可用余额</p><p className="mt-1 text-2xl font-semibold">{Usage.LimitBytes === null ? '不限额' : FormatBytes(Usage.RemainingBytes)}</p></div>
-            <div className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">本周期总额</p><p className="mt-1 text-2xl font-semibold">{Usage.LimitBytes === null ? '不限额' : FormatBytes(Usage.LimitBytes)}</p></div>
+        {ShowBalance && <div className="grid gap-5 border-b pb-5 sm:grid-cols-2">
+            <div><p className="text-sm text-muted-foreground">可用余额</p><p className="mt-2 text-3xl font-semibold tracking-tight tabular-nums">{Usage.LimitBytes === null ? '不限额' : FormatBytes(Usage.RemainingBytes)}</p></div>
+            <div><p className="text-sm text-muted-foreground">本周期总额</p><p className="mt-2 text-3xl font-semibold tracking-tight tabular-nums">{Usage.LimitBytes === null ? '不限额' : FormatBytes(Usage.LimitBytes)}</p></div>
             {OccupiedPercent !== null && <div className="space-y-2 sm:col-span-2"><div className="flex justify-between text-sm"><span>额度已占用</span><span>{OccupiedPercentLabel}</span></div><ProgressBar Value={OccupiedPercent} Label="额度已占用比例" /><p className="text-xs text-muted-foreground">已结算、在途预约及异常未结清占额</p></div>}
             {OccupiedPercent === null && Usage.LimitBytes !== null && <p className="text-sm text-muted-foreground sm:col-span-2">{Usage.LimitBytes === '0' ? '周期额度为 0，不计算占用比例。' : '余额未提供，无法计算占用比例。'}</p>}
         </div>}
@@ -83,5 +83,5 @@ export function AccountUsagePanel(Input: Readonly<{ Account: AccountRecord; Rela
 }
 
 function UsageFact(Input: Readonly<{ Label: string; Value: string }>): ReactNode {
-    return <div className="rounded-md bg-muted/50 p-3"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-1 font-medium">{Input.Value}</dd></div>;
+    return <div className="min-w-0 border-b py-3"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-1 break-words font-medium tabular-nums">{Input.Value}</dd></div>;
 }

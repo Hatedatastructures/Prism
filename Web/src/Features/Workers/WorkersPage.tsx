@@ -5,7 +5,7 @@ import { ArrowRight, CircleAlert, Info, RefreshCw, ShieldCheck } from 'lucide-re
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/Components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader } from '@/Components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/Components/ui/dialog';
 import { Input } from '@/Components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/Components/ui/popover';
@@ -90,26 +90,26 @@ export default function WorkersPage(): ReactNode {
     const Queue = Workers.reduce((Total, Worker) => Total + BigInt(Worker.QueueDepth), 0n).toString();
     const Failures = Workers.reduce((Total, Worker) => Total + BigInt(Worker.CommandsFailed), 0n).toString();
 
-    return <div className="space-y-4">
-        <PageHeader Title="工作线程" Description="先比较各 Worker 的负载与派发状态，再查看选中槽位的会话、用户和历史趋势。"
+    return <div className="worker-workspace space-y-4">
+        <PageHeader Title="工作线程" Description="比较任务、命令邮箱与累计流量，按完整实例身份检查槽位。"
             Actions={<><TimeRangeControl /><Button type="button" variant="outline" onClick={() => void Refresh()} disabled={Query.isFetching || Sessions.isFetching}>
-                <RefreshCw className={Query.isFetching || Sessions.isFetching ? 'animate-spin' : ''} aria-hidden="true" />刷新快照
+                <RefreshCw className={Query.isFetching || Sessions.isFetching ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />刷新快照
             </Button></>} />
-        <dl className="grid grid-cols-2 gap-x-5 border-y py-2 sm:grid-cols-4" aria-label="Worker 当前汇总">
+        <dl className="worker-current-summary flex flex-wrap gap-x-6 gap-y-1 border-b pb-3" aria-label="Worker 当前汇总">
             <CompactReading Label="接收新任务" Value={Query.data ? `${Accepting} / ${Workers.length}${Query.hasNextPage ? '+' : ''}` : '—'} />
             <CompactReading Label="排空中" Value={Query.data ? FormatCount(Draining) : '—'} />
             <CompactReading Label="待处理命令" Value={Query.data ? FormatCount(Queue) : '—'} />
             <CompactReading Label="命令失败 · 累计" Value={Query.data ? FormatCount(Failures) : '—'} />
         </dl>
 
-        <div role="region" aria-label="Worker 清单" className={MobileView === 'detail' ? 'hidden md:block' : ''} data-mobile-master-list tabIndex={-1}><Card className="min-w-0">
-            <CardHeader className="gap-3 pb-3">
+        <div role="region" aria-label="Worker 清单" className={MobileView === 'detail' ? 'hidden md:block' : ''} data-mobile-master-list tabIndex={-1}><Card className="worker-list-panel min-w-0">
+            <CardHeader className="gap-3 pb-2">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div><CardTitle>Worker 清单</CardTitle><CardDescription>选择任一行；下面的会话和趋势会按该槽位的完整身份读取。</CardDescription></div>
+                    <div><h2 className="text-base font-semibold">Worker 清单</h2><CardDescription className="hidden sm:block">选择槽位查看趋势、关联连接与派发诊断。</CardDescription></div>
                     <Badge Tone="neutral">已载入 {Workers.length}{Query.hasNextPage ? '+' : ''}</Badge>
                 </div>
-                <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                    <Input aria-label="搜索 Worker" value={Search} onChange={Event => Update('q', Event.target.value)} placeholder="搜索 Worker ID 或名称" className="lg:max-w-sm" />
+                <div className="worker-list-toolbar flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                    <Input aria-label="搜索 Worker" value={Search} onChange={Event => Update('q', Event.target.value)} placeholder="搜索 Worker ID 或名称" className="lg:max-w-xs" />
                     <div className="flex flex-wrap gap-2" role="group" aria-label="Worker 状态筛选">
                         {(['all', 'accepting', 'draining', 'stopped'] as const).map(Value => <Button key={Value} type="button" size="sm" variant={Filter === Value ? 'default' : 'outline'} onClick={() => Update('state', Value)}>{FilterLabel(Value)}</Button>)}
                     </div>
@@ -118,16 +118,16 @@ export default function WorkersPage(): ReactNode {
             <CardContent className="pt-0">
                 <QueryState Pending={Query.isPending} Error={Query.error} Label="Worker 列表" HasData={Query.data !== undefined} Retry={() => void Query.refetch()} Retrying={Query.isFetching}
                     Children={Filtered.length === 0 ? <EmptyState Title="没有匹配的 Worker" Detail="更换搜索词、状态筛选或载入更多记录。" /> : <>
-                        <p className="mb-2 text-xs text-muted-foreground sm:hidden">左右滑动表格，可查看任务、邮箱、流量与诊断计数。</p>
-                        <div className="overflow-x-auto"><WorkerTable Rows={Filtered} Selected={Selected} OnSelect={SelectWorker} /></div>
-                        <p className="mt-2 text-xs text-muted-foreground">任务、流量、派发失败和事件丢弃均按 Worker 返回；计数为累计值，流量为累计字节。</p>
+                        <div className="hidden md:block"><WorkerTable Rows={Filtered} Selected={Selected} OnSelect={SelectWorker} /></div>
+                        <div className="md:hidden"><WorkerRecords Rows={Filtered} Selected={Selected} OnSelect={SelectWorker} /></div>
+                        <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">流量为累计字节；派发拒绝、命令失败和事件丢弃为累计计数。</p>
                         <LoadMoreButton HasMore={Query.hasNextPage ?? false} Busy={Query.isFetchingNextPage} OnLoad={() => void Query.fetchNextPage()} />
                     </>} />
             </CardContent>
         </Card></div>
 
-        <div role="region" aria-label="Worker 详情" className={MobileView === 'list' ? 'hidden md:block' : ''}>
-        <div className="px-4 pt-4 md:hidden"><MobileMasterBack Label="返回 Worker 列表" OnClick={() => SetMobileView('list')} /></div>
+        <div role="region" aria-label="Worker 详情" className={MobileView === 'list' ? 'hidden min-w-0 md:block' : 'min-w-0'}>
+        <div className="mb-3 md:hidden"><MobileMasterBack Label="返回 Worker 列表" OnClick={() => SetMobileView('list')} /></div>
         {Selected && <WorkerWorkspace key={`${Selected.ProcessId}:${Selected.GenerationId}:${Selected.Id}`} Worker={Selected} Identity={Identity} ExactPending={!!SelectedId && Exact.isPending}
             DemoMode={Services.Mode === 'demo'}
             Sessions={RelatedSessions} SessionPending={Sessions.isPending} SessionError={Sessions.error} SessionPartial={SessionPartial}
@@ -139,13 +139,13 @@ export default function WorkersPage(): ReactNode {
             DrainBusy={Drain.isPending} DialogOpen={DrainDialogOpen} SetDialogOpen={SetDrainDialogOpen}
             OnDrain={ExecuteDrain} ResultError={Drain.error?.message} ResultMessage={Drain.data?.Message ?? null}
             QueryReady={Query.isSuccess && !Query.isFetching} BootstrapError={Bootstrap.error} />}
-        {!Selected && <Card><CardContent className="py-10"><EmptyState Title="没有可显示的 Worker" Detail={Identity === 'verified' ? '先载入 Worker 清单。' : '深链目标未通过身份核验，不会用同号槽位代替原目标。'} /></CardContent></Card>}
+        {!Selected && <Card><CardContent><EmptyState Title="没有可显示的 Worker" Detail={Identity === 'verified' ? '先载入 Worker 清单。' : '深链目标未通过身份核验，不会用同号槽位代替原目标。'} /></CardContent></Card>}
         </div>
     </div>;
 }
 
 function WorkerTable(Input: Readonly<{ Rows: readonly WorkerRecord[]; Selected: WorkerRecord | null; OnSelect: (Worker: WorkerRecord) => void }>): ReactNode {
-    return <Table aria-label="Worker 列表" className="min-w-[940px]"><TableHeader><TableRow>
+    return <Table aria-label="Worker 列表" ScrollLabel="Worker 比较清单，可横向滚动查看累计计数" className="min-w-[940px]"><TableHeader><TableRow>
         <TableHead>Worker</TableHead><TableHead>状态</TableHead><TableHead>活动任务</TableHead><TableHead>命令邮箱</TableHead>
         <TableHead>累计上行</TableHead><TableHead>累计下行</TableHead><TableHead>派发拒绝</TableHead><TableHead>命令失败</TableHead><TableHead>事件丢弃</TableHead>
     </TableRow></TableHeader><TableBody>{Input.Rows.map(Worker => <TableRow key={`${Worker.ProcessId}-${Worker.GenerationId}-${Worker.Id}`}
@@ -159,6 +159,25 @@ function WorkerTable(Input: Readonly<{ Rows: readonly WorkerRecord[]; Selected: 
         <TableCell>{Worker.Traffic ? FormatBytes(Worker.Traffic.Up) : '未提供'}</TableCell><TableCell>{Worker.Traffic ? FormatBytes(Worker.Traffic.Down) : '未提供'}</TableCell>
         <TableCell>{FormatCount(Rejections(Worker))}</TableCell><TableCell>{FormatCount(Worker.CommandsFailed)}</TableCell><TableCell>{FormatCount(Worker.DroppedEvents)}</TableCell>
     </TableRow>)}</TableBody></Table>;
+}
+
+function WorkerRecords(Input: Readonly<{ Rows: readonly WorkerRecord[]; Selected: WorkerRecord | null; OnSelect: (Worker: WorkerRecord) => void }>): ReactNode {
+    return <ul className="divide-y" aria-label="Worker 列表">{Input.Rows.map(Worker => {
+        const Selected = Input.Selected?.ProcessId === Worker.ProcessId && Input.Selected.GenerationId === Worker.GenerationId && Input.Selected.Id === Worker.Id;
+        return <li key={`${Worker.ProcessId}:${Worker.GenerationId}:${Worker.Id}`} data-state={Selected ? 'selected' : undefined} className="py-2 first:pt-0 last:pb-0">
+            <button type="button" aria-pressed={Selected} onClick={() => Input.OnSelect(Worker)} className="block w-full rounded-md px-2 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-pressed:bg-accent">
+                <span className="flex items-center justify-between gap-3"><span className="font-semibold">{Worker.Name}</span><StatusBadge Label={Worker.Accepting ? '接收中' : Worker.State === 'draining' ? '排空中' : '已停止'} Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)} /></span>
+                <span className="mt-1 block break-all font-mono text-xs text-muted-foreground">Worker {Worker.Id} · Gen {Worker.GenerationId}</span>
+                <span className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[15px]"><span><span className="mr-2 text-xs text-muted-foreground">任务</span>{FormatCount(Worker.ActiveTasks)}</span><span><span className="mr-2 text-xs text-muted-foreground">邮箱</span>{FormatCount(Worker.QueueDepth)} / {FormatCount(Worker.QueueCapacity)}</span></span>
+                <span className="mt-2 inline-flex items-center gap-1 text-sm font-medium text-primary">检查槽位<ArrowRight className="size-4" aria-hidden="true" /></span>
+            </button>
+            <details className="mx-2 mt-1 text-[15px]"><summary className="cursor-pointer py-1 text-sm font-medium text-muted-foreground">流量、累计计数与实例身份</summary><dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-3">
+                <RecordFact Label="累计上行" Value={FormatBytes(Worker.Traffic?.Up)} /><RecordFact Label="累计下行" Value={FormatBytes(Worker.Traffic?.Down)} />
+                <RecordFact Label="派发拒绝" Value={FormatCount(Rejections(Worker))} /><RecordFact Label="命令失败" Value={FormatCount(Worker.CommandsFailed)} />
+                <RecordFact Label="事件丢弃" Value={FormatCount(Worker.DroppedEvents)} /><RecordFact Label="Process" Value={Worker.ProcessId} />
+            </dl></details>
+        </li>;
+    })}</ul>;
 }
 
 function WorkerWorkspace(Input: Readonly<{
@@ -184,9 +203,9 @@ function WorkerWorkspace(Input: Readonly<{
 
     if (Input.ExactPending) return <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">正在按 Process、Generation 和 Worker ID 核验目标…</CardContent></Card>;
     if (Input.Identity !== 'verified') return <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>Worker 身份未核验</AlertTitle><AlertDescription>深链目标与当前运行快照不一致，未加载它的会话或发送排空操作。</AlertDescription></Alert>;
-    return <section className="min-w-0 space-y-3 border-t pt-3" aria-label={`${Worker.Name} 详细信息`}>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="text-base font-semibold tracking-tight">{Worker.Name}</h2><StatusBadge Label={Worker.Accepting ? '接收中' : Worker.State === 'draining' ? '排空中' : '已停止'} Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)} /></div>
+    return <section className="worker-detail min-w-0 space-y-3 border bg-card p-4 sm:p-5" aria-label={`${Worker.Name} 详细信息`}>
+        <div className="worker-detail-heading flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="text-lg font-semibold tracking-tight">{Worker.Name}</h2><StatusBadge Label={Worker.Accepting ? '接收中' : Worker.State === 'draining' ? '排空中' : '已停止'} Tone={Worker.Accepting ? 'good' : ToneForState(Worker.State)} /></div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"><span>Process <span className="font-mono text-foreground/80">{Worker.ProcessId}</span></span>
                         <Popover><PopoverTrigger asChild><Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-muted-foreground" aria-label="查看 Worker 实例身份"><Info aria-hidden="true" />实例身份</Button></PopoverTrigger>
                             <PopoverContent align="start"><p className="font-medium">实例身份</p><p className="break-all font-mono text-xs">Process {Worker.ProcessId} · Generation {Worker.GenerationId} · Worker {Worker.Id}</p></PopoverContent>
@@ -204,7 +223,7 @@ function WorkerWorkspace(Input: Readonly<{
             </div>
         </div>
 
-        <dl className="grid grid-cols-2 border-y sm:grid-cols-3 xl:grid-cols-6 [&>div]:border-b [&>div]:py-2.5 sm:[&>div:nth-child(odd)]:border-r xl:[&>div]:border-r xl:[&>div:nth-child(6n)]:border-r-0">
+        <dl className="worker-detail-readings grid grid-cols-2 gap-x-4 gap-y-3 border-y py-3 sm:grid-cols-3 xl:grid-cols-6">
             <Reading Label="活动任务" Value={FormatCount(Worker.ActiveTasks)} />
             <Reading Label={Input.SessionPartial ? '已载入活动连接' : '活动连接'} Value={Input.SessionPending ? '读取中' : Input.SessionError ? '读取失败' : `${CountPrefix}${FormatCount(Active.length)}`} />
             <Reading Label={Input.SessionPartial ? '已载入唯一账户' : '唯一活动账户'} Value={Input.SessionPending ? '读取中' : Input.SessionError ? '读取失败' : `${CountPrefix}${FormatCount(Accounts)}`} />
@@ -218,37 +237,31 @@ function WorkerWorkspace(Input: Readonly<{
         {Input.ResultError && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>排空结果尚未确认</AlertTitle><AlertDescription>{Input.ResultError}</AlertDescription></Alert>}
         {Input.ResultMessage && <Alert><ShieldCheck aria-hidden="true" /><AlertTitle>排空请求已提交</AlertTitle><AlertDescription>{Input.ResultMessage} 请刷新快照确认最终状态。</AlertDescription></Alert>}
 
-        <Tabs defaultValue="trends" className="gap-0">
-            <TabsList variant="line" className="h-10 w-full justify-start gap-3 overflow-x-auto rounded-none border-b bg-transparent p-0">
+        <Tabs defaultValue="trends" className="worker-detail-tabs gap-0">
+            <TabsList variant="line" className="h-9 w-full justify-start gap-3 overflow-x-auto rounded-none border-b bg-transparent p-0">
                 <TabsTrigger value="trends" className="flex-none px-3">趋势</TabsTrigger>
                 <TabsTrigger value="sessions" className="flex-none gap-2 px-3">关联连接<span className="text-xs tabular-nums text-muted-foreground">{Input.SessionPending ? '…' : `${CountPrefix}${FormatCount(Active.length)}`}</span></TabsTrigger>
                 <TabsTrigger value="diagnostics" className="flex-none px-3">任务与派发</TabsTrigger>
             </TabsList>
             <TabsContent value="trends" className="mt-3">
                 {Input.BootstrapError && <Alert className="mb-3" variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>历史范围无法核验</AlertTitle><AlertDescription>当前实例能力读取失败，不显示可能来自旧实例的趋势。</AlertDescription></Alert>}
-                <Tabs value={TrendView} onValueChange={Value => {
-                    if (Value === 'traffic' || Value === 'latency' || Value === 'activity') SetTrendView(Value);
-                }} className="gap-0">
-                    <TabsList className="h-8">
-                        <TabsTrigger value="traffic" className="flex-none px-3">流量</TabsTrigger>
-                        <TabsTrigger value="latency" className="flex-none px-3">延迟</TabsTrigger>
-                        <TabsTrigger value="activity" className="flex-none px-3">连接与账户</TabsTrigger>
-                    </TabsList>
-                    <TabsContent value="traffic" className="mt-3">
-                        <HistoryPanel Scope="worker" ResourceKey={Worker.Id} Title={`${Worker.Name} 上下行速率`} Kind="traffic"
-                            ClassName="min-w-0 [&_[data-slot=card-header]]:px-0 [&_[data-slot=card-header]]:pt-0 [&_[data-slot=card-content]]:px-0 [&_[data-slot=card-content]]:pb-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72" />
-                    </TabsContent>
-                    <TabsContent value="latency" className="mt-3">
-                        <div className="mb-3 flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">延迟阶段</span>
+                <div className="worker-trend-toolbar mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <Select value={TrendView} onValueChange={Value => {
+                        if (Value === 'traffic' || Value === 'latency' || Value === 'activity') SetTrendView(Value);
+                    }}><SelectTrigger aria-label="Worker 趋势类型" className="h-8 w-36"><SelectValue /></SelectTrigger><SelectContent>
+                        <SelectItem value="traffic">流量</SelectItem><SelectItem value="latency">延迟</SelectItem><SelectItem value="activity">连接与账户</SelectItem>
+                    </SelectContent></Select>
+                    {TrendView === 'latency' && <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">阶段</span>
                             <Select value={Input.DelayMetric} onValueChange={Value => Input.OnDelayMetric(Value as DelayMetric)}><SelectTrigger aria-label="Worker 延迟指标" className="h-8 w-36"><SelectValue /></SelectTrigger><SelectContent>
                                 <SelectItem value="recognition_admission">识别准入</SelectItem><SelectItem value="dns_resolution">DNS 解析</SelectItem><SelectItem value="tcp_connect">TCP 建连</SelectItem>
                             </SelectContent></Select>
-                        </div>
-                        <HistoryPanel Scope="worker" ResourceKey={Worker.Id} Title={`${Worker.Name} 延迟`} Kind="latency" Metric={Input.DelayMetric}
-                            ClassName="min-w-0 [&_[data-slot=card-header]]:px-0 [&_[data-slot=card-header]]:pt-0 [&_[data-slot=card-content]]:px-0 [&_[data-slot=card-content]]:pb-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72" />
-                    </TabsContent>
-                    <TabsContent value="activity" className="mt-3"><WorkerActivityTrend Trend={ActivityTrend} /></TabsContent>
-                </Tabs>
+                    </div>}
+                </div>
+                {TrendView === 'traffic' && <HistoryPanel Scope="worker" ResourceKey={Worker.Id} Title={`${Worker.Name} 上下行速率`} Kind="traffic" Variant="section"
+                    ClassName="min-w-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72" />}
+                {TrendView === 'latency' && <HistoryPanel Scope="worker" ResourceKey={Worker.Id} Title={`${Worker.Name} 延迟`} Kind="latency" Metric={Input.DelayMetric} Variant="section"
+                    ClassName="min-w-0 [&_.history-plot]:h-64 sm:[&_.history-plot]:h-72" />}
+                {TrendView === 'activity' && <WorkerActivityTrend Trend={ActivityTrend} />}
             </TabsContent>
             <TabsContent value="sessions" className="mt-3 space-y-3">
                 <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
@@ -260,7 +273,7 @@ function WorkerWorkspace(Input: Readonly<{
                 {Input.SessionPartial && <p className="text-xs text-muted-foreground">当前只统计已载入的 Worker 会话；载入更多后会更新表格与连接趋势。</p>}
                 <QueryState Pending={Input.SessionPending} Error={null} Label="关联连接" HasData={!Input.SessionPending} Children={Active.length === 0
                     ? <EmptyState Title="当前没有已载入的活动连接" Detail="可能没有活跃 Session，或当前分页还未覆盖到这个 Worker。" />
-                    : <><p className="mb-2 text-xs text-muted-foreground sm:hidden">左右滑动表格，可查看连接来源、目标和流量。</p><div className="min-w-0 overflow-x-auto"><SessionTable Rows={Active} Params={Input.Params} /></div></>} />
+                    : <><div className="hidden min-w-0 md:block"><SessionTable Rows={Active} Params={Input.Params} /></div><div className="md:hidden"><SessionRecords Rows={Active} Params={Input.Params} /></div></>} />
                 <LoadMoreButton HasMore={Input.HasMore} Busy={Input.LoadingMore} OnLoad={Input.OnLoadMore} />
             </TabsContent>
             <TabsContent value="diagnostics" className="mt-3 space-y-3">
@@ -281,7 +294,7 @@ function WorkerWorkspace(Input: Readonly<{
 }
 
 function SessionTable(Input: Readonly<{ Rows: readonly SessionRecord[]; Params: URLSearchParams }>): ReactNode {
-    return <Table className="min-w-[1050px]"><TableHeader><TableRow><TableHead>连接 / 账户</TableHead><TableHead>协议</TableHead><TableHead>传输</TableHead><TableHead>来源</TableHead><TableHead>目标</TableHead><TableHead>活动任务</TableHead><TableHead>上行累计</TableHead><TableHead>下行累计</TableHead><TableHead>状态</TableHead></TableRow></TableHeader>
+    return <Table aria-label="Worker 关联连接" ScrollLabel="Worker 关联连接，可横向滚动查看完整路径和流量" className="min-w-[1050px]"><TableHeader><TableRow><TableHead>连接 / 账户</TableHead><TableHead>协议</TableHead><TableHead>传输</TableHead><TableHead>来源</TableHead><TableHead>目标</TableHead><TableHead>活动任务</TableHead><TableHead>上行累计</TableHead><TableHead>下行累计</TableHead><TableHead>状态</TableHead></TableRow></TableHeader>
         <TableBody>{Input.Rows.map(Session => {
             const Params = new URLSearchParams(Input.Params);
             Params.set('session', Session.Id); Params.set('process', Session.ProcessId); Params.set('identity_worker', Session.WorkerId);
@@ -297,12 +310,31 @@ function SessionTable(Input: Readonly<{ Rows: readonly SessionRecord[]; Params: 
         })}</TableBody></Table>;
 }
 
+function SessionRecords(Input: Readonly<{ Rows: readonly SessionRecord[]; Params: URLSearchParams }>): ReactNode {
+    return <ul className="divide-y" aria-label="Worker 关联连接记录">{Input.Rows.map(Session => {
+        const Params = new URLSearchParams(Input.Params);
+        Params.set('session', Session.Id); Params.set('process', Session.ProcessId); Params.set('identity_worker', Session.WorkerId);
+        Params.set('identity_account', Session.AccountId); Params.set('generation', Session.GenerationId);
+        return <li key={`${Session.ProcessId}:${Session.GenerationId}:${Session.WorkerId}:${Session.AccountId}:${Session.Id}`} className="py-3 text-[15px]">
+            <div className="flex items-center justify-between gap-3"><NavLink className="break-all font-mono font-semibold text-primary underline-offset-4 hover:underline" to={WithTime(`/sessions?${Params}`, Input.Params)}>{Session.Id}</NavLink><StatusBadge Label={Session.Draining ? '排空中' : '活动中'} Tone={Session.Draining ? 'warning' : 'good'} /></div>
+            <p className="mt-1 text-sm text-muted-foreground">{Session.Transport.toUpperCase()} / {Session.Protocol} · 账户 {Session.AccountId}</p>
+            <p className="mt-2 break-all font-mono">→ {Session.Target || '目标未提供'}</p>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1"><span>↑ {FormatBytes(Session.Traffic?.Up)}</span><span>↓ {FormatBytes(Session.Traffic?.Down)}</span></div>
+            <details className="mt-2"><summary className="cursor-pointer py-1 text-sm font-medium text-muted-foreground">连接来源与活动任务</summary><dl className="mt-2 grid grid-cols-2 gap-3"><RecordFact Label="来源" Value={Session.SourceAddress || '未提供'} /><RecordFact Label="活动任务" Value={FormatCount(Session.ActiveTasks)} /></dl></details>
+        </li>;
+    })}</ul>;
+}
+
+function RecordFact(Input: Readonly<{ Label: string; Value: string }>): ReactNode {
+    return <div className="min-w-0"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-1 break-all font-medium tabular-nums">{Input.Value}</dd></div>;
+}
+
 function CompactReading(Input: Readonly<{ Label: string; Value: string }>): ReactNode {
-    return <div className="py-1.5"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-0.5 text-sm font-semibold tabular-nums">{Input.Value}</dd></div>;
+    return <div className="flex min-w-0 items-baseline gap-2 py-1"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="text-base font-semibold tabular-nums">{Input.Value}</dd></div>;
 }
 
 function Reading(Input: Readonly<{ Label: string; Value: string; Detail?: string }>): ReactNode {
-    return <div className="min-w-0 px-3 first:pl-0"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-1 truncate text-lg font-semibold tabular-nums" title={Input.Value}>{Input.Value}</dd>{Input.Detail && <dd className="mt-0.5 text-xs text-muted-foreground">{Input.Detail}</dd>}</div>;
+    return <div className="min-w-0"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-0.5 truncate text-base font-semibold tabular-nums" title={Input.Value}>{Input.Value}</dd>{Input.Detail && <dd className="mt-0.5 text-xs text-muted-foreground">{Input.Detail}</dd>}</div>;
 }
 
 function Rejections(Worker: WorkerRecord): string {

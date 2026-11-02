@@ -305,37 +305,42 @@ TEST(PrismTask4Configuration, ParsesProtocolBindingAndRecognitionRoute)
         EXPECT_TRUE(Binding.Recognition.Fallback);
     }
 
-TEST(PrismTask4Configuration, ParsesTopLevelRecognitionMode)
+TEST(PrismTask4Configuration, ParsesListenerRecognitionMode)
     {
         const auto Json = ReplaceFirst(
             std::string(ValidJson),
-            "  \"ProtocolBindings\": [],",
-            "  \"ProtocolBindings\": [],\n  \"Recognition\": {\"Mode\": \"Configured\", \"ConfiguredCandidate\": 1},");
+            "\"Port\": 1080, \"Timeout\": 5000",
+            "\"Port\": 1080, \"Timeout\": 5000, \"Recognition\": "
+            "{\"Mode\": \"Configured\", \"ConfiguredCandidate\": 1}");
         const auto Parsed = ConfigurationParser::Parse(
             {.Json = Json, .Options = {.CheckSecrets = false}});
 
         ASSERT_TRUE(Parsed.has_value()) << Parsed.error().Message;
-        EXPECT_EQ(Parsed->Recognition.Mode, "Configured");
-        EXPECT_EQ(Parsed->Recognition.ConfiguredCandidate, 1);
+        EXPECT_EQ(Parsed->Listeners.Tcp.front().Recognition.Mode, "Configured");
+        EXPECT_EQ(Parsed->Listeners.Tcp.front().Recognition.ConfiguredCandidate, 1);
     }
 
 TEST(PrismTask4Configuration, RejectsRetiredDeterministicRouteSpelling)
     {
-        const auto Json = ReplaceFirst(std::string(ValidJson), "  \"ProtocolBindings\": [],",
-            "  \"ProtocolBindings\": [],\n  \"Recognition\": {\"Mode\": \"DeterministicRoute\"},");
+        const auto Json = ReplaceFirst(std::string(ValidJson),
+            "\"Port\": 1080, \"Timeout\": 5000",
+            "\"Port\": 1080, \"Timeout\": 5000, \"Recognition\": "
+            "{\"Mode\": \"DeterministicRoute\"}");
         const auto Parsed = ConfigurationParser::Parse({.Json = Json, .Options = {.CheckSecrets = false}});
         ASSERT_FALSE(Parsed);
         EXPECT_EQ(Parsed.error().Code, ConfigurationErrorCode::InvalidValue);
-        EXPECT_EQ(Parsed.error().Path, "Recognition.Mode");
+        EXPECT_EQ(Parsed.error().Path, "Listeners.Tcp[0].Recognition.Mode");
     }
 
 TEST(PrismTask4Configuration, AcceptsCanonicalDeterministicSpelling)
     {
-        const auto Json = ReplaceFirst(std::string(ValidJson), "  \"ProtocolBindings\": [],",
-            "  \"ProtocolBindings\": [],\n  \"Recognition\": {\"Mode\": \"Deterministic\"},");
+        const auto Json = ReplaceFirst(std::string(ValidJson),
+            "\"Port\": 1080, \"Timeout\": 5000",
+            "\"Port\": 1080, \"Timeout\": 5000, \"Recognition\": "
+            "{\"Mode\": \"Deterministic\"}");
         const auto Parsed = ConfigurationParser::Parse({.Json = Json, .Options = {.CheckSecrets = false}});
         ASSERT_TRUE(Parsed) << Parsed.error().Message;
-        EXPECT_EQ(Parsed->Recognition.Mode, "Deterministic");
+        EXPECT_EQ(Parsed->Listeners.Tcp.front().Recognition.Mode, "Deterministic");
     }
 
 TEST(PrismTask4Configuration, AllowsAnyTlsAsAProtocolWithoutAnyTlsCarrier)

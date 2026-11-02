@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <new>
 #include <span>
 #include <vector>
 
@@ -126,6 +127,39 @@ namespace Prism::Mux
         co_return;
     }
 
+    template <typename C, Prism::Memory::Restrict Memory>
+    [[nodiscard]] inline auto Session<C, Memory>::IsRejectedStream(const std::uint32_t StreamId) const noexcept
+        -> bool
+    {
+        return std::find(RejectedStreams_.begin(), RejectedStreams_.end(), StreamId) != RejectedStreams_.end();
+    }
+
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::RejectIncomingStream(const std::uint32_t StreamId) -> void
+    {
+        if (!IsRejectedStream(StreamId))
+        {
+            constexpr std::size_t MaxRejectedStreams = 1024;
+            if (RejectedStreams_.size() >= MaxRejectedStreams)
+            {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxRejectedStreamTrackingExhausted Action=CloseSession");
+                ProtocolErrorTeardown();
+                return;
+            }
+            try { RejectedStreams_.push_back(StreamId); }
+            catch (const std::bad_alloc &) { ProtocolErrorTeardown(); return; }
+        }
+        ProtocolEc ErrorCode;
+        if (!EnqueueWrite(C::BuildRst(StreamId), ErrorCode)) ProtocolErrorTeardown();
+    }
+
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::ForgetRejectedStream(const std::uint32_t StreamId) noexcept -> void
+    {
+        const auto It = std::find(RejectedStreams_.begin(), RejectedStreams_.end(), StreamId);
+        if (It != RejectedStreams_.end()) RejectedStreams_.erase(It);
+    }
+
     /** @brief 接收 SYN 的唯一 stream 创建与预算 owner；当前 session executor 执行，不产生第二事实。 */
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::DispatchOpen(const FrameType& Frame, std::span<const std::uint8_t> Payload) -> void
@@ -133,11 +167,33 @@ namespace Prism::Mux
             const auto Id = C::FrameStreamId(Frame);
             if (Id == 0 || Streams_.contains(Id))
             {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidOrDuplicateStream");
                 ProtocolErrorTeardown();
                 return;
             }
-            if (!IsPeerStreamId(Id) || Streams_.size() >= Opt_.MaxStreams)
+            if (IsRejectedStream(Id))
             {
+                RejectIncomingStream(Id);
+                return;
+            }
+            if (!IsPeerStreamId(Id))
+            {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
+                ProtocolErrorTeardown();
+                return;
+            }
+            if (Streams_.size() >= Opt_.MaxStreams)
+            {
+                (void)Diagnose::Warn(Opt_.Trace,
+                    "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
+                if constexpr (requires { C::CanRejectIncomingStream; })
+                {
+                    if constexpr (C::CanRejectIncomingStream)
+                    {
+                        RejectIncomingStream(Id);
+                        return;
+                    }
+                }
                 ProtocolErrorTeardown();
                 return;
             }
@@ -164,7 +220,6 @@ namespace Prism::Mux
             {
                 if (!DeliverRx(Handle, Payload))
                 {
-                    (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveQueueBudgetExceeded Action=CloseSession");
                     ProtocolErrorTeardown();
                 }
             }
@@ -180,11 +235,11 @@ namespace Prism::Mux
             {
                 if (!DeliverRx(It->second, Payload))
                 {
-                    (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveQueueBudgetExceeded Action=CloseSession");
                     ProtocolErrorTeardown();
                 }
                 return;
             }
+            if (IsRejectedStream(Id)) return;
             // 隐式开流（h2mux 无 SYN 帧：首数据帧即开流）。
             if (Id == 0)
             {
@@ -203,8 +258,16 @@ namespace Prism::Mux
                 ProtocolErrorTeardown();
                 return;
             }
-            if (!IsPeerStreamId(Id) || Streams_.size() >= Opt_.MaxStreams)
+            if (!IsPeerStreamId(Id))
             {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
+                ProtocolErrorTeardown();
+                return;
+            }
+            if (Streams_.size() >= Opt_.MaxStreams)
+            {
+                (void)Diagnose::Warn(Opt_.Trace,
+                    "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
                 ProtocolErrorTeardown();
                 return;
             }
@@ -218,7 +281,6 @@ namespace Prism::Mux
             {
                 if (!DeliverRx(Handle, Payload))
                 {
-                    (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveQueueBudgetExceeded Action=CloseSession");
                     ProtocolErrorTeardown();
                 }
             }
@@ -238,15 +300,16 @@ namespace Prism::Mux
                           C::WindowDelta(Value);
                       })
         {
-            if (C::IsWindowUpdate(Frame) && C::IsWindowAck(Frame))
+            const auto IsWindowControl = C::IsWindowUpdate(Frame) &&
+                (C::IsWindowAck(Frame) || !C::IsOpenFrame(Frame));
+            if (IsWindowControl)
             {
                 AddSendWindow(C::FrameStreamId(Frame), C::WindowDelta(Frame));
-                return;
-            }
-            if (C::IsWindowUpdate(Frame) && !C::IsOpenFrame(Frame))
-            {
-                AddSendWindow(C::FrameStreamId(Frame), C::WindowDelta(Frame));
-                return;
+                if constexpr (requires(const FrameType &Value) { C::IsWindowTerminal(Value); })
+                {
+                    if (!C::IsWindowTerminal(Frame)) return;
+                }
+                else return;
             }
         }
 
@@ -262,6 +325,11 @@ namespace Prism::Mux
         case StreamEvent::Data: DispatchData(Frame, Payload); break;
         case StreamEvent::Fin: {
             const auto Id = C::FrameStreamId(Frame);
+            if (IsRejectedStream(Id))
+            {
+                ForgetRejectedStream(Id);
+                break;
+            }
             const auto It = Streams_.find(Id);
             if (It != Streams_.end() && It->second)
             {
@@ -270,12 +338,24 @@ namespace Prism::Mux
                     ProtocolErrorTeardown();
                     break;
                 }
+                if constexpr (requires { C::FinCanCarryPayload; })
+                {
+                    if constexpr (C::FinCanCarryPayload)
+                    {
+                        if (!Payload.empty() && !DeliverRx(It->second, Payload))
+                        {
+                            ProtocolErrorTeardown();
+                            break;
+                        }
+                    }
+                }
                 It->second->SetPeerEof();
             }
             break;
         }
         case StreamEvent::Rst: {
             const auto Id = C::FrameStreamId(Frame);
+            ForgetRejectedStream(Id);
             RemoveFlow(Id);
             const auto It = Streams_.find(Id);
             if (It != Streams_.end() && It->second)

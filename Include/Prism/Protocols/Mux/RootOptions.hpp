@@ -52,7 +52,8 @@ namespace Prism::Mux
     struct RootOptions final
     {
         Mode Wire{Mode::Auto};
-        std::size_t MaxStreams{256};
+        /// 支持一条复用连接承载 1024 条活动流；对应状态按需创建。
+        std::size_t MaxStreams{1024};
         Prism::Contract::StreamServices Services;
         Prism::Account::StreamAdmission Admission;
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUseState;

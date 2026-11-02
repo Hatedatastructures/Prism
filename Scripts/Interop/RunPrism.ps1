@@ -4,7 +4,7 @@ param(
     [string]$OutputDirectory = '',
     [int]$Port = 18081,
     [int]$ReadyTimeoutSeconds = 30,
-    [string]$ReadyPattern = '(?m)^Prism READY tcp_port=(?<port>\d+) udp_port=(?<udp_port>\d+) udp_ready=(?<udp_ready>true|false) quic_ready=(?<quic_ready>true|false) generation=(?<generation>\d+)(?:\s+quic_socket_ready=(?:true|false)\s+quic_handshake_ready=(?:true|false)\s+quic_protocol_ready=(?:true|false))?\s*$',
+    [string]$ReadyPattern = '(?m)^Prism READY tcp_ports=(?<ports>\d+(?:,\d+)*) udp_port=(?<udp_port>\d+) udp_ready=(?<udp_ready>true|false) quic_ready=(?<quic_ready>true|false) generation=(?<generation>\d+)(?:\s+quic_socket_ready=(?:true|false)\s+quic_handshake_ready=(?:true|false)\s+quic_protocol_ready=(?:true|false))?\s*$',
     [string]$SmokeClient = '',
     [string]$SmokeProtocol = 'socks5',
     [string]$SmokeTarget = '',
@@ -46,13 +46,13 @@ function Get-PrismReadinessEvidence {
     param(
         [AllowEmptyString()][string]$Output,
         [Parameter(Mandatory = $true)][int]$ExpectedPort,
-    [string]$Pattern = '(?m)^Prism READY tcp_port=(?<port>\d+) udp_port=(?<udp_port>\d+) udp_ready=(?<udp_ready>true|false) quic_ready=(?<quic_ready>true|false) generation=(?<generation>\d+)(?:\s+quic_socket_ready=(?:true|false)\s+quic_handshake_ready=(?:true|false)\s+quic_protocol_ready=(?:true|false))?\s*$'
+    [string]$Pattern = '(?m)^Prism READY tcp_ports=(?<ports>\d+(?:,\d+)*) udp_port=(?<udp_port>\d+) udp_ready=(?<udp_ready>true|false) quic_ready=(?<quic_ready>true|false) generation=(?<generation>\d+)(?:\s+quic_socket_ready=(?:true|false)\s+quic_handshake_ready=(?:true|false)\s+quic_protocol_ready=(?:true|false))?\s*$'
     )
 
     $Evidence = [ordered]@{
         ready_log = $false
         ready_port = $false
-        tcp_port = $null
+        tcp_ports = @()
         udp_port = $null
         udp_ready = $false
         quic_ready = $false
@@ -63,10 +63,10 @@ function Get-PrismReadinessEvidence {
         return $Evidence
     }
 
-    $TcpPort = [int]$Match.Groups['port'].Value
+    $TcpPorts = @($Match.Groups['ports'].Value.Split(',') | ForEach-Object { [int]$_ })
     $Evidence.ready_log = $true
-    $Evidence.ready_port = ($TcpPort -eq $ExpectedPort)
-    $Evidence.tcp_port = $TcpPort
+    $Evidence.ready_port = $TcpPorts -contains $ExpectedPort
+    $Evidence.tcp_ports = $TcpPorts
     $Evidence.udp_port = [int]$Match.Groups['udp_port'].Value
     $Evidence.udp_ready = $Match.Groups['udp_ready'].Value -eq 'true'
     $Evidence.quic_ready = $Match.Groups['quic_ready'].Value -eq 'true'
@@ -274,7 +274,7 @@ $Record = [ordered]@{
     executable_size_bytes = $null
     configuration_size_bytes = $null
     port = $Port
-    tcp_port = $null
+    tcp_ports = @()
     udp_port = $null
     udp_ready = $false
     quic_ready = $false
@@ -347,16 +347,16 @@ try {
                 $Readiness = Get-PrismReadinessEvidence -Output $ServerOutput `
                     -ExpectedPort $Port -Pattern $ReadyPattern
                 $Record.ready_log = $Readiness.ready_log
-                $Record.tcp_port = $Readiness.tcp_port
+                $Record.tcp_ports = $Readiness.tcp_ports
                 $Record.udp_port = $Readiness.udp_port
                 $Record.udp_ready = $Readiness.udp_ready
                 $Record.quic_ready = $Readiness.quic_ready
                 $Record.ready_generation = $Readiness.ready_generation
                 $SocketReady = $false
                 if ($Readiness.ready_port) {
-                    $SocketReady = Test-PrismOwnedTcpPort -ProcessId $ServerProcess.Id -Port $Readiness.tcp_port
+                    $SocketReady = Test-PrismOwnedTcpPort -ProcessId $ServerProcess.Id -Port $Port
                     if (-not $SocketReady) {
-                        $SocketReady = Test-PrismTcpPort -TargetHost '127.0.0.1' -Port $Readiness.tcp_port
+                        $SocketReady = Test-PrismTcpPort -TargetHost '127.0.0.1' -Port $Port
                     }
                 }
                 $Record.ready_port = $Readiness.ready_port -and $SocketReady
@@ -482,7 +482,7 @@ try {
     }
 }
 
-Write-Output ("Prism evidence: status={0}, ready_log={1}, tcp_port={2}, udp_port={3}, udp_ready={4}, quic_ready={5}, cases={6}" -f `
-        $Record.status, $Record.ready_log, $Record.ready_port, $Record.udp_port,
+Write-Output ("Prism evidence: status={0}, ready_log={1}, tcp_ports={2}, expected_port_ready={3}, udp_port={4}, udp_ready={5}, quic_ready={6}, cases={7}" -f `
+        $Record.status, $Record.ready_log, ($Record.tcp_ports -join ','), $Record.ready_port, $Record.udp_port,
         $Record.udp_ready, $Record.quic_ready, @($Record.cases).Count)
 exit $ExitCode

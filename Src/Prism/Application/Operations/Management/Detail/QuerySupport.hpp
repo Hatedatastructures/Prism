@@ -87,6 +87,17 @@ namespace Prism::Application::OperationsManagementQueries
         std::optional<std::uint64_t> ActiveConnections;
     };
 
+    /** @brief 生成 owning 的 listener 地址文本并保留 IPv6 方括号。 */
+    [[nodiscard]] inline auto FormatIngressEndpoint(const auto &Endpoint) -> std::string
+    {
+        auto Address = Endpoint.address().to_string();
+        if (Address.find(':') != std::string::npos)
+        {
+            Address = "[" + Address + "]";
+        }
+        return Address + ":" + std::to_string(Endpoint.port());
+    }
+
     /** @brief 把配置绑定和入口运行状态投影为 owning 管理快照。 */
     struct IngressSnapshotBuilder final
     {
@@ -99,28 +110,62 @@ namespace Prism::Application::OperationsManagementQueries
         {
             for (std::size_t Index = 0; Index < Endpoints.size(); ++Index)
             {
-                const auto &Endpoint = Endpoints[Index];
-                Prism::Operations::IngressSnapshot Item;
-                Item.Id = Endpoint.Id;
-                Item.Transport = std::string(Runtime.Transport);
-                Item.ConfiguredAddress = Endpoint.Address + ":" + std::to_string(Endpoint.Port);
-                if (Index == 0U) Item.BoundAddress = Runtime.BoundAddress;
-                Item.Ready = Index == 0U && Runtime.Ready;
-                if (Index == 0U) Item.ActiveConnections = Runtime.ActiveConnections;
-                for (const auto &Binding : Configuration.ProtocolBindings)
+                auto EndpointRuntime = Runtime;
+                if (Index != 0U)
                 {
-                    const auto *Protocol = FindProtocol(Configuration, Binding.ProtocolId);
-                    if (!Protocol || !BindingMatchesTransport(Binding, *Protocol, Runtime.Transport))
-                        continue;
-                    Item.Protocols.push_back(Protocol->Name);
-                    if (Binding.CarrierId)
+                    EndpointRuntime.Ready = false;
+                    EndpointRuntime.BoundAddress.reset();
+                    EndpointRuntime.ActiveConnections.reset();
+                }
+                AppendOne(Endpoints[Index], EndpointRuntime);
+            }
+        }
+
+        /** @brief 按每个 listener 的实际状态生成 TCP 入口快照。 */
+        template <typename EndpointCollection, typename ListenerCollection>
+        auto AppendTcp(const EndpointCollection &Endpoints, const ListenerCollection &Listeners) const -> void
+        {
+            for (std::size_t Index = 0; Index < Endpoints.size(); ++Index)
+            {
+                IngressTransportSnapshot Runtime{"tcp", false, std::nullopt, std::nullopt};
+                if (Index < Listeners.size() && Listeners[Index])
+                {
+                    const auto &Listener = *Listeners[Index];
+                    Runtime.Ready = Listener.IsReady();
+                    if (Runtime.Ready)
                     {
-                        const auto *Carrier = FindCarrier(Configuration, *Binding.CarrierId);
-                        Item.Carriers.push_back(Carrier ? Carrier->Name : *Binding.CarrierId);
+                        Runtime.BoundAddress = FormatIngressEndpoint(Listener.LocalEndpoint());
                     }
                 }
-                Values.push_back(std::move(Item));
+                AppendOne(Endpoints[Index], Runtime);
             }
+        }
+
+        template <typename EndpointValue>
+        auto AppendOne(const EndpointValue &Endpoint, const IngressTransportSnapshot &Runtime) const -> void
+        {
+            Prism::Operations::IngressSnapshot Item;
+            Item.Id = Endpoint.Id;
+            Item.Transport = std::string(Runtime.Transport);
+            Item.ConfiguredAddress = Endpoint.Address + ":" + std::to_string(Endpoint.Port);
+            Item.BoundAddress = Runtime.BoundAddress;
+            Item.Ready = Runtime.Ready;
+            Item.ActiveConnections = Runtime.ActiveConnections;
+            for (const auto &Binding : Configuration.ProtocolBindings)
+            {
+                const auto *Protocol = FindProtocol(Configuration, Binding.ProtocolId);
+                if (!Protocol || !BindingMatchesTransport(Binding, *Protocol, Runtime.Transport))
+                {
+                    continue;
+                }
+                Item.Protocols.push_back(Protocol->Name);
+                if (Binding.CarrierId)
+                {
+                    const auto *Carrier = FindCarrier(Configuration, *Binding.CarrierId);
+                    Item.Carriers.push_back(Carrier ? Carrier->Name : *Binding.CarrierId);
+                }
+            }
+            Values.push_back(std::move(Item));
         }
     };
 

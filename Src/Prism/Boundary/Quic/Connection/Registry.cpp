@@ -429,20 +429,6 @@ namespace Prism::Boundary
             return QuicAdmissionDisposition::Rejected;
         }
 
-        if (!Owner->Admission->CanAcceptPacket())
-        {
-            Notify(QuicConnectionRegistryStage::ReceiveRejected, false);
-            if (Lease->State().Closed)
-            {
-                const auto Closed = CloseOwner_.RequestClose(*Owner);
-                if (Closed)
-                {
-                    EraseAliases(Identity);
-                }
-            }
-            return QuicAdmissionDisposition::NotHandled;
-        }
-
         const auto Accepted = Lease->ReceivePacket(Packet.Payload, Packet.Peer);
         if (Accepted)
         {

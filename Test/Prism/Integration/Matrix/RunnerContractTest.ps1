@@ -98,9 +98,13 @@ function Assert-CurrentMihomoRunnerStaticContract {
             'function Assert-MihomoPrismQuicCredential',
             '[System.Net.Http.HttpClientHandler]::new()',
             '$Handler.UseProxy = $false',
+            'Test-MihomoOwnedProcessIdentity $Owner',
             "'/proxies'",
             "'/connections'")) {
         Test-CurrentRunnerContains $SupportSource $RequiredSupportText 'MihomoTestSupport.ps1'
+    }
+    if ($SupportSource -notmatch '(?s)if \(-not \(Test-MihomoOwnedProcessIdentity \$Owner\)\)\s*\{\s*if \(-not \$Owner\.Stopped\)\s*\{\s*try\s*\{\s*\$Owner\.Process\.Refresh\(\)\s*\$Owner\.Stopped = \$Owner\.Process\.HasExited\s*\}') {
+        throw 'Owned-process registration must report an exit race as a stopped process, not an identity mismatch.'
     }
     $RunnerSources = @{}
     foreach ($Name in @(
@@ -133,6 +137,20 @@ function Assert-CurrentMihomoRunnerStaticContract {
             (-not $Source.Contains('Assert-MihomoQuicProxyAlpn') -or
              -not $Source.Contains('Assert-MihomoPrismProxyServerName'))) {
             throw 'Mixed Mihomo runner must synchronize SNI and QUIC ALPN with Prism'
+        }
+        if ($Entry.Key -eq 'RunCurrentMixedCase.ps1' -and
+            ($Source -notmatch '(?m)^\s*\$BatchSize\s*=\s*4\s*$' -or
+             -not $Source.Contains('$BatchCurlProcesses') -or
+             -not $Source.Contains('Stop-MihomoOwnedProcess $Case.MihomoOwner'))) {
+            throw 'Mixed runner must bound concurrent Mihomo instances to batches of four and stop each batch after evidence collection.'
+        }
+        if ($Entry.Key -eq 'RunCurrentMixedCase.ps1' -and
+            (-not $Source.Contains('$BatchPrismLogSnapshot') -or
+             -not $Source.Contains('StartsWith($BatchPrismLogSnapshot') -or
+             -not $Source.Contains('RecognitionDetails Protocol=') -or
+             -not $Source.Contains('FirstByte=') -or
+             -not $Source.Contains("'0x16'"))) {
+            throw 'Mixed runner must isolate each batch log delta and distinguish protocol recognition by the first byte.'
         }
         if ($Source -match '(?m)^\s*Remove-Item\b' -and
             $Source -notmatch 'Get-MihomoCaseArtifactPath|Resolve-MihomoCaseChildPath') {
@@ -172,6 +190,48 @@ function Assert-CurrentMixedRunnerFixtureContract {
         $Source -notmatch '(?m)^\s*if \(@\(Get-MihomoProxyEntries \$ConfigReadback\)\.Count -ne 1\)') {
         throw 'Mixed runner must slow an exact 64 KiB target response while sampling controller routes.'
     }
+    if ($Source -match 'Test-MihomoOwnedUdpPort\s+\$MihomoOwner\s+\$ProxyPort' -or
+        $Source -notmatch 'ConvertFrom-MihomoExcludedPortRanges') {
+        throw 'Mixed runner readiness must match its TCP request path and avoid Windows excluded ports.'
+    }
+    if ($Source -notmatch '(?s)\$BodyBytes\s*=\s*\[byte\[\]\]::new\(0\)\s*if\s*\(Test-Path -LiteralPath \$Entry\.Body\)\s*\{\s*\$BodyBytes\s*=\s*\[System\.IO\.File\]::ReadAllBytes\(\$Entry\.Body\)') {
+        throw 'Mixed runner must preserve empty response bodies as an empty byte array so failed cases remain reportable.'
+    }
+    if ($Source -notmatch '(?m)^\s*\$PrismQuicPort\s*=\s*\$PrismUdpPort\s*$') {
+        throw 'Prism UDP and QUIC listeners must share their configured address and port.'
+    }
+    if (-not $Source.Contains('Remove-MihomoTopLevelSections $YamlTemplateText @(''dns'')') -or
+        -not $Source.Contains('Set-MihomoProxyServerAddress $Yaml') -or
+        -not $Source.Contains("'socks5-native'")) {
+        throw 'SOCKS5 Native TLS fixture must preserve its local DNS alias through endpoint rewriting.'
+    }
+    $ExcludedRanges = @(ConvertFrom-MihomoExcludedPortRanges @(
+            'Start Port    End Port', ' 50000       50059 *', ' 55129       55228'))
+    if ($ExcludedRanges.Count -ne 2 -or
+        $ExcludedRanges[0].Start -ne 50000 -or $ExcludedRanges[0].End -ne 50059 -or
+        $ExcludedRanges[1].Start -ne 55129 -or $ExcludedRanges[1].End -ne 55228) {
+        throw 'Windows excluded-port range parser must handle normal and administered ranges.'
+    }
+    $SocksNativeTlsFixture = @'
+hosts:
+  socks5.preview: 127.0.0.1
+proxies:
+  - name: socks5-native
+    type: socks5
+    server: socks5.preview
+    port: 18080
+    tls: true
+proxy-groups:
+  - name: PrismPreview-Active
+    type: select
+    proxies:
+      - socks5-native
+rules:
+  - MATCH,PrismPreview-Active
+'@
+    Assert-MihomoIsolatedRouteClosure `
+        $SocksNativeTlsFixture 'PrismPreview-Active' 'socks5-native' `
+        '127.0.0.1' 18080 'socks5.preview'
     $FixtureYaml = @'
 proxies:
   - name: "prism-test"

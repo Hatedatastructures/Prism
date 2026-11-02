@@ -1,19 +1,20 @@
-/** @file 基于 shadcn-admin Table / Inspector 模式重建的操作中心。 */
+/** @file 操作目录与结果核验共享连续工作面。 */
+import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { CircleAlert, Clock3, ExternalLink, ListTodo, RefreshCw, ShieldCheck } from 'lucide-react';
+import { CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/Components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/Components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/Components/ui/tabs';
-import { EmptyState, FormatTime, Metric, PageHeader, QueryState, StatusBadge } from '../../Components/Ui';
+import { EmptyState, FormatTime, MobileMasterBack, PageHeader, QueryState, StatusBadge, useMobileMasterFocus } from '../../Components/Ui';
 import type { OperationRecord, OperationScope } from '../../Services/AdminDataSource';
 import { OperationPresentation } from './OperationPresentation';
 import { useAdminInfiniteQuery, useAdminQuery, useBootstrapIdentity } from '../UseOperations';
 
 export default function OperationsPage(): ReactNode {
     const [Params, SetParams] = useSearchParams();
+    const [MobileView, SetMobileView] = useState<'list' | 'detail'>(() => Params.has('operation') ? 'detail' : 'list');
+    useMobileMasterFocus(MobileView);
     const Bootstrap = useBootstrapIdentity();
     const CurrentScope: OperationScope | null = Bootstrap.data ? { ProcessId: Bootstrap.data.ProcessId, Incarnation: Bootstrap.data.Incarnation } : null;
     const RouteId = Params.get('operation') ?? '', RouteProcess = Params.get('process') ?? '', RouteIncarnation = Params.get('incarnation') ?? '';
@@ -24,27 +25,95 @@ export default function OperationsPage(): ReactNode {
     const Selected = RouteId && ScopeMatches ? Operations.find(Value => Value.Id === RouteId) ?? null : !RouteId ? Operations[0] ?? null : null;
     const Status = useAdminQuery('operation-status', Source => Selected && CurrentScope ? Source.GetOperationStatus(Selected.Id, CurrentScope) : Promise.reject(new Error('未选择可核验操作。')), { Enabled: !!Selected && !!CurrentScope && ScopeMatches, Scope: [Selected?.Id ?? '', CurrentScope?.ProcessId ?? '', CurrentScope?.Incarnation ?? ''] });
     const Detail = (Status.data?.Id === Selected?.Id ? Status.data : Selected) ?? null;
-    const SetOperation = (Value: OperationRecord): void => { if (!CurrentScope) return; const Next = new URLSearchParams(Params); Next.set('operation', Value.Id); Next.set('process', CurrentScope.ProcessId); Next.set('incarnation', CurrentScope.Incarnation); SetParams(Next); };
+    const SetOperation = (Value: OperationRecord): void => { if (!CurrentScope) return; const Next = new URLSearchParams(Params); Next.set('operation', Value.Id); Next.set('process', CurrentScope.ProcessId); Next.set('incarnation', CurrentScope.Incarnation); SetParams(Next); SetMobileView('detail'); };
     const Refresh = (): void => { void Promise.all([Bootstrap.refetch(), Query.refetch(), Status.refetch()]); };
     const Completed = Operations.filter(Value => Value.State === 'completed').length, Running = Operations.filter(Value => Value.State === 'accepted' || Value.State === 'running').length, Failed = Operations.filter(Value => ['failed', 'rejected', 'timed_out', 'blocked', 'conflict', 'invalid'].includes(Value.State)).length;
-    return <div className="space-y-6"><PageHeader Title="操作中心" Description="按操作 ID 和完整来源实例核对状态；受理不等于执行完成。" Actions={<Button variant="outline" disabled={Query.isFetching || Bootstrap.isFetching} onClick={Refresh}><RefreshCw className={Query.isFetching ? 'animate-spin' : ''} aria-hidden="true" />刷新操作</Button>} />
+    return <div className="access-page operation-page"><PageHeader Title="操作中心" Description="核对管理命令的目标与真实结果；受理不等于执行完成。" Actions={<Button variant="outline" disabled={Query.isFetching || Bootstrap.isFetching} onClick={Refresh}><RefreshCw className={Query.isFetching ? 'animate-spin' : ''} aria-hidden="true" />刷新操作</Button>} />
         {!CurrentScope && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>当前实例身份尚未核实</AlertTitle><AlertDescription>{Bootstrap.error?.message ?? '读取 Process 与 Incarnation 后才会查询操作记录。'}</AlertDescription></Alert>}
         {RouteId && !ScopeMatches && <Alert variant="destructive"><CircleAlert aria-hidden="true" /><AlertTitle>操作来源实例已变化或链接范围不完整</AlertTitle><AlertDescription>不会在新实例中复用同一个操作 ID。请查看当前实例的操作列表并按目标和时间核对。</AlertDescription></Alert>}
-        <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border xl:grid-cols-4 [&>*]:rounded-none [&>*]:border-0 [&>*]:shadow-none"><Metric Label="近期操作" Value={CurrentScope && Query.data ? String(Operations.length) : '—'} Hint="当前实例已载入范围" Tone="accent" Icon={<ListTodo aria-hidden="true" />} /><Metric Label="已完成" Value={CurrentScope && Query.data ? String(Completed) : '—'} Hint="当前列表已确认 completed" Tone="good" Icon={<ShieldCheck aria-hidden="true" />} /><Metric Label="进行中" Value={CurrentScope && Query.data ? String(Running) : '—'} Hint="accepted 或 running，仍须观察" Tone={Running ? 'warning' : 'neutral'} Icon={<Clock3 aria-hidden="true" />} /><Metric Label="失败 / 拒绝" Value={CurrentScope && Query.data ? String(Failed) : '—'} Hint="当前已载入终态" Tone={Failed ? 'danger' : 'neutral'} Icon={<CircleAlert aria-hidden="true" />} /></section>
-        <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(25rem,0.58fr)]"><Card><CardHeader><CardTitle>近期操作</CardTitle><CardDescription>选择一条记录查看最新核验状态、目标范围、失败原因和关联资源。</CardDescription></CardHeader><CardContent><QueryState Pending={Bootstrap.isPending || Query.isPending} Error={Bootstrap.error ?? Query.error} Label="操作记录" HasData={!!CurrentScope && Query.data !== undefined} Retry={Refresh} Retrying={Query.isFetching} Children={Operations.length === 0 ? <EmptyState Title="暂无操作记录" Detail="提交管理命令后，会在当前实例范围内显示结果。" /> : <><OperationTable Rows={Operations} Selected={Selected} OnSelect={SetOperation} />{Query.hasNextPage && <div className="mt-4 flex justify-center"><Button variant="outline" disabled={Query.isFetchingNextPage} onClick={() => void Query.fetchNextPage()}>{Query.isFetchingNextPage ? '正在载入…' : '载入更多操作'}</Button></div>}</>} /></CardContent></Card><OperationInspector Value={Detail} Pending={Status.isPending} Error={Status.error} /></div>
+        <section aria-label="操作状态汇总" className="access-summary operation-summary"><p className="operation-summary-scope">当前实例已载入范围</p><dl className="operation-summary-values">
+            <Summary Label="已载入" Value={CurrentScope && Query.data ? String(Operations.length) : '—'} />
+            <Summary Label="已完成" Value={CurrentScope && Query.data ? String(Completed) : '—'} />
+            <Summary Label="进行中" Value={CurrentScope && Query.data ? String(Running) : '—'} />
+            <Summary Label="失败 / 拒绝" Value={CurrentScope && Query.data ? String(Failed) : '—'} />
+        </dl></section>
+        <div className="access-workspace operation-workspace">
+            <section role="region" aria-label="操作目录" className={`access-directory operation-directory ${MobileView === 'detail' ? 'hidden md:block' : ''}`} data-mobile-master-list tabIndex={-1}>
+                <header className="access-directory-header"><h2>近期操作</h2><p>选择记录核对结果，展开查看字段。</p></header>
+                <QueryState Pending={Bootstrap.isPending || Query.isPending} Error={Bootstrap.error ?? Query.error} Label="操作记录" HasData={!!CurrentScope && Query.data !== undefined} Retry={Refresh} Retrying={Query.isFetching}
+                    Children={Operations.length === 0 ? <EmptyState Title="暂无操作记录" Detail="提交管理命令后，会在当前实例范围内显示结果。" /> : <>
+                        <OperationList Rows={Operations} Selected={Selected} OnSelect={SetOperation} />
+                        {Query.hasNextPage && <div className="mt-4 flex justify-center"><Button variant="outline" disabled={Query.isFetchingNextPage} onClick={() => void Query.fetchNextPage()}>{Query.isFetchingNextPage ? '正在载入…' : '载入更多操作'}</Button></div>}
+                    </>} />
+            </section>
+            <section role="region" aria-label="操作详情" className={`access-detail operation-detail ${MobileView === 'list' ? 'hidden md:block' : ''}`}>
+                <div className="operation-mobile-back md:hidden"><MobileMasterBack Label="返回操作目录" OnClick={() => SetMobileView('list')} /></div>
+                <OperationInspector Value={Detail} Pending={!!Selected && Status.isPending} Error={Status.error}
+                    Refreshing={Status.isFetching} CanRefresh={!!Selected && !!CurrentScope && ScopeMatches}
+                    ReadAt={Status.dataUpdatedAt || Query.dataUpdatedAt}
+                    OnRefresh={() => { if (Selected && CurrentScope && ScopeMatches) void Status.refetch(); }} />
+            </section>
+        </div>
     </div>;
 }
 
-function OperationTable(Input: Readonly<{ Rows: readonly OperationRecord[]; Selected: OperationRecord | null; OnSelect: (Value: OperationRecord) => void }>): ReactNode {
-    return <Table><TableHeader><TableRow><TableHead>操作</TableHead><TableHead>状态</TableHead><TableHead>目标</TableHead><TableHead>提交时间</TableHead><TableHead className="hidden 2xl:table-cell">最后更新</TableHead><TableHead className="hidden 2xl:table-cell">Generation</TableHead></TableRow></TableHeader><TableBody>{Input.Rows.map(Value => { const State = OperationPresentation(Value.State); return <TableRow key={Value.Id} data-state={Input.Selected?.Id === Value.Id ? 'selected' : undefined} className="cursor-pointer" onClick={() => Input.OnSelect(Value)}><TableCell><button type="button" className="text-left font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={Event => { Event.stopPropagation(); Input.OnSelect(Value); }}>{Value.Name}<span className="block font-mono text-xs font-normal text-muted-foreground">{Value.Id}</span></button></TableCell><TableCell><StatusBadge Label={State.Label} Tone={State.Tone} /></TableCell><TableCell className="max-w-64 whitespace-normal"><p className="truncate">{Value.Target}</p><p className="truncate text-xs text-muted-foreground">{Value.Message}</p></TableCell><TableCell>{FormatTime(Value.StartedAt, true)}</TableCell><TableCell className="hidden 2xl:table-cell">{FormatTime(Value.UpdatedAt, true)}</TableCell><TableCell className="hidden 2xl:table-cell">{Value.GenerationId ?? '未提供'}</TableCell></TableRow>; })}</TableBody></Table>;
+function OperationList(Input: Readonly<{ Rows: readonly OperationRecord[]; Selected: OperationRecord | null; OnSelect: (Value: OperationRecord) => void }>): ReactNode {
+    return <ul aria-label="操作列表" className="operation-list">{Input.Rows.map(Value => {
+        const State = OperationPresentation(Value.State);
+        return <li key={Value.Id} className="operation-entry">
+            <button type="button" aria-label={`${Value.Name} ${Value.Id}`} aria-pressed={Input.Selected?.Id === Value.Id} onClick={() => Input.OnSelect(Value)} className="operation-select focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                <span className="operation-entry-heading"><span>{Value.Name}</span><StatusBadge Label={State.Label} Tone={State.Tone} /></span>
+                <span className="operation-entry-target">{Value.Target || '目标未提供'}</span>
+                <span className="operation-entry-meta"><span>{Value.Id}</span><span>提交于 {FormatTime(Value.StartedAt, true)}</span></span>
+            </button>
+            <details className="operation-record-fields"><summary className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">记录字段</summary>
+                <div className="mt-3 space-y-3"><p className="break-words text-sm">{Value.Message || '消息未提供'}</p>{Value.Failure && <p className="break-words text-sm text-destructive">{Value.Failure}</p>}
+                    <dl className="grid gap-2 text-sm"><Fact Label="原始状态" Value={Value.State} /><Fact Label="最后更新" Value={FormatTime(Value.UpdatedAt, true)} /><Fact Label="Correlation ID" Value={Value.CorrelationId} /><Fact Label="Generation" Value={Value.GenerationId ?? '未提供'} /><OperationScopeFacts Value={Value} /></dl>
+                </div>
+            </details>
+        </li>;
+    })}</ul>;
 }
 
-function OperationInspector(Input: Readonly<{ Value: OperationRecord | null; Pending: boolean; Error: Error | null }>): ReactNode {
-    if (Input.Pending) return <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">正在核验操作状态…</CardContent></Card>;
-    if (!Input.Value) return <Card><CardContent className="py-12"><EmptyState Title="选择一条操作" Detail={Input.Error ? Input.Error.message : '从左侧表格选择一条当前实例内的操作。'} /></CardContent></Card>;
+function OperationInspector(Input: Readonly<{ Value: OperationRecord | null; Pending: boolean; Error: Error | null;
+    Refreshing: boolean; CanRefresh: boolean; ReadAt: number; OnRefresh: () => void }>): ReactNode {
+    if (Input.Pending) return <p role="status" className="py-12 text-center text-sm text-muted-foreground">正在核验操作状态…</p>;
+    if (!Input.Value) return <EmptyState Title="选择一条操作" Detail={Input.Error ? Input.Error.message : '从操作目录选择一条当前实例内的操作。'} />;
     const Value = Input.Value, State = OperationPresentation(Value.State);
-    return <Card><CardHeader><div className="flex items-start justify-between gap-3"><div><CardTitle>{Value.Name}</CardTitle><CardDescription className="mt-1 font-mono">{Value.Id}</CardDescription></div><StatusBadge Label={State.Label} Tone={State.Tone} /></div></CardHeader><CardContent><Tabs defaultValue="result"><TabsList variant="line"><TabsTrigger value="result">结果</TabsTrigger><TabsTrigger value="scope">作用范围</TabsTrigger></TabsList><TabsContent value="result" className="mt-5 space-y-4"><div className="rounded-lg border bg-muted/30 p-4 text-sm"><p className="text-xs text-muted-foreground">操作目标 · {Value.Target || '未提供'}</p><p className="mt-2 font-medium">{Value.Message}</p>{Value.Failure && <p className="mt-2 text-destructive">{Value.Failure}</p>}</div><dl className="grid grid-cols-2 gap-3 text-sm"><Fact Label="开始" Value={FormatTime(Value.StartedAt, true)} /><Fact Label="最后更新" Value={FormatTime(Value.UpdatedAt ?? Value.StartedAt, true)} /><Fact Label="Correlation ID" Value={Value.CorrelationId} /><Fact Label="Generation" Value={Value.GenerationId ?? '未提供'} /></dl>{Input.Error && <Alert><CircleAlert aria-hidden="true" /><AlertTitle>状态刷新失败</AlertTitle><AlertDescription>{Input.Error.message}；保留列表最后读取的记录，不能据此推断操作未执行。</AlertDescription></Alert>}</TabsContent><TabsContent value="scope" className="mt-5"><dl className="grid grid-cols-2 gap-3 text-sm"><Fact Label="Process" Value={Value.ProcessId ?? '未提供'} /><Fact Label="Worker" Value={Value.WorkerId ?? '未提供'} /><Fact Label="账户" Value={Value.AccountId ?? '未提供'} /><Fact Label="Session" Value={Value.SessionId ?? '未提供'} /><Fact Label="Stream" Value={Value.StreamId ?? '未提供'} /><Fact Label="Task" Value={Value.TaskId ?? '未提供'} /></dl><RelatedLinks Value={Value} /></TabsContent></Tabs></CardContent></Card>;
+    return <div className="operation-inspector"><header className="access-inspector-header operation-heading"><div><h2>{Value.Name}</h2><p className="operation-id">{Value.Id}</p></div><StatusBadge Label={State.Label} Tone={State.Tone} /></header>
+        <Tabs defaultValue="result" className="access-tabs"><TabsList variant="line"><TabsTrigger value="result">结果</TabsTrigger><TabsTrigger value="scope">作用范围</TabsTrigger></TabsList>
+            <TabsContent value="result" className="operation-result-panel">
+                <section className="operation-result" aria-label="操作结果">
+                    <div className="operation-result-heading"><div className="operation-target"><p>操作目标</p><h3>{Value.Target || '未提供'}</h3></div><p className="operation-state-code">原始状态 · <code>{Value.State}</code></p></div>
+                    <p className="operation-message">{Value.Message}</p>{Value.Failure && <p className="operation-failure text-destructive">{Value.Failure}</p>}
+                    <div className="operation-result-actions">
+                        <Button type="button" variant="outline" size="sm" disabled={!Input.CanRefresh || Input.Refreshing} onClick={Input.OnRefresh}>
+                            <RefreshCw className={Input.Refreshing ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />{Input.Refreshing ? '正在查询结果…' : '重新查询结果'}
+                        </Button>
+                        <p className="operation-read-at">最近成功读取 · {Input.ReadAt ? <time dateTime={new Date(Input.ReadAt).toISOString()}>{FormatTime(new Date(Input.ReadAt).toISOString(), true)}</time> : '未读取'}</p>
+                    </div>
+                </section>
+                <dl className="operation-timestamps" aria-label="操作时间记录"><OperationTimestamp Label="提交时间" Value={Value.StartedAt} /><OperationTimestamp Label="最后更新" Value={Value.UpdatedAt} /></dl>
+                {Input.Error && <Alert><CircleAlert aria-hidden="true" /><AlertTitle>状态刷新失败</AlertTitle><AlertDescription>{Input.Error.message}；保留列表最后读取的记录，不能据此推断操作未执行。</AlertDescription></Alert>}
+                <section className="operation-evidence" aria-label="操作核验标识"><h3>核验标识</h3><dl><Fact Label="Correlation ID" Value={Value.CorrelationId} /><Fact Label="Generation" Value={Value.GenerationId ?? '未提供'} /></dl></section>
+            </TabsContent>
+            <TabsContent value="scope" className="operation-scope"><dl><OperationScopeFacts Value={Value} /></dl><RelatedLinks Value={Value} /></TabsContent>
+        </Tabs>
+    </div>;
 }
 
-function RelatedLinks(Input: Readonly<{ Value: OperationRecord }>): ReactNode { const Value = Input.Value; return <div className="mt-5 flex flex-wrap gap-2">{Value.WorkerId && <NavLink className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm hover:bg-muted" to={`/workers?${new URLSearchParams({ worker: Value.WorkerId, process: Value.ProcessId ?? '', generation: Value.GenerationId ?? '' })}`}>Worker<ExternalLink className="ml-1 size-3.5" /></NavLink>}{Value.AccountId && <NavLink className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm hover:bg-muted" to={`/accounts?account=${encodeURIComponent(Value.AccountId)}`}>账户<ExternalLink className="ml-1 size-3.5" /></NavLink>}</div>; }
-function Fact(Input: Readonly<{ Label: string; Value: string }>): ReactNode { return <div className="min-w-0 border-b py-2"><dt className="text-xs text-muted-foreground">{Input.Label}</dt><dd className="mt-1 break-all font-medium">{Input.Value}</dd></div>; }
+function OperationScopeFacts(Input: Readonly<{ Value: OperationRecord }>): ReactNode {
+    const Value = Input.Value;
+    return <><Fact Label="Process" Value={Value.ProcessId ?? '未提供'} /><Fact Label="Worker" Value={Value.WorkerId ?? '未提供'} /><Fact Label="账户" Value={Value.AccountId ?? '未提供'} /><Fact Label="Session" Value={Value.SessionId ?? '未提供'} /><Fact Label="Stream" Value={Value.StreamId ?? '未提供'} /><Fact Label="Task" Value={Value.TaskId ?? '未提供'} /><Fact Label="父 Task" Value={Value.ParentTaskId ?? '未提供'} /></>;
+}
+
+function Summary(Input: Readonly<{ Label: string; Value: string }>): ReactNode {
+    return <div className="operation-summary-item"><dt>{Input.Label}</dt><dd>{Input.Value}</dd></div>;
+}
+
+function OperationTimestamp(Input: Readonly<{ Label: string; Value: string | null | undefined }>): ReactNode {
+    return <div className="operation-timestamp"><dt>{Input.Label}</dt><dd>{Input.Value ? <time dateTime={Input.Value}>{FormatTime(Input.Value, true)}</time> : '未提供'}</dd></div>;
+}
+
+function RelatedLinks(Input: Readonly<{ Value: OperationRecord }>): ReactNode { const Value = Input.Value; return <div className="operation-related">{Value.WorkerId && <NavLink className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm hover:bg-muted" to={`/workers?${new URLSearchParams({ worker: Value.WorkerId, process: Value.ProcessId ?? '', generation: Value.GenerationId ?? '' })}`}>Worker<ExternalLink className="ml-1 size-3.5" /></NavLink>}{Value.AccountId && <NavLink className="inline-flex items-center rounded-md border px-3 py-1.5 text-sm hover:bg-muted" to={`/accounts?account=${encodeURIComponent(Value.AccountId)}`}>账户<ExternalLink className="ml-1 size-3.5" /></NavLink>}</div>; }
+function Fact(Input: Readonly<{ Label: string; Value: string }>): ReactNode { return <div className="operation-fact"><dt>{Input.Label}</dt><dd>{Input.Value}</dd></div>; }

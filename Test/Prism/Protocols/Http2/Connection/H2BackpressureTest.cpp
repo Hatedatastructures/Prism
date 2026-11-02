@@ -3,12 +3,14 @@
  * @brief HTTP/2 发送窗口准入、等待和取消合同测试。
  */
 #include <Prism/Protocols/Http2/Detail/Frame.hpp>
+#include <Prism/Protocols/Http2/Detail/ConnectionState.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
 #include <Prism/Protocols/Http2/Stream.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <gtest/gtest.h>
@@ -101,6 +103,146 @@ namespace
         ASSERT_TRUE(ClientOpen);
         H2::StreamHandle ValidHandle(*ClientOpen, Client);
         EXPECT_TRUE(ValidHandle.IsOpen());
+    }
+
+    TEST(H2Backpressure, ClosingWritesWakesAllBlockedStreamsAndRejectsLaterWrites)
+    {
+        Net::io_context IoContext;
+        auto Prepared = MakeBlockedClient(IoContext);
+        ASSERT_TRUE(Prepared);
+        auto [Session, First] = std::move(*Prepared);
+        const auto Second = Session->OpenStream({}, false);
+        ASSERT_TRUE(Second);
+        const std::array<std::byte, 1> Payload{std::byte{0x41}};
+        EXPECT_EQ(Session->SubmitData(First, Payload, false), H2::SubmitDataStatus::Blocked);
+        EXPECT_EQ(Session->SubmitData(*Second, Payload, false), H2::SubmitDataStatus::Blocked);
+
+        using Result = std::expected<void, Prism::Fault::Failure>;
+        std::array<std::optional<Result>, 2> Results;
+        std::array<std::exception_ptr, 2> Exceptions;
+        for (std::size_t Index = 0; Index < Results.size(); ++Index)
+        {
+            const auto StreamId = Index == 0 ? First : *Second;
+            Net::co_spawn(IoContext, Session->AwaitWritable(StreamId, 1),
+                [&, Index](std::exception_ptr Error, Result Value)
+                {
+                    Exceptions[Index] = std::move(Error);
+                    Results[Index].emplace(std::move(Value));
+                });
+        }
+        Net::post(IoContext, [&]
+        {
+            EXPECT_FALSE(Results[0]);
+            EXPECT_FALSE(Results[1]);
+            Session->CloseWrites();
+            Session->CloseWrites();
+        });
+        IoContext.run();
+        for (std::size_t Index = 0; Index < Results.size(); ++Index)
+        {
+            EXPECT_FALSE(Exceptions[Index]);
+            ASSERT_TRUE(Results[Index]);
+            ASSERT_FALSE(*Results[Index]);
+            EXPECT_EQ(Results[Index]->error().Code, Prism::Fault::Code::ConnectionAborted);
+        }
+        EXPECT_EQ(Session->SubmitData(First, Payload, false), H2::SubmitDataStatus::Closed);
+
+        IoContext.restart();
+        Results[0].reset();
+        Net::co_spawn(IoContext, Session->AwaitWritable(First, 1),
+            [&](std::exception_ptr Error, Result Value)
+            {
+                Exceptions[0] = std::move(Error);
+                Results[0].emplace(std::move(Value));
+            });
+        IoContext.run();
+        EXPECT_FALSE(Exceptions[0]);
+        ASSERT_TRUE(Results[0]);
+        ASSERT_FALSE(*Results[0]);
+        EXPECT_EQ(Results[0]->error().Code, Prism::Fault::Code::ConnectionAborted);
+    }
+
+    TEST(H2Backpressure, StreamWaitSurvivesConnectionWindowChanges)
+    {
+        Net::io_context IoContext;
+        auto Prepared = MakeBlockedClient(IoContext);
+        ASSERT_TRUE(Prepared);
+        auto [Session, WaitingStream] = std::move(*Prepared);
+        const auto OtherStream = Session->OpenStream({}, false);
+        ASSERT_TRUE(OtherStream);
+        ASSERT_TRUE(FeedWindowUpdate(*Session, static_cast<std::uint32_t>(*OtherStream), 65535));
+        const std::vector<std::byte> Payload(65535, std::byte{0x41});
+        using Result = std::expected<void, Prism::Fault::Failure>;
+        std::optional<Result> Completion;
+        std::exception_ptr Exception;
+        Net::steady_timer Deadline(IoContext);
+        Deadline.expires_after(std::chrono::seconds(2));
+        Deadline.async_wait([Session](const boost::system::error_code &Error)
+        {
+            if (!Error) Session->CloseWrites();
+        });
+        Net::co_spawn(IoContext, Session->AwaitWritable(WaitingStream, 1),
+            [&](std::exception_ptr Error, Result Value)
+            {
+                Exception = std::move(Error);
+                Completion.emplace(std::move(Value));
+                (void)Deadline.cancel();
+            });
+        Net::post(IoContext, [&]
+        {
+            EXPECT_EQ(Session->SubmitData(*OtherStream, Payload, false), H2::SubmitDataStatus::Accepted);
+            EXPECT_TRUE(FeedWindowUpdate(*Session, static_cast<std::uint32_t>(WaitingStream), 1));
+            Net::post(IoContext, [&]
+            {
+                EXPECT_FALSE(Completion);
+                EXPECT_TRUE(FeedWindowUpdate(*Session, 0, 1));
+            });
+        });
+        IoContext.run();
+        EXPECT_FALSE(Exception);
+        ASSERT_TRUE(Completion);
+        EXPECT_TRUE(*Completion);
+    }
+
+    TEST(H2Backpressure, IncomingStreamInheritsPeerInitialWindow)
+    {
+        Net::io_context IoContext;
+        H2::Session Client(IoContext.get_executor(), false);
+        H2::Session Server(IoContext.get_executor(), true);
+        const std::array<H2::SettingsEntry, 1> Settings{{{H2::SettingsInitialWindowSize, 0}}};
+        Client.SendSettings(Settings);
+        const auto Opened = Client.OpenStream({{":method", "POST"}}, false);
+        ASSERT_TRUE(Opened);
+
+        std::vector<std::byte> Wire;
+        while (Client.Collect(Wire))
+        {
+            std::error_code Error;
+            ASSERT_TRUE(Server.Feed(Wire, Error));
+            ASSERT_FALSE(Error);
+            Wire.clear();
+        }
+        const std::array<std::byte, 1> Payload{std::byte{0x41}};
+        EXPECT_EQ(Server.SubmitData(*Opened, Payload, false), H2::SubmitDataStatus::Blocked);
+        ASSERT_TRUE(FeedWindowUpdate(Server, static_cast<std::uint32_t>(*Opened), 1));
+        EXPECT_EQ(Server.SubmitData(*Opened, Payload, false), H2::SubmitDataStatus::Accepted);
+    }
+
+    TEST(H2Backpressure, WritableBytesReportsPartialWindowAndClosure)
+    {
+        Net::io_context IoContext;
+        H2::Session Session(IoContext.get_executor(), false);
+        const auto Opened = Session.OpenStream({}, false);
+        ASSERT_TRUE(Opened);
+        const std::vector<std::byte> Payload(49152, std::byte{0x41});
+        ASSERT_EQ(Session.SubmitData(*Opened, Payload, false), H2::SubmitDataStatus::Accepted);
+        EXPECT_EQ(Session.WritableBytes(*Opened), 16383U);
+        EXPECT_EQ(Session.WritableBytes(*Opened + 2), 0U);
+        const std::vector<std::byte> Remaining(16383, std::byte{0x42});
+        ASSERT_EQ(Session.SubmitData(*Opened, Remaining, false), H2::SubmitDataStatus::Accepted);
+        EXPECT_EQ(Session.WritableBytes(*Opened), 0U);
+        Session.CloseWrites();
+        EXPECT_EQ(Session.WritableBytes(*Opened), 0U);
     }
 
     auto StreamWindowUpdateScenario(Net::io_context &IoContext, bool &Completed)
@@ -495,5 +637,148 @@ namespace
         IoContext.run();
         EXPECT_FALSE(Exception);
         EXPECT_TRUE(Completed);
+    }
+
+    TEST(H2Backpressure, CollectOwnsFrameAndPreservesExistingOutputOrder)
+    {
+        Net::io_context IoContext;
+        H2::Detail::ConnectionState Connection(IoContext.get_executor(), true);
+        std::array<std::byte, 3> Payload{std::byte{1}, std::byte{2}, std::byte{3}};
+        const auto First = H2::Detail::BuildFrame({H2::Detail::FrameType::Data, 0, 1, Payload});
+        Connection.QueueFrame({H2::Detail::FrameType::Data, 0, 1, Payload});
+        EXPECT_EQ(Connection.PendingOutputBytes(), First.size());
+        Payload[0] = std::byte{9};
+        std::vector<std::byte> Output;
+        ASSERT_TRUE(Connection.Collect(Output));
+        EXPECT_EQ(Output, First);
+        EXPECT_EQ(Connection.PendingOutputBytes(), 0U);
+        EXPECT_FALSE(Connection.Collect(Output));
+
+        Connection.QueueFrame({H2::Detail::FrameType::Data, 0, 1, Payload});
+        Connection.QueueFrame({H2::Detail::FrameType::Data, H2::Detail::FlagEndStream, 1, Payload});
+        const auto Second = H2::Detail::BuildFrame({H2::Detail::FrameType::Data, 0, 1, Payload});
+        const auto Third = H2::Detail::BuildFrame(
+            {H2::Detail::FrameType::Data, H2::Detail::FlagEndStream, 1, Payload});
+        EXPECT_EQ(Connection.PendingOutputBytes(), Second.size() + Third.size());
+        ASSERT_TRUE(Connection.Collect(Output));
+        auto Expected = First;
+        Expected.insert(Expected.end(), Second.begin(), Second.end());
+        Expected.insert(Expected.end(), Third.begin(), Third.end());
+        EXPECT_EQ(Output, Expected);
+        EXPECT_EQ(Connection.PendingOutputBytes(), 0U);
+        EXPECT_FALSE(Connection.Collect(Output));
+    }
+
+    TEST(H2Backpressure, PendingControlBytesExcludeDataAndRetireWithFrames)
+    {
+        Net::io_context IoContext;
+        H2::Detail::ConnectionState Connection(IoContext.get_executor(), true);
+        const std::vector<std::byte> Data(16384, std::byte{0x41});
+        const std::array<std::byte, 8> Opaque{};
+        Connection.QueueFrame({H2::Detail::FrameType::Data, 0, 1, Data});
+        Connection.QueueFrame({H2::Detail::FrameType::Ping, 0, 0, Opaque});
+        EXPECT_EQ(Connection.PendingControlBytes(), H2::Detail::FrameHeaderSize + Opaque.size());
+        EXPECT_EQ(Connection.PendingOutputBytes(),
+            2U * H2::Detail::FrameHeaderSize + Data.size() + Opaque.size());
+        std::vector<std::byte> Output;
+        ASSERT_TRUE(Connection.Collect(Output));
+        EXPECT_EQ(Connection.PendingControlBytes(), 0U);
+        EXPECT_EQ(Connection.PendingOutputBytes(), 0U);
+    }
+
+    TEST(H2Backpressure, CoalescedAndFragmentedControlFramesPreserveOrder)
+    {
+        Net::io_context IoContext;
+        H2::Session Client(IoContext.get_executor(), false);
+        H2::Session Server(IoContext.get_executor(), true);
+        Client.SendSettings();
+        for (std::size_t Index = 0; Index < 128U; ++Index)
+        {
+            std::array<std::byte, 8> Opaque{};
+            Opaque[0] = static_cast<std::byte>(Index);
+            Client.SendPing(Opaque);
+        }
+        std::vector<std::byte> Wire;
+        ASSERT_TRUE(Client.Collect(Wire));
+        ASSERT_GT(Wire.size(), 10U);
+        const auto Bytes = std::span<const std::byte>(Wire);
+        std::error_code Error;
+        EXPECT_TRUE(Server.Feed(Bytes.first(7U), Error));
+        EXPECT_FALSE(Error);
+        EXPECT_TRUE(Server.Feed(Bytes.subspan(7U, Bytes.size() - 10U), Error));
+        EXPECT_FALSE(Error);
+        std::vector<std::byte> Replies;
+        ASSERT_TRUE(Server.Collect(Replies));
+        EXPECT_TRUE(Server.Feed(Bytes.last(3U), Error));
+        EXPECT_FALSE(Error);
+        ASSERT_TRUE(Server.Collect(Replies));
+        std::size_t Offset = 0U;
+        std::size_t Count = 0U;
+        while (Offset < Replies.size())
+        {
+            const auto Remaining = std::span<const std::byte>(Replies).subspan(Offset);
+            const auto Header = H2::Detail::ParseFrameHeader(Remaining);
+            ASSERT_TRUE(Header);
+            ASSERT_LE(H2::Detail::FrameHeaderSize + Header->Length, Remaining.size());
+            if (Header->Type == H2::Detail::FrameType::Ping)
+            {
+                EXPECT_EQ(Header->Flags, H2::Detail::FlagAck);
+                ASSERT_EQ(Header->Length, 8U);
+                EXPECT_EQ(Remaining[H2::Detail::FrameHeaderSize], static_cast<std::byte>(Count));
+                ++Count;
+            }
+            Offset += H2::Detail::FrameHeaderSize + Header->Length;
+        }
+        EXPECT_EQ(Count, 128U);
+    }
+
+    TEST(H2Backpressure, ConnectionWindowUpdateWakesManyWaitingStreams)
+    {
+        Net::io_context IoContext;
+        auto Session = std::make_shared<H2::Session>(IoContext.get_executor(), false);
+        const auto Occupied = Session->OpenStream({}, false);
+        ASSERT_TRUE(Occupied);
+        std::array<std::int32_t, 128> Streams{};
+        for (auto &Stream : Streams)
+        {
+            const auto Opened = Session->OpenStream({}, false);
+            ASSERT_TRUE(Opened);
+            Stream = *Opened;
+        }
+        const std::vector<std::byte> Payload(65535U, std::byte{0x3a});
+        ASSERT_EQ(Session->SubmitData(*Occupied, Payload, false), H2::SubmitDataStatus::Accepted);
+        using Result = std::expected<void, Prism::Fault::Failure>;
+        std::array<std::optional<Result>, 128> Results;
+        std::array<std::exception_ptr, 128> Exceptions;
+        std::size_t Completed = 0U;
+        bool TimedOut = false;
+        Net::steady_timer Watchdog(IoContext);
+        Watchdog.expires_after(std::chrono::seconds(5));
+        Watchdog.async_wait([&](const boost::system::error_code &Error)
+            { if (!Error) { TimedOut = true; Session->CloseWrites(); } });
+        for (std::size_t Index = 0; Index < Streams.size(); ++Index)
+        {
+            Net::co_spawn(IoContext, Session->AwaitWritable(Streams[Index], 1U),
+                [&, Index](std::exception_ptr Error, Result Value)
+                {
+                    Exceptions[Index] = std::move(Error);
+                    Results[Index].emplace(std::move(Value));
+                    if (++Completed == Streams.size()) (void)Watchdog.cancel();
+                });
+        }
+        Net::post(IoContext, [&]
+        {
+            EXPECT_EQ(Completed, 0U);
+            EXPECT_TRUE(FeedWindowUpdate(*Session, 0U, 1U));
+        });
+        IoContext.run();
+        EXPECT_FALSE(TimedOut);
+        EXPECT_EQ(Completed, Streams.size());
+        for (std::size_t Index = 0; Index < Streams.size(); ++Index)
+        {
+            EXPECT_FALSE(Exceptions[Index]);
+            ASSERT_TRUE(Results[Index]);
+            EXPECT_TRUE(*Results[Index]);
+        }
     }
 }

@@ -30,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Prism::Application::Startup::GenerationPhase
 {
@@ -49,7 +50,7 @@ namespace Prism::Application::Startup::GenerationPhase
     {
         Configuration::SharedConfigurationGeneration Generation;
         AccountCatalog Accounts;
-        Net::ip::tcp::endpoint Endpoint;
+        std::vector<Net::ip::tcp::endpoint> Endpoints;
         std::optional<Net::ip::udp::endpoint> UdpEndpoint;
         std::optional<Net::ip::tcp::endpoint> OperationsEndpoint;
         std::optional<Prism::Diagnose::LogLevel> ConfiguredLogLevel;
@@ -151,21 +152,24 @@ namespace Prism::Application::Startup::GenerationPhase
     /** @brief 校验监听地址、日志和控制入口；仅探测 TCP bind，不启动协程。 */
     [[nodiscard]] inline auto BuildEntrypoints(Result& Phase) -> std::expected<void, StartupError>
     {
-        const auto Endpoint =
-            BoundaryStartup::MakeEndpoint(Phase.Generation->Configuration().Listeners.Tcp.front());
-        if (!Endpoint)
+        const auto& TcpConfigurations = Phase.Generation->Configuration().Listeners.Tcp;
+        std::vector<Net::ip::tcp::endpoint> Endpoints;
+        Endpoints.reserve(TcpConfigurations.size());
+        for (std::size_t Index = 0; Index < TcpConfigurations.size(); ++Index)
         {
-            return std::unexpected(Endpoint.error());
-        }
-        if (const auto Credentials =
-                ConfigurationStartup::ValidateSampleCredentials(Phase.Generation->Configuration(), *Endpoint);
-            !Credentials)
-        {
-            return std::unexpected(Credentials.error());
-        }
-        if (const auto Available = BoundaryStartup::CheckBindAvailable(*Endpoint); !Available)
-        {
-            return std::unexpected(Available.error());
+            const auto Endpoint = BoundaryStartup::MakeEndpoint(TcpConfigurations[Index], Index);
+            if (!Endpoint) return std::unexpected(Endpoint.error());
+            if (const auto Credentials = ConfigurationStartup::ValidateSampleCredentials(
+                    Phase.Generation->Configuration(), *Endpoint); !Credentials)
+            {
+                return std::unexpected(Credentials.error());
+            }
+            if (const auto Available = BoundaryStartup::CheckBindAvailable(*Endpoint, Index);
+                !Available)
+            {
+                return std::unexpected(Available.error());
+            }
+            Endpoints.push_back(*Endpoint);
         }
 
         std::optional<Net::ip::udp::endpoint> UdpEndpoint;
@@ -217,7 +221,7 @@ namespace Prism::Application::Startup::GenerationPhase
                 "Logging.RenderMode", "unsupported Prism logging render mode"));
         }
 
-        Phase.Endpoint = *Endpoint;
+        Phase.Endpoints = std::move(Endpoints);
         Phase.UdpEndpoint = std::move(UdpEndpoint);
         Phase.OperationsEndpoint = std::move(OperationsEndpoint);
         Phase.ConfiguredLogLevel = *ConfiguredLogLevel;

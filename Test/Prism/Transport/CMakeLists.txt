@@ -22,6 +22,7 @@ target_link_libraries(TestPsmTransport PRIVATE PrismFoundation PrismTransport Pr
 AddPrismTest(Decorators/PadTransportTest.cpp)
 AddPrismTest(Decorators/PreviewTransportTest.cpp)
 AddPrismTest(Decorators/EncryptedTest.cpp EncryptedDecoratorTest)
+AddPrismTest(Decorators/WriterTest.cpp)
 AddPrismTest(Core/ConnectorTest.cpp)
 AddPrismTest(Reliable/TransportTest.cpp ReliableTransportTest)
 AddPrismTest(Unreliable/TransportTest.cpp UnreliableTransportTest)
@@ -33,6 +34,7 @@ target_sources(PreviewTransportTest PRIVATE Core/DecoratorSupport.hpp Decorators
 target_link_libraries(EncryptedDecoratorTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismTestSupport)
 target_sources(EncryptedDecoratorTest PRIVATE Core/DecoratorSupport.hpp)
+target_link_libraries(WriterTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_link_libraries(ConnectorTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_sources(ConnectorTest PRIVATE Core/DecoratorSupport.hpp)
 target_link_libraries(ReliableTransportTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)

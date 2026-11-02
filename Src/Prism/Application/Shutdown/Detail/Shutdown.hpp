@@ -14,6 +14,7 @@
 #include <Prism/Application/Shutdown/Detail/Types.hpp>
 #include <Prism/Application/Startup/Detail/Errors.hpp>
 #include <Prism/Application/Storage/Detail/Lifecycle.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Runtime/WorkerGroup.hpp>
 
 #include <boost/asio/bind_executor.hpp>
@@ -40,6 +41,40 @@ namespace Prism::Application::Shutdown
     inline auto ScheduleShutdown(const std::shared_ptr<Application::RuntimeState>& State) noexcept -> void;
     inline auto ArmDiagnoseFlush(const std::shared_ptr<Application::RuntimeState>& State) -> void;
     inline auto ArmStatisticsFlush(const std::shared_ptr<Application::RuntimeState>& State) -> void;
+    inline auto ArmMemoryMaintenance(const std::shared_ptr<Application::RuntimeState>& State) -> void;
+
+    /** @brief 控制 executor 定期回收空闲块；停止或取消时不延长应用生命周期。 */
+    inline auto OnMemoryMaintenance(const std::weak_ptr<Application::RuntimeState>& Weak,
+        const boost::system::error_code Error) noexcept -> void
+    {
+        if (Error)
+            return;
+        const auto State = Weak.lock();
+        if (!State)
+            return;
+        if (State->StopRequested.load(std::memory_order_acquire))
+            return;
+        const auto HasBytePool = State->Services && State->Services->Bytes;
+        if (HasBytePool)
+            State->Services->Bytes->ReclaimIdle();
+        try
+        {
+            if (State->Process) State->Process->Workers().RequestReclaimIdle();
+            ArmMemoryMaintenance(State);
+        }
+        catch (...)
+        {
+            State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    inline auto ArmMemoryMaintenance(const std::shared_ptr<Application::RuntimeState>& State) -> void
+    {
+        State->MemoryMaintenanceTimer.expires_after(std::chrono::seconds{1});
+        const auto Weak = std::weak_ptr<Application::RuntimeState>(State);
+        State->MemoryMaintenanceTimer.async_wait(
+            [Weak](const boost::system::error_code Error) { OnMemoryMaintenance(Weak, Error); });
+    }
 
     inline auto CompleteGenerationReaper(
         const std::weak_ptr<Application::RuntimeState> &Weak,

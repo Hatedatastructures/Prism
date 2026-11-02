@@ -36,6 +36,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace Prism::Application::Shutdown
 {
@@ -54,11 +55,44 @@ namespace Prism::Application::Shutdown
         co_return ShutdownOutcome{};
     }
 
-    /** @brief 按值保留 TCP listener 并返回原始 typed shutdown result。 */
-    [[nodiscard]] inline auto DrainListener(
-        std::unique_ptr<Prism::Runtime::TcpListener> Owner) -> Net::awaitable<ShutdownOutcome>
+    /** @brief 依次关闭所有 accept loop，再排空共享 TCP Registry、quota 与 task root。 */
+    [[nodiscard]] inline auto DrainTcpListeners(
+        std::vector<std::unique_ptr<Prism::Runtime::TcpListener>> Owners,
+        std::shared_ptr<Prism::Runtime::TcpListenerResources> Resources)
+        -> Net::awaitable<ShutdownOutcome>
     {
-        co_return co_await Owner->Shutdown();
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        std::optional<Prism::Fault::Failure> FirstFailure;
+        if (Resources)
+        {
+            Resources->BeginShutdown();
+        }
+        for (auto& Owner : Owners)
+        {
+            if (!Owner)
+            {
+                continue;
+            }
+            const auto Result = co_await Owner->Shutdown();
+            if (!Result && !FirstFailure)
+            {
+                FirstFailure = Result.error();
+            }
+        }
+        if (Resources)
+        {
+            const auto Result = co_await Resources->Shutdown();
+            if (!Result && !FirstFailure)
+            {
+                FirstFailure = Result.error();
+            }
+        }
+        if (FirstFailure)
+        {
+            co_return std::unexpected(*FirstFailure);
+        }
+        co_return ShutdownOutcome{};
     }
 
     /** @brief 按值保留 provider catalog 并屏蔽 shutdown timeout 取消，直至真实 drain 完成。 */
@@ -144,12 +178,22 @@ namespace Prism::Application::Shutdown
         {
             State->ProviderBindings->Close();
         }
-        if (State->Listener)
+        if (!State->Listeners.empty() || State->TcpResources)
         {
-            State->Listener->Stop();
-            State->Listener->Registry().BeginShutdown();
-            auto DrainOwner = std::move(State->Listener);
-            auto Operation = DrainListener(std::move(DrainOwner));
+            for (auto& Listener : State->Listeners)
+            {
+                if (Listener)
+                {
+                    Listener->Stop();
+                }
+            }
+            if (State->TcpResources)
+            {
+                State->TcpResources->BeginShutdown();
+            }
+            auto DrainOwners = std::move(State->Listeners);
+            auto Resources = std::move(State->TcpResources);
+            auto Operation = DrainTcpListeners(std::move(DrainOwners), std::move(Resources));
             const auto Result = co_await ShutdownOperation::Await(
                 ShutdownOperation::Request{State, Deadline, std::move(Operation)});
             if (!Result.Completed || !Result.Outcome)

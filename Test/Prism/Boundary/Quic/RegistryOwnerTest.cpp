@@ -168,7 +168,7 @@ namespace
     {
         Registry::Options Options;
         Options.AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{4096U, 65536U});
+            Prism::Boundary::QuicAdmissionBudgetLimits{4096U});
         return Options;
     }
 }

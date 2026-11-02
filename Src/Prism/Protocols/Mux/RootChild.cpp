@@ -5,6 +5,7 @@
 #include <Prism/Contract/Ingress/StreamCatalog.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
+#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Protocols/Mux/Detail/RootChildOwner.hpp>
@@ -151,22 +152,45 @@ namespace Prism::Mux::Detail
             co_await RejectChild(Child);
             co_return Prism::Network::Relay::Result{.Failure = RequestRead.error()};
         }
-        const auto &Request = RequestRead->Request;
+        const auto& Request = RequestRead->Request;
         if (Request.Udp || Request.PacketAddress || Request.Target.Host.Empty())
-        { co_await RejectChild(Child); co_return Prism::Network::Relay::Result{.Failure = {Code::NotSupported}}; }
+        {
+            co_await RejectChild(Child);
+            co_return Prism::Network::Relay::Result{.Failure = {Code::NotSupported}};
+        }
         Child->Target = Request.Target;
-        if (Child->Root->Stopping.load()) co_return Prism::Network::Relay::Result{.Failure = {Code::Canceled}};
+        if (Child->Root->Stopping.load())
+            co_return Prism::Network::Relay::Result{.Failure = {Code::Canceled}};
         if (!Child->Root->Options.Services.Egress)
-        { co_await RejectChild(Child); co_return Prism::Network::Relay::Result{.Failure = {Code::NotSupported}}; }
+        {
+            co_await RejectChild(Child);
+            co_return Prism::Network::Relay::Result{.Failure = {Code::NotSupported}};
+        }
+        if (Child->Root->SelectedWire == Mode::H2Mux)
+        {
+            (void)Prism::Diagnose::Trace(Child->Root->Metadata.Trace, "H2MuxChildDialStarted Stream={}",
+                Child->Identity.StreamId.Value());
+        }
         auto Dialed = co_await Child->Root->Options.Services.Egress->Connect(Child->Target);
         if (!Dialed)
-        { co_await RejectChild(Child); co_return Prism::Network::Relay::Result{.Failure = Dialed.error()}; }
+        {
+            co_await RejectChild(Child);
+            co_return Prism::Network::Relay::Result{.Failure = Dialed.error()};
+        }
         Child->Outbound = std::move(*Dialed);
-        Child->Inbound = std::make_shared<Prism::Mux::SingMux::ServerStream>(
-            Child->Inbound, Child->Target, RequestRead->Terminal);
+        Child->Inbound = std::make_shared<Prism::Mux::SingMux::ServerStream>(Child->Inbound, Child->Target,
+            RequestRead->Terminal);
         const auto& Services = Child->Root->Options.Services;
-        co_return co_await Prism::Network::Relay::Run(
-            {Child->Inbound, Child->Outbound, Services.BufferSize, Services.IdleTimeout, Observation, Services.Bytes});
+        auto Result = co_await Prism::Network::Relay::Run({Child->Inbound, Child->Outbound,
+            Services.BufferSize, Services.IdleTimeout, Observation, Services.Bytes});
+        (void)Prism::Diagnose::Trace(Child->Root->Metadata.Trace,
+            "MuxChildRelayCompleted Stream={} UploadBytes={} DownloadBytes={} FaultCode={} UploadFault={} "
+            "DownloadFault={}",
+            Child->Identity.StreamId.Value(), Result.Total[0], Result.Total[1],
+            static_cast<unsigned>(Result.Failure.Code),
+            static_cast<unsigned>(Result.DirectionFailure[0].Code),
+            static_cast<unsigned>(Result.DirectionFailure[1].Code));
+        co_return Result;
     }
 
     struct ChildCompletion final
@@ -179,7 +203,7 @@ namespace Prism::Mux::Detail
         Prism::Foundation::TrafficObservation Observation;
         std::exception_ptr Failure;
         Prism::Fault::Failure FinishFailure;
-        bool FinishDrained{false};
+        bool FinishCompleted{false};
     };
     inline auto CompleteChild(ChildCompletion Completion) -> Net::awaitable<void>;
 
@@ -239,17 +263,21 @@ namespace Prism::Mux::Detail
     /**
      * @brief 排空同一child完成帧的协议终止阶段并保留首因。
      * @details Completion由等待本函数的完成协程保活，执行于同一root executor；
-     *          只在真实Finish回执成功时记录完成，不释放child或配额。
+     *          成功、失败或异常都表示Finish awaitable已退栈，错误单独保留。
      */
     inline auto DrainChildFinish(ChildCompletion &Completion) -> Net::awaitable<void>
     {
         const auto Child = Completion.Child;
-        if (!Child->Finish) co_return;
+        if (!Child->Finish)
+        {
+            Completion.FinishCompleted = true;
+            co_return;
+        }
         try
         {
             const auto Finished = co_await Child->Finish();
-            if (Finished) Completion.FinishDrained = true;
-            else
+            Completion.FinishCompleted = true;
+            if (!Finished)
             {
                 Completion.FinishFailure = Finished.error();
                 if (!Completion.Result.Failure.Failed())
@@ -258,6 +286,7 @@ namespace Prism::Mux::Detail
         }
         catch (...)
         {
+            Completion.FinishCompleted = true;
             Completion.FinishFailure = ControlFailureFromException(std::current_exception());
             if (!Completion.Failure)
             {
@@ -357,6 +386,7 @@ namespace Prism::Mux::Detail
     enum class ChildRetirementKind : std::uint8_t
     {
         None,
+        Completed,
         Normal,
         Canceled
     };
@@ -372,28 +402,23 @@ namespace Prism::Mux::Detail
         {
             return !Value.Failed() || Value.Code == Prism::Fault::Code::Canceled;
         };
-        const auto ExceptionFailure = Completion.Failure
-            ? ControlFailureFromException(Completion.Failure) : Prism::Fault::Failure{};
-        Prism::Fault::Failure ControlFailure;
-        if (Completion.Child->ControlFailure)
-            ControlFailure = Completion.Child->ControlFailure->Load();
-        const bool Terminated = Completion.FinishDrained ||
-            Completion.FinishFailure.Code == Prism::Fault::Code::Canceled;
-        const bool Retired = ActivityDrain.Retired && Terminated &&
-            IsClearOrCanceled(Completion.FinishFailure) &&
-            IsClearOrCanceled(Result.Failure) &&
+        const bool PhysicalRetirement = ActivityDrain.Retired && Completion.FinishCompleted;
+        if (!PhysicalRetirement) return ChildRetirementKind::None;
+        const bool RelayCompleted = IsClearOrCanceled(Result.Failure) &&
             IsClearOrCanceled(Result.DirectionFailure[0]) &&
-            IsClearOrCanceled(Result.DirectionFailure[1]) &&
-            IsClearOrCanceled(ControlFailure) && IsClearOrCanceled(ExceptionFailure) &&
-            IsClearOrCanceled(ActivityDrain.Failure);
-        if (!Retired) return ChildRetirementKind::None;
-        if (Completion.Child->NormalCloseCancellation.load(std::memory_order_acquire) &&
-            Root->IsClosingNormally())
-            return ChildRetirementKind::Normal;
-        if (Completion.Child->ExplicitCancellation.load(std::memory_order_acquire) ||
-            Root->IsExplicitlyCanceled())
-            return ChildRetirementKind::Canceled;
-        return ChildRetirementKind::None;
+            IsClearOrCanceled(Result.DirectionFailure[1]);
+        const bool IsNormalCloseRequested =
+            Completion.Child->NormalCloseCancellation.load(std::memory_order_acquire) &&
+            Root->IsClosingNormally();
+        const bool IsExplicitCancellationRequested =
+            Completion.Child->ExplicitCancellation.load(std::memory_order_acquire) ||
+            Root->IsExplicitlyCanceled();
+        if (RelayCompleted)
+        {
+            if (IsNormalCloseRequested) return ChildRetirementKind::Normal;
+            if (IsExplicitCancellationRequested) return ChildRetirementKind::Canceled;
+        }
+        return ChildRetirementKind::Completed;
     }
 
     inline auto RecordChildRetirementFailure(
@@ -401,17 +426,25 @@ namespace Prism::Mux::Detail
         const ChildCompletion &Completion,
         const ChildActivityDrainReceipt &ActivityDrain) -> void
     {
-        if (Completion.FinishFailure.Failed())
+        if (Completion.FinishFailure.Failed() &&
+            !Root->IsExpectedRetirementCancellation(
+                Completion.FinishFailure, ActivityDrain.Retired))
             Root->RecordTerminalFailure(Completion.FinishFailure);
-        if (ActivityDrain.Failure.Failed())
+        if (ActivityDrain.Failure.Failed() &&
+            !Root->IsExpectedRetirementCancellation(
+                ActivityDrain.Failure, ActivityDrain.Retired))
             Root->RecordTerminalFailure(ActivityDrain.Failure);
         if (Completion.Failure)
-            Root->RecordTerminalFailure(
-                ControlFailureFromException(Completion.Failure));
+        {
+            const auto Failure = ControlFailureFromException(Completion.Failure);
+            if (!Root->IsExpectedRetirementCancellation(Failure, ActivityDrain.Retired))
+                Root->RecordTerminalFailure(Failure);
+        }
         if (Completion.Child->ControlFailure)
         {
             const auto ControlFailure = Completion.Child->ControlFailure->Load();
-            if (ControlFailure.Failed())
+            if (ControlFailure.Failed() &&
+                !Root->IsExpectedRetirementCancellation(ControlFailure, ActivityDrain.Retired))
                 Root->RecordTerminalFailure(ControlFailure);
         }
     }
@@ -423,7 +456,6 @@ namespace Prism::Mux::Detail
         auto &Result = Completion.Result;
         auto &Failure = Completion.Failure;
         auto &Observation = Completion.Observation;
-        auto &FinishDrained = Completion.FinishDrained;
         try
         {
             co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -437,7 +469,6 @@ namespace Prism::Mux::Detail
         }
         co_await CloseChildTransports(Completion);
         const auto ActivityDrain = co_await DrainChildActivities(Child);
-        const bool ActivitiesRetired = ActivityDrain.Retired;
         Prism::Fault::Failure ControlFailure;
         if (Child->ControlFailure)
         {
@@ -459,6 +490,18 @@ namespace Prism::Mux::Detail
         const auto Retirement = ClassifyChildRetirement(Completion, ActivityDrain);
         const bool NormalCloseRetired = Retirement == ChildRetirementKind::Normal;
         const bool CancellationRetired = Retirement == ChildRetirementKind::Canceled;
+        const bool ChildRetired = Retirement != ChildRetirementKind::None;
+        if (Root->SelectedWire == Mode::H2Mux)
+        {
+            (void)Prism::Diagnose::Trace(Root->Metadata.Trace,
+                "H2MuxChildRetirement Stream={} ActivityRetired={} FinishCompleted={} SlotHeld={} Retired={} "
+                "RelayFault={} FinishFault={} ActivityFault={}",
+                Child->Identity.StreamId.Value(), ActivityDrain.Retired, Completion.FinishCompleted,
+                Child->RetirementSlot.has_value(), ChildRetired, static_cast<unsigned>(Result.Failure.Code),
+                static_cast<unsigned>(Completion.FinishFailure.Code),
+                static_cast<unsigned>(ActivityDrain.Failure.Code));
+        }
+        RecordChildRetirementFailure(Root, Completion, ActivityDrain);
         if (NormalCloseRetired)
         {
             Result = {};
@@ -471,14 +514,7 @@ namespace Prism::Mux::Detail
             if (CancellationRetired &&
                 ExceptionFailure.Code == Prism::Fault::Code::Canceled)
                 Failure = nullptr;
-            RecordChildRetirementFailure(Root, Completion, ActivityDrain);
         }
-        const bool ChildRetired =
-            (FinishDrained || NormalCloseRetired || CancellationRetired) &&
-            ActivitiesRetired &&
-            (NormalCloseRetired || CancellationRetired ||
-                (!Result.DirectionFailure[0].Failed() && !Result.DirectionFailure[1].Failed()));
-        UpdateChildStreamCatalog(Child, ChildRetired);
         Observation.Complete();
         try
         {
@@ -496,6 +532,8 @@ namespace Prism::Mux::Detail
             (void)Retired;
         }
         Root->StreamResetOwners.erase(Child->Identity.TaskId.Value());
+        if (ChildRetired) Child->Retired.store(true, std::memory_order_release);
+        UpdateChildStreamCatalog(Child, ChildRetired);
         if (Child->RetirementSlot)
         {
             const auto Slot = *Child->RetirementSlot;
@@ -607,6 +645,7 @@ namespace Prism::Mux::Detail
                 Receipt.Retired = false;
                 continue;
             }
+            Child->Retired.store(true, std::memory_order_release);
             if (Root->StreamCatalogOwner && Root->StreamCatalogOwner->IsAvailable())
             {
                 const Prism::Contract::Ingress::StreamIdentity Identity{
@@ -650,6 +689,12 @@ namespace Prism::Mux::Detail
         const auto RetirementSlot = Root->ReserveChildRetirementSlot();
         if (RetirementSlot) Child->RetirementSlot = *RetirementSlot;
         else Child->Admitted = false;
+        if (Root->SelectedWire == Mode::H2Mux)
+        {
+            (void)Prism::Diagnose::Trace(Root->Metadata.Trace,
+                "H2MuxChildSlotReserved Stream={} Available={}", Child->Identity.StreamId.Value(),
+                RetirementSlot.has_value());
+        }
         if (!Child->ControlFailure)
         {
             Child->ControlFailure = std::make_shared<Prism::Fault::FailureState>();
@@ -668,6 +713,12 @@ namespace Prism::Mux::Detail
         const auto Task = Root->Children->SpawnTracked(std::move(Request), RunChild(Child));
         if (!Task)
         {
+            if (Root->SelectedWire == Mode::H2Mux)
+            {
+                (void)Prism::Diagnose::Trace(Root->Metadata.Trace,
+                    "H2MuxChildTaskRejected Stream={} FaultCode={}", Child->Identity.StreamId.Value(),
+                    static_cast<unsigned>(Task.error().Code));
+            }
             if (Root->StreamCatalogOwner) Root->StreamCatalogOwner->Disable();
             Child->Cancel();
             if (Child->RetirementSlot)
@@ -721,6 +772,9 @@ namespace Prism::Mux::Detail
                 Prism::Contract::Ingress::StreamResetBinding{ResetOwner});
             if (!Registered)
             {
+                (void)Prism::Diagnose::Trace(Root->Metadata.Trace,
+                    "H2MuxChildCatalogRejected Stream={} FaultCode={}", Child->Identity.StreamId.Value(),
+                    static_cast<unsigned>(Registered.error().Code));
                 Root->StreamCatalogOwner->Disable();
                 if (Child->StartGate) Child->StartGate->close();
                 Child->Cancel();

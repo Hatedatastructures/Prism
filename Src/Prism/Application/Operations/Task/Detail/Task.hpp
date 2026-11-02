@@ -87,14 +87,14 @@ namespace Prism::Application::OperationsTask
         const TaskOwnerScope &Scope) noexcept -> Prism::Runtime::Worker *
     {
         const auto &Identity = Scope.Identity;
-        if (!State || !State->Process || !State->Listener ||
+        if (!State || !State->Process || State->Listeners.empty() ||
             Scope.Process != State->Process->Id() || !Identity.TaskId ||
             !Identity.Generation || !Identity.WorkerId || !Identity.SessionId)
         {
             return nullptr;
         }
         Prism::Runtime::SessionInfo Parent;
-        if (!State->Listener->Registry().Find(Identity.SessionId.Value(), Parent) ||
+        if (!State->Listeners.front()->Registry().Find(Identity.SessionId.Value(), Parent) ||
             Parent.Worker != Identity.WorkerId || Parent.Generation != Identity.Generation)
         {
             return nullptr;
@@ -112,14 +112,14 @@ namespace Prism::Application::OperationsTask
         const std::shared_ptr<RuntimeState> &State,
         const TaskSessionScope &Scope) noexcept -> Prism::Runtime::Worker *
     {
-        if (!State || !State->Process || !State->Listener ||
+        if (!State || !State->Process || State->Listeners.empty() ||
             Scope.Process != State->Process->Id() || !Scope.Generation ||
             !Scope.Worker || !Scope.Session)
         {
             return nullptr;
         }
         Prism::Runtime::SessionInfo Parent;
-        if (!State->Listener->Registry().Find(Scope.Session.Value(), Parent) ||
+        if (!State->Listeners.front()->Registry().Find(Scope.Session.Value(), Parent) ||
             Parent.Worker != Scope.Worker || Parent.Generation != Scope.Generation)
         {
             return nullptr;

@@ -74,11 +74,15 @@ namespace Prism::Mux::H2Mux
         Net::experimental::channel<void(boost::system::error_code)> RunCompletionNotify;
         std::atomic<bool> NotifyPending{false};
         std::atomic<bool> RetirementPending{false};
+        std::atomic<bool> StreamRetirementPending{false};
+        std::atomic<bool> ReceiveFlushPending{false};
         std::atomic<bool> StreamDrainPending{false};
         /** @brief 当前有 owner 正在等待 accept；终态到达时已排队流必须交付给它。 */
         std::atomic<std::size_t> AcceptWaiters{0};
         std::shared_ptr<DrainChannel> DrainGate;
         std::shared_ptr<FlushChannel> FlushGate;
+        /** @brief 持有写门闩的协程会继续收集待发帧；失败时仍由退休泵处理。 */
+        std::atomic<bool> FlushInProgress{false};
         std::deque<std::shared_ptr<Http2Stream>> Incoming;
         std::map<std::int32_t, std::shared_ptr<Http2Stream>> Streams;
         std::deque<std::int32_t> DeferredRefusedStreams;
@@ -106,6 +110,7 @@ namespace Prism::Mux::H2Mux
         auto StartRetirementPump() -> std::expected<void, Failure>;
         [[nodiscard]] auto RunRetirementPump() -> Net::awaitable<void>;
         auto QueueRetirement() -> void;
+        auto QueueReceiveFlush() -> void;
         auto NotifyStreamDrain() -> void;
         auto RetireStream(std::int32_t StreamId, const std::shared_ptr<Http2Stream> &Stream) -> void;
         auto RecordFailure(Failure Value) noexcept -> void;

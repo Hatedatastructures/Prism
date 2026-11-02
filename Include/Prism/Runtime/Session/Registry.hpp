@@ -34,6 +34,7 @@ namespace Prism::Runtime
 {
 
     class TcpListener;
+    class TcpListenerResources;
     class SessionRegistryLifecycleTestAccess;
     class SessionRegistryTestAccess;
 
@@ -218,6 +219,7 @@ namespace Prism::Runtime
 
     private:
         friend class TcpListener;
+        friend class TcpListenerResources;
         friend class SessionRegistryLifecycleTestAccess;
         friend class SessionRegistryTestAccess;
 
@@ -226,25 +228,6 @@ namespace Prism::Runtime
 
         static auto Update(const std::shared_ptr<State> &StateValue,
                            Storage::UpdateRequest Request) -> bool;
-
-        template <typename Mutator>
-        void Update(Mutator &&Mutate)
-        {
-            while (true)
-            {
-                auto Current = State_->Records.load(std::memory_order_acquire);
-                auto Next = Storage::CopyActive(*Current);
-                Mutate(*Next);
-                std::shared_ptr<const RecordMap> Published(std::move(Next));
-                if (State_->Records.compare_exchange_weak(Current, Published,
-                                                           std::memory_order_acq_rel,
-                                                           std::memory_order_acquire))
-                {
-                    Storage::TryCompact(State_);
-                    return;
-                }
-            }
-        }
 
         std::shared_ptr<State> State_;
         Detail::SessionRegistryStreamCatalog StreamCatalog_;

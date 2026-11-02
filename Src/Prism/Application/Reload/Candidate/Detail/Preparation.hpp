@@ -338,13 +338,19 @@ namespace Prism::Application::ReloadGenerationPreparation
             ConfigurationValue, *Request.Generation, Request.Accounts,
             Request.Network.Session->NativeTls, Request.Network.Session->Dial,
             Prepared.Bindings.get(), UdpOptions, StreamServices};
-        const auto Profile = ProtocolProfile::MakeTcpProfile(Context);
-        if (!Profile)
+        const auto Profiles = ProtocolProfile::MakeTcpProfiles(Context);
+        if (!Profiles)
         {
-            return std::unexpected(FailureForStartup(Profile.error()));
+            return std::unexpected(FailureForStartup(Profiles.error()));
         }
-        Request.Network.Session->Profile = Profile->Profile;
-        Request.Network.Session->ResolveCandidate = Profile->Resolver;
+        Request.Network.Session->ListenerProfiles = *Profiles;
+        const auto Primary = (*Profiles)->Entries.find(ConfigurationValue.Listeners.Tcp.front().Id);
+        if (Primary == (*Profiles)->Entries.end())
+        {
+            return std::unexpected(Failure{Prism::Fault::Code::ConfigErr});
+        }
+        Request.Network.Session->Profile = Primary->second.Profile;
+        Request.Network.Session->ResolveCandidate = Primary->second.ResolveCandidate;
         const auto WorkerSessions = MakeWorkerSessionServices(
             WorkerSessionServicesPreparation{
                 Request.Network.Session, &Request.State->Process->Workers(),

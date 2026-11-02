@@ -5,6 +5,7 @@
 
 #include <Prism/Protocols/Http1/IngressFactory.hpp>
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/Failure.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include "HttpTestSupport.hpp"
@@ -33,6 +34,30 @@ namespace
     using Prism::Testing::Http11::MakeBytePool;
     using Prism::Testing::Http11::RunMemoryCase;
 
+    class BusyOnceAuthenticator final : public Prism::Authenticator
+    {
+    public:
+        explicit BusyOnceAuthenticator(Prism::SharedAuthenticator Inner) : Inner_(std::move(Inner)) {}
+
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView &Credential) const noexcept
+            -> std::expected<bool, Prism::Fault::Failure> override
+        { return Inner_->InspectCredential(Credential); }
+
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+            -> Prism::AuthenticationResult override
+        {
+            if (Attempts_++ == 0)
+                return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy));
+            return Inner_->Authenticate(Request);
+        }
+
+        [[nodiscard]] auto Attempts() const noexcept -> std::size_t { return Attempts_; }
+
+    private:
+        Prism::SharedAuthenticator Inner_;
+        mutable std::size_t Attempts_{0};
+    };
+
     struct HttpIngressCapture
     {
         Prism::Fault::Failure IngressFailure;
@@ -48,6 +73,7 @@ namespace
         std::shared_ptr<Prism::MemoryStream> Server;
         std::string Request;
         std::shared_ptr<HttpIngressCapture> Capture;
+        Prism::SharedAuthenticator Authenticator;
     };
 
     struct CaptureStreamRequest final
@@ -102,7 +128,10 @@ namespace
     auto RunAuthenticatedHttpIngress(HttpIngressRequest Request)
         -> Net::awaitable<void>
     {
-        auto Authenticator = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{Prism::AccountId{1U}, Prism::Account::Credential::Password("pass"), "user", "user", {}})->Authenticator;
+        auto Authenticator = std::move(Request.Authenticator);
+        if (!Authenticator)
+            Authenticator = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{
+                Prism::AccountId{1U}, Prism::Account::Credential::Password("pass"), "user", "user", {}})->Authenticator;
         Prism::Http11::IngressOptions Config;
         Config.RequireAuth = true;
         Config.Authenticator = Authenticator;
@@ -186,7 +215,8 @@ namespace
         CheckTransmissionClose(co_await CloseTransmission(Transport));
     }
 
-    auto CaptureAuthenticatedHttpIngress(std::string_view Request) -> HttpIngressCapture
+    auto CaptureAuthenticatedHttpIngress(std::string_view Request, Prism::SharedAuthenticator Authenticator = {})
+        -> HttpIngressCapture
     {
         Net::io_context Io;
         const auto Pair = Prism::Testing::Http11::MakeOwnedMemoryPair(Io.get_executor());
@@ -194,10 +224,35 @@ namespace
         auto Server = Pair.Second;
         auto Capture = std::make_shared<HttpIngressCapture>();
         RunMemoryCase(Io, Pair, RunAuthenticatedHttpIngress(HttpIngressRequest{
-            Client, Server, std::string(Request), Capture}));
+            Client, Server, std::string(Request), Capture, std::move(Authenticator)}));
         return *Capture;
     }
 } // namespace
+
+TEST(HttpForwardSecurity, AccountBusyRetriesAndStillRejectsWrongPassword)
+{
+    for (const bool Correct : {true, false})
+    {
+        const auto Directory = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{
+            Prism::AccountId{1U}, Prism::Account::Credential::Password("pass"), "user", "user", {}});
+        auto Authenticator = std::make_shared<BusyOnceAuthenticator>(Directory->Authenticator);
+        const auto Header = Correct ? "Basic dXNlcjpwYXNz" : "Basic dXNlcjpiYWQ=";
+        const auto Request = std::string("GET http://origin.example/ HTTP/1.1\r\n") +
+            "Host: origin.example\r\nProxy-Authorization: " + Header + "\r\n\r\n";
+        const auto Capture = CaptureAuthenticatedHttpIngress(Request, Authenticator);
+        EXPECT_EQ(Authenticator->Attempts(), 2U);
+        if (Correct)
+        {
+            EXPECT_TRUE(Capture.IngressFailure.Succeeded());
+            EXPECT_NE(Capture.Bytes.find("GET / HTTP/1.1"), std::string::npos);
+        }
+        else
+        {
+            EXPECT_EQ(Capture.IngressFailure.Code, Prism::Fault::Code::AuthFailed);
+            EXPECT_NE(Capture.ClientResponse.find("407"), std::string::npos);
+        }
+    }
+}
 
 TEST(HttpForwardSecurity, StripsProxyAndConnectionHeadersFromAuthenticatedAbsoluteForm)
 {

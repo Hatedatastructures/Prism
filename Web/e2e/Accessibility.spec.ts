@@ -30,8 +30,8 @@ test.setTimeout(30_000);
 
 /** @brief 等待当前演示页面标题、加载状态与字体全部就绪。 */
 async function WaitForPageReady(Page: Page): Promise<void> {
-    await expect(Page.locator('main h1')).toBeVisible();
-    await expect(Page.locator('.page-loading')).toHaveCount(0);
+    await expect(Page.locator('#main-content h1')).toBeVisible();
+    await expect(Page.getByText('正在打开页面…', { exact: true })).toHaveCount(0);
     await Page.evaluate(() => document.fonts.ready);
 }
 
@@ -92,7 +92,7 @@ for (const ThemeCase of Themes) {
         await expect(SearchDialog).toHaveCount(0);
 
         const MobileNavigation = page.getByRole('button', { name: '展开或收起导航', exact: true });
-        if ((page.viewportSize()?.width ?? 0) < 768 && await MobileNavigation.isVisible()) {
+        if ((page.viewportSize()?.width ?? 0) < 1024 && await MobileNavigation.isVisible()) {
             await MobileNavigation.click();
             const NavigationDrawer = page.getByRole('dialog', { name: '主导航', exact: true });
             await expect(NavigationDrawer).toBeVisible();

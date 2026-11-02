@@ -28,11 +28,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 namespace Prism::Runtime
 {
 
     namespace Net = boost::asio;
+    struct ListenerRecognitionCatalog;
 
 } // namespace Prism::Runtime
 
@@ -71,7 +73,7 @@ namespace Prism::Runtime
         Prism::Diagnose::ContextState ProcessContext{Prism::Diagnose::ContextState::Empty()};
         /// 原生 TLS context 的共享所有权；为空时仅接受裸 TCP。
         std::shared_ptr<Net::ssl::context> NativeTls{};
-        /// 真正worker块池，共享拥有总容量；每个session不能创建自己的最大预算池。
+        /// Process 创建并共享给所有 Worker 的运行时池；每个 session 不创建局部预算池。
         std::shared_ptr<Prism::Memory::BytePool> Bytes{};
 
         /// 入站 carrier probe 与握手的总时限
@@ -87,6 +89,21 @@ namespace Prism::Runtime
         Prism::Middleware::Builtin::DialMiddleware::DialFn Dial{};
         /// 不可变识别 profile
         Prism::Recognition::SharedProfile Profile{};
+        /// 由 listener ID 选择、并与会话 GenerationPin 同代的识别 Profile/resolver 表。
+        std::shared_ptr<const ListenerRecognitionCatalog> ListenerProfiles{};
+    };
+
+    /** @brief 一个 listener 的识别 Profile 与 winner resolver 成对发布。 */
+    struct ListenerRecognitionBinding final
+    {
+        Prism::Recognition::SharedProfile Profile{};
+        SessionServices::ResolveCandidateFn ResolveCandidate{};
+    };
+
+    /** @brief 不可变 listener 识别绑定表；generation 内所有 worker services 共用。 */
+    struct ListenerRecognitionCatalog final
+    {
+        std::unordered_map<std::string, ListenerRecognitionBinding> Entries;
     };
 
     using SharedSessionServices = std::shared_ptr<SessionServices>;

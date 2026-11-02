@@ -19,7 +19,13 @@ test('账户目录保留选择、详情和撤销确认', async ({ page }, info) 
 
 test('Worker 选择保持完整实例身份和操作确认', async ({ page }) => {
     await page.goto('/workers?source=demo');
-    await expect(page.getByRole('columnheader', { name: '命令失败', exact: true })).toBeVisible();
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+        await expect(page.getByRole('columnheader', { name: '命令失败', exact: true })).toBeVisible();
+    } else {
+        const Worker = page.getByRole('list', { name: 'Worker 列表', exact: true }).getByRole('listitem').first();
+        await Worker.locator('summary').click();
+        await expect(Worker.getByText('命令失败', { exact: true })).toBeVisible();
+    }
     await page.getByRole('button', { name: /worker-02/ }).click();
     await expect(page).toHaveURL(/worker=worker-02/);
     await page.getByRole('button', { name: '查看 Worker 实例身份' }).click();
@@ -32,8 +38,14 @@ test('Worker 选择保持完整实例身份和操作确认', async ({ page }) =>
 
 test('入口、协议、用户组和 Session 展示选中对象的真实范围', async ({ page }) => {
     await page.goto('/ingresses?source=demo');
-    await expect(page.getByRole('columnheader', { name: '配置监听' })).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: '实际绑定' })).toBeVisible();
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+        await expect(page.getByRole('columnheader', { name: '配置监听' })).toBeVisible();
+        await expect(page.getByRole('columnheader', { name: '实际绑定' })).toBeVisible();
+    } else {
+        const Entry = page.getByRole('list', { name: '代理入口记录', exact: true }).getByRole('listitem').first();
+        await expect(Entry.getByText('配置监听地址', { exact: true })).toBeVisible();
+        await expect(Entry.getByText('实际绑定地址', { exact: true })).toBeVisible();
+    }
     await page.getByRole('button', { name: /UDP/ }).click();
     await expect(page.getByText('udp-main', { exact: true }).last()).toBeVisible();
 

@@ -101,8 +101,8 @@ namespace Prism::Runtime::Detail
             SessionState_->Terminal.store(true, std::memory_order_release);
         }
         Storage_->Retain(shared_from_this());
+        RecordTerminalFailure(Error);
         StartOwner();
-        Block(Error);
     }
 
     ListenerConnectionDrain::DispatchCompletion::DispatchCompletion(
@@ -233,15 +233,17 @@ namespace Prism::Runtime::Detail
                 co_return;
             }
             const auto Drained = co_await Activity->Drain();
-            // 同一传输已有物理退休回执时才接受关闭产生的取消结果。
-            if (!Drained &&
-                (Drained.error().Code != Prism::Fault::Code::Canceled ||
-                 !Activity->IsRetired()))
+            const bool PhysicallyRetired = Activity->IsRetired();
+            if (!PhysicallyRetired)
             {
-                if (!Owner->CanDispatch()) Owner->BlockDispatch(Drained.error());
-                else Owner->Block(Drained.error());
+                const auto Failure = Drained
+                    ? Prism::Fault::Failure{Prism::Fault::Code::Blocked}
+                    : Drained.error();
+                if (!Owner->CanDispatch()) Owner->BlockDispatch(Failure);
+                else Owner->Block(Failure);
                 co_return;
             }
+            if (!Drained) Owner->Failure_.Record(Drained.error());
             if (Owner->HasTerminalSessionFailure())
             {
                 Owner->BlockTerminal(Owner->SessionState_->TerminalFailure.Load());
@@ -289,7 +291,16 @@ namespace Prism::Runtime::Detail
 
     auto ListenerConnectionDrain::BlockTerminal(Prism::Fault::Failure Error) noexcept -> void
     {
-        Block(Error);
+        RecordTerminalFailure(Error);
+        Started_.store(false, std::memory_order_release);
+    }
+
+    auto ListenerConnectionDrain::RecordTerminalFailure(
+        Prism::Fault::Failure Error) noexcept -> void
+    {
+        Failure_.Record(Error);
+        Completed_.store(false, std::memory_order_release);
+        Blocked_.store(true, std::memory_order_release);
     }
 
     auto ListenerConnectionDrain::WaitForSessionDrain() noexcept -> void

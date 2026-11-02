@@ -87,28 +87,6 @@ namespace Prism::Application::Configuration::Validation
                            "LimitBytes must not exceed 16 GiB");
         }
 
-        const auto &Recognition = Configuration.Recognition;
-        const bool ConfiguredMode = Recognition.Mode == "Configured";
-        const bool MixedTrialMode = Recognition.Mode == "MixedTrial";
-        const bool DeterministicMode = Recognition.Mode == "Deterministic";
-        if (!ConfiguredMode && !MixedTrialMode && !DeterministicMode)
-        {
-            return Failure(ConfigurationErrorCode::InvalidValue,
-                           "Recognition.Mode",
-                           "mode must be Configured, MixedTrial, or Deterministic");
-        }
-        if (Recognition.ConfiguredCandidate < -1 || Recognition.ConfiguredCandidate > 127)
-        {
-            return Failure(ConfigurationErrorCode::InvalidValue,
-                           "Recognition.ConfiguredCandidate",
-                           "ConfiguredCandidate must be between -1 and 127");
-        }
-        if (!ConfiguredMode && Recognition.ConfiguredCandidate != -1)
-        {
-            return Failure(ConfigurationErrorCode::InvalidValue,
-                           "Recognition.ConfiguredCandidate",
-                           "ConfiguredCandidate is only valid in Configured mode");
-        }
         return {};
     }
 
@@ -151,11 +129,17 @@ namespace Prism::Application::Configuration::Validation
         const PrismConfiguration &Configuration,
         std::unordered_set<std::string> &Ids) -> Result
     {
-        if (Configuration.Listeners.Tcp.size() != 1U)
+        if (Configuration.Listeners.Tcp.empty())
         {
             return Failure(ConfigurationErrorCode::InvalidValue,
                            "Listeners.Tcp",
-                           "Prism requires exactly one configured TCP listener");
+                           "Prism requires at least one configured TCP listener");
+        }
+        if (Configuration.Listeners.Tcp.size() > 64U)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue,
+                           "Listeners.Tcp",
+                           "Prism supports at most 64 configured TCP listeners");
         }
         if (Configuration.Listeners.Udp.size() > 1U ||
             Configuration.Listeners.Quic.size() > 1U)
@@ -169,6 +153,42 @@ namespace Prism::Application::Configuration::Validation
             !ResultValue)
         {
             return ResultValue;
+        }
+        for (std::size_t Index = 0; Index < Configuration.Listeners.Tcp.size(); ++Index)
+        {
+            const auto &Endpoint = Configuration.Listeners.Tcp[Index];
+            const auto &Recognition = Endpoint.Recognition;
+            const auto Path = "Listeners.Tcp[" + std::to_string(Index) + "].Recognition";
+            if (Index != 0U && Endpoint.Timeout != Configuration.Listeners.Tcp.front().Timeout)
+            {
+                return Failure(ConfigurationErrorCode::InvalidValue,
+                               "Listeners.Tcp[" + std::to_string(Index) + "].Timeout",
+                               "all TCP listeners must use the same session and dial timeout");
+            }
+            const bool ConfiguredMode = Recognition.Mode == "Configured";
+            if (!ConfiguredMode && Recognition.Mode != "MixedTrial" &&
+                Recognition.Mode != "Deterministic")
+            {
+                return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Mode",
+                               "mode must be Configured, MixedTrial, or Deterministic");
+            }
+            if (Recognition.ConfiguredCandidate < -1 || Recognition.ConfiguredCandidate > 127)
+            {
+                return Failure(ConfigurationErrorCode::InvalidValue,
+                               Path + ".ConfiguredCandidate",
+                               "ConfiguredCandidate must be between -1 and 127");
+            }
+            if (!ConfiguredMode && Recognition.ConfiguredCandidate != -1)
+            {
+                return Failure(ConfigurationErrorCode::InvalidValue,
+                               Path + ".ConfiguredCandidate",
+                               "ConfiguredCandidate is only valid in Configured mode");
+            }
+            if (Configuration.Listeners.Tcp.size() > 1U && !ConfiguredMode)
+            {
+                return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Mode",
+                               "multiple TCP listeners require Configured recognition per listener");
+            }
         }
         if (const auto ResultValue = ValidateEndpoints(
                 Configuration.Listeners.Udp, "Listeners.Udp", Ids);

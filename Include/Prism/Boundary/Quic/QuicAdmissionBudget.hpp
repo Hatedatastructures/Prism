@@ -1,6 +1,6 @@
 /**
  * @file QuicAdmissionBudget.hpp
- * @brief Boundary 共享 QUIC 连接与每连接数据报预算。
+ * @brief Boundary 共享 QUIC 连接预算及已接收数据报计数。
  * @details 连接数跨所有入口原子计数；owner 转交后只允许真实关闭回执返还容量。
  */
 #pragma once
@@ -26,7 +26,6 @@ namespace Prism::Boundary
     struct QuicAdmissionBudgetLimits final
     {
         std::size_t MaxConnections{4096};
-        std::size_t MaxPacketsPerConnection{65536};
     };
 
     /** @brief 共享计数活动 QUIC owner 的 admission 预算。 */
@@ -35,7 +34,7 @@ namespace Prism::Boundary
         struct State;
 
     public:
-        /** @brief 一个 unique owner 的共享连接槽和每连接包计数。 */
+        /** @brief 一个 unique owner 的共享连接槽。 */
         class Reservation final
         {
         public:
@@ -48,9 +47,6 @@ namespace Prism::Boundary
 
             /** @brief 仅在真实 OnClosed 或确认无 Native owner 时返还容量。 */
             auto Complete() noexcept -> void;
-
-            /** @brief 检查该 owner 是否仍可接收下一包。 */
-            [[nodiscard]] auto CanAcceptPacket() const noexcept -> bool;
 
             /** @brief 记录已由协议 owner 接受的数据报。 */
             auto RecordAcceptedPacket() noexcept -> void;
@@ -71,7 +67,6 @@ namespace Prism::Boundary
 
             std::shared_ptr<State> State_;
             std::atomic<ReservationState> ReservationState_{ReservationState::Uncounted};
-            std::size_t Packets_{0};
         };
 
         explicit QuicAdmissionBudget(QuicAdmissionBudgetLimits Limits = {});

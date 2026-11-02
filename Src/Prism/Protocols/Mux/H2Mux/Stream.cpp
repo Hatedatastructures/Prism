@@ -57,7 +57,7 @@ namespace Prism::Mux::H2Mux
         MarkIncomingPending(false);
         if (ConnectionClosed_ || StreamTerminalPending_)
         {
-            Rx_.clear();
+            DiscardReceived();
             FinalizeTerminalClose();
             return {};
         }
@@ -70,7 +70,7 @@ namespace Prism::Mux::H2Mux
         }
         Closed_ = true;
         LocalClose_ = true;
-        Rx_.clear();
+        DiscardReceived();
         Activity()->Seal();
         Notify_->try_send(boost::system::error_code{});
         if (!FinSent_)
@@ -152,10 +152,7 @@ namespace Prism::Mux::H2Mux
             LocalTerminal_ = true;
             const auto BaseClosed = CloseBase();
             if (BaseClosed) TryQueueRetirement();
-            if (!BaseClosed) return BaseClosed;
-            const Prism::Fault::Failure Failure{Prism::Fault::Code::ConnectionAborted};
-            State_->RecordFailure(Failure);
-            return std::unexpected(Failure);
+            return BaseClosed;
         }
         if (LocalTerminal_ && RemoteClosed_)
         {
@@ -166,7 +163,7 @@ namespace Prism::Mux::H2Mux
         if (ResetPending_) return {};
         Closed_ = true;
         LocalReset_ = ErrorCode == Prism::Http2::ErrorCancel;
-        Rx_.clear();
+        DiscardReceived();
         // 先预约本层最终 Close；Activity 的就绪依赖该命令的真实交付。
         const auto BaseClosed = CloseBase();
         Notify_->try_send(boost::system::error_code{});
@@ -203,11 +200,37 @@ namespace Prism::Mux::H2Mux
         return Scheduled;
     }
 
-    auto Http2Stream::Push(const std::span<const std::byte> Data) -> void
+    auto Http2Stream::Push(const std::span<const std::byte> Data) -> bool
     {
-        if (Closed_ || RemoteClosed_ || Data.empty()) return;
-        Rx_.emplace_back(Data.begin(), Data.end());
+        if (Closed_ || RemoteClosed_ || Data.empty()) return false;
+        constexpr std::size_t ChunkLimit = 16U * 1024U;
+        std::size_t Offset = 0;
+        while (Offset < Data.size())
+        {
+            if (Rx_.empty() || Rx_.back().size() == ChunkLimit) Rx_.emplace_back();
+            auto &Chunk = Rx_.back();
+            const auto Count = (std::min)(ChunkLimit - Chunk.size(), Data.size() - Offset);
+            const auto Part = Data.subspan(Offset, Count);
+            Chunk.insert(Chunk.end(), Part.begin(), Part.end());
+            Offset += Count;
+        }
         Notify_->try_send(boost::system::error_code{});
+        return true;
+    }
+
+    auto Http2Stream::ConsumeReceived(const std::size_t Bytes) -> void
+    {
+        if (!State_ || State_->Closed || !State_->Session) return;
+        if (State_->Session->CreditPolicy() != Prism::Http2::ReceiveCreditPolicy::Deferred) return;
+        if (State_->Session->ConsumeData(StreamId_, Bytes)) State_->QueueReceiveFlush();
+    }
+
+    auto Http2Stream::DiscardReceived() -> void
+    {
+        std::size_t Bytes = 0;
+        for (const auto &Chunk : Rx_) Bytes += Chunk.size();
+        Rx_.clear();
+        ConsumeReceived(Bytes);
     }
 
     auto Http2Stream::MarkIncomingPending(const bool Pending) -> void
@@ -272,7 +295,7 @@ namespace Prism::Mux::H2Mux
         ResetByPeer_ = true;
         LocalTerminal_ = true;
         Closed_ = true;
-        Rx_.clear();
+        DiscardReceived();
         LocalEndPending_ = ResetPending_ = false;
         StreamTerminalPending_ = true;
         IncomingPending_ = false;
@@ -306,7 +329,7 @@ namespace Prism::Mux::H2Mux
         Notify_->try_send(boost::system::error_code{});
         if (Unaccepted || CloseReceiptAvailable_)
         {
-            Rx_.clear();
+            DiscardReceived();
             FinalizeTerminalClose();
         }
         else
@@ -355,7 +378,7 @@ namespace Prism::Mux::H2Mux
         Closed_ = true;
         RemoteClosed_ = true;
         LocalTerminal_ = true;
-        Rx_.clear();
+        DiscardReceived();
         Notify_->close();
         Notify_.reset();
         Activity()->Seal();
@@ -444,12 +467,18 @@ namespace Prism::Mux::H2Mux
         {
             if (!Rx_.empty())
             {
-                auto &Front = Rx_.front();
-                const auto Count = (std::min)(Buffer.size(), Front.size());
-                std::copy_n(Front.begin(), Count, Buffer.begin());
-                if (Count == Front.size()) Rx_.pop_front();
-                else Front.erase(Front.begin(), Front.begin() + static_cast<std::ptrdiff_t>(Count));
+                std::size_t Count = 0;
+                while (!Rx_.empty() && Count < Buffer.size())
+                {
+                    auto &Front = Rx_.front();
+                    const auto Part = (std::min)(Buffer.size() - Count, Front.size());
+                    std::copy_n(Front.begin(), Part, Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
+                    Count += Part;
+                    if (Part == Front.size()) Rx_.pop_front();
+                    else Front.erase(Front.begin(), Front.begin() + static_cast<std::ptrdiff_t>(Part));
+                }
                 ErrorCode.clear();
+                ConsumeReceived(Count);
                 if (Rx_.empty()) TryQueueRetirement();
                 co_return Count;
             }
@@ -522,9 +551,8 @@ namespace Prism::Mux::H2Mux
         std::size_t Offset = 0;
         while (Offset < Buffer.size())
         {
-            const auto Count = (std::min)(std::size_t{16U * 1024U}, Buffer.size() - Offset);
-            const auto Chunk = Buffer.subspan(Offset, Count);
-            auto Submitted = State_->Session->SubmitData(StreamId_, Chunk, false);
+            auto Count = (std::min)(std::size_t{16U * 1024U}, Buffer.size() - Offset);
+            auto Submitted = State_->Session->SubmitData(StreamId_, Buffer.subspan(Offset, Count), false);
             while (Submitted == Prism::Http2::SubmitDataStatus::Blocked)
             {
                 const auto PendingFrames = co_await State_->Flush();
@@ -539,14 +567,17 @@ namespace Prism::Mux::H2Mux
                         State_->RecordFailure(PendingFrames.Error);
                     co_return Offset;
                 }
-                const auto Writable = co_await State_->Session->AwaitWritable(StreamId_, Count);
+                const auto Writable = co_await State_->Session->AwaitWritable(StreamId_, 1);
                 if (!Writable)
                 {
                     ErrorCode = Prism::Fault::ToNative(
                         LocalWriteFailure(Writable.error(), LocalReset_ || LocalClose_));
                     co_return Offset;
                 }
-                Submitted = State_->Session->SubmitData(StreamId_, Chunk, false);
+                const auto Available = State_->Session->WritableBytes(StreamId_);
+                if (Available == 0) continue;
+                Count = (std::min)(Count, Available);
+                Submitted = State_->Session->SubmitData(StreamId_, Buffer.subspan(Offset, Count), false);
             }
             if (Submitted != Prism::Http2::SubmitDataStatus::Accepted)
             {

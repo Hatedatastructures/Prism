@@ -1,4 +1,7 @@
 AddPrismTest(Startup/AssemblyLifecycleTest.cpp AppAssemblyLifecycleTest)
+AddPrismTest(Startup/WorkerFailureTest.cpp ApplicationWorkerFailureTest)
+target_include_directories(ApplicationWorkerFailureTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
+target_link_libraries(ApplicationWorkerFailureTest PRIVATE PrismApplication)
 add_subdirectory(Storage)
 AddPrismTest(Storage/UsagePersistenceTest.cpp)
 AddPrismTest(Storage/CommandJournalTest.cpp)

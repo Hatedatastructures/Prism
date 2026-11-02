@@ -4,7 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 const root = process.cwd();
-const SNAP_DIR = ".superpowers/sdd/2026-10-09-preview-quality-modification-plan/snapshots";
+const SNAP_DIR = ".cache/source-snapshots";
 const rel = (p) => path.relative(root, p).split(path.sep).join("/");
 
 const SCOPES = [

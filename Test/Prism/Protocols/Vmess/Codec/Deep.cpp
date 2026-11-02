@@ -475,6 +475,7 @@ namespace
 
         Vmess::Parser Parser(Uuid);
         std::error_code ec;
+        EXPECT_EQ(Parser.Needed(), 60U);
 
         // 数据不足
         EXPECT_EQ(Parser.Put(boost::asio::buffer(std::array<std::uint8_t, 30>{}), ec), 0u);
@@ -511,15 +512,18 @@ namespace
         ASSERT_GT(wire.size(), PrefixLength);
         EXPECT_EQ(Parser.Put(boost::asio::buffer(wire.data(), PrefixLength), ec), 0u);
         EXPECT_EQ(ec, make_error_code(Error::NeedMore));
+        EXPECT_EQ(Parser.Needed(), wire.size() - PrefixLength);
         EXPECT_EQ(Parser.Put(boost::asio::buffer(wire.data() + PrefixLength, wire.size() - PrefixLength), ec),
             wire.size());
         EXPECT_TRUE(Parser.IsDone());
+        EXPECT_EQ(Parser.Needed(), 0U);
         EXPECT_EQ(Parser.Get().dst.Host, "8.8.8.8");
         EXPECT_EQ(Parser.Get().Cmd, 0x01u);
         EXPECT_TRUE(std::equal(Parser.Get().AuthId.begin(), Parser.Get().AuthId.end(), wire.begin()));
 
         const auto FirstAuthId = Parser.Get().AuthId;
         Parser.Reset();
+        EXPECT_EQ(Parser.Needed(), 60U);
         EXPECT_EQ(Parser.Put(boost::asio::buffer(wire), ec), wire.size());
         EXPECT_TRUE(Parser.IsDone());
         EXPECT_EQ(Parser.Get().AuthId, FirstAuthId);

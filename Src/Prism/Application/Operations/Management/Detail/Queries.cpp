@@ -217,13 +217,7 @@ namespace Prism::Application::OperationsManagementQueries
         const auto &Configuration = Generation->Generation->Configuration();
         std::vector<Prism::Operations::IngressSnapshot> Values;
         const IngressSnapshotBuilder Builder{Configuration, Values};
-        const auto TcpBound = State->Listener
-            ? std::optional<std::string>{EndpointText(State->Listener->LocalEndpoint())}
-            : std::nullopt;
-        Builder.Append(Configuration.Listeners.Tcp, IngressTransportSnapshot{
-            "tcp", Request.Health.TcpReady, TcpBound,
-            State->Listener ? std::optional<std::uint64_t>{State->Listener->Registry().Size()}
-                            : std::nullopt});
+        Builder.AppendTcp(Configuration.Listeners.Tcp, State->Listeners);
         const auto UdpBound = State->DatagramListener
             ? std::optional<std::string>{EndpointText(State->DatagramListener->LocalEndpoint())} : std::nullopt;
         Builder.Append(Configuration.Listeners.Udp, IngressTransportSnapshot{
@@ -310,7 +304,8 @@ namespace Prism::Application::OperationsManagementQueries
         Result.WorkersTotal = Workers.size();
         for (const auto &Worker : Workers)
             if (Worker.Accepting) ++Result.WorkersAccepting;
-        Result.TcpSessions = State->Listener ? State->Listener->Registry().Size() : 0U;
+        Result.TcpSessions = State->Listeners.empty()
+            ? 0U : State->Listeners.front()->Registry().Size();
         if (State->QuicConfigured && State->QuicConnectionRegistry)
             Result.QuicConnections = State->QuicConnectionRegistry->ActiveConnectionCount();
         else if (!State->QuicConfigured) Result.QuicConnections = 0U;
@@ -423,9 +418,9 @@ namespace Prism::Application::OperationsManagementQueries
                 Item.Traffic = State.Traffic->Value(Prism::Statistics::Scope::Protocol, *Type);
             Result.push_back(std::move(Item));
         }
-        if (State.Listener)
+        if (!State.Listeners.empty())
         {
-            for (const auto &[Id, Session] : *State.Listener->Registry().Snapshot())
+            for (const auto &[Id, Session] : *State.Listeners.front()->Registry().Snapshot())
             {
                 (void)Id;
                 for (auto &Protocol : Result)

@@ -29,6 +29,7 @@
 #include <span>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -178,21 +179,36 @@ namespace Prism::Mux
                 }
                 if (!Rx_.empty())
                 {
-                    const auto &Front = Rx_.front();
-                    const auto N = std::min(Buffer.size(), Front.size());
-                    std::memcpy(Buffer.data(), Front.data(), N);
-                    if (N < Front.size())
+                    std::size_t N = 0;
+                    while (!Rx_.empty() && N < Buffer.size())
                     {
-                        Rx_.front().erase(Rx_.front().begin(),
-                                          Rx_.front().begin() + static_cast<std::ptrdiff_t>(N));
+                        const auto &Front = Rx_.front();
+                        const auto Count = std::min(Buffer.size() - N, Front.size() - RxOffset_);
+                        if (Count != 0U)
+                        {
+                            std::memcpy(Buffer.data() + N, Front.data() + RxOffset_, Count);
+                            N += Count;
+                            RxOffset_ += Count;
+                        }
+                        if (RxOffset_ == Front.size())
+                        {
+                            constexpr std::size_t MaxReusableFrame = 16U * 1024U;
+                            if (Front.capacity() <= MaxReusableFrame && Front.capacity() > SpareRx_.capacity())
+                            {
+                                SpareRx_ = std::move(Rx_.front());
+                                SpareRx_.clear();
+                            }
+                            Rx_.pop_front();
+                            RxOffset_ = 0;
+                        }
                     }
-                    else
+                    if (N != 0U)
                     {
-                        Rx_.pop_front();
+                        CancelPending_ = false;
+                        ReleaseRx(N);
+                        co_return N;
                     }
-                    CancelPending_ = false;
-                    ReleaseRx(N);
-                    co_return N;
+                    continue;
                 }
                 if (PeerEof_ || PeerFailure_)
                 {
@@ -469,7 +485,13 @@ namespace Prism::Mux
             {
                 return false; // 超过每流接收预算
             }
-            Rx_.emplace_back(Data.begin(), Data.end(), Mem_.Arena());
+            // 最多保留一个小帧供本流复用，其余已消费帧立即归还堆；不使用单调 Arena。
+            if (SpareRx_.capacity() >= Data.size())
+            {
+                SpareRx_.assign(Data.begin(), Data.end());
+                Rx_.push_back(std::move(SpareRx_));
+            }
+            else Rx_.emplace_back(Data.begin(), Data.end());
             RxBytes_ += Data.size();
             Notify_.try_send(boost::system::error_code{});
             return true;
@@ -571,6 +593,8 @@ namespace Prism::Mux
         auto DropRx() -> void
         {
             Rx_.clear();
+            std::vector<std::uint8_t>().swap(SpareRx_);
+            RxOffset_ = 0;
             ReleaseRx(RxBytes_);
         }
 
@@ -578,8 +602,8 @@ namespace Prism::Mux
         Prism::Lifecycle::TaskContext RequestContext_; ///< FIN/RST 任务的完整上下文
         std::shared_ptr<SessionIface> Session_;                                      ///< 所属会话
         Net::any_io_executor Ex_;                                                    ///< 执行器
-        Memory Mem_;                                                                  ///< 会话内存策略
-        std::deque<typename Memory::template Buffer<std::uint8_t>> Rx_;              ///< 接收队列
+        std::deque<std::vector<std::uint8_t>> Rx_;                                   ///< 接收队列
+        std::vector<std::uint8_t> SpareRx_; ///< 最多 16 KiB 的可复用接收帧
         Net::experimental::channel<void(boost::system::error_code)> Notify_; ///< 数据通知
         Net::steady_timer Timer_;                                                    ///< 读超时定时器
         std::shared_ptr<Net::steady_timer> CloseNotify_;                            ///< 懒创建的关闭状态广播
@@ -595,6 +619,7 @@ namespace Prism::Mux
         std::uint64_t CancelGeneration_{0}; ///< 在 handle executor 上已观察的取消命令代数
         std::size_t MaxRxBytes_{0}; ///< 每流接收预算（0 = 不限）
         std::size_t RxBytes_{0};                                                      ///< 接收队列当前字节数
+        std::size_t RxOffset_{0}; ///< 队首帧已消费的字节数
     };
 
 } // namespace Prism::Mux

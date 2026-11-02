@@ -530,6 +530,15 @@ TEST(AffinityBalancer, StableAndUniform)
         {
             EXPECT_GT(Bucket, std::size_t{0});
         }
+        std::array<std::size_t, 4> SameAddressBuckets{};
+        for (std::uint16_t Port = 20000; Port < 20256; ++Port)
+        {
+            ++SameAddressBuckets[Balancer.Select("127.0.0.1:" + std::to_string(Port))];
+        }
+        for (const auto Bucket : SameAddressBuckets)
+        {
+            EXPECT_GT(Bucket, std::size_t{0});
+        }
         // 单 worker 恒为 0
         Prism::Runtime::AffinityBalancer Single(1);
         EXPECT_EQ(Single.Select("any"), std::size_t{0});

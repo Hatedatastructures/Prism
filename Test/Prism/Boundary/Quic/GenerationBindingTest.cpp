@@ -127,7 +127,7 @@ TEST(QuicGenerationBinding, NewCidUsesCurrentFactoryAndExistingCidKeepsOldOwner)
 {
     Net::io_context Io;
     auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-        Prism::Boundary::QuicAdmissionBudgetLimits{8U, 32U});
+        Prism::Boundary::QuicAdmissionBudgetLimits{8U});
     auto Registry = std::make_shared<Prism::Boundary::QuicConnectionRegistry>(
         Prism::Boundary::QuicConnectionRegistry::Options{.AdmissionBudget = Budget});
     const auto PeerA = Udp::endpoint(Net::ip::address_v4::loopback(), 4433);

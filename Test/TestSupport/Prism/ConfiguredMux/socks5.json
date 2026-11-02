@@ -11,7 +11,8 @@
         "Id": "tcp-main",
         "Address": "127.0.0.1",
         "Port": 1080,
-        "Timeout": 5000
+        "Timeout": 5000,
+        "Recognition": { "Mode": "MixedTrial" }
       }
     ],
     "Udp": [],

@@ -160,6 +160,46 @@ TEST(DnsCache, TestClearAndSize)
     EXPECT_FALSE(c.Get("x.com", QtA).has_value());
 }
 
+TEST(DnsCache, GrowsEvictsAndReusesAfterClear)
+{
+    CacheOptions Options;
+    Options.MaxEntries = 64;
+    Cache Value(Options);
+    for (std::size_t Index = 0; Index < Options.MaxEntries; ++Index)
+    {
+        Value.Put(MakePut(std::to_string(Index) + ".test", "127.0.0.1", std::chrono::seconds(60)));
+    }
+
+    ASSERT_EQ(Value.Size(), Options.MaxEntries);
+    ASSERT_TRUE(Value.Get("0.test", QtA).has_value());
+    Value.Put(MakePut("new.test", "127.0.0.2", std::chrono::seconds(60)));
+    EXPECT_FALSE(Value.Get("1.test", QtA).has_value());
+    EXPECT_TRUE(Value.Get("0.test", QtA).has_value());
+    EXPECT_TRUE(Value.Get("new.test", QtA).has_value());
+
+    Value.Clear();
+    EXPECT_EQ(Value.Size(), 0u);
+    EXPECT_FALSE(Value.Get("0.test", QtA).has_value());
+    Value.Put(MakePut("after-clear.test", "127.0.0.3", std::chrono::seconds(60)));
+    ASSERT_TRUE(Value.Get("after-clear.test", QtA).has_value());
+    EXPECT_EQ(Value.Size(), 1u);
+}
+
+TEST(DnsCache, ExpiredCacheCanBeReusedAfterMaintenance)
+{
+    CacheOptions Options;
+    Options.NegativeTtl = std::chrono::seconds(0);
+    Cache Value(Options);
+    for (std::size_t Index = 0; Index < 64; ++Index)
+    {
+        Value.PutNegative(std::to_string(Index) + ".test", QtA);
+    }
+    EXPECT_EQ(Value.EvictExpired(), 64u);
+    EXPECT_EQ(Value.Size(), 0u);
+    Value.Put(MakePut("new.test", "127.0.0.1", std::chrono::seconds(60)));
+    EXPECT_TRUE(Value.Get("new.test", QtA).has_value());
+}
+
 TEST(DnsCache, TestMaxEntriesZeroUnlimited)
 {
     // MaxEntries==0 视为无限：永不淘汰，所有写入均可命中

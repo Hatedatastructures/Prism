@@ -38,8 +38,13 @@ namespace Prism::Lifecycle
     auto TaskRegistry::CancelOnExecutor(const std::shared_ptr<State>& Value) -> void
     {
         (void)Value->Domain->Cancel();
-        for (const auto& Slot : Value->Pool->Slots)
-            if (Slot.Scope.load() == Value.get()) Detail::RequestTaskCancel(Value, Slot.Task);
+        for (const auto &Entry : Value->Pool->Segments)
+        {
+            const auto *Segment = Entry.load(std::memory_order_acquire);
+            if (!Segment) continue;
+            for (const auto &Slot : Segment->Slots)
+                if (Slot.Scope.load() == Value.get()) Detail::RequestTaskCancel(Value, Slot.Task);
+        }
     }
 
     auto TaskRegistry::BelongsToRootScope(const State *Root, const State *Scope) noexcept -> bool
@@ -57,14 +62,19 @@ namespace Prism::Lifecycle
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         if (!Root->Reclaimer->CanDispatch())
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-        for (const auto &Slot : Root->Pool->Slots)
+        for (const auto &Entry : Root->Pool->Segments)
         {
-            if (!Slot.Used.load(std::memory_order_acquire)) continue;
-            const auto *Scope = Slot.Scope.load(std::memory_order_acquire);
-            if (!Scope || !BelongsToRootScope(Root.get(), Scope)) continue;
-            const auto Task = Slot.Task;
-            if (Task && Task->Identity() == Identity)
-                co_return std::optional<TaskHandle>{TaskHandle{Task}};
+            const auto *Segment = Entry.load(std::memory_order_acquire);
+            if (!Segment) continue;
+            for (const auto &Slot : Segment->Slots)
+            {
+                if (!Slot.Used.load(std::memory_order_acquire)) continue;
+                const auto *Scope = Slot.Scope.load(std::memory_order_acquire);
+                if (!Scope || !BelongsToRootScope(Root.get(), Scope)) continue;
+                const auto Task = Slot.Task;
+                if (Task && Task->Identity() == Identity)
+                    co_return std::optional<TaskHandle>{TaskHandle{Task}};
+            }
         }
         co_return std::optional<TaskHandle>{};
     }
@@ -89,15 +99,20 @@ namespace Prism::Lifecycle
         constexpr std::size_t MaxPageSize{256U};
         const auto Limit = (std::min)(Request.Limit, MaxPageSize);
         std::vector<TaskObservation> Matches;
-        for (const auto &Slot : Root->Pool->Slots)
+        for (const auto &Entry : Root->Pool->Segments)
         {
-            if (!Slot.Used.load(std::memory_order_acquire)) continue;
-            const auto *Scope = Slot.Scope.load(std::memory_order_acquire);
-            if (!Scope || !BelongsToRootScope(Root.get(), Scope)) continue;
-            const auto Task = Slot.Task;
-            if (!Task) continue;
-            auto Observation = Task->Observation();
-            if (MatchesListScope(Observation, Request)) Matches.push_back(std::move(Observation));
+            const auto *Segment = Entry.load(std::memory_order_acquire);
+            if (!Segment) continue;
+            for (const auto &Slot : Segment->Slots)
+            {
+                if (!Slot.Used.load(std::memory_order_acquire)) continue;
+                const auto *Scope = Slot.Scope.load(std::memory_order_acquire);
+                if (!Scope || !BelongsToRootScope(Root.get(), Scope)) continue;
+                const auto Task = Slot.Task;
+                if (!Task) continue;
+                auto Observation = Task->Observation();
+                if (MatchesListScope(Observation, Request)) Matches.push_back(std::move(Observation));
+            }
         }
         std::sort(Matches.begin(), Matches.end(), [](const auto &Left, const auto &Right)
         { return Left.Identity.TaskId.Value() < Right.Identity.TaskId.Value(); });

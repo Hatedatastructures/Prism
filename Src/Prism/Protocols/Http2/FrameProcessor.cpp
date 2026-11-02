@@ -202,11 +202,14 @@ namespace Prism::Http2::Detail
         }
         Connection_.ConnectionReceiveWindow() -= static_cast<std::uint32_t>(Payload.size());
         State->ReceiveWindow -= static_cast<std::uint32_t>(Payload.size());
+        Streams_.RecordReceived(static_cast<std::int32_t>(Header.StreamId), Payload.size());
         if (Events_.OnData)
         {
             Events_.OnData(Header.StreamId, Data);
         }
-        Streams_.ConsumeData(static_cast<std::int32_t>(Header.StreamId), Payload.size());
+        const auto Consumed = Events_.OnData && Streams_.CreditPolicy() == ReceiveCreditPolicy::Deferred
+            ? Payload.size() - Data.size() : Payload.size();
+        (void)Streams_.ConsumeData(static_cast<std::int32_t>(Header.StreamId), Consumed);
         if ((Header.Flags & FlagEndStream) != 0)
         {
             Streams_.OnRemoteEnd(static_cast<std::int32_t>(Header.StreamId), ErrorNoError);

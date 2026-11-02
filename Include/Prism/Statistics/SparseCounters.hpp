@@ -1,4 +1,4 @@
-/** @file SparseCounters.hpp @brief 冷分配、值准入和按真实 scope 退休的唯一计数表。 */
+/** @file SparseCounters.hpp @brief 按需分配、值准入和按真实 scope 退休的唯一计数表。 */
 #pragma once
 #include <Prism/Statistics/Types.hpp>
 #include <cstddef>
@@ -17,7 +17,7 @@ namespace Prism::Statistics
         NumericId Id;
         Prism::SessionId ParentSession{};
     };
-    /** @brief 只由控制 executor 使用；构造拥有节点，更新与退休不分配、不抛。 */
+    /** @brief 只由控制 executor 使用；扩容失败保留原数据，退休不分配。 */
     class SparseCounters final
     {
     public:
@@ -40,15 +40,21 @@ namespace Prism::Statistics
         [[nodiscard]] auto Dropped() const noexcept -> std::uint64_t { return Dropped_; }
         [[nodiscard]] auto Overflow() const noexcept -> std::uint64_t { return Overflow_; }
         auto Clear() noexcept -> void;
+        /** @brief 控制域周期调用；连续低负载后回收多余表空间，失败保留原表。 */
+        auto TrimIdle() noexcept -> void;
     private:
         enum class SlotState : std::uint8_t { Empty, Live, Retired };
         struct Entry final { CounterKey Key{}; std::uint64_t Value{0}; SlotState State{SlotState::Empty}; };
         [[nodiscard]] auto Hash(CounterKey Key) const noexcept -> std::size_t;
         [[nodiscard]] auto Find(CounterKey Key) const noexcept -> std::size_t;
         [[nodiscard]] auto Insert(CounterKey Key) noexcept -> std::size_t;
+        [[nodiscard]] auto EnsureCapacity(std::size_t Required) noexcept -> bool;
+        [[nodiscard]] auto Rebuild(std::size_t Capacity) noexcept -> bool;
         std::size_t MaxEntries_{65536};
         std::size_t Capacity_{1};
         std::size_t Size_{0};
+        std::size_t Retired_{0};
+        std::size_t IdleSamples_{0};
         std::unique_ptr<Entry[]> Values_;
         std::uint64_t Dropped_{0};
         std::uint64_t Overflow_{0};

@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -88,6 +89,24 @@ namespace
             Request.Result.transport.reset();
         }
         (void)Source->Close();
+    }
+
+    auto RunOpenGreetingScenario(MixedScenarioRequest Request) -> Net::awaitable<void>
+    {
+        auto [Writer, Reader] = Prism::MakeMemoryPair(Request.IoContext.get_executor());
+        auto Source = std::make_shared<Prism::MemoryStream>(std::move(Writer));
+        auto Inbound = std::make_shared<Prism::MemoryStream>(std::move(Reader));
+        const auto Written = co_await Source->WriteSome(Request.Wire);
+        if (!Written.Failure.Failed() && Written.Bytes == Request.Wire.size())
+        {
+            auto Bytes = std::make_shared<Prism::Memory::BytePool>(
+                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Core::Pipeline Pipeline(Request.Profile, std::move(Bytes));
+            Request.Result = co_await Pipeline.Recognize(Inbound);
+        }
+        Request.Result.transport.reset();
+        (void)Source->Close();
+        (void)Inbound->Close();
     }
 
     auto RunNaturalCoro(Net::io_context &Io, Net::awaitable<void> Operation) -> void
@@ -270,6 +289,80 @@ namespace
         EXPECT_FALSE(Result.success);
         EXPECT_EQ(Result.Status, Core::RecognitionStatus::NoMatch);
         EXPECT_EQ(Result.Candidate, Core::InvalidCandidate);
+    }
+
+    auto CheckSs2022WithCollidingSocksGreeting(const std::uint8_t MethodCount) -> void
+    {
+        const auto Psk = Prism::Testing::RecognitionWire::MakePsk(0x71);
+        Prism::Shadowsocks2022::ServerConfig Config;
+        Config.Psk = Psk;
+        auto Profile = BuildMixed({
+            Composition::CandidateFactory::MakeSocks5(
+                Composition::CandidateOptions{2}, Prism::Testing::MakeSocks5Binding({})),
+            Composition::CandidateFactory::MakeSs2022(
+                Composition::CandidateOptions{6}, Prism::Testing::MakeSs2022Binding(Config)),
+        });
+        ASSERT_NE(Profile, nullptr);
+
+        Prism::Shadowsocks2022::Message Message;
+        Message.dst.Type = Prism::Shadowsocks2022::AddressType::Domain;
+        Message.dst.Host = "example.com";
+        Message.dst.Port = 443;
+        Prism::Shadowsocks2022::Serializer Serializer(Psk, [MethodCount](std::uint8_t* Data, int Size)
+        {
+            std::fill_n(Data, Size, std::uint8_t{0x41});
+            Data[0] = 0x05;
+            Data[1] = MethodCount;
+            Data[2] = 0x00;
+            return 1;
+        });
+        const auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        Serializer.Reset(Message, Now);
+        std::array<std::uint8_t, 2048> Wire{};
+        std::error_code Error;
+        const auto Size = Serializer.Get(boost::asio::buffer(Wire), Error);
+        ASSERT_FALSE(Error);
+        ASSERT_GT(Size, 44U);
+        const auto Result = RunMixed(Profile, Prism::Testing::RecognitionWire::Bytes(
+            std::vector<std::uint8_t>(Wire.begin(), Wire.begin() + static_cast<std::ptrdiff_t>(Size))));
+
+        EXPECT_TRUE(Result.success);
+        EXPECT_EQ(Result.Status, Core::RecognitionStatus::Accepted);
+        EXPECT_EQ(Result.Candidate, 6);
+        EXPECT_EQ(Result.detected, Prism::Contract::ProtocolType::Shadowsocks);
+    }
+
+    TEST(MixedTrialRecognition, AuthenticatedSs2022WinsOverCollidingSocksGreeting)
+    {
+        CheckSs2022WithCollidingSocksGreeting(42);
+    }
+
+    TEST(MixedTrialRecognition, AuthenticatedSs2022WinsOverShortSocksGreeting)
+    {
+        CheckSs2022WithCollidingSocksGreeting(1);
+    }
+
+    TEST(MixedTrialRecognition, OpenSocksGreetingDoesNotWaitForOpaqueHeader)
+    {
+        const auto Psk = Prism::Testing::RecognitionWire::MakePsk(0x71);
+        Prism::Shadowsocks2022::ServerConfig Config;
+        Config.Psk = Psk;
+        auto Profile = BuildMixed({
+            Composition::CandidateFactory::MakeSocks5(
+                Composition::CandidateOptions{2}, Prism::Testing::MakeSocks5Binding({})),
+            Composition::CandidateFactory::MakeSs2022(
+                Composition::CandidateOptions{6}, Prism::Testing::MakeSs2022Binding(Config)),
+        });
+        ASSERT_NE(Profile, nullptr);
+        Net::io_context Io;
+        Core::RecognizeResult Result;
+        RunNaturalCoro(Io, RunOpenGreetingScenario(MixedScenarioRequest{
+            Io, Profile, Prism::Testing::RecognitionWire::Bytes({0x05, 0x01, 0x00}), Result}));
+        EXPECT_TRUE(Result.success);
+        EXPECT_EQ(Result.Candidate, 2);
+        EXPECT_EQ(Result.detected, Prism::Contract::ProtocolType::Socks5);
+        EXPECT_EQ(Result.CryptoTrials, 0);
     }
 
     TEST(MixedTrialRecognition, Ss2022AuthFailureFallsThroughToVmess)

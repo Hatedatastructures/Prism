@@ -66,6 +66,13 @@ namespace Prism::Http2
         Invalid
     };
 
+    /** @brief DATA 接收额度的归还时机；Deferred 要求消费方在实际消费或丢弃后确认。 */
+    enum class ReceiveCreditPolicy : std::uint8_t
+    {
+        Automatic,
+        Deferred
+    };
+
     /** @brief RFC 9113 定义的 HTTP/2 stream 错误码。 */
     inline constexpr std::uint32_t ErrorNoError = 0x0;
     inline constexpr std::uint32_t ErrorProtocol = 0x1;
@@ -174,9 +181,12 @@ namespace Prism::Http2
         /**
          * @brief 确认应用已消费收到的 DATA 并归还相应 flow-control credit。
          * @param StreamId 数据所属 stream。
-         * @param Bytes 已消费的 DATA 载荷字节数。
+         * @param Bytes 已消费或丢弃的 DATA 载荷字节数。
+         * @return 是否已排入需要由连接 owner 收集并发送的 WINDOW_UPDATE。
+         * @details Deferred 模式下只归还本流尚未确认的字节；流关闭后仍可归还连接额度。
+         *          本操作在会话 executor 上同步执行，不负责关闭流或底层连接。
          */
-        virtual auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> void = 0;
+        virtual auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool = 0;
 
         /**
          * @brief 仅重置指定 stream，不关闭共享 HTTP/2 连接。

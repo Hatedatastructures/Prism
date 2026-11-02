@@ -7,6 +7,7 @@ PrismAddStaticTarget(PrismRuntime
         ListenerConnectionDrain.cpp
         ListenerConnectionGate.cpp
         Listener.cpp
+        TcpListenerResources.cpp
         Middleware/Builtin/Dial.cpp
         Middleware/Builtin/Pad.cpp
         Middleware/Builtin/Relay.cpp
@@ -48,6 +49,7 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/CarrierDomain.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/GenerationPublication.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Listener.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/TcpListenerResources.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ListenerAdmissionOwner.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ListenerConnectionDrain.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ListenerConnectionGate.hpp"
@@ -96,6 +98,7 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Control.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Model.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/RecordMap.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Retirement.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Storage.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Stream/Catalog.hpp"
@@ -115,6 +118,7 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenerAcceptRecovery.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenerCompletion.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenerTrace.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TcpListenerResourcesState.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/Registry/Detail/AccountRetirement.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Recognition/Detail/RecognitionConfig.hpp"
 )

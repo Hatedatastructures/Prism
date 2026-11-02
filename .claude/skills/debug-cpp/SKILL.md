@@ -32,4 +32,4 @@ description: 排查 Prism C++ 崩溃、协程挂死、协议交互错误、连�
 
 ## 相关 Skill
 
-协程见 `coroutine-audit`，生命周期见 `co-lifecycle-audit`，错误链见 `error-chain-audit`，日志解析见 `parse-proxylog`。
+协程生命周期见 `async-audit`，错误链见 `error-leak-audit`，日志解析见 `parse-proxylog`。

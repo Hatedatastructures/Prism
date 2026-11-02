@@ -9,6 +9,7 @@ namespace Prism::Mux::H2Mux
 {
     class Http2Server final : public std::enable_shared_from_this<Http2Server>
     {
+        friend struct Http2ServerTestAccess;
     public:
         Http2Server(Prism::SharedTransmission Inbound, std::size_t MaxStreams,
             bool DeferAccept = false);

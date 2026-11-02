@@ -21,8 +21,9 @@ namespace Prism
      * @brief 合成测试与基准用的有界内存流载体，成对端点在同一 strand 上互写有界队列。
      * @details 输入所有权：每个端点独占拥有自己的 State（shared_ptr），peer 只以 weak_ptr 引用；读写 span
      *          都只借用到该操作 completion，因为写在本端原域将字节复制进 peer 池的 OwnedBytes 租约、读把本地
-     *          队首块复制到用户 buffer 后归还租约并唤醒 peer 的可写信号。每端 64 个 64KiB 块由自己的池发放，
-     *          队列节点与租约一一对应，缩短逻辑长度不提前归还额度。
+     *          队首块复制到用户 buffer 后归还租约并唤醒 peer 的可写信号。每端上限为 64 个 64KiB 块，
+     *          自己的池按首次请求提交并以单块增长；空闲端点不预占字节存储。队列节点与租约一一对应，
+     *          缩短逻辑长度不提前归还额度。
      *          输出与错误：唯一事实是 IoResult{Bytes, Failure}。本端已 Close 或本操作被取消交付 Canceled，
      *          对端半关闭交付 Eof，本端已 WriteShutdown 或 peer 已 Closed 交付 ConnectionAborted，后三类的
      *          Native 一律为空；只有真实 channel/timer 返回的原生错误才进入 Native。计时器正常到期
@@ -44,7 +45,7 @@ namespace Prism
     {
     public:
         static constexpr std::chrono::milliseconds DefaultTimeout{0};
-        /** @brief 成对端点共享一个strand，各自拥有64个64KiB块；取消/半关不销毁在途块。 */
+        /** @brief 成对端点共享一个strand，各自按需增长到64个64KiB块；取消/半关不销毁在途块。 */
         struct State final
         {
             explicit State(ExecutorType Executor);

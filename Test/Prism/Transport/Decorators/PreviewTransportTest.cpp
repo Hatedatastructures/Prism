@@ -347,7 +347,8 @@ namespace
         auto Destination = std::make_shared<Prism::MemoryStream>(std::move(Remote));
         Prism::Fault::Failure ErrorCode;
         ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await Source->WriteSome(SvBytes("0123456789")));
-        auto Snapshot = Prism::Transport::ReplayTransmission::Create(Destination, Prism::Transport::ReplayOptions{64U * 1024U, Prism::Transport::ReplayMode::Owned, Prism::Testing::MakeTransportBytes()}).value();
+        auto Bytes = Prism::Testing::MakeTransportBytes();
+        auto Snapshot = Prism::Transport::ReplayTransmission::Create(Destination, Prism::Transport::ReplayOptions{64U * 1024U, Prism::Transport::ReplayMode::Owned, Bytes}).value();
         EXPECT_TRUE(Snapshot->CanRewind());
         EXPECT_EQ(Snapshot->NextLayer(), Destination.get());
         std::array<std::byte, 4> Buffer{};
@@ -356,9 +357,14 @@ namespace
         EXPECT_EQ(Prism::AsStrView(Prism::AsU8(std::span<std::byte>(Buffer))), "0123");
         EXPECT_TRUE(Snapshot->Rewind());
         EXPECT_TRUE(Snapshot->CanRewind());
-        Count = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await Snapshot->ReadSome(std::span<std::byte>(Buffer)));
-        EXPECT_EQ(Count, 4u);
+        Snapshot->Commit();
+        Count = (co_await Snapshot->ReadSome(std::span<std::byte>(Buffer).first(2))).Bytes;
+        EXPECT_EQ(Count, 2u);
+        EXPECT_EQ(Bytes->UsedBytes(), Bytes->BlockSize());
+        Count = (co_await Snapshot->ReadSome(std::span<std::byte>(Buffer).subspan(2))).Bytes;
+        EXPECT_EQ(Count, 2u);
         EXPECT_EQ(Prism::AsStrView(Prism::AsU8(std::span<std::byte>(Buffer))), "0123");
+        EXPECT_EQ(Bytes->UsedBytes(), 0U);
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Snapshot));
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Source));
     }

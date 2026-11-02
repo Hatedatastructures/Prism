@@ -296,25 +296,31 @@ namespace Prism::Runtime
                 {
                     Candidate = Run.Profile->ConfiguredCandidate();
                 }
-                if (Candidate == Prism::Recognition::InvalidCandidate &&
-                    Run.Profile->CandidateCount() != 0U)
+                if (Candidate == Prism::Recognition::InvalidCandidate)
                 {
-                    Candidate = Run.Profile->CandidateIdAt(0);
+                    if (Run.Profile->Mode() != Prism::Recognition::RecognitionMode::MixedTrial)
+                    {
+                        if (Run.Profile->CandidateCount() != 0U)
+                        {
+                            Candidate = Run.Profile->CandidateIdAt(0);
+                        }
+                    }
                 }
-                if (Run.Recognition.CandidateName.empty())
+                if (Candidate != Prism::Recognition::InvalidCandidate)
                 {
-                    Run.Recognition.CandidateName = Run.Profile->CandidateName(Candidate);
+                    if (Run.Recognition.CandidateName.empty())
+                    {
+                        Run.Recognition.CandidateName = Run.Profile->CandidateName(Candidate);
+                    }
+                    if (Run.Recognition.detected == Prism::Contract::ProtocolType::Unknown)
+                    {
+                        Run.Recognition.detected = Run.Profile->CandidateProtocol(Candidate);
+                    }
+                    if (Run.Profile->FindCandidate(Candidate).IsValid())
+                    {
+                        Run.Recognition.Candidate = Candidate;
+                    }
                 }
-                if (Run.Recognition.detected == Prism::Contract::ProtocolType::Unknown)
-                {
-                    Run.Recognition.detected = Run.Profile->CandidateProtocol(Candidate);
-                }
-                const auto Handle = Run.Profile->FindCandidate(Candidate);
-                if (Handle.IsValid())
-                {
-                    Run.Recognition.Candidate = Candidate;
-                }
-                Run.Recognition.Candidate = Candidate;
             }
             if (Run.Recognition.success && !ApplyNegotiatedTlsRoute(Run))
             {
@@ -475,7 +481,7 @@ namespace Prism::Runtime
                 }
                 Run.Logger.WriteRecognition(SessionSupport::RecognitionLogRequest{
                     Prism::Diagnose::LogLevel::Warn, "accept", Run.Recognition, Error,
-                    Context.ProtocolNameForLog});
+                    Context.ProtocolNameForLog, Accepted.error().Native});
                 co_return Accepted.error();
             }
             Context.SetDataPlane(std::move(*Accepted));

@@ -1,3 +1,4 @@
+import { Records } from './Presentation';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const TargetCases = [
@@ -22,7 +23,7 @@ for (const Target of TargetCases) {
         await page.goto(`/sessions?source=demo&${Target.Query}`);
         const Inspector = page.getByRole('region', { name: `Session ${Target.Id} 详情`, exact: true });
         await expect(Inspector.getByText(Target.Message, { exact: true })).toBeVisible();
-        await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr[data-state="selected"]')).toHaveCount(0);
+        await expect(Records(page, 'Session 列表').locator('tbody > tr[data-state="selected"], :scope > li[data-state="selected"]')).toHaveCount(0);
         await expect(page.getByRole('button', { name: '取消 Session', exact: true })).toHaveCount(0);
 
         if (Target.HasIdentity) {
@@ -48,7 +49,7 @@ async function ExpectTargetPlacement(PageValue: Page, Inspector: Locator): Promi
     const Viewport = PageValue.viewportSize();
     const Directory = PageValue.getByRole('region', { name: 'Session 连接列表', exact: true });
     await expect(Inspector).toBeVisible();
-    if ((Viewport?.width ?? 0) >= 1181) {
+    if ((Viewport?.width ?? 0) >= 1280) {
         await expect(Directory).toBeVisible();
         const DirectoryBounds = await Directory.boundingBox();
         const InspectorBounds = await Inspector.boundingBox();

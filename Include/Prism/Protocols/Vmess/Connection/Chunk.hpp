@@ -15,6 +15,7 @@
 #include <expected>
 #include <cstring>
 #include <limits>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -60,8 +61,8 @@ namespace Prism::Vmess::detail
         using Session = ConnSession<Memory>;
 
         explicit ConnChunk(Session &SessionValue, ConnIo<Memory> &IoValue)
-            : Session_(SessionValue), Io_(IoValue), RxWire_(Session_.Mem_.Arena()),
-              PlainRx_(Session_.Mem_.Arena())
+            : Session_(SessionValue), Io_(IoValue), RxWire_(std::pmr::new_delete_resource()),
+              PlainRx_(std::pmr::new_delete_resource())
         {
         }
 
@@ -75,6 +76,7 @@ namespace Prism::Vmess::detail
             PlainOff_ = 0;
             Eof_ = false;
             ReadFailure_.reset();
+            WriteFailure_.reset();
             DatagramFailure_.reset();
         }
 
@@ -141,10 +143,14 @@ namespace Prism::Vmess::detail
             {
                 co_return Prism::IoResult{0, {}};
             }
+            if (WriteFailure_)
+            {
+                co_return Prism::IoResult{0, *WriteFailure_};
+            }
 
             std::size_t Done = 0;
             auto Output = Session_.Mem_.template MakeBuffer<std::uint8_t>(
-                MaxChunkLen + ChunkEncryptor::Overhead);
+                (std::min)(MaxWriteChunkLen, Buffer.size()) + ChunkEncryptor::Overhead);
             while (Done < Buffer.size())
             {
                 const auto Count = (std::min)(MaxWriteChunkLen, Buffer.size() - Done);
@@ -154,10 +160,13 @@ namespace Prism::Vmess::detail
                 {
                     co_return Prism::IoResult{Done, Prism::Fault::FromNative(make_error_code(Error::BadLength))};
                 }
-                if (co_await Io_.SendBytes(
-                        std::span<const std::uint8_t>(Output.data(), Encoded)))
+                const auto Sent = co_await Io_.WriteAllIo(
+                    std::span<const std::uint8_t>(Output.data(), Encoded));
+                if (Sent.Failure.Failed())
                 {
-                    co_return Prism::IoResult{Done, Prism::Fault::FromNative(make_error_code(Error::IoError))};
+                    WriteFailure_ = Sent.Failure;
+                    if (Sent.Bytes == Encoded) Done += Count;
+                    co_return Prism::IoResult{Done, *WriteFailure_};
                 }
                 Done += Count;
             }
@@ -424,6 +433,7 @@ namespace Prism::Vmess::detail
         std::size_t PlainOff_{0};
         bool Eof_{false};
         std::optional<Prism::Fault::Failure> ReadFailure_{};
+        std::optional<Prism::Fault::Failure> WriteFailure_{};
         std::optional<Prism::Fault::Failure> DatagramFailure_{}; ///< 首个不可恢复数据报帧失败。
     };
 

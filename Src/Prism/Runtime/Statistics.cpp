@@ -470,6 +470,7 @@ namespace Prism::Runtime
             {Drops - PreviousHistoryDrops_, Failures - PreviousHistoryFailures_, false});
         PreviousHistoryDrops_ = Drops;
         PreviousHistoryFailures_ = Failures;
+        Counters_.TrimIdle();
     }
 
     auto TrafficCounter::History() const -> std::vector<Prism::Statistics::TrafficSample>

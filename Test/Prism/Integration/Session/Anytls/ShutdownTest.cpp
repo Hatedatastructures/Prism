@@ -75,6 +75,15 @@ namespace
             return ChildCloseForwarded_.load(std::memory_order_acquire);
         }
 
+        /** @brief 将当前挂起读的下层取消结果标记为超时，用于验证已退休错误路径。 */
+        [[nodiscard]] auto TimeoutPendingRead() -> bool
+        {
+            TimeoutOnCancellation_.store(true, std::memory_order_release);
+            const auto Canceled = Next_->Cancel();
+            if (!Canceled) TimeoutOnCancellation_.store(false, std::memory_order_release);
+            return static_cast<bool>(Canceled);
+        }
+
     protected:
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
         {
@@ -87,6 +96,13 @@ namespace
                 {
                     Self->PendingReads_.fetch_sub(1U, std::memory_order_acq_rel);
                     (void)Self->ReadChanged_.try_send(boost::system::error_code{});
+                }
+                const auto TimeoutCancellation =
+                    Self->TimeoutOnCancellation_.exchange(false, std::memory_order_acq_rel);
+                if (TimeoutCancellation)
+                {
+                    if (Result.Failure.Code == Prism::Fault::Code::Canceled)
+                        Result.Failure = Failure{Prism::Fault::Code::Timeout};
                 }
                 Handler(std::move(Result));
             });
@@ -136,6 +152,7 @@ namespace
         Net::experimental::channel<void(boost::system::error_code)> ReadChanged_;
         std::atomic<std::size_t> PendingReads_{0U};
         std::atomic<bool> ChildCloseForwarded_{false};
+        std::atomic<bool> TimeoutOnCancellation_{false};
     };
 
     struct ShutdownResult final
@@ -327,7 +344,8 @@ namespace
     /** @brief 在下一次 frame 读挂起时触发 owner stop 或连接取消并排空资源。 */
     [[nodiscard]] auto FinishShutdownScenario(
         const std::shared_ptr<ShutdownFixture> &State,
-        const bool StopOwner) -> Net::awaitable<void>
+        const bool StopOwner,
+        const bool TimeoutPendingRead = false) -> Net::awaitable<void>
     {
         if (StopOwner)
         {
@@ -337,7 +355,9 @@ namespace
         }
         else
         {
-            State->Result.CancelAccepted = static_cast<bool>(State->Server->Cancel());
+            State->Result.CancelAccepted = TimeoutPendingRead
+                ? State->Server->TimeoutPendingRead()
+                : static_cast<bool>(State->Server->Cancel());
             co_await State->RootCompleted.async_receive(Net::use_awaitable);
             const auto Finalized = co_await State->ActiveTransports.Finalize();
             State->Result.ActiveTransportsFinalized = static_cast<bool>(Finalized);
@@ -372,19 +392,22 @@ namespace
     /** @brief 依次完成 AnyTLS 场景准备与选定的关闭路径。 */
     [[nodiscard]] auto RunShutdownScenario(
         const std::shared_ptr<ShutdownFixture> &State,
-        const bool StopOwner) -> Net::awaitable<void>
+        const bool StopOwner,
+        const bool TimeoutPendingRead = false) -> Net::awaitable<void>
     {
         co_await PrepareShutdownScenario(State);
         if (!State->Result.NextFrameReadPending) co_return;
-        co_await FinishShutdownScenario(State, StopOwner);
+        co_await FinishShutdownScenario(State, StopOwner, TimeoutPendingRead);
     }
 
     /** @brief 运行一次真实 AnyTLS owner 场景并收集根、Activity 与 ActiveTransports 回执。 */
-    [[nodiscard]] auto ExecuteShutdownScenario(const bool StopOwner) -> ShutdownResult
+    [[nodiscard]] auto ExecuteShutdownScenario(
+        const bool StopOwner,
+        const bool TimeoutPendingRead = false) -> ShutdownResult
     {
         Net::io_context Io;
         auto State = std::make_shared<ShutdownFixture>(Io.get_executor());
-        Net::co_spawn(Io, RunShutdownScenario(State, StopOwner),
+        Net::co_spawn(Io, RunShutdownScenario(State, StopOwner, TimeoutPendingRead),
             [State](std::exception_ptr Error)
             {
                 State->Result.ScenarioException = std::move(Error);
@@ -432,11 +455,34 @@ TEST(AnytlsSessionShutdown, ExternalCancelWithoutOwnerStopRemainsFailure)
     EXPECT_FALSE(Result.RootSucceeded);
     EXPECT_EQ(Result.RootFailure.Code, Prism::Fault::Code::Canceled);
     EXPECT_TRUE(Result.RootRetired);
-    EXPECT_FALSE(Result.RootActivityDrained);
-    EXPECT_EQ(Result.RootActivityFailure.Code, Prism::Fault::Code::Canceled);
+    EXPECT_TRUE(Result.RootActivityDrained);
+    EXPECT_TRUE(Result.RootActivityFailure.Succeeded());
     EXPECT_TRUE(Result.ActiveTransportsFinalized);
     EXPECT_TRUE(Result.ActiveTransportsFailure.Succeeded());
     EXPECT_TRUE(Result.ServerCloseForwarded);
+    EXPECT_TRUE(Result.ServerActivityRetired);
+    EXPECT_TRUE(Result.ChildActivityRetired);
+}
+
+TEST(AnytlsSessionShutdown, TimedOutRunStillReleasesPhysicallyRetiredRoot)
+{
+    const auto Result = ExecuteShutdownScenario(false, true);
+
+    ASSERT_FALSE(Result.RootException);
+    ASSERT_FALSE(Result.ScenarioException);
+    ASSERT_TRUE(Result.SetupSucceeded) << "stage=" << Result.SetupStage
+                                       << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
+    ASSERT_TRUE(Result.ServerSettingsReceived);
+    ASSERT_TRUE(Result.NextFrameReadPending);
+    ASSERT_TRUE(Result.CancelAccepted);
+    ASSERT_TRUE(Result.RootCompleted);
+    EXPECT_FALSE(Result.RootSucceeded);
+    EXPECT_EQ(Result.RootFailure.Code, Prism::Fault::Code::Timeout);
+    EXPECT_TRUE(Result.RootRetired);
+    EXPECT_TRUE(Result.RootActivityDrained);
+    EXPECT_TRUE(Result.RootActivityFailure.Succeeded());
+    EXPECT_TRUE(Result.ActiveTransportsFinalized);
+    EXPECT_TRUE(Result.ActiveTransportsFailure.Succeeded());
     EXPECT_TRUE(Result.ServerActivityRetired);
     EXPECT_TRUE(Result.ChildActivityRetired);
 }

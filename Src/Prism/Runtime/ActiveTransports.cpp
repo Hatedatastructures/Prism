@@ -330,34 +330,25 @@ namespace Prism::Runtime
         // 装饰器仍持旧 inner view 时不能 Seal 公共底层；先等这些真正借用退出。
         Self->Activity->Seal();
         auto Operations = co_await Self->Activity->Drain();
-        if (!Operations && Self->Closing.load(std::memory_order_acquire) &&
-            Self->Error().Failed() &&
-            Operations.error().Code == Prism::Fault::Code::IoError &&
-            Self->Activity->IsRetired())
+        if (!Self->Activity->IsRetired())
         {
-            // 已记录的控制回执可以保留为报告错误；底层退休回执成立后才释放实物。
-            Self->Value = {};
-            Self->Activity.reset();
-            Self->ContentsReleased.store(true, std::memory_order_release);
-            co_return;
-        }
-        // 仅在独立退休回执已成立时接受取消；其余失败继续保留实物。
-        if (!Operations &&
-            (Operations.error().Code != Prism::Fault::Code::Canceled ||
-             !Self->Activity->IsRetired()))
-        {
+            const auto Failure = Operations
+                ? Prism::Fault::Failure{Prism::Fault::Code::Blocked}
+                : Operations.error();
             const bool AlreadyReportedCloseFailure =
                 Self->Closing.load(std::memory_order_acquire) && Self->Error().Failed();
             if (!AlreadyReportedCloseFailure &&
-                Operations.error().Code != Prism::Fault::Code::Canceled &&
-                !Self->Activity->IsRetired())
+                Failure.Code != Prism::Fault::Code::Canceled)
             {
                 Self->CancelRequested.store(true, std::memory_order_release);
                 (void)Self->CancelValue();
             }
-            Self->Fail(Operations.error(), !Self->Reclaimer->CanDispatch());
+            Self->Fail(Failure, !Self->Reclaimer->CanDispatch());
             co_return;
         }
+        // 物理退休与历史错误独立：保留错误报告，但及时释放已退出的实物。
+        if (!Operations && Operations.error().Code != Prism::Fault::Code::Canceled)
+            (void)Self->FailureState.TrySet(Operations.error());
         Self->Value = {};
         Self->Activity.reset();
         Self->ContentsReleased.store(true);
@@ -559,16 +550,37 @@ namespace Prism::Runtime
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         auto Result = RequestClose();
-        const auto MuxResult = co_await FinalizeOwners(OwnerKind::Mux);
-        if (!MuxResult) co_return std::unexpected(MuxResult.error());
-        const auto DatagramResult = co_await FinalizeOwners(OwnerKind::Datagram);
-        if (!DatagramResult) co_return std::unexpected(DatagramResult.error());
-        const auto StreamResult = co_await FinalizeOwners(OwnerKind::Stream);
-        if (!StreamResult) co_return std::unexpected(StreamResult.error());
-        if (!Result) co_return Result;
+        constexpr std::array Types{OwnerKind::Mux, OwnerKind::Datagram, OwnerKind::Stream};
+        for (const auto Type : Types)
+        {
+            const auto Retired = co_await FinalizeOwners(Type);
+            if (HasUnretiredOwner(Type))
+                co_return std::unexpected(Retired ? Failure{Prism::Fault::Code::Blocked} : Retired.error());
+            if (!Retired && Result) Result = std::unexpected(Retired.error());
+        }
         for (auto& Current : Current_) Current.store({});
         for (auto& Slot : Slots_) Slot.store({});
-        co_return std::expected<void, Failure>{};
+        co_return Result;
+    }
+
+    auto ActiveTransports::IsRetired() const noexcept -> bool
+    {
+        for (const auto& Slot : Slots_)
+        {
+            const auto Value = Slot.load();
+            if (Value && !Value->IsRetired()) return false;
+        }
+        return true;
+    }
+
+    auto ActiveTransports::HasUnretiredOwner(const OwnerKind Type) const noexcept -> bool
+    {
+        for (const auto& Slot : Slots_)
+        {
+            const auto Value = Slot.load();
+            if (Value && Value->OwnerType == Type && !Value->IsRetired()) return true;
+        }
+        return false;
     }
 
     auto ActiveTransports::HasOwner(const OwnerKind Type) const -> bool

@@ -160,7 +160,7 @@ namespace Prism::Application::Startup::DatagramServices
     {
         Runtime->DatagramClassifier = std::make_shared<Prism::Boundary::DatagramClassifier>();
         auto AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{4096, 65536});
+            Prism::Boundary::QuicAdmissionBudgetLimits{4096});
         Runtime->QuicPacketGateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
             Prism::Boundary::QuicPacketGatewayOptions{std::move(AdmissionBudget)});
         Runtime->DatagramListener =

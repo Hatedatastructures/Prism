@@ -35,7 +35,7 @@ namespace Prism::Recognition
     {
         Prism::SharedTransmission Transport;
         std::chrono::milliseconds Timeout{5000};
-        /** @brief 由 worker/session 注入的连接级共享有界池。 */
+        /** @brief 由 Process 注入并供所有 worker/session 共用的有界池。 */
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
     };
 

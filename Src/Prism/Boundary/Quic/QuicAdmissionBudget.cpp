@@ -57,14 +57,8 @@ namespace Prism::Boundary
         }
     }
 
-    auto QuicAdmissionBudget::Reservation::CanAcceptPacket() const noexcept -> bool
-    {
-        return Packets_ < State_->Limits.MaxPacketsPerConnection;
-    }
-
     auto QuicAdmissionBudget::Reservation::RecordAcceptedPacket() noexcept -> void
     {
-        ++Packets_;
         State_->AcceptedPackets.fetch_add(1, std::memory_order_relaxed);
     }
 

@@ -10,6 +10,7 @@
 #include <boost/asio/post.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -206,7 +207,7 @@
             EXPECT_EQ(Ack.Type, YamuxApi::MessageType::WindowUpdate);
             EXPECT_EQ(Ack.flag, YamuxApi::Flags::Ack);
             EXPECT_EQ(Ack.StreamId, 1u);
-            EXPECT_EQ(Ack.length, YamuxApi::DefaultWindow);
+            EXPECT_EQ(Ack.length, 0u);
         }
         std::array<std::uint8_t, YamuxApi::FrameHdrsize> WindowWire{};
         const auto WindowRead = co_await Peer->ReadSome(
@@ -227,7 +228,7 @@
     struct YamuxWriteRequest final
     {
         std::shared_ptr<Prism::Mux::StreamTransmission> Stream;
-        std::array<std::uint8_t, 3> Payload;
+        std::vector<std::uint8_t> Payload;
         Prism::IoResult &Result;
     };
 
@@ -235,6 +236,58 @@
     {
         Request.Result = co_await Request.Stream->WriteExact(
             std::as_bytes(std::span(Request.Payload)));
+    }
+
+    /// 即使尚未收到 ACK，本地开流也应可使用协议默认发送窗口。
+    auto RunYamuxWriteBeforeAck(
+        Net::io_context &Ioc,
+        std::shared_ptr<Prism::Mux::Session<YamuxWire::Codec>> Session,
+        std::shared_ptr<MemoryStream> Peer) -> Net::awaitable<void>
+    {
+        auto Handle = co_await Session->OpenStream();
+        EXPECT_NE(Handle, nullptr);
+        if (!Handle)
+        {
+            co_await Session->Close();
+            co_return;
+        }
+        auto Stream = std::make_shared<Prism::Mux::StreamTransmission>(std::move(Handle));
+        auto Done = std::make_shared<CompletionChannel>(Ioc.get_executor(), 1);
+        Prism::IoResult Result;
+        std::exception_ptr WriterFailure;
+        Net::co_spawn(Ioc, RunYamuxWrite(YamuxWriteRequest{Stream, {0x31, 0x32, 0x33}, Result}),
+                      [&Done, &WriterFailure](std::exception_ptr Failure)
+                      {
+                          WriterFailure = std::move(Failure);
+                          (void)Done->try_send(boost::system::error_code{});
+                      });
+        Peer->SetTimeout(std::chrono::seconds(1));
+        std::array<std::uint8_t, YamuxApi::FrameHdrsize> Wire{};
+        const auto SynRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Wire)));
+        ExpectIoSuccess(SynRead, Wire.size());
+        YamuxApi::FrameHeader Header{};
+        EXPECT_EQ(YamuxWire::ParseHeader(Wire, Header), Error::None);
+        EXPECT_TRUE(YamuxApi::HasFlag(Header.flag, YamuxApi::Flags::Syn));
+        const auto DataHeader = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Wire)));
+        ExpectIoSuccess(DataHeader, Wire.size());
+        if (DataHeader.Bytes != Wire.size())
+        {
+            co_await Session->Close();
+            co_await Done->async_receive(Net::use_awaitable);
+            co_return;
+        }
+        EXPECT_EQ(YamuxWire::ParseHeader(Wire, Header), Error::None);
+        EXPECT_EQ(Header.Type, YamuxApi::MessageType::Data);
+        EXPECT_EQ(Header.length, 3u);
+        std::array<std::uint8_t, 3> Payload{};
+        const auto Data = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Payload)));
+        ExpectIoSuccess(Data, Payload.size());
+        EXPECT_EQ((Payload), (std::array<std::uint8_t, 3>{0x31, 0x32, 0x33}));
+        co_await Done->async_receive(Net::use_awaitable);
+        EXPECT_FALSE(WriterFailure);
+        EXPECT_EQ(Result.Bytes, Payload.size());
+        EXPECT_TRUE(Result.Failure.Succeeded());
+        co_await Session->Close();
     }
 
     /// 验证对端窗口耗尽时写入保持挂起，补充窗口后再完成。
@@ -261,15 +314,45 @@
         auto Done = std::make_shared<CompletionChannel>(Ioc.get_executor(), 1);
         Prism::IoResult Result;
         std::exception_ptr WriterFailure;
-        const std::array<std::uint8_t, 3> Payload{0x31, 0x32, 0x33};
+        const std::vector<std::uint8_t> Payload(YamuxApi::DefaultWindow + 3u, 0x31);
         Net::co_spawn(Ioc, RunYamuxWrite(YamuxWriteRequest{Stream, Payload, Result}),
                       [&Done, &WriterFailure](std::exception_ptr Failure)
                       {
                           WriterFailure = std::move(Failure);
                           (void)Done->try_send(boost::system::error_code{});
                       });
-        co_await Net::post(Ioc.get_executor(), Net::use_awaitable);
-        co_await Net::post(Ioc.get_executor(), Net::use_awaitable);
+        Peer->SetTimeout(std::chrono::seconds(1));
+        std::array<std::uint8_t, YamuxApi::FrameHdrsize> Wire{};
+        const auto AckRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Wire)));
+        ExpectIoSuccess(AckRead, Wire.size());
+        if (AckRead.Bytes != Wire.size())
+        {
+            co_await Session->Close();
+            co_await Done->async_receive(Net::use_awaitable);
+            co_return;
+        }
+        const auto HeaderRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Wire)));
+        ExpectIoSuccess(HeaderRead, Wire.size());
+        if (HeaderRead.Bytes != Wire.size())
+        {
+            co_await Session->Close();
+            co_await Done->async_receive(Net::use_awaitable);
+            co_return;
+        }
+        YamuxApi::FrameHeader Header{};
+        EXPECT_EQ(YamuxWire::ParseHeader(Wire, Header), Error::None);
+        EXPECT_EQ(Header.Type, YamuxApi::MessageType::Data);
+        EXPECT_EQ(Header.length, YamuxApi::DefaultWindow + 2u);
+        std::vector<std::uint8_t> Received(YamuxApi::DefaultWindow + 2u);
+        const auto DataRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Received)));
+        ExpectIoSuccess(DataRead, Received.size());
+        if (DataRead.Bytes != Received.size())
+        {
+            co_await Session->Close();
+            co_await Done->async_receive(Net::use_awaitable);
+            co_return;
+        }
+        EXPECT_TRUE(std::ranges::all_of(Received, [](const auto Byte) { return Byte == 0x31; }));
         const auto CompletedBeforeCredit = Done->try_receive(
             [](boost::system::error_code) {});
         EXPECT_FALSE(CompletedBeforeCredit);
@@ -286,6 +369,14 @@
         EXPECT_EQ(Result.Bytes, Payload.size());
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_FALSE(Result.Failure.Native);
+        const auto FinalHeaderRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(Wire)));
+        ExpectIoSuccess(FinalHeaderRead, Wire.size());
+        EXPECT_EQ(YamuxWire::ParseHeader(Wire, Header), Error::None);
+        EXPECT_EQ(Header.length, 1u);
+        std::array<std::uint8_t, 1> FinalByte{};
+        const auto FinalRead = co_await Peer->ReadExact(std::as_writable_bytes(std::span(FinalByte)));
+        ExpectIoSuccess(FinalRead, FinalByte.size());
+        EXPECT_EQ(FinalByte[0], 0x31);
         co_await Session->Close();
     }
 
@@ -538,6 +629,22 @@
         ASSERT_TRUE(Session);
 
         RunJoinedCoro(Ioc, RunYamuxSendWindow(Ioc, Session, Peer),
+            [Session, Peer]
+            { return Prism::Testing::MuxSession::CloseSessionAndPeer(Session, Peer); });
+    }
+
+    TEST(MuxSession, YamuxUsesInitialWindowBeforeAck)
+    {
+        Net::io_context Ioc;
+        auto [Raw, PeerRaw] = MakeMemoryPair(Ioc.get_executor());
+        auto Peer = std::make_shared<MemoryStream>(std::move(PeerRaw));
+        Prism::Mux::SessionOptions Options;
+        Options.Role = Prism::Mux::Role::Client;
+        auto Session = Prism::Mux::Session<YamuxWire::Codec>::Create(
+            std::make_shared<MemoryStream>(std::move(Raw)), Options);
+        ASSERT_TRUE(Session);
+
+        RunJoinedCoro(Ioc, RunYamuxWriteBeforeAck(Ioc, Session, Peer),
             [Session, Peer]
             { return Prism::Testing::MuxSession::CloseSessionAndPeer(Session, Peer); });
     }

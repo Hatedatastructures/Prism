@@ -99,6 +99,7 @@ namespace
     struct TerminalBufferedReadObservation final
     {
         std::array<std::byte, 4> FirstBuffer{};
+        std::array<std::byte, 1> ThirdBuffer{};
         std::size_t FirstBytes{0};
         std::size_t SecondBytes{0};
         std::size_t ThirdBytes{0};
@@ -130,9 +131,8 @@ namespace
             Buffered, Observation.SecondError);
         std::copy(Buffered.begin(), Buffered.end(),
             Observation.FirstBuffer.begin());
-        std::array<std::byte, 1> EofBuffer{};
         Observation.ThirdBytes = co_await Stream->Read(
-            EofBuffer, Observation.ThirdError);
+            Observation.ThirdBuffer, Observation.ThirdError);
         Observation.CloseResult = Stream->Close();
         const auto Activity = Stream->Activity();
         Activity->Seal();
@@ -342,6 +342,37 @@ TEST(QuicOwnership, NativeTerminalReadDrainsBufferedBytesBeforeFin)
         boost::asio::error::make_error_code(boost::asio::error::eof)));
     EXPECT_TRUE(Observation.CloseResult.has_value());
     ASSERT_TRUE(Observation.DrainResult.has_value());
+    EXPECT_TRUE(Stream->Activity()->IsRetired());
+}
+
+TEST(QuicOwnership, NativeReadCombinesQueuedPacketsAndPreservesRemainder)
+{
+    boost::asio::io_context Io;
+    auto State = std::make_shared<Prism::Quic::Detail::StreamState>(Io.get_executor(), 4);
+    State->Received.push_back({std::byte{0x41}});
+    State->Received.push_back({std::byte{0x42}});
+    State->Received.push_back({std::byte{0x43}});
+    State->PeerFin = true;
+    State->Closed = true;
+    State->NativeTerminal.store(true, std::memory_order_release);
+    auto Stream = std::make_shared<Prism::Quic::Detail::NativeStream>(
+        std::weak_ptr<Prism::Quic::Detail::NativeConnection>{}, State);
+    TerminalBufferedReadObservation Observation;
+    std::exception_ptr Exception;
+    boost::asio::co_spawn(Io, RunTerminalBufferedRead(Stream, Observation),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Io.run();
+    EXPECT_FALSE(Exception);
+    EXPECT_EQ(Observation.SecondBytes, 2U);
+    EXPECT_FALSE(Observation.SecondError);
+    EXPECT_EQ(Observation.FirstBuffer[0], std::byte{0x41});
+    EXPECT_EQ(Observation.FirstBuffer[1], std::byte{0x42});
+    EXPECT_EQ(Observation.ThirdBytes, 1U);
+    EXPECT_FALSE(Observation.ThirdError);
+    EXPECT_EQ(Observation.ThirdBuffer[0], std::byte{0x43});
+    EXPECT_TRUE(State->Received.empty());
+    EXPECT_TRUE(Observation.CloseResult.has_value());
+    EXPECT_TRUE(Observation.DrainResult.has_value());
     EXPECT_TRUE(Stream->Activity()->IsRetired());
 }
 

@@ -4,7 +4,6 @@ import { ArrowDownRight, ArrowLeft, ArrowUpRight, ChevronDown, Inbox, Info, Load
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Badge as ShadcnBadge } from '@/Components/ui/badge';
 import { Button } from '@/Components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/Components/ui/card';
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/Components/ui/popover';
 import { Progress } from '@/Components/ui/progress';
 import { Skeleton } from '@/Components/ui/skeleton';
@@ -82,7 +81,7 @@ export function FormatTime(Value: string | null | undefined, IncludeDate = false
 
 export function PageHeader(Input: Readonly<{ Title: string; Description?: string; Actions?: ReactNode }>): ReactNode {
     return <header className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1"><h1 className="text-2xl font-bold tracking-tight text-foreground">{Input.Title}</h1>
+        <div className="min-w-0 space-y-1"><h1 className="text-[28px] font-semibold leading-tight tracking-tight text-foreground">{Input.Title}</h1>
             {Input.Description && <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{Input.Description}</p>}</div>
         {Input.Actions && <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pt-1">{Input.Actions}</div>}
     </header>;
@@ -132,25 +131,27 @@ export function useMobileMasterFocus(View: 'list' | 'detail'): void {
     }, [View]);
 }
 
-/** @brief 所有业务区块统一委托给 Shadcn Card，而不是旧 surface CSS。 */
+/** @brief 工作面拥有背景和边界，内部章节仅保留标题及内容层级。 */
 export function Panel(Input: Readonly<{
     Title?: string; Subtitle?: string; Action?: ReactNode; children: ReactNode; ClassName?: string;
-    Variant?: 'open' | 'banded'; HeadingLevel?: 2 | 3;
+    Variant?: 'surface' | 'section'; HeadingLevel?: 2 | 3;
 }>): ReactNode {
-    return <Card className={cn('surface min-w-0 gap-0 overflow-hidden py-0', Input.Variant === 'banded' && 'bg-muted/30', Input.ClassName)}>
-        {(Input.Title || Input.Subtitle || Input.Action) && <CardHeader className="px-5 pt-4 pb-0">
-            <div className="flex min-w-0 items-start justify-between gap-4"><div className="min-w-0 space-y-1"><CardTitle role={Input.HeadingLevel ? 'heading' : undefined} aria-level={Input.HeadingLevel}>{Input.Title ?? ''}</CardTitle>
-                {Input.Subtitle && <CardDescription>{Input.Subtitle}</CardDescription>}</div>{Input.Action && <div className="shrink-0">{Input.Action}</div>}</div>
-        </CardHeader>}
-        <CardContent className="min-w-0 p-5 pt-4">{Input.children}</CardContent>
-    </Card>;
+    const Heading = Input.HeadingLevel === 3 ? 'h3' : 'h2';
+    const IsSection = Input.Variant === 'section';
+    return <section aria-label={Input.Title} className={cn('surface min-w-0', !IsSection && 'rounded-lg border bg-card text-card-foreground', Input.ClassName)}>
+        {(Input.Title || Input.Subtitle || Input.Action) && <header className={cn('flex min-w-0 items-start justify-between gap-4', IsSection ? 'pb-3' : 'px-5 pt-5')}>
+            <div className="min-w-0 space-y-1">{Input.Title && <Heading className="text-base font-semibold leading-snug">{Input.Title}</Heading>}
+                {Input.Subtitle && <p className="text-sm text-muted-foreground">{Input.Subtitle}</p>}</div>{Input.Action && <div className="shrink-0">{Input.Action}</div>}
+        </header>}
+        <div className={cn('min-w-0', !IsSection && 'p-5 pt-4')}>{Input.children}</div>
+    </section>;
 }
 
 function BadgePresentation(ToneValue: Tone): Readonly<{ Variant: 'default' | 'secondary' | 'outline' | 'destructive'; ClassName: string }> {
-    if (ToneValue === 'good' || ToneValue === 'mint') return { Variant: 'outline', ClassName: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300' };
-    if (ToneValue === 'warning') return { Variant: 'outline', ClassName: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200' };
-    if (ToneValue === 'danger') return { Variant: 'destructive', ClassName: '' };
-    if (ToneValue === 'info' || ToneValue === 'blue') return { Variant: 'outline', ClassName: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-300' };
+    if (ToneValue === 'good' || ToneValue === 'mint') return { Variant: 'outline', ClassName: 'border-success/25 bg-success-surface text-success' };
+    if (ToneValue === 'warning') return { Variant: 'outline', ClassName: 'border-warning/25 bg-warning-surface text-warning' };
+    if (ToneValue === 'danger') return { Variant: 'outline', ClassName: 'border-danger/25 bg-danger-surface text-danger' };
+    if (ToneValue === 'info' || ToneValue === 'blue') return { Variant: 'outline', ClassName: 'border-info/25 bg-info-surface text-info' };
     if (ToneValue === 'accent') return { Variant: 'default', ClassName: '' };
     return { Variant: 'secondary', ClassName: '' };
 }
@@ -177,10 +178,10 @@ export function ToneForState(Value: string): Tone {
 }
 
 function ToneText(ToneValue: Tone | undefined): string {
-    if (ToneValue === 'good' || ToneValue === 'mint') return 'text-emerald-600 dark:text-emerald-400';
-    if (ToneValue === 'warning') return 'text-amber-600 dark:text-amber-400';
+    if (ToneValue === 'good' || ToneValue === 'mint') return 'text-success';
+    if (ToneValue === 'warning') return 'text-warning';
     if (ToneValue === 'danger') return 'text-destructive';
-    if (ToneValue === 'info' || ToneValue === 'blue') return 'text-sky-600 dark:text-sky-400';
+    if (ToneValue === 'info' || ToneValue === 'blue') return 'text-info';
     return 'text-primary';
 }
 
@@ -218,11 +219,11 @@ export function ProgressBar(Input: Readonly<{ Value: number; Tone?: Tone; Label:
     return <Progress value={Value} aria-label={Input.Label} className={cn('progress', ToneText(Input.Tone), '[&_[data-slot=progress-indicator]]:bg-current')} />;
 }
 
-export function EmptyState(Input: Readonly<{ Title: string; Detail: string; Action?: ReactNode }>): ReactNode {
-    return <Card className="border-dashed shadow-none"><CardContent className="flex flex-col items-center px-6 py-12 text-center">
-        <Inbox className="mb-3 size-8 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><strong className="text-sm font-medium">{Input.Title}</strong>
+export function EmptyState(Input: Readonly<{ Title: string; Detail: string; Action?: ReactNode; Variant?: 'inline' | 'standalone' }>): ReactNode {
+    return <div className={cn('flex flex-col items-center px-4 text-center', Input.Variant === 'standalone' ? 'rounded-lg border bg-card py-10' : 'py-5')}>
+        <Inbox className="mb-2 size-6 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /><strong className="text-sm font-medium">{Input.Title}</strong>
         <p className="mt-1 max-w-md text-sm text-muted-foreground">{Input.Detail}</p>{Input.Action && <div className="mt-4">{Input.Action}</div>}
-    </CardContent></Card>;
+    </div>;
 }
 
 export function QueryState(Input: Readonly<{
@@ -249,7 +250,7 @@ export function LoadMoreButton(Input: Readonly<{ HasMore: boolean; Busy: boolean
 
 export function DirectionValue(Input: Readonly<{ Value: string; Direction: 'up' | 'down'; Label: string }>): ReactNode {
     const Icon = Input.Direction === 'up' ? ArrowUpRight : ArrowDownRight;
-    return <span className={cn('inline-flex items-center gap-1 text-xs font-medium', Input.Direction === 'up' ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400')} aria-label={`${Input.Label} ${Input.Value}`}><Icon aria-hidden="true" />{Input.Value}</span>;
+    return <span className={cn('inline-flex items-center gap-1 text-xs font-medium', Input.Direction === 'up' ? 'text-chart-up' : 'text-chart-down')} aria-label={`${Input.Label} ${Input.Value}`}><Icon aria-hidden="true" />{Input.Value}</span>;
 }
 
 export function CopyValue(Input: Readonly<{ Value: string; Label?: string }>): ReactNode {

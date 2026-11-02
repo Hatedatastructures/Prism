@@ -48,6 +48,7 @@ namespace
         std::atomic<bool> AllowRetirement{true};
         std::atomic<bool> ReturnedCanceled{false};
         std::atomic<bool> UnderlyingRetired{false};
+        Failure DrainFailure{Prism::Fault::Code::Canceled};
     };
 
     /** @brief 底层真实退休后返回取消结果，供 listener owner 核对物理回执。 */
@@ -85,7 +86,7 @@ namespace
                     Receipt_->AllowRetirement.load(std::memory_order_acquire),
                 std::memory_order_release);
             Receipt_->ReturnedCanceled.store(true, std::memory_order_release);
-            co_return std::unexpected(Failure{Prism::Fault::Code::Canceled});
+            co_return std::unexpected(Receipt_->DrainFailure);
         }
 
     private:
@@ -187,6 +188,75 @@ namespace
         Reservation.reset();
         Drain.reset();
         EXPECT_TRUE(WeakTransport.expired());
+    }
+
+    TEST(ListenerConnectionDrain, TerminalSessionFailureKeepsSharedAdmissionOpen)
+    {
+        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        const auto Executor = Context->Io.get_executor();
+        auto Receipt = std::make_shared<CanceledRetirementReceipt>();
+        auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
+            0, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
+        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
+            Quota, Storage);
+        auto Session = std::make_shared<Prism::Runtime::Detail::SessionAdmissionState>();
+        Session->Started.store(true, std::memory_order_release);
+        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
+            {Transport, Reservation, {}, Session});
+
+        Drain->MarkSessionTerminalFailure(Failure{Prism::Fault::Code::Timeout});
+        Context->Io.run();
+        Storage->Collect();
+
+        EXPECT_FALSE(Drain->IsRetired());
+        EXPECT_TRUE(Receipt->UnderlyingRetired.load(std::memory_order_acquire));
+        EXPECT_FALSE(Quota->Drain.IsBlocked());
+        EXPECT_EQ(Quota->Drain.Active(), 1U);
+        EXPECT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
+        Prism::Runtime::Detail::ListenerConnectionGate::ReturnQuota(Quota);
+
+        Session->Terminal.store(false, std::memory_order_release);
+        Session->Drained.store(true, std::memory_order_release);
+        Drain->MarkSessionDrained();
+        Context->Io.restart();
+        Context->Io.run();
+        Storage->Collect();
+
+        EXPECT_TRUE(Drain->IsRetired());
+        EXPECT_EQ(Quota->Drain.Active(), 0U);
+        EXPECT_FALSE(Quota->Drain.IsBlocked());
+        EXPECT_EQ(Storage->Pending(), 0U);
+    }
+
+    TEST(ListenerConnectionDrain, ReleasesAfterConnectionFailureWithPhysicalRetirement)
+    {
+        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        const auto Executor = Context->Io.get_executor();
+        auto Receipt = std::make_shared<CanceledRetirementReceipt>();
+        Receipt->DrainFailure = Failure{Prism::Fault::Code::ConnectionAborted};
+        auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
+            1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
+        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
+            Quota, Storage);
+        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
+            {Transport, Reservation, {}, {}});
+
+        Drain->Start();
+        Context->Io.run();
+        Storage->Collect();
+
+        EXPECT_TRUE(Receipt->UnderlyingRetired.load(std::memory_order_acquire));
+        EXPECT_TRUE(Drain->IsRetired());
+        EXPECT_EQ(Quota->Active.load(std::memory_order_acquire), 0U);
+        EXPECT_EQ(Quota->Drain.Active(), 0U);
+        EXPECT_FALSE(Quota->Drain.IsBlocked());
+        EXPECT_EQ(Storage->Pending(), 0U);
     }
 
     TEST(ListenerConnectionDrain, RetainsCanceledDrainUntilPhysicalRetirement)

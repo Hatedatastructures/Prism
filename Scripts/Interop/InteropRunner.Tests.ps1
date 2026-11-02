@@ -199,10 +199,11 @@ $coverage = [ordered]@{
 }
 Assert-Equal $true ($coverage['Deterministic'] -gt 0 -and $coverage['MixedTrial'] -gt 0) 'recognition coverage complete'
 
-$ReadyOutput = 'Prism READY tcp_port=18081 udp_port=18082 udp_ready=true quic_ready=false generation=7'
+$ReadyOutput = 'Prism READY tcp_ports=18081,18083 udp_port=18082 udp_ready=true quic_ready=false generation=7'
 $ReadyEvidence = Get-PrismReadinessEvidence -Output $ReadyOutput -ExpectedPort 18081
 Assert-Equal $true $ReadyEvidence.ready_log 'readiness log evidence'
 Assert-Equal $true $ReadyEvidence.ready_port 'readiness tcp port evidence'
+Assert-Equal '18081,18083' ($ReadyEvidence.tcp_ports -join ',') 'readiness tcp port list'
 Assert-Equal 18082 $ReadyEvidence.udp_port 'readiness udp port evidence'
 Assert-Equal $true $ReadyEvidence.udp_ready 'readiness udp state evidence'
 Assert-Equal $false $ReadyEvidence.quic_ready 'readiness quic state evidence'

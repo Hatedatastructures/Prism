@@ -39,7 +39,7 @@ namespace Prism::Vmess
      * 由工厂（ConnectPacket / AcceptPacket）创建。对象地址必须稳定；复制和移动
      * 均禁用，避免搬移 Transmission 生命周期状态。
      */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Dgram : public Prism::Transmission
     {
     public:

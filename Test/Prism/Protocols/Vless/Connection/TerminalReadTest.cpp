@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <span>
 #include <system_error>
@@ -44,6 +45,11 @@ namespace
         {
         }
 
+        auto LimitReads(const std::size_t MaximumRead) noexcept -> void
+        {
+            MaximumRead_ = MaximumRead;
+        }
+
         [[nodiscard]] auto ReadsDone() const noexcept -> std::size_t
         {
             return ReadsDone_;
@@ -53,7 +59,7 @@ namespace
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
         {
             ++ReadsDone_;
-            const auto Count = (std::min)(Buffer.size(), Input_.size() - Offset_);
+            const auto Count = (std::min)({Buffer.size(), Input_.size() - Offset_, MaximumRead_});
             if (Count != 0U)
             {
                 std::memcpy(Buffer.data(), Input_.data() + Offset_, Count);
@@ -89,6 +95,7 @@ namespace
     private:
         std::vector<std::byte> Input_;
         Fault::Failure Terminal_;
+        std::size_t MaximumRead_{(std::numeric_limits<std::size_t>::max)()};
         std::size_t Offset_{0};
         std::size_t ReadsDone_{0};
     };
@@ -159,14 +166,12 @@ namespace
         {
             Wire.push_back(std::byte{0xA5});
         }
-        const auto InputBytes = Wire.size();
-        const auto ExpectedHandshakeReads = CompleteRequest ? InputBytes - 1U : InputBytes;
         auto Raw = std::make_shared<TerminalTransmission>(
             co_await Net::this_coro::executor, std::move(Wire), Terminal);
         auto Connection = std::make_shared<Vless::Conn<>>(Raw, UuidValue);
         const auto Handshake = co_await Connection->ReadHandshake();
         EXPECT_EQ(bool(Handshake), CompleteRequest);
-        EXPECT_EQ(Raw->ReadsDone(), ExpectedHandshakeReads);
+        EXPECT_EQ(Raw->ReadsDone(), 1U);
         if (CompleteRequest && Handshake)
         {
             EXPECT_EQ(Handshake->Version, Vless::ProtocolVersion);
@@ -190,13 +195,13 @@ namespace
             EXPECT_EQ(Data.Failure.Code, Terminal.Code);
             EXPECT_EQ(Data.Failure.Native, Terminal.Native);
             EXPECT_EQ(Buffer[0], std::byte{0xA5});
-            EXPECT_EQ(Raw->ReadsDone(), Reads + 1U);
+            EXPECT_EQ(Raw->ReadsDone(), Reads);
         }
         const auto Read = co_await Connection->ReadSome(Buffer);
         EXPECT_EQ(Read.Bytes, 0U);
         EXPECT_EQ(Read.Failure.Code, Terminal.Code);
         EXPECT_EQ(Read.Failure.Native, Terminal.Native);
-        EXPECT_EQ(Raw->ReadsDone(), InputBytes);
+        EXPECT_EQ(Raw->ReadsDone(), Reads);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
@@ -212,7 +217,6 @@ namespace
             co_return;
         }
         Wire.resize(InputBytes);
-        const auto ExpectedReads = Wire.size();
         auto Raw = std::make_shared<TerminalTransmission>(
             co_await Net::this_coro::executor, std::move(Wire), Terminal);
         auto Connection = std::make_shared<Vless::Conn<>>(Raw, TestUuid());
@@ -224,7 +228,7 @@ namespace
             EXPECT_EQ(Handshake.error().Code, Terminal.Code);
             EXPECT_EQ(Handshake.error().Native, Terminal.Native);
         }
-        EXPECT_EQ(Raw->ReadsDone(), ExpectedReads);
+        EXPECT_EQ(Raw->ReadsDone(), 1U);
 
         const auto Reads = Raw->ReadsDone();
         std::array<std::byte, 8> Buffer{};
@@ -257,6 +261,51 @@ namespace
         const auto Read = co_await Connection->ReadSome(Buffer);
         EXPECT_EQ(Read.Failure.Code, Fault::Code::Eof);
         EXPECT_EQ(Raw->ReadsDone(), Reads);
+        EXPECT_TRUE(co_await CloseAndDrain(*Connection));
+        EXPECT_TRUE(co_await DrainActivity(*Raw));
+    }
+
+    /** @brief 分片握手与紧随其后的载荷保持顺序，最后一次读取保留终态。 */
+    auto RunFragmentedHandshake() -> Net::awaitable<void>
+    {
+        auto Wire = RequestWire(TestUuid());
+        const std::array Payload{std::byte{0x11}, std::byte{0x22}, std::byte{0x33},
+                                 std::byte{0x44}, std::byte{0x55}, std::byte{0x66}};
+        Wire.insert(Wire.end(), Payload.begin(), Payload.end());
+        const auto ExpectedReads = (Wire.size() + 2U) / 3U;
+        auto Raw = std::make_shared<TerminalTransmission>(
+            co_await Net::this_coro::executor, std::move(Wire), ResetFailure());
+        Raw->LimitReads(3U);
+        auto Connection = std::make_shared<Vless::Conn<>>(Raw, TestUuid());
+        const auto Handshake = co_await Connection->ReadHandshake();
+        EXPECT_TRUE(Handshake);
+        if (!Handshake)
+        {
+            EXPECT_TRUE(co_await CloseAndDrain(*Connection));
+            EXPECT_TRUE(co_await DrainActivity(*Raw));
+            co_return;
+        }
+        EXPECT_EQ(Handshake->Target.Host, "example.com");
+        std::array<std::byte, Payload.size()> Output{};
+        std::size_t Offset = 0U;
+        Fault::Failure Terminal;
+        while (Offset < Output.size())
+        {
+            const auto Read = co_await Connection->ReadSome(std::span(Output).subspan(Offset));
+            EXPECT_GT(Read.Bytes, 0U);
+            if (Read.Bytes == 0U)
+            {
+                EXPECT_TRUE(co_await CloseAndDrain(*Connection));
+                EXPECT_TRUE(co_await DrainActivity(*Raw));
+                co_return;
+            }
+            Offset += Read.Bytes;
+            if (Read.Failure.Failed()) Terminal = Read.Failure;
+        }
+        EXPECT_EQ(Output, Payload);
+        EXPECT_EQ(Terminal.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(Terminal.Native, ResetFailure().Native);
+        EXPECT_EQ(Raw->ReadsDone(), ExpectedReads);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
@@ -320,5 +369,10 @@ namespace
     TEST(VlessConnTerminalRead, CleanBoundaryEofIsStable)
     {
         RunCoroutine(RunCleanBoundaryEof());
+    }
+
+    TEST(VlessConnTerminalRead, FragmentedHandshakePreservesPayloadAndReset)
+    {
+        RunCoroutine(RunFragmentedHandshake());
     }
 } // namespace

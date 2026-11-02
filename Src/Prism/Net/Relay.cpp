@@ -14,7 +14,10 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <array>
+#include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <span>
 #include <system_error>
 #include <utility>
 
@@ -25,10 +28,36 @@ namespace Prism::Network::Relay
         class RelayState final
         {
         public:
+            static constexpr std::size_t InitialBufferSize{4U * 1024U};
+
             RelayState(Request Value, std::array<Memory::OwnedBytes, 2> Storage)
                 : Input(std::move(Value)), Buffers(std::move(Storage)),
                   Executor(Net::make_strand(Input.Inbound->Executor())), Idle(Executor)
             {
+            }
+
+            auto AdaptBuffer(const std::size_t Direction, const std::size_t Transferred) noexcept -> void
+            {
+                const auto Current = Buffers[Direction].Size();
+                const auto Minimum = (std::min)(InitialBufferSize, Input.BufferSize);
+                auto Next = Current;
+                if (Transferred == Current && Current < Input.BufferSize)
+                {
+                    Next = Current + (std::min)(Current, Input.BufferSize - Current);
+                    SmallReads[Direction] = 0;
+                }
+                else if (Transferred <= Current / 4U && Current > Minimum)
+                {
+                    if (++SmallReads[Direction] >= 8U)
+                    {
+                        Next = (std::max)(Minimum, Current / 2U);
+                        SmallReads[Direction] = 0;
+                    }
+                }
+                else SmallReads[Direction] = 0;
+                if (Next == Current) return;
+                auto Replacement = Input.Bytes->TryAcquireCompact(Next);
+                if (Replacement) Buffers[Direction] = std::move(*Replacement);
             }
 
             auto Record(const std::size_t Direction, Fault::Failure Failure) noexcept -> void
@@ -63,7 +92,7 @@ namespace Prism::Network::Relay
             {
                 if (Input.IdleTimeout.count() > 0)
                 {
-                    Idle.expires_after(Input.IdleTimeout);
+                    LastActivity = std::chrono::steady_clock::now();
                 }
             }
 
@@ -92,8 +121,10 @@ namespace Prism::Network::Relay
 
             Request Input;
             std::array<Memory::OwnedBytes, 2> Buffers;
+            std::array<std::size_t, 2> SmallReads{};
             Net::strand<Net::any_io_executor> Executor;
             Net::steady_timer Idle;
+            std::chrono::steady_clock::time_point LastActivity{};
             Result Output;
             std::size_t Completed{0};
             bool Closed{false};
@@ -115,7 +146,7 @@ namespace Prism::Network::Relay
                                  const std::size_t Size) -> Net::awaitable<bool>
         {
             std::size_t Offset = 0;
-            const auto Buffer = Owner->Buffers[Direction].Bytes();
+            const std::span<const std::byte> Buffer = Owner->Buffers[Direction].WritableBytes();
             while (Offset < Size)
             {
                 const auto Part = co_await Owner->Destination(Direction)->WriteSome(
@@ -151,7 +182,7 @@ namespace Prism::Network::Relay
             co_await Net::this_coro::throw_if_cancelled(false);
             while (!Owner->Closed)
             {
-                auto Buffer = Owner->Buffers[Direction].WritableBytes();
+                const auto Buffer = Owner->Buffers[Direction].WritableBytes();
                 const auto Part = co_await Owner->Source(Direction)->ReadSome(Buffer);
                 if (Part.Bytes > Buffer.size())
                 {
@@ -178,8 +209,9 @@ namespace Prism::Network::Relay
                     Owner->Close();
                     break;
                 }
-                Owner->Touch();
+                Owner->AdaptBuffer(Direction, Part.Bytes);
             }
+            Owner->Buffers[Direction].Release();
             Owner->FinishPump();
         }
 
@@ -189,6 +221,7 @@ namespace Prism::Network::Relay
             co_await Net::this_coro::throw_if_cancelled(false);
             while (!Owner->Closed && Owner->Completed != 2)
             {
+                Owner->Idle.expires_at(Owner->LastActivity + Owner->Input.IdleTimeout);
                 boost::system::error_code Error;
                 co_await Owner->Idle.async_wait(
                     Net::redirect_error(Net::use_awaitable, Error));
@@ -204,6 +237,11 @@ namespace Prism::Network::Relay
                 if (Error)
                 {
                     Owner->Record(0, Fault::FromNative(static_cast<std::error_code>(Error)));
+                }
+                else if (std::chrono::steady_clock::now() <
+                         Owner->LastActivity + Owner->Input.IdleTimeout)
+                {
+                    continue;
                 }
                 else
                 {
@@ -295,12 +333,16 @@ namespace Prism::Network::Relay
         {
             co_return co_await Reject(std::move(Input), {Fault::Code::InvalidArgument});
         }
-        auto Upload = Input.Bytes->TryAcquire(Input.BufferSize);
+        const auto InitialSize = (std::min)(RelayState::InitialBufferSize, Input.BufferSize);
+        auto Upload = Input.Bytes->TryAcquireCompact(InitialSize);
         if (!Upload) co_return co_await Reject(std::move(Input), Upload.error());
-        auto Download = Input.Bytes->TryAcquire(Input.BufferSize);
-        if (!Download) co_return co_await Reject(std::move(Input), Download.error());
-        std::array<Memory::OwnedBytes, 2> Buffers{
-            std::move(*Upload), std::move(*Download)};
+        auto Download = Input.Bytes->TryAcquireCompact(InitialSize);
+        if (!Download)
+        {
+            Upload->Release();
+            co_return co_await Reject(std::move(Input), Download.error());
+        }
+        std::array<Memory::OwnedBytes, 2> Buffers{std::move(*Upload), std::move(*Download)};
         auto Owner = std::make_shared<RelayState>(std::move(Input), std::move(Buffers));
         co_return co_await Net::co_spawn(
             Owner->Executor, RunOnExecutor(Owner), Net::use_awaitable);

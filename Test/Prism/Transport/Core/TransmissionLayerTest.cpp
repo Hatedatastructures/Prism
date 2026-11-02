@@ -16,6 +16,7 @@
 #include <chrono>
 #include <future>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -243,6 +244,39 @@ TEST(CoreTransmission, CloseCancel)
         const auto Drain = Prism::Testing::DriveDrain(Loop, TransportOwner9);
         EXPECT_TRUE(Drain.has_value());
     }
+
+TEST(CoreTransmission, FullCancelCapacityStillDispatchesCloseAndDrains)
+{
+    Net::io_context Loop;
+    auto State = std::make_shared<NativeCloseRetryState>();
+    State->FailFirstClose = false;
+    auto Transport = std::make_shared<NativeCloseRetryTransmission>(Loop.get_executor(), State);
+
+    std::atomic<std::size_t> Accepted{0};
+    std::vector<std::thread> Callers;
+    for (std::size_t Index = 0; Index < 8; ++Index)
+    {
+        Callers.emplace_back([&Transport, &Accepted]
+        {
+            for (std::size_t Attempt = 0; Attempt < 8; ++Attempt)
+                if (Transport->Cancel()) Accepted.fetch_add(1);
+        });
+    }
+    for (auto& Caller : Callers) Caller.join();
+    ASSERT_EQ(Accepted.load(), 64U);
+    const auto Excess = Transport->Cancel();
+    ASSERT_FALSE(Excess.has_value());
+    EXPECT_EQ(Excess.error().Code, Prism::Fault::Code::ResourceUnavailable);
+    ASSERT_TRUE(Transport->Close().has_value());
+
+    Loop.run();
+    EXPECT_EQ(State->CancelCalls.load(), 64U);
+    EXPECT_EQ(State->CloseCalls.load(), 1U);
+    EXPECT_FALSE(State->WrongThread.load());
+    const auto Drain = Prism::Testing::DriveDrain(Loop, Transport);
+    EXPECT_TRUE(Drain.has_value());
+    EXPECT_TRUE(Transport->Activity()->IsRetired());
+}
 
 TEST(CoreTransmission, AsyncReadFull)
     {

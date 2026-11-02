@@ -1,9 +1,10 @@
+import { Records } from './Presentation';
 import { expect, test } from '@playwright/test';
 
 test('桌面导航折叠可持久化，移动端导航仍可打开与关闭', async ({ page }) => {
     const Width = page.viewportSize()?.width ?? 0;
     await page.goto('/?source=demo&range=1h');
-    if (Width > 900) {
+    if (Width >= 1024) {
         const Sidebar = page.locator('[data-slot="sidebar"][data-side="left"]');
         const ExpandedWidth = await page.locator('[data-slot="sidebar-container"]').evaluate(Element => Element.getBoundingClientRect().width);
         const ToggleNavigation = page.getByRole('button', { name: '展开或收起导航', exact: true });
@@ -20,11 +21,11 @@ test('桌面导航折叠可持久化，移动端导航仍可打开与关闭', as
         const EventLink = Sidebar.getByRole('link', { name: '事件', exact: true });
         await expect(EventLink).toBeVisible();
         await EventLink.click();
-        await expect(page.locator('main h1')).toHaveText('事件流');
+        await expect(page.locator('#main-content h1')).toHaveText('事件流');
         const EventsUrl = new URL(page.url());
         expect(EventsUrl.searchParams.get('source')).toBe('demo');
         expect(EventsUrl.searchParams.get('range')).toBe('1h');
-        await expect(page.getByText('演示模式', { exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '数据源：演示模式', exact: true })).toBeVisible();
 
         const CollapsedWidth = await page.locator('[data-slot="sidebar-container"]').evaluate(Element => Element.getBoundingClientRect().width);
         await ToggleNavigation.click();
@@ -53,7 +54,7 @@ test('搜索对话框与移动导航各自处理 Escape 并恢复焦点', async 
     const SearchDialog = page.getByRole('dialog', { name: '搜索资源', exact: true });
     const SearchInput = page.getByRole('combobox', { name: '资源搜索关键字' });
 
-    if (Width > 900) {
+    if (Width >= 1024) {
         await SearchTrigger.focus();
         await page.keyboard.press('Control+k');
         await expect(SearchDialog).toBeVisible();
@@ -121,7 +122,7 @@ test('自定义时间输入清空后保留无效状态并能直接修复', async
 
 test('图表支持键盘查看和固定读数，主题可在深浅色间切换', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');
-    const Chart = page.locator('.overview-traffic-v2 .time-series-chart[tabindex="0"]');
+    const Chart = page.getByRole('group', { name: /^历史流量速率趋势/ });
     await expect(Chart).toBeVisible();
     await expect(Chart).toHaveAttribute('aria-label', /使用左右方向键查看采样点/);
     const TimeLabels = await Chart.locator('.time-series-chart__axis text').filter({ hasText: /:/ })
@@ -134,7 +135,7 @@ test('图表支持键盘查看和固定读数，主题可在深浅色间切换',
         expect(TimeLabels[Index - 1]!.Right).toBeLessThanOrEqual(TimeLabels[Index]!.Left);
     await Chart.focus();
     await page.keyboard.press('ArrowRight');
-    const Tooltip = page.locator('.overview-traffic-v2 .chart-tooltip');
+    const Tooltip = Chart.locator('.chart-tooltip');
     await expect(Tooltip).toBeVisible();
     const Reading = Chart.getByRole('status');
     await expect(Reading).toContainText('采样时间');
@@ -164,7 +165,9 @@ test('监测概览区分即时速率与历史区间并保留资源跳转上下�
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/?source=demo');
     expect(await page.evaluate(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
-    const Motion = await page.locator('.page-header, .sidebar, .overview-traffic-v2').evaluateAll(Elements =>
+    const MotionElements = page.locator('#main-content h1, header').or(page.getByRole('group', { name: /^历史流量速率趋势/ }));
+    await expect(MotionElements).not.toHaveCount(0);
+    const Motion = await MotionElements.evaluateAll(Elements =>
         Elements.map(Element => ({ Animation: getComputedStyle(Element).animationDuration, Transition: getComputedStyle(Element).transitionDuration })));
     for (const Value of Motion) {
         expect(Value.Animation.split(',').every(Duration => parseFloat(Duration) <= 0.01)).toBe(true);
@@ -185,11 +188,11 @@ test('监测概览区分即时速率与历史区间并保留资源跳转上下�
     let CurrentUrl = new URL(page.url());
     expect(CurrentUrl.searchParams.get('source')).toBe('demo');
     expect(CurrentUrl.searchParams.get('range')).toBe('1h');
-    await expect(page.locator('.overview-traffic-v2 .time-series-chart[tabindex="0"]')).toBeVisible();
+    await expect(page.getByRole('group', { name: /^历史流量速率趋势/ })).toBeVisible();
 
     await expect(page.getByRole('heading', { name: '连接活动', exact: true })).toBeVisible();
     await page.getByRole('link', { name: '查看会话', exact: true }).click();
-    await expect(page.locator('main h1')).toHaveText('连接');
+    await expect(page.locator('#main-content h1')).toHaveText('连接');
     await expect(page).toHaveTitle('连接 · Prism Control Plane');
     CurrentUrl = new URL(page.url());
     expect(CurrentUrl.pathname).toBe('/sessions');
@@ -228,14 +231,14 @@ test('账户详情保持可读宽度且连接列表各行不会相互遮挡', as
     expect(DetailBounds!.x + DetailBounds!.width).toBeLessThanOrEqual(Viewport.width + 1);
 
     await page.goto('/sessions?source=demo');
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(5);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
     await page.evaluate(() => document.fonts.ready);
-    const Rows = await page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr').evaluateAll(Elements => Elements.map(Element => {
+    const Rows = await Records(page, 'Session 列表').locator('tbody > tr, :scope > li').evaluateAll(Elements => Elements.map(Element => {
         const Bounds = Element.getBoundingClientRect();
         return { Top: Bounds.top, Bottom: Bounds.bottom };
     }));
     for (let Index = 1; Index < Rows.length; Index++)
         expect(Rows[Index]!.Top).toBeGreaterThanOrEqual(Rows[Index - 1]!.Bottom - 1);
-    await page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr').last().click();
+    await Records(page, 'Session 列表').locator('tbody > tr, :scope > li').last().getByRole('button').first().click();
     await expect(page.getByRole('region', { name: /^Session .* 详情$/ }).getByRole('heading', { level: 2 })).toHaveText('session-0998');
 });

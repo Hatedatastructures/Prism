@@ -47,6 +47,8 @@ namespace Prism::Lifecycle
         struct TaskSlotPool final
         {
             static constexpr std::size_t Capacity = 4096;
+            static constexpr std::size_t SegmentSize = 64;
+            static constexpr std::size_t SegmentCount = Capacity / SegmentSize;
             struct Slot final
             {
                 std::atomic<bool> Used{false};
@@ -54,7 +56,16 @@ namespace Prism::Lifecycle
                 std::shared_ptr<TaskState> Task;
                 std::function<void()> Quarantine;
             };
-            std::array<Slot, Capacity> Slots;
+            struct Segment final
+            {
+                std::array<Slot, SegmentSize> Slots;
+            };
+
+            ~TaskSlotPool();
+            [[nodiscard]] auto EnsureSegment(std::size_t Index) noexcept -> Segment *;
+
+            // 已发布段随共享池保活，避免并发预约和查询时出现悬空槽。
+            std::array<std::atomic<Segment *>, SegmentCount> Segments{};
         };
         struct TaskRegistryState final : Prism::Executor::ClosingResource, std::enable_shared_from_this<TaskRegistryState>
         {

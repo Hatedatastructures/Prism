@@ -17,11 +17,11 @@ namespace Prism::Memory
     class BytePool;
 
     /**
-     * @brief 独占一个可回收块，并共享保活该块所属的真实存储。
+     * @brief 独占一个可回收块或其中的连续分片，并共享保活真实存储。
      * @details 不绑定 executor，可跨线程移动；同一对象及其借用 span 必须串行访问。
      *          移动不分配控制块，析构或 Release 是唯一最终归还操作。
      *          取消与半关闭由业务 owner 处理；异步操作完成前必须保留此租约。
-     *          零长度租约仍占整块；默认构造、移出或释放后的对象不拥有块。
+     *          零长度租约仍占整块；默认构造、移出或释放后的对象不拥有存储。
      */
     class OwnedBytes final
     {
@@ -52,7 +52,7 @@ namespace Prism::Memory
             {
                 return {};
             }
-            return State_->Block(Index_).first(Size_);
+            return State_->Block(Index_).subspan(Offset_, Size_);
         }
 
         /** @brief 借用逻辑长度内可写范围；禁止与任何其他读写并发访问相同字节。 */
@@ -62,7 +62,7 @@ namespace Prism::Memory
             {
                 return {};
             }
-            return State_->Block(Index_).first(Size_);
+            return State_->Block(Index_).subspan(Offset_, Size_);
         }
 
         /** @brief 返回逻辑字节数；零长度不代表块已归还。 */
@@ -71,14 +71,14 @@ namespace Prism::Memory
             return Size_;
         }
 
-        /** @brief 返回实际预约的整块容量；不拥有块时为零。 */
+        /** @brief 返回实际预约的连续容量；不拥有存储时为零。 */
         [[nodiscard]] auto Capacity() const noexcept -> std::size_t
         {
             if (!State_)
             {
                 return 0;
             }
-            return State_->BlockSize();
+            return Capacity_;
         }
 
         /**
@@ -100,8 +100,14 @@ namespace Prism::Memory
 
         OwnedBytes(std::shared_ptr<Detail::BytePoolState> State, std::size_t Index) noexcept;
 
+        OwnedBytes(std::shared_ptr<Detail::BytePoolState> State,
+            Detail::BytePoolState::CompactReservation Reservation) noexcept;
+
         std::shared_ptr<Detail::BytePoolState> State_;
         std::size_t Index_{0};
         std::size_t Size_{0};
+        std::size_t Offset_{0};
+        std::size_t Capacity_{0};
+        std::uint64_t CompactMask_{0};
     };
 }

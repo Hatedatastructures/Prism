@@ -1,5 +1,5 @@
 # PrismPreview verified Mihomo/Clash runtime matrix.
-# Server target: 127.0.0.1:18080
+# Server target: 192.168.3.44:18080
 # Active nodes are real TCP paths; Verified nodes have exact client/server payload evidence.
 # AnyTLS uses its own application mux. Generic mux is advertised only for
 # VLESS Smux/Yamux/H2Mux, VMess Yamux and Trojan Smux.
@@ -11,11 +11,11 @@
 # 全局端口设置
 mixed-port: 0
 socks-port: 0
-allow-lan: false               # 隔离测试仅允许本机回环
-bind-address: 127.0.0.1         # 隔离测试仅监听回环
+allow-lan: false               # 不向局域网开放手机上的代理端口
+bind-address: 127.0.0.1        # Clash 自身的监听地址；节点 server 仍指向电脑
 mode: rule
 log-level: info
-external-controller: 127.0.0.1:19091
+external-controller: 127.0.0.1:19091 # 手机本机的 Clash 控制接口
 
 # DNS 设置
 # 测试：当前开发环境没有ipv6，只能使用v4
@@ -38,7 +38,7 @@ dns:
 # SOCKS5 outbound 的 TLS ServerName 由 Mihomo 的 server 字段决定；
 # 该别名只用于本地协议测试，hosts 解析仍指向本机受控 listener。
 hosts:
-  socks5.preview: 127.0.0.1
+  socks5.preview: 192.168.3.44
 
 # ---------- carrier routing notes ----------
 # The SNI mappings below describe staged carrier variants only:
@@ -49,9 +49,10 @@ hosts:
 # Verified carrier and UDP nodes remain outside the active and health groups to
 # avoid startup-probe cross-traffic. WebSocket/XHTTP/Gun, TrustTunnel, Trojan
 # UDP, AnyTLS UDP, carrier UDP, and carrier-mux variants are excluded because
-# the current JSON bindings do not expose those wire paths. Hysteria2 and TUIC
-# use the independent QUIC gateway and remain pending until their external
-# client matrix runs are promoted.
+# the current JSON bindings do not expose those wire paths.
+# PrismConfigurationMatrix enables Hysteria2 on its single QUIC gateway. TUIC
+# uses the separate QuicTuicMihomo fixture because one Prism config cannot
+# enable both QUIC engines at once.
 # SS2022 uses raw SS2022 TCP/UDP or Mihomo's shadow-tls/restls plugins.
 # Mihomo has no native SS outbound TLS field, and the server has no
 # SS2022-plus-NativeTls binding, so that made-up combination is omitted.
@@ -60,7 +61,7 @@ hosts:
 proxies:
   - name: "SOCKS5 TCP Cert" # status: active
     type: socks5
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     username: "local"
     password: "PrismPreview-106-20260914"
@@ -69,7 +70,7 @@ proxies:
 
   - name: "SOCKS5 UDP Cert" # status: verified-manual
     type: socks5
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     username: "local"
     password: "PrismPreview-106-20260914"
@@ -90,7 +91,7 @@ proxies:
 
   - name: "Http" # status: active
     type: http
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     username: local
     password: "PrismPreview-106-20260914"
@@ -100,7 +101,7 @@ proxies:
 
   - name: "HTTP Native TLS" # status: verified-manual
     type: http
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     username: local
     password: "PrismPreview-106-20260914"
@@ -111,7 +112,7 @@ proxies:
 
   - name: "Trojan Native TLS TCP" # status: active
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -121,7 +122,7 @@ proxies:
 
   - name: "VMess Native TLS TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -139,7 +140,7 @@ proxies:
 
   - name: "SS2022 TCP" # status: active
     type: ss
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     cipher: 2022-blake3-aes-128-gcm
     password: "5n5ESu953i/pjIp02oZvHA=="
@@ -148,7 +149,7 @@ proxies:
 
   - name: "SS2022 UDP" # status: verified-manual
     type: ss
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     cipher: 2022-blake3-aes-128-gcm
     password: "5n5ESu953i/pjIp02oZvHA=="
@@ -157,7 +158,7 @@ proxies:
 
   - name: "SS2022 ShadowTLS TCP" # status: verified-manual
     type: ss
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     cipher: 2022-blake3-aes-128-gcm
     password: "5n5ESu953i/pjIp02oZvHA=="
@@ -171,7 +172,7 @@ proxies:
 
   - name: "SS2022 Restls TLS13 TCP" # status: verified-manual
     type: ss
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     cipher: 2022-blake3-aes-128-gcm
     password: "5n5ESu953i/pjIp02oZvHA=="
@@ -185,7 +186,7 @@ proxies:
 
   - name: "VLESS TCP" # status: active
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -195,7 +196,7 @@ proxies:
 
   - name: "VLESS UDP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -205,7 +206,7 @@ proxies:
 
   - name: "VLESS Native TLS TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -217,7 +218,7 @@ proxies:
 
   - name: "VLESS Smux TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -233,7 +234,7 @@ proxies:
 
   - name: "VLESS Yamux TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -249,7 +250,7 @@ proxies:
 
   - name: "VLESS H2Mux TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -265,7 +266,7 @@ proxies:
 
   - name: "VLESS Reality TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -279,11 +280,11 @@ proxies:
       short-id: "45587ac66ce007e4"
 
 
-  - name: "AnyTLS TCP" # status: verified-manual
+  - name: "AnyTLS TCP" # status: ready-to-test
     type: anytls
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
-    password: "anytls_password"         # 认证密码: 与服务端 users.password 一致
+    password: anytls_password
     sni: "www.cloudflare.com"           # SNI: 与服务端 server_names 一致
     skip-cert-verify: true
     udp: false
@@ -291,7 +292,7 @@ proxies:
 
   - name: "VMess TCP" # status: active
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -303,7 +304,7 @@ proxies:
 
   - name: "VMess UDP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -315,7 +316,7 @@ proxies:
 
   - name: "VMess Yamux TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -333,7 +334,7 @@ proxies:
 
   - name: "VMess Reality TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -353,7 +354,7 @@ proxies:
 
   - name: "Hysteria2 QUIC" # status: verified-manual
     type: hysteria2
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     udp: true
     password: "hysteria2_password"
@@ -362,24 +363,12 @@ proxies:
     alpn:
       - h3
 
-  - name: "TUIC v5 QUIC" # status: server-side pending
-    type: tuic
-    server: 127.0.0.1
-    port: 18080
-    uuid: "123e4567-e89b-12d3-a456-426614174000"
-    password: "tuic_password"
-    sni: "tuic-gateway-e2e"
-    skip-cert-verify: true
-    alpn:
-      - h3
-    udp: true
-
   # VLESS Reality connection-limit variants (max-connections and max-streams
   # are mutually exclusive in Mihomo, so each entry configures only one axis).
 
   - name: "Trojan Reality TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -394,7 +383,7 @@ proxies:
 
   - name: "Trojan Smux TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -408,7 +397,7 @@ proxies:
 
   - name: "VLESS Smux 1Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -424,7 +413,7 @@ proxies:
 
   - name: "VLESS Smux 4Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -440,7 +429,7 @@ proxies:
 
   - name: "VLESS Smux 64Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -456,7 +445,7 @@ proxies:
 
   - name: "VLESS Smux 256Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -472,7 +461,7 @@ proxies:
 
   - name: "VLESS Yamux 1Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -488,7 +477,7 @@ proxies:
 
   - name: "VLESS Yamux 4Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -504,7 +493,7 @@ proxies:
 
   - name: "VLESS Yamux 64Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -520,7 +509,7 @@ proxies:
 
   - name: "VLESS Yamux 256Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -536,7 +525,7 @@ proxies:
 
   - name: "VLESS H2Mux 1Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -552,7 +541,7 @@ proxies:
 
   - name: "VLESS H2Mux 4Conn TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -568,7 +557,7 @@ proxies:
 
   - name: "VLESS H2Mux 64Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -584,7 +573,7 @@ proxies:
 
   - name: "VLESS H2Mux 256Streams TCP" # status: verified-manual
     type: vless
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     network: tcp
@@ -600,7 +589,7 @@ proxies:
 
   - name: "VMess Yamux 1Conn TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -618,7 +607,7 @@ proxies:
 
   - name: "VMess Yamux 4Conn TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -636,7 +625,7 @@ proxies:
 
   - name: "VMess Yamux 64Streams TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -654,7 +643,7 @@ proxies:
 
   - name: "VMess Yamux 256Streams TCP" # status: verified-manual
     type: vmess
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     uuid: "123e4567-e89b-12d3-a456-426614174000"
     alterId: 0
@@ -672,7 +661,7 @@ proxies:
 
   - name: "Trojan Smux 1Conn TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -687,7 +676,7 @@ proxies:
 
   - name: "Trojan Smux 4Conn TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -702,7 +691,7 @@ proxies:
 
   - name: "Trojan Smux 64Streams TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -717,7 +706,7 @@ proxies:
 
   - name: "Trojan Smux 256Streams TCP" # status: verified-manual
     type: trojan
-    server: 127.0.0.1
+    server: 192.168.3.44
     port: 18080
     password: "PrismPreview-106-20260914"
     tls: true
@@ -732,6 +721,26 @@ proxies:
 
 # ---------- 策略组 ----------
 proxy-groups:
+  # 先选择协议分组，再在对应分组内选择节点。
+  - name: "PrismPreview"
+    type: select
+    proxies:
+      - "PrismPreview-Active"
+      - "PrismPreview-ProtocolMatrix"
+      - "PrismPreview-Verified"
+      - "PrismPreview-TCP"
+      - "PrismPreview-UDP"
+      - "PrismPreview-HTTP"
+      - "PrismPreview-SOCKS5"
+      - "PrismPreview-Trojan"
+      - "PrismPreview-VMess"
+      - "PrismPreview-VLESS"
+      - "PrismPreview-SS2022"
+      - "PrismPreview-AnyTLS"
+      - "PrismPreview-Hysteria2"
+      - "PrismPreview-Mux"
+      - "PrismPreview-魔改协议"
+
   - name: "PrismPreview-Active"
     type: select
     proxies:
@@ -759,7 +768,6 @@ proxy-groups:
       - "SS2022 ShadowTLS TCP"
       - "SS2022 Restls TLS13 TCP"
       - "SS2022 UDP"
-      - "AnyTLS TCP"
       - "VMess Native TLS TCP"
       - "VMess Yamux TCP"
       - "VMess UDP"
@@ -785,11 +793,6 @@ proxy-groups:
       - "Trojan Smux 64Streams TCP"
       - "Trojan Smux 256Streams TCP"
       - "Hysteria2 QUIC"
-
-  - name: "PrismPreview-Pending"
-    type: select
-    proxies:
-      - "TUIC v5 QUIC"
 
   - name: "PrismPreview-ProtocolMatrix"
     type: select
@@ -1040,4 +1043,4 @@ rules:
   - IP-CIDR,10.0.0.0/8,DIRECT
   - IP-CIDR,172.16.0.0/12,DIRECT
   - IP-CIDR,127.0.0.0/8,DIRECT
-  - MATCH,PrismPreview-Active
+  - MATCH,PrismPreview

@@ -4,6 +4,7 @@
  */
 #include "SessionSupport.hpp"
 
+#include <Prism/Account/Failure.hpp>
 #include <gtest/gtest.h>
 
 #include <array>
@@ -15,6 +16,30 @@
 
 namespace
 {
+    class BusyOnceAuthenticator final : public Prism::Authenticator
+    {
+    public:
+        explicit BusyOnceAuthenticator(Prism::SharedAuthenticator Inner) : Inner_(std::move(Inner)) {}
+
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView &Credential) const noexcept
+            -> std::expected<bool, Prism::Fault::Failure> override
+        { return Inner_->InspectCredential(Credential); }
+
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+            -> Prism::AuthenticationResult override
+        {
+            if (Attempts_++ == 0)
+                return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy));
+            return Inner_->Authenticate(Request);
+        }
+
+        [[nodiscard]] auto Attempts() const noexcept -> std::size_t { return Attempts_; }
+
+    private:
+        Prism::SharedAuthenticator Inner_;
+        mutable std::size_t Attempts_{0};
+    };
+
     /** @brief 验证服务端 Conn 的 echo 请求并关闭其完整 owner 链。 */
     auto RunEchoServer(
         const std::shared_ptr<MemoryStream>& Upstream,
@@ -94,7 +119,7 @@ namespace
     }
 
     /** @brief 验证目录认证成功后账户租约可取出、重复释放且计数归零。 */
-    auto RunDirectoryUuidAuthTransfersAccountLease(Net::io_context& Context)
+    auto RunDirectoryUuidAuthTransfersAccountLease(Net::io_context& Context, bool ForceBusy)
         -> Net::awaitable<void>
     {
         auto Pair = MakeVmessTransportPair(Context);
@@ -111,7 +136,8 @@ namespace
             Prism::Testing::ExpectFixtureCloseReceipt(EndpointCloses.Second);
             co_return;
         }
-        auto Authenticator = Directory->Authenticator;
+        auto BusyAuthenticator = std::make_shared<BusyOnceAuthenticator>(Directory->Authenticator);
+        Prism::SharedAuthenticator Authenticator = ForceBusy ? BusyAuthenticator : Directory->Authenticator;
 
         Vmess::ServerConfig ServerConfig;
         ServerConfig.uuid = Uuid;
@@ -133,6 +159,7 @@ namespace
         EXPECT_TRUE(Client);
 
         auto ServerResult = co_await ServerTask.Wait();
+        if (ForceBusy) EXPECT_EQ(BusyAuthenticator->Attempts(), 2U);
         EXPECT_TRUE(ServerResult);
         if (ServerResult) EXPECT_TRUE(ServerResult->Connection);
         Vmess::SharedConn Connection;
@@ -399,7 +426,13 @@ TEST(VmessConnSession, ClientServerEchoRoundtrip)
 TEST(VmessConnSession, DirectoryUuidAuthTransfersAccountLease)
 {
     Net::io_context Context;
-    RunCoroutine(Context, RunDirectoryUuidAuthTransfersAccountLease(Context));
+    RunCoroutine(Context, RunDirectoryUuidAuthTransfersAccountLease(Context, false));
+}
+
+TEST(VmessConnSession, DirectoryUuidAuthRetriesTransientAccountBusy)
+{
+    Net::io_context Context;
+    RunCoroutine(Context, RunDirectoryUuidAuthTransfersAccountLease(Context, true));
 }
 
 TEST(VmessConnSession, ServerEofOnEndBlock)

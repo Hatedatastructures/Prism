@@ -2,7 +2,7 @@
  * @file Pointer.hpp
  * @brief 会话级内存指针体系
  * @details 对齐主项目 Resource::Session 的内存模型：
- * - FrameArena：会话级帧竞技场（栈缓冲 + 线程局部池上游），
+ * - FrameArena：会话级帧竞技场（内联缓冲 + 可归还的上游分配），
  *   热路径零释放（Arena 语义，随会话析构一次性回收）
  * - 资源指针（ResourcePointer）在函数间传递（非拥有语义），
  *   由会话持有 Arena，handler/Conn 通过 Arena.get() 分配临时对象
@@ -23,7 +23,6 @@
 #include <memory_resource>
 
 #include <Prism/Foundation/Memory/Container.hpp>
-#include <Prism/Foundation/Memory/Pool.hpp>
 
 namespace Prism::Memory
 {
@@ -59,7 +58,7 @@ namespace Prism::Memory
      * @brief 会话级帧竞技场（模板化栈缓冲大小）
      * @details 提供会话生命周期内的零释放分配：
      * - 栈缓冲（默认 8KB）覆盖典型协议帧/地址解析，零堆分配
-     * - 缓冲耗尽自动回退线程局部池（仍无锁）
+     * - 缓冲耗尽时按需向进程级堆资源申请；不保留线程局部池的空闲分段
      * - Reset() 在会话边界调用，回收全部内存
      * @tparam ArenaSize 栈缓冲字节数（默认 8192；特殊协议可自定义）
      * @note 对齐主项目 Prism::Resource::Session::Arena
@@ -70,10 +69,10 @@ namespace Prism::Memory
     public:
         /**
          * @brief 构造会话竞技场
-         * @details 使用栈缓冲区 + 线程局部池作为上游资源，
-         * 实现无锁性能最大化
+         * @details 使用内联缓冲与进程生命周期的上游资源；Reset 或析构时归还溢出分配。
+         *          上游内存由分配器复用，归还不保证立即减少操作系统进程提交量。
          */
-        FrameArena() : Resource_(Buffer_, ArenaSize, System::LocalPool())
+        FrameArena() : Resource_(Buffer_, ArenaSize, std::pmr::new_delete_resource())
         {
         }
 
@@ -134,7 +133,7 @@ namespace Prism::Memory
      * @details 聚合 Arena + 便捷分配接口：
      * - string()：Arena 分配的字符串
      * - vector()：Arena 分配的动态数组
-     * - MakeBuffer()：分级（≤栈缓冲走 Arena，超出走线程局部池）
+     * - MakeBuffer()：短期缓冲走当前执行域资源，可逐个归还
      * @tparam ArenaSize 栈缓冲字节数（默认 8192；大帧协议可自定义）
      * @note 会话对象（Conn）持有本上下文，内部临时分配走 Arena
      */
@@ -222,24 +221,17 @@ namespace Prism::Memory
         }
 
         /**
-         * @brief 分配会话级缓冲（分级：小对象走竞技场，大对象走线程局部池）
+         * @brief 分配可在析构时归还、供后续操作复用的短期缓冲。
          * @tparam Type 元素类型（byte/uint8_t 等）
          * @param Count 元素数
-         * @return 缓冲（>栈缓冲大小自动回退 LocalPool，避免耗尽竞技场）
-         * @note 对齐主项目 pool 的 largest_required_pool_block=16KB：
-         *       vmess/ss2022 加密缓冲（16KB+）走池，帧/地址（<8KB）走竞技场
+         * @return 绑定当前执行域资源的缓冲；调用方须保证资源活到缓冲析构，并遵守其执行器约束。
+         * @note 逐帧临时缓冲不得进入单调 Arena，否则释放 vector 后仍累积到会话结束。
          */
         template <typename Type>
         [[nodiscard]] auto MakeBuffer(const std::size_t Count)
             -> std::pmr::vector<Type>
         {
-            const bool FitsArena = sizeof(Type) != 0 && Count <= ArenaSize / sizeof(Type);
-            ResourcePointer Resource = System::LocalPool();
-            if (FitsArena)
-            {
-                Resource = Arena_.Get();
-            }
-            std::pmr::vector<Type> Buffer(Resource);
+            std::pmr::vector<Type> Buffer(CurrentResource());
             Buffer.resize(Count);
             return Buffer;
         }

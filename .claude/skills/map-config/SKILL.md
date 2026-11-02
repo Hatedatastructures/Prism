@@ -34,4 +34,4 @@ description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校
 
 ## 相关 Skill
 
-协议接入见 `protocol-handler`，敏感信息见 `leak-audit`，测试见 `write-test`。
+协议接入见 `protocol-handler`，敏感信息见 `error-leak-audit`，测试见 `test-workflow`。

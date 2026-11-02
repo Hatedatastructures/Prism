@@ -47,7 +47,8 @@ namespace Prism::Http2
          *          Session 仅释放协议状态，不负责底层传输最终关闭；连接 owner 在停止
          *          Feed/Collect 并排空传输活动后完成销毁和关闭。
          */
-        explicit Session(Net::any_io_executor Executor, bool IsServer);
+        explicit Session(Net::any_io_executor Executor, bool IsServer,
+                         ReceiveCreditPolicy CreditPolicy = ReceiveCreditPolicy::Automatic);
 
         ~Session() override;
 
@@ -61,6 +62,12 @@ namespace Prism::Http2
             std::error_code &ErrorCode) -> bool override;
 
         [[nodiscard]] auto Collect(std::vector<std::byte> &Output) -> bool override;
+
+        /** @brief 查询尚在会话队列中的帧字节数；必须在会话 executor 上调用。 */
+        [[nodiscard]] auto PendingOutputBytes() const noexcept -> std::size_t;
+
+        /** @brief 查询尚在会话队列中的非 DATA 帧字节数；必须在会话 executor 上调用。 */
+        [[nodiscard]] auto PendingControlBytes() const noexcept -> std::size_t;
 
         [[nodiscard]] auto OpenStream(
             const HeaderList &Headers,
@@ -81,7 +88,24 @@ namespace Prism::Http2
             std::size_t RequiredBytes)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
 
-        auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> void override;
+        /**
+         * @brief 查询当前连接和流窗口都允许发送的最大 DATA 字节数。
+         * @return 当前可用字节数；流已关闭、不存在或没有发送额度时为零。
+         * @note 必须在会话 executor 上串行调用；结果只在下次会话状态变更前有效。
+         */
+        [[nodiscard]] auto WritableBytes(std::int32_t StreamId) const noexcept -> std::size_t;
+
+        /**
+         * @brief 连接最终关闭时封止 DATA 写入并唤醒所有等待发送窗口的协程。
+         * @details 必须在会话 executor 上串行调用；不发送帧、不关闭底层传输。
+         *          既有和后续的 AwaitWritable 以 ConnectionAborted 结束，重复调用安全。
+         */
+        auto CloseWrites() -> void;
+
+        auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool override;
+
+        /** @brief 查询构造时固定的 DATA 接收额度归还策略。 */
+        [[nodiscard]] auto CreditPolicy() const noexcept -> ReceiveCreditPolicy;
 
         [[nodiscard]] auto ResetStream(
             std::int32_t StreamId,

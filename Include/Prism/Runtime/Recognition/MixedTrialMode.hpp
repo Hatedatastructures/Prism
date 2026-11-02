@@ -60,6 +60,7 @@ namespace Prism::Recognition
             std::size_t Required{0};
             std::size_t CandidateRequired{0};
             bool Indexed{false};
+            bool PreparedNeedMore{false};
             MixedTrialPlan Plan;
             MixedTrialDecision Decision;
             MixedTrialCleanup Cleanup;
@@ -85,6 +86,9 @@ namespace Prism::Recognition
                                      RecognitionControl Control = {}) -> Net::awaitable<RecognizeResult>;
 
     private:
+        /** @brief 候选需要更多数据时，限定一次非定长读取的窗口。 */
+        [[nodiscard]] auto ProbeWindow(const TrialState &State) const -> std::size_t;
+
         /** @brief 按当前控制状态完成一次受控增量预读。 */
         auto EnsureProbe(TrialState &State) -> Net::awaitable<bool>;
 

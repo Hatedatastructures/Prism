@@ -121,25 +121,6 @@ namespace Prism::Vmess::detail
             Session_.NextLayer_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const -> Net::awaitable<bool>
-        {
-            if (!Session_.NextLayer_)
-            {
-                co_return true;
-            }
-            std::size_t Done = 0;
-            while (Done < Data.size())
-            {
-                const auto Part = co_await Session_.NextLayer_->WriteSome(Prism::AsBytes(Data.subspan(Done)));
-                if (Part.Failure.Failed() || Part.Bytes == 0 || Part.Bytes > Data.size() - Done)
-                {
-                    co_return true;
-                }
-                Done += Part.Bytes;
-            }
-            co_return false;
-        }
-
         /** @brief 握手精确读取；结果保留累计字节、Fault 和 Native。 */
         [[nodiscard]] auto ReadExactIo(std::span<std::uint8_t> Buffer) -> Net::awaitable<Prism::IoResult>
         {

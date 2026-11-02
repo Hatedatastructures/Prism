@@ -76,11 +76,12 @@ namespace
                                        Environment.Configuration().Logging.FileName);
         EXPECT_NE(Contents.find("[Debug] [W2][S3] DebugId=1"), std::string::npos);
         EXPECT_NE(Contents.find("[Info] RuntimeReady Port=1080"), std::string::npos);
-        EXPECT_NE(Contents.find("[Access] [W2][S3] RequestAccepted Bytes=12"), std::string::npos);
+        EXPECT_NE(Contents.find("[W2][S3] RequestAccepted Bytes=12"), std::string::npos);
         EXPECT_NE(Contents.find("[Warn] WarnCode=7"), std::string::npos);
         EXPECT_NE(Contents.find("[Error] [W2][S3] ErrorCode=8"), std::string::npos);
         EXPECT_NE(Contents.find("[Critical] CriticalCode=9"), std::string::npos);
-        EXPECT_NE(Contents.find("[Access] [W2][S3] SessionClosed"), std::string::npos);
+        EXPECT_NE(Contents.find("[W2][S3] SessionClosed"), std::string::npos);
+        EXPECT_EQ(Contents.find("[Access]"), std::string::npos);
         EXPECT_FALSE(std::regex_search(Contents, std::regex(R"(\[\s*[0-9]{1,8}\s*\])")));
         EXPECT_NE(Contents.find("Token=<redacted>"), std::string::npos);
         EXPECT_EQ(Contents.find("facade-canary"), std::string::npos);

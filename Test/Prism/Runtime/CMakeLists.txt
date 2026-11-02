@@ -3,6 +3,7 @@ AddPrismTest(Listener/AdmissionTest.cpp ListenerAdmissionTest)
 AddPrismTest(Listener/ShutdownTest.cpp ListenerShutdownTest)
 AddPrismTest(Listener/LifecycleTest.cpp ListenerLifecycleTest)
 AddPrismTest(Listener/CapacityTest.cpp ListenerCapacityTest)
+AddPrismTest(Listener/SharedResourcesTest.cpp ListenerSharedResourcesTest)
 AddPrismTest(Listener/AcceptRecoveryTest.cpp ListenerAcceptRecoveryTest)
 AddPrismTest(Listener/MuxShutdownTest.cpp ListenerMuxShutdownTest)
 target_link_libraries(ListenerAdmissionTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
@@ -13,6 +14,8 @@ target_link_libraries(ListenerLifecycleTest PRIVATE PrismFoundation PrismTranspo
 target_sources(ListenerLifecycleTest PRIVATE Listener/ListenerTestSupport.hpp)
 target_link_libraries(ListenerCapacityTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
 target_sources(ListenerCapacityTest PRIVATE Listener/ListenerTestSupport.hpp)
+target_link_libraries(ListenerSharedResourcesTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
+target_sources(ListenerSharedResourcesTest PRIVATE Listener/ListenerTestSupport.hpp)
 target_link_libraries(ListenerAcceptRecoveryTest PRIVATE PrismFoundation PrismRuntime PrismTestSupport)
 target_include_directories(ListenerAcceptRecoveryTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(ListenerMuxShutdownTest PRIVATE
@@ -118,9 +121,11 @@ target_sources(SessionServicesTest PRIVATE
 # 同一实际owner的源文件，复用现有target。
 target_sources(MailboxTest PRIVATE
     Worker/WorkerTestSupport.hpp
+    Mailbox/DispatchBackpressureTest.cpp
 )
 
 # 同一实际owner的源文件，复用现有target。
 target_sources(WorkerGroupTest PRIVATE
     Worker/WorkerTestSupport.hpp
+    Worker/MemoryReclaimTest.cpp
 )

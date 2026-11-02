@@ -61,7 +61,10 @@ namespace Prism::Diagnose::Detail
             return Payload;
         }
         auto Payload = ContextDecoder::RenderHuman(Record.Context, Record.Message);
-        Payload.insert(0U, "[" + std::string(LogLevelName(Record.Level)) + "] ");
+        if (Record.Level != LogLevel::Access)
+        {
+            Payload.insert(0U, "[" + std::string(LogLevelName(Record.Level)) + "] ");
+        }
         if (Record.MessageTruncated) { Payload.append(" [MessageTruncated=true]"); }
         Payload.insert(0U, FormatHumanTimestamp(Record.TimestampMilliseconds));
         return Payload;

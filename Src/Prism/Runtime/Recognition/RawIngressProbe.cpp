@@ -3,6 +3,7 @@
 
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
+#include <Prism/Runtime/Recognition/TlsRecordReader.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -11,11 +12,34 @@
 #include <cstddef>
 #include <chrono>
 #include <memory>
+#include <span>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Recognition
 {
+    namespace
+    {
+        /** @brief 检查 0x16 后的 TLS 主版本字节是否与 TLS record 头一致。 */
+        [[nodiscard]] auto HasTlsVersionMismatch(const std::span<const std::byte> Data) noexcept -> bool
+        {
+            return Data.size() >= 2U && std::to_integer<unsigned char>(Data[1]) != 0x03U;
+        }
+
+        /** @brief 检查 TLS record 头的类型、版本主字节和载荷边界。 */
+        [[nodiscard]] auto HasPlausibleTlsRecordHeader(const std::span<const std::byte> Data) noexcept -> bool
+        {
+            if (Data.size() < TlsRecordHeaderSize)
+            {
+                return false;
+            }
+            const auto PayloadSize =
+                (std::to_integer<unsigned char>(Data[3]) << 8U) | std::to_integer<unsigned char>(Data[4]);
+            return Data[0] == std::byte{0x16} && Data[1] == std::byte{0x03} && PayloadSize != 0U &&
+                PayloadSize <= MaxTlsRecordPayload;
+        }
+    } // namespace
+
     auto RawIngressProbe::Run(RawIngressProbeRequest Request) -> Net::awaitable<RawIngressProbeResult>
     {
         if (!Request.Transport)
@@ -96,6 +120,52 @@ namespace Prism::Recognition
             co_return Rejected(RejectedInput{
                 Buffer->Replay(std::move(Transport)), MapFill(Fill.Status, Fill.Failure),
                 Prism::Fault::ToNative(Fill.Failure)});
+        }
+
+        auto PrefixFill = co_await Buffer->ReadSomeWithTerminal(*Transport, 1U);
+        auto PrefixData = Buffer->Data();
+        if (HasTlsVersionMismatch(PrefixData))
+        {
+            const auto Replayed = Buffer->Replay(Transport, PrefixFill.Failure);
+            if (!Replayed)
+            {
+                co_return Rejected(
+                    RejectedInput{{}, Replayed.error().Code, Prism::Fault::ToNative(Replayed.error())});
+            }
+            co_return RawIngressProbeResult{RawIngressKind::Cleartext, Prism::Fault::Code::Success,
+                Prism::Fault::ToNative(PrefixFill.Failure), Prism::Error::None, std::move(*Replayed), {}};
+        }
+        if (PrefixFill.Status != RecognitionStatus::Accepted)
+        {
+            co_return Rejected(RejectedInput{Buffer->Replay(std::move(Transport)),
+                MapFill(PrefixFill.Status, PrefixFill.Failure), Prism::Fault::ToNative(PrefixFill.Failure)});
+        }
+
+        while (PrefixData.size() < TlsRecordHeaderSize)
+        {
+            PrefixFill =
+                co_await Buffer->ReadSomeWithTerminal(*Transport, TlsRecordHeaderSize - PrefixData.size());
+            PrefixData = Buffer->Data();
+            if (PrefixData.size() < TlsRecordHeaderSize)
+            {
+                if (PrefixFill.Status != RecognitionStatus::Accepted)
+                {
+                    co_return Rejected(RejectedInput{Buffer->Replay(std::move(Transport)),
+                        MapFill(PrefixFill.Status, PrefixFill.Failure),
+                        Prism::Fault::ToNative(PrefixFill.Failure)});
+                }
+            }
+        }
+        if (!HasPlausibleTlsRecordHeader(PrefixData))
+        {
+            const auto Replayed = Buffer->Replay(Transport, PrefixFill.Failure);
+            if (!Replayed)
+            {
+                co_return Rejected(
+                    RejectedInput{{}, Replayed.error().Code, Prism::Fault::ToNative(Replayed.error())});
+            }
+            co_return RawIngressProbeResult{RawIngressKind::Cleartext, Prism::Fault::Code::Success,
+                Prism::Fault::ToNative(PrefixFill.Failure), Prism::Error::None, std::move(*Replayed), {}};
         }
 
         auto [Error, Features] = co_await ReadClientHello(*Transport, *Buffer);

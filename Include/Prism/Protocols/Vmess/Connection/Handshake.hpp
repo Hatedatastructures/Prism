@@ -9,6 +9,7 @@
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <system_error>
 
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -312,16 +314,18 @@ namespace Prism::Vmess::detail
                 co_return std::unexpected(
                     Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
             }
+            std::array<std::uint8_t, 1024> Chunk{};
             while (!RequestParser.IsDone())
             {
-                std::array<std::uint8_t, 1> Byte{};
-                const auto ByteRead = co_await Io_.ReadExactIo(Byte);
-                if (ByteRead.Failure.Failed())
+                const auto Count = (std::min)(RequestParser.Needed(), Chunk.size());
+                if (Count == 0U)
                 {
-                    co_return std::unexpected(ByteRead.Failure);
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
+                const auto Part = co_await Io_.ReadExactIo(std::span(Chunk).first(Count));
+                if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
                 ParseError.clear();
-                RequestParser.Put(Net::const_buffer(Byte.data(), Byte.size()), ParseError);
+                RequestParser.Put(Net::const_buffer(Chunk.data(), Count), ParseError);
                 if (ParseError && ParseError != NeedMore)
                 {
                     co_return std::unexpected(
@@ -350,8 +354,22 @@ namespace Prism::Vmess::detail
                             Prism::Account::CredentialKind::Uuid,
                             std::as_bytes(std::span<const std::uint8_t>(Output.uuid))},
                         .Rate = {}});
+                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                {
+                    auto Retry = [Owner = Session_.AuthOwner_, Uuid = Output.uuid]() -> Prism::AuthenticationResult
+                    {
+                        return Owner->Authenticate(Prism::AuthenticationRequest{
+                            .Credential = {Prism::Account::CredentialKind::Uuid,
+                                std::as_bytes(std::span<const std::uint8_t>(Uuid))}});
+                    };
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
+                        std::move(Retry), AuthenticationResult.error());
+                }
                 if (!AuthenticationResult)
                 {
+                    if (AuthenticationResult.error().Code == Prism::Fault::Code::Canceled ||
+                        Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                        co_return std::unexpected(AuthenticationResult.error());
                     co_return std::unexpected(
                         Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
                 }

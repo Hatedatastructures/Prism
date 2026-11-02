@@ -80,7 +80,7 @@ namespace Prism::Application::BoundaryStartup
 
     using RuntimeState = Prism::Application::Application::RuntimeState;
 
-    [[nodiscard]] inline auto MakeAddress(const std::string& Text)
+    [[nodiscard]] inline auto MakeAddress(const std::string& Text, std::string Path)
         -> std::expected<Net::ip::address, StartupError>
     {
         if (Text == "localhost")
@@ -92,15 +92,17 @@ namespace Prism::Application::BoundaryStartup
         if (Error)
         {
             return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
-                "Listeners.Tcp[0].Address", "invalid TCP listen address: " + Text));
+                std::move(Path), "invalid listen address: " + Text));
         }
         return Address;
     }
 
-    [[nodiscard]] inline auto MakeEndpoint(const Configuration::ListenerEndpoint& Configured)
+    [[nodiscard]] inline auto MakeEndpoint(const Configuration::ListenerEndpoint& Configured,
+        const std::size_t Index)
         -> std::expected<Net::ip::tcp::endpoint, StartupError>
     {
-        const auto Address = MakeAddress(Configured.Address);
+        const auto Address = MakeAddress(Configured.Address,
+            "Listeners.Tcp[" + std::to_string(Index) + "].Address");
         if (!Address)
         {
             return std::unexpected(Address.error());
@@ -111,7 +113,7 @@ namespace Prism::Application::BoundaryStartup
     [[nodiscard]] inline auto MakeUdpEndpoint(const Configuration::ListenerEndpoint& Configured)
         -> std::expected<Net::ip::udp::endpoint, StartupError>
     {
-        const auto Address = MakeAddress(Configured.Address);
+        const auto Address = MakeAddress(Configured.Address, "Listeners.Udp[0].Address");
         if (!Address)
         {
             auto Error = Address.error();
@@ -258,7 +260,7 @@ namespace Prism::Application::BoundaryStartup
             PortText = Configured.substr(Separator + 1U);
         }
 
-        const auto Address = MakeAddress(std::string(AddressText));
+        const auto Address = MakeAddress(std::string(AddressText), "Operations.Endpoint");
         if (!Address)
         {
             return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
@@ -281,7 +283,8 @@ namespace Prism::Application::BoundaryStartup
         return Net::ip::tcp::endpoint(*Address, static_cast<std::uint16_t>(Port));
     }
 
-    [[nodiscard]] inline auto CheckBindAvailable(const Net::ip::tcp::endpoint& Endpoint)
+    [[nodiscard]] inline auto CheckBindAvailable(
+        const Net::ip::tcp::endpoint& Endpoint, const std::size_t Index)
         -> std::expected<void, StartupError>
     {
         Net::io_context ProbeIo;
@@ -309,7 +312,8 @@ namespace Prism::Application::BoundaryStartup
         {
             boost::system::error_code CloseError;
             Probe.close(CloseError);
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind, "Listeners.Tcp[0]",
+            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
+                "Listeners.Tcp[" + std::to_string(Index) + "]",
                 "TCP listen endpoint is unavailable: " + Error.message()));
         }
         return {};
@@ -317,6 +321,8 @@ namespace Prism::Application::BoundaryStartup
 
     struct SessionFactoryRunner final
     {
+        std::string ListenerId;
+
         [[nodiscard]] auto operator()(Prism::Runtime::SessionAdmission Admission) const
             -> Prism::Runtime::SessionAdmissionResult
         {
@@ -348,6 +354,19 @@ namespace Prism::Application::BoundaryStartup
             {
                 auto Services = std::make_shared<Prism::Runtime::SessionServices>(
                     Snapshot->Services.WorkerSessions[static_cast<std::size_t>(WorkerValue - 1U)]);
+                if (!Services->ListenerProfiles)
+                {
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                }
+                const auto Profile = Services->ListenerProfiles->Entries.find(ListenerId);
+                if (Profile == Services->ListenerProfiles->Entries.end() ||
+                    !Profile->second.Profile || !Profile->second.ResolveCandidate)
+                {
+                    return std::unexpected(
+                        Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                }
+                Services->Profile = Profile->second.Profile;
+                Services->ResolveCandidate = Profile->second.ResolveCandidate;
                 Services->Generation = Snapshot->Generation;
                 Services->RuntimeSnapshotPin = Snapshot;
                 Prism::Runtime::SessionOptions Options;
@@ -367,10 +386,10 @@ namespace Prism::Application::BoundaryStartup
         }
     };
 
-    [[nodiscard]] inline auto MakeSessionFactory()
+    [[nodiscard]] inline auto MakeSessionFactory(std::string ListenerId)
         -> Prism::Runtime::TcpListener::SessionFactory
     {
-        return SessionFactoryRunner{};
+        return SessionFactoryRunner{std::move(ListenerId)};
     }
 
     struct ListenerStartResult final
@@ -381,10 +400,17 @@ namespace Prism::Application::BoundaryStartup
     };
 
     [[nodiscard]] inline auto StartListener(const std::shared_ptr<Application::RuntimeState>& State,
-        const Net::ip::tcp::endpoint& Endpoint) -> std::expected<void, StartupError>
+        const Net::ip::tcp::endpoint& Endpoint, const std::size_t Index)
+        -> std::expected<void, StartupError>
     {
+        if (!State || Index >= State->Listeners.size() || !State->Listeners[Index])
+        {
+            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
+                "Listeners.Tcp[" + std::to_string(Index) + "]",
+                "TCP listener owner is unavailable"));
+        }
         ListenerStartResult Result;
-        Net::co_spawn(State->Io.get_executor(), State->Listener->Start(Endpoint),
+        Net::co_spawn(State->Io.get_executor(), State->Listeners[Index]->Start(Endpoint),
             [&Result](std::exception_ptr Failure, const Prism::Fault::Code Code)
             {
                 Result.Failure = std::move(Failure);
@@ -401,12 +427,14 @@ namespace Prism::Application::BoundaryStartup
         }
         if (Result.Failure)
         {
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind, "Listeners.Tcp[0]",
+            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
+                "Listeners.Tcp[" + std::to_string(Index) + "]",
                 "TCP listener startup threw: " + Startup::DescribeException(Result.Failure)));
         }
         if (Prism::Fault::Failed(Result.Code))
         {
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind, "Listeners.Tcp[0]",
+            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
+                "Listeners.Tcp[" + std::to_string(Index) + "]",
                 "TCP listener bind/listen failed"));
         }
         return {};

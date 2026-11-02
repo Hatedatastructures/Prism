@@ -77,9 +77,24 @@ namespace Prism
                 std::optional<IoActivity::Operation> Reservation;
             };
 
+            struct CancelCommandSlots final
+            {
+                ~CancelCommandSlots() noexcept;
+                std::array<std::atomic<Command*>, CancelCapacity> Entries{};
+            };
+
             TransmissionControlOwner(
                 boost::asio::any_io_executor Domain,
                 std::shared_ptr<IoActivity> ActivityOwner);
+            ~TransmissionControlOwner() noexcept override;
+
+            /** @brief 只查询已创建的命令；最终关闭命令始终预留。 */
+            [[nodiscard]] auto FindCommand(std::size_t Index) noexcept -> Command*;
+            [[nodiscard]] auto FindCommand(std::size_t Index) const noexcept -> const Command*;
+            /** @brief 首次取消时创建可复用命令；并发创建失败时保留已发布实例。 */
+            [[nodiscard]] auto FindOrCreateCancelCommand(std::size_t Index) noexcept -> Command*;
+            /** @brief 调用方须已取得或预留对应命令。 */
+            [[nodiscard]] auto CommandAt(std::size_t Index) noexcept -> Command&;
 
             struct Delivery final
             {
@@ -178,7 +193,8 @@ namespace Prism
             struct CloseWaitState;
             std::weak_ptr<CloseWaitState> CloseWaiter;
             std::shared_ptr<IoActivity> Activity;
-            std::array<Command, CancelCapacity + 1> Commands;
+            std::atomic<CancelCommandSlots*> CancelCommands{nullptr};
+            Command CloseCommandStorage;
             std::atomic<bool> Finished{false};
             std::atomic<bool> LocalClosed{false};
             std::atomic<bool> Blocked{false};

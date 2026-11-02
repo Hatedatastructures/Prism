@@ -363,7 +363,7 @@ $ChildEnvironment = New-MihomoIsolatedChildEnvironment
         }
         $ReadyLog = Join-Path $CaseDirectory 'prism.stdout.log'
         if ((Test-Path -LiteralPath $ReadyLog) -and
-            (Get-Content -LiteralPath $ReadyLog -Raw) -match "Prism READY tcp_port=$PrismPort udp_port=$PrismUdpPort") {
+            (Get-Content -LiteralPath $ReadyLog -Raw) -match "Prism READY tcp_ports=$PrismPort udp_port=$PrismUdpPort") {
             if ((Test-MihomoOwnedTcpPort $PrismProcessOwner $PrismPort $ServerAddress) -and
                 (Test-MihomoOwnedTcpPort $PrismProcessOwner $PrismOperationsPort '127.0.0.1')) {
                 $PrismReady = $true

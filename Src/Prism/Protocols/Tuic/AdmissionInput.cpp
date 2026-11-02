@@ -5,6 +5,7 @@
 #include <Prism/Protocols/Tuic/Admission.hpp>
 #include <Prism/Protocols/Tuic/Detail/Admission.hpp>
 
+#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
 #include <Prism/Protocols/Quic/StreamAdapter.hpp>
 
@@ -81,6 +82,8 @@ namespace Prism::Tuic
                 return std::nullopt;
             }
         }
+        (void)Prism::Diagnose::Warn(Options_.Metadata.Trace,
+            "TuicAdmissionInputLimitExceeded Pending={} Limit={}", Count, MaxPendingInputs);
         return std::nullopt;
     }
 

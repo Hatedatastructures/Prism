@@ -72,6 +72,7 @@ namespace Prism::Mux::Detail
         Prism::SharedTransmission Inbound, Outbound;
         Prism::Account::StreamLease Lease;
         std::optional<std::size_t> RetirementSlot;
+        std::atomic_bool Retired{false};
         Prism::Lifecycle::TaskIdentity Identity;
         Prism::Network::Target Target;
         Net::cancellation_signal Cancellation;

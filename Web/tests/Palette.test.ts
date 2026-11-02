@@ -16,6 +16,7 @@ type ContrastRequirement = Readonly<{ Foreground: string; Background: string; Mi
 
 const TestDirectory = dirname(fileURLToPath(import.meta.url));
 const StylesDirectory = resolve(TestDirectory, '../src/Styles');
+const SourceDirectory = resolve(TestDirectory, '../src');
 const PalettePath = resolve(StylesDirectory, 'Palette.css');
 const ThemePath = resolve(StylesDirectory, 'Theme.css');
 const DarkThemeSelector = ":root[data-theme='dark']";
@@ -24,12 +25,12 @@ const PaletteColorSeed = /#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})\b|\b(?:rgba?|h
 const VariableReference = /var\(\s*(--[\w-]+)/gi;
 
 /** @brief 递归收集目录中的 CSS 文件并按路径排序。 */
-async function FindCssFiles(Directory: string): Promise<string[]> {
+async function FindSourceFiles(Directory: string, Extension: string): Promise<string[]> {
     const Files: string[] = [];
     for (const Entry of await readdir(Directory, { withFileTypes: true })) {
         const EntryPath = join(Directory, Entry.name);
-        if (Entry.isDirectory()) Files.push(...await FindCssFiles(EntryPath));
-        else if (Entry.isFile() && extname(Entry.name).toLowerCase() === '.css') Files.push(EntryPath);
+        if (Entry.isDirectory()) Files.push(...await FindSourceFiles(EntryPath, Extension));
+        else if (Entry.isFile() && extname(Entry.name).toLowerCase() === Extension) Files.push(EntryPath);
     }
     return Files.sort();
 }
@@ -155,15 +156,15 @@ test('主题色只由唯一 Palette 规则持有且首先导入', async () => {
 
     const ColorTokens = ReadPaletteColorTokens([LightRules[0]!, DarkRules[0]!]);
     const Overrides: string[] = [];
-    for (const FileName of ['Prism.css', 'ControlDeck.css']) {
-        const Path = resolve(StylesDirectory, FileName);
+    for (const Path of await FindSourceFiles(SourceDirectory, '.css')) {
+        if (Path === PalettePath) continue;
         const Stylesheet = await ReadStylesheet(Path);
         Stylesheet.walkDecls(Declaration => {
-            if (Declaration.prop === '--sidebar-width' || !ColorTokens.has(Declaration.prop)) return;
-            Overrides.push(`${FileName}:${Declaration.source?.start?.line ?? '?'} ${Declaration.prop}`);
+            if (!ColorTokens.has(Declaration.prop)) return;
+            Overrides.push(`${relative(SourceDirectory, Path)}:${Declaration.source?.start?.line ?? '?'} ${Declaration.prop}`);
         });
     }
-    assert.deepEqual(Overrides, [], 'Prism.css 与 ControlDeck.css 不得覆盖 Palette 颜色 token');
+    assert.deepEqual(Overrides, [], '所有第一方 CSS 不得覆盖 Palette 颜色 token');
 
     const ThemeStylesheet = await ReadStylesheet(ThemePath);
     const Imports: string[] = [];
@@ -172,7 +173,7 @@ test('主题色只由唯一 Palette 规则持有且首先导入', async () => {
 });
 
 test('Palette 之外的样式声明不包含颜色字面量', async () => {
-    const Files = await FindCssFiles(StylesDirectory);
+    const Files = await FindSourceFiles(SourceDirectory, '.css');
     const Violations: string[] = [];
     for (const Path of Files) {
         if (Path === PalettePath) continue;
@@ -184,6 +185,20 @@ test('Palette 之外的样式声明不包含颜色字面量', async () => {
         });
     }
     assert.deepEqual(Violations, [], '色板以外的 CSS 声明只能引用主题 token 或使用允许的透明色表达式');
+});
+
+test('组件颜色使用语义 token，不包含颜色字面量或固定 Tailwind 色阶', async () => {
+    const FixedPaletteClass = /\b(?:bg|text|border(?:-[trblxy])?|ring(?:-offset)?|outline|fill|stroke|shadow|from|via|to|divide|accent|decoration|caret)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b|\b(?:bg|text|border|ring|fill|stroke|shadow)-(?:white|black)\b/g;
+    const Violations: string[] = [];
+    for (const Path of await FindSourceFiles(SourceDirectory, '.tsx')) {
+        const Source = await readFile(Path, 'utf8');
+        Source.split('\n').forEach((Line, Index) => {
+            const Literal = ForbiddenColorLiteral.exec(Line)?.[0];
+            const FixedColors = Array.from(Line.matchAll(FixedPaletteClass), Match => Match[0]);
+            if (Literal || FixedColors.length) Violations.push(`${relative(SourceDirectory, Path)}:${Index + 1} ${[Literal, ...FixedColors].filter(Boolean).join(', ')}`);
+        });
+    }
+    assert.deepEqual(Violations, [], '组件必须引用 Palette 语义颜色，不能绕过浅深主题约束');
 });
 
 test('浅色与深色主题的文字、状态、图表和控件颜色满足对比度合同', async () => {
@@ -203,6 +218,11 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
 
     for (const Foreground of ['--ink', '--ink-soft', '--muted', '--muted-light', '--plot-axis']) {
         for (const Background of ['--surface', '--surface-subtle', '--surface-selected', '--frame-surface', '--canvas']) {
+            ContrastRequirements.push({ Foreground, Background, Minimum: 4.5 });
+        }
+    }
+    for (const Foreground of ['--brand', '--accent', '--accent-dark']) {
+        for (const Background of ['--surface', '--surface-subtle', '--surface-selected', '--canvas']) {
             ContrastRequirements.push({ Foreground, Background, Minimum: 4.5 });
         }
     }
@@ -244,7 +264,7 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
     }
 });
 
-test('Palette 浅色采用 Slate，深色采用中性灰阶并保留图表语义', async () => {
+test('Palette 使用浅灰白画布、蓝色强调和独立的深色及图表语义', async () => {
     const Palette = await ReadStylesheet(PalettePath);
     const LightRule = Palette.nodes.find(Node => Node.type === 'rule' && Node.selector.trim() === ':root') as Rule | undefined;
     const DarkRule = Palette.nodes.find(Node => Node.type === 'rule' && Node.selector.trim() === DarkThemeSelector) as Rule | undefined;
@@ -258,16 +278,20 @@ test('Palette 浅色采用 Slate，深色采用中性灰阶并保留图表语义
         ['--surface-subtle', Light.get('--surface-subtle')], ['--line', Light.get('--line')],
         ['--plot-line', Light.get('--plot-line')], ['--plot-line-soft', Light.get('--plot-line-soft')],
     ]), {
-        '--canvas': '#ffffff', '--ink': '#020817', '--accent': '#0f172a', '--surface-subtle': '#f1f5f9',
+        '--canvas': '#f5f7fa', '--ink': '#020817', '--accent': '#2563eb', '--surface-subtle': '#f1f5f9',
         '--line': '#e2e8f0', '--plot-line': '#0f766e', '--plot-line-soft': '#c2410c',
     });
     assert.deepEqual(Object.fromEntries([
         ['--canvas', Dark.get('--canvas')], ['--ink', Dark.get('--ink')], ['--accent', Dark.get('--accent')],
         ['--surface-subtle', Dark.get('--surface-subtle')], ['--line', Dark.get('--line')],
     ]), {
-        '--canvas': '#121212', '--ink': '#f5f5f5', '--accent': '#e5e5e5', '--surface-subtle': '#292929',
+        '--canvas': '#121212', '--ink': '#f5f5f5', '--accent': '#60a5fa', '--surface-subtle': '#292929',
         '--line': '#404040',
     });
+    assert.notEqual(Light.get('--canvas'), Light.get('--surface'), '浅色画布与工作面保持不同层级');
+    assert.notEqual(Dark.get('--canvas'), Dark.get('--surface'), '深色画布与工作面保持不同层级');
+    assert.notEqual(Light.get('--nav-active-bg'), Light.get('--nav-hover'), '选中与悬停保持区别');
+    assert.notEqual(Dark.get('--nav-active-bg'), Dark.get('--nav-hover'), '深色选中与悬停保持区别');
 });
 
 test('sRGB 亮度与对比度公式保留 WCAG 已知值', () => {

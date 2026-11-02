@@ -12,10 +12,6 @@ namespace Prism::Network::Dns
     Cache::Cache(const CacheOptions Options)
         : Options_(Options), Unlimited_(Options.MaxEntries == 0)
     {
-        if (!Unlimited_)
-        {
-            Slots_.reserve(Options.MaxEntries);
-        }
     }
 
     auto Cache::Get(const std::string &Domain, const std::uint16_t QTypeValue)
@@ -92,6 +88,10 @@ namespace Prism::Network::Dns
                 ++It;
             }
         }
+        if (Index_.empty() && !Slots_.empty())
+        {
+            Clear();
+        }
         return Evicted;
     }
 
@@ -102,16 +102,13 @@ namespace Prism::Network::Dns
 
     auto Cache::Clear() -> void
     {
-        Index_.clear();
+        Index{}.swap(Index_);
         Oldest_ = NoSlot;
         Newest_ = NoSlot;
-        Free_.clear();
-        Slots_.clear();
+        std::vector<std::size_t>{}.swap(Free_);
+        std::vector<Entry>{}.swap(Slots_);
+        std::string{}.swap(HeapKey_);
         LiveCount_ = 0;
-        if (!Unlimited_)
-        {
-            Slots_.reserve(Options_.MaxEntries);
-        }
     }
 
     auto Cache::MakeKey(const std::string &Domain, const std::uint16_t QTypeValue)

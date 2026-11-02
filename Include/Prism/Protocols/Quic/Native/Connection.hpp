@@ -77,7 +77,7 @@ namespace Prism::Quic::Detail
 
     [[nodiscard]] inline auto Now() -> ngtcp2_tstamp
     {
-        return static_cast<ngtcp2_tstamp>(std::chrono::duration_cast<std::chrono::microseconds>(
+        return static_cast<ngtcp2_tstamp>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                std::chrono::steady_clock::now().time_since_epoch())
                                                .count());
     }
@@ -213,6 +213,9 @@ namespace Prism::Quic::Detail
         auto OnPeerStopSending(std::int64_t StreamId, std::uint64_t ApplicationErrorCode) -> void;
 
     private:
+        /** @brief 与 ngtcp2 最大发送 UDP 载荷一致；接收侧仍接受完整 UDP 数据报。 */
+        static constexpr std::size_t MaxTxPacketBytes{1472U};
+
         /** @brief stream 已终止后仅归还仍存活连接的 MAX_DATA 信用。 */
         auto OnTerminalStreamReadConsumed(std::size_t Bytes) -> void;
 

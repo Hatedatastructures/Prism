@@ -108,13 +108,22 @@ namespace Prism::Application::Startup::ProtocolServices
             *Runtime->Generation, Runtime->Accounts,
             Runtime->Services->NativeTls, Runtime->Services->Dial, &*Runtime->ProviderBindings, std::move(UdpOptions),
             Streams};
-        const auto Profile = ProtocolProfile::MakeTcpProfile(ProtocolContext);
-        if (!Profile)
+        const auto Profiles = ProtocolProfile::MakeTcpProfiles(ProtocolContext);
+        if (!Profiles)
         {
-            return std::unexpected(Profile.error());
+            return std::unexpected(Profiles.error());
         }
-        Runtime->Services->Profile = Profile->Profile;
-        Runtime->Services->ResolveCandidate = std::move(Profile->Resolver);
+        Runtime->Services->ListenerProfiles = *Profiles;
+        const auto Primary = (*Profiles)->Entries.find(
+            Runtime->Generation->Configuration().Listeners.Tcp.front().Id);
+        if (Primary == (*Profiles)->Entries.end())
+        {
+            return std::unexpected(Startup::MakeStartupError(
+                StartupErrorCode::Generation, "Listeners.Tcp[0].Id",
+                "primary TCP listener recognition profile is unavailable"));
+        }
+        Runtime->Services->Profile = Primary->second.Profile;
+        Runtime->Services->ResolveCandidate = Primary->second.ResolveCandidate;
 
         return {};
     }

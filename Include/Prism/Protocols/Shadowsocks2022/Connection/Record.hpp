@@ -242,7 +242,8 @@ namespace Prism::Shadowsocks2022::detail
 
             std::size_t Done = 0;
             auto Output = Session_.Mem_.template MakeBuffer<std::uint8_t>(
-                ss::MaxChunkSize + 2 * ss::AeadTagLen + 2);
+                (std::min)(static_cast<std::size_t>(ss::MaxChunkSize), Buffer.size()) +
+                2 * ss::AeadTagLen + 2);
             while (Done < Buffer.size())
             {
                 const auto Count = (std::min)(static_cast<std::size_t>(ss::MaxChunkSize),
@@ -251,7 +252,7 @@ namespace Prism::Shadowsocks2022::detail
                 if (Encoded == 0)
                 {
                     Failure = WireFailure(Error::BadLength);
-                    co_return 0;
+                    co_return Done;
                 }
                 const auto SendFailure = co_await SendBytes(
                     std::span<const std::uint8_t>(Output.data(), Encoded));
@@ -259,7 +260,7 @@ namespace Prism::Shadowsocks2022::detail
                 {
                     WriteFailure_ = SendFailure;
                     Failure = SendFailure;
-                    co_return 0;
+                    co_return Done;
                 }
                 Done += Count;
             }
@@ -316,9 +317,7 @@ namespace Prism::Shadowsocks2022::detail
         [[nodiscard]] static auto TruncatedFailure(
             Prism::Fault::Failure Cause) noexcept -> Prism::Fault::Failure
         {
-            auto Failure = WireFailure(Error::UnexpectedEof);
-            Failure.Native = Cause.Native;
-            return Failure;
+            return {Prism::Fault::Code::BadMessage, Cause.Native};
         }
 
         [[nodiscard]] auto ReadChunk() -> Net::awaitable<Prism::Fault::Failure>
@@ -389,10 +388,9 @@ namespace Prism::Shadowsocks2022::detail
             }
             if (*PayloadResult != ExactReadStatus::Complete)
             {
-                ReadFailure_ = WireFailure(Error::UnexpectedEof);
+                ReadFailure_ = TruncatedFailure({Prism::Fault::Code::Eof});
                 co_return *ReadFailure_;
             }
-            Session_.PlainRx_.resize(*Length);
             if (Decoder_->OpenPayload(Encoded, Session_.PlainRx_) == 0)
             {
                 if (!ReadFailure_)

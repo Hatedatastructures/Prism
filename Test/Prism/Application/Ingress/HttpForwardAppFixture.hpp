@@ -319,7 +319,7 @@ namespace Prism::Testing::HttpForward
             Error_ = Result.error().Path + ": " + Result.error().Message;
             return false;
         }
-        Port_ = Result->Port;
+        Port_ = Result->TcpPorts.front();
         OperationsPort_ = Result->OperationsPort;
         Thread_ = std::thread([this] { ExitCode_ = Application_.Run(); });
         return true;

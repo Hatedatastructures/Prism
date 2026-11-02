@@ -165,7 +165,8 @@ namespace
         std::string_view SecretRef{};
         std::string_view AccountPolicy{R"({"TrafficBytes":{"Mode":"Unlimited"}})"};
         std::string_view StorageDirectory{};
-        std::string_view Recognition{};
+        std::string_view Recognition{R"({"Mode":"MixedTrial"})"};
+        std::string_view TcpListeners{};
         std::uint16_t OperationsPort{9090};
         std::string_view OperationsWebDirectoryJson{};
         std::uint32_t ShutdownTimeout{5000};
@@ -193,6 +194,12 @@ namespace
                                     ? Path_.parent_path() / "data" / Path_.stem()
                                     : std::filesystem::path(Shape.StorageDirectory))
         {
+            const auto TcpEndpoints = Shape.TcpListeners.empty()
+                ? std::string("[{\"Id\":\"tcp-main\",\"Address\":\"") +
+                    std::string(Shape.Address) + "\",\"Port\":" + std::to_string(Port) +
+                    ",\"Timeout\":5000,\"Recognition\":" +
+                    std::string(Shape.Recognition) + "}]"
+                : std::string(Shape.TcpListeners);
             std::ofstream File(Path_, std::ios::binary);
             File << R"json({
     "SchemaVersion": 1,
@@ -202,14 +209,8 @@ namespace
         "SessionTimeout": 30000
     },
     "Listeners": {
-        "Tcp": [{
-            "Id": "tcp-main",
-            "Address": ")json"
-                 << Shape.Address << R"json(",
-            "Port": )json"
-                 << Port << R"json(,
-            "Timeout": 5000
-        }],
+        "Tcp": )json"
+                 << TcpEndpoints << R"json(,
         "Udp": )json"
                  << (Shape.Udp.empty() ? std::string_view("[]") : Shape.Udp) << R"json(,
         "Quic": )json"
@@ -241,8 +242,6 @@ namespace
     }],
     "Routes": )json"
                  << (Shape.Routes.empty() ? std::string_view("[]") : Shape.Routes) << R"json(,
-    "Recognition": )json"
-                 << (Shape.Recognition.empty() ? std::string_view("{}") : Shape.Recognition) << R"json(,
     "Dns": {"Servers": ["1.1.1.1"], "Timeout": 1000},
     "Logging": {
         "Level": "Trace",
@@ -382,7 +381,7 @@ namespace
             {
                 return false;
             }
-            Port_ = Result->Port;
+            Port_ = Result->TcpPorts.front();
             Thread_ = std::thread([this]
                                   { ExitCode_ = Application_.Run(); });
             return true;

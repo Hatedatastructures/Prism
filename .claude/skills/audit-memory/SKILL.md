@@ -32,4 +32,4 @@ Prism 在启动阶段启用全局内存池；具体容器仍可能显式绑定 f
 
 ## 相关 Skill
 
-协程资源见 `co-lifecycle-audit`，跨线程访问见 `concurrency-audit`，性能测量见 `bench-perf`。
+协程资源和跨线程访问见 `async-audit`。

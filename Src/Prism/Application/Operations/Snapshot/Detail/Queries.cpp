@@ -46,11 +46,11 @@ namespace Prism::Application::OperationsStartup
         const Prism::Operations::SessionQuery& QueryValue) -> Prism::Operations::QueryResult
     {
         Prism::Operations::Page<Prism::Operations::SessionSnapshot> Page;
-        if (!State->Listener || !State->Process)
+        if (State->Listeners.empty() || !State->Process)
         {
             return Prism::Operations::QueryResult::Sessions(QueryValue.Correlation, std::move(Page));
         }
-        const auto Snapshot = State->Listener->Registry().Snapshot();
+        const auto Snapshot = State->Listeners.front()->Registry().Snapshot();
         for (const auto& [RawId, Source] : *Snapshot)
         {
             const Prism::SessionId Id{RawId};
@@ -79,7 +79,7 @@ namespace Prism::Application::OperationsStartup
             Item.Target = Source.Target;
             Item.Active = true;
             Item.Draining = State->Phase.load(std::memory_order_acquire) != RuntimePhase::Ready;
-            Item.ActiveTasks = State->Listener->Registry().ActiveTasks(Id);
+            Item.ActiveTasks = State->Listeners.front()->Registry().ActiveTasks(Id);
             if (State->Traffic)
                 Item.Traffic = State->Traffic->Value(Prism::Statistics::Scope::Session, Id.Value());
             Page.Items.push_back(std::move(Item));
@@ -232,11 +232,11 @@ namespace Prism::Application::OperationsStartup
         Health.CheckedAt =
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count());
-        if (State->Listener)
+        if (!State->Listeners.empty())
         {
-            Health.Active = State->Listener->Registry().Size();
+            Health.Active = State->Listeners.front()->Registry().Size();
         }
-        Health.TcpReady = State->Listener && State->Listener->IsReady();
+        Health.TcpReady = State->IsTcpReady();
         const auto DatagramReady = State->DatagramListener && State->DatagramListener->IsReady();
         const auto DatagramBound = State->DatagramListener && State->DatagramListener->IsBound();
         Health.UdpReady = DatagramReady;

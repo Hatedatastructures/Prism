@@ -35,8 +35,8 @@ namespace Prism::Mux
         Prism::Lifecycle::TaskIdentity Identity{};
         /// 连接角色（决定流 ID 奇偶：Client 奇数 / Server 偶数）。
         Prism::Mux::Role Role{Prism::Mux::Role::Client};
-        /// 最大并发流数。
-        std::size_t MaxStreams{256};
+        /// 最大并发流数；流状态按实际开流分配，不预分配此数量。
+        std::size_t MaxStreams{1024};
         /// 读超时（0 = 禁用）。
         std::chrono::milliseconds timeout{0};
         /// 每流接收队列字节预算（0 = 不限）；超限关闭会话。

@@ -1,6 +1,7 @@
 /** @file StreamCancelTest.cpp @brief StreamTransmission 保留显式取消终态。 */
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Memory/TrackingResource.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Protocols/Mux/Stream/State.hpp>
 #include <Prism/Protocols/Mux/Stream.hpp>
@@ -24,10 +25,13 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <span>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -98,14 +102,39 @@ namespace
             return Tasks_;
         }
 
-        auto OnStreamRxConsumed(std::uint32_t, std::size_t) noexcept -> void override
+        auto OnStreamRxConsumed(std::uint32_t, std::size_t Bytes) noexcept -> void override
         {
+            ConsumedBytes += Bytes;
         }
+
+        std::size_t ConsumedBytes{0};
 
     private:
         Net::any_io_executor Executor_;
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks_;
         bool Open_{true};
+    };
+
+    /** @brief 追踪单调竞技场上游，暴露流存活期间无法归还的帧存储。 */
+    struct RetainedArenaMemory final
+    {
+        template <typename Type> using Buffer = std::pmr::vector<Type>;
+        using DynamicString = std::pmr::string;
+        inline static Prism::Memory::TrackingResource Upstream{std::pmr::new_delete_resource()};
+        std::pmr::monotonic_buffer_resource Resource{&Upstream};
+
+        [[nodiscard]] auto Arena() noexcept -> Prism::Memory::ResourcePointer { return &Resource; }
+        template <typename Type>
+        [[nodiscard]] auto MakeBuffer(std::size_t Count) -> Buffer<Type>
+        {
+            Buffer<Type> Value(&Resource);
+            Value.resize(Count);
+            return Value;
+        }
+        template <typename Type>
+        [[nodiscard]] auto MakeVector() -> Buffer<Type> { return Buffer<Type>(&Resource); }
+        [[nodiscard]] auto MakeString(std::string_view Value) -> DynamicString
+        { return DynamicString(Value, &Resource); }
     };
 
     struct ReadObservation final
@@ -418,6 +447,60 @@ namespace
         EXPECT_EQ(Session->Tasks()->Stats().Active, 0U);
     }
 
+    auto RunRepeatedFrameConsumption(Net::any_io_executor Executor) -> Net::awaitable<void>
+    {
+        auto Session = std::make_shared<CancellationSession>(Executor);
+        auto Handle = std::make_shared<Mux::StreamHandle<RetainedArenaMemory>>(
+            Mux::StreamOptions{.Id = 6U, .MaxRxBytes = 16384U}, Session);
+        std::array<std::uint8_t, 16384> Source{}, Output{};
+        for (std::size_t Index = 0; Index < Source.size(); ++Index)
+            Source[Index] = static_cast<std::uint8_t>(Index % 251U);
+        for (std::size_t Round = 0; Round < 128U; ++Round)
+        {
+            const auto Accepted = Handle->PushRx(Source);
+            EXPECT_TRUE(Accepted);
+            if (!Accepted) break;
+            const auto First = co_await Handle->ReadSome(std::span(Output).first(4096U));
+            EXPECT_EQ(First, 4096U);
+            if (First != 4096U) break;
+            const auto Second = co_await Handle->ReadSome(std::span(Output).subspan(First));
+            EXPECT_EQ(First + Second, Source.size());
+            EXPECT_TRUE(Output == Source);
+            EXPECT_EQ(Handle->QueuedRxBytes(), 0U);
+            if (First + Second != Source.size()) break;
+        }
+        EXPECT_EQ(RetainedArenaMemory::Upstream.Snapshot().CurrentBytes, 0U);
+        co_await Handle->Close();
+        const auto Drained = co_await Session->Tasks()->Drain();
+        EXPECT_TRUE(Drained);
+    }
+
+    auto RunQueuedFrameConsumption(Net::any_io_executor Executor) -> Net::awaitable<void>
+    {
+        auto Session = std::make_shared<CancellationSession>(Executor);
+        auto Handle = std::make_shared<Mux::StreamHandle<>>(
+            Mux::StreamOptions{.Id = 8U, .MaxRxBytes = 16U}, Session);
+        const std::array<std::uint8_t, 1> First{1U}, Second{2U};
+        const std::array<std::uint8_t, 2> Third{3U, 4U};
+        EXPECT_TRUE(Handle->PushRx(First));
+        EXPECT_TRUE(Handle->PushRx(Second));
+        EXPECT_TRUE(Handle->PushRx(Third));
+        Handle->SetPeerEof();
+        std::array<std::uint8_t, 4> Output{};
+        const auto FirstRead = co_await Handle->ReadSome(std::span(Output).first(3));
+        EXPECT_EQ(FirstRead, 3U);
+        EXPECT_EQ(Session->ConsumedBytes, 3U);
+        EXPECT_EQ(Handle->QueuedRxBytes(), 1U);
+        const auto SecondRead = co_await Handle->ReadSome(std::span(Output).last(1));
+        EXPECT_EQ(SecondRead, 1U);
+        EXPECT_EQ(Output, (std::array<std::uint8_t, 4>{1U, 2U, 3U, 4U}));
+        EXPECT_EQ(Session->ConsumedBytes, 4U);
+        EXPECT_EQ(Handle->QueuedRxBytes(), 0U);
+        EXPECT_EQ(co_await Handle->ReadSome(Output), 0U);
+        co_await Handle->Close();
+        EXPECT_TRUE(co_await Session->Tasks()->Drain());
+    }
+
     auto RunCancellationScenario(Net::io_context &Io) -> void
     {
         std::exception_ptr Exception;
@@ -432,6 +515,26 @@ TEST(MuxStreamCancellation, ExplicitCancelReturnsCanceledAndPreservesPeerEof)
 {
     Net::io_context Io;
     RunCancellationScenario(Io);
+}
+
+TEST(MuxStreamCancellation, ConsumedFramesDoNotAccumulateInSessionArena)
+{
+    Net::io_context Io;
+    std::exception_ptr Exception;
+    Net::co_spawn(Io, RunRepeatedFrameConsumption(Io.get_executor()),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Io.run();
+    if (Exception) std::rethrow_exception(Exception);
+}
+
+TEST(MuxStreamCancellation, CombinesQueuedFramesAndReturnsConsumedCredit)
+{
+    Net::io_context Io;
+    std::exception_ptr Exception;
+    Net::co_spawn(Io, RunQueuedFrameConsumption(Io.get_executor()),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Io.run();
+    if (Exception) std::rethrow_exception(Exception);
 }
 
 TEST(MuxStreamCancellation, CancelWithoutPendingReadPreservesQueuedPeerData)

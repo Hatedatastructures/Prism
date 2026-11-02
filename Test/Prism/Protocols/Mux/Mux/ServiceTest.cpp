@@ -195,7 +195,7 @@ namespace
         auto [RootClientRaw, RootInboundRaw] = Prism::MakeMemoryPair(Executor);
         auto RootClient = std::make_shared<Prism::MemoryStream>(std::move(RootClientRaw));
         auto RootInbound = std::make_shared<Prism::MemoryStream>(std::move(RootInboundRaw));
-        Prism::Mux::RootOptions Options{.Wire = Mode::Smux, .MaxStreams = 1U};
+        Prism::Mux::RootOptions Options{.Wire = Mode::H2Mux, .MaxStreams = 1U};
         auto Root = std::make_shared<Prism::Mux::Detail::RootState>(RootInbound, std::move(Options));
         auto Retained = std::make_shared<Prism::Mux::Detail::ChildState>();
         Retained->Root = Root;
@@ -355,7 +355,9 @@ namespace
     }
     TEST(MuxService, RootRejectsClosedGenerationWithoutStartingProtocol)
     {
-        Net::io_context Io;
+        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto& Io = Context->Io;
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
         ASSERT_TRUE(UseState->CloseAdmissionIfUnused());
         auto Raw = std::make_shared<PartialEnvelopeFailure>(
@@ -377,6 +379,7 @@ namespace
         EXPECT_EQ(Result->error().Code, Prism::Fault::Code::ResourceUnavailable);
         EXPECT_EQ(Raw->Reads_, 0U);
         EXPECT_EQ(UseState->Outstanding(), 0U);
+        EXPECT_TRUE(F::RetryRetained(Io, Storage));
     }
     struct PhysicalDrainRetryResult final
     {

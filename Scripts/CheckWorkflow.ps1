@@ -131,13 +131,37 @@ foreach ($Entry in $RunBlocks) {
         }
 
         if ($Block.Script -match '(?m)^\s*if\s+\[') {
-            $Bash = Get-Command bash -ErrorAction SilentlyContinue
-            if (-not $Bash) {
-                $Problems.Add("$Step Bash validation unavailable: bash was not found")
-            } else {
-                $Block.Script | & $Bash.Source -n
-                if ($LASTEXITCODE -ne 0) {
-                    $Problems.Add("$Step Bash parse failed with exit code $LASTEXITCODE")
+            $Bash = Get-Command bash -CommandType Application -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            $BashAvailable = $false
+            if ($Bash) {
+                try {
+                    & $Bash.Source -c 'exit 0' 2>$null
+                    $BashAvailable = $LASTEXITCODE -eq 0
+                }
+                catch {
+                    $BashAvailable = $false
+                }
+            }
+
+            if (-not $BashAvailable) {
+                $Message = "$Step Bash validation unavailable: bash is not executable"
+                if ($env:CI -match '^(1|true)$') {
+                    $Problems.Add($Message)
+                }
+                else {
+                    Write-Warning "$Message; skipped for this local run"
+                }
+            }
+            else {
+                try {
+                    $Block.Script | & $Bash.Source -n
+                    if ($LASTEXITCODE -ne 0) {
+                        $Problems.Add("$Step Bash parse failed with exit code $LASTEXITCODE")
+                    }
+                }
+                catch {
+                    $Problems.Add("$Step Bash validation failed: $($_.Exception.Message)")
                 }
             }
         }

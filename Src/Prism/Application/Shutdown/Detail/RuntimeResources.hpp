@@ -65,6 +65,11 @@ namespace Prism::Application::Shutdown::Detail
         {
             return std::unexpected(StatisticsCanceled.error());
         }
+        const auto MemoryCanceled = CancelApplicationTimer(Runtime, Runtime->MemoryMaintenanceTimer);
+        if (!MemoryCanceled)
+        {
+            return std::unexpected(MemoryCanceled.error());
+        }
         if (Runtime->Traffic)
         {
             Runtime->Traffic->Finish();
@@ -75,7 +80,8 @@ namespace Prism::Application::Shutdown::Detail
         Runtime->BoundaryDispatcher.reset();
         Runtime->QuicPacketGateway.reset();
         Runtime->DatagramClassifier.reset();
-        Runtime->Listener.reset();
+        Runtime->Listeners.clear();
+        Runtime->TcpResources.reset();
         Runtime->Tasks.reset();
         return {};
     }

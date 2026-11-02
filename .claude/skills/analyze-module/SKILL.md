@@ -25,7 +25,6 @@ description: 用户要求分析、记录或重构 Prism 模块时，从当前源
 - 不把已退役的旧路径、历史报告或旧 API 当作当前事实。
 - 不把 TODO、历史计划或旧 wiki 当作当前事实。
 - 对推断明确标注证据和不确定性。
-- 流程图遵循 `draw-flowchart`。
 
 ## 输出
 
@@ -33,4 +32,4 @@ description: 用户要求分析、记录或重构 Prism 模块时，从当前源
 
 ## 相关 Skill
 
-文档深度见 `deepen-wiki`，生命周期见 `co-lifecycle-audit`，测试评估见 `review-test`。
+生命周期见 `async-audit`，测试评估见 `test-workflow`。

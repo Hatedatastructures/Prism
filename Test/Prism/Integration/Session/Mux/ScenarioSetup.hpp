@@ -138,14 +138,20 @@ namespace
         Application::ProtocolProfile::ProtocolFactoryContext Context{
             Phase.Generation->Configuration(), *Phase.Generation,
             Phase.Accounts, {}, {}, &*Bound, {}, {.Egress = State->Egress, .Bytes = State->Bytes}};
-        auto Profile = Application::ProtocolProfile::MakeTcpProfile(Context);
-        if (!Profile || Profile->Profile->CandidateCount() != 1U ||
+        auto Profiles = Application::ProtocolProfile::MakeTcpProfiles(Context);
+        if (!Profiles || (*Profiles)->Entries.size() != 1U)
+        {
+            State->FailureMessage = "configured Mux listener did not publish one profile";
+            return false;
+        }
+        const auto& Profile = (*Profiles)->Entries.begin()->second;
+        if (!Profile.Profile || Profile.Profile->CandidateCount() != 1U ||
             Phase.Generation->Configuration().ProtocolBindings.front().MuxModes.front() != "Smux")
         {
             State->FailureMessage = "configured SOCKS5 profile did not select one Smux mode";
             return false;
         }
-        State->Factory = Profile->Resolver(Profile->Profile->CandidateIdAt(0));
+        State->Factory = Profile.ResolveCandidate(Profile.Profile->CandidateIdAt(0));
         if (!State->Factory || !State->Directory)
         {
             State->FailureMessage = "configured SOCKS5 profile did not publish a factory and directory";

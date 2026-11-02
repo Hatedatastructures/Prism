@@ -34,7 +34,7 @@ function CounterRate(Previous: string | number, Current: string | number, Second
 }
 
 export function TrafficPanel(Input: Readonly<{
-    Snapshot: OverviewSnapshot; ClassName?: string; Variant?: 'open' | 'banded';
+    Snapshot: OverviewSnapshot; ClassName?: string; Variant?: 'surface' | 'section';
 }>): ReactNode {
     const [Range, SetRange] = useState('60');
     const [Selection, SetSelection] = useState<SampleSelection | null>(null);
@@ -47,7 +47,7 @@ export function TrafficPanel(Input: Readonly<{
     const ChartPoints = Visible.slice(Selected.Start, Selected.End + 1);
     function ChangeRange(Value: string): void { SetRange(Value); SetSelection(null); }
     const Interval = FormatCount(Input.Snapshot.SampleIntervalMs);
-    return <Panel ClassName={`traffic-panel ${Input.ClassName ?? ''}`} Variant={Input.Variant ?? 'open'}
+    return <Panel ClassName={`traffic-panel ${Input.ClassName ?? ''}`} Variant={Input.Variant ?? 'surface'}
         Title="流量趋势" Subtitle={`概览快照保留 ${FormatCount(Input.Snapshot.History.length)} 个流量样本 · 相邻计数差换算速率 · 采样间隔 ${Interval} ms`}
         Action={<div className="traffic-controls" title={`采样间隔 ${Interval} ms`}>
             <div className="chart-legend"><span><i className="legend-dot legend-down" />下行</span><span><i className="legend-dot legend-up" />上行</span></div>

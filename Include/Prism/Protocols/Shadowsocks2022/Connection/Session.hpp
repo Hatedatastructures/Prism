@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <memory_resource>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,10 +45,11 @@ namespace Prism::Shadowsocks2022::detail
               Psk_(Options.Psk),
               TimeWindow_(Options.TimeWindow),
               AuthOwner_(std::move(Options.AuthenticatorOwner)),
-              PlainRx_(Mem_.Arena()),
-              UdpRx_(Mem_.Arena()),
-              UdpBuf_(Mem_.Arena())
+              PlainRx_(std::pmr::new_delete_resource()),
+              UdpRx_(std::pmr::new_delete_resource()),
+              UdpBuf_(std::pmr::new_delete_resource())
         {
+            // 可增长缓冲逐块归还；不能把扩容后的旧块留在单调会话竞技场。
         }
 
         ConnSession(const ConnSession &) = delete;

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { Badge, FormatBytes, FormatCount, FormatTime } from '../../Components/Ui';
 import type { CursorPage, EventPage, IngressRecord, OverviewSnapshot } from '../../Services/AdminDataSource';
@@ -15,28 +16,37 @@ export function OverviewStatus(Input: Readonly<{
         Queries: { Overview: Input.OverviewState, Ingresses: Input.IngressState, Events: Input.EventState } });
     const Latency = Input.Snapshot.Latency.RecognitionAdmission;
     const Tone = Decision.Availability.State === 'normal' ? 'good' : Decision.Availability.State === 'affected' ? 'danger' : 'warning';
-    return <section className="rounded-xl border bg-card text-card-foreground shadow-sm" aria-label="运行状态与数据质量">
-        <div className="grid grid-cols-2 lg:grid-cols-4">
-            <div className="col-span-2 min-w-0 border-b px-4 py-3 lg:border-r lg:border-b-0">
-                <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold">接入状态</span><Badge Tone={Tone}>{Decision.Availability.Title}</Badge></div>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">{Decision.Availability.Detail}</p>
-                <NavLink className="mt-1 inline-block text-xs font-medium underline underline-offset-4" to={WithTime(Decision.Availability.NextPath, Input.Params)}>{Decision.Availability.NextLabel}</NavLink>
-            </div>
-            <div className="min-w-0 border-r px-4 py-3"><p className="text-sm font-semibold">实例身份</p>
-                <p className="mt-1 break-all font-mono text-xs">Process {Input.Snapshot.Process.Id} · G{Input.Snapshot.Process.GenerationId}</p>
-                <p className="mt-1 text-xs text-muted-foreground">阶段 {Input.Snapshot.Process.Phase} · 采样 <time dateTime={Input.Snapshot.SampledAt}>{FormatTime(Input.Snapshot.SampledAt)}</time></p>
-            </div>
-            <div className="min-w-0 px-4 py-3"><p className="text-sm font-semibold">观测质量</p>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">{Decision.Observation.Detail}</p>
-                <p className="mt-1 text-xs">丢弃 {FormatCount(Input.Snapshot.Observations.Dropped)} · 聚合失败 {FormatCount(Input.Snapshot.Observations.AggregationFailures)}</p>
-            </div>
+    const HasObservationNotice = Decision.Observation.State !== 'reported';
+    const LostRanges = Input.EventState === 'success' ? Input.Events?.LostRanges ?? [] : [];
+    return <section className="overview-status" data-tone={Tone} aria-label="运行状态与数据质量">
+        <div className="overview-status-main">
+            <div className="overview-status-label"><span>接入状态</span><Badge Tone={Tone}>{Decision.Availability.Title}</Badge></div>
+            <p className="overview-status-detail">{Decision.Availability.Detail}</p>
+            <NavLink className="overview-text-link" to={WithTime(Decision.Availability.NextPath, Input.Params)}>{Decision.Availability.NextLabel}</NavLink>
         </div>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
-            <span title="后端将微秒桶下界向下取整为毫秒">识别准入 P95 桶下界（整数 ms） <strong className="font-medium text-foreground">{Latency.Available && Latency.P95Ms !== null ? `${Latency.P95Ms} ms` : '未提供'}</strong></span>
-            <span>识别样本 <strong className="font-medium text-foreground">{Latency.Available ? FormatCount(Latency.SampleCount) : '未提供'}</strong></span>
-            <span>进程 RSS <strong className="font-medium text-foreground">{Input.Snapshot.Memory.ProcessAvailable ? FormatMemory(Input.Snapshot.Memory.ProcessRssBytes) : '未提供'}</strong></span>
-            <NavLink className="font-medium text-foreground underline underline-offset-4" to={WithTime('/resources', Input.Params)}>资源详情</NavLink>
-        </div>
+        {HasObservationNotice && <div role="status" className="overview-status-notice">
+            <span className="overview-status-notice-label">观测质量</span>{Decision.Observation.Detail}
+            {LostRanges.length > 0 && <span className="ml-1">不可恢复范围：{LostRanges.map(Range => `${Range.First}–${Range.Last}`).join('、')}。</span>}
+        </div>}
+        <details className="overview-status-evidence" onKeyDown={Event => { if (Event.key === 'Escape') { Event.currentTarget.open = false; Event.currentTarget.querySelector('summary')?.focus(); } }}>
+            <summary>
+                <span className="overview-status-disclosure">实例与判定依据<ChevronDown aria-hidden="true" /></span>
+                <span className="overview-status-sample">阶段 {Input.Snapshot.Process.Phase} · 采样 <time dateTime={Input.Snapshot.SampledAt}>{FormatTime(Input.Snapshot.SampledAt)}</time></span>
+            </summary>
+            <div className="overview-status-evidence-body">
+                <div className="min-w-0 space-y-2"><p className="font-semibold">实例身份</p><p className="break-all font-mono">Process {Input.Snapshot.Process.Id} · G{Input.Snapshot.Process.GenerationId}</p>
+                    <ul className="space-y-1 text-muted-foreground">{Decision.Availability.Evidence.map(Evidence => <li className="break-words" key={Evidence}>{Evidence}</li>)}</ul>
+                </div>
+                <div className="space-y-2"><p className="font-semibold">指标与覆盖范围</p>
+                    <p title="后端将微秒桶下界向下取整为毫秒">识别准入 P95 桶下界（整数 ms） <strong className="font-medium">{Latency.Available && Latency.P95Ms !== null ? `${Latency.P95Ms} ms` : '未提供'}</strong></p>
+                    <p>识别样本 <strong className="font-medium">{Latency.Available ? FormatCount(Latency.SampleCount) : '未提供'}</strong></p>
+                    <p>进程 RSS <strong className="font-medium">{Input.Snapshot.Memory.ProcessAvailable ? FormatMemory(Input.Snapshot.Memory.ProcessRssBytes) : '未提供'}</strong></p>
+                    <p className="text-muted-foreground">{Decision.Observation.Detail}</p>
+                    <p>累计观测丢弃 {FormatCount(Input.Snapshot.Observations.Dropped)} · 聚合失败 {FormatCount(Input.Snapshot.Observations.AggregationFailures)}</p>
+                    <NavLink className="inline-block font-medium underline underline-offset-4" to={WithTime('/resources', Input.Params)}>资源详情</NavLink>
+                </div>
+            </div>
+        </details>
     </section>;
 }
 

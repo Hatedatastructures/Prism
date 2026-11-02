@@ -78,8 +78,8 @@ namespace
         Protocol.Requires.clear();
         Protocol.Quic.reset();
         Configuration.Accounts.front().Credentials["Vless"] = std::string(UuidText);
-        Configuration.Recognition.Mode = "MixedTrial";
-        Configuration.Recognition.ConfiguredCandidate = -1;
+        Configuration.Listeners.Tcp.front().Recognition.Mode = "MixedTrial";
+        Configuration.Listeners.Tcp.front().Recognition.ConfiguredCandidate = -1;
         Configuration.ProtocolBindings.clear();
 
         if (UdpFirst)

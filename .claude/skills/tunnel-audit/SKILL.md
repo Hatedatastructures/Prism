@@ -24,8 +24,8 @@ description: 修改 Prism 双向转发、relay、EOF、半关闭、空闲超时�
 
 ## 验证
 
-覆盖双向数据、单向 EOF、半关闭、部分读写、上游失败、超时、取消、重复 close 和统计刷入。优先运行 `tests` 中对应 tunnel/forward 测试，再运行受影响协议的集成测试。
+覆盖双向数据、单向 EOF、半关闭、部分读写、上游失败、超时、取消、重复 close 和统计刷入。优先运行 `Test/Prism` 中对应 tunnel/forward 测试，再运行受影响协议的集成测试。
 
 ## 相关 Skill
 
-协程见 `coroutine-audit`，生命周期见 `co-lifecycle-audit`，错误链见 `error-chain-audit`，日志见 `parse-proxylog`。
+协程和生命周期见 `async-audit`，错误链见 `error-leak-audit`，日志见 `parse-proxylog`。

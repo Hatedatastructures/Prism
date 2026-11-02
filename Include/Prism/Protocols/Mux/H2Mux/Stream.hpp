@@ -88,7 +88,7 @@ namespace Prism::Mux::H2Mux
             return nullptr;
         }
 
-        auto Push(std::span<const std::byte> Data) -> void;
+        auto Push(std::span<const std::byte> Data) -> bool;
 
         auto MarkIncomingPending(bool Pending) -> void;
 
@@ -133,7 +133,7 @@ namespace Prism::Mux::H2Mux
         [[nodiscard]] auto OccupiesQuota() const noexcept -> bool
         {
             // 只有本地终态与远端终态都已成立才释放并发 slot。
-            return !Retired_ && !(LocalTerminal_ && RemoteClosed_);
+            return !Retired_ && (!(LocalTerminal_ && RemoteClosed_) || !Rx_.empty());
         }
 
         [[nodiscard]] auto HasPendingControl() const noexcept -> bool
@@ -153,6 +153,9 @@ namespace Prism::Mux::H2Mux
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
     private:
+        auto ConsumeReceived(std::size_t Bytes) -> void;
+        auto DiscardReceived() -> void;
+
         enum class ControlKind : std::uint8_t { Fin, Reset };
 
         struct StreamRead final

@@ -14,6 +14,25 @@
 
 namespace Prism::Runtime
 {
+    namespace
+    {
+        auto ReportRelayFailureDetails(const SessionRunContext& Run,
+            const Prism::Middleware::Builtin::RelayMiddleware& Relay) -> void
+        {
+            const auto& Directions = Relay.LastDirectionFailures();
+            const auto& Totals = Relay.LastTotals();
+            const auto& Carrier = Run.Recognition.Carrier.Carrier;
+            (void)Prism::Diagnose::Warn(Run.LogState->Trace,
+                "RelayFailureDetails Carrier={} UploadFault={} UploadBytes={} UploadNative={}/{} "
+                "DownloadFault={} DownloadBytes={} DownloadNative={}/{}",
+                Carrier.empty() ? "raw" : Carrier,
+                Prism::Fault::Describe(Directions[0].Code), Totals[0],
+                Directions[0].Native.category().name(), Directions[0].Native.value(),
+                Prism::Fault::Describe(Directions[1].Code), Totals[1],
+                Directions[1].Native.category().name(), Directions[1].Native.value());
+        }
+    }
+
     auto SessionDataPlaneRelay::Run(SessionRunContext& Run)
         -> Net::awaitable<Prism::Fault::Failure>
     {
@@ -247,6 +266,7 @@ namespace Prism::Runtime
             Run.Logger.WriteRecognition(SessionSupport::RecognitionLogRequest{
                 Prism::Diagnose::LogLevel::Warn, "relay", Run.Recognition,
                 RelayFailure.Code, Context.ProtocolNameForLog});
+            ReportRelayFailureDetails(Run, Relay);
         }
         co_return RelayFailure;
     }

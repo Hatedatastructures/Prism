@@ -140,11 +140,16 @@ namespace Prism::Runtime::SessionSupport
             WriteRecognitionDetails(Result, Protocol.View());
             return;
         }
+        if (RecognitionStage)
+        {
+            WriteRecognitionDetails(Result, Protocol.View());
+        }
         const auto Fault = Prism::Text::PascalCaseValue(Prism::Fault::Describe(FaultCode));
         if (Request.Stage == "auth") { Stage = "Authentication"; }
         const auto PascalStage = Prism::Text::PascalCaseValue(Stage);
         Prism::Text::FixedText<128U> Error;
-        if (Result.NativeError) { Error = FormatErrorCode(Result.NativeError); }
+        if (Request.NativeError) { Error = FormatErrorCode(Request.NativeError); }
+        else if (Result.NativeError) { Error = FormatErrorCode(Result.NativeError); }
         else if (Result.Error) { Error = FormatErrorCode(Result.Error); }
         Prism::Text::FixedText<128U> Reason;
         if (CarrierFailure)
@@ -226,8 +231,10 @@ namespace Prism::Runtime::SessionSupport
         if (ProbeBytes == 0U) { ProbeBytes = Result.preread.size(); }
         const auto Byte = FormatFirstByte(Result);
         (void)WriteLog(LogTarget{Prism::Diagnose::LogLevel::Trace, State_->Trace},
-            "RecognitionDetails Protocol={} Mode={} ProbeBytes={} FirstByte={} CryptoTrials={}",
-            Protocol, Mode, ProbeBytes, Byte, Result.CryptoTrials);
+            "RecognitionDetails Protocol={} Mode={} ProbeBytes={} FirstByte={} CryptoTrials={} Status={} "
+            "CandidateId={}",
+            Protocol, Mode, ProbeBytes, Byte, Result.CryptoTrials,
+            Prism::Recognition::ToStringView(Result.Status), Result.Candidate);
     }
 
     auto SessionLogWriter::WriteRecognitionFailure(const RecognitionFailureRequest Request) noexcept -> void

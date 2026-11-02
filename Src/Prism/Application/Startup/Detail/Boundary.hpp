@@ -157,22 +157,35 @@ namespace Prism::Application::Startup::BoundaryPhase
                 StartupErrorCode::Runtime, "Accounts", "account usage could not be warmed"));
         }
         const auto WeakState = std::weak_ptr<Application::RuntimeState>(Runtime);
-        Prism::Runtime::TcpListener::Options ListenerOptions;
-        ListenerOptions.Executor = Runtime->Io.get_executor();
-        ListenerOptions.Factory = BoundaryStartup::MakeSessionFactory();
-        ListenerOptions.WorkerCount = Runtime->Generation->Configuration().Runtime.WorkerCount;
-        ListenerOptions.MaxConnections =
-            Runtime->Generation->Configuration().Runtime.MaxConnections;
-        ListenerOptions.Workers = &Runtime->Process->Workers();
-        ListenerOptions.Publication = Runtime->GenerationPublisher;
-        ListenerOptions.OnFailure = [WeakState](const Prism::Fault::Code) noexcept
-        { OnListenerFailure(WeakState); };
-        Runtime->Listener = std::make_unique<Prism::Runtime::TcpListener>(std::move(ListenerOptions));
+        const auto& ConfiguredListeners = Runtime->Generation->Configuration().Listeners.Tcp;
+        Runtime->TcpResources = std::make_shared<Prism::Runtime::TcpListenerResources>(
+            Runtime->Io.get_executor(), Runtime->Generation->Configuration().Runtime.MaxConnections);
+        Runtime->Listeners.reserve(ConfiguredListeners.size());
+        for (const auto& Configured : ConfiguredListeners)
+        {
+            Prism::Runtime::TcpListener::Options ListenerOptions;
+            ListenerOptions.Executor = Runtime->Io.get_executor();
+            ListenerOptions.Factory = BoundaryStartup::MakeSessionFactory(Configured.Id);
+            ListenerOptions.WorkerCount = Runtime->Generation->Configuration().Runtime.WorkerCount;
+            ListenerOptions.MaxConnections =
+                Runtime->Generation->Configuration().Runtime.MaxConnections;
+            ListenerOptions.Resources = Runtime->TcpResources;
+            ListenerOptions.Workers = &Runtime->Process->Workers();
+            ListenerOptions.Publication = Runtime->GenerationPublisher;
+            ListenerOptions.OnFailure = [WeakState](const Prism::Fault::Code) noexcept
+            { OnListenerFailure(WeakState); };
+            Runtime->Listeners.push_back(
+                std::make_unique<Prism::Runtime::TcpListener>(std::move(ListenerOptions)));
+        }
         Runtime->StartWorkers(Runtime->Generation->Configuration().Runtime.WorkerCount);
 
-        if (const auto Started = BoundaryStartup::StartListener(Runtime, Phase.Endpoint); !Started)
+        for (std::size_t Index = 0; Index < Runtime->Listeners.size(); ++Index)
         {
-            return std::unexpected(Started.error());
+            if (const auto Started = BoundaryStartup::StartListener(
+                    Runtime, Phase.Endpoints[Index], Index); !Started)
+            {
+                return std::unexpected(Started.error());
+            }
         }
         if (Phase.UdpEndpoint)
         {

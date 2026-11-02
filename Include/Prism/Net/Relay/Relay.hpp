@@ -23,8 +23,8 @@ namespace Prism::Network::Relay
 
     /**
      * @brief 移交两端、共享 worker 字节池和冻结策略。
-     * @details Inbound、Outbound 与 Bytes 由中继 owner 共享持有至两方向及退休 Drain 完成；每方向
-     *          借用一个独占池块至 pump 返回。FirstTransfer 是可选观察 owner，每个方向首次成功写出后
+     * @details Inbound、Outbound 与 Bytes 由中继 owner 共享持有至两方向及退休 Drain 完成；两个方向
+     *          使用互不重叠、按读取负载增减的缓冲租约；方向完成后立即归还。FirstTransfer 是可选观察 owner，每个方向首次成功写出后
      *          至多通知一次。IdleTimeout 为零时不创建监视任务。请求不拥有 executor context。
      */
     struct Request final

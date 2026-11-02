@@ -35,13 +35,12 @@ namespace
     namespace Net = boost::asio;
 
     [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U,
-        const std::size_t MaxPacketsPerConnection = 65536U)
+        const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections, MaxPacketsPerConnection});
+                MaxConnections});
         return {std::move(Budget), {}, {}};
     }
 
@@ -248,7 +247,7 @@ namespace
         auto Lease = Prism::Testing::Quic::MakeLease(Server);
         Registry Owners(Registry::Options{
             .AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-                Prism::Boundary::QuicAdmissionBudgetLimits{4096U, 65536U})});
+                Prism::Boundary::QuicAdmissionBudgetLimits{4096U})});
         const Udp::endpoint Peer(Net::ip::address_v4::loopback(), 20002);
         Registry::Cid Cid{std::byte{1}, std::byte{2}};
         Prism::Boundary::BoundaryPacket Packet;
@@ -285,9 +284,9 @@ namespace
         Gateway.Close();
     }
 
-    TEST(Task9Front, GatewayEnforcesConnectionAndPacketBudgets)
+    TEST(Task9Front, GatewayEnforcesConnectionBudgetAndKeepsDeliveringPackets)
     {
-        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U, 2U));
+        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U));
         const std::array<std::byte, 2> Cid{std::byte{3}, std::byte{4}};
         const std::array<std::byte, 2> Other{std::byte{5}, std::byte{6}};
         std::size_t Delivered = 0;
@@ -302,10 +301,10 @@ namespace
         Packet.Classification.Route = Prism::Boundary::DatagramRoute::RegisteredCid;
         EXPECT_TRUE(Gateway.Handle(Packet));
         EXPECT_TRUE(Gateway.Handle(Packet));
-        EXPECT_FALSE(Gateway.Handle(Packet));
-        EXPECT_EQ(Delivered, 2U);
-        EXPECT_TRUE(Gateway.Health().BoundedFailure);
-        EXPECT_EQ(Gateway.Health().Packets, 2U);
+        EXPECT_TRUE(Gateway.Handle(Packet));
+        EXPECT_EQ(Delivered, 3U);
+        EXPECT_FALSE(Gateway.Health().BoundedFailure);
+        EXPECT_EQ(Gateway.Health().Packets, 3U);
         Gateway.Close();
     }
 

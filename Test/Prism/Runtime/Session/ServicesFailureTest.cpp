@@ -232,6 +232,120 @@ namespace
         EXPECT_FALSE(ErrorCode);
         *Request.Result = co_await Request.Session->Run(Request.Server);
     }
+
+    /** @brief 模拟资源已物理退休但 drain 返回历史 I/O 错误的接入 owner。 */
+    class RetiredAdmissionFailure final : public Prism::Contract::Ingress::SessionRetirementOwner
+    {
+    public:
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            Retired_ = true;
+            co_return std::unexpected(
+                Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+        }
+
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return Retired_;
+        }
+
+    private:
+        bool Retired_{false};
+    };
+
+    /** @brief 模拟排空失败且还没有物理退休回执的接入 owner。 */
+    class BlockedAdmission final : public Prism::Contract::Ingress::SessionRetirementOwner
+    {
+    public:
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
+
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return false; }
+    };
+
+    struct AdmissionFactory final
+    {
+        std::weak_ptr<Prism::Contract::Ingress::SessionRetirementOwner> Owner;
+
+        auto operator()(Prism::Contract::StreamAcceptInput Input) const
+            -> Net::awaitable<Prism::Contract::AcceptOutcome>
+        {
+            Prism::Contract::DatagramDataPlane Datagram;
+            Datagram.Transport = Input.Inbound;
+            Datagram.Session = std::make_shared<Prism::Testing::DatagramSession>(
+                Input.Inbound, []() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+                { co_return std::expected<void, Prism::Fault::Failure>{}; });
+            Prism::Contract::ProtocolDataPlane Plane;
+            Plane.Root = std::move(Datagram);
+            Plane.AdmissionOwner = Owner.lock();
+            co_return Plane;
+        }
+    };
+
+    /** @brief 底层活动已退出，但 drain 仍报告历史原生错误。 */
+    class RetiredDatagramActivity final : public Prism::Contract::CarrierActivity
+    {
+    public:
+        explicit RetiredDatagramActivity(Net::any_io_executor Executor)
+            : Inner_(std::make_shared<Prism::Protocols::ProtocolActivity>(std::move(Executor)))
+        {
+        }
+
+        auto Seal() noexcept -> void override { Inner_->Seal(); }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return Inner_->IsRetired(); }
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override { return Inner_->Executor(); }
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            auto Result = co_await Inner_->Drain();
+            if (!Result) co_return std::unexpected(Result.error());
+            co_return std::unexpected(Prism::Fault::FromNative(
+                std::make_error_code(std::errc::connection_aborted)));
+        }
+
+    private:
+        std::shared_ptr<Prism::Protocols::ProtocolActivity> Inner_;
+    };
+
+    class RetiredDatagramFailure final : public Prism::Contract::DatagramSession
+    {
+    public:
+        explicit RetiredDatagramFailure(Net::any_io_executor Executor)
+            : Activity_(std::make_shared<RetiredDatagramActivity>(std::move(Executor)))
+        {
+        }
+        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+        {
+            return Activity_;
+        }
+        [[nodiscard]] auto Run() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+        auto Cancel() noexcept -> void override { Activity_->Seal(); }
+        auto Close() noexcept -> void override { Activity_->Seal(); }
+
+    private:
+        std::shared_ptr<RetiredDatagramActivity> Activity_;
+    };
+
+    struct RetiredDatagramFactory final
+    {
+        std::shared_ptr<std::weak_ptr<RetiredDatagramFailure>> Observer;
+
+        auto operator()(Prism::Contract::StreamAcceptInput Input) const
+            -> Net::awaitable<Prism::Contract::AcceptOutcome>
+        {
+            auto Datagram = std::make_shared<RetiredDatagramFailure>(Input.Inbound->Executor());
+            *Observer = Datagram;
+            Prism::Contract::ProtocolDataPlane Plane;
+            Plane.Root = Prism::Contract::DatagramDataPlane{Input.Inbound, std::move(Datagram)};
+            co_return Plane;
+        }
+    };
 }
 
 TEST(SessionDataPlane, DatagramRunPreservesNativeFailure)
@@ -258,6 +372,74 @@ TEST(SessionDataPlane, DatagramRunPreservesNativeFailure)
         EXPECT_EQ(Result->Code, Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Result->Native, Native);
     }
+
+TEST(SessionDataPlane, PhysicalAdmissionRetirementAllowsSessionDrain)
+{
+    Net::io_context Io;
+    auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Io.get_executor());
+    auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientRaw));
+    auto Server = std::make_shared<Prism::MemoryStream>(std::move(ServerRaw));
+    auto Owner = std::make_shared<RetiredAdmissionFailure>();
+    auto Options = MakeSessionOptions(Io.get_executor());
+    Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFactory>(
+        AdmissionFactory{Owner});
+    auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
+    auto Result = std::make_shared<Prism::Fault::Failure>();
+
+    Prism::Testing::RunCoro(Io, RunTypedDatagram(
+        TypedDatagramRequest{Session, Client, Server, Result}));
+
+    EXPECT_TRUE(Owner->IsRetired());
+    EXPECT_EQ(Result->Code, Prism::Fault::Code::ConnectionAborted);
+    EXPECT_TRUE(Session->IsDrained());
+}
+
+TEST(SessionDataPlane, UnretiredAdmissionOwnerRemainsHeld)
+{
+    Net::io_context Io;
+    auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Io.get_executor());
+    auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientRaw));
+    auto Server = std::make_shared<Prism::MemoryStream>(std::move(ServerRaw));
+    auto Owner = std::make_shared<BlockedAdmission>();
+    const std::weak_ptr<BlockedAdmission> Observer = Owner;
+    auto Options = MakeSessionOptions(Io.get_executor());
+    Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFactory>(
+        AdmissionFactory{Observer});
+    auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
+    auto Result = std::make_shared<Prism::Fault::Failure>();
+
+    Prism::Testing::RunCoro(Io, RunTypedDatagram(
+        TypedDatagramRequest{Session, Client, Server, Result}));
+
+    EXPECT_EQ(Result->Code, Prism::Fault::Code::Blocked);
+    EXPECT_FALSE(Session->IsDrained());
+    Owner.reset();
+    EXPECT_FALSE(Observer.expired());
+    Session.reset();
+    EXPECT_TRUE(Observer.expired());
+}
+
+TEST(SessionDataPlane, PhysicallyRetiredTransportFailureStillDrainsSession)
+{
+    Net::io_context Io;
+    auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Io.get_executor());
+    auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientRaw));
+    auto Server = std::make_shared<Prism::MemoryStream>(std::move(ServerRaw));
+    auto Observer = std::make_shared<std::weak_ptr<RetiredDatagramFailure>>();
+    auto Options = MakeSessionOptions(Io.get_executor());
+    Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFactory>(
+        RetiredDatagramFactory{Observer});
+    auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
+    auto Result = std::make_shared<Prism::Fault::Failure>();
+
+    Prism::Testing::RunCoro(Io, RunTypedDatagram(
+        TypedDatagramRequest{Session, Client, Server, Result}));
+
+    EXPECT_EQ(Result->Code, Prism::Fault::Code::ConnectionAborted);
+    EXPECT_EQ(Result->Native, std::make_error_code(std::errc::connection_aborted));
+    EXPECT_TRUE(Session->IsDrained());
+    EXPECT_TRUE(Observer->expired());
+}
 
 TEST(SessionDataPlane, RejectedMuxDoesNotRunAndRetainsLeaseUntilActivityDrain)
 {

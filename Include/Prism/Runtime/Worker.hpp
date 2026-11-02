@@ -13,6 +13,7 @@
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
 #include <Prism/Foundation/Memory/BytePoolModels.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Lifecycle/DrainBarrier.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Net/Dns/Config.hpp>
@@ -25,6 +26,7 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/strand.hpp>
 
@@ -134,6 +136,7 @@ namespace Prism::Runtime
     {
     public:
         using AdmissionReceipt = WorkerAdmissionReceipt;
+        using DispatchSignal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
 
         struct Options final
         {
@@ -144,6 +147,7 @@ namespace Prism::Runtime
             Prism::Network::Dns::Config Dns{};
             std::shared_ptr<GenerationPublication> Publication;
             Prism::Memory::BytePoolOptions Bytes{};
+            std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
         };
 
         Worker();
@@ -171,6 +175,9 @@ namespace Prism::Runtime
 
         [[nodiscard]] auto IsAccepting() const noexcept -> bool;
 
+        /** @brief 向 worker 串行执行域投递空闲池采样；闭包不延长 executor owner 生命周期。 */
+        auto RequestReclaimIdle() const -> void;
+
         /** @brief 按 generation 预约 listener carrier；不匹配或 admission 已封止返回空。
          * @param Generation 当前 worker group generation。
          * @return 固定 WorkerId/Generation 的票据，由 Reservation 接管至真实 carrier 退役。 */
@@ -192,6 +199,12 @@ namespace Prism::Runtime
          */
         [[nodiscard]] auto Dispatch(Prism::GenerationId Generation,
             WorkerDispatchCommand CommandValue) -> WorkerDispatchResult;
+
+        /** @brief 队列满时登记容量变化或关闭通知；调用者拥有信号并在自身 executor 等待。
+         * @details 此操作不预约槽位、不拥有调用方命令或传输；被唤醒后须重新 Dispatch。
+         *          可从任意线程调用，worker DrainMailbox 或 CloseAdmission 只交付一次提示。
+         * @return 注册失败时返回 false；调用者自行处理连接关闭与 drain。 */
+        [[nodiscard]] auto NotifyWhenDispatchAvailable(std::shared_ptr<DispatchSignal> Signal) noexcept -> bool;
 
         auto Run() -> void;
 
@@ -252,6 +265,7 @@ namespace Prism::Runtime
         auto Record(WorkerDispatchResult Result) noexcept -> void;
         auto Notify() noexcept -> void;
         auto DrainMailbox() noexcept -> void;
+        auto WakeDispatchWaiters() noexcept -> void;
 
         /** @brief 让 context 在 Resource task registry 与 worker 拨号服务依次析构后再释放。 */
         std::shared_ptr<Prism::Executor::ContextOwner> ContextOwner_;
@@ -266,7 +280,9 @@ namespace Prism::Runtime
         Detail::WorkerStatistics Stats_;
         /** @brief 已停止并 join driver 后使迟到通知失效；不保留 Worker/服务，独立 context 可安全退休。 */
         struct DispatchTarget;
+        struct DispatchWaiter;
         std::shared_ptr<DispatchTarget> DispatchTarget_;
+        std::atomic<std::shared_ptr<DispatchWaiter>> DispatchWaiters_{};
         std::atomic<bool> Accepting_{true};
         std::atomic<bool> Running_{true};
         std::atomic<bool> DrainPosted_{false};

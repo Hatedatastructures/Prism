@@ -80,8 +80,8 @@ namespace Prism::Recognition
 
     /**
      * @struct CarrierAcceptInput
-     * @brief 载体接入输入及连接级字节池
-     * @details Inbound 与 Bytes 必须来自同一 worker/session 资源链，不得在接入回调内新建池。
+     * @brief 载体接入输入及运行时共享字节池句柄
+     * @details Inbound 由选定 worker 处理，Bytes 指向 Process 共享池；不得在接入回调内新建池。
      */
     struct CarrierAcceptInput final
     {

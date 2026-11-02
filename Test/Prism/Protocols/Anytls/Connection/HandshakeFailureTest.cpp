@@ -1,6 +1,8 @@
 /** @file HandshakeFailureTest.cpp @brief 保留握手首因与根创建失败退休回归。 */
 #include <gtest/gtest.h>
 #include <boost/asio.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <Prism/Account/Failure.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Anytls/IngressFactory.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/Retirement.hpp>
@@ -8,6 +10,7 @@
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
+#include <TestSupport/Fixtures/StreamFactory.hpp>
 
 #include <cstddef>
 #include <expected>
@@ -22,6 +25,67 @@
 namespace
 {
     namespace Net = boost::asio;
+
+    class BusyOnceAuthenticator final : public Prism::Authenticator
+    {
+    public:
+        explicit BusyOnceAuthenticator(Prism::SharedAuthenticator Inner) : Inner_(std::move(Inner)) {}
+
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView &Credential) const noexcept
+            -> std::expected<bool, Prism::Fault::Failure> override
+        {
+            return Inner_->InspectCredential(Credential);
+        }
+
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+            -> Prism::AuthenticationResult override
+        {
+            if (Attempts_++ == 0)
+                return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy));
+            return Inner_->Authenticate(Request);
+        }
+
+        [[nodiscard]] auto Attempts() const noexcept -> std::size_t { return Attempts_; }
+
+    private:
+        Prism::SharedAuthenticator Inner_;
+        mutable std::size_t Attempts_{0};
+    };
+
+    struct BusyAdmissionResult final
+    {
+        std::size_t Attempts{0};
+        Prism::Fault::Failure Failure;
+    };
+
+    auto RunBusyAdmission(BusyAdmissionResult &Result) -> Net::awaitable<void>
+    {
+        const auto Executor = co_await Net::this_coro::executor;
+        auto Directory = Prism::Testing::ProviderAccount(
+            Prism::Account::Credential::Password("anytls-busy-test"), Prism::AccountId{4602}, {});
+        auto Auth = std::make_shared<BusyOnceAuthenticator>(Directory->Authenticator);
+        auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Executor);
+        auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientRaw));
+        auto Server = std::make_shared<Prism::MemoryStream>(std::move(ServerRaw));
+        auto Bytes = std::make_shared<Prism::Memory::BytePool>();
+        Prism::Anytls::IngressFactory Factory({.Configuration = {"anytls-busy-test"},
+            .Streams = {.Egress = Prism::Testing::UnavailableEgress(), .Bytes = Bytes},
+            .Authenticator = Auth});
+        using Net::experimental::awaitable_operators::operator&&;
+        const Prism::Anytls::ClientConfig ClientOptions{"anytls-busy-test"};
+        auto ClientOperation = Net::co_spawn(Executor,
+            Prism::Anytls::Connect(Client, ClientOptions), Net::use_awaitable);
+        auto ServerOperation = Net::co_spawn(Executor,
+            Factory.Accept({Server, {}, Bytes, {}}), Net::use_awaitable);
+        auto [Connected, Accepted] = co_await (std::move(ClientOperation) && std::move(ServerOperation));
+        Result.Attempts = Auth->Attempts();
+        if (!Accepted) Result.Failure = Accepted.error();
+        if (Connected) (void)(*Connected)->Close();
+        (void)Client->Close();
+        (void)Server->Close();
+        (void)co_await Client->Activity()->Drain();
+        (void)co_await Server->Activity()->Drain();
+    }
 
     class PartialHandshakeCarrier final : public Prism::Transmission
     {
@@ -149,6 +213,19 @@ namespace
         State.GenerationUsesAfter = State.UseState->Outstanding();
         (void)Peer->Close();
     }
+}
+
+TEST(AnytlsSessionOwner, BusyAccountIsRetriedBeforeAdmissionContinues)
+{
+    Net::io_context Io;
+    BusyAdmissionResult Actual;
+    std::exception_ptr Failure;
+    Net::co_spawn(Io, RunBusyAdmission(Actual),
+        [&Failure](std::exception_ptr Error) { Failure = Error; });
+    Io.run();
+    ASSERT_FALSE(Failure);
+    EXPECT_EQ(Actual.Attempts, 2U);
+    EXPECT_EQ(Actual.Failure.Code, Prism::Fault::Code::InvalidArgument);
 }
 
 TEST(AnytlsSessionOwner, HandshakeExpectedPreservesPartialNativeFailureAndRetiresCarrier)

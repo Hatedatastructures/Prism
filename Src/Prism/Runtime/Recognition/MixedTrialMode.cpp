@@ -17,6 +17,22 @@
 
 namespace Prism::Recognition
 {
+    namespace
+    {
+        /** @brief 候选只按明文结构决定，未执行准备回调。 */
+        [[nodiscard]] auto IsStructuralOnlyCleartext(const CandidateHandle& Handle) noexcept -> bool
+        {
+            return Handle.Kind() == CandidateKind::Cleartext && !Handle.HasPrepare();
+        }
+
+        /** @brief 候选在准备阶段执行密文认证。 */
+        [[nodiscard]] auto IsAuthenticatedOpaque(const CandidateHandle& Handle) noexcept -> bool
+        {
+            return Handle.Kind() == CandidateKind::Opaque && Handle.RequiresAuthentication() &&
+                Handle.HasPrepare();
+        }
+    }
+
     auto MixedTrialDecision::ResolveRoute(const ProbeSnapshot &Snapshot) const -> detail::RouteDecision
     {
         return detail::ResolveSniRoute(*Profile_, Snapshot);
@@ -58,7 +74,28 @@ namespace Prism::Recognition
         const auto Priority = Winner->Handle().Priority();
         const auto Count = static_cast<std::size_t>(std::count_if(Prepared.begin(), Prepared.end(),
             [Priority](const auto &Candidate) { return Candidate.Handle().Priority() == Priority; }));
-        return MixedTrialWinner{Winner->Id(), Count != 1};
+        if (Count == 1)
+        {
+            return MixedTrialWinner{Winner->Id(), false};
+        }
+
+        std::optional<CandidateId> AuthenticatedOpaque;
+        for (const auto& Candidate : Prepared)
+        {
+            const auto Handle = Candidate.Handle();
+            if (Handle.Priority() != Priority) continue;
+            if (IsAuthenticatedOpaque(Handle))
+            {
+                if (AuthenticatedOpaque) return MixedTrialWinner{Winner->Id(), true};
+                AuthenticatedOpaque = Candidate.Id();
+                continue;
+            }
+            if (!IsStructuralOnlyCleartext(Handle))
+                return MixedTrialWinner{Winner->Id(), true};
+        }
+        // 已验证密文凭据比未认证的明文形状更可靠；多个认证候选仍须拒绝歧义。
+        if (AuthenticatedOpaque) return MixedTrialWinner{*AuthenticatedOpaque, false};
+        return MixedTrialWinner{Winner->Id(), true};
     }
 
     auto MixedTrialDecision::InitializeResult(RecognizeResult &Result, const CandidateHandle &Handle) -> void
@@ -214,17 +251,45 @@ namespace Prism::Recognition
                 std::move(Control), Trace_}});
     }
 
+    auto MixedTrialMode::ProbeWindow(const TrialState& State) const -> std::size_t
+    {
+        if (!State.Indexed) return 0;
+        if (State.Buffer->Size() >= State.Required) return 0;
+        constexpr std::size_t MaxWindow = 1024;
+        if (State.PreparedNeedMore)
+        {
+            return (std::min)(MaxWindow, Profile_->Budget().MaxProbeBytes - State.Buffer->Size());
+        }
+        bool HasCleartext = false;
+        bool HasPendingOpaque = false;
+        for (const auto Id : State.Active)
+        {
+            const auto Handle = Profile_->FindCandidate(Id);
+            if (IsStructuralOnlyCleartext(Handle)) HasCleartext = true;
+            if (!IsAuthenticatedOpaque(Handle)) continue;
+            if (State.Buffer->Size() < Handle.MinimumBytes()) HasPendingOpaque = true;
+        }
+        if (!HasCleartext) return 0;
+        if (!HasPendingOpaque) return 0;
+        return (std::min)(MaxWindow, Profile_->Budget().MaxProbeBytes - State.Buffer->Size());
+    }
+
     auto MixedTrialMode::EnsureProbe(TrialState& State) -> Net::awaitable<bool>
     {
+        // 上一轮的只读快照不再参与决策；释放本地引用避免增量预读反复复制缓冲。
+        State.Snapshot = {};
         if (State.Cleanup.SetControlTerminal(MixedTrialTerminalRequest{
                 &State.Result, &State.Control, State.Deadline, State.Buffer, &State.Inbound}))
         {
             co_return false;
         }
 
+        const auto Window = ProbeWindow(State);
+        State.PreparedNeedMore = false;
+        auto Read = Window == 0 ? State.Buffer->Ensure(*State.Inbound, State.Required)
+                                : State.Buffer->ReadSome(*State.Inbound, Window);
         const auto FillRace = co_await detail::AwaitWithControl(
-            State.Buffer->Ensure(*State.Inbound, State.Required),
-            ControlRaceRequest{State.Control, State.Deadline});
+            std::move(Read), ControlRaceRequest{State.Control, State.Deadline});
         if (FillRace.Controlled)
         {
             detail::SetControlStatus(State.Result, FillRace.Event);
@@ -407,6 +472,7 @@ namespace Prism::Recognition
                 std::move(State.Active), TrialResult.Rejected);
             if (TrialResult.NeedMore)
             {
+                State.PreparedNeedMore = true;
                 if (State.Buffer->Size() >= Profile_->Budget().MaxProbeBytes)
                 {
                     detail::SetResultStatus(

@@ -44,7 +44,7 @@ namespace Prism::Composition::Recognition
     /**
      * @brief 执行 strict Native TLS 服务端 carrier 接入。
      * @param TlsContext 按值持有的服务端 SSL context。
-     * @param Input 按值接管的入站传输与 worker BytePool。
+     * @param Input 按值接管的入站传输与 Process 共享 BytePool 句柄。
      * @return typed carrier 结果，保留 NativeError 和握手 fault。
      * @details Native 入口必须完成 TLS 握手；executor 与取消随传输传播，失败
      *          关闭由 admission ticket 排空，成功后的最终关闭由 session owner 负责。

@@ -201,6 +201,37 @@ TEST(PrismApplication, SuccessfulStopReleasesBackendBeforeApplicationDestruction
     EXPECT_EQ(Next.Run(), 0);
 }
 
+TEST(PrismApplication, StartsAndStopsMultipleConfiguredTcpListeners)
+{
+    const auto FirstPort = FindFreePort();
+    auto SecondPort = FindFreePort();
+    while (SecondPort == FirstPort)
+    {
+        SecondPort = FindFreePort();
+    }
+    auto OperationsPort = FindFreePort();
+    while (OperationsPort == FirstPort || OperationsPort == SecondPort)
+    {
+        OperationsPort = FindFreePort();
+    }
+    const auto TcpListeners = std::string("[{") +
+        "\"Id\":\"tcp-socks\",\"Address\":\"127.0.0.1\",\"Port\":" +
+        std::to_string(FirstPort) + ",\"Timeout\":5000},{" +
+        "\"Id\":\"tcp-socks-secondary\",\"Address\":\"127.0.0.1\",\"Port\":" +
+        std::to_string(SecondPort) + ",\"Timeout\":5000}]";
+    TemporaryConfiguration Configuration(FirstPort, ConfigurationShape{
+        .TcpListeners = TcpListeners,
+        .OperationsPort = OperationsPort});
+    Prism::Application::Application Application(MakeOptions(Configuration.Path()));
+
+    const auto Started = Application.Start();
+
+    ASSERT_TRUE(Started.has_value()) << Started.error().Message;
+    EXPECT_EQ(Started->TcpPorts, (std::vector<std::uint16_t>{FirstPort, SecondPort}));
+    Application.Stop();
+    EXPECT_EQ(Application.Run(), 0);
+}
+
 TEST(PrismApplication, OperationsBindFailureReleasesListenerAndBackendWhileApplicationLives)
 {
     Net::io_context Io;
@@ -397,16 +428,17 @@ TEST(PrismApplication, BindsLoopbackAndPublishesReadiness)
 
     ASSERT_TRUE(Result);
     EXPECT_TRUE(Application.IsReady());
-    EXPECT_EQ(Result->Port, 19081U);
+    ASSERT_EQ(Result->TcpPorts.size(), 1U);
+    EXPECT_EQ(Result->TcpPorts.front(), 19081U);
     EXPECT_NE(Output.str().find(
-                  "Prism READY tcp_port=19081 udp_port=0 udp_ready=false quic_ready=false generation=1"),
+                  "Prism READY tcp_ports=19081 udp_port=0 udp_ready=false quic_ready=false generation=1"),
               std::string::npos);
 
     boost::asio::io_context Io;
     boost::asio::ip::tcp::socket Socket(Io);
     boost::system::error_code Error;
     const boost::asio::ip::tcp::endpoint Endpoint{
-        boost::asio::ip::make_address("127.0.0.1"), Result->Port};
+        boost::asio::ip::make_address("127.0.0.1"), Result->TcpPorts.front()};
     Socket.connect(Endpoint, Error);
     EXPECT_FALSE(Error);
     Socket.close(Error);
@@ -571,7 +603,7 @@ TEST(PrismApplication, BindPreflightAllowsRecentlyClosedListenerPort)
     const auto Endpoint = Listener.local_endpoint(Error);
     ASSERT_FALSE(Error);
 
-    const auto Occupied = Prism::Application::BoundaryStartup::CheckBindAvailable(Endpoint);
+    const auto Occupied = Prism::Application::BoundaryStartup::CheckBindAvailable(Endpoint, 0U);
     ASSERT_FALSE(Occupied.has_value()) << "preflight accepted a listener that is still bound";
 
     Tcp::socket Client(Io);
@@ -605,7 +637,7 @@ TEST(PrismApplication, BindPreflightAllowsRecentlyClosedListenerPort)
     Listener.close(Error);
     ASSERT_FALSE(Error);
 
-    const auto Available = Prism::Application::BoundaryStartup::CheckBindAvailable(Endpoint);
+    const auto Available = Prism::Application::BoundaryStartup::CheckBindAvailable(Endpoint, 0U);
     ASSERT_TRUE(Available.has_value()) << Available.error().Message;
 
     TemporaryConfiguration Config(Endpoint.port(),

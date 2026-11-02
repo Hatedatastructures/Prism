@@ -96,6 +96,113 @@ TEST(TlsReassemblyTest, RawIngressProbeClassifiesCleartextAndReplaysFirstByte)
         EXPECT_EQ(Replayed, AsBytes(Wire));
     }
 
+TEST(TlsReassemblyTest, RawIngressProbeReplaysCleartextWhoseFirstByteMatchesTlsMarker)
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        const auto Reset = std::make_error_code(std::errc::connection_reset);
+        Transport->Push(AsBytes({0x16}));
+        Transport->Push(AsBytes({0xA7}));
+        Transport->Push(AsBytes({0x2D, 0x31, 0x99, 0x04}), Reset);
+        rec::RawIngressProbeResult Result;
+        std::array<std::byte, 2> Prefix{};
+        std::array<std::byte, 4> Tail{};
+        Prism::IoResult PrefixResult{};
+        Prism::IoResult TailResult{};
+
+        RunCoro(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                Result = co_await rec::RawIngressProbe::Run(
+                    rec::RawIngressProbeRequest{std::static_pointer_cast<Prism::Transmission>(Transport),
+                        std::chrono::milliseconds::zero(), MakeTlsReassemblyBytePool()});
+                PrefixResult = co_await Result.Transport->ReadSome(Prefix);
+                TailResult = co_await Result.Transport->ReadSome(Tail);
+            });
+
+        EXPECT_EQ(Result.Kind, rec::RawIngressKind::Cleartext);
+        EXPECT_EQ(Result.Code, Prism::Fault::Code::Success);
+        EXPECT_EQ(PrefixResult.Bytes, Prefix.size());
+        EXPECT_EQ(Prefix, (std::array<std::byte, 2>{std::byte{0x16}, std::byte{0xA7}}));
+        EXPECT_EQ(TailResult.Bytes, Tail.size());
+        EXPECT_EQ(Tail, (std::array<std::byte, 4>{
+            std::byte{0x2D}, std::byte{0x31}, std::byte{0x99}, std::byte{0x04}}));
+        EXPECT_EQ(TailResult.Failure.Native, Reset);
+    }
+
+TEST(TlsReassemblyTest, RawIngressProbeReplaysCleartextWithInvalidTlsRecordLength)
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        const auto Reset = std::make_error_code(std::errc::connection_reset);
+        Transport->Push(AsBytes({0x16}));
+        Transport->Push(AsBytes({0x03}));
+        Transport->Push(AsBytes({0x03}));
+        Transport->Push(AsBytes({0xFF}));
+        Transport->Push(AsBytes({0xFF, 0xA1}), Reset);
+        rec::RawIngressProbeResult Result;
+        std::array<std::byte, 5> Header{};
+        std::array<std::byte, 1> Tail{};
+        Prism::IoResult HeaderResult{};
+        Prism::IoResult TailResult{};
+
+        RunCoro(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                Result = co_await rec::RawIngressProbe::Run(
+                    rec::RawIngressProbeRequest{std::static_pointer_cast<Prism::Transmission>(Transport),
+                        std::chrono::milliseconds::zero(), MakeTlsReassemblyBytePool()});
+                HeaderResult = co_await Result.Transport->ReadSome(Header);
+                TailResult = co_await Result.Transport->ReadSome(Tail);
+            });
+
+        EXPECT_EQ(Result.Kind, rec::RawIngressKind::Cleartext);
+        EXPECT_EQ(Result.Code, Prism::Fault::Code::Success);
+        EXPECT_EQ(HeaderResult.Bytes, Header.size());
+        EXPECT_EQ(Header, (std::array<std::byte, 5>{
+            std::byte{0x16}, std::byte{0x03}, std::byte{0x03}, std::byte{0xFF}, std::byte{0xFF}}));
+        EXPECT_EQ(TailResult.Bytes, Tail.size());
+        EXPECT_EQ(Tail[0], std::byte{0xA1});
+        EXPECT_EQ(TailResult.Failure.Native, Reset);
+    }
+
+TEST(TlsReassemblyTest, RawIngressProbeRejectsIncompleteTlsRecordHeaderAfterReset)
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        const std::vector<std::uint8_t> Prefix{0x16, 0x03, 0x03};
+        const auto Reset = std::make_error_code(std::errc::connection_reset);
+        Transport->Push(AsBytes(Prefix));
+        Transport->Push({}, Reset);
+        rec::RawIngressProbeResult Result;
+        std::array<std::byte, 3> Replayed{};
+        std::array<std::byte, 1> Following{};
+        Prism::IoResult ReplayedResult{};
+        Prism::IoResult FollowingResult{};
+
+        RunCoro(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                Result = co_await rec::RawIngressProbe::Run(
+                    rec::RawIngressProbeRequest{std::static_pointer_cast<Prism::Transmission>(Transport),
+                        std::chrono::milliseconds::zero(), MakeTlsReassemblyBytePool()});
+                if (Result.Transport)
+                {
+                    ReplayedResult = co_await Result.Transport->ReadSome(Replayed);
+                    FollowingResult = co_await Result.Transport->ReadSome(Following);
+                }
+            });
+
+        EXPECT_EQ(Result.Kind, rec::RawIngressKind::Rejected);
+        EXPECT_NE(Result.Code, Prism::Fault::Code::Success);
+        EXPECT_NE(Result.Transport, nullptr);
+        EXPECT_EQ(ReplayedResult.Bytes, Replayed.size());
+        EXPECT_EQ(Replayed, (std::array<std::byte, 3>{
+            std::byte{0x16}, std::byte{0x03}, std::byte{0x03}}));
+        EXPECT_EQ(FollowingResult.Bytes, 0U);
+        EXPECT_EQ(FollowingResult.Failure.Native, Reset);
+    }
+
 TEST(TlsReassemblyTest, RawIngressProbeReplaysCleartextPrefixBeforeTerminal)
     {
         Net::io_context Io;

@@ -10,7 +10,7 @@ import { useHistory, useTimeRange } from './TimeRange';
 export function HistoryPanel(Input: Readonly<{
     Scope: HistoryScope; ResourceKey?: string; Kind?: 'traffic' | 'latency';
     Metric?: Exclude<HistoryMetric, 'traffic'>; Title?: string;
-    ClassName?: string; Variant?: 'open' | 'banded'; Summary?: ReactNode;
+    ClassName?: string; Variant?: 'surface' | 'section'; Summary?: ReactNode;
 }>): ReactNode {
     const Kind = Input.Kind ?? 'traffic';
     const Range = useTimeRange();

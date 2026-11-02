@@ -14,7 +14,7 @@ namespace Prism::Runtime
             return std::nullopt;
         }
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id.Value());
+        const auto It = Current->Find(Id.Value());
         if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
         {
             return std::nullopt;

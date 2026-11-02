@@ -17,7 +17,11 @@ namespace Prism::Application::Reload::RestartPolicy
         for (std::size_t Index = 0; Index < Left.size(); ++Index)
         {
             if (Left[Index].Id != Right[Index].Id || Left[Index].Address != Right[Index].Address ||
-                Left[Index].Port != Right[Index].Port)
+                Left[Index].Port != Right[Index].Port ||
+                Left[Index].Timeout != Right[Index].Timeout ||
+                Left[Index].Recognition.Mode != Right[Index].Recognition.Mode ||
+                Left[Index].Recognition.ConfiguredCandidate !=
+                    Right[Index].Recognition.ConfiguredCandidate)
             {
                 return false;
             }

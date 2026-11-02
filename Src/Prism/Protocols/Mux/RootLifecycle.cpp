@@ -4,11 +4,13 @@
  */
 #include <Prism/Protocols/Mux/RootBinding.hpp>
 
+#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Mux/Root/Child.hpp>
 #include <Prism/Protocols/Mux/Root/Registry.hpp>
 #include <Prism/Protocols/Mux/Root/Retirement.hpp>
 #include <Prism/Protocols/Mux/Root/State.hpp>
 #include <Prism/Protocols/Mux/Root/Session.hpp>
+
 #include "Detail/SingMux/SingMux.hpp"
 
 #include <boost/asio/dispatch.hpp>
@@ -19,6 +21,8 @@
 #include <exception>
 #include <expected>
 #include <memory>
+#include <new>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 
@@ -27,7 +31,6 @@ namespace Prism::Mux::Detail
 
     RootState::RootState(Prism::SharedTransmission Transport, RootOptions Value)
         : Inbound(std::move(Transport)), Options(std::move(Value)),
-          ChildRetirementSlots(Options.MaxStreams),
           Executor(Net::make_strand(Inbound->Executor())),
           Children(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
           Loops(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
@@ -36,18 +39,24 @@ namespace Prism::Mux::Detail
               void(boost::system::error_code)>>(Executor, 1))
     {
         (void)DrainGate->try_send(boost::system::error_code{});
-        for (std::size_t Index = 0; Index < ChildRetirementSlots.size(); ++Index)
-        {
-            if (Index + 1U < ChildRetirementSlots.size())
-                ChildRetirementSlots[Index].NextFree = Index + 1U;
-        }
-        if (!ChildRetirementSlots.empty()) FreeChildRetirementSlot = 0U;
     }
 
     [[nodiscard]] auto RootState::ReserveChildRetirementSlot() noexcept
         -> std::optional<std::size_t>
     {
-        if (!FreeChildRetirementSlot) return {};
+        if (!FreeChildRetirementSlot)
+        {
+            if (ChildRetirementSlots.size() >= Options.MaxStreams) return {};
+            try
+            {
+                ChildRetirementSlots.emplace_back();
+                const auto Index = ChildRetirementSlots.size() - 1U;
+                ChildRetirementSlots[Index].Reserved = true;
+                return Index;
+            }
+            catch (const std::bad_alloc &) { return {}; }
+            catch (const std::length_error &) { return {}; }
+        }
         const auto Index = *FreeChildRetirementSlot;
         FreeChildRetirementSlot = ChildRetirementSlots[Index].NextFree;
         ChildRetirementSlots[Index].NextFree.reset();
@@ -328,6 +337,7 @@ namespace Prism::Mux::Detail
 
     auto ChildState::Cancel() noexcept -> void
     {
+        if (Retired.load(std::memory_order_acquire)) return;
         bool FirstCancel = false;
         if (!CancelIssued.compare_exchange_strong(
                 FirstCancel, true, std::memory_order_acq_rel))
@@ -801,6 +811,8 @@ namespace Prism::Mux::Detail
         {
             const auto Stream = co_await Server->AcceptStream();
             if (!Stream) break;
+            (void)Prism::Diagnose::Trace(
+                State->Metadata.Trace, "H2MuxStreamAccepted Stream={}", Stream->StreamId());
             auto Child = std::make_shared<ChildState>();
             Child->Inbound = Stream;
             Child->Identity.StreamId = Prism::StreamId{static_cast<std::uint64_t>(Stream->StreamId())};
@@ -820,17 +832,25 @@ namespace Prism::Mux::Detail
             if (!StartChild(State, Child, true))
             {
                 // 单个 child 的准入/登记失败只拒绝该流，不能让兄弟流和根一起终止。
+                (void)Prism::Diagnose::Trace(
+                    State->Metadata.Trace, "H2MuxChildStartRejected Stream={}", Stream->StreamId());
                 (void)Stream->Close();
                 continue;
             }
             const auto Accepted = co_await Stream->AcceptRequest();
             if (!Accepted)
             {
+                (void)Prism::Diagnose::Trace(
+                    State->Metadata.Trace, "H2MuxRequestAcceptFailed Stream={} FaultCode={}",
+                    Stream->StreamId(),
+                    static_cast<unsigned>(Accepted.error().Code));
                 State->RecordTerminalFailure(Accepted.error());
                 Child->Cancel();
                 (void)Stream->Close();
                 continue;
             }
+            (void)Prism::Diagnose::Trace(
+                State->Metadata.Trace, "H2MuxRequestAccepted Stream={}", Stream->StreamId());
             OpenChildStart(Child);
         }
         State->Stop();

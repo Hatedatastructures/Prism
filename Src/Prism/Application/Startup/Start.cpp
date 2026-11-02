@@ -56,7 +56,12 @@ namespace Prism::Application
                 UdpPort = static_cast<std::uint16_t>(
                     Runtime->DatagramListener->LocalEndpoint().port());
             }
-            Runtime->Ready = Readiness{Runtime->Listener->LocalEndpoint().port(),
+            std::vector<std::uint16_t> TcpPorts;
+            for (const auto& Endpoint : Runtime->TcpEndpoints())
+            {
+                TcpPorts.push_back(Endpoint.port());
+            }
+            Runtime->Ready = Readiness{std::move(TcpPorts),
                 OperationsPort,
                 Runtime->Generation->Id(),
                 UdpPort,
@@ -79,9 +84,13 @@ namespace Prism::Application
                 (void)Runtime->Events->Append(std::move(Event));
             }
             (void)Prism::Diagnose::Debug(Runtime->RootContext, "RuntimeReady");
-            Output << std::boolalpha
-                   << "Prism READY tcp_port=" << Runtime->Ready.Port
-                   << " udp_port=" << Runtime->Ready.UdpPort
+            Output << std::boolalpha << "Prism READY tcp_ports=";
+            for (std::size_t Index = 0; Index < Runtime->Ready.TcpPorts.size(); ++Index)
+            {
+                if (Index != 0U) Output << ',';
+                Output << Runtime->Ready.TcpPorts[Index];
+            }
+            Output << " udp_port=" << Runtime->Ready.UdpPort
                    << " udp_ready=" << Runtime->Ready.UdpReady
                    << " quic_ready=" << Runtime->Ready.QuicReady
                    << " generation=" << Runtime->Ready.Generation.Value()

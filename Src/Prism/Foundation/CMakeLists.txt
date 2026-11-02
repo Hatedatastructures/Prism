@@ -34,6 +34,7 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/OwnedBytes.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Pointer.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Pool.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/ReclaimablePool.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/ProcessMemory.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/TrackingResource.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/BytePool/State.hpp"

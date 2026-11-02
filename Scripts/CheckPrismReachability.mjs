@@ -88,7 +88,8 @@ function listCmds(text) {
     ["add_library", "add_library"], ["add_executable", "add_executable"], ["target_sources", "target_sources"],
     ["target_include_directories", "target_include_directories"], ["target_link_libraries", "target_link_libraries"],
     ["linkprismtargets", "LinkPrismTargets"], ["add_subdirectory", "add_subdirectory"], ["include", "include"],
-    ["addprismtest", "AddPrismTest"], ["prismaddinterfacetarget", "PrismAddInterfaceTarget"],
+    ["addprismtest", "AddPrismTest"], ["addexperimenttest", "AddExperimentTest"],
+    ["prismaddinterfacetarget", "PrismAddInterfaceTarget"],
     ["prismaddstatictarget", "PrismAddStaticTarget"], ["set", "set"], ["list", "list"],
     ["set_source_files_properties", "set_source_files_properties"], ["foreach", "foreach"], ["endforeach", "endforeach"],
     ["while", "while"], ["endwhile", "endwhile"],
@@ -357,12 +358,16 @@ function collectCMake(entry, baseDir, acc, variables = new Map(), listDir = path
       }
       continue;
     }
-    if (/^Add(?:Prism|Contract|Production)Test$/.test(cmd)) {
+    if (/^Add(?:Prism|Experiment|Contract|Production)Test$/.test(cmd)) {
       const src = name?.replace(/"/g, "");
       const sources = src ? sourceValues(src, cmd) : [];
       if (sources.length === 1 && /\.cpp$/i.test(sources[0])) {
         const source = sources[0];
-        const tname = path.basename(source).replace(/\.cpp$/i, "");
+        const sourceStem = path.basename(source).replace(/\.cpp$/i, "");
+        const explicitTarget = toks[1]?.replace(/"/g, "");
+        const tname = cmd === "AddExperimentTest"
+          ? `Experiment${explicitTarget || sourceStem}`
+          : explicitTarget || sourceStem;
         acc.targets.add(tname);
         acc.targetTypes.set(tname, "EXECUTABLE");
         recordTargetPath(acc, tname, conditionTokens);

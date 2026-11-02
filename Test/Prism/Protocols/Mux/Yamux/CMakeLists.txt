@@ -3,3 +3,6 @@ target_link_libraries(YamuxCodecError PRIVATE PrismProtocolMux PrismTestSupport)
 
 AddPrismTest(FrameTest.cpp YamuxFrameTest)
 target_link_libraries(YamuxFrameTest PRIVATE PrismProtocolMux)
+
+AddPrismTest(AdmissionTest.cpp YamuxAdmissionTest)
+target_link_libraries(YamuxAdmissionTest PRIVATE PrismProtocolMux PrismTransport PrismTestSupport)

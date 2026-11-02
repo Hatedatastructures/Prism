@@ -12,6 +12,12 @@
 
 namespace Prism::Recognition
 {
+    namespace
+    {
+        constexpr std::array<std::string_view, 9> HttpMethods{
+            "GET ", "POST ", "CONNECT ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "TRACE ", "PATCH "};
+    }
+
     auto Detect(const std::span<const std::uint8_t> Data) noexcept
         -> Prism::Contract::ProtocolType
     {
@@ -64,9 +70,7 @@ namespace Prism::Recognition
         // VMess AuthID 首字节没有稳定魔数；任意 0x01 都可能是随机流量，
         // 不在无配置的 legacy 探测路径中误判，MixedTrial 由候选认证确认。
         // HTTP 方法前缀；保持与生产 analyzer 的方法集合一致。
-        constexpr std::string_view Methods[] = {"GET ", "POST ", "CONNECT ", "PUT ", "DELETE ", "HEAD ",
-            "OPTIONS ", "TRACE ", "PATCH "};
-        for (const auto& Method : Methods)
+        for (const auto Method : HttpMethods)
         {
             if (Data.size() >= Method.size() &&
                 std::string_view(reinterpret_cast<const char*>(Data.data()), Method.size()) == Method)
@@ -121,9 +125,7 @@ namespace Prism::Recognition
         }
 
         // HTTP 方法名是首包分片后仍可继续判定的文本前缀。
-        constexpr std::string_view Methods[] = {
-            "GET ", "POST ", "CONNECT ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "TRACE ", "PATCH "};
-        for (const auto Method : Methods)
+        for (const auto Method : HttpMethods)
         {
             if (Data.size() <= Method.size() &&
                 std::equal(Data.begin(), Data.end(), Method.begin()))

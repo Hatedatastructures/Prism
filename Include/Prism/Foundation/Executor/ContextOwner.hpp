@@ -7,6 +7,7 @@
 #pragma once
 #include <Prism/Foundation/Executor/ClosingStorage.hpp>
 #include <Prism/Foundation/Executor/FatalState.hpp>
+#include <Prism/Foundation/Memory/ReclaimablePool.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/execution_context.hpp>
@@ -41,7 +42,7 @@ namespace Prism::Executor
         [[nodiscard]] static auto Storage(const Net::any_io_executor& Executor) -> std::shared_ptr<ClosingStorage>;
         /** @brief 已停止的 context 当前不能执行回收；调用者必须先 restart 并重新驱动。 */
         [[nodiscard]] auto CanDispatch() const noexcept -> bool { return !Io.stopped(); }
-        std::pmr::unsynchronized_pool_resource Pool;
+        Prism::Memory::ReclaimablePool Pool;
         Net::io_context Io;
         std::shared_ptr<FatalState> Fatal;
     };

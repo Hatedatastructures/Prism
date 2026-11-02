@@ -14,11 +14,14 @@
 namespace Prism::Memory
 {
     /**
-     * @brief 创建按需增长真实存储并发放独占块租约的冷路径 owner。
-     * @details 无全局池或 PMR 回退；启动只分配 InitialBlockCount，容量耗尽后在增长边界
-     *          按 GrowthBlockCount 分段扩容，达到 BlockCount 上限后拒绝。
-     *          每份排队或在途 OwnedBytes 均占整块，缩短逻辑长度不提前释放额度。
+     * @brief 创建按实际请求提交真实存储并发放独占块租约的冷路径 owner。
+     * @details 无全局池或 PMR 回退；构造时不提交字节存储，首次成功请求才提交
+     *          InitialBlockCount，容量耗尽后按 GrowthBlockCount 分段扩容，达到
+     *          BlockCount 上限后拒绝。生产 Runtime 由 Process 创建唯一池并共享给全部 Worker，
+     *          因此总容量不会随 worker 数量相乘；没有活动租约的 worker 不单独提交字节存储。
+     *          整块或分片租约均从同一总预算预约，缩短逻辑长度不提前释放预约容量。
      *          标记数组与分段指针按容量上限固定；外部队列节点须另行预约预算。
+     *          租约归还后立即可复用；由调用者周期维护时逐步释放长期空闲的分段。
      *          不绑定 executor；可并发获取不同租约，不可与池析构并发调用成员。
      *          池析构后已发放租约仍保活存储，最后一个 owner 负责最终释放。
      */
@@ -26,10 +29,11 @@ namespace Prism::Memory
     {
     public:
         /**
-         * @brief 在冷路径创建初始块、容量上限标记与分段控制器。
-         * @param Options 按值消费；默认初始 4 MiB、每次增长 4 MiB、最大 128 MiB。
+         * @brief 在冷路径创建容量上限标记与分段控制器，不提交字节存储。
+         * @param Options 按值消费；默认首次请求提交 64 KiB、每次增长 64 KiB、最大 128 MiB。
          * @throws Detail::BytePoolError 任一容量参数为零为 InvalidArgument，容量溢出为 OversizedMsg。
-         * @throws std::bad_alloc 初始真实存储分配失败，由启动边界收口。
+         * @throws std::bad_alloc 位图或分段指针元数据分配失败，由启动边界收口。
+         * @note 首次真实存储分配失败通过 TryAcquire 投影为 ResourceUnavailable，不抛出异常。
          */
         explicit BytePool(const BytePoolOptions Options = {});
 
@@ -48,6 +52,22 @@ namespace Prism::Memory
          */
         [[nodiscard]] auto TryAcquire(const std::size_t Size) noexcept
             -> std::expected<OwnedBytes, Fault::Failure>;
+
+        /**
+         * @brief 从相同总预算内预约连续分片，多个短租约可共享一个块。
+         * @param Size 初始逻辑长度；零、超过半块或不支持分片的配置使用整块。
+         * @return 容量至少为 Size；超单块容量为 OversizedMsg，耗尽或分配失败为 ResourceUnavailable。
+         * @details 租约可跨线程移动；分片归还后可立即复用，最后一片归还后整块可被回收。
+         *          不能在异步访问完成之前释放；Resize 不能超过实际分片容量。
+         */
+        [[nodiscard]] auto TryAcquireCompact(std::size_t Size) noexcept
+            -> std::expected<OwnedBytes, Fault::Failure>;
+
+        /** @brief 推进一次空闲维护；只释放没有活动租约的分段，可与获取和归还并发。 */
+        auto ReclaimIdle() noexcept -> void
+        {
+            State_->ReclaimIdle();
+        }
 
         /** @brief 返回池当前已经分配的真实字节容量，不含状态与标记开销。 */
         [[nodiscard]] auto CapacityBytes() const noexcept -> std::size_t

@@ -25,6 +25,7 @@
 #include <system_error>
 
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Compatible.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -186,6 +187,17 @@ namespace Prism::Shadowsocks2022::detail
                             Prism::Account::CredentialKind::Psk,
                             std::as_bytes(std::span<const std::uint8_t>(Session_.Psk_))},
                         .Rate = {}});
+                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                {
+                    auto Retry = [Owner = Session_.AuthOwner_, Psk = Session_.Psk_]() -> Prism::AuthenticationResult
+                    {
+                        return Owner->Authenticate(Prism::AuthenticationRequest{
+                            .Credential = {Prism::Account::CredentialKind::Psk,
+                                std::as_bytes(std::span<const std::uint8_t>(Psk))}});
+                    };
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
+                        std::move(Retry), AuthenticationResult.error());
+                }
                 if (!AuthenticationResult)
                 {
                     co_return std::unexpected(AuthenticationResult.error());

@@ -182,7 +182,7 @@ namespace Prism::Runtime
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         const auto Delivered = co_await Control_->AwaitDelivery();
         using Net::experimental::awaitable_operators::operator&&;
-        const auto [Retired, AdmissionRetirement] = co_await (
+        const auto [Retired, AdmissionDrain] = co_await (
             Active_->Finalize() && DrainAdmissionOwner());
         if (!Closed)
         {
@@ -194,15 +194,20 @@ namespace Prism::Runtime
             RecordClosed(Delivered.error());
             co_return Delivered.error();
         }
-        if (!Retired)
+        if (!Retired && !Active_->IsRetired())
         {
             RecordClosed(Retired.error());
             co_return Retired.error();
         }
-        if (AdmissionRetirement.Failed() && !Result.Failed())
+        if (!AdmissionDrain.PhysicallyRetired)
         {
-            RecordClosed(AdmissionRetirement);
-            co_return AdmissionRetirement;
+            auto Failure = AdmissionDrain.Failure;
+            if (!Failure.Failed())
+            {
+                Failure = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+            }
+            RecordClosed(Failure);
+            co_return Failure;
         }
         const auto ChildTasksDrained = co_await Control_->Drain();
         if (!ChildTasksDrained)
@@ -211,6 +216,16 @@ namespace Prism::Runtime
             co_return ChildTasksDrained.error();
         }
         Drained_.store(true, std::memory_order_release);
+        if (!Retired && !Result.Failed())
+        {
+            RecordClosed(Retired.error());
+            co_return Retired.error();
+        }
+        if (AdmissionDrain.Failure.Failed() && !Result.Failed())
+        {
+            RecordClosed(AdmissionDrain.Failure);
+            co_return AdmissionDrain.Failure;
+        }
         const auto FinalCancellationReason = Control_->CancellationReason();
         const auto FinalResult = Result.Code == Prism::Fault::Code::Canceled &&
             CancellationReasonAtRunCompletion == SessionCancellationReason::Shutdown &&
@@ -221,23 +236,25 @@ namespace Prism::Runtime
         co_return FinalResult;
     }
 
-    auto Session::DrainAdmissionOwner() -> Net::awaitable<Prism::Fault::Failure>
+    auto Session::DrainAdmissionOwner() -> Net::awaitable<AdmissionDrainResult>
     {
-        auto Owner = std::move(AdmissionOwner_);
-        if (!Owner) co_return Prism::Fault::Failure{};
+        const auto Owner = AdmissionOwner_;
+        if (!Owner) co_return AdmissionDrainResult{true, {}};
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        Prism::Fault::Failure Failure;
         try
         {
             const auto Drained = co_await Owner->Drain();
-            if (!Drained) co_return Drained.error();
+            if (!Drained) Failure = Drained.error();
         }
         catch (...)
         {
-            co_return Prism::Contract::InboundAdmission::ExceptionFailure(
-                std::current_exception());
+            Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
         }
-        co_return Prism::Fault::Failure{};
+        const bool Retired = Owner->IsRetired();
+        if (Retired) AdmissionOwner_.reset();
+        co_return AdmissionDrainResult{Retired, Failure};
     }
 
     auto Session::IsDrained() const noexcept -> bool

@@ -15,6 +15,7 @@
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/experimental/channel.hpp>
 
 #include <array>
 #include <chrono>
@@ -96,6 +97,11 @@ namespace
             return ReadCount_;
         }
 
+        [[nodiscard]] auto ReadCapacities() const noexcept -> const std::vector<std::size_t> &
+        {
+            return ReadCapacities_;
+        }
+
         [[nodiscard]] auto WriteShutdownCount() const noexcept -> std::size_t
         {
             return WriteShutdownCount_;
@@ -120,6 +126,7 @@ namespace
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
         {
             ++ReadCount_;
+            ReadCapacities_.push_back(Buffer.size());
             const auto Remaining = ReadBytes_.size() - ReadOffset_;
             const auto Count = std::min(Buffer.size(), Remaining);
             std::copy_n(
@@ -162,6 +169,7 @@ namespace
         std::vector<std::byte> ReadBytes_;
         Prism::Fault::Failure ReadTerminal_;
         std::vector<std::byte> Written_;
+        std::vector<std::size_t> ReadCapacities_;
         std::size_t ReadOffset_{0};
         std::size_t ReadCount_{0};
         std::size_t WriteShutdownCount_{0};
@@ -173,6 +181,8 @@ namespace
         Prism::Network::Relay::Result Relay;
         std::vector<std::byte> TargetBytes;
         std::size_t SourceReadCount{0};
+        std::vector<std::size_t> SourceReadCapacities;
+        std::size_t PoolUsedAfter{0};
         std::size_t TargetReadCount{0};
         std::size_t SourceWriteShutdownCount{0};
         std::size_t TargetWriteShutdownCount{0};
@@ -188,6 +198,9 @@ namespace
         std::vector<std::byte> SourceBytes;
         Prism::Fault::Failure SourceTerminal;
         ScriptedRelayOutcome *Outcome;
+        std::size_t BufferSize{RelayBufferSize};
+        std::size_t PoolBlockSize{RelayBufferSize};
+        std::size_t PoolBlockCount{2U};
     };
 
     [[nodiscard]] auto MakePayload(const std::size_t Size, const std::byte Value)
@@ -402,6 +415,17 @@ namespace
         }
     }
 
+    [[nodiscard]] auto RunRejectedScenario(RelayTestRun &Run) -> Net::awaitable<void>
+    {
+        Run.Result.Relay = co_await Prism::Network::Relay::Run(MakeRelayRequest(Run));
+        const auto ClientClose = co_await CloseAndDrain(Run.Connections.Client);
+        const auto UpstreamClose = co_await CloseAndDrain(Run.Connections.Upstream);
+        if (ClientClose.Failed() || UpstreamClose.Failed())
+        {
+            throw std::runtime_error("MemoryStream endpoint retirement failed");
+        }
+    }
+
     [[nodiscard]] auto RunScriptedRelayScenario(ScriptedRelayRequest Request)
         -> Net::awaitable<void>
     {
@@ -412,15 +436,17 @@ namespace
             Request.IoContext.get_executor(), std::vector<std::byte>{},
             Prism::Fault::Failure{Prism::Fault::Code::Eof});
         auto Bytes = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{RelayBufferSize, 2U});
+            Prism::Memory::BytePoolOptions{Request.PoolBlockSize, Request.PoolBlockCount});
         Request.Outcome->Relay = co_await Prism::Network::Relay::Run(
             Prism::Network::Relay::Request{
                 .Inbound = Source,
                 .Outbound = Target,
-                .BufferSize = RelayBufferSize,
-                .Bytes = std::move(Bytes)});
+                .BufferSize = Request.BufferSize,
+                .Bytes = Bytes});
         Request.Outcome->TargetBytes = Target->Written();
         Request.Outcome->SourceReadCount = Source->ReadCount();
+        Request.Outcome->SourceReadCapacities = Source->ReadCapacities();
+        Request.Outcome->PoolUsedAfter = Bytes->UsedBytes();
         Request.Outcome->TargetReadCount = Target->ReadCount();
         Request.Outcome->SourceWriteShutdownCount = Source->WriteShutdownCount();
         Request.Outcome->TargetWriteShutdownCount = Target->WriteShutdownCount();
@@ -503,7 +529,135 @@ namespace
         EXPECT_TRUE(Outcome.TargetDrained);
     }
 
+    struct ActiveRelayRun final
+    {
+        explicit ActiveRelayRun(Net::any_io_executor Executor)
+            : Done(Executor, 1), Bytes(std::make_shared<Prism::Memory::BytePool>(
+                  Prism::Memory::BytePoolOptions{64U * 1024U, 16U}))
+        {
+        }
+        Net::experimental::channel<void(boost::system::error_code)> Done;
+        std::shared_ptr<Prism::Memory::BytePool> Bytes;
+        std::vector<RelayConnections> Connections;
+        std::vector<Prism::Network::Relay::Result> Results;
+        std::exception_ptr Failure;
+    };
+
+    auto ExerciseActiveRelays(ActiveRelayRun &Run) -> Net::awaitable<void>
+    {
+        constexpr std::size_t Count{16U};
+        const auto Executor = co_await Net::this_coro::executor;
+        for (std::size_t Index = 0; Index < Count; ++Index)
+        {
+            Run.Connections.push_back(MakeConnections(Executor));
+            const auto &Pair = Run.Connections.back();
+            Prism::Network::Relay::Request Request{
+                .Inbound = Pair.Inbound, .Outbound = Pair.Outbound,
+                .BufferSize = 16U * 1024U, .Bytes = Run.Bytes};
+            Net::co_spawn(Executor, Prism::Network::Relay::Run(std::move(Request)),
+                [&Run](std::exception_ptr Error, Prism::Network::Relay::Result Result)
+                {
+                    if (Error) Run.Failure = std::move(Error);
+                    Run.Results.push_back(std::move(Result));
+                    (void)Run.Done.try_send(boost::system::error_code{});
+                });
+        }
+        const std::array Payload{std::byte{0x5a}};
+        for (const auto &Pair : Run.Connections)
+        {
+            std::array<std::byte, 1> Received{};
+            EXPECT_FALSE((co_await Pair.Client->WriteExact(Payload)).Failure.Failed());
+            EXPECT_FALSE((co_await Pair.Upstream->ReadExact(Received)).Failure.Failed());
+            EXPECT_EQ(Received, Payload);
+            EXPECT_FALSE((co_await Pair.Upstream->WriteExact(Payload)).Failure.Failed());
+            EXPECT_FALSE((co_await Pair.Client->ReadExact(Received)).Failure.Failed());
+            EXPECT_EQ(Received, Payload);
+        }
+        EXPECT_LE(Run.Bytes->UsedBytes(), 2U * 64U * 1024U);
+        for (const auto &Pair : Run.Connections)
+        {
+            EXPECT_TRUE(co_await Pair.Client->WriteShutdown());
+            EXPECT_TRUE(co_await Pair.Upstream->WriteShutdown());
+        }
+        while (Run.Results.size() < Count) co_await Run.Done.async_receive(Net::use_awaitable);
+        for (const auto &Pair : Run.Connections)
+        {
+            EXPECT_FALSE((co_await CloseAndDrain(Pair.Client)).Failed());
+            EXPECT_FALSE((co_await CloseAndDrain(Pair.Upstream)).Failed());
+        }
+    }
+
 } // namespace
+
+TEST(TunnelHalfClose, SharedBlockKeepsDirectionsSeparateAndReturnsLease)
+{
+    Net::io_context Io;
+    const HalfCloseScenario Scenario{
+        .RequestSize = 3071U,
+        .ResponseSize = 3579U,
+        .RequestValue = std::byte{0x13},
+        .ResponseValue = std::byte{0x57},
+        .Order = HalfCloseOrder::BothBeforeRelay};
+    RelayTestRun Run{
+        .Connections = MakeConnections(Io.get_executor()),
+        .Scenario = Scenario,
+        .Bytes = std::make_shared<Prism::Memory::BytePool>(
+            Prism::Memory::BytePoolOptions{RelayBufferSize * 2, 1U})};
+    RunCoro(Io, RunScenario(Run));
+
+    EXPECT_FALSE(Run.Result.Relay.Failure.Failed());
+    EXPECT_EQ(Run.Result.Relay.Total[0], Scenario.RequestSize);
+    EXPECT_EQ(Run.Result.Relay.Total[1], Scenario.ResponseSize);
+    EXPECT_EQ(Run.Result.Exchange.Request, MakePayload(Scenario.RequestSize, Scenario.RequestValue));
+    EXPECT_EQ(Run.Result.Exchange.Response, MakePayload(Scenario.ResponseSize, Scenario.ResponseValue));
+    EXPECT_EQ(Run.Bytes->UsedBytes(), 0U);
+    EXPECT_EQ(Run.Bytes->AvailableBlocks(), 1U);
+}
+
+TEST(TunnelHalfClose, TwoBlockAllocationFailureReturnsFirstLease)
+{
+    Net::io_context Io;
+    RelayTestRun Run{
+        .Connections = MakeConnections(Io.get_executor()),
+        .Bytes = std::make_shared<Prism::Memory::BytePool>(
+            Prism::Memory::BytePoolOptions{RelayBufferSize, 1U})};
+    RunCoro(Io, RunRejectedScenario(Run));
+
+    EXPECT_EQ(Run.Result.Relay.Failure.Code, Prism::Fault::Code::ResourceUnavailable);
+    EXPECT_EQ(Run.Bytes->UsedBytes(), 0U);
+    EXPECT_EQ(Run.Bytes->AvailableBlocks(), 1U);
+}
+
+TEST(TunnelHalfClose, SustainedReadsGrowBufferAndReturnItsLease)
+{
+    Net::io_context Io;
+    ScriptedRelayOutcome Outcome;
+    const auto Payload = MakePayload(96U * 1024U, std::byte{0x3a});
+    RunCoro(Io, RunScriptedRelayScenario(ScriptedRelayRequest{
+        Io, Payload, {Prism::Fault::Code::Eof}, &Outcome,
+        16U * 1024U, 64U * 1024U, 1U}));
+
+    ASSERT_GE(Outcome.SourceReadCapacities.size(), 3U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[0], 4U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[1], 8U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[2], 16U * 1024U);
+    EXPECT_EQ(Outcome.TargetBytes, Payload);
+    EXPECT_FALSE(Outcome.Relay.Failure.Failed());
+    EXPECT_EQ(Outcome.PoolUsedAfter, 0U);
+    EXPECT_TRUE(Outcome.SourceDrained);
+    EXPECT_TRUE(Outcome.TargetDrained);
+}
+
+TEST(TunnelHalfClose, IdleDirectionsShareSmallInitialReservations)
+{
+    Net::io_context Io;
+    ActiveRelayRun Run(Io.get_executor());
+    RunCoro(Io, ExerciseActiveRelays(Run));
+    EXPECT_FALSE(Run.Failure);
+    ASSERT_EQ(Run.Results.size(), 16U);
+    for (const auto &Result : Run.Results) EXPECT_FALSE(Result.Failure.Failed());
+    EXPECT_EQ(Run.Bytes->UsedBytes(), 0U);
+}
 
 TEST(TunnelHalfClose, SmallRequestLargeResponse)
 {

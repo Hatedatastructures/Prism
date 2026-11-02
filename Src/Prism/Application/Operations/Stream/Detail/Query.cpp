@@ -17,7 +17,7 @@ namespace Prism::Application::OperationsStartup
     {
         using Prism::Contract::Ingress::StreamCatalogStatus;
         using Prism::Operations::QueryResult;
-        if (!State || !State->Process || !State->Listener)
+        if (!State || !State->Process || State->Listeners.empty())
             return QueryResult::Unavailable(QueryValue.Correlation);
         if (!QueryValue.Process || !QueryValue.Generation || !QueryValue.Worker || !QueryValue.Session)
             return QueryResult::Invalid(QueryValue.Correlation);
@@ -26,7 +26,7 @@ namespace Prism::Application::OperationsStartup
         const Prism::Contract::Ingress::StreamListRequest Request{
             {QueryValue.Session, QueryValue.Worker, QueryValue.Generation},
             QueryValue.Page.Cursor, QueryValue.Page.BoundedLimit()};
-        const auto Snapshot = State->Listener->Registry().ListStreams(Request);
+        const auto Snapshot = State->Listeners.front()->Registry().ListStreams(Request);
         if (Snapshot.Status == StreamCatalogStatus::NotFound)
             return QueryResult::NotFound(QueryValue.Correlation);
         if (Snapshot.Status == StreamCatalogStatus::CapabilityUnavailable)
@@ -52,7 +52,7 @@ namespace Prism::Application::OperationsStartup
         using Prism::Contract::Ingress::StreamCatalogStatus;
         using Prism::Operations::QueryResult;
         using Prism::Operations::StreamSnapshot;
-        if (!State || !State->Process || !State->Listener)
+        if (!State || !State->Process || State->Listeners.empty())
         {
             return QueryResult::Unavailable(QueryValue.Correlation);
         }
@@ -67,7 +67,7 @@ namespace Prism::Application::OperationsStartup
         }
         const Prism::Contract::Ingress::StreamIdentity Identity{
             QueryValue.Session, QueryValue.Worker, QueryValue.Generation, QueryValue.Id};
-        const auto Lookup = State->Listener->Registry().FindStream(Identity);
+        const auto Lookup = State->Listeners.front()->Registry().FindStream(Identity);
         if (Lookup.Status == StreamCatalogStatus::NotFound)
         {
             return QueryResult::NotFound(QueryValue.Correlation);

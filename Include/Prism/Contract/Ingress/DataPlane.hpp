@@ -38,7 +38,8 @@ namespace Prism::Contract
          * @brief 为 root 数据面之外的 provider 接入资源提供 session 级最终关闭和 drain。
          * @details Runtime 在 root Run 结束并释放数据面 view 后调用 Drain，再退休共享 inbound。
          *          Drain 请求关闭并等待额外 carrier 的真实 Activity 退休；未完成时实现保留 owner
-         *          与原 executor，并返回 typed failure。调用方持有对象直到 drain 结束。
+         *          与原 executor，并返回 typed failure。Drain 错误与物理退休是独立事实；调用方必须
+         *          通过 IsRetired 判断资源能否释放，并持有对象直到物理退休。
          */
         class SessionRetirementOwner
         {
@@ -48,6 +49,9 @@ namespace Prism::Contract
             /** @brief 请求关闭并 drain 此 session 独占的额外接入资源。 */
             [[nodiscard]] virtual auto Drain()
                 -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> = 0;
+
+            /** @brief 查询资源是否已物理退休；结果独立于 Drain 返回的历史错误。 */
+            [[nodiscard]] virtual auto IsRetired() const noexcept -> bool = 0;
         };
 
     } // namespace Ingress

@@ -86,7 +86,7 @@ test('组内搜索只筛选当前组成员', async ({ page }) => {
 
 test('资源分配范围按 Worker 展开并保留说明', async ({ page }) => {
     await page.goto('/resources?source=demo');
-    const Range = page.getByText('范围', { exact: true }).first();
+    const Range = page.locator('summary').filter({ hasText: (page.viewportSize()?.width ?? 0) < 768 ? '调用次数与范围' : /^范围$/ }).filter({ visible: true }).first();
     await Range.click();
     await expect(Range.locator('..')).toContainText('WorkerResources');
 });

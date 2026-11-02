@@ -219,8 +219,10 @@ TEST(PrismApplication, ProfileFailureReleasesBackendWhileFailedApplicationLives)
     EXPECT_FALSE(Failed.IsReady());
     EXPECT_TRUE(Output.str().empty());
     EXPECT_EQ(Rejected.error().Code, Prism::Application::StartupErrorCode::Generation);
-    EXPECT_EQ(Rejected.error().Path, "Protocols");
-    EXPECT_NE(Rejected.error().Message.find("profile build failed"), std::string::npos);
+    EXPECT_EQ(Rejected.error().Path,
+        "Listeners.Tcp[0].Recognition.ConfiguredCandidate");
+    EXPECT_NE(Rejected.error().Message.find("identify one configured TCP candidate"),
+        std::string::npos);
 
     TemporaryConfiguration Valid(FindFreePort(), ConfigurationShape{.OperationsPort = FindFreePort()});
     Prism::Application::Application Success(MakeOptions(Valid.Path()));

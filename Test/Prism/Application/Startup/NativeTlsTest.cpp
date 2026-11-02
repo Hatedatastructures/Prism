@@ -431,7 +431,7 @@ TEST(PrismApplication, NativeTlsFallbackHandlesMultipleProtocolBindings)
     Net::ssl::stream<Tcp::socket> Stream(Io, ClientContext);
     boost::system::error_code Error;
     Stream.lowest_layer().connect(
-        Tcp::endpoint(Net::ip::address_v4::loopback(), Started->Port), Error);
+        Tcp::endpoint(Net::ip::address_v4::loopback(), Started->TcpPorts.front()), Error);
     ASSERT_FALSE(Error);
     Stream.handshake(Net::ssl::stream_base::client, Error);
     EXPECT_FALSE(Error) << Error.message();
@@ -442,7 +442,7 @@ TEST(PrismApplication, NativeTlsFallbackHandlesMultipleProtocolBindings)
     Stream.lowest_layer().close(Error);
 
     Tcp::socket Plain(Io);
-    Plain.connect(Tcp::endpoint(Net::ip::address_v4::loopback(), Started->Port), Error);
+    Plain.connect(Tcp::endpoint(Net::ip::address_v4::loopback(), Started->TcpPorts.front()), Error);
     ASSERT_FALSE(Error);
     const auto PlainMethod = Socks5AuthMethod(Plain);
     ASSERT_TRUE(PlainMethod.has_value());

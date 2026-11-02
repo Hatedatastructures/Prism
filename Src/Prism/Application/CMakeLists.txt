@@ -63,6 +63,7 @@ set(PrismApplicationPrivateHeaders
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Quic.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Errors.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Runtime.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/WorkerFailure.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Transaction.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Detail/DirectoryLock.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Sqlite/Detail/Usage.hpp"

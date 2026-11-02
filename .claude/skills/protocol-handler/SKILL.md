@@ -46,4 +46,4 @@ Runtime TCP listener / Boundary UDP-QUIC ingress -> Runtime admission/session
 
 ## 相关 Skill
 
-配置见 `map-config`，测试见 `write-test`，复用协议见 `mux-audit`，双向转发见 `tunnel-audit`。
+配置见 `map-config`，测试见 `test-workflow`，复用协议见 `mux-audit`，双向转发见 `tunnel-audit`。

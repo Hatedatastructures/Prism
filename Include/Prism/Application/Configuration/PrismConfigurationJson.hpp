@@ -50,7 +50,8 @@ struct glz::meta<Prism::Application::Configuration::ListenerEndpoint>
         "Id", &T::Id,
         "Address", &T::Address,
         "Port", &T::Port,
-        "Timeout", &T::Timeout);
+        "Timeout", &T::Timeout,
+        "Recognition", &T::Recognition);
 };
 
 template <>
@@ -417,7 +418,6 @@ struct glz::meta<Prism::Application::Configuration::PrismConfiguration>
         "Protocols", &T::Protocols,
         "Carriers", &T::Carriers,
         "ProtocolBindings", &T::ProtocolBindings,
-        "Recognition", &T::Recognition,
         "AccountGroups", &T::AccountGroups,
         "Accounts", &T::Accounts,
         "Secrets", &T::Secrets,

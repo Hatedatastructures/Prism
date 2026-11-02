@@ -211,11 +211,11 @@ TEST(PrismTask3Configuration, AppliesSchemaDefaultsDuringDecode)
 
         ASSERT_TRUE(Result.has_value()) << Result.error().Message;
         EXPECT_EQ(Result->Logging.RenderMode, "CompactHuman");
-        EXPECT_EQ(Result->Recognition.Mode, "MixedTrial");
+        EXPECT_EQ(Result->Listeners.Tcp.front().Recognition.Mode, "Configured");
         EXPECT_FALSE(Result->NativeTls.Enabled);
         EXPECT_EQ(Result->Runtime.SessionTimeout, 30000U);
-        EXPECT_EQ(Result->Runtime.BytePool.InitialBytes, 4U * 1024U * 1024U);
-        EXPECT_EQ(Result->Runtime.BytePool.GrowthBytes, 4U * 1024U * 1024U);
+        EXPECT_EQ(Result->Runtime.BytePool.InitialBytes, 64U * 1024U);
+        EXPECT_EQ(Result->Runtime.BytePool.GrowthBytes, 64U * 1024U);
         EXPECT_EQ(Result->Runtime.BytePool.LimitBytes, 128U * 1024U * 1024U);
     }
 
@@ -429,7 +429,7 @@ TEST(PrismTask3Configuration, RejectsInvalidPortsAndTimeouts)
         EXPECT_EQ(TimeoutResult.error().Code, ConfigurationErrorCode::InvalidValue);
     }
 
-TEST(PrismTaskDConfiguration, RequiresOneTcpListenerAndOneSharedUdpQuicEntry)
+TEST(PrismTaskDConfiguration, RequiresTcpListenerAndAllowsMultipleConfiguredEntries)
     {
         const auto NoTcp = ReplaceFirst(
             std::string(ValidJson),
@@ -439,18 +439,29 @@ TEST(PrismTaskDConfiguration, RequiresOneTcpListenerAndOneSharedUdpQuicEntry)
             std::string(ValidJson),
             "\"Tcp\": [{\"Id\": \"tcp-main\", \"Address\": \"127.0.0.1\", \"Port\": 1080, \"Timeout\": 5000}]",
             "\"Tcp\": [{\"Id\": \"tcp-main\", \"Address\": \"127.0.0.1\", \"Port\": 1080, \"Timeout\": 5000}, {\"Id\": \"tcp-second\", \"Address\": \"127.0.0.1\", \"Port\": 1083, \"Timeout\": 5000}]");
+        const auto UnequalTimeout = ReplaceFirst(TwoTcp,
+            "\"Port\": 1083, \"Timeout\": 5000",
+            "\"Port\": 1083, \"Timeout\": 4000");
+        const auto MixedRecognition = ReplaceFirst(TwoTcp,
+            "\"Port\": 1083, \"Timeout\": 5000}",
+            "\"Port\": 1083, \"Timeout\": 5000, \"Recognition\": {\"Mode\": \"MixedTrial\"}}");
         const auto MismatchedQuic = ReplaceFirst(
             std::string(ValidJson), "\"Port\": 1081, \"Timeout\": 5000}],\n    \"Timeout\": 5000",
             "\"Port\": 1082, \"Timeout\": 5000}],\n    \"Timeout\": 5000");
 
         const auto NoTcpResult = ConfigurationParser::ParseJson(NoTcp);
         const auto TwoTcpResult = ConfigurationParser::ParseJson(TwoTcp);
+        const auto UnequalTimeoutResult = ConfigurationParser::ParseJson(UnequalTimeout);
+        const auto MixedRecognitionResult = ConfigurationParser::ParseJson(MixedRecognition);
         const auto MismatchedResult = ConfigurationParser::ParseJson(MismatchedQuic);
 
         ASSERT_FALSE(NoTcpResult.has_value());
         EXPECT_EQ(NoTcpResult.error().Path, "Listeners.Tcp");
-        ASSERT_FALSE(TwoTcpResult.has_value());
-        EXPECT_EQ(TwoTcpResult.error().Path, "Listeners.Tcp");
+        ASSERT_TRUE(TwoTcpResult.has_value()) << TwoTcpResult.error().Message;
+        ASSERT_FALSE(UnequalTimeoutResult.has_value());
+        EXPECT_EQ(UnequalTimeoutResult.error().Path, "Listeners.Tcp[1].Timeout");
+        ASSERT_FALSE(MixedRecognitionResult.has_value());
+        EXPECT_EQ(MixedRecognitionResult.error().Path, "Listeners.Tcp[1].Recognition.Mode");
         ASSERT_FALSE(MismatchedResult.has_value());
         EXPECT_EQ(MismatchedResult.error().Path, "Listeners.Quic[0]");
     }

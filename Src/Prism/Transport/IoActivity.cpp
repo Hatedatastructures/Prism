@@ -4,6 +4,7 @@
 #include <Prism/Transport/Activity/TrackedCompletion.hpp>
 
 #include <atomic>
+#include <new>
 #include <system_error>
 #include <utility>
 
@@ -63,6 +64,11 @@ namespace Prism::Transport::Detail
         }
     }
 
+    IoActivity::SlotData::SlotData(const boost::asio::any_io_executor& Executor)
+        : Returned(Executor, 1)
+    {
+    }
+
     IoActivity::State::State(boost::asio::any_io_executor Executor, RetirementPolicy Policy)
         : RequiresCloseReceipt(Policy != RetirementPolicy::OperationsDrained),
           Context(Prism::Executor::ContextOwner::Find(Executor)),
@@ -71,8 +77,7 @@ namespace Prism::Transport::Detail
           Barrier(Reclaimer), DrainChanges(Reclaimer->Executor(), 1),
           DrainNotificationAvailable(Prism::Lifecycle::BindDrainNotification(Reclaimer->Executor()))
     {
-        for (auto& Entry : Slots)
-            Entry.Returned = std::make_unique<Signal>(Reclaimer->Executor(), 1);
+        SlotDetails[CloseIndex] = std::make_unique<SlotData>(Reclaimer->Executor());
     }
 
     auto IoActivity::State::ClosePending() const noexcept -> bool
@@ -191,8 +196,8 @@ namespace Prism::Transport::Detail
 
     auto IoActivity::State::HasNoUsedSlots() const noexcept -> bool
     {
-        for (const auto& Entry : Slots)
-            if (Entry.Used.load(std::memory_order_acquire)) return false;
+        for (const auto& Entry : SlotUsed)
+            if (Entry.load(std::memory_order_acquire)) return false;
         return true;
     }
 
@@ -219,8 +224,8 @@ namespace Prism::Transport::Detail
             Executed = true;
             return;
         }
-        Owner->Slots[Index].Carrier.store({});
-        Owner->Slots[Index].Used.store(false, std::memory_order_release);
+        Owner->SlotDetails[Index]->Carrier.store({});
+        Owner->SlotUsed[Index].store(false, std::memory_order_release);
         Owner->Barrier.Leave();
         Owner->NotifyDrainState();
         Executed = true;
@@ -241,7 +246,7 @@ namespace Prism::Transport::Detail
     {
         if (!Owner_) return;
         if (!Returned_) { Owner_->Fail(); return; }
-        if (!Owner_->Slots[Index_].Returned->try_send(boost::system::error_code{})) Owner_->Fail();
+        if (!Owner_->SlotDetails[Index_]->Returned.try_send(boost::system::error_code{})) Owner_->Fail();
     }
 
     auto IoActivity::Operation::Returned() noexcept -> void
@@ -251,7 +256,7 @@ namespace Prism::Transport::Detail
 
     auto IoActivity::Operation::RetainHandler(IoCompletion Handler) noexcept -> void
     {
-        if (Owner_) Owner_->Slots[Index_].Abandoned = std::move(Handler);
+        if (Owner_) Owner_->SlotDetails[Index_]->Abandoned = std::move(Handler);
     }
 
     IoActivity::IoActivity(boost::asio::any_io_executor Executor, RetirementPolicy Policy)
@@ -274,7 +279,7 @@ namespace Prism::Transport::Detail
     auto IoActivity::TryAcquireCloseControl(std::shared_ptr<void> Carrier)
         -> std::expected<Operation, Prism::Fault::Failure>
     {
-        return Acquire(std::move(Carrier), Range{Capacity, Capacity + ControlCapacity}, true);
+        return Acquire(std::move(Carrier), Range{CloseIndex, CloseIndex + 1}, true);
     }
 
     auto IoActivity::Block(Prism::Fault::Failure Failure) noexcept -> void
@@ -420,10 +425,32 @@ namespace Prism::Transport::Detail
         }
         for (std::size_t Index = Slots.Begin; Index < Slots.End; ++Index)
         {
-            if (State_->Slots[Index].Used.exchange(true, std::memory_order_acq_rel)) continue;
-            State_->Slots[Index].Carrier.store(std::move(Carrier));
+            if (State_->SlotUsed[Index].exchange(true, std::memory_order_acq_rel)) continue;
+            Prism::Fault::Failure AllocationFailure;
+            try
+            {
+                if (!State_->SlotDetails[Index])
+                    State_->SlotDetails[Index] = std::make_unique<SlotData>(State_->Reclaimer->Executor());
+            }
+            catch (const std::bad_alloc &)
+            {
+                AllocationFailure = {Prism::Fault::Code::ResourceUnavailable};
+            }
+            catch (...)
+            {
+                AllocationFailure = {Prism::Fault::Code::IoError};
+            }
+            if (AllocationFailure.Failed())
+            {
+                State_->SlotUsed[Index].store(false, std::memory_order_release);
+                State_->Barrier.Leave();
+                State_->NotifyDrainState();
+                return std::unexpected(AllocationFailure);
+            }
+            auto& Data = *State_->SlotDetails[Index];
+            Data.Carrier.store(std::move(Carrier));
             Operation Result(State_, Index);
-            State_->Slots[Index].Returned->async_receive(boost::asio::bind_allocator(State_->CleanupMemory,
+            Data.Returned.async_receive(boost::asio::bind_allocator(State_->CleanupMemory,
                 boost::asio::bind_executor(State_->Reclaimer->Executor(), Retirement(State_, Index))));
             return Result;
         }

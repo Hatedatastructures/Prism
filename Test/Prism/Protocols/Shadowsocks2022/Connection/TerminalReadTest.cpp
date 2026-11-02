@@ -16,6 +16,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <memory_resource>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -41,6 +42,65 @@ namespace
     using Record = SS2022::detail::ConnRecord<Memory>;
     using Key = std::array<std::uint8_t, 16>;
 
+    class CountingResource final : public std::pmr::memory_resource
+    {
+    public:
+        [[nodiscard]] auto Retained() const noexcept -> std::size_t { return Retained_; }
+
+    private:
+        auto do_allocate(std::size_t Bytes, std::size_t Alignment) -> void * override
+        {
+            auto *Result = std::pmr::new_delete_resource()->allocate(Bytes, Alignment);
+            Retained_ += Bytes;
+            return Result;
+        }
+
+        auto do_deallocate(void *Pointer, std::size_t Bytes, std::size_t Alignment) -> void override
+        {
+            Retained_ -= Bytes;
+            std::pmr::new_delete_resource()->deallocate(Pointer, Bytes, Alignment);
+        }
+
+        [[nodiscard]] auto do_is_equal(const std::pmr::memory_resource &Other) const noexcept
+            -> bool override
+        {
+            return this == &Other;
+        }
+
+        std::size_t Retained_{0};
+    };
+
+    class CountingMemory final
+    {
+    public:
+        template <typename Type> using Buffer = std::pmr::vector<Type>;
+        using DynamicString = std::pmr::string;
+
+        [[nodiscard]] auto Arena() noexcept -> std::pmr::memory_resource * { return &Arena_; }
+        [[nodiscard]] auto Retained() const noexcept -> std::size_t { return Upstream_.Retained(); }
+
+        template <typename Type> [[nodiscard]] auto MakeVector() -> Buffer<Type>
+        {
+            return Buffer<Type>(&Arena_);
+        }
+
+        template <typename Type> [[nodiscard]] auto MakeBuffer(std::size_t Count) -> Buffer<Type>
+        {
+            Buffer<Type> Result(std::pmr::new_delete_resource());
+            Result.resize(Count);
+            return Result;
+        }
+
+        [[nodiscard]] auto MakeString(std::string_view Value) -> DynamicString
+        {
+            return DynamicString(Value, &Arena_);
+        }
+
+    private:
+        CountingResource Upstream_;
+        std::pmr::monotonic_buffer_resource Arena_{&Upstream_};
+    };
+
     class ScriptedTransmission final : public Prism::Transmission
     {
     public:
@@ -63,6 +123,16 @@ namespace
         [[nodiscard]] auto ReadsDone() const noexcept -> std::size_t
         {
             return ReadsDone_;
+        }
+
+        auto FailWriteAfter(const std::size_t SuccessfulWrites) noexcept -> void
+        {
+            WritesBeforeFailure_ = SuccessfulWrites;
+        }
+
+        [[nodiscard]] auto WritesDone() const noexcept -> std::size_t
+        {
+            return WritesDone_;
         }
 
     protected:
@@ -88,6 +158,12 @@ namespace
 
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
         {
+            if (WritesDone_++ >= WritesBeforeFailure_)
+            {
+                Prism::Transmission::PostResult(
+                    Executor(), std::move(Handler), {0, {Fault::Code::ConnectionReset}});
+                return;
+            }
             Prism::Transmission::PostResult(
                 Executor(), std::move(Handler), {Buffer.size(), {}});
         }
@@ -110,6 +186,8 @@ namespace
     private:
         std::vector<ReadStep> Steps_;
         std::size_t ReadsDone_{0};
+        std::size_t WritesDone_{0};
+        std::size_t WritesBeforeFailure_{static_cast<std::size_t>(-1)};
     };
 
     struct RecordParts final
@@ -166,8 +244,7 @@ namespace
 
     [[nodiscard]] auto TruncatedFailure() -> Fault::Failure
     {
-        return {Fault::Detail::MapProtocolCategoryValue(
-            static_cast<int>(Prism::Error::UnexpectedEof))};
+        return {Fault::Code::BadMessage};
     }
 
     [[nodiscard]] auto TestKey() -> Key
@@ -286,6 +363,79 @@ namespace
         EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
     }
 
+    auto RunMissingPayloadEof() -> Net::awaitable<void>
+    {
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        const auto Parts = EncodeRecord(TestKey());
+        Fixture.Raw->QueueRead({Parts.Header, {}});
+        Fixture.Raw->QueueRead({{}, EofFailure()});
+        std::array<std::byte, 16> Buffer{};
+        const auto Read = co_await Fixture.RecordValue.ReadSome(Buffer);
+        EXPECT_EQ(Read.Bytes, 0U);
+        EXPECT_EQ(Read.Failure.Code, Fault::Code::BadMessage);
+        co_await VerifyStickyFailure(Fixture, TruncatedFailure(), 2U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunPartialWriteFailure() -> Net::awaitable<void>
+    {
+        const auto KeyValue = TestKey();
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, KeyValue);
+        Fixture.RecordValue.ConfigureEncoder(
+            SS2022::ChunkCodec{std::span<const std::uint8_t>(KeyValue)});
+        Fixture.Raw->FailWriteAfter(1U);
+        const std::vector<std::byte> Payload(
+            static_cast<std::size_t>(SS2022::MaxChunkSize) + 5U, std::byte{0x42});
+        const auto Written = co_await Fixture.RecordValue.WriteSome(Payload);
+        EXPECT_EQ(Written.Bytes, SS2022::MaxChunkSize);
+        EXPECT_EQ(Written.Failure.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(Fixture.Raw->WritesDone(), 2U);
+        const auto Retry = co_await Fixture.RecordValue.WriteSome(Payload);
+        EXPECT_EQ(Retry.Bytes, 0U);
+        EXPECT_EQ(Retry.Failure.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(Fixture.Raw->WritesDone(), 2U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunGrowingRecordsWithoutArenaRetention() -> Net::awaitable<void>
+    {
+        const auto KeyValue = TestKey();
+        const auto Executor = co_await Net::this_coro::executor;
+        auto Raw = std::make_shared<ScriptedTransmission>(Executor);
+        SS2022::detail::ConnSession<CountingMemory> State(
+            SS2022::ConnOptions{.Executor = Executor, .Psk = KeyValue});
+        State.Handshaken_ = true;
+        State.SetUpstream(Raw);
+        SS2022::detail::ConnRecord<CountingMemory> Reader(State);
+        Reader.ConfigureDecoder(SS2022::ChunkCodec{KeyValue});
+        SS2022::ChunkCodec Encoder{KeyValue};
+        for (const std::size_t Length : {1024U, 4096U, 16384U, 32768U})
+        {
+            const std::vector<std::uint8_t> Plain(Length, static_cast<std::uint8_t>(Length / 1024U));
+            const auto Wire = Encoder.Seal(Plain);
+            const auto Bytes = std::as_bytes(std::span(Wire));
+            Raw->QueueRead({{Bytes.begin(), Bytes.begin() + SS2022::LenBlockSize}, {}});
+            Raw->QueueRead({{Bytes.begin() + SS2022::LenBlockSize, Bytes.end()}, {}});
+            std::vector<std::byte> Received(Length);
+            std::size_t Offset = 0;
+            while (Offset < Length)
+            {
+                const auto Result = co_await Reader.ReadSome(std::span(Received).subspan(Offset));
+                EXPECT_FALSE(Result.Failure.Failed());
+                EXPECT_GT(Result.Bytes, 0U);
+                if (Result.Failure.Failed() || Result.Bytes == 0U) co_return;
+                Offset += Result.Bytes;
+            }
+            EXPECT_TRUE(std::equal(Received.begin(), Received.end(), std::as_bytes(std::span(Plain)).begin()));
+            EXPECT_EQ(State.Mem_.Retained(), 0U);
+        }
+        EXPECT_TRUE(State.Close());
+        const auto Activity = Raw->Activity();
+        EXPECT_TRUE(Activity);
+        if (!Activity) co_return;
+        EXPECT_TRUE(co_await Activity->Drain());
+    }
+
     auto RunCoroutine(Net::awaitable<void> Operation) -> void
     {
         Net::io_context Io;
@@ -342,6 +492,21 @@ namespace
     TEST(Ss2022ConnTerminalRead, CleanBoundaryEofIsStable)
     {
         RunCoroutine(RunCleanBoundaryEof());
+    }
+
+    TEST(Ss2022ConnTerminalRead, MissingAuthenticatedPayloadIsNotCleanEof)
+    {
+        RunCoroutine(RunMissingPayloadEof());
+    }
+
+    TEST(Ss2022ConnTerminalRead, PartialWritePreservesCompletedChunksAndFailure)
+    {
+        RunCoroutine(RunPartialWriteFailure());
+    }
+
+    TEST(Ss2022ConnTerminalRead, GrowingRecordsDoNotRetainSessionArenaBlocks)
+    {
+        RunCoroutine(RunGrowingRecordsWithoutArenaRetention());
     }
 
 } // namespace

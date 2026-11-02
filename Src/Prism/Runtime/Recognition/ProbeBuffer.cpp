@@ -13,6 +13,8 @@ namespace Prism::Recognition
 {
     namespace
     {
+        constexpr std::size_t InitialProbeCapacity = 1024;
+
         [[nodiscard]] auto IsEof(const Prism::Fault::Failure& Failure) noexcept -> bool
         {
             return Failure.Code == Prism::Fault::Code::Eof ||
@@ -32,7 +34,7 @@ namespace Prism::Recognition
         : MaxBytes_((std::min)(MaxBytes, MaxSupportedBytes)),
           Storage_(std::make_shared<std::vector<std::byte>>())
     {
-        Storage_->reserve(MaxBytes_);
+        Storage_->reserve((std::min)(MaxBytes_, InitialProbeCapacity));
         Bytes_ = std::move(Bytes);
     }
 
@@ -221,7 +223,7 @@ namespace Prism::Recognition
         if (Storage_.use_count() > 1)
         {
             Storage_ = std::make_shared<std::vector<std::byte>>(*Storage_);
-            Storage_->reserve(MaxBytes_);
+            Storage_->reserve((std::min)(MaxBytes_, InitialProbeCapacity));
         }
     }
 }

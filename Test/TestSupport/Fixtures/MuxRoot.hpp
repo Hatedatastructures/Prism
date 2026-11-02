@@ -11,10 +11,14 @@
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Protocols/Mux/Smux/Smux.hpp>
 #include <Prism/Protocols/Mux/Yamux/Yamux.hpp>
+#include <Prism/Foundation/Executor/ClosingStorage.hpp>
+#include <Prism/Foundation/Executor/ContextOwner.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Transport/Reliable.hpp>
 #include <barrier>
+#include <chrono>
+#include <cstddef>
 #include <exception>
 #include <expected>
 #include <optional>
@@ -49,9 +53,14 @@ namespace Prism::Testing::MuxRoot
             Admission.RootCreateOwner(), std::move(UseState), std::move(Plane));
         if (!Request)
         {
+            const auto Failure = Request.error();
             if (Plane.HasTransport())
-                (void)co_await Admission.Reject(std::move(Plane), Request.error());
-            co_return std::unexpected(Request.error());
+            {
+                const auto Rejected = co_await Admission.Reject(std::move(Plane), Failure);
+                co_return std::unexpected(Rejected ? Failure : Rejected.error());
+            }
+            const auto Rejected = co_await Admission.Reject(Failure);
+            co_return std::unexpected(Rejected ? Failure : Rejected.error());
         }
         co_return PreparedCreate{std::move(Admission), std::move(*Request)};
     }
@@ -64,6 +73,20 @@ namespace Prism::Testing::MuxRoot
         auto Prepared = co_await PrepareCreate(std::move(Inbound), Binding->GenerationUseState());
         if (!Prepared) co_return std::unexpected(Prepared.error());
         co_return Binding->Create(std::move(*Prepared->Request));
+    }
+
+    /** @brief 在测试 executor 仍存活时重试并收集局部失败退休 owner。 */
+    inline auto RetryRetained(Net::io_context& Io,
+        const std::shared_ptr<Prism::Executor::ClosingStorage>& Storage) -> bool
+    {
+        for (std::size_t Attempt = 0; Attempt < 4 && Storage->Pending() != 0; ++Attempt)
+        {
+            Io.restart();
+            Storage->Retry();
+            Io.run();
+            Storage->Collect();
+        }
+        return Storage->Pending() == 0;
     }
 
     struct Peer final
@@ -315,11 +338,19 @@ namespace Prism::Testing::MuxRoot
             EXPECT_TRUE(S->Tasks->SpawnTracked({.StartOnSubmit=true},Echo(Socket)));
         }
     }
-    inline auto Make(Net::any_io_executor Ex, Prism::Mux::Mode Wire) -> std::shared_ptr<State>
+    struct ScenarioOptions final
+    {
+        std::size_t MaxStreams{256};
+        std::chrono::milliseconds IdleTimeout{};
+    };
+    inline auto Make(
+        Net::any_io_executor Ex, Prism::Mux::Mode Wire, ScenarioOptions Scenario = {})
+        -> std::shared_ptr<State>
     {
         auto S=std::make_shared<State>(Ex); const auto Weak=std::weak_ptr<State>(S);
-        Prism::Mux::RootOptions Options{.Wire=Wire,
-            .Services={.Egress=std::make_shared<Egress>(S),.Bytes=S->Bytes},
+        Prism::Mux::RootOptions Options{.Wire=Wire,.MaxStreams=Scenario.MaxStreams,
+            .Services={.Egress=std::make_shared<Egress>(S),
+                .IdleTimeout=Scenario.IdleTimeout,.Bytes=S->Bytes},
             .GenerationUseState=S->UseState};
         Options.Observe=[Weak](Prism::Mux::ChildReport Report)
         { if(const auto Owner=Weak.lock()){Owner->Reports.push_back(std::move(Report));(void)Owner->Reported.try_send(boost::system::error_code{});} };
@@ -478,9 +509,9 @@ namespace Prism::Testing::MuxRoot
         if(!Error){S->TimedOut=true;S->Stop();}
     }
     template<class Driver>
-    auto Scenario(Prism::Mux::Mode Mode,Driver Operation) -> void
+    auto Scenario(Prism::Mux::Mode Mode,Driver Operation,ScenarioOptions Options={}) -> void
     {
-        Net::io_context Io;auto S=Make(Io.get_executor(),Mode);
+        Net::io_context Io;auto S=Make(Io.get_executor(),Mode,Options);
         const auto Completed=[S](std::exception_ptr Error){if(Error){S->Failure=Error;S->Stop();}};
         Net::co_spawn(Io,Operation(S),Completed);Net::co_spawn(Io,Watchdog(S),Completed);Io.run();
         if(S->Failure) try {std::rethrow_exception(S->Failure);} catch(const std::exception& Error) {ADD_FAILURE()<<Error.what();}

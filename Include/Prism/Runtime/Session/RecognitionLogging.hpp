@@ -12,6 +12,7 @@
 #include <format>
 #include <memory>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace Prism::Runtime::SessionSupport
@@ -28,6 +29,7 @@ namespace Prism::Runtime::SessionSupport
         const Prism::Recognition::RecognizeResult& Result;
         Prism::Fault::Code FaultCode;
         std::string_view ProtocolOverride{};
+        std::error_code NativeError{};
     };
     struct RecognitionFailureRequest final
     {

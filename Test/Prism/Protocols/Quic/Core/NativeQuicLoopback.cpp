@@ -1,6 +1,20 @@
 #include <boost/asio/error.hpp>
+#include <Prism/Protocols/Quic/Native/Connection.hpp>
+
+#include <chrono>
 
 #include "LoopbackSupport.hpp"
+
+TEST(NativeQuicClock, UsesNanosecondSteadyClockTimestamps)
+{
+    const auto Before = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto Timestamp = Prism::Quic::Detail::Now();
+    const auto After = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    EXPECT_GE(Timestamp, static_cast<ngtcp2_tstamp>(Before));
+    EXPECT_LE(Timestamp, static_cast<ngtcp2_tstamp>(After));
+}
 
 namespace
 {

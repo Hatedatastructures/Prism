@@ -2,6 +2,7 @@
 #include <Prism/Protocols/Mux/H2Mux/Dispatch.hpp>
 #include <Prism/Protocols/Mux/H2Mux/State.hpp>
 
+#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Mux/H2Mux/Stream.hpp>
 #include <Prism/Protocols/Mux/H2Mux/StreamControl.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -179,6 +180,8 @@ namespace Prism::Mux::H2Mux
             }));
         if (QuotaUsed >= MaxStreams)
         {
+            (void)Prism::Diagnose::Debug("H2MuxStreamQuotaRejected Stream={} Active={} Limit={}",
+                StreamId, QuotaUsed, MaxStreams);
             if (DeferAccept.load(std::memory_order_acquire))
             {
                 // root 已接管应用层准入：超额 CONNECT 也必须让客户端观察到
@@ -222,7 +225,12 @@ namespace Prism::Mux::H2Mux
         const std::span<const std::byte> Data) -> void
     {
         if (const auto Iterator = Streams.find(StreamId); Iterator != Streams.end())
-            Iterator->second->Push(Data);
+        {
+            if (Iterator->second->Push(Data)) return;
+        }
+        if (Session && Session->CreditPolicy() == Prism::Http2::ReceiveCreditPolicy::Deferred &&
+            Session->ConsumeData(StreamId, Data.size()))
+            QueueReceiveFlush();
     }
 
     auto Http2State::OnRemoteClose(
@@ -317,31 +325,43 @@ namespace Prism::Mux::H2Mux
                     RecordFailure(Prism::Fault::FromNative(
                         static_cast<std::error_code>(NotificationError)));
             }
-            while (true)
+            if (ReceiveFlushPending.exchange(false, std::memory_order_acq_rel) && !Closed)
             {
-                const auto Iterator = std::find_if(Streams.begin(), Streams.end(), [](const auto &Entry)
+                const auto Flushed = co_await Flush();
+                if (!Flushed && !Flushed.CloseCanceled)
                 {
-                    return Entry.second->CanRetire();
-                });
-                if (Iterator == Streams.end()) break;
-                const auto StreamId = Iterator->first;
-                const auto Stream = Iterator->second;
-                const auto EndDrain = co_await Stream->DrainTerminations();
-                co_await Net::dispatch(Strand, Net::use_awaitable);
-                if (!EndDrain)
-                {
-                    Stream->MarkRetirementFailed(EndDrain.error());
-                    continue;
+                    RecordFailure(Flushed.Error);
+                    Close();
                 }
-                const auto StreamActivity = Stream->Activity();
-                if (!StreamActivity->IsRetired())
+            }
+            while (StreamRetirementPending.exchange(false, std::memory_order_acq_rel))
+            {
+                while (true)
                 {
-                    Stream->MarkRetirementFailed(
-                        Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-                    continue;
+                    const auto Iterator = std::find_if(Streams.begin(), Streams.end(), [](const auto &Entry)
+                    {
+                        return Entry.second->CanRetire();
+                    });
+                    if (Iterator == Streams.end()) break;
+                    const auto StreamId = Iterator->first;
+                    const auto Stream = Iterator->second;
+                    const auto EndDrain = co_await Stream->DrainTerminations();
+                    co_await Net::dispatch(Strand, Net::use_awaitable);
+                    if (!EndDrain)
+                    {
+                        Stream->MarkRetirementFailed(EndDrain.error());
+                        continue;
+                    }
+                    const auto StreamActivity = Stream->Activity();
+                    if (!StreamActivity->IsRetired())
+                    {
+                        Stream->MarkRetirementFailed(
+                            Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                        continue;
+                    }
+                    Stream->MarkRetirementRecovered();
+                    if (Stream->CanRetire()) RetireStream(StreamId, Stream);
                 }
-                Stream->MarkRetirementRecovered();
-                if (Stream->CanRetire()) RetireStream(StreamId, Stream);
             }
             if (Closed)
             {
@@ -359,6 +379,14 @@ namespace Prism::Mux::H2Mux
 
     auto Http2State::QueueRetirement() -> void
     {
+        StreamRetirementPending.store(true, std::memory_order_release);
+        RetirementPending.store(true, std::memory_order_release);
+        (void)RetirementNotify.try_send(boost::system::error_code{});
+    }
+
+    auto Http2State::QueueReceiveFlush() -> void
+    {
+        ReceiveFlushPending.store(true, std::memory_order_release);
         RetirementPending.store(true, std::memory_order_release);
         (void)RetirementNotify.try_send(boost::system::error_code{});
     }
@@ -615,13 +643,18 @@ namespace Prism::Mux::H2Mux
         struct FlushRelease final
         {
             std::shared_ptr<FlushChannel> Gate;
+            std::atomic<bool> &InProgress;
             ~FlushRelease() noexcept
             {
+                InProgress.store(false, std::memory_order_release);
                 if (Gate) (void)Gate->try_send(boost::system::error_code{});
             }
-        } Release{FlushGate};
+        } Release{FlushGate, FlushInProgress};
+        FlushInProgress.store(true, std::memory_order_release);
         std::vector<std::byte> Wire;
-        while (Session->Collect(Wire))
+        // 本次只交付取得写权时已经排队的帧；挂起期间的新帧由各自的写者或接收泵交付。
+        // 持续清空后来加入的帧会让已经写完的调用者被其他流无限拖住。
+        if (Session->Collect(Wire))
         {
             const auto Written = co_await WriteAll(Wire);
             if (!Written)
@@ -632,7 +665,6 @@ namespace Prism::Mux::H2Mux
                     CloseRequested.load(std::memory_order_acquire);
                 co_return FlushResult{Error, CloseCanceled};
             }
-            Wire.clear();
             co_await Net::dispatch(Strand, Net::use_awaitable);
         }
         co_return FlushResult{};
@@ -645,6 +677,7 @@ namespace Prism::Mux::H2Mux
         {
             Closed = true;
             FlushGate->close();
+            if (Session) Session->CloseWrites();
             Notify.try_send(boost::system::error_code{});
             const auto Terminal = ConnectionCloseFailure();
             for (auto &[StreamId, Stream] : Streams)

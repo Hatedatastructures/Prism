@@ -619,7 +619,7 @@ namespace
     }
 
     TEST(ActiveTransportsCanceledRetirement,
-         DoesNotNormalizeOtherErrorsAfterPhysicalRetirement)
+         ReportsOtherErrorsButReleasesPhysicallyRetiredOwner)
     {
         auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         auto Context = Prism::Executor::ContextOwner::Create(Storage);
@@ -639,24 +639,25 @@ namespace
         Stored->reset();
         Datagram.reset();
 
+        auto Stream = std::make_shared<Prism::PrismMockTransport>(Context->Io.get_executor());
+        std::weak_ptr<Prism::PrismMockTransport> WeakStream = Stream;
+        const auto StreamDomain = Prism::Runtime::CarrierDomain::Create(
+            Context->Io.get_executor(), Stream->Activity());
+        ASSERT_TRUE(StreamDomain);
+        auto StoredStream = Active->StoreInbound(Stream, *StreamDomain);
+        ASSERT_TRUE(StoredStream);
+        StoredStream->reset();
+        Stream.reset();
+
         const auto Result = Finalize(Context->Io, *Active);
 
         ASSERT_FALSE(Result);
         EXPECT_EQ(Result.error().Code, Prism::Fault::Code::IoError);
         EXPECT_TRUE(State->PhysicallyRetired.load(std::memory_order_acquire));
-        EXPECT_GT(Storage->Pending(), 0U);
-        EXPECT_FALSE(WeakDatagram.expired());
-
-        State->DrainResultCode.store(Prism::Fault::Code::Canceled,
-                                     std::memory_order_release);
-        Context->Io.restart();
-        Storage->Retry();
-        Context->Io.run();
         Storage->Collect();
-        Active.reset();
-
         EXPECT_EQ(Storage->Pending(), 0U);
         EXPECT_TRUE(WeakDatagram.expired());
+        EXPECT_TRUE(WeakStream.expired());
     }
 
 } // namespace

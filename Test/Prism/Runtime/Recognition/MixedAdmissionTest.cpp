@@ -148,6 +148,34 @@ TEST(MixedTrialModeTest, RejectsMultipleAuthenticatedCandidatesAsAmbiguous)
         EXPECT_EQ(Transport->Closes(), 0U);
     }
 
+TEST(MixedTrialModeTest, PreparedCleartextAndAuthenticatedOpaqueRemainAmbiguous)
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        Transport->Push(Bytes({0xB2, 0x01}));
+        auto Cleartext = MakeState(1, true);
+        auto Opaque = MakeState(2, true);
+        Cleartext->Kind = rec::CandidateKind::Cleartext;
+        Cleartext->Priority = 10;
+        Opaque->Priority = 10;
+        auto Profile = MakeMixedProfile({Cleartext, Opaque});
+        rec::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, MakeMixedTrialProbeBytePool());
+        rec::MixedTrialMode Mode(Profile);
+        rec::RecognizeResult Result;
+
+        RunCoro(Io, [&]() -> Net::awaitable<void>
+                {
+                    Result = co_await Mode.Recognize(Transport, Buffer);
+                });
+
+        EXPECT_FALSE(Result.success);
+        EXPECT_EQ(Result.Status, rec::RecognitionStatus::Ambiguous);
+        EXPECT_EQ(Cleartext->Prepare, 1U);
+        EXPECT_EQ(Opaque->Prepare, 1U);
+        EXPECT_EQ(Cleartext->Commit, 0U);
+        EXPECT_EQ(Opaque->Commit, 0U);
+    }
+
 TEST(MixedTrialModeTest, SelectsUniqueHighestPriorityPreparedCandidate)
     {
         Net::io_context Io;

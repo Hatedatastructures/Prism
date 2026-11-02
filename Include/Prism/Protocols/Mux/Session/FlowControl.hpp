@@ -7,8 +7,6 @@
 
 #pragma once
 
-#include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
@@ -50,7 +48,7 @@ namespace Prism::Mux
         if constexpr (UsesFlowControl())
         {
             Flow_[StreamId] = FlowState{
-                .SendWindow = 0,
+                .SendWindow = InitialFlowWindow(),
                 .ReceiveWindow = InitialFlowWindow(),
                 .Notify = std::make_shared<FlowNotify>(Ex_, 1)};
         }
@@ -217,9 +215,9 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline void Session<C, Memory>::OnStreamRxConsumed(
+    inline auto Session<C, Memory>::OnStreamRxConsumed(
         const std::uint32_t StreamId,
-        const std::size_t Bytes) noexcept
+        const std::size_t Bytes) noexcept -> void
     {
         SessionRxBytes_ -= std::min(SessionRxBytes_, Bytes);
         if constexpr (requires(std::uint32_t Id, std::uint32_t Delta)
@@ -243,18 +241,17 @@ namespace Prism::Mux
                 {
                     return;
                 }
-                IncreaseReceiveWindow(StreamId, static_cast<std::uint32_t>(Delta));
             }
             try
             {
-                auto Self = this->shared_from_this();
-                Net::co_spawn(
-                    Ex_,
-                    [Self, StreamId, Delta = static_cast<std::uint32_t>(Delta)]() -> Net::awaitable<void>
-                    {
-                        (void)co_await Self->RawWrite(C::BuildWindowUpdate(StreamId, Delta));
-                    },
-                    Net::detached);
+                ProtocolEc ErrorCode;
+                const auto Request = EnqueueWrite(
+                    C::BuildWindowUpdate(StreamId, static_cast<std::uint32_t>(Delta)), ErrorCode);
+                if (!Request) return;
+                if constexpr (UsesFlowControl())
+                {
+                    IncreaseReceiveWindow(StreamId, static_cast<std::uint32_t>(Delta));
+                }
             }
             catch (...)
             {
@@ -279,19 +276,31 @@ namespace Prism::Mux
         if (Opt_.MaxSessionRxBytes != 0 &&
             Payload.size() > Opt_.MaxSessionRxBytes - Used)
         {
+            (void)Diagnose::Warn(Opt_.Trace,
+                "MuxReceiveRejected Reason=SessionBudget Bytes={} Queued={} Limit={}",
+                Payload.size(), SessionRxBytes_, Opt_.MaxSessionRxBytes);
             return false;
         }
         if constexpr (UsesFlowControl())
         {
             const auto It = Flow_.find(Handle->Id());
-            if (It == Flow_.end() || Payload.size() > It->second.ReceiveWindow)
+            if (It == Flow_.end())
             {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveRejected Reason=UnknownFlow");
+                return false;
+            }
+            if (Payload.size() > It->second.ReceiveWindow)
+            {
+                (void)Diagnose::Warn(Opt_.Trace,
+                    "MuxReceiveRejected Reason=FlowWindow Bytes={} Available={}",
+                    Payload.size(), It->second.ReceiveWindow);
                 return false;
             }
             It->second.ReceiveWindow -= Payload.size();
         }
         if (!Handle->PushRx(Payload))
         {
+            (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveRejected Reason=StreamRejected");
             return false;
         }
         SessionRxBytes_ += Payload.size();

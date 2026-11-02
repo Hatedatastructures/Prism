@@ -17,7 +17,8 @@ namespace Prism::Resource
           Execution(Prism::Executor::ContextOwner::Create()),
           AllocationMetrics(AttachMemoryMetrics(Execution)),
           MemoryResource(&AllocationMetrics->Tracker()),
-          Bytes(std::make_shared<Prism::Memory::BytePool>(Value.Bytes))
+          Bytes(Value.SharedBytes ? std::move(Value.SharedBytes)
+                                 : std::make_shared<Prism::Memory::BytePool>(Value.Bytes))
     {
     }
 

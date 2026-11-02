@@ -286,38 +286,42 @@ namespace Prism::Vmess
         const auto Data =
             std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(Buffer.data()), Buffer.size());
         Buf_.insert(Buf_.end(), Data.begin(), Data.end());
-        if (Buf_.size() < 16 + 18 + 8 + 18)
+        if (Buf_.size() < Required_)
         {
             Ec = make_error_code(Error::NeedMore);
             return 0;
         }
 
         const auto CmdKey = CmdKeyFromUuid(Uuid_);
-        const auto AuthId = std::span<const std::uint8_t>(Buf_).first(16);
-        const auto LenEnc = std::span<const std::uint8_t>(Buf_).subspan(16, 18);
-        const auto Nonce8 = std::span<const std::uint8_t>(Buf_).subspan(34, 8);
-        const auto LenKey = Kdf(CmdKey, KdfHeaderLenKey, AuthId, Nonce8);
-        const auto LenIv = Kdf(CmdKey, KdfHeaderLenIv, AuthId, Nonce8);
-        std::array<std::uint8_t, 16> LengthKey{};
-        std::memcpy(LengthKey.data(), LenKey.data(), 16);
-        std::array<std::uint8_t, 12> LengthIv{};
-        std::memcpy(LengthIv.data(), LenIv.data(), 12);
-        const auto LenPlain = detail::AesGcmOpen(detail::OpenInput{LengthKey, LengthIv, LenEnc, AuthId});
-        if (LenPlain.size() != 2)
+        if (!LengthKnown_)
         {
-            Ec = make_error_code(Error::BadAuth);
-            return 0;
+            const auto AuthId = std::span<const std::uint8_t>(Buf_).first(16);
+            const auto LenEnc = std::span<const std::uint8_t>(Buf_).subspan(16, 18);
+            const auto Nonce8 = std::span<const std::uint8_t>(Buf_).subspan(34, 8);
+            const auto LenKey = Kdf(CmdKey, KdfHeaderLenKey, AuthId, Nonce8);
+            const auto LenIv = Kdf(CmdKey, KdfHeaderLenIv, AuthId, Nonce8);
+            std::array<std::uint8_t, 16> LengthKey{};
+            std::memcpy(LengthKey.data(), LenKey.data(), 16);
+            std::array<std::uint8_t, 12> LengthIv{};
+            std::memcpy(LengthIv.data(), LenIv.data(), 12);
+            const auto LenPlain = detail::AesGcmOpen(detail::OpenInput{LengthKey, LengthIv, LenEnc, AuthId});
+            if (LenPlain.size() != 2)
+            {
+                Ec = make_error_code(Error::BadAuth);
+                return 0;
+            }
+            const auto Length = static_cast<std::size_t>(LenPlain[0]) << 8 | LenPlain[1];
+            Required_ = 16U + 18U + 8U + Length + 16U;
+            LengthKnown_ = true;
         }
-        const auto Length = static_cast<std::size_t>(LenPlain[0]) << 8 | LenPlain[1];
-        const auto Total = 16 + 18 + 8 + Length + 16;
-        if (Buf_.size() < Total)
+        if (Buf_.size() < Required_)
         {
             Ec = make_error_code(Error::NeedMore);
             return 0;
         }
 
         std::vector<std::uint8_t> Body;
-        const auto Err = OpenAuthHeader(CmdKey, std::span<const std::uint8_t>(Buf_).first(Total), Body);
+        const auto Err = OpenAuthHeader(CmdKey, std::span<const std::uint8_t>(Buf_).first(Required_), Body);
         if (Err != Error::None)
         {
             Ec = make_error_code(Err);
@@ -349,6 +353,8 @@ namespace Prism::Vmess
     {
         Buf_.clear();
         Msg_ = Message{};
+        Required_ = 16U + 18U + 8U + 18U;
+        LengthKnown_ = false;
         Done_ = false;
     }
 

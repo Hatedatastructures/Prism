@@ -6,32 +6,32 @@ $ErrorActionPreference = 'Stop'
 $SkillsRoot = Join-Path $RepositoryRoot '.claude\skills'
 $ExpectedNames = @(
     'analyze-module',
-    'archive-bug',
+    'async-audit',
     'audit-memory',
-    'bench-perf',
-    'co-lifecycle-audit',
-    'concurrency-audit',
-    'coroutine-audit',
     'crypto-audit',
     'debug-cpp',
-    'deepen-wiki',
-    'dpi-audit',
-    'draw-flowchart',
     'enforce-coding',
-    'error-chain-audit',
-    'harness-engineering',
-    'leak-audit',
+    'error-leak-audit',
     'map-config',
     'mux-audit',
     'parse-proxylog',
     'pool-audit',
-    'probe-audit',
     'protocol-handler',
+    'recognition-audit',
     'replay-audit',
-    'review-test',
-    'security-audit',
+    'test-workflow',
     'traffic-audit',
-    'tunnel-audit',
+    'tunnel-audit'
+)
+$RetiredSkillNames = @(
+    'co-lifecycle-audit',
+    'concurrency-audit',
+    'coroutine-audit',
+    'dpi-audit',
+    'error-chain-audit',
+    'leak-audit',
+    'probe-audit',
+    'review-test',
     'write-test'
 )
 
@@ -84,15 +84,46 @@ else {
 
         foreach ($Pattern in @(
             '\.agents[\\/]skills',
+            'benchmarks/',
+            'handshake/recognition',
+            'session::diversion',
+            'fault::code',
+            'exception::deviant',
+            'src/configuration\.json',
             'H:/wiki',
             'src/project',
             'pipeline/protocols',
             'forward_add_test',
             'scaffold_harness_docs\.py',
-            'pre-exec-cleanup'
+            'pre-exec-cleanup',
+            'AddProductionTest',
+            'AddPreviewTest',
+            'AddContractTest',
+            'Test/TestSupport/Preview/'
         )) {
-            if ($Content -match $Pattern) {
+            if ($Content -cmatch $Pattern) {
                 $Failures.Add("Stale or forbidden reference '$Pattern': $SkillFile")
+            }
+        }
+
+        foreach ($RetiredSkillName in $RetiredSkillNames) {
+            if ($Content -cmatch "(?<![a-z0-9-])$([regex]::Escape($RetiredSkillName))(?![a-z0-9-])") {
+                $Failures.Add("Retired skill reference '$RetiredSkillName': $SkillFile")
+            }
+        }
+
+        $PathReferences = [regex]::Matches(
+            $Content,
+            '`((?:Include|Src|Test|Scripts|Docs|Web|logs)/[^`\r\n]+)`')
+        foreach ($PathMatch in $PathReferences) {
+            $Reference = $PathMatch.Groups[1].Value
+            if ($Reference -match '[<>*?]' -or $Reference -match '\$\{') {
+                continue
+            }
+            $RelativePath = $Reference -replace '#.*$', '' -replace ':\d+(?:-\d+)?$', ''
+            $CandidatePath = Join-Path $RepositoryRoot $RelativePath
+            if (-not (Test-Path -LiteralPath $CandidatePath)) {
+                $Failures.Add("Missing skill path reference '$Reference': $SkillFile")
             }
         }
     }

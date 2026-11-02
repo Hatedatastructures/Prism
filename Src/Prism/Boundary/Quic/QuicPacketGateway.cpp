@@ -148,11 +148,6 @@ namespace Prism::Boundary
             return false;
         }
         auto* State = &It->second;
-        if (!State->Admission->CanAcceptPacket())
-        {
-            MarkBoundedFailure();
-            return false;
-        }
         try
         {
             if (State->Handler && !State->Handler(Packet))

@@ -147,6 +147,13 @@ namespace Prism::Vmess
          */
         auto Put(Net::const_buffer Buffer, std::error_code& Ec) -> std::size_t;
 
+        /** @brief 返回推进解析所需的字节数；解析完成时返回零。 */
+        [[nodiscard]] auto Needed() const noexcept -> std::size_t
+        {
+            if (Done_ || Buf_.size() >= Required_) return 0;
+            return Required_ - Buf_.size();
+        }
+
         /**
          * @brief 是否解析完成
          * @return true = 解析完成
@@ -174,6 +181,8 @@ namespace Prism::Vmess
         std::array<std::uint8_t, 16> Uuid_;
         std::vector<std::uint8_t> Buf_;
         Message Msg_{};
+        std::size_t Required_{16U + 18U + 8U + 18U};
+        bool LengthKnown_{false};
         bool Done_{false};
     };
 

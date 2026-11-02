@@ -27,4 +27,4 @@ description: 修改 AEAD、X25519、HKDF、BLAKE3、密钥派生、随机数或�
 
 ## 验证
 
-报告必须引用协议规范、源码调用点或测试向量，区分算法错误、API 误用、密钥生命周期风险和部署配置风险。必要时调用 `replay-audit`、`leak-audit` 和 `dpi-audit`。
+报告必须引用协议规范、源码调用点或测试向量，区分算法错误、API 误用、密钥生命周期风险和部署配置风险。必要时调用 `replay-audit`、`error-leak-audit` 和 `recognition-audit`。

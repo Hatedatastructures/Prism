@@ -39,13 +39,12 @@ namespace
     using Udp = Net::ip::udp;
 
     [[nodiscard]] auto MakeBudget(
-        const std::size_t MaxConnections = 4096U,
-        const std::size_t MaxPacketsPerConnection = 65536U)
+        const std::size_t MaxConnections = 4096U)
         -> std::shared_ptr<Prism::Boundary::QuicAdmissionBudget>
     {
         return std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections, MaxPacketsPerConnection});
+                MaxConnections});
     }
 
     [[nodiscard]] auto MakeRegistryOptions() -> Registry::Options
@@ -468,7 +467,7 @@ TEST(QuicConnectionRegistry, KeepsRegisteredCidOwnersIndependent)
 
 TEST(QuicConnectionRegistry, RemoveKeepsBudgetUntilPhysicalOwnerReceipt)
 {
-    auto Budget = MakeBudget(2U, 8U);
+    auto Budget = MakeBudget(2U);
     Registry::Options Options;
     Options.AdmissionBudget = Budget;
     Registry Owners(std::move(Options));
@@ -543,7 +542,6 @@ TEST(QuicConnectionRegistry, SharedBudgetUses4096ProductionOwnerLimit)
     const Prism::Boundary::QuicAdmissionBudget Budget;
     const auto Limits = Budget.Limits();
     EXPECT_EQ(Limits.MaxConnections, 4096U);
-    EXPECT_EQ(Limits.MaxPacketsPerConnection, 65536U);
 }
 
 TEST(QuicConnectionRegistry, RejectedPeerAliasDoesNotCloseExistingOwner)
@@ -669,7 +667,7 @@ TEST(QuicConnectionRegistry, RetainsExactRejectedReceiptAndRetriesWithoutBlockin
 TEST(QuicConnectionRegistry, SharedBudgetRejectsBeforeFactoryAndReturnsAfterRetryDrain)
 {
     Net::io_context Io;
-    const auto Budget = MakeBudget(1U, 2U);
+    const auto Budget = MakeBudget(1U);
     auto Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
         Prism::Boundary::QuicPacketGatewayOptions{Budget});
     const auto FirstFailure = Prism::Fault::Failure{
@@ -702,20 +700,22 @@ TEST(QuicConnectionRegistry, SharedBudgetRejectsBeforeFactoryAndReturnsAfterRetr
     Dispatcher.Dispatch(MakeUnknownQuicPacket(FirstCid, FirstPeer), Selection);
     Dispatcher.Dispatch(MakeUnknownQuicPacket(FirstCid, FirstPeer), Selection);
     Dispatcher.Dispatch(MakeUnknownQuicPacket(FirstCid, FirstPeer), Selection);
+    for (std::size_t Index = 3U; Index < 65537U; ++Index)
+        Dispatcher.Dispatch(MakeUnknownQuicPacket(FirstCid, FirstPeer), Selection);
     EXPECT_EQ(Factory->Calls(), 1U);
     EXPECT_EQ(Owners->Size(), 1U);
     EXPECT_EQ(Owners->ActiveConnectionCount(), 1U);
     EXPECT_EQ(Ingress->UseState()->Outstanding(), 1U);
-    EXPECT_EQ(Budget->AcceptedPackets(), 2U);
+    EXPECT_EQ(Budget->AcceptedPackets(), 65537U);
     EXPECT_EQ(Gateway->Health().Connections, 1U);
-    EXPECT_EQ(Gateway->Health().Packets, 2U);
-    EXPECT_EQ(FallbackCalls, 1U);
+    EXPECT_EQ(Gateway->Health().Packets, 65537U);
+    EXPECT_EQ(FallbackCalls, 0U);
 
     Dispatcher.Dispatch(MakeUnknownQuicPacket(SecondCid, SecondPeer), Selection);
     EXPECT_EQ(Factory->Calls(), 1U);
     EXPECT_EQ(Budget->ActiveConnections(), 1U);
     EXPECT_EQ(Ingress->UseState()->Outstanding(), 1U);
-    EXPECT_EQ(FallbackCalls, 1U);
+    EXPECT_EQ(FallbackCalls, 0U);
 
     const auto InitialClose = Owners->Drain();
     ASSERT_FALSE(InitialClose);
@@ -774,7 +774,7 @@ TEST(QuicConnectionRegistry, SharedBudgetRejectsBeforeFactoryAndReturnsAfterRetr
         { return Replacement.Handle(Packet, Snapshot); }});
     QuotaDispatcher.Dispatch(MakeUnknownQuicPacket(SecondCid, SecondPeer), ReplacementSelection);
     EXPECT_EQ(GatewayCalls, 0U);
-    EXPECT_EQ(FallbackCalls, 1U);
+    EXPECT_EQ(FallbackCalls, 0U);
     EXPECT_EQ(QuotaDispatcher.Snapshot().RejectedPackets, 1U);
     EXPECT_TRUE(Gateway->OnConnectionClosed(SecondCid));
     EXPECT_EQ(Budget->ActiveConnections(), 0U);

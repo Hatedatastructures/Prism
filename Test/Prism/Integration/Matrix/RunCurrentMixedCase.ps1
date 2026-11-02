@@ -16,19 +16,48 @@ if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
     throw 'Mihomo interop runners require PowerShell 7.4 or newer'
 }
 
+$ExcludedPortLines = [System.Collections.Generic.List[string]]::new()
+foreach ($AddressFamily in @('ipv4', 'ipv6')) {
+    foreach ($Transport in @('tcp', 'udp')) {
+        try {
+            $NetshOutput = @(& netsh.exe interface $AddressFamily `
+                    show excludedportrange "protocol=$Transport" 2>$null)
+            if ($LASTEXITCODE -eq 0) {
+                $ExcludedPortLines.AddRange([string[]]$NetshOutput)
+            }
+        }
+        catch {
+        }
+    }
+}
+$ExcludedPortRanges = @(ConvertFrom-MihomoExcludedPortRanges $ExcludedPortLines.ToArray())
+
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
     [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))
 }
 
+function Get-MihomoPrismLogText {
+    $LogFiles = @(Get-ChildItem -LiteralPath $PrismLogRoot -File | Sort-Object Name)
+    return (($LogFiles | ForEach-Object {
+            [System.IO.File]::ReadAllText($_.FullName)
+        }) -join [Environment]::NewLine)
+}
+
 function Get-FreePort {
     for ($Attempt = 0; $Attempt -lt 64; $Attempt++) {
-        $Listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback, 0)
+        $Port = Get-Random -Minimum 20000 -Maximum 49001
+        if (@($ExcludedPortRanges | Where-Object {
+                    $Port -ge $_.Start -and $Port -le $_.End
+                }).Count -gt 0) {
+            continue
+        }
+        $Listener = $null
         $Udp = $null
         try {
+            $Listener = [System.Net.Sockets.TcpListener]::new(
+                [System.Net.IPAddress]::Loopback, $Port)
             $Listener.Start()
-            $Port = ([System.Net.IPEndPoint]$Listener.LocalEndpoint).Port
             $Udp = [System.Net.Sockets.UdpClient]::new(
                 [System.Net.IPAddress]::Loopback, $Port)
             return $Port
@@ -42,7 +71,9 @@ function Get-FreePort {
             if ($null -ne $Udp) {
                 $Udp.Dispose()
             }
-            $Listener.Stop()
+            if ($null -ne $Listener) {
+                $Listener.Stop()
+            }
         }
     }
     throw 'Unable to reserve a loopback TCP/UDP port'
@@ -84,9 +115,9 @@ for ($Index = 0; $Index -lt $TargetResponse.Length; $Index++) {
 
 $PrismPort = Get-UniqueFreePort
 $PrismUdpPort = Get-UniqueFreePort @($PrismPort)
-$PrismQuicPort = Get-UniqueFreePort @($PrismPort, $PrismUdpPort)
-$TargetPort = Get-UniqueFreePort @($PrismPort, $PrismUdpPort, $PrismQuicPort)
-$OperationsPort = Get-UniqueFreePort @($PrismPort, $PrismUdpPort, $PrismQuicPort, $TargetPort)
+$PrismQuicPort = $PrismUdpPort
+$TargetPort = Get-UniqueFreePort @($PrismPort, $PrismUdpPort)
+$OperationsPort = Get-UniqueFreePort @($PrismPort, $PrismUdpPort, $TargetPort)
 $PrismObject = Read-MihomoCasePrismConfiguration $PrismTemplatePath
 $PrismObject.Listeners.Tcp[0].Address = $ServerAddress
 $PrismObject.Listeners.Tcp[0].Port = $PrismPort
@@ -134,10 +165,14 @@ $ChildEnvironment = New-MihomoIsolatedChildEnvironment
 
 $Cases = @(
     @{Name = 'Http'; Protocol = 'http'; Slug = 'http'},
+    @{Name = 'HTTP Native TLS'; Protocol = 'http'; Slug = 'http-native'},
     @{Name = 'SOCKS5 TCP Cert'; Protocol = 'socks5'; Slug = 'socks5'},
+    @{Name = 'SOCKS5 Native TLS TCP'; Protocol = 'socks5'; Slug = 'socks5-native'},
     @{Name = 'VLESS TCP'; Protocol = 'vless'; Slug = 'vless'},
+    @{Name = 'VLESS Native TLS TCP'; Protocol = 'vless'; Slug = 'vless-native'},
     @{Name = 'Trojan Native TLS TCP'; Protocol = 'trojan'; Slug = 'trojan-native'},
     @{Name = 'VMess TCP'; Protocol = 'vmess'; Slug = 'vmess'},
+    @{Name = 'VMess Native TLS TCP'; Protocol = 'vmess'; Slug = 'vmess-native'},
     @{Name = 'SS2022 TCP'; Protocol = 'shadowsocks'; Slug = 'ss2022'},
     @{Name = 'VLESS Smux TCP'; Protocol = 'vless'; Slug = 'vless-smux'},
     @{Name = 'VLESS Yamux TCP'; Protocol = 'vless'; Slug = 'vless-yamux'},
@@ -145,15 +180,18 @@ $Cases = @(
     @{Name = 'Trojan Smux TCP'; Protocol = 'trojan'; Slug = 'trojan-smux'},
     @{Name = 'VMess Yamux TCP'; Protocol = 'vmess'; Slug = 'vmess-yamux'},
     @{Name = 'AnyTLS TCP'; Protocol = 'anytls'; Slug = 'anytls'},
+    @{Name = 'VLESS Reality TCP'; Protocol = 'vless'; Slug = 'vless-reality'},
+    @{Name = 'Trojan Reality TCP'; Protocol = 'trojan'; Slug = 'trojan-reality'},
+    @{Name = 'VMess Reality TCP'; Protocol = 'vmess'; Slug = 'vmess-reality'},
     @{Name = 'Hysteria2 QUIC'; Protocol = 'hysteria2'; Slug = 'hysteria2'}
 )
 $Started = [System.Collections.Generic.List[object]]::new()
-$CurlProcesses = [System.Collections.Generic.List[object]]::new()
 $Results = [System.Collections.Generic.List[object]]::new()
 $CleanupFailures = [System.Collections.Generic.List[string]]::new()
 $PrismProcess = $null
 $TargetProcess = $null
 $Summary = $null
+$PrimaryFailure = $null
 $AllSensitiveValues = [System.Collections.Generic.HashSet[string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase)
 foreach ($SensitiveValue in @(Get-MihomoConfigurationSensitiveValues $PrismObject)) {
@@ -200,13 +238,17 @@ try {
 
     $YamlTemplateText = Get-Content -LiteralPath $MihomoTemplatePath -Raw
     Assert-MihomoTemplateProxyEndpointsAreLoopback $YamlTemplateText
-    $YamlTemplate = Remove-MihomoTopLevelSections $YamlTemplateText @('dns', 'hosts')
+    $YamlTemplate = Remove-MihomoTopLevelSections $YamlTemplateText @('dns')
     $ReservedPrismPorts = @($PrismPort, $PrismUdpPort, $PrismQuicPort, $TargetPort, $OperationsPort)
     $UsedCasePorts = [System.Collections.Generic.List[int]]::new()
     foreach ($ReservedPort in $ReservedPrismPorts) {
         $UsedCasePorts.Add([int]$ReservedPort)
     }
-    foreach ($Case in $Cases) {
+    $BatchSize = 4
+    for ($BatchStart = 0; $BatchStart -lt $Cases.Count; $BatchStart += $BatchSize) {
+        $BatchCases = @($Cases | Select-Object -Skip $BatchStart -First $BatchSize)
+        $BatchCurlProcesses = [System.Collections.Generic.List[object]]::new()
+        foreach ($Case in $BatchCases) {
         $CaseDir = Join-Path $CaseDirectory $Case.Slug
         New-Item -ItemType Directory -Force -Path $CaseDir | Out-Null
         $ProxyPort = Get-UniqueFreePort @($UsedCasePorts)
@@ -233,7 +275,7 @@ try {
             '(?m)^\s*-\s*MATCH,(?:Prism(?:Preview)?-Active)\s*$',
             "  - MATCH,$($Case.Name)")
         $Yaml = Set-MihomoTopLevelScalar $Yaml 'mode' 'rule'
-        $Yaml = [regex]::Replace($Yaml, '(?m)^\s+server:\s+.*$', "    server: $ServerAddress")
+        $Yaml = Set-MihomoProxyServerAddress $Yaml $ServerAddress
         $Yaml = [regex]::Replace($Yaml,
             '(?m)^(\s+port:)\s+18080\s*$',
             ('$1 ' + $PrismPort))
@@ -286,12 +328,19 @@ try {
             Assert-MihomoQuicProxyAlpn `
                 $ConfigDraftReadback $SelectedProxy $Hysteria2Alpn
         }
+        $SelectedServer = $ServerAddress
+        $ExpectedServerAlias = ''
+        if ($Case.Slug -eq 'socks5-native') {
+            $SelectedServer = 'socks5.preview'
+            $ExpectedServerAlias = 'socks5.preview'
+        }
         $ConfigDraftReadback = Set-MihomoProxyEndpoint `
-            $ConfigDraftReadback $SelectedProxy $ServerAddress $SelectedPort
+            $ConfigDraftReadback $SelectedProxy $SelectedServer $SelectedPort
         Assert-MihomoCaseNetworkIsolation `
             $ConfigDraftReadback $true $ControllerPort $ControllerSecret
         Assert-MihomoIsolatedRouteClosure `
-            $ConfigDraftReadback $ExpectedRoute $SelectedProxy $ServerAddress $SelectedPort
+            $ConfigDraftReadback $ExpectedRoute $SelectedProxy $ServerAddress `
+            $SelectedPort $ExpectedServerAlias
         Write-Utf8NoBom $Config $ConfigDraftReadback
         $ConfigReadback = Get-Content -LiteralPath $Config -Raw
         if (@(Get-MihomoProxyEntries $ConfigReadback).Count -ne 1) {
@@ -299,7 +348,8 @@ try {
         }
         Assert-MihomoCaseNetworkIsolation $ConfigReadback $true $ControllerPort $ControllerSecret
         Assert-MihomoIsolatedRouteClosure `
-            $ConfigReadback $ExpectedRoute $SelectedProxy $ServerAddress $SelectedPort
+            $ConfigReadback $ExpectedRoute $SelectedProxy $ServerAddress `
+            $SelectedPort $ExpectedServerAlias
         [void](Remove-MihomoCaseFile $CaseDirectory $ConfigDraft)
         $MihomoArguments = @('-d', $MihomoHome, '-f', $Config)
         $QuotedMihomoArguments = @($MihomoArguments | ForEach-Object { '"' + $_ + '"' })
@@ -326,7 +376,6 @@ try {
             if ($Mihomo.HasExited) { throw "$($Case.Name) Mihomo exited with code $($Mihomo.ExitCode)" }
             Assert-MihomoNoUnexpectedDefaultProxyListener $MihomoOwner
             if ((Test-MihomoOwnedTcpPort $MihomoOwner $ProxyPort '127.0.0.1') -and
-                (Test-MihomoOwnedUdpPort $MihomoOwner $ProxyPort '127.0.0.1') -and
                 (Test-MihomoOwnedTcpPort $MihomoOwner $ControllerPort '127.0.0.1')) {
                 $MihomoReady = $true
                 break
@@ -342,7 +391,8 @@ try {
         $Case.ProxySelectionSha256 = $ProxySelectionSha256
     }
 
-    foreach ($Case in $Cases) {
+    $BatchPrismLogSnapshot = Get-MihomoPrismLogText
+    foreach ($Case in $BatchCases) {
         $CaseDir = Join-Path $CaseDirectory $Case.Slug
         $Body = Join-Path $CaseDir 'body.txt'
         $CurlOut = Join-Path $CaseDir 'curl.stdout.log'
@@ -359,9 +409,10 @@ try {
             -RedirectStandardOutput $CurlOut -RedirectStandardError $CurlErr `
             -Environment $ChildEnvironment
         $CurlOwner = Register-MihomoOwnedProcess $Started $Curl $CurlExecutablePath
-        [void]$CurlProcesses.Add([pscustomobject]@{Case = $Case; Process = $Curl; Owner = $CurlOwner; Out = $CurlOut; Err = $CurlErr; Body = $Body})
+        $BatchEntry = [pscustomobject]@{Case = $Case; Process = $Curl; Owner = $CurlOwner; Out = $CurlOut; Err = $CurlErr; Body = $Body}
+        [void]$BatchCurlProcesses.Add($BatchEntry)
     }
-    $RouteRequests = @($CurlProcesses | ForEach-Object {
+    $RouteRequests = @($BatchCurlProcesses | ForEach-Object {
         $Case = $_.Case
         [pscustomobject]@{
             Key = [string]$Case.Slug
@@ -378,14 +429,14 @@ try {
         }
     })
     $RouteEvidenceResults = Wait-MihomoRouteEvidenceBatch $RouteRequests
-    foreach ($Case in $Cases) {
+    foreach ($Case in $BatchCases) {
         $MatchedEvidence = @($RouteEvidenceResults | Where-Object Key -eq $Case.Slug)
         if ($MatchedEvidence.Count -ne 1) {
             throw "Mixed matrix lacks one controller evidence record for $($Case.Name)"
         }
         $Case.RouteEvidence = $MatchedEvidence[0]
     }
-    foreach ($Entry in $CurlProcesses) {
+    foreach ($Entry in $BatchCurlProcesses) {
         if (Get-Process -Id $Entry.Process.Id -ErrorAction SilentlyContinue) {
             try {
                 Wait-Process -Id $Entry.Process.Id -Timeout 40 -ErrorAction Stop
@@ -399,24 +450,46 @@ try {
     }
 
     Start-Sleep -Seconds 1
-    $PrismLogText = ((Get-ChildItem -LiteralPath $PrismLogRoot -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join ([Environment]::NewLine))
-    foreach ($Entry in $CurlProcesses) {
+    $PrismLogText = Get-MihomoPrismLogText
+    if (-not $PrismLogText.StartsWith($BatchPrismLogSnapshot,
+            [System.StringComparison]::Ordinal)) {
+        throw 'Prism log changed before the current batch snapshot; per-case evidence cannot be isolated.'
+    }
+    $PrismLogText = $PrismLogText.Substring($BatchPrismLogSnapshot.Length)
+    foreach ($Entry in $BatchCurlProcesses) {
         $Case = $Entry.Case
         $Output = if (Test-Path -LiteralPath $Entry.Out) { Get-Content -LiteralPath $Entry.Out -Raw } else { '' }
-        $CaseDataPlanePattern = if ($Case.Protocol -eq 'anytls') {
-            '[Protocol=anytls].*stage=mux outcome=started'
+        $CaseDataPlanePattern = if ($Case.Protocol -eq 'hysteria2') {
+            'BoundaryDispatchStage Stage=QuicAdmissionAccepted'
         }
         else {
-            ('\[Protocol=' + [regex]::Escape($Case.Protocol) + '\].*stage=relay outcome=success')
+            $RecognizedProtocol = switch ($Case.Protocol) {
+                'http' { 'Http' }
+                'socks5' { 'Socks5' }
+                'vless' { 'Vless' }
+                'trojan' { 'Trojan' }
+                'vmess' { 'Vmess' }
+                'shadowsocks' { 'Shadowsocks' }
+                'anytls' { 'Anytls' }
+                default { throw "Unknown mixed matrix protocol: $($Case.Protocol)" }
+            }
+            $ExpectedFirstByte = switch ($Case.Slug) {
+                'http' { '0x43' }
+                'socks5' { '0x05' }
+                'vless' { '0x00' }
+                'vmess' { '0xAD' }
+                'ss2022' { '0x9D' }
+                default { '0x16' }
+            }
+            ('RecognitionDetails Protocol=' + [regex]::Escape($RecognizedProtocol) +
+                '\b[^\r\n]*FirstByte=' + [regex]::Escape($ExpectedFirstByte))
         }
         $Observed = [regex]::IsMatch(
             $PrismLogText, $CaseDataPlanePattern,
             [System.Text.RegularExpressions.RegexOptions]::Singleline)
-        $BodyBytes = if (Test-Path -LiteralPath $Entry.Body) {
-            [System.IO.File]::ReadAllBytes($Entry.Body)
-        }
-        else {
-            [byte[]]@()
+        $BodyBytes = [byte[]]::new(0)
+        if (Test-Path -LiteralPath $Entry.Body) {
+            $BodyBytes = [System.IO.File]::ReadAllBytes($Entry.Body)
         }
         $BodyOk = $BodyBytes.Length -eq $TargetResponse.Length
         for ($Index = 0; $BodyOk -and $Index -lt $TargetResponse.Length; $Index++) {
@@ -443,6 +516,12 @@ try {
         }
         [void]$Results.Add([ordered]@{Name = $Case.Name; Protocol = $Case.Protocol; MihomoPid = $Case.MihomoPid; ProxyPort = $Case.ProxyPort; ConfigSha = $Case.ConfigSha; MihomoSha = $Case.MihomoSha; ControllerProxiesApiResponded = $true; ControllerSelectedChain = @($Case.RouteChain); ControllerProxiesSha256 = $Case.ProxySelectionSha256; ControllerConnectionsApiResponded = [bool]$Case.RouteEvidence.ApiResponded; RouteEvidenceObserved = [bool]$Case.RouteEvidence.Observed; CurlExitCode = $Entry.Process.ExitCode; Http200 = $Output -match 'HTTP_CODE=200'; BodyBytes = $BodyBytes.Length; BodySha256 = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($BodyBytes)).ToUpperInvariant(); BodyOk = $BodyOk; ServerLogObserved = [bool]$Observed; ServerLogPattern = $CaseDataPlanePattern; Output = $CaseOutput; Error = $CaseError; CleanupSucceeded = $false; CleanupFailures = @()})
     }
+        foreach ($Case in $BatchCases) {
+            if (-not (Stop-MihomoOwnedProcess $Case.MihomoOwner)) {
+                throw "Unable to stop completed Mihomo batch member: $($Case.Name)"
+            }
+        }
+    }
     $Summary = [ordered]@{PrismPid = $PrismProcess.Id; TargetPid = $TargetProcess.Id; PrismSha = Get-Sha256 "build/src/Prism.exe"; PrismConfigSha = Get-Sha256 $PrismConfig; PrismAliveAfterRequests = -not $PrismProcess.HasExited; Results = @($Results)}
     if (@($Results | Where-Object {
                 $_.CurlExitCode -ne 0 -or -not $_.Http200 -or -not $_.BodyOk -or
@@ -452,8 +531,12 @@ try {
                 -not $_.ControllerConnectionsApiResponded -or -not $_.RouteEvidenceObserved -or
                 @($_.ControllerSelectedChain).Count -lt 1
             }).Count -gt 0) {
+        Write-Utf8NoBom (Join-Path $CaseDirectory 'mixed-results.json') ($Summary | ConvertTo-Json -Depth 12)
         throw 'mixed matrix had failed rows'
     }
+}
+catch {
+    $PrimaryFailure = $_
 }
 finally {
     foreach ($OwnedProcess in $Started) {
@@ -508,9 +591,15 @@ finally {
         $Result['CleanupSucceeded'] = $CleanupSucceeded
         $Result['CleanupFailures'] = @($CleanupFailures)
     }
-    if (-not $CleanupSucceeded) {
+    if ($null -eq $PrimaryFailure -and -not $CleanupSucceeded) {
         throw ('Mixed matrix cleanup failed: ' + ($CleanupFailures -join '; '))
     }
+}
+if ($null -ne $PrimaryFailure) {
+    if (-not $CleanupSucceeded) {
+        Write-Warning ('Mixed matrix cleanup also failed: ' + ($CleanupFailures -join '; '))
+    }
+    throw $PrimaryFailure
 }
 Write-Utf8NoBom (Join-Path $CaseDirectory 'mixed-results.json') ($Summary | ConvertTo-Json -Depth 12)
 $Summary | ConvertTo-Json -Depth 12

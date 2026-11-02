@@ -667,7 +667,8 @@ function Remove-MihomoCaseDirectory {
 
 function Register-MihomoOwnedProcess {
     param(
-        [Parameter(Mandatory = $true)][System.Collections.Generic.List[object]]$Registry,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()]
+        [System.Collections.Generic.List[object]]$Registry,
         [Parameter(Mandatory = $true)][System.Diagnostics.Process]$ProcessValue,
         [Parameter(Mandatory = $true)][string]$ExecutablePath
     )
@@ -694,6 +695,17 @@ function Register-MihomoOwnedProcess {
         return $Owner
     }
     if (-not (Test-MihomoOwnedProcessIdentity $Owner)) {
+        if (-not $Owner.Stopped) {
+            try {
+                $Owner.Process.Refresh()
+                $Owner.Stopped = $Owner.Process.HasExited
+            }
+            catch {
+            }
+        }
+        if ($Owner.Stopped) {
+            return $Owner
+        }
         throw "Started process identity does not match its requested executable: $ExecutablePath"
     }
     return $Owner
@@ -779,6 +791,25 @@ function Test-MihomoLoopbackAddress {
         $ParsedAddress = $ParsedAddress.MapToIPv4()
     }
     return [System.Net.IPAddress]::IsLoopback($ParsedAddress)
+}
+
+function ConvertFrom-MihomoExcludedPortRanges {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()]
+        [string[]]$OutputLines
+    )
+
+    $Ranges = [System.Collections.Generic.List[object]]::new()
+    foreach ($Line in $OutputLines) {
+        if ($Line -match '^\s*(?<Start>\d{1,5})\s+(?<End>\d{1,5})(?:\s+\*)?\s*$') {
+            $StartPort = [int]$Matches.Start
+            $EndPort = [int]$Matches.End
+            if ($StartPort -ge 1 -and $EndPort -le 65535 -and $StartPort -le $EndPort) {
+                $Ranges.Add([pscustomobject]@{ Start = $StartPort; End = $EndPort })
+            }
+        }
+    }
+    return $Ranges.ToArray()
 }
 
 function Assert-MihomoTemplateProxyEndpointsAreLoopback {
@@ -2803,7 +2834,8 @@ function Assert-MihomoIsolatedRouteClosure {
         [Parameter(Mandatory = $true)][string]$ExpectedRoute,
         [Parameter(Mandatory = $true)][string]$ExpectedProxy,
         [Parameter(Mandatory = $true)][string]$ExpectedServer,
-        [Parameter(Mandatory = $true)][ValidateRange(1, 65535)][int]$ExpectedPort
+        [Parameter(Mandatory = $true)][ValidateRange(1, 65535)][int]$ExpectedPort,
+        [AllowEmptyString()][string]$ExpectedServerAlias = ''
     )
 
     Assert-MihomoYamlSupportedSyntax $Yaml
@@ -2844,13 +2876,44 @@ function Assert-MihomoIsolatedRouteClosure {
 
     $ActualServer = Get-MihomoProxyScalar $Yaml $ExpectedProxy 'server'
     $ActualPort = Get-MihomoProxyScalar $Yaml $ExpectedProxy 'port'
-    $ServerAddress = $null
-    $ExpectedAddress = $null
+    $ServerMatchesExpected = $false
+    if ([string]::IsNullOrEmpty($ExpectedServerAlias)) {
+        $ServerAddress = $null
+        $ExpectedAddress = $null
+        $ServerMatchesExpected = [System.Net.IPAddress]::TryParse(
+            $ActualServer, [ref]$ServerAddress) -and
+            [System.Net.IPAddress]::TryParse($ExpectedServer, [ref]$ExpectedAddress) -and
+            (Test-MihomoLoopbackAddress $ActualServer) -and
+            $ServerAddress.Equals($ExpectedAddress)
+    }
+    else {
+        $HostEntries = @(Get-MihomoYamlSection $Yaml 'hosts' | ForEach-Object {
+                Get-MihomoYamlMappingEntry $_
+            } | Where-Object {
+                $null -ne $_ -and $_.Indent -eq 2 -and -not $_.IsSequence
+            })
+        $AliasEntries = @($HostEntries | Where-Object {
+                [string]::Equals($_.Key, $ExpectedServerAlias,
+                    [System.StringComparison]::OrdinalIgnoreCase)
+            })
+        $ResolvedAlias = if ($AliasEntries.Count -eq 1) {
+            ConvertFrom-MihomoYamlScalar $AliasEntries[0].Value
+        }
+        else {
+            ''
+        }
+        $ResolvedAddress = $null
+        $ExpectedAddress = $null
+        $ServerMatchesExpected = [string]::Equals($ActualServer,
+            $ExpectedServerAlias, [System.StringComparison]::OrdinalIgnoreCase) -and
+            $HostEntries.Count -eq 1 -and
+            [System.Net.IPAddress]::TryParse($ResolvedAlias, [ref]$ResolvedAddress) -and
+            [System.Net.IPAddress]::TryParse($ExpectedServer, [ref]$ExpectedAddress) -and
+            (Test-MihomoLoopbackAddress $ResolvedAlias) -and
+            $ResolvedAddress.Equals($ExpectedAddress)
+    }
     $Port = 0
-    if (-not [System.Net.IPAddress]::TryParse($ActualServer, [ref]$ServerAddress) -or
-        -not [System.Net.IPAddress]::TryParse($ExpectedServer, [ref]$ExpectedAddress) -or
-        -not (Test-MihomoLoopbackAddress $ActualServer) -or
-        -not $ServerAddress.Equals($ExpectedAddress) -or
+    if (-not $ServerMatchesExpected -or
         -not [int]::TryParse($ActualPort, [ref]$Port) -or $Port -ne $ExpectedPort) {
         throw 'Selected Mihomo outbound must target the requested loopback Prism listener'
     }
@@ -3853,7 +3916,8 @@ function Get-MihomoYamlSensitiveValues {
 function Add-MihomoConfigurationSensitiveValues {
     param(
         [AllowNull()][object]$Node,
-        [Parameter(Mandatory = $true)][System.Collections.Generic.HashSet[string]]$Values,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()]
+        [System.Collections.Generic.HashSet[string]]$Values,
         [bool]$SensitiveContext = $false
     )
 
@@ -4090,7 +4154,8 @@ function Protect-MihomoCaseLogs {
 
 function Invoke-MihomoCleanupAction {
     param(
-        [Parameter(Mandatory = $true)][System.Collections.Generic.List[string]]$Failures,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()]
+        [System.Collections.Generic.List[string]]$Failures,
         [Parameter(Mandatory = $true)][string]$Action,
         [Parameter(Mandatory = $true)][scriptblock]$Operation
     )

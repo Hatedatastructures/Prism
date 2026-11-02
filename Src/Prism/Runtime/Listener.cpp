@@ -16,6 +16,7 @@
 #include <Prism/Runtime/ListenerConnectionDrain.hpp>
 #include <Prism/Runtime/ListenerConnectionGate.hpp>
 #include <Prism/Runtime/Detail/ListenerTrace.hpp>
+#include <Prism/Runtime/Detail/TcpListenerResourcesState.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Runtime/Session/Registry.hpp>
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
@@ -34,6 +35,7 @@
 #include <chrono>
 #include <exception>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -41,6 +43,20 @@
 
 namespace Prism::Runtime
 {
+    namespace
+    {
+        /** @brief Windows 扩大突发连接队列；其他平台继续使用系统默认上限。 */
+        [[nodiscard]] constexpr auto ListenBacklog() noexcept -> int
+        {
+#if defined(_WIN32)
+            // 等价于 Windows SDK 的 SOMAXCONN_HINT(4096)，MinGW 头未提供该宏。
+            return -4096;
+#else
+            return Net::socket_base::max_listen_connections;
+#endif
+        }
+    }
+
     namespace Detail
     {
         auto ListenerCompletion::Reset() noexcept -> void
@@ -248,17 +264,23 @@ namespace Prism::Runtime
 
     struct TcpListener::Lifetime final
     {
-        explicit Lifetime(TcpListener::Options OptionsValue)
-            : Ex(std::move(OptionsValue.Executor)), Factory(std::move(OptionsValue.Factory)),
-              OnFailure(std::move(OptionsValue.OnFailure)), Workers(OptionsValue.Workers),
+        struct Options final
+        {
+            TcpListener::Options Listener;
+            std::shared_ptr<TcpListenerResources> Resources;
+            std::shared_ptr<Detail::ListenerConnectionGate::Quota> ConnectionQuota;
+            std::shared_ptr<Prism::Lifecycle::TaskRegistry> StandaloneTasks;
+            bool OwnsResources{false};
+        };
+
+        explicit Lifetime(Options Input)
+            : Ex(std::move(Input.Listener.Executor)), Factory(std::move(Input.Listener.Factory)),
+              OnFailure(std::move(Input.Listener.OnFailure)), Workers(Input.Listener.Workers),
               StandaloneTasks(Workers ? std::shared_ptr<Prism::Lifecycle::TaskRegistry>{}
-                                      : std::make_shared<Prism::Lifecycle::TaskRegistry>(Ex)),
-              Publication(std::move(OptionsValue.Publication)),
-              Balancer(Workers ? Workers->Size() : 1),
-              MaxConnections(OptionsValue.MaxConnections),
-              ConnectionQuota(std::make_shared<Detail::ListenerConnectionGate::Quota>(
-                  OptionsValue.MaxConnections, Ex)),
-              Acceptor(Ex),
+                                      : std::move(Input.StandaloneTasks)),
+              Resources(std::move(Input.Resources)), OwnsResources(Input.OwnsResources),
+              Publication(std::move(Input.Listener.Publication)), Balancer(Workers ? Workers->Size() : 1),
+              ConnectionQuota(std::move(Input.ConnectionQuota)), Acceptor(Ex),
               AcceptCompletion(std::make_shared<Detail::ListenerCompletion>(Ex))
         {
         }
@@ -267,20 +289,23 @@ namespace Prism::Runtime
         TcpListener::SessionFactory Factory;
         TcpListener::FailureHandler OnFailure;
         WorkerGroup* Workers{nullptr};
-        /** @brief 无 Worker 的独立 listener root scope；拥有会话 runner 与其有界 task slot。 */
+        /** @brief 无 Worker listener 共用资源 owner 的 session runner root。 */
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> StandaloneTasks;
+        std::shared_ptr<TcpListenerResources> Resources;
+        bool OwnsResources{false};
         std::shared_ptr<GenerationPublication> Publication;
         AffinityBalancer Balancer;
-        SessionRegistry Registry;
-        std::size_t MaxConnections{0};
         std::shared_ptr<Detail::ListenerConnectionGate::Quota> ConnectionQuota;
         Net::ip::tcp::acceptor Acceptor;
         std::shared_ptr<Detail::ListenerCompletion> AcceptCompletion;
+        std::atomic<std::shared_ptr<Worker::DispatchSignal>> PendingDispatchSignal{};
         std::atomic<bool> Started{false};
         std::atomic<bool> AcceptLoopStarted{false};
         std::atomic<bool> Ready{false};
         std::atomic<bool> Failed{false};
         std::atomic<bool> Stopped{false}; ///< Stop/析构后禁止新会话进入工厂
+        std::atomic<bool> ShutdownRunning{false};
+        std::atomic<bool> ShutdownComplete{false};
     };
 
     struct TcpListener::AdmissionRequest final
@@ -456,6 +481,37 @@ namespace Prism::Runtime
         }
     }
 
+    auto TcpListener::MakeLifetime(Options OptionsValue) -> std::shared_ptr<Lifetime>
+    {
+        auto Resources = std::move(OptionsValue.Resources);
+        const bool OwnsResources = !Resources;
+        if (!Resources)
+        {
+            Resources =
+                std::make_shared<TcpListenerResources>(OptionsValue.Executor, OptionsValue.MaxConnections);
+        }
+        const auto ResourceState = Resources->State_;
+        if (&OptionsValue.Executor.context() != &ResourceState->Executor.context())
+        {
+            throw std::invalid_argument(
+                "TcpListener and TcpListenerResources must use the same execution context");
+        }
+        std::shared_ptr<Prism::Lifecycle::TaskRegistry> StandaloneTasks;
+        if (!OptionsValue.Workers)
+        {
+            std::lock_guard Lock(ResourceState->StandaloneCreationMutex);
+            StandaloneTasks = ResourceState->StandaloneTasks.load(std::memory_order_acquire);
+            if (!StandaloneTasks)
+            {
+                StandaloneTasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(
+                    ResourceState->Executor);
+                ResourceState->StandaloneTasks.store(StandaloneTasks, std::memory_order_release);
+            }
+        }
+        return std::make_shared<Lifetime>(Lifetime::Options{std::move(OptionsValue), std::move(Resources),
+            ResourceState->ConnectionQuota, std::move(StandaloneTasks), OwnsResources});
+    }
+
     TcpListener::AcceptCompletionToken::AcceptCompletionToken(
         std::shared_ptr<TcpListener::Lifetime> Value) noexcept : State(std::move(Value))
     {
@@ -488,7 +544,7 @@ namespace Prism::Runtime
     }
 
     TcpListener::TcpListener(Options OptionsValue)
-        : State_(std::make_shared<Lifetime>(std::move(OptionsValue)))
+        : State_(MakeLifetime(std::move(OptionsValue)))
     {
     }
 
@@ -496,7 +552,7 @@ namespace Prism::Runtime
     {
         const auto State = State_;
         StopOwned(State);
-        State->Registry.RequestShutdown();
+        if (State->OwnsResources) State->Resources->BeginShutdown();
     }
 
     auto TcpListener::Start(const Net::ip::tcp::endpoint& BindEp)
@@ -517,7 +573,7 @@ namespace Prism::Runtime
         State->Acceptor.open(BindEp.protocol(), Error);
         if (!Error) State->Acceptor.set_option(Net::ip::tcp::acceptor::reuse_address(true), Error);
         if (!Error) State->Acceptor.bind(BindEp, Error);
-        if (!Error) State->Acceptor.listen(Net::socket_base::max_listen_connections, Error);
+        if (!Error) State->Acceptor.listen(ListenBacklog(), Error);
         if (Error)
         {
             boost::system::error_code CloseError;
@@ -554,6 +610,11 @@ namespace Prism::Runtime
         if (!State) return;
         State->Ready.store(false, std::memory_order_release);
         if (State->Stopped.exchange(true, std::memory_order_acq_rel)) return;
+        if (const auto Signal = State->PendingDispatchSignal.load(std::memory_order_acquire))
+        {
+            try { (void)Signal->try_send(boost::system::error_code{}); }
+            catch (...) {}
+        }
         boost::system::error_code Error;
         State->Acceptor.cancel(Error);
         State->Acceptor.close(Error);
@@ -573,7 +634,7 @@ namespace Prism::Runtime
 
     auto TcpListener::Registry() noexcept -> SessionRegistry&
     {
-        return State_->Registry;
+        return State_->Resources->Registry();
     }
 
     auto TcpListener::Shutdown()
@@ -592,21 +653,34 @@ namespace Prism::Runtime
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
+        if (State->ShutdownComplete.load(std::memory_order_acquire))
+        {
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+        if (State->ShutdownRunning.exchange(true, std::memory_order_acq_rel))
+        {
+            co_return std::unexpected(
+                Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+        }
+        struct Attempt final
+        {
+            std::shared_ptr<Lifetime> Owner;
+            ~Attempt() noexcept
+            {
+                Owner->ShutdownRunning.store(false, std::memory_order_release);
+            }
+        } Running{State};
+
         StopOwned(State);
         if (State->AcceptLoopStarted.load(std::memory_order_acquire))
             co_await State->AcceptCompletion->Wait();
-        State->ConnectionQuota->Drain.Seal();
-        const auto Sessions = co_await State->Registry.Shutdown();
-        const auto Connections = co_await State->ConnectionQuota->Drain.Drain();
-        std::expected<void, Prism::Fault::Failure> Standalone;
-        if (State->StandaloneTasks)
+        if (State->OwnsResources)
         {
-            State->StandaloneTasks->Seal();
-            Standalone = co_await State->StandaloneTasks->Drain();
+            const auto Drain = co_await State->Resources->Shutdown();
+            if (!Drain) co_return std::unexpected(Drain.error());
         }
-        if (!Sessions) co_return Sessions;
-        if (!Connections) co_return Connections;
-        co_return Standalone;
+        State->ShutdownComplete.store(true, std::memory_order_release);
+        co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
     auto TcpListener::LocalEndpoint() const -> Net::ip::tcp::endpoint
@@ -616,7 +690,7 @@ namespace Prism::Runtime
 
     auto TcpListener::MaxConnections() const noexcept -> std::size_t
     {
-        return State_->MaxConnections;
+        return State_->Resources->MaxConnections();
     }
 
     auto TcpListener::RejectAdmission(const std::shared_ptr<AdmissionRequest>& Request,
@@ -684,7 +758,8 @@ namespace Prism::Runtime
                 RejectAdmission(Request, SessionOwner);
                 return;
             }
-            auto Registration = Request->State->Registry.Register(std::move(Request->Info), Control);
+            auto Registration =
+                Request->State->Resources->Registry().Register(std::move(Request->Info), Control);
             if (!Registration)
             {
                 RejectAdmission(Request, SessionOwner);
@@ -726,6 +801,48 @@ namespace Prism::Runtime
             RejectAdmission(Request, SessionOwner);
             NotifyFailure(Request->State, Failure.Code);
         }
+    }
+
+    auto TcpListener::DispatchWithBackpressure(std::shared_ptr<AdmissionRequest> Request)
+        -> Net::awaitable<WorkerDispatchResult>
+    {
+        const auto State = Request->State;
+        while (!State->Stopped.load(std::memory_order_acquire))
+        {
+            std::shared_ptr<Worker::DispatchSignal> Signal;
+            try
+            {
+                Signal = std::make_shared<Worker::DispatchSignal>(State->Ex, 1U);
+            }
+            catch (...)
+            {
+                NotifyFailure(State, Prism::Fault::Code::ResourceUnavailable);
+                co_return WorkerDispatchResult::WorkerUnavailable;
+            }
+            State->PendingDispatchSignal.store(Signal, std::memory_order_release);
+            if (State->Stopped.load(std::memory_order_acquire))
+                (void)Signal->try_send(boost::system::error_code{});
+            {
+                auto* WorkerValue = State->Workers->Find(Request->Worker);
+                if (!WorkerValue || !WorkerValue->NotifyWhenDispatchAvailable(Signal))
+                {
+                    State->PendingDispatchSignal.store({}, std::memory_order_release);
+                    NotifyFailure(State, Prism::Fault::Code::ResourceUnavailable);
+                    co_return WorkerDispatchResult::WorkerUnavailable;
+                }
+            }
+            boost::system::error_code Error;
+            co_await Signal->async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            State->PendingDispatchSignal.store({}, std::memory_order_release);
+            if (Error || State->Stopped.load(std::memory_order_acquire))
+                co_return WorkerDispatchResult::WorkerUnavailable;
+            Request->TraceTiming.DispatchMonotonic = std::chrono::steady_clock::now();
+            Request->TraceTiming.DispatchWall = std::chrono::system_clock::now();
+            const auto Result = State->Workers->Dispatch(Request->Worker, Request->Generation(),
+                [Request] { StartSession(Request); });
+            if (Result != WorkerDispatchResult::Full) co_return Result;
+        }
+        co_return WorkerDispatchResult::WorkerUnavailable;
     }
 
     auto TcpListener::AcceptLoop(std::shared_ptr<TcpListener::Lifetime> State) -> Net::awaitable<void>
@@ -819,6 +936,8 @@ namespace Prism::Runtime
                 Request->TraceTiming.DispatchWall = std::chrono::system_clock::now();
                 Result = State->Workers->Dispatch(WorkerValue, Request->Generation(),
                     [Request] { StartSession(Request); });
+                if (Result == WorkerDispatchResult::Full)
+                    Result = co_await DispatchWithBackpressure(Request);
             }
             if (Result != WorkerDispatchResult::Accepted)
             {

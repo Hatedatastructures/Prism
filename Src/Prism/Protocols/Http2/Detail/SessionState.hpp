@@ -55,6 +55,16 @@ namespace Prism::Http2::Detail
             return Connection_.Collect(Output);
         }
 
+        [[nodiscard]] auto PendingOutputBytes() const noexcept -> std::size_t
+        {
+            return Connection_.PendingOutputBytes();
+        }
+
+        [[nodiscard]] auto PendingControlBytes() const noexcept -> std::size_t
+        {
+            return Connection_.PendingControlBytes();
+        }
+
         [[nodiscard]] auto OpenStream(
             const HeaderList &Headers,
             bool EndStream) -> std::expected<std::int32_t, Prism::Fault::Failure>
@@ -86,9 +96,26 @@ namespace Prism::Http2::Detail
             return Streams_.AwaitWritable(StreamId, RequiredBytes);
         }
 
-        auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> void
+        auto CloseWrites() -> void
         {
-            Streams_.ConsumeData(StreamId, Bytes);
+            Streams_.CloseWrites();
+        }
+
+        [[nodiscard]] auto WritableBytes(const std::int32_t StreamId) const noexcept -> std::size_t
+        {
+            return Streams_.WritableBytes(StreamId);
+        }
+
+        auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool
+        {
+            return Streams_.ConsumeData(StreamId, Bytes);
+        }
+
+        auto SetCreditPolicy(ReceiveCreditPolicy Policy) -> void { Streams_.SetCreditPolicy(Policy); }
+
+        [[nodiscard]] auto CreditPolicy() const noexcept -> ReceiveCreditPolicy
+        {
+            return Streams_.CreditPolicy();
         }
 
         [[nodiscard]] auto ResetStream(

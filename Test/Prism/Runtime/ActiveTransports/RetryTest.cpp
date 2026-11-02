@@ -257,7 +257,7 @@ namespace
     };
 
 
-    TEST(ActiveTransports, ClosingStoreRetainsOutboundUntilNativeDrainRetry)
+    TEST(ActiveTransports, ClosingStoreReleasesOutboundAfterPhysicalDrainFailure)
     {
         auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         auto Context = Prism::Executor::ContextOwner::Create(Storage);
@@ -280,17 +280,9 @@ namespace
         Context->Io.run();
 
         EXPECT_EQ(State->Attempts.load(std::memory_order_relaxed), 1U);
-        EXPECT_FALSE(WeakOutbound.expired());
-        EXPECT_GT(Storage->Pending(), 0U);
-        EXPECT_TRUE(State->FailedOnce.load(std::memory_order_acquire));
-
-        Context->Io.restart();
-        Storage->Retry();
-        Context->Io.run();
-        Storage->Collect();
-
-        EXPECT_GE(State->Attempts.load(std::memory_order_relaxed), 2U);
+        EXPECT_TRUE(WeakOutbound.expired());
         EXPECT_EQ(Storage->Pending(), 0U);
+        EXPECT_TRUE(State->FailedOnce.load(std::memory_order_acquire));
         Active.reset();
         EXPECT_TRUE(WeakOutbound.expired());
     }
@@ -348,7 +340,7 @@ namespace
         EXPECT_TRUE(WeakDatagram.expired());
     }
 
-    TEST(ListenerConnectionDrain, RetriesNativeActivityFailureWithoutBlockingQuota)
+    TEST(ListenerConnectionDrain, ReleasesQuotaAfterPhysicalDrainFailure)
     {
         auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         auto Context = Prism::Executor::ContextOwner::Create(Storage);
@@ -357,6 +349,8 @@ namespace
         auto State = std::make_shared<NativeDrainState>(NativeError);
         auto Transport = std::make_shared<RetryableDrainTransmission>(Executor, State);
         std::weak_ptr<RetryableDrainTransmission> WeakTransport = Transport;
+        auto ObservedTransport = Transport;
+        const auto Activity = Transport->Activity();
         auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
             1, Executor);
         ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
@@ -369,29 +363,18 @@ namespace
         Drain->Start();
         Context->Io.run();
 
-        EXPECT_FALSE(Drain->IsRetired());
-        EXPECT_FALSE(Drain->IsDispatchUnavailable());
-        EXPECT_FALSE(Storage->IsSealed());
-        EXPECT_TRUE(Quota->Drain.IsBlocked());
-        EXPECT_EQ(Quota->Active.load(std::memory_order_acquire), 1U);
-        ASSERT_EQ(State->Attempts.load(std::memory_order_relaxed), 1U);
-        auto RetainedTransport = WeakTransport.lock();
-        ASSERT_TRUE(RetainedTransport);
-        EXPECT_EQ(RetainedTransport->CloseCalls.load(std::memory_order_relaxed), 1U);
-
-        Context->Io.restart();
-        Storage->Retry();
-        Context->Io.run();
-        Storage->Collect();
-
+        EXPECT_TRUE(Activity->IsRetired());
         EXPECT_TRUE(Drain->IsRetired());
         EXPECT_FALSE(Drain->IsDispatchUnavailable());
-        EXPECT_TRUE(Quota->Drain.IsBlocked());
+        EXPECT_FALSE(Storage->IsSealed());
+        EXPECT_FALSE(Quota->Drain.IsBlocked());
         EXPECT_EQ(Quota->Active.load(std::memory_order_acquire), 0U);
         EXPECT_EQ(Quota->Drain.Active(), 0U);
-        EXPECT_EQ(State->Attempts.load(std::memory_order_relaxed), 2U);
+        ASSERT_EQ(State->Attempts.load(std::memory_order_relaxed), 1U);
+        EXPECT_TRUE(State->FailedOnce.load(std::memory_order_acquire));
+        EXPECT_EQ(ObservedTransport->CloseCalls.load(std::memory_order_relaxed), 1U);
         EXPECT_EQ(Storage->Pending(), 0U);
-        RetainedTransport.reset();
+        ObservedTransport.reset();
         Drain.reset();
         EXPECT_TRUE(WeakTransport.expired());
     }

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import * as Select from '@radix-ui/react-select';
+import { Select } from 'radix-ui';
 import { Check, ChevronDown } from 'lucide-react';
 
 /** @brief 共享单选控件；Radix 拥有浮层、键盘选择及关闭后的焦点恢复。 */

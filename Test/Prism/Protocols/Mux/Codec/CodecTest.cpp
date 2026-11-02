@@ -135,9 +135,28 @@ namespace
         EXPECT_EQ(out.Type, Yamux::MessageType::WindowUpdate);
         EXPECT_TRUE(Yamux::HasFlag(out.flag, Yamux::Flags::Syn));
         EXPECT_EQ(out.StreamId, 1u);
-        EXPECT_EQ(out.length, Yamux::DefaultWindow);
+        EXPECT_EQ(out.length, 0u);
         EXPECT_EQ(YamuxWire::Codec::FrameEvent(out), Prism::Mux::StreamEvent::Open);
         EXPECT_FALSE(YamuxWire::Codec::IsControl(out));
+    }
+
+    TEST(MuxCodec, YamuxOpeningWindowUpdateIsAnIncrement)
+    {
+        const auto Wire = YamuxWire::BuildWinupd(Yamux::Flags::Syn, 1, 2);
+        Yamux::FrameHeader Frame{};
+        ASSERT_EQ(YamuxWire::Codec::ParseHeader(Wire, Frame), Error::None);
+        EXPECT_EQ(YamuxWire::Codec::OpenSendWindow(Frame), Yamux::DefaultWindow + 2u);
+
+        const auto Ack = YamuxWire::Codec::BuildOpenAck(1);
+        ASSERT_EQ(YamuxWire::Codec::ParseHeader(Ack, Frame), Error::None);
+        EXPECT_EQ(Frame.Type, Yamux::MessageType::WindowUpdate);
+        EXPECT_TRUE(Yamux::HasFlag(Frame.flag, Yamux::Flags::Ack));
+        EXPECT_EQ(Frame.length, 0u);
+
+        const auto LargeWire = YamuxWire::BuildWinupd(Yamux::Flags::Syn, 3, 0xffffffffu);
+        ASSERT_EQ(YamuxWire::Codec::ParseHeader(LargeWire, Frame), Error::None);
+        EXPECT_EQ(YamuxWire::Codec::OpenSendWindow(Frame),
+                  static_cast<std::uint64_t>(Yamux::DefaultWindow) + 0xffffffffu);
     }
 
     TEST(MuxCodec, H2muxRoundtrip)

@@ -11,9 +11,11 @@
 #include <Prism/Composition/Recognition/CandidateRegistry.hpp>
 
 #include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <stop_token>
+#include <vector>
 
 namespace Prism::Application::ProtocolProfile
 {
@@ -143,23 +145,37 @@ namespace Prism::Application::ProtocolProfile
         return Registry;
     }
 
-    [[nodiscard]] inline auto MakeProfileBuildError(const Core::ProfileError Error) -> StartupError
+    [[nodiscard]] inline auto MakeProfileBuildError(
+        const Core::ProfileError Error,
+        const std::size_t ListenerIndex) -> StartupError
     {
         auto Code=StartupErrorCode::Generation;
         if(Error==Core::ProfileError::QuicCandidateRequiresGateway)Code=StartupErrorCode::UnsupportedService;
-        return Startup::MakeStartupError(Code,"Protocols",
+        return Startup::MakeStartupError(Code,
+            "Listeners.Tcp[" + std::to_string(ListenerIndex) + "].Recognition",
             "Prism TCP recognition profile build failed: "+std::string(Core::ToStringView(Error)));
     }
 
-    [[nodiscard]] inline auto MakeTcpProfile(const ProtocolFactoryContext& Context)
-        ->std::expected<Recognition::ProfileBuildResult,StartupError>
+    [[nodiscard]] inline auto MakeTcpProfiles(const ProtocolFactoryContext& Context)
+        -> std::expected<std::shared_ptr<const Prism::Runtime::ListenerRecognitionCatalog>, StartupError>
     {
         auto Registry=MakeTcpCandidateRegistry(Context);
         if(!Registry)return std::unexpected(Registry.error());
-        auto RecognitionConfig=MakeTcpRecognitionConfig(Context.ConfigurationValue);
         auto Factory=Registry->MakeFactory();
-        auto Built=Recognition::ProfileBuilder::Build(RecognitionConfig,std::move(Factory));
-        if(!Built)return std::unexpected(MakeProfileBuildError(Built.error()));
-        return std::move(*Built);
+        auto Catalog = std::make_shared<Prism::Runtime::ListenerRecognitionCatalog>();
+        const auto& Endpoints = Context.ConfigurationValue.Listeners.Tcp;
+        for (std::size_t Index = 0; Index < Endpoints.size(); ++Index)
+        {
+            auto Definition = MakeTcpRecognitionConfig(Context.ConfigurationValue);
+            const auto Selected = ApplyListenerRecognition(Definition, Endpoints[Index], Index);
+            if (!Selected) return std::unexpected(Selected.error());
+            auto Built = Recognition::ProfileBuilder::Build(std::move(Definition), Factory);
+            if (!Built) return std::unexpected(MakeProfileBuildError(Built.error(), Index));
+            Catalog->Entries.emplace(Endpoints[Index].Id,
+                Prism::Runtime::ListenerRecognitionBinding{
+                    std::move(Built->Profile), std::move(Built->Resolver)});
+        }
+        return std::shared_ptr<const Prism::Runtime::ListenerRecognitionCatalog>{
+            std::move(Catalog)};
     }
 } // namespace Prism::Application::ProtocolProfile

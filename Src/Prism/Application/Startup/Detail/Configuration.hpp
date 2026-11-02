@@ -105,10 +105,11 @@ namespace Prism::Application::ConfigurationStartup
     [[nodiscard]] inline auto ValidateListenerLayout(const Configuration::PrismConfiguration& ConfigurationValue)
         -> std::expected<void, StartupError>
     {
-       if (ConfigurationValue.Listeners.Tcp.size() != 1U)
+       if (ConfigurationValue.Listeners.Tcp.empty() ||
+           ConfigurationValue.Listeners.Tcp.size() > 64U)
         {
             return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
-                "Listeners.Tcp", "Prism requires exactly one configured TCP listener"));
+                "Listeners.Tcp", "Prism requires between one and 64 configured TCP listeners"));
         }
         if (ConfigurationValue.Listeners.Udp.size() > 1U || ConfigurationValue.Listeners.Quic.size() > 1U)
         {

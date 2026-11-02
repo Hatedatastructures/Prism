@@ -8,6 +8,8 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
+#include <cassert>
+#include <new>
 #include <system_error>
 
 namespace Prism::Transport::Detail
@@ -34,6 +36,63 @@ namespace Prism::Transport::Detail
     {
     }
 
+    TransmissionControlOwner::CancelCommandSlots::~CancelCommandSlots() noexcept
+    {
+        for (const auto& Slot : Entries)
+            delete Slot.load(std::memory_order_relaxed);
+    }
+
+    TransmissionControlOwner::~TransmissionControlOwner() noexcept
+    {
+        delete CancelCommands.load(std::memory_order_relaxed);
+    }
+
+    auto TransmissionControlOwner::FindCommand(std::size_t Index) noexcept -> Command*
+    {
+        if (Index == CancelCapacity) return &CloseCommandStorage;
+        assert(Index < CancelCapacity);
+        const auto* Slots = CancelCommands.load(std::memory_order_acquire);
+        return Slots ? Slots->Entries[Index].load(std::memory_order_acquire) : nullptr;
+    }
+
+    auto TransmissionControlOwner::FindCommand(std::size_t Index) const noexcept -> const Command*
+    {
+        if (Index == CancelCapacity) return &CloseCommandStorage;
+        assert(Index < CancelCapacity);
+        const auto* Slots = CancelCommands.load(std::memory_order_acquire);
+        return Slots ? Slots->Entries[Index].load(std::memory_order_acquire) : nullptr;
+    }
+
+    auto TransmissionControlOwner::FindOrCreateCancelCommand(std::size_t Index) noexcept -> Command*
+    {
+        assert(Index < CancelCapacity);
+        auto* Slots = CancelCommands.load(std::memory_order_acquire);
+        if (!Slots)
+        {
+            auto CreatedSlots = std::unique_ptr<CancelCommandSlots>(new (std::nothrow) CancelCommandSlots);
+            if (!CreatedSlots) return FindCommand(Index);
+            if (CancelCommands.compare_exchange_strong(
+                    Slots, CreatedSlots.get(), std::memory_order_acq_rel, std::memory_order_acquire))
+                Slots = CreatedSlots.release();
+        }
+        auto& Slot = Slots->Entries[Index];
+        auto* Existing = Slot.load(std::memory_order_acquire);
+        if (Existing) return Existing;
+        auto Created = std::unique_ptr<Command>(new (std::nothrow) Command);
+        if (!Created) return Slot.load(std::memory_order_acquire);
+        if (Slot.compare_exchange_strong(
+                Existing, Created.get(), std::memory_order_acq_rel, std::memory_order_acquire))
+            return Created.release();
+        return Existing;
+    }
+
+    auto TransmissionControlOwner::CommandAt(std::size_t Index) noexcept -> Command&
+    {
+        auto* Entry = FindCommand(Index);
+        assert(Entry);
+        return *Entry;
+    }
+
     TransmissionControlOwner::Delivery::Delivery(
         std::shared_ptr<TransmissionControlOwner> Value, std::size_t Slot, bool IsRetry)
         : Owner(std::move(Value)), Index(Slot), Retry(IsRetry)
@@ -50,7 +109,7 @@ namespace Prism::Transport::Detail
     auto TransmissionControlOwner::Delivery::FinishRetry() noexcept -> void
     {
         if (!Retry || !Owner) return;
-        Owner->Commands[Index].Retry.store(RetryState::Idle, std::memory_order_release);
+        Owner->CommandAt(Index).Retry.store(RetryState::Idle, std::memory_order_release);
         Owner->Activity->EndControlRetry();
         Retry = false;
     }
@@ -58,7 +117,7 @@ namespace Prism::Transport::Detail
     TransmissionControlOwner::Delivery::~Delivery()
     {
         if (!Owner) return;
-        auto& CommandValue = Owner->Commands[Index];
+        auto& CommandValue = Owner->CommandAt(Index);
         if (!Invoked || !HandlerInvoked)
         {
             OnQuarantine();
@@ -316,7 +375,7 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::DeliverExternalClose() noexcept -> void
     {
-        auto& CloseCommand = Commands[CancelCapacity];
+        auto& CloseCommand = CloseCommandStorage;
         const auto CloseUsed = CloseCommand.Used.load(std::memory_order_acquire);
         if (CloseUsed && !CloseCommand.AwaitingExternalReceipt.exchange(
                 false, std::memory_order_acq_rel))
@@ -343,7 +402,7 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::TryClaimCloseRetry(std::size_t Index) noexcept -> bool
     {
-        auto& RetryValue = Commands[Index].Retry;
+        auto& RetryValue = CommandAt(Index).Retry;
         auto State = RetryValue.load(std::memory_order_acquire);
         while (State != RetryState::ClosePending)
         {
@@ -356,14 +415,14 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::ReleaseCommand(std::size_t Index) noexcept -> void
     {
-        auto& CommandValue = Commands[Index];
+        auto& CommandValue = CommandAt(Index);
         CommandValue.ReleaseRequested.store(true, std::memory_order_release);
         if (ResolveKnownFailure(Index)) CompleteCommandRelease(Index);
     }
 
     auto TransmissionControlOwner::CompleteCommandRelease(std::size_t Index) noexcept -> void
     {
-        auto& CommandValue = Commands[Index];
+        auto& CommandValue = CommandAt(Index);
         if (!CommandValue.ReleaseRequested.exchange(false, std::memory_order_acq_rel)) return;
         if (CommandValue.Reservation)
         {
@@ -377,7 +436,7 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::CompleteRetryWithoutOperation(std::size_t Index) noexcept -> bool
     {
-        auto& CommandValue = Commands[Index];
+        auto& CommandValue = CommandAt(Index);
         auto Expected = RetryState::InFlight;
         if (CommandValue.Retry.compare_exchange_strong(Expected,
                 RetryState::Idle, std::memory_order_acq_rel))
@@ -401,7 +460,9 @@ namespace Prism::Transport::Detail
     {
         for (std::size_t Index = 0U; Index < CancelCapacity; ++Index)
         {
-            auto& CommandValue = Commands[Index];
+            auto* Entry = FindCommand(Index);
+            if (!Entry) continue;
+            auto& CommandValue = *Entry;
             if (!TryClaimCloseRetry(Index)) continue;
             if (CommandValue.Used.load(std::memory_order_acquire) &&
                 CommandValue.KnownControlFailure.load(std::memory_order_acquire) != KnownFailurePhase::None)
@@ -414,7 +475,9 @@ namespace Prism::Transport::Detail
     {
         for (std::size_t Index = 0U; Index < CancelCapacity; ++Index)
         {
-            auto& CommandValue = Commands[Index];
+            auto* Entry = FindCommand(Index);
+            if (!Entry) continue;
+            auto& CommandValue = *Entry;
             if (!CommandValue.Used.load(std::memory_order_acquire) ||
                 CommandValue.KnownControlFailure.load(std::memory_order_acquire) !=
                     KnownFailurePhase::Recorded)
@@ -428,7 +491,7 @@ namespace Prism::Transport::Detail
     auto TransmissionControlOwner::RecordKnownFailure(
         std::size_t Index, Prism::Fault::Failure Error) noexcept -> bool
     {
-        auto& CommandValue = Commands[Index];
+        auto& CommandValue = CommandAt(Index);
         auto Expected = KnownFailurePhase::None;
         if (!CommandValue.KnownControlFailure.compare_exchange_strong(
                 Expected, KnownFailurePhase::Recording,
@@ -471,7 +534,7 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::ResolveKnownFailure(std::size_t Index) noexcept -> bool
     {
-        auto& CommandValue = Commands[Index];
+        auto& CommandValue = CommandAt(Index);
         auto Phase = CommandValue.KnownControlFailure.load(std::memory_order_acquire);
         for (;;)
         {
@@ -546,7 +609,9 @@ namespace Prism::Transport::Detail
         }
         for (std::size_t Index = 0; Index <= CancelCapacity; ++Index)
         {
-            auto& CommandValue = Commands[Index];
+            auto* Entry = FindCommand(Index);
+            if (!Entry) continue;
+            auto& CommandValue = *Entry;
             if (!CommandValue.Used.load() || !CommandValue.Carrier.load()) continue;
             const auto FailurePhase =
                 CommandValue.KnownControlFailure.load(std::memory_order_acquire);
@@ -578,8 +643,14 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::IsRetired() const noexcept -> bool
     {
-        for (const auto& CommandValue : Commands)
-            if (CommandValue.Used.load()) return false;
+        if (CloseCommandStorage.Used.load()) return false;
+        const auto* Slots = CancelCommands.load(std::memory_order_acquire);
+        if (!Slots) return LocalClosed.load(std::memory_order_acquire);
+        for (const auto& Slot : Slots->Entries)
+        {
+            const auto* Entry = Slot.load(std::memory_order_acquire);
+            if (Entry && Entry->Used.load()) return false;
+        }
         return LocalClosed.load(std::memory_order_acquire);
     }
 
@@ -592,7 +663,7 @@ namespace Prism::Transport::Detail
     auto TransmissionControlOwner::Execute(
         std::size_t Index, bool& HandlerInvoked, const bool IsRetry) -> bool
     {
-        const auto Carrier = Commands[Index].Carrier.load();
+        const auto Carrier = CommandAt(Index).Carrier.load();
         if (!Carrier)
         {
             FailUnknown();
@@ -601,7 +672,7 @@ namespace Prism::Transport::Detail
             return false;
         }
         const auto CloseSettledRetry = IsRetry &&
-            Commands[Index].Retry.load(std::memory_order_acquire) == RetryState::ClosePending;
+            CommandAt(Index).Retry.load(std::memory_order_acquire) == RetryState::ClosePending;
         if (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
             (Index < CancelCapacity && LocalClosed.load(std::memory_order_acquire) &&
                 (!IsRetry || CloseSettledRetry)))
@@ -611,7 +682,7 @@ namespace Prism::Transport::Detail
         }
         // 外部物理关闭回执可能先于本次 RequestClose 的历史失败结果到达。
         if (Index == CancelCapacity && Carrier->RequiresExternalCloseReceipt())
-            Commands[Index].AwaitingExternalReceipt.store(true, std::memory_order_release);
+            CommandAt(Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
         HandlerInvoked = true;
         const auto Result = Index == CancelCapacity ? Carrier->OnClose() : Carrier->OnCancel();
         if (!Result)
@@ -625,7 +696,7 @@ namespace Prism::Transport::Detail
         {
             if (Carrier->RequiresExternalCloseReceipt())
             {
-                Commands[Index].AwaitingExternalReceipt.store(true, std::memory_order_release);
+                CommandAt(Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
                 Storage->Retain(shared_from_this());
                 return true;
             }
@@ -672,7 +743,7 @@ namespace Prism::Transport::Detail
         std::size_t Index = CancelCapacity;
         if (Flag == CloseFlag)
         {
-            if (Commands[Index].Used.exchange(true))
+            if (CommandAt(Index).Used.exchange(true))
             {
                 if (Blocked.load(std::memory_order_acquire))
                     return std::unexpected(Failure.Load());
@@ -683,7 +754,10 @@ namespace Prism::Transport::Detail
         {
             for (Index = 0; Index < CancelCapacity; ++Index)
             {
-                if (!Commands[Index].Used.exchange(true)) break;
+                auto* Entry = FindOrCreateCancelCommand(Index);
+                if (!Entry)
+                    return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+                if (!Entry->Used.exchange(true)) break;
             }
             if (Index == CancelCapacity)
             {
@@ -697,7 +771,7 @@ namespace Prism::Transport::Detail
                                : Activity->TryAcquireControl(Carrier);
         if (!Reservation)
         {
-            Commands[Index].Used.store(false);
+            CommandAt(Index).Used.store(false);
             const auto ReservationFailure = Reservation.error();
             if (ReservationFailure.Code == Fault::Code::Canceled &&
                 (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
@@ -710,11 +784,11 @@ namespace Prism::Transport::Detail
             if (Flag == CloseFlag) CompleteCloseAttempt(ReservationFailure);
             return std::unexpected(ReservationFailure);
         }
-        Commands[Index].Reservation.emplace(std::move(*Reservation));
-        Commands[Index].Carrier.store(std::move(Carrier));
-        Commands[Index].Retryable.store(false);
-        Commands[Index].Retry.store(RetryState::Idle, std::memory_order_release);
-        Commands[Index].AwaitingExternalReceipt.store(false);
+        CommandAt(Index).Reservation.emplace(std::move(*Reservation));
+        CommandAt(Index).Carrier.store(std::move(Carrier));
+        CommandAt(Index).Retryable.store(false);
+        CommandAt(Index).Retry.store(RetryState::Idle, std::memory_order_release);
+        CommandAt(Index).AwaitingExternalReceipt.store(false);
 
         if (Flag == CloseFlag && ExternalCloseConfirmed.load(std::memory_order_acquire))
         {

@@ -1,10 +1,11 @@
+import { Records, RecordRows } from './Presentation';
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 async function OpenDemoPage(PageValue: Page, Path: string): Promise<void> {
     const Target = new URL(Path, 'http://127.0.0.1');
     Target.searchParams.set('source', 'demo');
     await PageValue.goto(`${Target.pathname}${Target.search}`);
-    await expect(PageValue.getByText('演示模式', { exact: true })).toBeVisible();
+    await expect(PageValue.getByRole('button', { name: '数据源：演示模式', exact: true })).toBeVisible();
 }
 
 async function FulfillLiveOverviewRoute(RouteValue: Route, Now: number): Promise<void> {
@@ -67,8 +68,10 @@ test('账户选择行的可访问说明包含用户组连接数与状态', async
 test('账户总览只用一行范围摘要，给主从工作区让出首屏', async ({ page }) => {
     await OpenDemoPage(page, '/accounts');
     await expect(page.getByRole('heading', { name: '代理账户', exact: true })).toBeVisible();
-    await expect(page.locator('.account-summary-bar')).toHaveCount(0);
     const Snapshot = page.getByRole('group', { name: '账户状态汇总', exact: true });
+    const SnapshotBounds = await Snapshot.boundingBox();
+    expect(SnapshotBounds).not.toBeNull();
+    expect(SnapshotBounds!.height).toBeLessThan((page.viewportSize()?.width ?? 0) >= 768 ? 180 : 300);
     await expect(Snapshot.locator('dt')).toHaveCount(4);
     await expect(Snapshot).toContainText('不含已撤销账户');
     await expect(Snapshot).toContainText('当前已载入账户');
@@ -93,7 +96,7 @@ test('账户概览首屏显示完整的关联 Session 对照', async ({ page }, 
     await expect(Preview).toContainText('23.7 MiB');
     await expect(Preview).toContainText('46.9 MiB');
     if (TestInfo.project.name === 'edge-1440') {
-        const FirstRow = await Preview.locator('tbody tr').first().boundingBox();
+        const FirstRow = await Preview.locator('tbody > tr, :scope > li').first().boundingBox();
         expect(FirstRow).not.toBeNull();
         expect(FirstRow!.y + FirstRow!.height).toBeLessThan(900);
     }
@@ -130,7 +133,8 @@ test('概览在未开放历史查询时使用随快照返回的流量样本', as
     await expect(Readings).toContainText('17.6 KiB/s');
     await expect(Readings).toContainText('2.9 KiB/s');
     await expect(page.getByText('流量趋势', { exact: true })).toBeVisible();
-    await expect(page.locator('.overview-history-control')).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: '分析时间范围', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('status').filter({ hasText: '窗口历史未开放' })).toBeVisible();
     expect(HistoryRequests).toBe(0);
     if (page.viewportSize()?.width === 1440)
         await page.screenshot({ path: '../build/WebQa/CurrentReview/live-overview-bounded-history-1440.png', fullPage: true });
@@ -150,21 +154,21 @@ test('搜索框清除后恢复焦点并清空列表筛选', async ({ page }) => 
     const Search = page.getByRole('searchbox', { name: '搜索 Session', exact: true });
     await Search.fill('session-1001');
     await expect(Search).toHaveValue('session-1001');
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('session-1001');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('session-1001');
     expect(new URL(page.url()).searchParams.get('q')).toBe('session-1001');
 
     await page.getByRole('button', { name: '清除搜索 Session', exact: true }).click();
 
     await expect(Search).toHaveValue('');
     await expect(Search).toBeFocused();
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(5);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
     expect(new URL(page.url()).searchParams.has('q')).toBe(false);
 });
 
 test('事件缺少操作来源身份时明确进入操作中心核对', async ({ page }) => {
     await OpenDemoPage(page, '/events');
-    const Row = page.getByRole('table').getByRole('row').filter({ hasText: 'TCP 入口已就绪' });
+    const Row = RecordRows(Records(page, '事件记录')).filter({ hasText: 'TCP 入口已就绪' });
     await Row.getByRole('button', { name: /详情/ }).click();
     const Link = page.getByRole('link', { name: '到操作中心核对', exact: true });
     await expect(Link).toBeVisible();
@@ -188,12 +192,13 @@ test('Session 协议下拉支持键盘选择、Escape 恢复焦点并同步 URL'
     await page.keyboard.press('End');
     const VlessOption = page.getByRole('option', { name: 'VLESS', exact: true });
     await expect(VlessOption).toBeVisible();
+    await expect(VlessOption).toBeFocused();
     await page.keyboard.press('Enter');
 
     await expect(Protocol).toContainText('VLESS');
     await expect(page).toHaveURL(/protocol=VLESS/);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('VLESS');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('VLESS');
 
     await Protocol.focus();
     await page.keyboard.press('Enter');
@@ -207,7 +212,7 @@ test('Session 协议下拉支持键盘选择、Escape 恢复焦点并同步 URL'
 
 test('Session 状态选项正确筛选排空中的连接', async ({ page }) => {
     await OpenDemoPage(page, '/sessions');
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(5);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
 
     const State = page.getByRole('combobox', { name: '按 Session 状态筛选', exact: true });
     await State.click();
@@ -216,8 +221,8 @@ test('Session 状态选项正确筛选排空中的连接', async ({ page }) => {
 
     await expect(State).toContainText('排空中');
     await expect(page).toHaveURL(/state=draining/);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toHaveCount(1);
-    await expect(page.getByRole('table', { name: 'Session 列表', exact: true }).locator('tbody tr')).toContainText('session-1003');
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(1);
+    await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toContainText('session-1003');
 });
 
 test('账户额度调整类型用分段单选清晰呈现并支持方向键切换', async ({ page }) => {
@@ -235,7 +240,7 @@ test('账户额度调整类型用分段单选清晰呈现并支持方向键切�
     await page.keyboard.press('ArrowRight');
     await expect(ReleaseUncertain).toBeChecked();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    if ((page.viewportSize()?.width ?? 0) > 900) {
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
         const DesktopColumnCount = await Kind.locator('div.grid').evaluate(Element => getComputedStyle(Element).gridTemplateColumns.trim().split(/\s+/).length);
         expect(DesktopColumnCount).toBe(2);
     }
@@ -255,25 +260,32 @@ test('资源与协议统计口径集中呈现，记录行不重复放置范围�
     await expect(PmrScope.locator('xpath=..')).toContainText('释放');
     await expect(PmrScope.locator('xpath=..')).toContainText('峰值');
 
-    const WorkerRegion = page.getByRole('region', { name: 'Worker 受追踪分配表', exact: true });
-    const WorkerTable = WorkerRegion.getByRole('table', { name: 'Worker 受追踪分配表', exact: true });
-    await expect(WorkerTable.locator('tbody tr')).toHaveCount(4);
-    await expect(WorkerTable.getByRole('columnheader', { name: '统计范围', exact: true })).toBeVisible();
-    const WorkerRow = WorkerTable.locator('tbody tr').filter({ hasText: 'worker-01' });
-    await WorkerRow.getByText('范围', { exact: true }).click();
+    const WorkerRegion = page.getByRole('region', { name: 'Worker 受追踪分配', exact: true });
+    const WorkerTable = Records(WorkerRegion, 'Worker 受追踪分配表');
+    await expect(WorkerTable.locator('tbody > tr, :scope > li')).toHaveCount(4);
+    if ((page.viewportSize()?.width ?? 0) >= 768) {
+        await expect(WorkerTable.getByRole('columnheader', { name: '统计范围', exact: true })).toBeVisible();
+    } else {
+        await RecordRows(WorkerTable).first().locator('summary').click();
+        await expect(RecordRows(WorkerTable).first()).toContainText('统计范围');
+        await expect(RecordRows(WorkerTable).first().getByText('统计范围', { exact: true })).toBeVisible();
+    }
+    const WorkerRow = WorkerTable.locator('tbody > tr, :scope > li').filter({ hasText: 'worker-01' });
+    if ((page.viewportSize()?.width ?? 0) >= 768) await WorkerRow.getByText('范围', { exact: true }).click();
     await expect(WorkerRow).toContainText('仅计通过 WorkerResources TrackingResource');
+    await expect(WorkerRow.getByText('仅计通过 WorkerResources TrackingResource', { exact: false })).toBeVisible();
     await expect(WorkerRegion.getByRole('button', { name: '统计范围', exact: true })).toHaveCount(0);
 
     await OpenDemoPage(page, '/protocols');
-    const Protocols = page.getByRole('region', { name: '协议类型运行明细表，可横向滚动查看覆盖范围', exact: true });
+    const Protocols = Records(page, '协议类型运行明细表');
     await expect(Protocols).toBeVisible();
-    await expect(Protocols.locator('tbody tr')).toHaveCount(4);
+    await expect(Protocols.locator('tbody > tr, :scope > li')).toHaveCount(4);
     await expect(Protocols).toContainText('活动 Session');
     await expect(Protocols).toContainText('绑定数');
     await expect(Protocols).toContainText('统计覆盖');
     await expect(page.getByRole('tab', { name: /配置实例/ })).toHaveCount(0);
 
-    await expect(Protocols.locator('tbody tr').filter({ hasText: 'SOCKS5' })).toContainText('按已接受 TCP Session 归属');
+    await expect(Protocols.locator('tbody > tr, :scope > li').filter({ hasText: 'SOCKS5' })).toContainText('按已接受 TCP Session 归属');
 });
 
 test('成员换组与添加候选都只在明确提交后改变演示归属', async ({ page }) => {
@@ -375,10 +387,10 @@ test('配置校验绑定当前文本，编辑后校验步骤回退', async ({ pa
     await OpenDemoPage(page, '/configuration');
 
     const Workflow = page.getByRole('list', { name: '配置应用流程', exact: true });
-    const EditStep = Workflow.locator('.configuration-workflow-step').filter({ hasText: '编辑草稿' });
-    const ValidateStep = Workflow.locator('.configuration-workflow-step').filter({ hasText: '校验草稿' });
-    const ApplyStep = Workflow.locator('.configuration-workflow-step').filter({ hasText: '应用配置' });
-    const ActiveStep = Workflow.locator('.configuration-workflow-step[aria-current="step"]');
+    const EditStep = Workflow.getByRole('listitem').filter({ hasText: '编辑草稿' });
+    const ValidateStep = Workflow.getByRole('listitem').filter({ hasText: '校验草稿' });
+    const ApplyStep = Workflow.getByRole('listitem').filter({ hasText: '应用配置' });
+    const ActiveStep = Workflow.locator('li[aria-current="step"]');
     const Editor = page.getByRole('textbox', { name: '配置 JSON', exact: true });
 
     await expect(ActiveStep.locator('strong')).toHaveText('编辑草稿');
@@ -386,24 +398,26 @@ test('配置校验绑定当前文本，编辑后校验步骤回退', async ({ pa
     Draft.Runtime.WorkerCount += 1;
     await Editor.fill(JSON.stringify(Draft, null, 2));
     await expect(ActiveStep.locator('strong')).toHaveText('校验草稿');
-    await expect(EditStep).toHaveClass(/is-complete/);
-    await expect(ValidateStep).toHaveClass(/is-current/);
+    await expect(EditStep).toHaveAttribute('data-state', 'complete');
+    await expect(ValidateStep).toHaveAttribute('data-state', 'current');
+    await expect(ValidateStep).toHaveAttribute('aria-current', 'step');
 
     await page.getByRole('button', { name: '校验草稿', exact: true }).click();
     const ValidationMessage = page.getByRole('alert').filter({ hasText: 'Validate Only 通过；未修改运行配置或配置文件。' });
     await expect(ValidationMessage).toBeVisible();
     await expect(ActiveStep.locator('strong')).toHaveText('应用配置');
-    await expect(ValidateStep).toHaveClass(/is-complete/);
-    await expect(ApplyStep).not.toHaveClass(/is-complete/);
+    await expect(ValidateStep).toHaveAttribute('data-state', 'complete');
+    await expect(ApplyStep).not.toHaveAttribute('data-state', 'complete');
 
     Draft.Runtime.WorkerCount += 1;
     await Editor.fill(JSON.stringify(Draft, null, 2));
 
     await expect(ActiveStep.locator('strong')).toHaveText('校验草稿');
     await expect(ValidationMessage).toHaveCount(0);
-    await expect(ValidateStep).toHaveClass(/is-current/);
-    await expect(ValidateStep).not.toHaveClass(/is-complete/);
-    await expect(ApplyStep).not.toHaveClass(/is-complete/);
+    await expect(ValidateStep).toHaveAttribute('data-state', 'current');
+    await expect(ValidateStep).toHaveAttribute('aria-current', 'step');
+    await expect(ValidateStep).not.toHaveAttribute('data-state', 'complete');
+    await expect(ApplyStep).not.toHaveAttribute('data-state', 'complete');
     await expect(page.getByRole('status'))
         .toContainText('请先校验当前这份准确文本；任何编辑都会使校验失效。');
 });

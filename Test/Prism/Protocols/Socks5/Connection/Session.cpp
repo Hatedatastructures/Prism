@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Account/Failure.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
 #include "SessionSupport.hpp"
@@ -34,6 +35,32 @@ namespace
     using TestSupport::MakeAddress;
     using TestSupport::RunCoroutine;
     using TestSupport::SpawnEager;
+
+    class BusyOnceAuthenticator final : public Prism::Authenticator
+    {
+    public:
+        explicit BusyOnceAuthenticator(Prism::SharedAuthenticator Inner) : Inner_(std::move(Inner)) {}
+
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView &Credential) const noexcept
+            -> std::expected<bool, Prism::Fault::Failure> override
+        {
+            return Inner_->InspectCredential(Credential);
+        }
+
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+            -> Prism::AuthenticationResult override
+        {
+            if (Attempts_++ == 0)
+                return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy));
+            return Inner_->Authenticate(Request);
+        }
+
+        [[nodiscard]] auto Attempts() const noexcept -> std::size_t { return Attempts_; }
+
+    private:
+        Prism::SharedAuthenticator Inner_;
+        mutable std::size_t Attempts_{0};
+    };
 
     /** @brief 服务端完成无认证连接并回显预读载荷。 */
     auto RunNoAuthServer(std::shared_ptr<MemoryStream> Server,
@@ -270,6 +297,52 @@ namespace
         {
             std::rethrow_exception(ParentFailure);
         }
+    }
+
+    /** @brief 短暂账户竞争后由真实认证器处理凭据。 */
+    auto RunBusyAuthServer(std::shared_ptr<MemoryStream> Server,
+        std::shared_ptr<BusyOnceAuthenticator> Auth) -> Net::awaitable<void>
+    {
+        Socks5::ServerConfig Config;
+        Config.EnableAuth = true;
+        Config.Authenticator = std::move(Auth);
+        auto Accepted = co_await Socks5::Accept(Server, Config);
+        if (Accepted && Accepted->Connection)
+            (void)Accepted->Connection->Close();
+    }
+
+    /** @brief 验证 Busy 仅触发重试，错误密码仍被拒绝。 */
+    auto RunBusyAuth(TestSupport::StreamPairRequest Request, bool CorrectPassword) -> Net::awaitable<void>
+    {
+        auto Directory = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{
+            Prism::AccountId{1U}, Prism::Account::Credential::Password("Secret"), "alice", "alice", {}});
+        auto Auth = std::make_shared<BusyOnceAuthenticator>(Directory->Authenticator);
+        auto Client = std::make_shared<MemoryStream>(std::move(Request.Client));
+        auto Server = std::make_shared<MemoryStream>(std::move(Request.Server));
+        auto ServerTask = SpawnEager(Server->Executor(), RunBusyAuthServer(Server, Auth));
+        std::exception_ptr ParentFailure;
+        try
+        {
+            Socks5::ClientConfig Config;
+            Config.EnableAuth = true;
+            Config.Username = "alice";
+            Config.Password = CorrectPassword ? "Secret" : "wrong";
+            auto Connected = co_await Socks5::Connect(Socks5::ConnectParameters{
+                Client, Config, MakeAddress(Socks5::AddressType::Ipv4, "127.0.0.1", 80)});
+            EXPECT_EQ(static_cast<bool>(Connected), CorrectPassword);
+            if (Connected && *Connected)
+                (void)(*Connected)->Close();
+            if (!Connected && !CorrectPassword)
+                EXPECT_EQ(Connected.error().Code, Prism::Fault::Code::AuthFailed);
+        }
+        catch (...)
+        {
+            ParentFailure = std::current_exception();
+        }
+        EXPECT_TRUE(co_await CloseAndWait(Client, Server, std::move(ServerTask)));
+        EXPECT_EQ(Auth->Attempts(), 2U);
+        if (ParentFailure)
+            std::rethrow_exception(ParentFailure);
     }
 
     /** @brief 服务端返回错误凭据对应的 BadAuth。 */
@@ -534,6 +607,20 @@ namespace
                                      TestSupport::StreamPairRequest{
                                          std::move(ClientStream),
                                          std::move(ServerStream)}));
+    }
+
+    TEST(Socks5ConnSession, UserPassRetriesTransientAccountBusy)
+    {
+        Net::io_context IoContext;
+        auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
+        RunCoroutine(IoContext, RunBusyAuth({std::move(ClientStream), std::move(ServerStream)}, true));
+    }
+
+    TEST(Socks5ConnSession, UserPassRejectsWrongPasswordAfterAccountBusy)
+    {
+        Net::io_context IoContext;
+        auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
+        RunCoroutine(IoContext, RunBusyAuth({std::move(ClientStream), std::move(ServerStream)}, false));
     }
 
     TEST(Socks5ConnSession, UserPassMalformedVersion)

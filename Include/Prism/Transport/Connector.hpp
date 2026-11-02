@@ -4,10 +4,13 @@
 #include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/Io/Completion.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/system/error_code.hpp>
 #include <array>
 #include <algorithm>
 #include <cstddef>
+#include <memory>
+#include <new>
 #include <span>
 #include <utility>
 namespace Prism::Transport
@@ -16,7 +19,7 @@ namespace Prism::Transport
      * @brief Asio 官方 ABI 的唯一适配层，把 typed 前门转换成 error_code/bytes 完成签名。
      * @details 输入所有权：构造与赋值移交 SharedTransmission 的共享所有权，每个异步操作再把该 shared_ptr
      *          复制进操作帧，因此载体一定保活到 completion；Buffers 序列只借用到该操作 completion——单缓冲
-     *          读直接写入调用方缓冲区，多缓冲读经操作帧自有的 64KiB 栈上 scratch 复制一次，写侧逐缓冲区
+     *          读直接写入调用方缓冲区，多缓冲读经按需申请、最多 64KiB 的暂存区复制一次，写侧逐缓冲区
      *          调用 WriteExact，故整段序列在 completion 前不得改写或释放。Release() 把所有权整体移出。
      *          输出与错误：ABI 完成只带 (error_code, size)，不另建第二份错误事实，只在最终返回处经
      *          Detail::ToAsioFailure 转换；Native 存在时保持原 category/value，无 Native 时把 EOF、取消、
@@ -75,6 +78,29 @@ namespace Prism::Transport
     private:
         template<class Buffers>
         struct Input final { TransmissionPtr Carrier; Buffers Sequence; };
+        /** @brief 只在多缓冲读取时创建暂存区；借用的各目标缓冲由操作持有到完成。 */
+        template <class Buffers>
+        [[nodiscard]] static auto ReadScatter(Input<Buffers> Request, const std::size_t Size)
+            -> Net::awaitable<IoResult>
+        {
+            std::array<std::byte, 1024U> Inline;
+            std::unique_ptr<std::byte[]> Large;
+            const auto Capacity = (std::min)(Size, std::size_t{64U * 1024U});
+            auto* Storage = Inline.data();
+            if (Capacity > Inline.size())
+            {
+                Large.reset(new (std::nothrow) std::byte[Capacity]);
+                if (!Large)
+                    co_return IoResult{0, {Fault::Code::ResourceUnavailable}};
+                Storage = Large.get();
+            }
+            const auto Result = co_await Request.Carrier->ReadSome(std::span(Storage, Capacity));
+            if (Result.Bytes > Capacity)
+                co_return IoResult{0, {Fault::Code::InvalidArgument}};
+            if (Result.Bytes != 0)
+                Net::buffer_copy(Request.Sequence, Net::buffer(Storage, Result.Bytes));
+            co_return Result;
+        }
         struct ReadOperation final
         {
             template<class State, class Buffers>
@@ -97,11 +123,9 @@ namespace Prism::Transport
                 }
                 else
                 {
-                    std::array<std::byte, 64U * 1024U> Scratch;
-                    const auto Capacity = (std::min)(Size, Scratch.size());
-                    Result = co_await Request.Carrier->ReadSome(std::span(Scratch).first(Capacity), Net::deferred);
-                    if (Result.Bytes > Capacity) co_return std::tuple{Detail::ToAsioFailure({Fault::Code::InvalidArgument}), std::size_t{0}};
-                    if (Result.Bytes != 0) Net::buffer_copy(Request.Sequence, Net::buffer(Scratch.data(), Result.Bytes));
+                    auto Executor = Request.Carrier->Executor();
+                    Result = co_await Net::co_spawn(
+                        std::move(Executor), ReadScatter(std::move(Request), Size), Net::deferred);
                 }
                 co_return std::tuple{Detail::ToAsioFailure(Result.Failure), Result.Bytes};
             }

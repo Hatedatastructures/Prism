@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/cancellation_type.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -17,7 +18,6 @@
 #include <expected>
 #include <map>
 #include <memory>
-#include <set>
 #include <span>
 #include <system_error>
 #include <vector>
@@ -30,6 +30,20 @@ namespace Prism::Http2::Detail
 {
 
     class CodecState;
+
+    /** @brief 按流 ID 奇偶合并已关闭流的相邻区间，保留未使用的跳号。 */
+    class ClosedStreamHistory final
+    {
+    public:
+        auto Record(std::uint32_t StreamId) -> void;
+
+        [[nodiscard]] auto Contains(std::uint32_t StreamId) const noexcept -> bool;
+
+        [[nodiscard]] auto RangeCount() const noexcept -> std::size_t;
+
+    private:
+        std::array<std::map<std::uint32_t, std::uint32_t>, 2> Ranges_;
+    };
 
     /**
      * @class StreamController
@@ -46,6 +60,8 @@ namespace Prism::Http2::Detail
             bool RemoteClosed{false};
             std::int64_t SendWindow{DefaultInitialWindow};
             std::uint32_t ReceiveWindow{DefaultInitialWindow};
+            std::size_t OutstandingReceive{0};
+            std::size_t ConsumedReceive{0};
             std::vector<std::byte> RxPending;
             std::vector<std::weak_ptr<Net::steady_timer>> WritableWaiters;
         };
@@ -70,7 +86,17 @@ namespace Prism::Http2::Detail
             const std::size_t RequiredBytes)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        auto ConsumeData(const std::int32_t StreamId, const std::size_t Bytes) -> void;
+        [[nodiscard]] auto WritableBytes(std::int32_t StreamId) const noexcept -> std::size_t;
+
+        auto CloseWrites() -> void;
+
+        auto SetCreditPolicy(ReceiveCreditPolicy Policy) -> void;
+
+        [[nodiscard]] auto CreditPolicy() const noexcept -> ReceiveCreditPolicy { return CreditPolicy_; }
+
+        auto RecordReceived(std::int32_t StreamId, std::size_t Bytes) -> void;
+
+        auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool;
 
         /** @brief 丢弃已关闭流的迟到 DATA，只恢复连接级窗口，不再引用已退休流窗口。 */
         auto ConsumeClosedStreamData(const std::size_t Bytes) -> void;
@@ -101,7 +127,7 @@ namespace Prism::Http2::Detail
         /** @brief 查询已完成或已重置的流；压缩与连接流控仍须继续处理迟到帧。 */
         [[nodiscard]] auto IsClosedStream(const std::int32_t StreamId) const noexcept -> bool
         {
-            return StreamId > 0 && ClosedStreams_.contains(static_cast<std::uint32_t>(StreamId));
+            return StreamId > 0 && ClosedStreams_.Contains(static_cast<std::uint32_t>(StreamId));
         }
 
         [[nodiscard]] auto ValidateIncomingStream(
@@ -133,6 +159,10 @@ namespace Prism::Http2::Detail
         auto WakeConnectionWaiters() -> void;
 
     private:
+        auto RetireStream(std::int32_t StreamId) -> void;
+
+        auto DiscardStream(std::int32_t StreamId) -> void;
+
         [[nodiscard]] auto HasSendWindow(
             const StreamState &State,
             const std::size_t RequiredBytes) const noexcept -> bool;
@@ -163,8 +193,13 @@ namespace Prism::Http2::Detail
         CodecState &Codec_;
         H2Session &Events_;
         std::map<std::int32_t, StreamState> Streams_;
-        std::set<std::uint32_t> ClosedStreams_;
+        std::map<std::int32_t, std::size_t> RetiredReceive_;
+        ClosedStreamHistory ClosedStreams_;
         std::vector<std::weak_ptr<Net::steady_timer>> ConnectionWaiters_;
+        bool WritesClosed_{false};
+        bool ReceiveWindowAdvertised_{false};
+        ReceiveCreditPolicy CreditPolicy_{ReceiveCreditPolicy::Automatic};
+        std::size_t ConsumedConnection_{0};
         std::int32_t NextClientId_{1};
         std::uint32_t LastRxStream_{0};
         std::uint32_t PeerInitialWindow_{DefaultInitialWindow};

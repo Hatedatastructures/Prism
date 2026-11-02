@@ -99,6 +99,7 @@ target_link_libraries(MuxRootCloseTest PRIVATE
 AddPrismTest(Mux/ServiceTest.cpp MuxServiceTest)
 target_sources(MuxServiceTest PRIVATE
     Mux/BootstrapPriorityTest.cpp
+    Mux/RetirementBudgetTest.cpp
     Mux/RootCloseTestSupport.hpp)
 target_link_libraries(MuxServiceTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismStreamContract PrismProtocolsCommon

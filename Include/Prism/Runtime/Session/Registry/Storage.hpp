@@ -19,19 +19,12 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>
+#include <Prism/Runtime/Session/Registry/RecordMap.hpp>
 #include <Prism/Runtime/Session/Control.hpp>
 #include <Prism/Runtime/Session/Registry/Model.hpp>
 
 namespace Prism::Runtime::Detail
 {
-
-    struct SessionRegistryRecord final
-    {
-        SessionInfo Info;
-        std::shared_ptr<SessionRegistryEntry> Entry;
-    };
-
-    using SessionRegistryRecordMap = std::map<std::uint64_t, SessionRegistryRecord>;
 
     struct AccountRuntimeKey final
     {
@@ -105,6 +98,9 @@ namespace Prism::Runtime::Detail
             -> std::expected<void, Prism::Fault::Failure>;
         static auto RetireRecord(const std::shared_ptr<SessionRegistryEntry> &Entry) noexcept
             -> bool;
+        /** @brief 退休回执后尝试移除同一 entry；分配失败保留逻辑删除事实。 */
+        static auto EraseRetired(const std::shared_ptr<SessionRegistryState> &StateValue,
+            std::uint64_t Id, const std::shared_ptr<SessionRegistryEntry> &Entry) noexcept -> void;
 
         [[nodiscard]] static auto AccountRegistrationDenied(
             const std::shared_ptr<SessionRegistryState> &StateValue,

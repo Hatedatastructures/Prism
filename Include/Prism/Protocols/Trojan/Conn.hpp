@@ -32,6 +32,7 @@
 #include <vector>
 
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
@@ -317,8 +318,22 @@ namespace Prism::Trojan
                     .Identity = {},
                     .Credential = Prism::Account::CredentialView::Token(CredentialValue),
                     .Rate = {}});
+                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                {
+                    auto Retry = [Owner = AuthOwner_, Credential = std::string(CredentialValue)]()
+                        -> Prism::AuthenticationResult
+                    {
+                        return Owner->Authenticate(Prism::AuthenticationRequest{
+                            .Credential = Prism::Account::CredentialView::Token(Credential)});
+                    };
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
+                        std::move(Retry), AuthenticationResult.error());
+                }
                 if (!AuthenticationResult)
                 {
+                    if (AuthenticationResult.error().Code == Prism::Fault::Code::Canceled ||
+                        Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                        co_return std::unexpected(AuthenticationResult.error());
                     co_return std::unexpected(
                         Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
                 }

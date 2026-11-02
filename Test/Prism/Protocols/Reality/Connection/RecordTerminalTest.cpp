@@ -58,6 +58,11 @@ namespace
             return CloseCount_;
         }
 
+        [[nodiscard]] auto Writes() const noexcept -> const std::vector<std::vector<std::byte>> &
+        {
+            return Writes_;
+        }
+
         [[nodiscard]] auto Executor() const -> ExecutorType override
         {
             return Executor_;
@@ -86,6 +91,7 @@ namespace
 
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
         {
+            Writes_.emplace_back(Buffer.begin(), Buffer.end());
             Prism::Transmission::PostResult(
                 Executor_, std::move(Handler), {Buffer.size(), {}});
         }
@@ -113,6 +119,7 @@ namespace
         std::size_t Offset_{0};
         std::size_t ReadCount_{0};
         std::size_t CloseCount_{0};
+        std::vector<std::vector<std::byte>> Writes_;
     };
 
     struct ReadObservation final
@@ -245,6 +252,62 @@ namespace
         EXPECT_EQ(Observation.Failure.Code, Expected.Code);
         EXPECT_EQ(Observation.Failure.Native, Expected.Native);
     }
+
+    struct WriteOutcome final
+    {
+        Prism::IoResult First;
+        Prism::IoResult Second;
+        bool Drained{false};
+    };
+
+    auto RunRecordWrites(std::shared_ptr<Detail::TlsRecordStream> Stream,
+                         std::span<const std::byte> Payload, WriteOutcome &Outcome)
+        -> Net::awaitable<void>
+    {
+        Outcome.First = co_await Stream->WriteSome(Payload);
+        if (!Outcome.First.Failure.Failed() && Outcome.First.Bytes < Payload.size())
+            Outcome.Second = co_await Stream->WriteSome(Payload.subspan(Outcome.First.Bytes));
+        const auto Closed = Stream->Close();
+        const auto Drained = co_await Stream->Activity()->Drain();
+        Outcome.Drained = static_cast<bool>(Closed) && static_cast<bool>(Drained);
+    }
+}
+
+TEST(RealityRecordTerminal, LargeWriteUsesBoundedTlsRecordsAndPreservesBytes)
+{
+    Net::io_context Context;
+    auto Inner = std::make_shared<ScriptedRecordTransmission>(
+        Context.get_executor(), std::vector<std::byte>{}, Prism::Fault::Failure{});
+    const auto Keys = MakeKeys();
+    auto Stream = std::make_shared<Detail::TlsRecordStream>(Inner, Keys);
+    std::vector<std::byte> Payload(16U * 1024U + 37U, std::byte{0x42});
+    WriteOutcome Outcome;
+    std::exception_ptr Exception;
+    Net::co_spawn(Context, RunRecordWrites(Stream, Payload, Outcome),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Context.run();
+    ASSERT_FALSE(Exception);
+    ASSERT_TRUE(Outcome.Drained);
+    ASSERT_FALSE(Outcome.First.Failure.Failed());
+    ASSERT_FALSE(Outcome.Second.Failure.Failed());
+    EXPECT_EQ(Outcome.First.Bytes, 16U * 1024U);
+    EXPECT_EQ(Outcome.Second.Bytes, 37U);
+    ASSERT_EQ(Inner->Writes().size(), 2U);
+    std::vector<std::uint8_t> Plain;
+    for (std::size_t Index = 0; Index < Inner->Writes().size(); ++Index)
+    {
+        const auto Wire = std::span(Inner->Writes()[Index]);
+        const auto Bytes = std::span(reinterpret_cast<const std::uint8_t *>(Wire.data()), Wire.size());
+        const auto [Error, Decoded] = Detail::DecryptTlsRecord({
+            Bytes, Keys.ServerApplicationKey, Keys.ServerApplicationIv, Index});
+        ASSERT_EQ(Error, Prism::Error::None);
+        EXPECT_EQ(Decoded.ContentType, 0x17);
+        ASSERT_LE(Decoded.Data.size(), 16U * 1024U);
+        Plain.insert(Plain.end(), Decoded.Data.begin(), Decoded.Data.end());
+    }
+    EXPECT_TRUE(std::equal(Plain.begin(), Plain.end(),
+        reinterpret_cast<const std::uint8_t *>(Payload.data()),
+        reinterpret_cast<const std::uint8_t *>(Payload.data()) + Payload.size()));
 }
 
 TEST(RealityRecordTerminal, CompleteRecordPrecedesEof)

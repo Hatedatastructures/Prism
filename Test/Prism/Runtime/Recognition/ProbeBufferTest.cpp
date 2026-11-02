@@ -674,4 +674,25 @@ namespace
         EXPECT_EQ(Buffer.Size(), Prefix.size());
     }
 
+    TEST(ProbeBufferTest, LargeBudgetGrowsOnDemandAndKeepsEarlierSnapshots)
+    {
+        ProbeBuffer Buffer(ProbeBuffer::MaxSupportedBytes, MakeProbeBufferBytePool());
+        const auto Empty = Buffer.Snapshot();
+        ASSERT_NE(Empty.Storage, nullptr);
+        EXPECT_LE(Empty.Storage->capacity(), 4096U);
+
+        const std::vector<std::byte> Prefix(512, std::byte{0x42});
+        ASSERT_TRUE(Buffer.Seed(Prefix));
+        const auto Earlier = Buffer.Snapshot();
+        ASSERT_NE(Earlier.Storage, nullptr);
+        EXPECT_LE(Earlier.Storage->capacity(), 4096U);
+
+        const std::vector<std::byte> More(8192, std::byte{0x17});
+        ASSERT_TRUE(Buffer.Seed(More));
+        EXPECT_EQ(Earlier.Data().size(), Prefix.size());
+        EXPECT_TRUE(std::equal(Earlier.Data().begin(), Earlier.Data().end(), Prefix.begin()));
+        EXPECT_EQ(Buffer.Size(), Prefix.size() + More.size());
+        EXPECT_EQ(Buffer.Data().back(), std::byte{0x17});
+    }
+
 } // namespace

@@ -49,7 +49,7 @@ namespace Prism::Shadowsocks2022
      * @details 该类只保留正式协议 API 和 owner 之间的委托。底层传输所有权、
      *          PSK、认证租约及会话缓冲由 ConnSession 持有。
      */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::Transmission
     {
     public:

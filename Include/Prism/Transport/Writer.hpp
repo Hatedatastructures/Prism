@@ -62,13 +62,14 @@ namespace Prism::Transport
         using ReturnSignal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
         struct Slot final
         {
-            std::atomic<bool> Used{false}, Ready{false}, Completed{false}, NativeActive{false};
+            explicit Slot(Net::any_io_executor Executor) : Returned(std::move(Executor), 1) {}
+            std::atomic<bool> Ready{false}, Completed{false}, NativeActive{false};
             std::atomic<std::uint64_t> Ticket{0};
             std::span<const std::byte> Input;
             std::optional<Memory::OwnedBytes> Chunk;
             std::size_t Total{0}, Offset{0};
             Completion Handler;
-            std::unique_ptr<ReturnSignal> Returned;
+            ReturnSignal Returned;
             Net::cancellation_signal Cancel;
             bool Canceled{false}, Entered{false};
         };
@@ -169,6 +170,7 @@ namespace Prism::Transport
         struct State final : Prism::Executor::ClosingResource, Prism::Contract::CarrierActivity, std::enable_shared_from_this<State>
         {
             State(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Port);
+            ~State() override;
             std::shared_ptr<Memory::BytePool> Bytes;
             std::shared_ptr<WriteDriver> Driver;
             std::shared_ptr<Prism::Executor::ContextOwner> Context;
@@ -180,7 +182,9 @@ namespace Prism::Transport
             ReturnSignal CloseReturned;
             /** @brief 返回通知晚于用户完成，只使用State拥有的独立标准分配材料。 */
             std::allocator<std::byte> CleanupMemory;
-            std::array<Slot, Capacity + 1> Slots;
+            /** @brief 使用权保护延迟创建；详情发布后保留至 State 析构。 */
+            std::array<std::atomic<bool>, Capacity + 1> SlotUsed{};
+            std::array<std::atomic<Slot*>, Capacity + 1> Slots{};
             std::atomic<std::uint64_t> NextTicket{1};
             std::atomic<bool> Sealed{false}, Closing{false}, Blocked{false};
             std::optional<std::size_t> Active;
@@ -188,6 +192,8 @@ namespace Prism::Transport
             std::atomic<bool> CloseEntered{false};
             std::atomic<bool> CloseIssued{false}, CloseConfirmed{false};
             Fault::FailureState RetainedFailure;
+            [[nodiscard]] auto FindSlot(std::size_t Index) const noexcept -> Slot*;
+            [[nodiscard]] auto EnsureSlot(std::size_t Index) noexcept -> Slot*;
             auto Fail(Fault::Failure Error = {Fault::Code::Blocked}) noexcept -> void;
             [[nodiscard]] auto PostWake(WakeKind Kind) -> ControlResult;
             auto Notify() -> void;
@@ -213,7 +219,7 @@ namespace Prism::Transport
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
         };
     public:
-        /** @brief 冷构造且显式注入真实共享池；不创建全局池或在热路径扩容。 */
+        /** @brief 显式注入共享池；普通写入槽按需构造，关闭槽始终预留。 */
         Writer(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Driver);
         /** @brief 大输入借用到completion，已交付字节在错误时保留；每请求只占一个64KiB块。 */
         auto Write(std::span<const std::byte> Input, Completion Handler) -> void;

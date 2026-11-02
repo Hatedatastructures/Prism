@@ -1,6 +1,7 @@
 /** @file IngressFactory.cpp @brief AnyTLS admission 与 session 发布实现。 */
 #include <Prism/Protocols/Anytls/IngressFactory.hpp>
 
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/Retirement.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/Session.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/State.hpp>
@@ -133,11 +134,21 @@ namespace Prism::Anytls
                 Prism::Account::Credential::Password(Options_.Configuration.Password);
             auto Auth = Options_.Authenticator->Authenticate(
                 Prism::AuthenticationRequest{.Credential = Credential.View()});
+            if (!Auth && Prism::Account::IsAuthenticationBusy(Auth.error()))
+            {
+                auto Retry = [Owner = Options_.Authenticator, Password = Options_.Configuration.Password]()
+                    -> Prism::AuthenticationResult
+                {
+                    const auto Value = Prism::Account::Credential::Password(Password);
+                    return Owner->Authenticate(Prism::AuthenticationRequest{.Credential = Value.View()});
+                };
+                Auth = co_await Prism::Account::RetryAuthentication(std::move(Retry), Auth.error());
+            }
             if (!Auth)
             {
                 Retirement->RetainForRetry();
                 const auto Failure = co_await Detail::RetireWithFailure(
-                    Retirement, Prism::Fault::Failure{Prism::Fault::Code::AuthFailed});
+                    Retirement, Auth.error());
                 co_return std::unexpected(Failure);
             }
             Plane.AccountId = Auth->AccountId();

@@ -12,6 +12,7 @@ target_link_libraries(VmessConnErrorMatrix PRIVATE PrismAccount PrismFoundation 
     PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolVmess)
 target_sources(VmessConnErrorMatrix PRIVATE Connection/SessionSupport.hpp)
 AddPrismTest(Connection/TerminalReadTest.cpp VmessConnTerminalReadTest)
+target_sources(VmessConnTerminalReadTest PRIVATE Connection/TerminalWriteTest.cpp Connection/MemoryTest.cpp)
 target_link_libraries(VmessConnTerminalReadTest PRIVATE
     PrismAccount
     PrismFoundation

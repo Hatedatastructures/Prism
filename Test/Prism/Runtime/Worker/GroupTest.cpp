@@ -123,31 +123,33 @@ namespace
         }
     };
 
-    /** @brief 找到会被 affinity balancer 稳定映射到目标 worker 的回环源地址。 */
-    [[nodiscard]] auto LocalAddressForWorker(
-        const Prism::Runtime::AffinityBalancer &Balancer,
-        const WorkerId Id) -> std::optional<Net::ip::address_v4>
+    /** @brief 从同一回环地址绑定映射到目标 worker 的真实来源端口。 */
+    [[nodiscard]] auto BindForWorker(Tcp::socket &Socket, const WorkerId Id) -> bool
     {
-        for (unsigned int Host = 1; Host < 255; ++Host)
+        const Prism::Runtime::AffinityBalancer Balancer(2);
+        boost::system::error_code Error;
+        for (std::size_t Attempt = 0; Attempt < 256; ++Attempt)
         {
-            const auto Text = std::string("127.0.0.") + std::to_string(Host);
-            const auto Address = Net::ip::make_address_v4(Text);
-            if (Balancer.Select(Address.to_string()) + 1U == Id.Value()) return Address;
+            Socket.open(Tcp::v4(), Error);
+            if (Error) return false;
+            Socket.bind(Tcp::endpoint(Net::ip::address_v4::loopback(), 0), Error);
+            if (Error) return false;
+            const auto Local = Socket.local_endpoint(Error);
+            if (Error) return false;
+            const auto Key = Local.address().to_string() + ":" + std::to_string(Local.port());
+            if (Balancer.Select(Key) + 1U == Id.Value()) return true;
+            Socket.close(Error);
+            if (Error) return false;
         }
-        return {};
+        return false;
     }
 
-    /** @brief 绑定指定回环源地址后连接 listener。 */
-    [[nodiscard]] auto ConnectFromAddress(
-        Tcp::socket &Socket,
-        const Net::ip::address_v4 LocalAddress,
-        const Tcp::endpoint Remote) -> Net::awaitable<bool>
+    /** @brief 按实际来源端点选定 worker 后连接 listener。 */
+    [[nodiscard]] auto ConnectForWorker(
+        Tcp::socket &Socket, const Tcp::endpoint Remote, const WorkerId Id) -> Net::awaitable<bool>
     {
+        if (!BindForWorker(Socket, Id)) co_return false;
         boost::system::error_code Error;
-        Socket.open(Tcp::v4(), Error);
-        if (Error) co_return false;
-        Socket.bind(Tcp::endpoint(LocalAddress, 0), Error);
-        if (Error) co_return false;
         co_await Socket.async_connect(Remote, Net::redirect_error(Net::use_awaitable, Error));
         co_return !Error;
     }
@@ -202,8 +204,6 @@ namespace
         std::shared_ptr<WorkerDrainEchoState> State;
         std::shared_ptr<SessionIdentityEvents> EchoStopped;
         std::shared_ptr<Tcp::socket> Worker1Client;
-        std::optional<Net::ip::address_v4> Worker1Address;
-        std::optional<Net::ip::address_v4> Worker2Address;
         std::string Payload;
         std::expected<void, Prism::Fault::Failure> Drain{
             std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
@@ -233,7 +233,6 @@ namespace
         const std::function<void(Prism::Fault::Code)> &OnFailure;
         std::shared_ptr<SessionIdentityEvents> DrainCompleted;
         WorkerId Worker{1};
-        Net::ip::address_v4 WorkerAddress;
         std::optional<Prism::Runtime::Detail::PreparedListenerAdmission> Prepared;
         std::expected<void, Prism::Fault::Failure> Drain{
             std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
@@ -257,9 +256,8 @@ namespace
     auto RunWorkerAdmissionReceiptProbe(WorkerAdmissionReceiptProbe &Probe)
         -> Net::awaitable<void>
     {
-        const auto Connected = co_await ConnectFromAddress(
-            Probe.Client, Probe.WorkerAddress,
-            Probe.Acceptor.local_endpoint());
+        const auto Connected = co_await ConnectForWorker(
+            Probe.Client, Probe.Acceptor.local_endpoint(), Probe.Worker);
         if (!Connected) co_return;
         boost::system::error_code AcceptError;
         auto Accepted = co_await Probe.Acceptor.async_accept(
@@ -323,8 +321,7 @@ namespace
                                 const Tcp::endpoint Endpoint) -> Net::awaitable<void>
     {
         Probe.Worker1Client = std::make_shared<Tcp::socket>(Probe.Io);
-        const auto Connected = co_await ConnectFromAddress(
-            *Probe.Worker1Client, *Probe.Worker1Address, Endpoint);
+        const auto Connected = co_await ConnectForWorker(*Probe.Worker1Client, Endpoint, WorkerId{1});
         if (!Connected) co_return;
         boost::system::error_code WriteError;
         co_await Net::async_write(*Probe.Worker1Client, Net::buffer(Probe.Payload),
@@ -372,8 +369,7 @@ namespace
                             const Tcp::endpoint Endpoint) -> Net::awaitable<void>
     {
         Tcp::socket Client(Probe.Io);
-        const auto Connected = co_await ConnectFromAddress(
-            Client, *Probe.Worker1Address, Endpoint);
+        const auto Connected = co_await ConnectForWorker(Client, Endpoint, WorkerId{1});
         if (!Connected)
         {
             Probe.Worker1Rejected = true;
@@ -398,8 +394,7 @@ namespace
                              const Tcp::endpoint Endpoint) -> Net::awaitable<void>
     {
         Tcp::socket Client(Probe.Io);
-        const auto Connected = co_await ConnectFromAddress(
-            Client, *Probe.Worker2Address, Endpoint);
+        const auto Connected = co_await ConnectForWorker(Client, Endpoint, WorkerId{2});
         if (!Connected) co_return;
         boost::system::error_code WriteError;
         co_await Net::async_write(Client, Net::buffer(Probe.Payload),
@@ -416,7 +411,7 @@ namespace
         const auto Start = co_await Probe.Listener.Start(
             Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
         Probe.ListenerStarted = Start == Prism::Fault::Code::Success;
-        if (Probe.ListenerStarted && Probe.Worker1Address && Probe.Worker2Address)
+        if (Probe.ListenerStarted)
         {
             const auto Endpoint = Probe.Listener.LocalEndpoint();
             co_await RunWorker1SessionDrain(Probe, Endpoint);
@@ -469,7 +464,7 @@ namespace
         EXPECT_TRUE(OnExecutor);
     }
 
-    TEST(WorkerGroup, PropagatesBytePoolOptionsToProcessAndAllWorkers)
+    TEST(WorkerGroup, RuntimeBytePoolIsSharedAcrossProcessAndWorkers)
     {
         Process::Options Options;
         Options.Id = ProcessId{31};
@@ -477,22 +472,59 @@ namespace
         Options.WorkerCount = 2;
         Options.Bytes = Prism::Memory::BytePoolOptions{
             .BlockSize = 64U,
-            .BlockCount = 8U,
+            .BlockCount = 4U,
             .InitialBlockCount = 2U,
             .GrowthBlockCount = 2U};
         Process ProcessValue(Options);
 
-        const auto ProcessSnapshot = ProcessValue.Resources().Bytes->Snapshot();
-        EXPECT_EQ(ProcessSnapshot.CapacityBytes, 128U);
-        EXPECT_EQ(ProcessSnapshot.LimitBytes, 512U);
+        const auto ProcessBytes = ProcessValue.Resources().Bytes;
+        auto ProcessSnapshot = ProcessValue.Resources().Bytes->Snapshot();
+        EXPECT_EQ(ProcessSnapshot.CapacityBytes, 0U);
+        EXPECT_EQ(ProcessSnapshot.LimitBytes, 256U);
+        auto *Worker1 = ProcessValue.Workers().Find(WorkerId{1});
+        auto *Worker2 = ProcessValue.Workers().Find(WorkerId{2});
+        ASSERT_NE(Worker1, nullptr);
+        ASSERT_NE(Worker2, nullptr);
+        const auto Worker1Bytes = Worker1->Resources().Bytes;
+        const auto Worker2Bytes = Worker2->Resources().Bytes;
+        EXPECT_EQ(Worker1Bytes, ProcessBytes);
+        EXPECT_EQ(Worker2Bytes, ProcessBytes);
         for (std::uint64_t Index = 1; Index <= Options.WorkerCount; ++Index)
         {
             auto *WorkerValue = ProcessValue.Workers().Find(WorkerId{Index});
             ASSERT_NE(WorkerValue, nullptr);
             const auto WorkerSnapshot = WorkerValue->Resources().Bytes->Snapshot();
-            EXPECT_EQ(WorkerSnapshot.CapacityBytes, 128U);
-            EXPECT_EQ(WorkerSnapshot.LimitBytes, 512U);
+            EXPECT_EQ(WorkerSnapshot.CapacityBytes, 0U);
+            EXPECT_EQ(WorkerSnapshot.LimitBytes, 256U);
         }
+
+        auto Worker1Lease = Worker1->Resources().Bytes->TryAcquire(1U);
+        ASSERT_TRUE(Worker1Lease);
+        auto Worker1Snapshot = Worker1->Resources().Bytes->Snapshot();
+        auto Worker2Snapshot = Worker2->Resources().Bytes->Snapshot();
+        ProcessSnapshot = ProcessValue.Resources().Bytes->Snapshot();
+        EXPECT_EQ(Worker1Snapshot.CapacityBytes, 128U);
+        EXPECT_EQ(Worker1Snapshot.GrowthCount, 1U);
+        EXPECT_EQ(Worker2Snapshot.CapacityBytes, 128U);
+        EXPECT_EQ(ProcessSnapshot.CapacityBytes, 128U);
+        auto Worker2Lease = Worker2Bytes->TryAcquire(1U);
+        ASSERT_TRUE(Worker2Lease);
+        auto ProcessLease = ProcessBytes->TryAcquire(1U);
+        ASSERT_TRUE(ProcessLease);
+        auto FinalWorkerLease = Worker1Bytes->TryAcquire(1U);
+        ASSERT_TRUE(FinalWorkerLease);
+        const auto Exhausted = Worker2Bytes->TryAcquire(1U);
+        ASSERT_FALSE(Exhausted);
+        EXPECT_EQ(Exhausted.error().Code, Prism::Fault::Code::ResourceUnavailable);
+
+        Worker1Snapshot = Worker1Bytes->Snapshot();
+        Worker2Snapshot = Worker2Bytes->Snapshot();
+        ProcessSnapshot = ProcessBytes->Snapshot();
+        EXPECT_EQ(Worker1Snapshot.CapacityBytes, 256U);
+        EXPECT_EQ(Worker2Snapshot.CapacityBytes, 256U);
+        EXPECT_EQ(ProcessSnapshot.CapacityBytes, 256U);
+        EXPECT_EQ(ProcessSnapshot.UsedBytes, 256U);
+        EXPECT_EQ(ProcessSnapshot.GrowthCount, 2U);
     }
 
     TEST(WorkerGroup, DrainsOneWorkerWhileAnotherWorkerContinuesEchoing)
@@ -523,15 +555,9 @@ namespace
         ListenerOptions.Factory = WorkerDrainSessionFactory{State, &ProcessValue.Workers()};
         auto Listener = std::make_shared<Prism::Runtime::TcpListener>(
             std::move(ListenerOptions));
-        const Prism::Runtime::AffinityBalancer Balancer(2);
-        const auto Worker1Address = LocalAddressForWorker(Balancer, WorkerId{1});
-        const auto Worker2Address = LocalAddressForWorker(Balancer, WorkerId{2});
-        ASSERT_TRUE(Worker1Address);
-        ASSERT_TRUE(Worker2Address);
-
         WorkerDrainEchoProbe Probe{
             ProcessValue, *Listener, Io, EchoAcceptor, State, EchoStopped,
-            {}, Worker1Address, Worker2Address, "worker-drain-echo"};
+            {}, "worker-drain-echo"};
         RunCoro(Io, RunWorkerDrainEchoProbe(Probe));
 
         EXPECT_TRUE(Probe.ListenerStarted);
@@ -568,14 +594,12 @@ namespace
         auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
             0, Io.get_executor());
         Prism::Runtime::AffinityBalancer Balancer(2);
-        const auto WorkerAddress = LocalAddressForWorker(Balancer, WorkerId{1});
-        ASSERT_TRUE(WorkerAddress);
         const std::function<void(Prism::Fault::Code)> OnFailure =
             [](Prism::Fault::Code) {};
         auto DrainCompleted = std::make_shared<SessionIdentityEvents>(Io.get_executor(), 1U);
         WorkerAdmissionReceiptProbe Probe{
             ProcessValue, Io, Acceptor, Client, Quota, Balancer, Options.Publication, OnFailure,
-            DrainCompleted, WorkerId{1}, *WorkerAddress};
+            DrainCompleted, WorkerId{1}};
 
         RunCoro(Io, RunWorkerAdmissionReceiptProbe(Probe));
 

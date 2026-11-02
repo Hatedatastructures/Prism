@@ -1,6 +1,6 @@
 # Prism Web 质量约束
 
-制定日期：2026-10-22。依据：用户要求前端与后端同等严谨，并以提供的 Visitly 界面作为视觉方向。
+制定日期：2026-10-22；设计基准更新于 2026-11-01。依据：用户要求前端与后端同等严谨，并批准浅灰白画布、蓝色强调、按任务组织全部 11 个路由的重设计。当前视觉合同见 [DESIGN.md](DESIGN.md)，先前外部参考不覆盖本次批准方案。
 
 ## 使用任务与视觉原则
 
@@ -23,7 +23,8 @@
 | 图形和控件 | 关键曲线、控件边界、焦点至少 3:1；不以颜色作为唯一提示 | Palette 约束、线型与焦点浏览器验证 |
 | 可访问性 | WCAG 2 A/AA、2.1 AA、2.2 AA 所选规则零可检测违规；不使用 exclude/disable 掩盖问题 | `npm run test:a11y`；11 路由、浅深色、搜索框、手机导航、配置错误态 |
 | 浏览器行为 | 桌面和手机场景全部通过，页面无 JS 错误、无横向整页溢出 | `npm run test:e2e -- --project=edge-1440 --project=edge-390` |
-| 中间宽度 | 768、1280、1920、2265 像素不回归；详情宽度足够、行不互相遮挡 | `npm run test:e2e -- --project=edge-768 --project=edge-1280 --project=edge-1920 --project=edge-2265 --grep '所有工作区可渲染|概览按运行、代理资源、诊断任务分区|账户详情保持可读宽度'` |
+| 中间宽度 | 768、1280、1920、2265 像素不回归；详情宽度足够、行不互相遮挡 | `npm run test:e2e -- --project=edge-768 --project=edge-1280 --project=edge-1920 --project=edge-2265 --grep '所有工作区可渲染|概览呈现运行读数|账户详情保持可读宽度'` |
+| 断点 | 767/768、1023/1024、1279/1280 像素分别验证导航、目录切换和主从排列；切换时保留选择和草稿 | `npm run test:e2e -- e2e/RedesignBreakpoints.spec.ts --project=edge-1440` |
 | 交互 | 键盘可操作，焦点可见且能恢复；减少动态效果实际生效 | WorkspaceInteractions 与人工键盘检查 |
 | 依赖 | 锁文件与声明一致，无高危及严重的已知依赖通告 | `npm ls --depth=0` 与 `npm audit --audit-level=high` |
 

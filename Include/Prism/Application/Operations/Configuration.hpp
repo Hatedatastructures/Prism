@@ -62,7 +62,6 @@ namespace Prism::Application::OperationsConfiguration
         std::vector<ProtocolReference> Protocols;
         std::vector<Prism::Contract::CarrierConfiguration> Carriers;
         std::vector<Prism::Contract::ProtocolBindingConfiguration> ProtocolBindings;
-        Configuration::RecognitionConfiguration Recognition{};
         std::vector<Configuration::AccountGroupConfiguration> AccountGroups;
         std::vector<AccountReference> Accounts;
         std::vector<Configuration::RouteConfiguration> Routes;
@@ -147,7 +146,6 @@ struct glz::meta<Prism::Application::OperationsConfiguration::PublicConfiguratio
         "Protocols", &T::Protocols,
         "Carriers", &T::Carriers,
         "ProtocolBindings", &T::ProtocolBindings,
-        "Recognition", &T::Recognition,
         "AccountGroups", &T::AccountGroups,
         "Accounts", &T::Accounts,
         "Routes", &T::Routes,

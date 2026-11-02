@@ -22,6 +22,11 @@ namespace Prism::Runtime
     {
         auto Count = Value.WorkerCount;
         if (Count == 0) Count = 1;
+        auto SharedBytes = std::move(Value.SharedBytes);
+        if (!SharedBytes)
+        {
+            SharedBytes = std::make_shared<Prism::Memory::BytePool>(Value.Bytes);
+        }
         Workers_.reserve(Count);
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
@@ -32,7 +37,8 @@ namespace Prism::Runtime
                 Value.MailboxCapacity,
                 Value.Dns,
                 Publication_,
-                Value.Bytes}));
+                Value.Bytes,
+                SharedBytes}));
         }
     }
 
@@ -82,6 +88,13 @@ namespace Prism::Runtime
     auto WorkerGroup::Size() const noexcept -> std::size_t
     {
         return Workers_.size();
+    }
+
+    auto WorkerGroup::RequestReclaimIdle() const -> void
+    {
+        if (Stopping_.load(std::memory_order_acquire)) return;
+        for (const auto &WorkerValue : Workers_)
+            WorkerValue->RequestReclaimIdle();
     }
 
     auto WorkerGroup::Find(const Prism::WorkerId Id) noexcept -> Worker *

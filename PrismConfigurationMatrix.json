@@ -9,15 +9,18 @@
     "Tcp": [
       {
         "Id": "tcp-matrix",
-        "Address": "127.0.0.1",
+        "Address": "192.168.3.44",
         "Port": 18080,
-        "Timeout": 5000
+        "Timeout": 5000,
+        "Recognition": {
+          "Mode": "MixedTrial"
+        }
       }
     ],
     "Udp": [
       {
         "Id": "udp-matrix",
-        "Address": "127.0.0.1",
+        "Address": "192.168.3.44",
         "Port": 18080,
         "Timeout": 5000
       }
@@ -25,7 +28,7 @@
     "Quic": [
       {
         "Id": "quic-matrix",
-        "Address": "127.0.0.1",
+        "Address": "192.168.3.44",
         "Port": 18080,
         "Timeout": 5000
       }

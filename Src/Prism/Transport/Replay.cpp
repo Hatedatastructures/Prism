@@ -119,6 +119,11 @@ namespace Prism::Transport
             const auto Count = (std::min)(Buffer.size(), Cache_.Size() - Offset_);
             std::memcpy(Buffer.data(), Cache_.Bytes().data() + Offset_, Count);
             Offset_ += Count;
+            if (Committed_ && Offset_ == Cache_.Size())
+            {
+                Cache_.Release();
+                Offset_ = 0;
+            }
             Prism::Transmission::PostResult(Executor(), std::move(Handler), {Count, {}});
             return;
         }

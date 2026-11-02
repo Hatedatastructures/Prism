@@ -21,13 +21,12 @@ namespace
     using Cid = std::array<std::byte, 4>;
 
     [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U,
-        const std::size_t MaxPacketsPerConnection = 65536U)
+        const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections, MaxPacketsPerConnection});
+                MaxConnections});
         return {std::move(Budget), {}, {}};
     }
 
@@ -60,7 +59,7 @@ namespace
     TEST(QuicPacketGatewayLifecycle, PacketCounterDoesNotImplyProtocolHealth)
     {
         std::size_t CallbackCount = 0;
-        auto Options = MakeGatewayOptions(4U, 4U);
+        auto Options = MakeGatewayOptions(4U);
         Options.OnPacket = [&CallbackCount](const Prism::Boundary::BoundaryPacket &) { ++CallbackCount; };
         Prism::Boundary::QuicPacketGateway Gateway(std::move(Options));
         Gateway.MarkSocketReady();
@@ -88,7 +87,7 @@ namespace
 
     TEST(QuicPacketGatewayLifecycle, UnknownCidDoesNotCreateConnectionOrConsumeCapacity)
     {
-        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U, 4U));
+        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U));
         const auto UnknownCid = MakeCid(9);
 
         Prism::Boundary::BoundaryPacket UnknownPacket;

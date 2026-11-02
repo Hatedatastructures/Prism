@@ -64,6 +64,7 @@ namespace Prism::Application::Startup::ProcessServices
         Runtime->Services = std::make_shared<Prism::Runtime::SessionServices>();
         Runtime->Services->ProcessContext = Runtime->RootContext;
         Runtime->Services->Bytes = Runtime->Process->Resources().Bytes;
+        Shutdown::ArmMemoryMaintenance(Runtime);
         const auto& Statistics = Runtime->Generation->Configuration().Statistics;
         if (Statistics.Enabled)
         {

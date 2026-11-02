@@ -413,6 +413,73 @@ TEST(CarrierActivityReceipt, OperationsDrainedActivityWaitsForOperationsAndRetir
     EXPECT_TRUE(Activity->IsRetired());
 }
 
+/** @brief 数据槽全部使用后仍可关闭，真实退栈后可再次使用全部数据槽。 */
+TEST(CarrierActivityReceipt, DataSlotsReuseAfterRetirementAndKeepControlCapacity)
+{
+    Net::io_context Io;
+    using ActivityType = Prism::Transport::Detail::IoActivity;
+    auto Activity = std::make_shared<ActivityType>(Io.get_executor(),
+        ActivityType::RetirementPolicy::OperationsDrained);
+    auto Carrier = std::make_shared<int>(1);
+    for (int Round = 0; Round < 2; ++Round)
+    {
+        {
+            std::vector<ActivityType::Operation> Operations;
+            Operations.reserve(64);
+            for (std::size_t Index = 0; Index < 64; ++Index)
+            {
+                auto Acquired = Activity->TryAcquire(Carrier);
+                ASSERT_TRUE(Acquired);
+                Operations.push_back(std::move(*Acquired));
+            }
+            const auto Full = Activity->TryAcquire(Carrier);
+            ASSERT_FALSE(Full);
+            EXPECT_EQ(Full.error().Code, Prism::Fault::Code::ResourceUnavailable);
+            auto Control = Activity->TryAcquireControl(Carrier);
+            ASSERT_TRUE(Control);
+            Control->Returned();
+            for (auto &Operation : Operations) Operation.Returned();
+        }
+        Io.run();
+        Io.restart();
+    }
+    Activity->Seal();
+    EXPECT_TRUE(Drain(Io, Activity));
+    EXPECT_TRUE(Activity->IsRetired());
+}
+
+/** @brief 普通控制槽满载时最终关闭仍拥有独立预约，所有回执真实退栈后可以退休。 */
+TEST(CarrierActivityReceipt, CloseReservationSurvivesFullControlCapacity)
+{
+    Net::io_context Io;
+    using ActivityType = Prism::Transport::Detail::IoActivity;
+    auto Activity = std::make_shared<ActivityType>(Io.get_executor(),
+        ActivityType::RetirementPolicy::OperationsDrained);
+    auto Carrier = std::make_shared<int>(1);
+    {
+        std::vector<ActivityType::Operation> Operations;
+        Operations.reserve(65);
+        for (std::size_t Index = 0; Index < 65; ++Index)
+        {
+            auto Acquired = Activity->TryAcquireControl(Carrier);
+            ASSERT_TRUE(Acquired);
+            Operations.push_back(std::move(*Acquired));
+        }
+        const auto Full = Activity->TryAcquireControl(Carrier);
+        ASSERT_FALSE(Full);
+        EXPECT_EQ(Full.error().Code, Prism::Fault::Code::ResourceUnavailable);
+        auto Close = Activity->TryAcquireCloseControl(Carrier);
+        ASSERT_TRUE(Close);
+        Close->Returned();
+        for (auto &Operation : Operations) Operation.Returned();
+    }
+    Io.run();
+    Io.restart();
+    Activity->Seal();
+    EXPECT_TRUE(Drain(Io, Activity));
+    EXPECT_TRUE(Activity->IsRetired());
+}
+
 
 /** @brief 转交关闭的 child 回执未到时，ForwardActivity 不得宣称整条链退休。 */
 TEST(CarrierActivityReceipt, ForwardedChildWaitsForAcceptedCloseDelivery)

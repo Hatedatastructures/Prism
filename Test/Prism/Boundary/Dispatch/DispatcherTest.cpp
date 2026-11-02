@@ -33,13 +33,12 @@ namespace
     using Prism::Boundary::BoundaryPacket;
 
     [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U,
-        const std::size_t MaxPacketsPerConnection = 65536U)
+        const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections, MaxPacketsPerConnection});
+                MaxConnections});
         return {std::move(Budget), {}, {}};
     }
 
@@ -78,7 +77,7 @@ namespace
         auto SetUp() -> void override
         {
             Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
-                MakeGatewayOptions(4U, 1U));
+                MakeGatewayOptions(4U));
             Dispatcher = std::make_unique<BoundaryDispatcher>(BoundaryDispatcher::Options{
                 Gateway,
                 [this](BoundaryPacket Packet) { Fallback.push_back(std::move(Packet)); },
@@ -151,7 +150,7 @@ namespace
         EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 0U);
     }
 
-    TEST_F(BoundaryPacketOwnership, PacketBudgetPreservesRejectedFallbackPacket)
+    TEST_F(BoundaryPacketOwnership, RepeatedPacketsRemainOnQuicHandler)
     {
         RegisterHandler();
         Dispatcher->Dispatch(MakeOwnershipPacket(), {});
@@ -159,10 +158,11 @@ namespace
         ExpectOwnershipPacket(Quic.front());
         ASSERT_TRUE(Fallback.empty());
         Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ExpectFallback();
-        EXPECT_EQ(Quic.size(), 1U);
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 1U);
-        EXPECT_TRUE(Gateway->Health().BoundedFailure);
+        EXPECT_TRUE(Fallback.empty());
+        ASSERT_EQ(Quic.size(), 2U);
+        ExpectOwnershipPacket(Quic.back());
+        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 2U);
+        EXPECT_FALSE(Gateway->Health().BoundedFailure);
     }
 
     TEST_F(BoundaryPacketOwnership, HandlerRejectionPreservesFallbackPacket)
@@ -342,7 +342,7 @@ namespace
     TEST(BoundaryDispatcher, CapacityExceededDoesNotReachGatewayOrFallback)
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{1U, 4U});
+            Prism::Boundary::QuicAdmissionBudgetLimits{1U});
         auto Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
             Prism::Boundary::QuicPacketGatewayOptions{Budget});
         const auto Cid = std::vector<std::byte>{

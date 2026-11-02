@@ -20,7 +20,7 @@ namespace Prism::Runtime
               Value.Id, Value.Generation, Prism::Memory::CurrentResource(), Value.Bytes}),
           WorkerGroup_(std::make_unique<WorkerGroup>(WorkerGroup::Options{
               Value.Id, Value.Generation, Value.WorkerCount, Value.MailboxCapacity,
-              Value.Dns, Value.Publication, Value.Bytes}))
+              Value.Dns, Value.Publication, Value.Bytes, Resources_.Bytes}))
     {
     }
 

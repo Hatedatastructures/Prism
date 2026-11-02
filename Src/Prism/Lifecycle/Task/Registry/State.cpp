@@ -10,10 +10,28 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <new>
 #include <utility>
 
 namespace Prism::Lifecycle::Detail
 {
+    TaskSlotPool::~TaskSlotPool()
+    {
+        for (auto &Entry : Segments) delete Entry.load(std::memory_order_relaxed);
+    }
+
+    auto TaskSlotPool::EnsureSegment(const std::size_t Index) noexcept -> Segment *
+    {
+        auto *Current = Segments[Index].load(std::memory_order_acquire);
+        if (Current) return Current;
+        auto *Candidate = new (std::nothrow) Segment{};
+        if (!Candidate) return Segments[Index].load(std::memory_order_acquire);
+        if (Segments[Index].compare_exchange_strong(Current, Candidate,
+                std::memory_order_acq_rel, std::memory_order_acquire)) return Candidate;
+        delete Candidate;
+        return Current;
+    }
+
     TaskRegistryState::TaskRegistryState(
         boost::asio::any_io_executor ExecutorValue,
         std::function<void(const TaskIdentity &, Prism::Fault::Failure)> Failure)
@@ -212,18 +230,23 @@ namespace Prism::Lifecycle::Detail
     auto QuarantineTaskSlots(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
     {
         StateValue->CommandCancelled.store(true, std::memory_order_release);
-        for (auto& Slot : StateValue->Pool->Slots)
+        for (const auto &Entry : StateValue->Pool->Segments)
         {
-            if (Slot.Scope.load(std::memory_order_acquire) != StateValue.get()) continue;
-            try
+            auto *Segment = Entry.load(std::memory_order_acquire);
+            if (!Segment) continue;
+            for (auto &Slot : Segment->Slots)
             {
-                if (Slot.Quarantine) Slot.Quarantine();
-                else if (Slot.Task) (void)Slot.Task->RequestCancel();
-            }
-            catch (...)
-            {
-                StateValue->Blocked.store(true, std::memory_order_release);
-                StateValue->Barrier.Block();
+                if (Slot.Scope.load(std::memory_order_acquire) != StateValue.get()) continue;
+                try
+                {
+                    if (Slot.Quarantine) Slot.Quarantine();
+                    else if (Slot.Task) (void)Slot.Task->RequestCancel();
+                }
+                catch (...)
+                {
+                    StateValue->Blocked.store(true, std::memory_order_release);
+                    StateValue->Barrier.Block();
+                }
             }
         }
     }
@@ -281,31 +304,36 @@ namespace Prism::Lifecycle
         if (Domain_) Domain_->Detach();
         if (Published_)
         {
-            if (auto Task = Owner_->Pool->Slots[Slot_].Task) Task->Retire();
-            Owner_->Pool->Slots[Slot_].Task.reset();
+            if (auto Task = Slot_->Task) Task->Retire();
+            Slot_->Task.reset();
         }
-        Owner_->Pool->Slots[Slot_].Quarantine = {};
-        Owner_->Pool->Slots[Slot_].Scope.store(nullptr);
-        Owner_->Pool->Slots[Slot_].Used.store(false, std::memory_order_release);
+        Slot_->Quarantine = {};
+        Slot_->Scope.store(nullptr);
+        Slot_->Used.store(false, std::memory_order_release);
         Detail::LeaveTrackedTask(Owner_);
     }
 
     auto TaskReservation::Acquire(std::shared_ptr<State> Owner)
         -> std::expected<TaskReservation, Prism::Fault::Failure>
     {
-        for (std::size_t Index = 0; Index < Detail::TaskSlotPool::Capacity; ++Index)
+        for (std::size_t Index = 0; Index < Detail::TaskSlotPool::SegmentCount; ++Index)
         {
-            bool Empty = false;
-            if (!Owner->Pool->Slots[Index].Used.compare_exchange_strong(Empty, true)) continue;
-            if (!Owner->Barrier.Enter())
+            auto *Segment = Owner->Pool->EnsureSegment(Index);
+            if (!Segment) continue;
+            for (auto &Slot : Segment->Slots)
             {
-                Owner->Pool->Slots[Index].Used.store(false);
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                bool Empty = false;
+                if (!Slot.Used.compare_exchange_strong(Empty, true)) continue;
+                if (!Owner->Barrier.Enter())
+                {
+                    Slot.Used.store(false);
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                }
+                TaskReservation Result(std::move(Owner), &Slot);
+                Slot.Scope.store(Result.Owner_.get());
+                Detail::AddAggregate(Result.Owner_, Detail::AggregateMetric::Active, true);
+                return Result;
             }
-            TaskReservation Result(std::move(Owner), Index);
-            Result.Owner_->Pool->Slots[Index].Scope.store(Result.Owner_.get());
-            Detail::AddAggregate(Result.Owner_, Detail::AggregateMetric::Active, true);
-            return Result;
         }
         return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
     }
@@ -318,15 +346,15 @@ namespace Prism::Lifecycle
     auto TaskReservation::Publish(std::shared_ptr<TaskState> Task) -> void
     {
         Published_ = true;
-        Owner_->Pool->Slots[Slot_].Task = std::move(Task);
+        Slot_->Task = std::move(Task);
     }
 
     auto TaskReservation::SetQuarantine(std::function<void()> Callback) -> void
     {
-        Owner_->Pool->Slots[Slot_].Quarantine = std::move(Callback);
+        Slot_->Quarantine = std::move(Callback);
     }
 
-    TaskReservation::TaskReservation(std::shared_ptr<State> Owner, std::size_t Slot) noexcept
+    TaskReservation::TaskReservation(std::shared_ptr<State> Owner, Detail::TaskSlotPool::Slot *Slot) noexcept
         : Owner_(std::move(Owner)), Slot_(Slot)
     {
     }

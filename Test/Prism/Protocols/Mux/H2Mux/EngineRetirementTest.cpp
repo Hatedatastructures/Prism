@@ -679,4 +679,5 @@ namespace
         EXPECT_TRUE(Outcome.RawActivityRetired);
         EXPECT_EQ(Outcome.StreamsRemaining, 0U);
     }
+
 } // namespace

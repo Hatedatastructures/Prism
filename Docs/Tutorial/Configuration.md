@@ -23,8 +23,8 @@
 
 | 区域 | 用途 | 初学者需要记住 |
 | --- | --- |
-| `Runtime` | worker 数量、session 超时、TCP 活动连接上限和内存池分段增长参数。 | `MaxConnections: 0` 表示不限制。进程池和每个 worker 池都独立使用 `BytePool`：默认从 4 MiB 起步，每次增长 4 MiB，单个池最多 128 MiB，上限最大可配到 16 GiB；三项都必须是非零且是 64 KiB 的整数倍，初始值和增长步长不能超过上限。 |
-| `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 当前必须配置恰好一个 TCP listener；UDP 和 QUIC 各最多一个。不要把只监听本机的 `127.0.0.1` 当成公网地址。 |
+| `Runtime` | worker 数量、session 超时、TCP 活动连接上限和内存池分段增长参数。 | `MaxConnections: 0` 表示不限制。Process 创建一个 `BytePool` 并共享给所有 Worker，因此 `LimitBytes` 是整个 Runtime 池的总上限，不随 worker 数量相乘；构造时不提交字节存储，首次实际请求才提交 `InitialBytes`，之后按 `GrowthBytes` 增长。默认首次和增长均为 64 KiB，Runtime 池最多 128 MiB，上限最大可配到 16 GiB；三项都必须是非零且是 64 KiB 的整数倍，初始值和增长步长不能超过上限。 |
+| `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 至少配置一个 TCP listener，最多 64 个；UDP 和 QUIC 各最多一个。多个 TCP listener 必须使用 `Configured` 识别，并为每个入口选择唯一协议候选；它们共用 `Runtime.MaxConnections` 总上限。多个入口的 `Timeout` 必须相同。不要把只监听本机的 `127.0.0.1` 当成公网地址。 |
 | `Protocols` | 声明要使用的协议实例和内建类型。 | 例如 `Builtin: "socks5"` 表示 SOCKS5 实例；还要由 `ProtocolBindings` 启用它。 |
 | `Carriers` | 配置 Native TLS、Reality、ShadowTLS 等承载及证书、密钥和识别条件。 | 只有选择相应承载的 binding 才会使用它。证书路径必须在运行 Prism 的主机上存在且可读。 |
 | `ProtocolBindings` | 通过 `ProtocolId` 连接协议实例，并设置 TCP/UDP、可选 carrier、mux 和识别规则。 | `ProtocolId` 必须与 `Protocols[].Id` 完全一致；未被 binding 使用的协议不会接入 listener。 |
@@ -35,11 +35,15 @@
 | `Operations` | 可选 HTTP 管理 API 和 Web 资源目录。 | API 和 Web 页面是两回事；不构建 Web 资源时仍可只使用 API。启用前先确认 endpoint 的网络可达范围。 |
 | `HotReload`、`Shutdown`、`Storage` | 控制配置发布确认、停机期限和持久化数据目录。 | 修改磁盘上的 JSON 不会自动让运行中的进程重新读取；可热重载范围仍受配置类型限制。 |
 
+`BytePool` 的租约在使用结束后立即归还，可由后续请求复用。应用每 5 秒检查一次，持续空闲约 5–10 秒的整段存储可逐批释放；每次最多释放 32 段、通常不超过 2 MiB，单段本身大于 2 MiB 时则一次释放该段。仍有租约的分段会保留，其他空闲分段仍可回收；之后有新请求时再按配置增长。池容量指标不包含 worker 的 PMR 缓存、其他库分配和操作系统内存，因此池容量下降不保证进程工作集同步等额下降。
+
 JSON 中 `true`/`false` 是开关，端口和超时是数字，字符串要用双引号，`[]` 表示空列表，`null` 表示未设置。不要在 JSON 值后面添加注释；需要改配置时，优先编辑完整示例里的字段，保留逗号和括号结构。
 
 ### 常见的两种修改
 
 **修改端口**：把 `Listeners.Tcp[0].Port` 从 `1080` 改成新端口；发起请求时也要把 curl 地址中的 `:1080` 改成同一个端口。端口在服务器和客户端两边不一致时，客户端会连错位置。
+
+**按协议隔离 TCP 入口**：可以在 `Listeners.Tcp` 中为不同协议配置不同端口，并在每个入口的 `Recognition` 中设置 `Mode: "Configured"` 与对应的 `ConfiguredCandidate`。`ConfiguredCandidate: -1` 仅在该配置只有一个候选时自动选择；候选不唯一时应明确指定 ID。多个 TCP listener 共用同一会话注册表与连接总上限，且 `Timeout` 必须一致。启动就绪行中的 `tcp_ports` 会列出所有 TCP 端口。
 
 **修改 SOCKS5 登录信息**：把账户对象的 `Id` 改为要使用的用户名；本机演示时也可以把 `Credential` 改成自己的临时密码。随后 curl 的 `--proxy-user` 必须使用同一组用户名和密码。不要把这种直接写入 JSON 的方式用于生产凭据。
 

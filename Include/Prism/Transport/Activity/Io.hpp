@@ -1,4 +1,4 @@
-/** @file Io.hpp @brief 冷建操作槽通知，完成退栈只归还已预约通知，原域释放真实owner。 */
+/** @file Io.hpp @brief 按需创建操作通知，完成退栈后在原域释放真实 owner。 */
 #pragma once
 #include <Prism/Contract/Io/CarrierActivity.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
@@ -21,8 +21,8 @@
 namespace Prism::Transport::Detail
 {
     /**
-     * @brief 冷建操作槽通知的实际 owner：64 个数据槽与 65 个控制槽在真实完成退栈后归还预约。
-     * @details 输入所有权：State 固定原 executor，并预建 carrier、completion 与 retirement 槽；TryAcquire
+     * @brief 数据和普通控制通知按需创建，最终关闭通知预留；真实完成退栈后归还预约。
+     * @details 输入所有权：State 固定原 executor，数据及普通控制通知首次使用时创建并复用；TryAcquire
      *          把传入的共享 carrier 保存在槽中。move-only Operation 持有一次预约，只有真实用户 completion
      *          返回并且 handler 退栈后，Retirement 才清除 carrier、标记槽空闲并归还 DrainBarrier 计数。
      *          输出与错误：空 carrier 返回 InvalidArgument，封止准入返回 Canceled，槽耗尽返回
@@ -47,12 +47,13 @@ namespace Prism::Transport::Detail
 
     private:
         static constexpr std::size_t Capacity = 64, ControlCapacity = 65;
+        static constexpr std::size_t CloseIndex = Capacity + ControlCapacity;
         using Signal = boost::asio::experimental::concurrent_channel<void(boost::system::error_code)>;
-        struct Slot final
+        struct SlotData final
         {
-            std::atomic<bool> Used{false};
+            explicit SlotData(const boost::asio::any_io_executor& Executor);
             std::atomic<std::shared_ptr<void>> Carrier;
-            std::unique_ptr<Signal> Returned;
+            Signal Returned;
             IoCompletion Abandoned;
         };
         struct State final : Prism::Executor::ClosingResource, std::enable_shared_from_this<State>
@@ -65,7 +66,9 @@ namespace Prism::Transport::Detail
             Prism::Lifecycle::DrainBarrier Barrier;
             Signal DrainChanges;
             std::shared_ptr<const std::atomic<bool>> DrainNotificationAvailable;
-            std::array<Slot, Capacity + ControlCapacity> Slots;
+            /** @brief 槽使用权以 release/acquire 交接；详情创建后保留至 State 析构。 */
+            std::array<std::atomic<bool>, CloseIndex + 1> SlotUsed{};
+            std::array<std::unique_ptr<SlotData>, CloseIndex + 1> SlotDetails;
             /** @brief 原域回收的独立分配材料，不借用用户erased handler的raw impl代理。 */
             std::allocator<std::byte> CleanupMemory;
             std::atomic<bool> Blocked{false}, Unrecoverable{false};
@@ -130,13 +133,13 @@ namespace Prism::Transport::Detail
         };
         explicit IoActivity(boost::asio::any_io_executor Executor,
             RetirementPolicy Policy = RetirementPolicy::CloseReceiptRequired);
-        /** @brief 实际载体/TLS引擎owner一次接入；回收独立于用户allocator，数据槽严格限制64。 */
+        /** @brief 实际载体/TLS引擎owner一次接入；按需创建数据通知，数据槽严格限制64。 */
         [[nodiscard]] auto TryAcquire(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Prism::Fault::Failure>;
-        /** @brief 关闭与取消独立预留65槽，不争用64个数据槽或数据字节。 */
+        /** @brief 普通控制操作最多65槽，不争用64个数据槽；首次使用时创建通知。 */
         [[nodiscard]] auto TryAcquireControl(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Prism::Fault::Failure>;
-        /** @brief 已知可重试控制失败后仍允许独立最终关闭预约。 */
+        /** @brief 最终关闭使用独立预建槽，普通控制满载或已知可重试失败时仍可预约。 */
         [[nodiscard]] auto TryAcquireCloseControl(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Prism::Fault::Failure>;
         auto Block(Prism::Fault::Failure Failure = {Prism::Fault::Code::Blocked}) noexcept -> void;

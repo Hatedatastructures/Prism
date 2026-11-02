@@ -7,9 +7,12 @@
 #include <TestSupport/Prism/ProviderBindings.hpp>
 
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -28,6 +31,7 @@
 #include <Prism/Account/Account.hpp>
 #include "../Runtime/AccountTestSupport.hpp"
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Protocols/Hysteria2/Hysteria2.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
@@ -305,6 +309,111 @@ namespace
         EXPECT_TRUE(ConstantTimeEqual(WithNull, Same));
         EXPECT_FALSE(ConstantTimeEqual(WithNull, Different));
         EXPECT_FALSE(ConstantTimeEqual(WithNull, "a"));
+    }
+
+    TEST(AuthenticatorRetry, RetriesOnlyBusyAndPreservesOtherFailures)
+    {
+        Net::io_context Io;
+        std::size_t Attempts = 0;
+        const auto Busy = Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy);
+        const auto Denied = Prism::Account::MakeFailure(Prism::Account::FailureReason::RateLimited);
+        auto Attempt = [&]() -> Prism::AuthenticationResult
+        {
+            ++Attempts;
+            if (Attempts < 3) return std::unexpected(Busy);
+            return std::unexpected(Denied);
+        };
+        std::exception_ptr Exception;
+        std::optional<Prism::AuthenticationResult> Result;
+        Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            { Exception = Error; Result.emplace(std::move(Value)); });
+        Io.run();
+        ASSERT_FALSE(Exception);
+        ASSERT_TRUE(Result);
+        ASSERT_FALSE(*Result);
+        EXPECT_EQ((*Result).error().Native, Denied.Native);
+        EXPECT_EQ(Attempts, 3U);
+
+        Io.restart();
+        Result.reset();
+        Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Denied),
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            { Exception = Error; Result.emplace(std::move(Value)); });
+        Io.run();
+        ASSERT_FALSE(Exception);
+        ASSERT_TRUE(Result);
+        ASSERT_FALSE(*Result);
+        EXPECT_EQ((*Result).error().Native, Denied.Native);
+        EXPECT_EQ(Attempts, 3U);
+    }
+
+    TEST(AuthenticatorRetry, ReturnsLeaseAfterTransientContention)
+    {
+        Net::io_context Io;
+        std::size_t Attempts = 0;
+        const auto Busy = Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy);
+        auto Attempt = [&]() -> Prism::AuthenticationResult
+        {
+            if (++Attempts == 1) return std::unexpected(Busy);
+            return Prism::Account::AccountLease{};
+        };
+        std::exception_ptr Exception;
+        std::optional<Prism::AuthenticationResult> Result;
+        Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            { Exception = Error; Result.emplace(std::move(Value)); });
+        Io.run();
+        ASSERT_FALSE(Exception);
+        ASSERT_TRUE(Result);
+        EXPECT_TRUE(Result->has_value());
+        EXPECT_EQ(Attempts, 2U);
+    }
+
+    TEST(AuthenticatorRetry, StopsAfterBoundedBusyRetries)
+    {
+        Net::io_context Io;
+        std::size_t Attempts = 0;
+        const auto Busy = Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy);
+        auto Attempt = [&]() -> Prism::AuthenticationResult
+        {
+            ++Attempts;
+            return std::unexpected(Busy);
+        };
+        std::exception_ptr Exception;
+        std::optional<Prism::AuthenticationResult> Result;
+        Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            { Exception = Error; Result.emplace(std::move(Value)); });
+        Io.run();
+        ASSERT_FALSE(Exception);
+        ASSERT_TRUE(Result);
+        ASSERT_FALSE(*Result);
+        EXPECT_EQ((*Result).error().Native, Busy.Native);
+        EXPECT_EQ(Attempts, 4U);
+    }
+
+    TEST(AuthenticatorRetry, CancelsPendingRetryWithoutCallingAuthenticator)
+    {
+        Net::io_context Io;
+        Net::cancellation_signal Signal;
+        std::size_t Attempts = 0;
+        auto Attempt = [&]() -> Prism::AuthenticationResult
+        { ++Attempts; return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy)); };
+        std::exception_ptr Exception;
+        std::optional<Prism::AuthenticationResult> Result;
+        Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt,
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy)),
+            Net::bind_cancellation_slot(Signal.slot(),
+                [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+                { Exception = Error; Result.emplace(std::move(Value)); }));
+        Net::post(Io, [&Signal] { Signal.emit(Net::cancellation_type::all); });
+        Io.run();
+        ASSERT_FALSE(Exception);
+        ASSERT_TRUE(Result);
+        ASSERT_FALSE(*Result);
+        EXPECT_EQ((*Result).error().Code, Prism::Fault::Code::Canceled);
+        EXPECT_EQ(Attempts, 0U);
     }
 
 } // namespace

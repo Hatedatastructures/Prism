@@ -20,6 +20,7 @@
 
 #include <Prism/Account/Credential.hpp>
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Socks5/ConnTransport.hpp>
@@ -93,6 +94,20 @@ namespace Prism::Socks5
                         .Identity = UserValue,
                         .Credential = Prism::Account::CredentialView::Password(PasswordValue),
                         .Rate = {}});
+                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                {
+                    auto Retry = [Owner = Auth, User = UserValue, Password = PasswordValue]()
+                        -> Prism::AuthenticationResult
+                    {
+                        return Owner->Authenticate(Prism::AuthenticationRequest{
+                            .AccountId = {},
+                            .Identity = User,
+                            .Credential = Prism::Account::CredentialView::Password(Password),
+                            .Rate = {}});
+                    };
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
+                        std::move(Retry), AuthenticationResult.error());
+                }
                 Authenticated = static_cast<bool>(AuthenticationResult);
                 if (Authenticated)
                 {

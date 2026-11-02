@@ -32,4 +32,4 @@ description: 修改 Prism smux、yamux、h2mux 帧处理、流状态、窗口、
 
 ## 相关 Skill
 
-协议帧安全见 `crypto-audit`，协程见 `coroutine-audit`，生命周期见 `co-lifecycle-audit`，隧道转发见 `tunnel-audit`。
+协议帧安全见 `crypto-audit`，协程和生命周期见 `async-audit`，隧道转发见 `tunnel-audit`。

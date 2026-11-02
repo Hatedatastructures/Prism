@@ -7,10 +7,12 @@
 #include <Prism/Protocols/Http1/Binding.hpp>
 #include <Prism/Protocols/Http1/Detail/BasicAuthentication.hpp>
 #include <Prism/Protocols/Http1/Detail/ParserSupport.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Foundation/Utility/Crypto/Base64.hpp>
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -261,6 +263,13 @@ namespace Prism::Http11
 
             auto AuthResult = detail::AuthenticateBasic(
                 Request.authorization, *Options_.Authenticator);
+            if (!AuthResult && Prism::Account::IsAuthenticationBusy(AuthResult.error()))
+            {
+                auto Retry = [Owner = Options_.Authenticator, Authorization = std::string(Request.authorization)]()
+                    -> Prism::AuthenticationResult
+                { return detail::AuthenticateBasic(Authorization, *Owner); };
+                AuthResult = co_await Prism::Account::RetryAuthentication(std::move(Retry), AuthResult.error());
+            }
             if (!AuthResult)
             {
                 co_return co_await RejectWithResponse(Http1Rejection{

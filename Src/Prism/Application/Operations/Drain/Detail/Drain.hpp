@@ -126,9 +126,9 @@ namespace Prism::Application::OperationsDrain
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        if (State->Listener)
+        if (!State->Listeners.empty())
         {
-            const auto Sessions = co_await State->Listener->Registry().CancelAccountAndDrain(
+            const auto Sessions = co_await State->Listeners.front()->Registry().CancelAccountAndDrain(
                 Binding->AccountId(), Runtime->RuntimeIdentity());
             if (!Sessions)
             {
@@ -140,9 +140,9 @@ namespace Prism::Application::OperationsDrain
         {
             co_return std::unexpected(Leases.error());
         }
-        if (State->Listener)
+        if (!State->Listeners.empty())
         {
-            const auto GateReleased = State->Listener->Registry().ReleaseAccountRuntimeGate(
+            const auto GateReleased = State->Listeners.front()->Registry().ReleaseAccountRuntimeGate(
                 Binding->AccountId(), Runtime->RuntimeIdentity());
             if (!GateReleased)
             {
@@ -231,7 +231,7 @@ namespace Prism::Application::OperationsDrain
         const Prism::Operations::OperationCompletion &Completion)
         -> Prism::Operations::CommandResult
     {
-        if (!State->Process || !State->Listener || !Command.Session ||
+        if (!State->Process || State->Listeners.empty() || !Command.Session ||
             (Command.Process && Command.Process != State->Process->Id()))
         {
             auto Rejected = Prism::Operations::CommandResult::Rejected(Command.Correlation);
@@ -239,7 +239,7 @@ namespace Prism::Application::OperationsDrain
             return Rejected;
         }
         Prism::Runtime::SessionInfo Session;
-        if (!State->Listener->Registry().Find(Command.Session.Value(), Session))
+        if (!State->Listeners.front()->Registry().Find(Command.Session.Value(), Session))
         {
             auto Rejected = Prism::Operations::CommandResult::Rejected(Command.Correlation);
             Rejected.Message = "session_unavailable";
@@ -264,7 +264,7 @@ namespace Prism::Application::OperationsDrain
             State, Completion, Command.Correlation, Deadline,
             Prism::Operations::CommandTargetScope{Prism::Operations::SessionTargetScope{
                 State->Process->Id(), Session.Generation, Session.Worker, Command.Session}},
-            State->Listener->Registry().CancelAndDrain(Command.Session.Value())});
+            State->Listeners.front()->Registry().CancelAndDrain(Command.Session.Value())});
         return Result;
     }
 
@@ -275,7 +275,7 @@ namespace Prism::Application::OperationsDrain
         const Prism::Operations::OperationCompletion &Completion)
         -> Prism::Operations::CommandResult
     {
-        if (!State->Process || !State->Listener || !Command.Process ||
+        if (!State->Process || State->Listeners.empty() || !Command.Process ||
             Command.Process != State->Process->Id() || !Command.Session ||
             !Command.Worker || !Command.Generation || !Command.Stream ||
             !Command.ParentTask || !Command.Task)
@@ -285,7 +285,7 @@ namespace Prism::Application::OperationsDrain
             return Rejected;
         }
         Prism::Runtime::SessionInfo Session;
-        if (!State->Listener->Registry().Find(Command.Session.Value(), Session))
+        if (!State->Listeners.front()->Registry().Find(Command.Session.Value(), Session))
         {
             auto Rejected = Prism::Operations::CommandResult::Rejected(Command.Correlation);
             Rejected.Message = "session_unavailable";
@@ -307,7 +307,7 @@ namespace Prism::Application::OperationsDrain
             Prism::Operations::CommandTargetScope{Prism::Operations::StreamTargetScope{
                 Command.Process, Command.Generation, Command.Worker, Command.Session,
                 Command.Stream, Command.ParentTask, Command.Task}},
-            State->Listener->Registry().ResetStreamAndDrain(Request)});
+            State->Listeners.front()->Registry().ResetStreamAndDrain(Request)});
         return Result;
     }
 
@@ -335,9 +335,9 @@ namespace Prism::Application::OperationsDrain
         {
             co_return std::unexpected(Shutdown::BoundedDrainFailure(Result));
         }
-        if (State->Listener)
+        if (!State->Listeners.empty())
         {
-            const auto Sessions = State->Listener->Registry().Snapshot();
+            const auto Sessions = State->Listeners.front()->Registry().Snapshot();
             for (const auto &[Id, Session] : *Sessions)
             {
                 (void)Id;

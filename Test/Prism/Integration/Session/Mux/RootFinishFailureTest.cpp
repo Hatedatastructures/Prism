@@ -194,8 +194,8 @@ namespace
             Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable};
         Prism::Contract::Ingress::StreamCatalogStatus CatalogStatusAfterDrain{
             Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable};
-        Prism::Contract::Ingress::StreamState CatalogStateAfterDrain{
-            Prism::Contract::Ingress::StreamState::Active};
+        Prism::Contract::Ingress::StreamCatalogStatus CatalogStatusAfterLateCancel{
+            Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable};
         Prism::Contract::Ingress::StreamCatalogStatus CatalogStatusAfterRootRetirement{
             Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable};
         std::size_t ConnectionsAfterRelease{0};
@@ -209,6 +209,10 @@ namespace
         PhysicalRootCloseObservation RootCloseObservation;
         bool ChildOwnerReleasedAfterDrain{false};
         bool ChildInboundReleasedAfterDrain{false};
+        bool ChildActivityRetiredAtDrain{false};
+        bool ChildSlotReleasedAtDrain{false};
+        bool ChildOwnerReleasedAtDrain{false};
+        bool ChildInboundReleasedAtDrain{false};
         bool RootInboundReleasedAfterDrain{false};
         bool EngineOwnerReleasedAfterDrain{false};
         bool RootSessionOwnerReleasedAfterDrain{false};
@@ -401,7 +405,6 @@ namespace
             State->ParentTasks->Stats().Active == 1U;
         const auto Catalog = State->StreamCatalogOwner->Find(State->StreamIdentity);
         State->CatalogStatusAfterDrain = Catalog.Status;
-        State->CatalogStateAfterDrain = Catalog.Value.State;
         State->ConnectionsAtDrain = State->Record->Runtime()->ActiveConnections();
         State->StreamsAtDrain = State->Record->Runtime()->ActiveStreams();
         State->RootLeaseHeldAtDrain = static_cast<bool>(State->Root->Lease);
@@ -411,15 +414,19 @@ namespace
         State->ReacquiredBeforeRootRetirement = static_cast<bool>(Reacquired);
         if (Reacquired) Reacquired->Release();
 
-        const auto Retained = State->Root->ChildRetirementSlots[0].Retained;
-        if (!Retained || !Retained->Inbound)
-        {
-            ADD_FAILURE() << "failed child lost its reserved retirement owner";
-            co_return false;
-        }
-        State->RetainedChild = Retained;
-        State->RetainedInbound = Retained->Inbound;
+        const auto& Slot = State->Root->ChildRetirementSlots[0];
+        State->ChildSlotReleasedAtDrain = !Slot.Reserved && !Slot.Retained &&
+            !State->Child->RetirementSlot;
+        State->RetainedChild = State->Child;
+        State->RetainedInbound = State->Child->Inbound;
+        const auto Activity = State->Child->Inbound->Activity();
+        State->ChildActivityRetiredAtDrain = Activity && Activity->IsRetired();
+        State->Child->Cancel();
+        State->CatalogStatusAfterLateCancel =
+            State->StreamCatalogOwner->Find(State->StreamIdentity).Status;
         State->Child.reset();
+        State->ChildOwnerReleasedAtDrain = State->RetainedChild.expired();
+        State->ChildInboundReleasedAtDrain = State->RetainedInbound.expired();
         co_return true;
     }
 
@@ -522,6 +529,7 @@ auto VerifyFinishFailureScenario(
     Prism::Fault::Failure ExpectedFailure,
     const bool ExceptionFinish) -> void
 {
+    SCOPED_TRACE(ExceptionFinish ? "finish exception" : "typed finish failure");
     ASSERT_FALSE(State->ScenarioFailure); ASSERT_FALSE(State->SetupFailed);
     ASSERT_TRUE(State->InvalidWireSent); ASSERT_EQ(State->Finish->Calls, 1U);
     ASSERT_EQ(State->ObserverCalls, 1U);
@@ -540,11 +548,15 @@ auto VerifyFinishFailureScenario(
     EXPECT_TRUE(State->RootLeaseHeldAtDrain); EXPECT_EQ(State->UsesAfterChildDrain, 1U);
     EXPECT_FALSE(State->ReacquiredBeforeRootRetirement);
     EXPECT_EQ(State->ConnectionsAtDrain, 1U); EXPECT_EQ(State->StreamsAfterStart, 1U);
-    EXPECT_EQ(State->StreamsAtDrain, 1U);
+    EXPECT_EQ(State->StreamsAtDrain, 0U);
     EXPECT_EQ(State->CatalogStatusAfterDrain,
-        Prism::Contract::Ingress::StreamCatalogStatus::Found);
-    EXPECT_EQ(State->CatalogStateAfterDrain,
-        Prism::Contract::Ingress::StreamState::Draining);
+        Prism::Contract::Ingress::StreamCatalogStatus::NotFound);
+    EXPECT_EQ(State->CatalogStatusAfterLateCancel,
+        Prism::Contract::Ingress::StreamCatalogStatus::NotFound);
+    EXPECT_TRUE(State->ChildActivityRetiredAtDrain);
+    EXPECT_TRUE(State->ChildSlotReleasedAtDrain);
+    EXPECT_TRUE(State->ChildOwnerReleasedAtDrain);
+    EXPECT_TRUE(State->ChildInboundReleasedAtDrain);
     EXPECT_EQ(State->CatalogStatusAfterStart,
         Prism::Contract::Ingress::StreamCatalogStatus::Found);
     EXPECT_EQ(State->StreamsAfterRootRetirement, 0U);

@@ -2,7 +2,7 @@
  * @file WorkerResources.hpp
  * @brief Prism worker 的执行上下文与通用资源所有者。
  * @details Runtime Worker 负责执行器调度和网络服务；本 owner 只保活执行上下文、
- *          PMR/字节池与任务注册表等通用资源。
+ *          PMR 资源与任务注册表等通用资源；运行时字节池借用 Process 的共享 owner。
  */
 
 #pragma once
@@ -34,6 +34,7 @@ namespace Prism::Resource
             Prism::WorkerId Id{};
             Prism::GenerationId Generation{};
             Prism::Memory::BytePoolOptions Bytes{}; ///< 冷路径创建的有界可增长字节池。
+            std::shared_ptr<Prism::Memory::BytePool> SharedBytes; ///< Process 唯一运行时池的共享句柄。
         };
 
         WorkerResources();
@@ -58,7 +59,7 @@ namespace Prism::Resource
 
     public:
         Prism::Memory::ResourcePointer MemoryResource{nullptr};
-        std::shared_ptr<Prism::Memory::BytePool> Bytes; ///< 唯一 worker 块池 owner；按请求增长并受上限约束。
+        std::shared_ptr<Prism::Memory::BytePool> Bytes; ///< 运行时共享池句柄；仅独立构造时创建本地池。
         /** @brief 由 Runtime::Worker 在建立 scheduler 后转移的 root task registry。 */
         std::unique_ptr<Prism::Lifecycle::TaskRegistry> Tasks;
 

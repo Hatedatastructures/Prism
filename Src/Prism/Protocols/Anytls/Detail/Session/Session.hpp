@@ -304,7 +304,12 @@ namespace Prism::Anytls::Detail
                 -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
             {
                 Seal();
-                co_return co_await DrainRootResources(State_);
+                const auto Result = co_await DrainRootResources(State_);
+                if (State_->ResourcesRetired.load(std::memory_order_acquire))
+                    co_return std::expected<void, Prism::Fault::Failure>{};
+                if (!Result) co_return std::unexpected(Result.error());
+                co_return std::unexpected(
+                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
 
         private:

@@ -154,7 +154,7 @@ namespace Prism::Vmess
  * @details 该类不再拥有协议状态机实现，只负责固定顺序持有 session、I/O、
  *          chunk、handshake owner；executor 由真实上游入口在构造时提供。
      */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::Transmission
     {
     public:

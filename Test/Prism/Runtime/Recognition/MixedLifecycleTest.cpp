@@ -715,3 +715,48 @@ TEST(MixedTrialModeTest, UsesTlsScannerBoundaryInsteadOfByteAtATimeReads)
         EXPECT_TRUE(HasLargerFollowup);
     }
 
+TEST(MixedTrialModeTest, BatchesFragmentedBytesAfterPrepareNeedsMoreAndReplaysThem)
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        std::vector<std::byte> Input(400);
+        Input[0] = std::byte{0xB2};
+        for (std::size_t Index = 1; Index < Input.size(); ++Index)
+        {
+            Input[Index] = static_cast<std::byte>(Index % 251);
+        }
+        Transport->Push({Input.begin(), Input.begin() + 2});
+        Transport->Push({Input.begin() + 2, Input.begin() + 3});
+        Transport->Push({Input.begin() + 3, Input.end()});
+        auto State = MakeState(1, true);
+        State->PrepareMinimum = 256;
+        State->ReadOnCommit = true;
+        auto Profile = MakeMixedProfile(MixedProfileOptions{
+            std::vector<std::shared_ptr<CandidateState>>{State}, 8, 2, {}, 512});
+        rec::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, MakeMixedTrialProbeBytePool());
+        rec::MixedTrialMode Mode(Profile);
+        rec::RecognizeResult Result;
+        std::vector<std::byte> Tail(Input.size() - 1);
+        Prism::IoResult ReadResult{};
+
+        RunCoro(Io, [&]() -> Net::awaitable<void>
+                {
+                    Result = co_await Mode.Recognize(Transport, Buffer);
+                    if (Result.transport)
+                    {
+                        ReadResult = co_await Result.transport->ReadExact(Tail);
+                        (void)Result.transport->Close();
+                    }
+                });
+
+        ASSERT_TRUE(Result.success);
+        EXPECT_EQ(State->Prepare, 3U);
+        ASSERT_EQ(Transport->ReadRequests().size(), 3U);
+        EXPECT_EQ(Transport->ReadRequests()[0], 2U);
+        EXPECT_GT(Transport->ReadRequests()[1], 1U);
+        EXPECT_GT(Transport->ReadRequests()[2], 1U);
+        EXPECT_FALSE(ReadResult.Failure.Failed());
+        EXPECT_EQ(ReadResult.Bytes, Tail.size());
+        EXPECT_TRUE(std::equal(Tail.begin(), Tail.end(), Input.begin() + 1));
+    }
+

@@ -10,10 +10,11 @@
 
 namespace Prism::Http2
 {
-    Session::Session(Net::any_io_executor Executor, bool IsServer)
+    Session::Session(Net::any_io_executor Executor, bool IsServer, ReceiveCreditPolicy CreditPolicy)
         : State_(std::make_unique<Detail::SessionState>(
               std::move(Executor), IsServer, *this))
     {
+        State_->SetCreditPolicy(CreditPolicy);
     }
 
     Session::~Session() = default;
@@ -28,6 +29,16 @@ namespace Prism::Http2
     auto Session::Collect(std::vector<std::byte> &Output) -> bool
     {
         return State_->Collect(Output);
+    }
+
+    auto Session::PendingOutputBytes() const noexcept -> std::size_t
+    {
+        return State_->PendingOutputBytes();
+    }
+
+    auto Session::PendingControlBytes() const noexcept -> std::size_t
+    {
+        return State_->PendingControlBytes();
     }
 
     auto Session::OpenStream(const HeaderList &Headers, bool EndStream)
@@ -58,9 +69,24 @@ namespace Prism::Http2
         return State_->AwaitWritable(StreamId, RequiredBytes);
     }
 
-    auto Session::ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> void
+    auto Session::CloseWrites() -> void
     {
-        State_->ConsumeData(StreamId, Bytes);
+        State_->CloseWrites();
+    }
+
+    auto Session::WritableBytes(const std::int32_t StreamId) const noexcept -> std::size_t
+    {
+        return State_->WritableBytes(StreamId);
+    }
+
+    auto Session::ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool
+    {
+        return State_->ConsumeData(StreamId, Bytes);
+    }
+
+    auto Session::CreditPolicy() const noexcept -> ReceiveCreditPolicy
+    {
+        return State_->CreditPolicy();
     }
 
     auto Session::ResetStream(std::int32_t StreamId, std::uint32_t ErrorCode)

@@ -29,6 +29,9 @@
 namespace Prism::Reality::Detail
 {
 
+    /// TLS 1.3 单条记录可承载的最大明文内容。
+    inline constexpr std::size_t MaxTlsContentLength = 16U * 1024U;
+
     /// Reality 记录层拥有的 TLS 1.3 AES-128-GCM 流量密钥。
     struct Tls13Keys final
     {
@@ -397,7 +400,7 @@ namespace Prism::Reality::Detail
     [[nodiscard]] inline auto EncryptTlsRecord(
         const Tls13RecordSealInput Input) -> std::pair<Error, std::vector<std::uint8_t>>
     {
-        if (Input.Data.size() > 0xFFFFu - 17u)
+        if (Input.Data.size() > MaxTlsContentLength)
         {
             return {Error::BadLength, {}};
         }

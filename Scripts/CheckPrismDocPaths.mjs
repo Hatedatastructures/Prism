@@ -132,6 +132,12 @@ for (const dir of dirs) {
           const p = raw.replace(/[.,;:]+$/, "");
           checked++;
           if (existsExact(p)) continue;
+          // Markdown 链接按所在文档目录解析；文档里的 `Prism/Ownership.md`
+          // 对应 `Docs/Prism/Ownership.md`，不是仓库根下的同名路径。
+          if (norm_.startsWith("Docs/")) {
+            const relative = path.posix.normalize(path.posix.join(path.posix.dirname(norm_), p));
+            if (relative !== p && existsExact(relative)) continue;
+          }
           // "case" = 只错大小写（Windows 看得见、Linux 与 git 看不见），其它缺失按 null 走原分类。
           if (!local.has(p)) local.set(p, exists(p) ? "case" : null);
         }

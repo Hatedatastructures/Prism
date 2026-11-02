@@ -14,6 +14,7 @@
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Foundation/Memory/Pool.hpp>
+#include <Prism/Foundation/Memory/TrackingResource.hpp>
 
 namespace
 {
@@ -60,7 +61,7 @@ namespace
 
     TEST(MemoryPointer, ArenaBufferExhaustionFallback)
     {
-        // 8KB 缓冲耗尽后回退上游（local_pool），不崩溃
+        // 8KB 缓冲耗尽后向上游申请，保持数据完整。
         Prism::Memory::FrameArena Arena;
         auto Resource = Arena.Get();
         std::vector<Prism::Memory::String> Objects;
@@ -132,18 +133,25 @@ namespace
         EXPECT_EQ(ResourceType::GetArenaSize(), 8192U);
     }
 
-    TEST(MemoryPointer, MakeBufferUsesSelectedResource)
+    TEST(MemoryPointer, MakeBufferReturnsEverySizeToCurrentResource)
     {
+        std::pmr::unsynchronized_pool_resource Pool;
+        Prism::Memory::TrackingResource Tracker(&Pool);
+        Prism::Memory::ResourceScope Scope(&Tracker);
         Prism::Memory::SessionResource<> Memory;
-
-        auto Small = Memory.MakeBuffer<std::uint8_t>(64);
-        EXPECT_EQ(Small.get_allocator().resource(), Memory.Arena());
-
-        auto Large = Memory.MakeBuffer<std::uint8_t>(8193);
-        EXPECT_EQ(Large.get_allocator().resource(), Prism::Memory::System::LocalPool());
-
-        auto Wide = Memory.MakeBuffer<std::uint64_t>(2048);
-        EXPECT_EQ(Wide.get_allocator().resource(), Prism::Memory::System::LocalPool());
+        {
+            auto Small = Memory.MakeBuffer<std::uint8_t>(64);
+            auto Large = Memory.MakeBuffer<std::uint8_t>(8193);
+            auto Wide = Memory.MakeBuffer<std::uint64_t>(2048);
+            EXPECT_EQ(Small.get_allocator().resource(), &Tracker);
+            EXPECT_EQ(Large.get_allocator().resource(), &Tracker);
+            EXPECT_EQ(Wide.get_allocator().resource(), &Tracker);
+            EXPECT_GE(Tracker.Snapshot().CurrentBytes, 64U + 8193U + 2048U * sizeof(std::uint64_t));
+        }
+        const auto Released = Tracker.Snapshot();
+        EXPECT_EQ(Released.CurrentBytes, 0U);
+        EXPECT_EQ(Released.AllocationCount, 3U);
+        EXPECT_EQ(Released.DeallocationCount, Released.AllocationCount);
     }
 
 } // namespace

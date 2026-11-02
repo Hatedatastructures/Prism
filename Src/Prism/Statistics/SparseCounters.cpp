@@ -4,6 +4,7 @@
 #include <Prism/Foundation/Exception/Deviant.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace Prism::Statistics
@@ -37,7 +39,7 @@ namespace Prism::Statistics
         if (MaxEntries_ == 0) MaxEntries_ = 65536;
         if (MaxEntries_ > std::numeric_limits<std::size_t>::max() / 2)
             throw Detail::CounterCapacityError();
-        const auto Needed = MaxEntries_ * 2;
+        const auto Needed = (std::min)(MaxEntries_, std::size_t{64}) * 2;
         while (Capacity_ < Needed)
         {
             if (Capacity_ > std::numeric_limits<std::size_t>::max() / 2)
@@ -59,6 +61,7 @@ namespace Prism::Statistics
             if (!Duplicate) ++Missing;
             if (Missing > MaxEntries_ - Size_) { ++Dropped_; return false; }
         }
+        if (Missing != 0 && !EnsureCapacity(Size_ + Missing)) { ++Dropped_; return false; }
         for (const auto Key : Keys)
             if (Find(Key) == Capacity_) (void)Insert(Key);
         return true;
@@ -67,7 +70,11 @@ namespace Prism::Statistics
     auto SparseCounters::Add(CounterKey Key, std::uint64_t Delta) noexcept -> bool
     {
         auto Index = Find(Key);
-        if (Index == Capacity_) Index = Insert(Key);
+        if (Index == Capacity_)
+        {
+            if (!EnsureCapacity(Size_ + 1)) { ++Dropped_; return false; }
+            Index = Insert(Key);
+        }
         if (Index == Capacity_) { ++Dropped_; return false; }
         auto& Value = Values_[Index].Value;
         if (Delta > std::numeric_limits<std::uint64_t>::max() - Value)
@@ -82,7 +89,11 @@ namespace Prism::Statistics
     auto SparseCounters::Set(CounterKey Key, std::uint64_t Value) noexcept -> bool
     {
         auto Index = Find(Key);
-        if (Index == Capacity_) Index = Insert(Key);
+        if (Index == Capacity_)
+        {
+            if (!EnsureCapacity(Size_ + 1)) { ++Dropped_; return false; }
+            Index = Insert(Key);
+        }
         if (Index == Capacity_) { ++Dropped_; return false; }
         Values_[Index].Value = Value;
         return true;
@@ -121,6 +132,7 @@ namespace Prism::Statistics
             Value.State = SlotState::Retired;
             Value.Value = 0;
             --Size_;
+            ++Retired_;
         }
     }
 
@@ -128,8 +140,53 @@ namespace Prism::Statistics
     {
         for (std::size_t Index = 0; Index < Capacity_; ++Index) Values_[Index] = {};
         Size_ = 0;
+        Retired_ = 0;
+        IdleSamples_ = 0;
         Dropped_ = 0;
         Overflow_ = 0;
+    }
+
+    auto SparseCounters::EnsureCapacity(const std::size_t Required) noexcept -> bool
+    {
+        if (Required > MaxEntries_) return false;
+        auto NewCapacity = Capacity_;
+        while (Required > NewCapacity / 2)
+        {
+            if (NewCapacity > (std::numeric_limits<std::size_t>::max)() / 2) return false;
+            NewCapacity *= 2;
+        }
+        if (NewCapacity == Capacity_ && Retired_ <= Capacity_ / 2) return true;
+        return Rebuild(NewCapacity);
+    }
+
+    auto SparseCounters::Rebuild(const std::size_t Capacity) noexcept -> bool
+    {
+        std::unique_ptr<Entry[]> Next;
+        try { Next = std::make_unique<Entry[]>(Capacity); }
+        catch (...) { return false; }
+        auto Previous = std::move(Values_);
+        const auto PreviousCapacity = Capacity_;
+        Values_ = std::move(Next);
+        Capacity_ = Capacity;
+        Size_ = 0;
+        Retired_ = 0;
+        for (std::size_t Index = 0; Index < PreviousCapacity; ++Index)
+        {
+            if (Previous[Index].State != SlotState::Live) continue;
+            const auto Destination = Insert(Previous[Index].Key);
+            Values_[Destination].Value = Previous[Index].Value;
+        }
+        return true;
+    }
+
+    auto SparseCounters::TrimIdle() noexcept -> void
+    {
+        if (Size_ > Capacity_ / 8) { IdleSamples_ = 0; return; }
+        if (++IdleSamples_ < 2) return;
+        IdleSamples_ = 0;
+        auto NewCapacity = Capacity_;
+        while (NewCapacity > 128 && Size_ <= NewCapacity / 8) NewCapacity /= 2;
+        if (NewCapacity != Capacity_ || Retired_ > Capacity_ / 2) (void)Rebuild(NewCapacity);
     }
 
     auto SparseCounters::Hash(CounterKey Key) const noexcept -> std::size_t
@@ -168,6 +225,7 @@ namespace Prism::Statistics
             auto& Value = Values_[Index];
             if (Value.State != SlotState::Live)
             {
+                if (Value.State == SlotState::Retired) --Retired_;
                 Value = {Key, 0, SlotState::Live};
                 ++Size_;
                 return Index;

@@ -2,17 +2,79 @@
 
 #include <Prism/Application/Application.hpp>
 #include <Prism/Application/Startup/Detail/RuntimeState.hpp>
+#include <Prism/Application/Startup/Detail/WorkerFailure.hpp>
 #include <Prism/Application/Shutdown/Detail/Shutdown.hpp>
 #include <Prism/Foundation/Executor/FatalState.hpp>
 #include <Prism/Foundation/Executor/RunContext.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 
+#include <boost/system/system_error.hpp>
+
 #include <exception>
 #include <iostream>
+#include <new>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace Prism::Application
 {
+    namespace Startup::Detail
+    {
+        /** @brief 从仍由进程持有的 worker 中取得首个真实致命异常。 */
+        [[nodiscard]] auto FindWorkerFailure(const std::shared_ptr<Application::RuntimeState> &State) noexcept
+            -> std::exception_ptr
+        {
+            if (!State || !State->Process) return {};
+            auto &Workers = State->Process->Workers();
+            for (std::size_t Index = 0; Index < Workers.Size(); ++Index)
+            {
+                const auto *Worker = Workers.Find(Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)});
+                if (!Worker || !Worker->Resources().Execution) continue;
+                const auto Error = Worker->Resources().Execution->Fatal->Error();
+                if (Error) return Error;
+            }
+            return {};
+        }
+
+        /** @brief 只输出异常类别，避免将异常文本中的地址或凭据写入日志。 */
+        [[nodiscard]] auto FailureKind(const std::exception_ptr &Error) noexcept
+            -> std::string_view
+        {
+            if (!Error) return "none";
+            try { std::rethrow_exception(Error); }
+            catch (const boost::system::system_error &) { return "boost_system_error"; }
+            catch (const std::system_error &) { return "system_error"; }
+            catch (const std::bad_alloc &) { return "bad_alloc"; }
+            catch (const std::out_of_range &) { return "out_of_range"; }
+            catch (const std::length_error &) { return "length_error"; }
+            catch (const std::invalid_argument &) { return "invalid_argument"; }
+            catch (const std::logic_error &) { return "logic_error"; }
+            catch (const std::runtime_error &) { return "runtime_error"; }
+            catch (const std::exception &) { return "std_exception"; }
+            catch (...) { return "unknown"; }
+        }
+
+        /** @brief 记录 worker 原异常的类别和数值错误码，不记录异常文本。 */
+        auto ReportWorkerFailure(std::ostream &Output, const std::exception_ptr &Error) noexcept
+            -> void
+        {
+            if (!Error) return;
+            try
+            {
+                const auto Cause = Shutdown::ShutdownOperation::FailureFromException(Error);
+                Output << "Prism worker fatal kind=" << FailureKind(Error)
+                       << " code=" << static_cast<unsigned int>(Cause.Code);
+                if (Cause.Native)
+                    Output << " native=" << Cause.Native.category().name() << ':' << Cause.Native.value();
+                Output << '\n';
+            }
+            catch (...)
+            {
+            }
+        }
+    }
 
     Application::Application(Options OptionsValue) : Options_(std::move(OptionsValue))
     {
@@ -83,6 +145,17 @@ namespace Prism::Application
             Fatal = Prism::Executor::RunContext(State_->Io);
         }
         State_->Running.store(false, std::memory_order_release);
+        if (State_->WorkerFatal.load(std::memory_order_acquire))
+        {
+            const auto WorkerError = Startup::Detail::FindWorkerFailure(State_);
+            Startup::Detail::ReportWorkerFailure(std::cerr, WorkerError);
+            if (!Fatal) Fatal = WorkerError;
+        }
+        if (!Fatal)
+        {
+            const auto Pending = Prism::Executor::FatalState::ProcessPending();
+            if (Pending) Fatal = Pending->Error();
+        }
         if (Fatal || State_->WorkerFatal.load() || Prism::Executor::FatalState::ProcessPending())
         {
             if (Fatal)

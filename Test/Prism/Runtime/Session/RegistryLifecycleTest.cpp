@@ -31,6 +31,7 @@ namespace
 {
 
     namespace net = boost::asio;
+    auto make_info(std::uint64_t Id) -> Prism::Runtime::SessionInfo;
 }
 
 namespace Prism::Runtime
@@ -69,7 +70,13 @@ namespace Prism::Runtime
         static auto Contains(SessionRegistry &Registry, const std::uint64_t Id) -> bool
         {
             const auto Records = Registry.State_->Records.load(std::memory_order_acquire);
-            return Records->contains(Id);
+            return Records->Contains(Id);
+        }
+
+        static auto Records(SessionRegistry &Registry)
+            -> std::shared_ptr<const Detail::SessionRegistryRecordMap>
+        {
+            return Registry.State_->Records.load(std::memory_order_acquire);
         }
 
         static auto RequestShutdown(SessionRegistry &Registry) -> void
@@ -77,6 +84,44 @@ namespace Prism::Runtime
             Registry.RequestShutdown();
         }
     };
+}
+
+TEST(SessionRegistry, ShardedSnapshotsPreserveOldValuesAndRetireRecordsImmediately)
+{
+    boost::asio::io_context Io;
+    Prism::Runtime::SessionRegistry Registry;
+    auto FirstInfo = make_info(1U);
+    auto First = Registry.Register(FirstInfo, std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+    ASSERT_TRUE(First);
+    const auto BeforeInsert = Prism::Runtime::SessionRegistryLifecycleTestAccess::Records(Registry);
+    auto Second = Registry.Register(make_info(65U),
+        std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+    auto Third = Registry.Register(make_info(2U),
+        std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+    ASSERT_TRUE(Second);
+    ASSERT_TRUE(Third);
+    EXPECT_FALSE(BeforeInsert->Contains(65U));
+
+    const auto BeforeUpdate = Prism::Runtime::SessionRegistryLifecycleTestAccess::Records(Registry);
+    const auto PublicSnapshot = Registry.Snapshot();
+    FirstInfo.identity = "updated";
+    ASSERT_TRUE(First.Update(FirstInfo));
+    ASSERT_NE(BeforeUpdate->Find(1U), BeforeUpdate->end());
+    EXPECT_EQ(BeforeUpdate->Find(1U)->second.Info.identity, "user-1");
+    Prism::Runtime::SessionInfo Found;
+    ASSERT_TRUE(Registry.Find(1U, Found));
+    EXPECT_EQ(Found.identity, "updated");
+
+    First.Reset();
+    EXPECT_FALSE(Prism::Runtime::SessionRegistryLifecycleTestAccess::Contains(Registry, 1U));
+    EXPECT_TRUE(Prism::Runtime::SessionRegistryLifecycleTestAccess::Contains(Registry, 65U));
+    EXPECT_TRUE(Prism::Runtime::SessionRegistryLifecycleTestAccess::Contains(Registry, 2U));
+    EXPECT_EQ(PublicSnapshot->at(1U).identity, "user-1");
+    EXPECT_EQ(Registry.PendingRemovals(), 0U);
+    Second.Reset();
+    Third.Reset();
+    EXPECT_EQ(Registry.Size(), 0U);
+    EXPECT_EQ(Registry.PendingRemovals(), 0U);
 }
 
 namespace

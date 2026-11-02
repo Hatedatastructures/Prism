@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/Components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader } from '@/Components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/Components/ui/tabs';
 import { TimeSeriesChart } from '../../Components/TimeSeriesChart';
 import { FormatBytes, FormatTime } from '../../Components/Ui';
@@ -42,8 +42,8 @@ export function ResourceHistoryPanel(Input: Readonly<{ Snapshot: OverviewSnapsho
     }, [Input.Snapshot, Input.Failed, Scope]);
     const Points = Scope && History?.Scope === Scope ? History.Points : [];
     const Samples = Scope && History?.Scope === Scope ? History.Samples.length : 0;
-    return <Card className="min-w-0"><CardHeader><CardTitle>实时资源采样</CardTitle><CardDescription>本页已采集 {Samples} 个快照；断线不连接曲线。</CardDescription></CardHeader>
-        <CardContent><Tabs value={Kind} onValueChange={Value => SetKind(Value as ChartKind)}><TabsList className="max-w-full overflow-x-auto" aria-label="资源趋势类型"><TabsTrigger value="memory">内存用量</TabsTrigger><TabsTrigger value="pmr">PMR 次数 / 秒</TabsTrigger><TabsTrigger value="pool">字节池次数 / 秒</TabsTrigger><TabsTrigger value="latency">识别准入延迟</TabsTrigger></TabsList>
+    return <Card className="min-w-0"><CardHeader><h2 className="text-base font-semibold">实时资源采样</h2><CardDescription>本页已采集 {Samples} 个快照；断线不连接曲线。</CardDescription></CardHeader>
+        <CardContent><Tabs value={Kind} onValueChange={Value => SetKind(Value as ChartKind)}><TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden" aria-label="资源趋势类型"><TabsTrigger className="min-w-max flex-none" value="memory">内存用量</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="pmr">PMR 次数 / 秒</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="pool">字节池次数 / 秒</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="latency">识别准入延迟</TabsTrigger></TabsList>
             {(Object.keys(Lines) as ChartKind[]).map(Value => <TabsContent key={Value} value={Value} className="mt-3"><p className="text-xs text-muted-foreground">{Descriptions[Value]}</p>
                 {!Scope ? <p className="py-10 text-center text-sm text-muted-foreground">正在核对实例身份；身份不可确认时不拼接采样。</p>
                     : Samples < 2 ? <p className="py-3 text-sm text-muted-foreground">等待下一次采样，也可点击“刷新快照”。</p>
@@ -57,6 +57,6 @@ function ResourceChart(Input: Readonly<{ Points: readonly ResourcePoint[]; Kind:
         : `${Value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}${Input.Kind === 'latency' ? ' ms' : ' 次/秒'}`;
     const Series = Lines[Input.Kind].map(Line => ({ Key: Line.Key, Label: Line.Label, Color: Line.Color,
         Value: (Point: ResourcePoint) => Point[Line.Key], Format, ...(Line.Dash ? { Dash: Line.Dash } : {}) }));
-    return <><div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="图例">{Lines[Input.Kind].map(Line => <span key={Line.Key} className="inline-flex items-center gap-1.5"><span className="inline-block w-4 border-t-2" style={{ borderColor: Line.Color, borderTopStyle: Line.Dash ? 'dashed' : 'solid' }} aria-hidden="true" />{Line.Label}</span>)}</div>
+    return <><div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" role="group" aria-label="图例">{Lines[Input.Kind].map(Line => <span key={Line.Key} className="inline-flex items-center gap-1.5"><span className="inline-block w-4 border-t-2" style={{ borderColor: Line.Color, borderTopStyle: Line.Dash ? 'dashed' : 'solid' }} aria-hidden="true" />{Line.Label}</span>)}</div>
         <div className="mt-2 h-52 min-w-0"><TimeSeriesChart Points={Input.Points} Series={Series} AriaLabel={`资源采样：${Descriptions[Input.Kind]}`} FormatTime={Value => FormatTime(new Date(Value).toISOString())} FormatAxis={Format} /></div></>;
 }

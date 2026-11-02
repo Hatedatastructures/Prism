@@ -57,6 +57,7 @@ namespace Prism::Runtime
         Active_ = false;
         SessionRegistry::Storage::RetireRecord(Entry_);
         Detail::SessionRegistryRetirement::AcknowledgeRetirement(Entry_);
+        SessionRegistry::Storage::EraseRetired(State_, Id_, Entry_);
         State_.reset();
         Entry_.reset();
         Id_ = 0;
@@ -117,12 +118,12 @@ namespace Prism::Runtime
         {
             if (Storage::AccountRegistrationDenied(State_, Info)) return {};
             auto Current = State_->Records.load(std::memory_order_seq_cst);
-            const auto Existing = Current->find(Id);
+            const auto Existing = Current->Find(Id);
             if (Existing != Current->end() &&
                 !Existing->second.Entry->Removed.load(std::memory_order_seq_cst))
                 return {};
             auto Next = Storage::CopyActive(*Current);
-            Next->emplace(Id, Record{Info, Entry});
+            Next->Set(Id, Record{Info, Entry});
             std::shared_ptr<const RecordMap> Published(std::move(Next));
             if (State_->Records.compare_exchange_weak(Current, Published, std::memory_order_seq_cst))
             {
@@ -160,14 +161,14 @@ namespace Prism::Runtime
     auto SessionRegistry::Remove(const std::uint64_t Id) -> bool
     {
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
+        const auto It = Current->Find(Id);
         return It != Current->end() && Storage::RetireRecord(It->second.Entry);
     }
 
     auto SessionRegistry::Cancel(const std::uint64_t Id) -> bool
     {
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
+        const auto It = Current->Find(Id);
         if (It == Current->end()) return false;
         const auto Control = Storage::GetActiveControl(It->second.Entry);
         if (!Control) return false;
@@ -179,7 +180,7 @@ namespace Prism::Runtime
     {
         co_await boost::asio::this_coro::throw_if_cancelled(false);
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
+        const auto It = Current->Find(Id);
         if (It == Current->end())
             co_return std::expected<void, Prism::Fault::Failure>{};
         const auto Control = Storage::GetActiveControl(It->second.Entry);
@@ -255,7 +256,7 @@ namespace Prism::Runtime
     auto SessionRegistry::Find(const std::uint64_t Id, SessionInfo& Out) const -> bool
     {
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
+        const auto It = Current->Find(Id);
         if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
             return false;
         Out = It->second.Info;
@@ -357,6 +358,78 @@ namespace Prism::Runtime
 
 namespace Prism::Runtime::Detail
 {
+    auto SessionRegistryRecordMap::Iterator::operator++() -> Iterator &
+    {
+        ++Position_;
+        if (Position_ != Owner_->Shards_[Index_]->end()) return *this;
+        do { ++Index_; }
+        while (Index_ < ShardCount && (!Owner_->Shards_[Index_] || Owner_->Shards_[Index_]->empty()));
+        if (Index_ < ShardCount) Position_ = Owner_->Shards_[Index_]->begin();
+        return *this;
+    }
+
+    auto SessionRegistryRecordMap::Iterator::operator==(const Iterator &Other) const -> bool
+    {
+        if (Owner_ != Other.Owner_ || Index_ != Other.Index_) return false;
+        return Index_ == ShardCount || Position_ == Other.Position_;
+    }
+
+    auto SessionRegistryRecordMap::begin() const -> Iterator
+    {
+        for (std::size_t Index = 0; Index < ShardCount; ++Index)
+            if (Shards_[Index] && !Shards_[Index]->empty()) return {this, Index, Shards_[Index]->begin()};
+        return end();
+    }
+
+    auto SessionRegistryRecordMap::Find(const std::uint64_t Id) const -> Iterator
+    {
+        const auto ShardIndex = Index(Id);
+        const auto &Current = Shards_[ShardIndex];
+        if (!Current) return end();
+        const auto Position = Current->find(Id);
+        return Position == Current->end() ? end() : Iterator{this, ShardIndex, Position};
+    }
+
+    auto SessionRegistryRecordMap::Empty() const noexcept -> bool
+    {
+        for (const auto &Current : Shards_)
+            if (Current && !Current->empty()) return false;
+        return true;
+    }
+
+    auto SessionRegistryRecordMap::Set(const std::uint64_t Id, SessionRegistryRecord Value) -> void
+    {
+        const auto ShardIndex = Index(Id);
+        auto Next = Shards_[ShardIndex] ? std::make_shared<Shard>(*Shards_[ShardIndex])
+                                        : std::make_shared<Shard>();
+        Next->insert_or_assign(Id, std::move(Value));
+        Shards_[ShardIndex] = std::move(Next);
+    }
+
+    auto SessionRegistryRecordMap::PruneShard(const std::uint64_t Id) -> void
+    {
+        const auto ShardIndex = Index(Id);
+        const auto &Current = Shards_[ShardIndex];
+        if (!Current) return;
+        auto HasRemoved = false;
+        for (const auto &[Key, Record] : *Current)
+        {
+            (void)Key;
+            if (Record.Entry->Removed.load(std::memory_order_seq_cst)) { HasRemoved = true; break; }
+        }
+        if (!HasRemoved) return;
+        auto Next = std::make_shared<Shard>();
+        for (const auto &[Key, Record] : *Current)
+            if (!Record.Entry->Removed.load(std::memory_order_seq_cst)) Next->emplace(Key, Record);
+        Shards_[ShardIndex] = Next->empty() ? std::shared_ptr<const Shard>{} : std::move(Next);
+    }
+
+    auto SessionRegistryRecordMap::PruneRemoved() -> void
+    {
+        for (std::size_t ShardIndex = 0; ShardIndex < ShardCount; ++ShardIndex)
+            PruneShard(static_cast<std::uint64_t>(ShardIndex));
+    }
+
     auto SessionRegistryRetirement::AcknowledgeRetirement(
         const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void
     {
@@ -380,14 +453,8 @@ namespace Prism::Runtime::Detail
     auto SessionRegistryStorage::CopyActive(const SessionRegistryRecordMap& Records)
         -> std::shared_ptr<SessionRegistryRecordMap>
     {
-        auto Result = std::make_shared<SessionRegistryRecordMap>();
-        for (const auto& [Id, RecordValue] : Records)
-        {
-            if (!RecordValue.Entry->Removed.load(std::memory_order_seq_cst))
-            {
-                Result->emplace(Id, RecordValue);
-            }
-        }
+        auto Result = std::make_shared<SessionRegistryRecordMap>(Records);
+        Result->PruneRemoved();
         return Result;
     }
 
@@ -516,6 +583,33 @@ namespace Prism::Runtime::Detail
         return true;
     }
 
+    auto SessionRegistryStorage::EraseRetired(
+        const std::shared_ptr<SessionRegistryState>& StateValue, const std::uint64_t Id,
+        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void
+    {
+        if (!StateValue || !Entry) return;
+        try
+        {
+            while (true)
+            {
+                auto Current = StateValue->Records.load(std::memory_order_acquire);
+                const auto Found = Current->Find(Id);
+                if (Found == Current->end() || Found->second.Entry != Entry ||
+                    !Entry->Removed.load(std::memory_order_seq_cst)) return;
+                if (ConsumeCompactionFailure(StateValue)) return;
+                auto Next = std::make_shared<SessionRegistryRecordMap>(*Current);
+                Next->PruneShard(Id);
+                std::shared_ptr<const SessionRegistryRecordMap> Published(std::move(Next));
+                if (StateValue->Records.compare_exchange_weak(
+                        Current, Published, std::memory_order_acq_rel, std::memory_order_acquire)) return;
+            }
+        }
+        catch (...)
+        {
+            // 逻辑删除与退休回执已经发布；下次压实可以重试。
+        }
+    }
+
     auto SessionRegistryStorage::AccountRegistrationDenied(
         const std::shared_ptr<SessionRegistryState>& StateValue,
         const SessionInfo& Info) -> bool
@@ -547,7 +641,7 @@ namespace Prism::Runtime::Detail
         while (true)
         {
             auto Current = StateValue->Records.load(std::memory_order_acquire);
-            if (Current->empty())
+            if (Current->Empty())
             {
                 return;
             }
@@ -585,7 +679,7 @@ namespace Prism::Runtime::Detail
                 return false;
             }
             auto Current = StateValue->Records.load(std::memory_order_seq_cst);
-            const auto It = Current->find(Id);
+            const auto It = Current->Find(Id);
             if (It == Current->end() || It->second.Entry != Entry ||
                 Entry->Removed.load(std::memory_order_seq_cst))
             {
@@ -597,18 +691,20 @@ namespace Prism::Runtime::Detail
                 return false;
             }
             auto Next = CopyActive(*Current);
-            const auto NextIt = Next->find(Id);
+            const auto NextIt = Next->Find(Id);
             if (NextIt == Next->end())
             {
                 return false;
             }
-            auto& CurrentInfo = NextIt->second.Info;
+            auto Updated = NextIt->second;
+            auto& CurrentInfo = Updated.Info;
             CurrentInfo.AccountId = Info.AccountId;
             CurrentInfo.AccountRuntime = Info.AccountRuntime;
             CurrentInfo.identity = Info.identity;
             CurrentInfo.peer = Info.peer;
             CurrentInfo.Target = Info.Target;
             CurrentInfo.Protocol = Info.Protocol;
+            Next->Set(Id, std::move(Updated));
             std::shared_ptr<const SessionRegistryRecordMap> Published(std::move(Next));
             if (StateValue->Records.compare_exchange_weak(
                     Current, Published, std::memory_order_seq_cst))
@@ -1026,7 +1122,7 @@ namespace Prism::Runtime::Detail
         const auto NotFound = Lookup{Status::NotFound, {}};
         if (!Identity.Session || !Identity.Id) return NotFound;
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Identity.Session.Value());
+        const auto It = Current->Find(Identity.Session.Value());
         if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
             return NotFound;
         const auto& RecordValue = It->second;
@@ -1057,7 +1153,7 @@ namespace Prism::Runtime::Detail
             return {Status::NotFound, {}, Request.Cursor, false};
         }
         const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Request.Parent.Session.Value());
+        const auto It = Current->Find(Request.Parent.Session.Value());
         if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst) ||
             It->second.Info.Worker != Request.Parent.Worker ||
             It->second.Info.Generation != Request.Parent.Generation)
@@ -1090,7 +1186,7 @@ namespace Prism::Runtime::Detail
             co_return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         }
         const auto Current = StateValue->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Request.Identity.Session.Value());
+        const auto It = Current->Find(Request.Identity.Session.Value());
         if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::ResourceUnavailable});

@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
-import * as Tooltip from '@radix-ui/react-tooltip';
+import { Tooltip } from 'radix-ui';
 
 /** @brief 为图标控件提供悬停和键盘聚焦说明，操作语义仍由子控件拥有。 */
 export function Hint(Input: Readonly<{ Label: string; children: ReactElement }>): ReactNode {

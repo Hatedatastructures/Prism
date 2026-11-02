@@ -23,7 +23,11 @@ namespace Prism
 {
     MemoryStream::State::State(MemoryStream::ExecutorType ValueExecutor)
         : Executor(std::move(ValueExecutor)), Readable(Executor, 1), Writable(Executor, 1),
-          Pool(Memory::BytePoolOptions{64U * 1024U, 64})
+          Pool(Memory::BytePoolOptions{
+              .BlockSize = 64U * 1024U,
+              .BlockCount = 64U,
+              .InitialBlockCount = 1U,
+              .GrowthBlockCount = 1U})
     {
     }
 

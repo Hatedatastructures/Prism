@@ -104,10 +104,17 @@ namespace Prism::Runtime
         [[nodiscard]] auto IsDrained() const noexcept -> bool;
 
     private:
+        /** @brief 分离接入资源的物理退休回执与 drain 首个错误。 */
+        struct AdmissionDrainResult final
+        {
+            bool PhysicallyRetired{false};
+            Prism::Fault::Failure Failure{};
+        };
+
         [[nodiscard]] auto RunCore(Prism::SharedTransmission Inbound,
             const std::shared_ptr<SessionSupport::SessionLogState>& LogState)
             -> Net::awaitable<Prism::Fault::Failure>;
-        [[nodiscard]] auto DrainAdmissionOwner() -> Net::awaitable<Prism::Fault::Failure>;
+        [[nodiscard]] auto DrainAdmissionOwner() -> Net::awaitable<AdmissionDrainResult>;
         auto RecordClosed(const Prism::Fault::Failure& Failure) noexcept -> void;
 
         SessionOptions Opts_;

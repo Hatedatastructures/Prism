@@ -67,6 +67,17 @@ namespace Prism::Http2::Detail
 
         auto QueueFrame(const FrameParameters &Parameters) -> void;
 
+        [[nodiscard]] auto PendingOutputBytes() const noexcept -> std::size_t
+        {
+            return PendingOutputBytes_;
+        }
+
+        /** @brief 查询待发送的非 DATA 帧字节数。 */
+        [[nodiscard]] auto PendingControlBytes() const noexcept -> std::size_t
+        {
+            return PendingControlBytes_;
+        }
+
         /**
          * @brief 解析输入缓冲并把完整帧交给 frame sink。
          * @tparam FrameSink 提供 ValidateHeaderSequence 和 Dispatch 的 owner
@@ -78,6 +89,17 @@ namespace Prism::Http2::Detail
             FrameSink &Sink) -> bool
         {
             RxBuffer_.insert(RxBuffer_.end(), Data.begin(), Data.end());
+            std::size_t Consumed = 0U;
+            struct PrefixCleanup final
+            {
+                std::vector<std::byte> &Buffer;
+                const std::size_t &Count;
+                ~PrefixCleanup() noexcept
+                {
+                    if (Count != 0U)
+                        Buffer.erase(Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
+                }
+            } Cleanup{RxBuffer_, Consumed};
             if (IsServer_ && !PrefaceChecked_)
             {
                 constexpr std::string_view Preface{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"};
@@ -97,15 +119,14 @@ namespace Prism::Http2::Detail
                         ErrorCode.clear();
                         return true;
                     }
-                    RxBuffer_.erase(RxBuffer_.begin(),
-                                    RxBuffer_.begin() + static_cast<std::ptrdiff_t>(Preface.size()));
+                    Consumed = Preface.size();
                     PrefaceChecked_ = true;
                 }
             }
-            while (RxBuffer_.size() >= FrameHeaderSize)
+            while (RxBuffer_.size() - Consumed >= FrameHeaderSize)
             {
-                const auto Header = ParseFrameHeader(
-                    std::span<const std::byte>(RxBuffer_.data(), RxBuffer_.size()));
+                const auto Remaining = std::span<const std::byte>(RxBuffer_).subspan(Consumed);
+                const auto Header = ParseFrameHeader(Remaining);
                 if (!Header)
                 {
                     ErrorCode = make_error_code(Error::NeedMore);
@@ -125,16 +146,13 @@ namespace Prism::Http2::Detail
                     ErrorCode = make_error_code(Error::BadLength);
                     return false;
                 }
-                if (RxBuffer_.size() < FrameHeaderSize + Header->Length)
+                if (Remaining.size() < FrameHeaderSize + Header->Length)
                 {
                     break;
                 }
-                const auto Payload = std::span<const std::byte>(
-                    RxBuffer_.data() + FrameHeaderSize, Header->Length);
+                const auto Payload = Remaining.subspan(FrameHeaderSize, Header->Length);
                 const auto Result = Sink.Dispatch(*Header, Payload, ErrorCode);
-                RxBuffer_.erase(RxBuffer_.begin(),
-                                RxBuffer_.begin() +
-                                    static_cast<std::ptrdiff_t>(FrameHeaderSize + Header->Length));
+                Consumed += FrameHeaderSize + Header->Length;
                 if (!Result)
                 {
                     return false;
@@ -148,12 +166,20 @@ namespace Prism::Http2::Detail
         [[nodiscard]] auto Collect(std::vector<std::byte> &Output) -> bool;
 
     private:
+        struct QueuedFrame final
+        {
+            std::vector<std::byte> Bytes;
+            bool Control{false};
+        };
+
         Net::any_io_executor Ex_;
         bool IsServer_{false};
         bool PrefaceChecked_{false};
         bool PrefaceSent_{false};
         std::vector<std::byte> RxBuffer_;
-        std::deque<std::vector<std::byte>> TxQueue_;
+        std::deque<QueuedFrame> TxQueue_;
+        std::size_t PendingOutputBytes_{0};
+        std::size_t PendingControlBytes_{0};
         std::int64_t ConnectionSendWindow_{DefaultInitialWindow};
         std::uint32_t ConnectionReceiveWindow_{DefaultInitialWindow};
         std::uint32_t LocalMaxFrameSize_{DefaultFramePayload};

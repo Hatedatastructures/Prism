@@ -217,7 +217,7 @@ namespace Prism::Quic::Detail
         const std::shared_ptr<StreamState> &State)
         -> std::expected<FinPacketAttempt, Prism::Fault::Failure>
     {
-        std::array<std::byte, 65536> Packet{};
+        std::array<std::byte, MaxTxPacketBytes> Packet{};
         ngtcp2_path_storage PathStorage{};
         auto Local = Socket_->local_endpoint();
         auto *Path = MakePath(PathStorage, Local, Peer_);

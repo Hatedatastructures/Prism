@@ -110,6 +110,84 @@ namespace
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Source));
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Destination));
     }
+    struct PendingScatter final
+    {
+        explicit PendingScatter(Net::any_io_executor Executor)
+            : Transport(std::make_shared<Prism::PrismMockTransport>(std::move(Executor))), Adapter(Transport),
+              Buffers{Net::buffer(First), Net::buffer(Second)}
+        {
+        }
+
+        std::shared_ptr<Prism::PrismMockTransport> Transport;
+        Prism::Transport::Connector Adapter;
+        std::array<std::byte, 2> First{};
+        std::array<std::byte, 3> Second{};
+        std::array<Net::mutable_buffer, 2> Buffers;
+    };
+
+    struct ScatterBatch final
+    {
+        static constexpr std::size_t Count = 1024U;
+        explicit ScatterBatch(Net::io_context& Value) : Io(Value), Done(Value.get_executor(), 1)
+        {
+        }
+
+        Net::io_context& Io;
+        Net::experimental::channel<void(boost::system::error_code)> Done;
+        std::vector<std::unique_ptr<PendingScatter>> Requests;
+        std::size_t Started{0};
+        std::size_t Completed{0};
+        std::size_t Failed{0};
+    };
+
+    auto OnScatterStarted(ScatterBatch& State) -> void
+    {
+        if (++State.Started != ScatterBatch::Count)
+            return;
+        for (const auto& Entry : State.Requests)
+            Entry->Transport->InjectRead({0x61, 0x62, 0x63, 0x64, 0x65});
+    }
+
+    [[nodiscard]] auto IsValidScatter(const PendingScatter& Entry,
+        const std::pair<boost::system::error_code, std::size_t>& Result) -> bool
+    {
+        return !Result.first && Result.second == 5U &&
+            Entry.First == std::array{std::byte{'a'}, std::byte{'b'}} &&
+            Entry.Second == std::array{std::byte{'c'}, std::byte{'d'}, std::byte{'e'}};
+    }
+
+    auto OnScatterCompleted(ScatterBatch& State, const PendingScatter& Entry,
+        const std::pair<boost::system::error_code, std::size_t>& Result) -> void
+    {
+        if (!IsValidScatter(Entry, Result))
+            ++State.Failed;
+        if (++State.Completed == ScatterBatch::Count)
+            (void)State.Done.try_send(boost::system::error_code{});
+    }
+
+    auto StartScatterBatch(ScatterBatch& State) -> void
+    {
+        State.Requests.reserve(ScatterBatch::Count);
+        for (std::size_t Index = 0; Index < ScatterBatch::Count; ++Index)
+        {
+            auto Request = std::make_unique<PendingScatter>(State.Io.get_executor());
+            auto* Entry = Request.get();
+            State.Requests.push_back(std::move(Request));
+            Entry->Transport->OnReadStarted = [&State] { OnScatterStarted(State); };
+            Entry->Adapter.async_read_some(Entry->Buffers,
+                [&State, Entry](boost::system::error_code Error, std::size_t Bytes)
+                { OnScatterCompleted(State, *Entry, {Error, Bytes}); });
+        }
+    }
+
+    auto RunScatterBatch(ScatterBatch& State) -> Net::awaitable<void>
+    {
+        StartScatterBatch(State);
+        co_await State.Done.async_receive(Net::use_awaitable);
+        for (const auto& Entry : State.Requests)
+            Prism::Testing::ExpectFixtureCloseReceipt(
+                co_await Prism::Testing::CloseFixture(Entry->Transport));
+    }
 } // namespace
 
 TEST(Connector, PrereadInjectionThenDelegate)
@@ -209,6 +287,94 @@ TEST(Connector, DelegatesReadAcrossBufferSequence)
         EXPECT_EQ(Second[1], std::byte{'d'});
         EXPECT_EQ(Second[2], std::byte{'e'});
         Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Ioc, Transport));
+    }
+
+    TEST(Connector, LargeScatterReadPreservesDataAndLeavesRemainder)
+    {
+        constexpr std::size_t Limit = 64U * 1024U;
+        constexpr std::size_t Extra = 137U;
+        Net::io_context Ioc;
+        auto Transport = std::make_shared<Prism::PrismMockTransport>(Ioc.get_executor());
+        std::vector<std::uint8_t> Data(Limit + Extra);
+        for (std::size_t Index = 0; Index < Data.size(); ++Index)
+            Data[Index] = static_cast<std::uint8_t>(Index % 251U);
+        Transport->InjectRead(std::move(Data));
+        Prism::Transport::Connector Connector(Transport);
+        std::array<std::byte, Limit / 2U> First{};
+        std::array<std::byte, Limit / 2U + Extra> Second{};
+        std::array<std::byte, Extra> Tail{};
+        const std::array<Net::mutable_buffer, 2> Buffers{Net::buffer(First), Net::buffer(Second)};
+        std::size_t Bytes = 0;
+        std::size_t TailBytes = 0;
+        RunCoro(Ioc,
+            [&]() -> Net::awaitable<void>
+            {
+                Bytes = co_await Connector.async_read_some(Buffers, Net::use_awaitable);
+                TailBytes = co_await Connector.async_read_some(Net::buffer(Tail), Net::use_awaitable);
+            });
+        ASSERT_EQ(Bytes, Limit);
+        ASSERT_EQ(TailBytes, Extra);
+        bool Valid = true;
+        for (std::size_t Index = 0; Index < Limit; ++Index)
+        {
+            const auto Value = Index < First.size() ? First[Index] : Second[Index - First.size()];
+            Valid = Valid && Value == static_cast<std::byte>(Index % 251U);
+        }
+        for (std::size_t Index = 0; Index < Extra; ++Index)
+            Valid = Valid && Tail[Index] == static_cast<std::byte>((Limit + Index) % 251U) &&
+                Second[Limit / 2U + Index] == std::byte{};
+        EXPECT_TRUE(Valid);
+        Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Ioc, Transport));
+    }
+
+    TEST(Connector, CancelPendingLargeScatterRead)
+    {
+        Net::io_context Ioc;
+        auto Transport = std::make_shared<Prism::PrismMockTransport>(Ioc.get_executor());
+        const std::weak_ptr<Prism::PrismMockTransport> Weak = Transport;
+        bool ReadStarted = false;
+        bool Cancelled = false;
+        Transport->OnReadStarted = [&Ioc, &ReadStarted, &Cancelled, Weak]
+        {
+            ReadStarted = true;
+            Net::post(Ioc,
+                [&Cancelled, Weak]
+                {
+                    if (const auto Value = Weak.lock())
+                        Cancelled = Value->Cancel().has_value();
+                });
+        };
+        Prism::Transport::Connector Connector(Transport);
+        std::array<std::byte, 2048> First{};
+        std::array<std::byte, 2048> Second{};
+        const std::array<Net::mutable_buffer, 2> Buffers{Net::buffer(First), Net::buffer(Second)};
+        boost::system::error_code Error;
+        std::size_t Bytes = 1;
+        RunCoro(Ioc,
+            [&]() -> Net::awaitable<void>
+            {
+                Bytes = co_await Connector.async_read_some(Buffers,
+                    Net::redirect_error(Net::use_awaitable, Error));
+            });
+        EXPECT_TRUE(ReadStarted);
+        EXPECT_TRUE(Cancelled);
+        EXPECT_EQ(Bytes, 0U);
+        EXPECT_EQ(Error, Net::error::operation_aborted);
+        EXPECT_TRUE(
+            std::all_of(First.begin(), First.end(), [](std::byte Value) { return Value == std::byte{}; }));
+        EXPECT_TRUE(
+            std::all_of(Second.begin(), Second.end(), [](std::byte Value) { return Value == std::byte{}; }));
+        Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Ioc, Transport));
+    }
+
+    TEST(Connector, Completes1024PendingScatterReads)
+    {
+        Net::io_context Ioc;
+        ScatterBatch State(Ioc);
+        RunCoro(Ioc, [&State]() -> Net::awaitable<void> { co_await RunScatterBatch(State); });
+        EXPECT_EQ(State.Started, ScatterBatch::Count);
+        EXPECT_EQ(State.Completed, ScatterBatch::Count);
+        EXPECT_EQ(State.Failed, 0U);
     }
 
 TEST(Connector, ShortWritesDoNotRecurseOrCompleteInline)

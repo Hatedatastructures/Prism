@@ -102,13 +102,13 @@ namespace Prism::Transport
     auto Writer::Release::operator()(boost::system::error_code Error) -> void
     {
         if (Error) { Owner->Fail(Fault::FromNative(static_cast<std::error_code>(Error))); Returned = true; return; }
-        auto& Entry = Owner->Slots[Index];
+        auto& Entry = *Owner->FindSlot(Index);
         if (Entry.NativeActive.load())
         { Owner->Fail(); Returned = true; return; }
         Entry.Chunk.reset(); Entry.Input = {}; Entry.Handler = nullptr;
         Entry.Ready.store(false);
         if (Entry.Entered) { Entry.Entered = false; Owner->Barrier.Leave(); }
-        Entry.Used.store(false, std::memory_order_release); Returned = true;
+        Owner->SlotUsed[Index].store(false, std::memory_order_release); Returned = true;
         Owner->Storage->Collect();
     }
 
@@ -128,8 +128,9 @@ namespace Prism::Transport
     Writer::CompletionDelivery::~CompletionDelivery()
     {
         if (!Owner_) return;
-        if (!Returned_) { Owner_->Slots[Index_].Handler = std::move(Handler_); Owner_->Fail(); return; }
-        if (!Owner_->Slots[Index_].Returned->try_send(boost::system::error_code{})) Owner_->Fail();
+        auto& Entry = *Owner_->FindSlot(Index_);
+        if (!Returned_) { Entry.Handler = std::move(Handler_); Owner_->Fail(); return; }
+        if (!Entry.Returned.try_send(boost::system::error_code{})) Owner_->Fail();
     }
 
     auto Writer::CompletionDelivery::operator()(IoResult Result) -> void
@@ -211,7 +212,7 @@ namespace Prism::Transport
     Writer::PartialCompletion::~PartialCompletion()
     {
         if (!Owner_) return;
-        Owner_->Slots[Index_].NativeActive.store(false);
+        Owner_->FindSlot(Index_)->NativeActive.store(false);
         if (!Returned_) Owner_->Fail();
     }
 
@@ -227,7 +228,7 @@ namespace Prism::Transport
 
     auto Writer::PartialCompletion::get_cancellation_slot() const noexcept -> cancellation_slot_type
     {
-        return Owner_->Slots[Index_].Cancel.slot();
+        return Owner_->FindSlot(Index_)->Cancel.slot();
     }
 
     auto Writer::PartialCompletion::operator()(IoResult Result) -> void
@@ -244,8 +245,33 @@ namespace Prism::Transport
           Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(Net::make_strand(Driver->Executor()))),
           Barrier(Reclaimer), Tasks(Reclaimer), CloseReturned(Reclaimer->Executor(), 1)
     {
-        for (auto& Entry : Slots)
-            Entry.Returned = std::make_unique<ReturnSignal>(Reclaimer->Executor(), 1);
+        Slots[Capacity].store(new Slot(Reclaimer->Executor()), std::memory_order_release);
+    }
+
+    Writer::State::~State()
+    {
+        for (const auto& Entry : Slots) delete Entry.load(std::memory_order_relaxed);
+    }
+
+    auto Writer::State::FindSlot(const std::size_t Index) const noexcept -> Slot*
+    {
+        return Slots[Index].load(std::memory_order_acquire);
+    }
+
+    auto Writer::State::EnsureSlot(const std::size_t Index) noexcept -> Slot*
+    {
+        if (auto* Entry = FindSlot(Index)) return Entry;
+        try
+        {
+            auto Entry = std::make_unique<Slot>(Reclaimer->Executor());
+            auto* Value = Entry.release();
+            Slots[Index].store(Value, std::memory_order_release);
+            return Value;
+        }
+        catch (...)
+        {
+            return nullptr;
+        }
     }
 
     auto Writer::State::Fail(Fault::Failure Error) noexcept -> void
@@ -278,15 +304,25 @@ namespace Prism::Transport
         if (!Shutdown)
         {
             if (Sealed.load()) { Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler), {0, {Fault::Code::Canceled}}); return; }
-            for (Index = 0; Index < Capacity; ++Index) if (!Slots[Index].Used.exchange(true)) break;
+            for (Index = 0; Index < Capacity; ++Index)
+                if (!SlotUsed[Index].exchange(true, std::memory_order_acq_rel)) break;
             if (Index == Capacity) { Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler), {0, {Fault::Code::ResourceUnavailable}}); return; }
         }
         else
         {
-            if (Slots[Index].Used.exchange(true)) { Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}}); return; }
+            if (SlotUsed[Index].exchange(true, std::memory_order_acq_rel)) { Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}}); return; }
             Sealed.store(true);
         }
-        auto& Entry = Slots[Index];
+        auto* SlotValue = EnsureSlot(Index);
+        if (!SlotValue)
+        {
+            SlotUsed[Index].store(false, std::memory_order_release);
+            Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler),
+                {0, {Fault::Code::ResourceUnavailable}});
+            Notify();
+            return;
+        }
+        auto& Entry = *SlotValue;
         Entry.Handler = std::move(Handler);
         Entry.Input = Input;
         Entry.Ticket.store(NextTicket.fetch_add(1));
@@ -295,12 +331,12 @@ namespace Prism::Transport
         {
             auto Refused = std::move(Entry.Handler);
             Entry.Input = {};
-            Entry.Used.store(false, std::memory_order_release);
+            SlotUsed[Index].store(false, std::memory_order_release);
             Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Refused), {0, {Fault::Code::Canceled}});
             return;
         }
         Entry.Entered = true;
-        Entry.Returned->async_receive(Net::bind_allocator(CleanupMemory,
+        Entry.Returned.async_receive(Net::bind_allocator(CleanupMemory,
             Net::bind_executor(Reclaimer->Executor(), Release(shared_from_this(), Index))));
         if (!Shutdown && Sealed.load()) { Complete(Index, {0, {Fault::Code::Canceled}}); return; }
         if (!Input.empty())
@@ -323,7 +359,12 @@ namespace Prism::Transport
         if (Active) return;
         if (Closing.load() && !CloseIssued)
         {
-            for (const auto& Entry : Slots) if (Entry.NativeActive.load()) return;
+            for (std::size_t Index = 0; Index <= Capacity; ++Index)
+            {
+                if (!SlotUsed[Index].load(std::memory_order_acquire)) continue;
+                const auto* Entry = FindSlot(Index);
+                if (!Entry || Entry->NativeActive.load()) return;
+            }
             const auto Result = Driver->Close();
             if (!Result) { Fail(Result.error()); return; }
             CloseIssued = true;
@@ -333,14 +374,17 @@ namespace Prism::Transport
         auto Ticket = (std::numeric_limits<std::uint64_t>::max)();
         for (std::size_t Index = 0; Index <= Capacity; ++Index)
         {
-            const auto& Entry = Slots[Index];
-            if (!Entry.Used.load() || Entry.Completed.load()) continue;
+            if (!SlotUsed[Index].load(std::memory_order_acquire)) continue;
+            const auto* EntryValue = FindSlot(Index);
+            if (!EntryValue) return;
+            const auto& Entry = *EntryValue;
+            if (Entry.Completed.load()) continue;
             if (!Entry.Ready.load()) return;
             if (Entry.Ticket.load() < Ticket) { Ticket = Entry.Ticket.load(); Selected = Index; }
         }
         if (!Selected) return;
         const auto Index = *Selected;
-        auto& Entry = Slots[Index];
+        auto& Entry = *FindSlot(Index);
         if (Terminal.Failed()) { Complete(Index, {Entry.Total, Terminal}); Notify(); return; }
         if (Entry.Canceled) { Complete(Index, {Entry.Total, {Fault::Code::Canceled}}); Notify(); return; }
         Active = Index;
@@ -372,7 +416,7 @@ namespace Prism::Transport
 
     auto Writer::State::Partial(std::size_t Index, IoResult Result) -> void
     {
-        auto& Entry = Slots[Index];
+        auto& Entry = *FindSlot(Index);
         if (Index != Capacity)
         {
             const auto Remaining = Entry.Chunk->Size() - Entry.Offset;
@@ -401,7 +445,7 @@ namespace Prism::Transport
 
     auto Writer::State::Complete(std::size_t Index, IoResult Result) -> void
     {
-        auto& Entry = Slots[Index];
+        auto& Entry = *FindSlot(Index);
         if (Entry.Completed.exchange(true)) return;
         auto Cancellation = Net::get_associated_cancellation_slot(Entry.Handler);
         if (Cancellation.is_connected()) Cancellation.clear();
@@ -411,8 +455,11 @@ namespace Prism::Transport
 
     auto Writer::State::CancelSlot(std::size_t Index, std::uint64_t Ticket) -> void
     {
-        auto& Entry = Slots[Index];
-        if (!Entry.Used.load() || Entry.Ticket.load() != Ticket || Entry.Completed.load()) return;
+        if (!SlotUsed[Index].load(std::memory_order_acquire)) return;
+        auto* EntryValue = FindSlot(Index);
+        if (!EntryValue) return;
+        auto& Entry = *EntryValue;
+        if (Entry.Ticket.load() != Ticket || Entry.Completed.load()) return;
         Entry.Canceled = true;
         if (Active && *Active == Index) Entry.Cancel.emit(Net::cancellation_type::all);
         Notify();
@@ -475,7 +522,7 @@ namespace Prism::Transport
     auto Writer::State::Stop() -> bool
     {
         if (Terminal.Succeeded()) Terminal = {Fault::Code::Canceled};
-        if (Active) Slots[*Active].Cancel.emit(Net::cancellation_type::all);
+        if (Active) FindSlot(*Active)->Cancel.emit(Net::cancellation_type::all);
         const auto Canceled = Driver->Cancel();
         if (!Canceled) { Fail(Canceled.error()); return false; }
         Notify();

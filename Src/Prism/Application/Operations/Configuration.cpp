@@ -113,7 +113,6 @@ namespace Prism::Application::OperationsConfiguration
         }
         Result.Carriers = Source.Carriers;
         Result.ProtocolBindings = Source.ProtocolBindings;
-        Result.Recognition = Source.Recognition;
         Result.AccountGroups = Source.AccountGroups;
         Result.Accounts.reserve(Source.Accounts.size());
         for (const auto &Account : Source.Accounts)

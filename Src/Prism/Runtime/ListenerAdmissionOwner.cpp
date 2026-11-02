@@ -1,5 +1,6 @@
 /** @file ListenerAdmissionOwner.cpp @brief 已接受套接字的监听准入事务实现。 */
 #include <Prism/Runtime/ListenerAdmissionOwner.hpp>
+#include <Prism/Foundation/Utility/Text/FixedText.hpp>
 
 #include <boost/system/error_code.hpp>
 
@@ -128,7 +129,12 @@ namespace Prism::Runtime::Detail
         {
             Selection.Peer = Remote.address().to_string();
         }
-        const auto Index = Input.Balancer.Select(Selection.Peer);
+        // 同一来源地址可能承载大量独立 TCP 连接；端口参与分发但不改变来源身份。
+        Prism::Text::FixedText<128U> Affinity;
+        Affinity.Append(Selection.Peer);
+        Affinity.PushBack(':');
+        Affinity.AppendNumber(EndpointError ? 0U : Remote.port());
+        const auto Index = Input.Balancer.Select(Affinity.View());
         Selection.Worker = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
         Selection.Executor = Input.ListenerExecutor;
         if (!Input.Publication)

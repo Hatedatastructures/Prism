@@ -14,13 +14,12 @@
 namespace
 {
     [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U,
-        const std::size_t MaxPacketsPerConnection = 65536U)
+        const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections, MaxPacketsPerConnection});
+                MaxConnections});
         return {std::move(Budget), {}, {}};
     }
 
@@ -163,7 +162,7 @@ TEST(DatagramClassifier, ExposesUnknownRegisteredAndMalformedQuicBoundaries)
 
 TEST(QuicPacketGateway, RoutesOnlyTheRegisteredExactConnectionId)
     {
-        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U, 4U));
+        Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions(1U));
         const std::array<std::byte, 4> RegisteredCid{
             std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}};
         std::size_t Handled = 0;

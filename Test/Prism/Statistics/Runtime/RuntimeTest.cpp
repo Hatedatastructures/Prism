@@ -63,6 +63,29 @@ namespace
                   10U);
     }
 
+    TEST(Task10SparseCounters, GrowthRetirementAndIdleTrimPreserveLiveCounters)
+    {
+        using Prism::Statistics::Metric;
+        using Prism::Statistics::Scope;
+        Prism::Statistics::SparseCounters Counters({.MaxEntries = 2048});
+        for (std::uint64_t Id = 1; Id <= 2000; ++Id)
+            ASSERT_TRUE(Counters.Add({Scope::Session, Id, Metric::UpBytes}, Id));
+        for (std::uint64_t Id = 1; Id <= 1990; ++Id)
+            Counters.Retire({Scope::Session, Id});
+        ASSERT_EQ(Counters.Size(), 10U);
+        Counters.TrimIdle();
+        Counters.TrimIdle();
+        for (std::uint64_t Id = 1991; Id <= 2000; ++Id)
+            EXPECT_EQ(Counters.Get({Scope::Session, Id, Metric::UpBytes}), Id);
+        for (std::uint64_t Id = 2001; Id <= 3500; ++Id)
+            ASSERT_TRUE(Counters.Set({Scope::Session, Id, Metric::UpBytes}, Id));
+        for (std::uint64_t Id = 1991; Id <= 3500; ++Id)
+            EXPECT_EQ(Counters.Get({Scope::Session, Id, Metric::UpBytes}), Id);
+        EXPECT_EQ(Counters.Size(), 1510U);
+        EXPECT_EQ(Counters.Dropped(), 0U);
+        EXPECT_EQ(Counters.Overflow(), 0U);
+    }
+
     TEST(Task10TrafficHistory, SnapshotCopiesBoundedSamplesInChronologicalOrder)
     {
         Prism::Statistics::TrafficHistory History;

@@ -200,23 +200,7 @@ namespace Prism::Application::ProtocolProfile
     {
         Recognition::RecognitionDefinition Result;
         Result.Explicit = true;
-        if (ConfigurationValue.Recognition.Mode == "Configured")
-        {
-            Result.Mode = Core::RecognitionMode::Configured;
-        }
-        else if (ConfigurationValue.Recognition.Mode == "Deterministic")
-        {
-            Result.Mode = Core::RecognitionMode::Deterministic;
-        }
-        else
-        {
-            Result.Mode = Core::RecognitionMode::MixedTrial;
-        }
-        if (ConfigurationValue.Recognition.ConfiguredCandidate >= 0)
-        {
-            Result.ConfiguredCandidate =
-                static_cast<Core::CandidateId>(ConfigurationValue.Recognition.ConfiguredCandidate);
-        }
+        Result.Mode = Core::RecognitionMode::MixedTrial;
         Result.Budget.MaxCandidates = static_cast<std::uint16_t>(Core::CandidateBitmap::Capacity);
         // Carrier bindings can add distinct TLS candidates for the same
         // protocol (for example native SS2022 alongside ShadowTLS).
@@ -304,6 +288,65 @@ namespace Prism::Application::ProtocolProfile
             }
         }
         return Result;
+    }
+
+    /** @brief 将一个 TCP listener 的识别选择编译为唯一候选 Profile 输入。 */
+    [[nodiscard]] inline auto ApplyListenerRecognition(
+        Recognition::RecognitionDefinition& Definition,
+        const Configuration::ListenerEndpoint& Endpoint,
+        const std::size_t Index) -> std::expected<void, StartupError>
+    {
+        const auto& Selection = Endpoint.Recognition;
+        if (Selection.Mode == "MixedTrial")
+        {
+            Definition.Mode = Core::RecognitionMode::MixedTrial;
+            return {};
+        }
+        if (Selection.Mode == "Deterministic")
+        {
+            Definition.Mode = Core::RecognitionMode::Deterministic;
+            return {};
+        }
+        if (Selection.Mode != "Configured")
+        {
+            return std::unexpected(Startup::MakeStartupError(
+                StartupErrorCode::Generation,
+                "Listeners.Tcp[" + std::to_string(Index) + "].Recognition.Mode",
+                "unsupported TCP listener recognition mode"));
+        }
+
+        auto Candidate = Definition.Candidates.end();
+        if (Selection.ConfiguredCandidate < 0 && Definition.Candidates.size() == 1U)
+        {
+            Candidate = Definition.Candidates.begin();
+        }
+        else if (Selection.ConfiguredCandidate >= 0)
+        {
+            const auto Id = static_cast<Core::CandidateId>(Selection.ConfiguredCandidate);
+            Candidate = std::find_if(Definition.Candidates.begin(), Definition.Candidates.end(),
+                [Id](const auto& Value) { return Value.Id == Id; });
+        }
+        if (Candidate == Definition.Candidates.end())
+        {
+            return std::unexpected(Startup::MakeStartupError(
+                StartupErrorCode::Generation,
+                "Listeners.Tcp[" + std::to_string(Index) + "].Recognition.ConfiguredCandidate",
+                "ConfiguredCandidate must identify one configured TCP candidate"));
+        }
+
+        const auto SelectedId = Candidate->Id;
+        auto Selected = std::move(*Candidate);
+        Definition.Candidates.clear();
+        Definition.Candidates.push_back(std::move(Selected));
+        std::erase_if(Definition.Routes,
+            [SelectedId](const auto& Route) { return Route.Candidate != SelectedId; });
+        if (Definition.DefaultCandidate != SelectedId)
+        {
+            Definition.DefaultCandidate = Core::InvalidCandidate;
+        }
+        Definition.Mode = Core::RecognitionMode::Configured;
+        Definition.ConfiguredCandidate = SelectedId;
+        return {};
     }
 
 } // namespace Prism::Application::ProtocolProfile

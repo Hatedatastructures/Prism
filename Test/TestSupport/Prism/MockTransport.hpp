@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -75,6 +76,8 @@ namespace Prism
         bool EofOnDrain{false};
         /// 已执行读取次数
         std::size_t ReadsDone{0};
+        /// 进入读取时允许测试协调取消或输入交付。
+        std::function<void()> OnReadStarted;
         /// 已执行写入次数
         std::size_t WritesDone{0};
 
@@ -101,6 +104,7 @@ namespace Prism
             {
                 Transmission::ConfigureIo(Operation);
                 ++Input.Owner->ReadsDone;
+                if (Input.Owner->OnReadStarted) Input.Owner->OnReadStarted();
                 for (;;)
                 {
                     if (!!Operation.cancelled()) co_return std::tuple{IoResult{0, {Fault::Code::Canceled}}};

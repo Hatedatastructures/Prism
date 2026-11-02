@@ -17,6 +17,8 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Runtime/TcpListenerResources.hpp>
+#include <Prism/Runtime/WorkerDispatchResult.hpp>
 #include <Prism/Transport/Transmission.hpp>
 namespace Prism::Runtime
 {
@@ -55,6 +57,7 @@ namespace Prism::Runtime
             Net::any_io_executor Executor;
             SessionFactory Factory;
             std::size_t WorkerCount{1};
+            /** @brief 无 Resources 时用于私有 quota；注入 Resources 后由其全局上限覆盖。 */
             std::size_t MaxConnections{0};
             /// 借用唯一 Process worker 集合；调用方必须保持其存活到 Shutdown 和已提交 admission 排空。
             WorkerGroup *Workers{nullptr};
@@ -62,11 +65,18 @@ namespace Prism::Runtime
             Prism::ProcessId Process{};
             std::size_t MailboxCapacity{64};
             FailureHandler OnFailure;
+            /**
+             * @brief 可选共享资源 owner；为空时按 MaxConnections 创建 listener 独占资源。
+             * @details 注入后连接上限由 Resources 决定，listener 的 Shutdown 不会 drain 它。
+             */
+            std::shared_ptr<TcpListenerResources> Resources;
         };
     private:
         struct Lifetime;
         struct AdmissionRequest;
         struct AcceptCompletionToken;
+
+        [[nodiscard]] static auto MakeLifetime(Options OptionsValue) -> std::shared_ptr<Lifetime>;
 
         [[nodiscard]] static auto StartOwned(std::shared_ptr<Lifetime> State,
             Net::ip::tcp::endpoint BindEp)
@@ -85,8 +95,8 @@ namespace Prism::Runtime
         auto operator=(TcpListener &&) -> TcpListener & = delete;
         /**
          * @brief 析构即请求 listener shutdown（RAII）
-         * @details 停止接受新连接、封止会话注册，并向当前活动会话请求
-         *          shutdown 取消；不等待会话或 detached 操作物理排空。
+         * @details 总是关闭本地 acceptor。仅独占资源时同时封止 Registry 并请求活动会话取消；
+         *          注入资源时由资源 owner 统一执行取消。析构不等待真实排空。
          * @note 必须在执行器线程调用（与单 executor 约束一致）。
          */
         ~TcpListener() noexcept;
@@ -105,14 +115,15 @@ namespace Prism::Runtime
         [[nodiscard]] auto IsFailed() const noexcept -> bool;
         /**
          * @brief 获取活动会话注册表
-         * @return listener 所有的注册表引用
+         * @return 此 listener 资源 owner 持有的注册表引用；可能由多个 listener 共用
          */
         [[nodiscard]] auto Registry() noexcept -> SessionRegistry &;
         /**
-         * @brief 停止接收并取消、排空活动会话
-         * @details Stop 只关闭 acceptor；Registry Shutdown 等待实际会话
-         *          子 scope；连接屏障等待已接收 admission 与拒绝 owner 退栈。
-         *          独立 listener root 另行等待会话 runner 的真实 completion handler 退栈。
+         * @brief 停止当前 listener；独占资源时同时排空其活动会话
+         * @details Stop 只关闭 acceptor。独占资源时同时完成 Registry、quota 与 standalone
+         *          task root 的 drain；注入共享资源时只等待本 listener 的 accept loop 退出，
+         *          共享资源由调用方在所有 listener 停止后统一 drain。完成后的重复调用成功；
+         *          同一 listener 的并发 drain 调用返回 WouldBlock。
          */
         [[nodiscard]] auto Shutdown()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
@@ -122,7 +133,7 @@ namespace Prism::Runtime
         [[nodiscard]] auto LocalEndpoint() const -> Net::ip::tcp::endpoint;
         /**
          * @brief 返回连接并发上限
-         * @return 0 表示不限制，否则为允许保持的活动 Session 数
+         * @return 0 表示不限制；注入共享资源时返回所有关联 listener 的总上限
          */
         [[nodiscard]] auto MaxConnections() const noexcept -> std::size_t;
     private:
@@ -131,6 +142,9 @@ namespace Prism::Runtime
 
         /** @brief 在选定 worker executor 上完成 factory、registry 和 tracked start。 */
         static auto StartSession(const std::shared_ptr<AdmissionRequest> &Request) -> void;
+        /** @brief mailbox 满时保留单个 admission 并异步等待容量或关闭。 */
+        [[nodiscard]] static auto DispatchWithBackpressure(std::shared_ptr<AdmissionRequest> Request)
+            -> Net::awaitable<WorkerDispatchResult>;
         [[nodiscard]] static auto AcceptLoop(std::shared_ptr<Lifetime> State)
             -> Net::awaitable<void>;
         std::shared_ptr<Lifetime> State_; ///< accept loop 生命周期状态

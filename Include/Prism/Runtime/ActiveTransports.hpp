@@ -154,8 +154,11 @@ namespace Prism::Runtime
          * mux/datagram 完成前不关闭下层 stream，以免取消先打断仍由根 owner 管理的操作。
          */
         [[nodiscard]] auto Finalize() -> Net::awaitable<std::expected<void, Failure>>;
+        /** @brief 独立检查所有已登记 owner 的真实物理退休回执。 */
+        [[nodiscard]] auto IsRetired() const noexcept -> bool;
     private:
         [[nodiscard]] auto HasOwner(OwnerKind Type) const -> bool;
+        [[nodiscard]] auto HasUnretiredOwner(OwnerKind Type) const noexcept -> bool;
         [[nodiscard]] auto RequestCloseOwners(OwnerKind Type) -> std::expected<void, Failure>;
         [[nodiscard]] auto FinalizeOwners(OwnerKind Type)
             -> Net::awaitable<std::expected<void, Failure>>;

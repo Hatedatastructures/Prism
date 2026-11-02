@@ -69,7 +69,7 @@ namespace Prism::Middleware
         std::shared_ptr<Prism::Foundation::TrafficSink> Traffic{};
         /// Session 生命周期轨迹观察者；Net relay 每方向首次写出有效数据时最多通知一次。
         std::shared_ptr<Prism::Contract::Services::FirstTransferObserver> FirstTransfer{};
-        /// 真正worker块池，装饰器只共享现有容量，不创建会话局部最大池。
+        /// Process 创建并共享给所有 Worker 的运行时池；装饰器不创建会话局部预算池。
         std::shared_ptr<Prism::Memory::BytePool> Bytes{};
         /// 当前 Session 的 worker-owned 出站拨号函数；mux 子流必须继承该 owner。
         DialFn Dial{};

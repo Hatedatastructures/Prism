@@ -708,12 +708,6 @@ namespace Prism::Http3::Detail
             while (!Closed_ && Conn_)
             {
                 std::array<nghttp3_vec, 16> Vectors{};
-                std::array<std::array<std::byte, 4096>, 16> Buffers{};
-                for (std::size_t Index = 0; Index < Vectors.size(); ++Index)
-                {
-                    Vectors[Index].base = reinterpret_cast<std::uint8_t *>(Buffers[Index].data());
-                    Vectors[Index].len = Buffers[Index].size();
-                }
                 std::int64_t StreamId = -1;
                 int Fin = 0;
                 const auto Count = nghttp3_conn_writev_stream(

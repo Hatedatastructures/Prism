@@ -11,7 +11,7 @@
 namespace Prism::Transport
 {
     /** @brief 创建期间借用Data；Bytes为装配层实际池，Terminal随前缀末字节或单独结果移交。
-     * @details 输入所有权：Data 只借用到 Create 返回——内部先向池实际 TryAcquire 再 memcpy，成功后前缀
+     * @details 输入所有权：Data 只借用到 Create 返回——内部先向池预约连续分片再 memcpy，成功后前缀
      *          由回放层独占（OwnedBytes 租约）；Bytes 是装配层实际池的共享 owner，仅在 Create 内被借用，
      *          不被本层保存，已发放租约自行保活池存储；Terminal 是纯值，随前缀最后一块同次交付，
      *          空前缀时则作为 terminal-only 读结果交付。
@@ -49,7 +49,7 @@ namespace Prism::Transport
     class PreviewTransport final : public Transmission
     {
     public:
-        /** @brief 先租实际有界块再复制；失败不消费Inner，空前缀不增加owner或租块。 */
+        /** @brief 先租有界连续存储再复制；失败不消费 Inner，空前缀不增加 owner 或租块。 */
         [[nodiscard]] static auto Create(const SharedTransmission& Inner, PrefixInput Input)
             -> std::expected<SharedTransmission, Fault::Failure>;
         [[nodiscard]] auto NextLayer() noexcept -> Transmission* override { return Inner_.get(); }

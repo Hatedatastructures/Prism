@@ -16,8 +16,10 @@
 #include <vector>
 
 #include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Account/Failure.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 #include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Prism/ProviderBindings.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -25,6 +27,53 @@ namespace
     namespace Net = boost::asio;
     namespace Trojan = Prism::Trojan;
     using Prism::PrismMockTransport;
+
+    class BusyOnceAuthenticator final : public Prism::Authenticator
+    {
+    public:
+        explicit BusyOnceAuthenticator(Prism::SharedAuthenticator Inner) : Inner_(std::move(Inner)) {}
+
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView &Credential) const noexcept
+            -> std::expected<bool, Prism::Fault::Failure> override
+        { return Inner_->InspectCredential(Credential); }
+
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+            -> Prism::AuthenticationResult override
+        {
+            if (Attempts_++ == 0)
+                return std::unexpected(Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy));
+            return Inner_->Authenticate(Request);
+        }
+
+        [[nodiscard]] auto Attempts() const noexcept -> std::size_t { return Attempts_; }
+
+    private:
+        Prism::SharedAuthenticator Inner_;
+        mutable std::size_t Attempts_{0};
+    };
+
+    /** @brief 重试短暂竞争后仍以真实目录校验 wire credential。 */
+    auto RunBusyAuthentication(std::shared_ptr<PrismMockTransport> Raw, bool Correct)
+        -> Net::awaitable<void>
+    {
+        const std::string Password(16, 'x');
+        const auto Expected = Trojan::Credential(Correct ? Password : "different");
+        auto Directory = Prism::Testing::ProviderAccount(
+            Prism::Account::Credential::Token(Expected), Prism::AccountId{721}, {});
+        auto Auth = std::make_shared<BusyOnceAuthenticator>(Directory->Authenticator);
+        auto Connection = std::make_shared<Trojan::Conn<>>(Raw, Password, Auth);
+        const Trojan::Address Target{Trojan::AddressType::Ipv4, "192.0.2.17", 443};
+        const auto Wire = Trojan::BuildRequest(Trojan::Credential(Password), Trojan::Command::Connect, Target);
+        Raw->ToRead.assign(Wire.begin(), Wire.end());
+        const auto Handshake = co_await Connection->ReadHandshake();
+        EXPECT_EQ(static_cast<bool>(Handshake), Correct);
+        EXPECT_EQ(Auth->Attempts(), 2U);
+        if (Correct) EXPECT_EQ(Connection->AccountId(), Prism::AccountId{721});
+        else if (!Handshake) EXPECT_EQ(Handshake.error().Code, Prism::Fault::Code::AuthFailed);
+        EXPECT_TRUE(Connection->Close());
+        EXPECT_TRUE(co_await Connection->Activity()->Drain());
+        EXPECT_TRUE(co_await Raw->Activity()->Drain());
+    }
 
     /** @brief 验证 Trojan 组合读写拒绝底层 overreport。 */
     auto RunOverreportedComposite(
@@ -115,6 +164,16 @@ namespace
         auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
         auto Connection = std::make_shared<Trojan::Conn<>>(Raw, "pw123456");
         RunCoroutine(IoContext, RunOverreportedComposite(Raw, Connection));
+    }
+
+    TEST(TrojanConnSession, AccountBusyRetryPreservesCredentialRejection)
+    {
+        for (const bool Correct : {true, false})
+        {
+            Net::io_context IoContext;
+            auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+            RunCoroutine(IoContext, RunBusyAuthentication(std::move(Raw), Correct));
+        }
     }
 
     TEST(TrojanConnSession, PreservesBytesFromTerminalReadForAddressAndTail)

@@ -195,16 +195,21 @@ namespace Prism::Quic::Detail
             }
             if (!State->Received.empty())
             {
-                auto &Front = State->Received.front();
-                const auto Length = std::min(Buffer.size(), Front.size());
-                std::memcpy(Buffer.data(), Front.data(), Length);
-                if (Length == Front.size())
+                std::size_t Length = 0;
+                while (!State->Received.empty() && Length < Buffer.size())
                 {
-                    State->Received.pop_front();
-                }
-                else
-                {
-                    Front.erase(Front.begin(), Front.begin() + static_cast<std::ptrdiff_t>(Length));
+                    auto &Front = State->Received.front();
+                    const auto Count = std::min(Buffer.size() - Length, Front.size());
+                    if (Count != 0U) std::memcpy(Buffer.data() + Length, Front.data(), Count);
+                    Length += Count;
+                    if (Count == Front.size())
+                    {
+                        State->Received.pop_front();
+                    }
+                    else
+                    {
+                        Front.erase(Front.begin(), Front.begin() + static_cast<std::ptrdiff_t>(Count));
+                    }
                 }
                 if (Length != 0 && Connection && NativeReservation && *NativeReservation)
                 {

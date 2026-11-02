@@ -10,7 +10,7 @@ test('Worker 默认聚焦当前状态，累计数据按需展示', async ({ page
     await Detail.getByRole('tab', { name: '任务与派发', exact: true }).click();
     await expect(Detail.getByText('队列满', { exact: true })).toBeVisible();
     await Detail.getByRole('tab', { name: '关联连接', exact: false }).click();
-    await expect(Detail.getByText('session-1001', { exact: true })).toBeVisible();
+    await expect(Detail.getByRole('link', { name: 'session-1001', exact: true })).toBeVisible();
 });
 
 test('资源诊断默认收起，采样足够后显示真实曲线', async ({ page }) => {

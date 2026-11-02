@@ -578,6 +578,7 @@ namespace
 
         const auto Accepted = co_await Connection->ReadHandshake(Raw);
         EXPECT_TRUE(Accepted.has_value());
+        EXPECT_EQ(Raw->ReadsDone(), 3U);
         if (!Accepted)
         {
             EXPECT_TRUE(co_await ClosePublicConnectionAndDrain(Connection, Raw));

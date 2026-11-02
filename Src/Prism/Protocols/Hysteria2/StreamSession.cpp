@@ -232,46 +232,48 @@ namespace Prism::Hysteria2
             RawRequest Request;
             ParseResult Parsed = ParseResult::NeedMore;
             std::optional<Prism::Fault::Failure> InitialReadTerminal;
-            std::array<std::byte, 16384> Buffer{};
-            while (Parsed == ParseResult::NeedMore)
             {
-                std::error_code Error;
-                const auto Count = co_await Options_.Provider->Read(Buffer, Error);
-                if (Count > Buffer.size())
+                std::vector<std::byte> Buffer(16384);
+                while (Parsed == ParseResult::NeedMore)
                 {
-                    Status = Prism::Fault::Code::InvalidArgument;
-                    Result_=Status;
-                    co_return;
-                }
-                if (Count != 0)
-                {
-                    Wire.insert(Wire.end(), Buffer.begin(), Buffer.begin() + Count);
-                    Parsed = ParseRawRequest(Wire, Request);
-                }
-                if (Error)
-                {
-                    const auto Failure = Prism::Fault::FromNative(Error);
-                    if (Failure.Code != Prism::Fault::Code::Eof)
+                    std::error_code Error;
+                    const auto Count = co_await Options_.Provider->Read(Buffer, Error);
+                    if (Count > Buffer.size())
                     {
-                        Status = Failure.Code;
+                        Status = Prism::Fault::Code::InvalidArgument;
                         Result_=Status;
                         co_return;
                     }
-                    if (Parsed != ParseResult::Ready)
+                    if (Count != 0)
+                    {
+                        Wire.insert(Wire.end(), Buffer.begin(), Buffer.begin() + Count);
+                        Parsed = ParseRawRequest(Wire, Request);
+                    }
+                    if (Error)
+                    {
+                        const auto Failure = Prism::Fault::FromNative(Error);
+                        if (Failure.Code != Prism::Fault::Code::Eof)
+                        {
+                            Status = Failure.Code;
+                            Result_=Status;
+                            co_return;
+                        }
+                        if (Parsed != ParseResult::Ready)
+                        {
+                            Status = Wire.empty() ? Prism::Fault::Code::Eof
+                                                  : Prism::Fault::Code::BadMessage;
+                            Result_=Status;
+                            co_return;
+                        }
+                        InitialReadTerminal = Failure;
+                    }
+                    if (Count == 0)
                     {
                         Status = Wire.empty() ? Prism::Fault::Code::Eof
                                               : Prism::Fault::Code::BadMessage;
                         Result_=Status;
                         co_return;
                     }
-                    InitialReadTerminal = Failure;
-                }
-                if (Count == 0)
-                {
-                    Status = Wire.empty() ? Prism::Fault::Code::Eof
-                                          : Prism::Fault::Code::BadMessage;
-                    Result_=Status;
-                    co_return;
                 }
             }
             if (Parsed != ParseResult::Ready)
@@ -310,9 +312,10 @@ namespace Prism::Hysteria2
                 Result_=Status;
                 co_return;
             }
-            const auto Begin = Wire.begin() + static_cast<std::ptrdiff_t>(Request.Consumed);
+            Wire.erase(Wire.begin(), Wire.begin() + static_cast<std::ptrdiff_t>(Request.Consumed));
+            if (Wire.empty()) std::vector<std::byte>{}.swap(Wire);
             const auto Relayed = co_await Options_.Services.RelayStream(StreamRelayRequest{Options_.Provider, Outbound_,
-                Request.Target, std::vector<std::byte>(Begin, Wire.end()), false, Options_.AccountId,
+                Request.Target, std::move(Wire), false, Options_.AccountId,
                 Options_.Identity, std::move(Options_.Lease), Options_.Metadata,
                 std::move(InitialReadTerminal)});
             if (!Relayed) Status = Relayed.error().Code;

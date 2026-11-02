@@ -27,4 +27,4 @@ description: 修改传输 framing、padding、预览、流控或连接模式时�
 
 ## 验证
 
-覆盖不同 payload、边界长度、重复/丢失/截断、padding 开关、背压、半关闭和取消。性能结论使用 `bench-perf`，双向转发使用 `tunnel-audit`，协议帧使用 `mux-audit`。
+覆盖不同 payload、边界长度、重复/丢失/截断、padding 开关、背压、半关闭和取消。性能结论必须来自可重复测量，双向转发使用 `tunnel-audit`，协议帧使用 `mux-audit`。

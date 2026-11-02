@@ -45,9 +45,9 @@ namespace Prism::Lifecycle
         auto SetQuarantine(std::function<void()> Callback) -> void;
         [[nodiscard]] auto Owner() const noexcept -> const std::shared_ptr<State>& { return Owner_; }
     private:
-        TaskReservation(std::shared_ptr<State> Owner, std::size_t Slot) noexcept;
+        TaskReservation(std::shared_ptr<State> Owner, Detail::TaskSlotPool::Slot *Slot) noexcept;
         std::shared_ptr<State> Owner_;
-        std::size_t Slot_{};
+        Detail::TaskSlotPool::Slot *Slot_{};
         std::shared_ptr<CancellationDomain> Domain_;
         bool Published_{false};
     };

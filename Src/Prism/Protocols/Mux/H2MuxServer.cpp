@@ -28,7 +28,8 @@ namespace Prism::Mux::H2Mux
         : State_(std::make_shared<Http2State>(
               std::move(Inbound), MaxStreams, DeferAccept))
     {
-        State_->Session = std::make_shared<Prism::Http2::Session>(State_->Strand, true);
+        State_->Session = std::make_shared<Prism::Http2::Session>(
+            State_->Strand, true, Prism::Http2::ReceiveCreditPolicy::Deferred);
         const auto WeakState = std::weak_ptr<Http2State>(State_);
         State_->Session->OnHeaders = [WeakState](
             const std::int32_t Id,
@@ -193,15 +194,27 @@ namespace Prism::Mux::H2Mux
                         : Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
                 }
                 State_->ApplyRefusedStreams();
-                const auto Flushed = co_await State_->Flush();
-                if (Flushed.CloseCanceled)
+                const auto PendingBytes = State_->Session->PendingOutputBytes();
+                const auto PendingControl = State_->Session->PendingControlBytes();
+                const bool CanDeferFlush = !Part.Failure.Failed() && PendingBytes != 0U &&
+                    PendingControl <= 16U * 1024U && State_->FlushInProgress.load(std::memory_order_acquire);
+                if (CanDeferFlush)
                 {
-                    State_->RecordCloseCancellation(Flushed.Error);
-                    CloseCancellation = true;
+                    // 现有写者完成后继续收集；泵也负责写失败与关闭。
+                    State_->QueueReceiveFlush();
                 }
-                else if (!Flushed)
+                else if (Part.Failure.Failed() || PendingBytes != 0U)
                 {
-                    co_return std::unexpected(Flushed.Error);
+                    const auto Flushed = co_await State_->Flush();
+                    if (Flushed.CloseCanceled)
+                    {
+                        State_->RecordCloseCancellation(Flushed.Error);
+                        CloseCancellation = true;
+                    }
+                    else if (!Flushed)
+                    {
+                        co_return std::unexpected(Flushed.Error);
+                    }
                 }
             }
             if (Part.Failure.Failed())

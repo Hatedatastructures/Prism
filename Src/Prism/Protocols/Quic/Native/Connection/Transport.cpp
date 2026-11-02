@@ -54,7 +54,7 @@ namespace Prism::Quic::Detail
         ngtcp2_settings Settings;
         ngtcp2_settings_default(&Settings);
         Settings.initial_ts = Now();
-        Settings.max_tx_udp_payload_size = 1472;
+        Settings.max_tx_udp_payload_size = MaxTxPacketBytes;
         Settings.rand_ctx.native_handle = this;
 
         ngtcp2_transport_params Params;
@@ -99,7 +99,7 @@ namespace Prism::Quic::Detail
         ngtcp2_settings Settings;
         ngtcp2_settings_default(&Settings);
         Settings.initial_ts = Now();
-        Settings.max_tx_udp_payload_size = 1472;
+        Settings.max_tx_udp_payload_size = MaxTxPacketBytes;
         Settings.rand_ctx.native_handle = this;
 
         ngtcp2_transport_params Params;
@@ -418,13 +418,17 @@ namespace Prism::Quic::Detail
                         continue;
                     }
                     const auto Remaining = Expiry - Current;
-                    Delay = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::microseconds(Remaining));
+                    const auto MaxDelayTicks = static_cast<ngtcp2_duration>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(Delay).count());
+                    if (Remaining < MaxDelayTicks)
+                    {
+                        Delay = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::nanoseconds(Remaining));
+                    }
                     if (Delay <= std::chrono::milliseconds::zero())
                     {
                         Delay = std::chrono::milliseconds(1);
                     }
-                    Delay = std::min(Delay, std::chrono::milliseconds(100));
                 }
             }
             PumpTimer_.expires_after(Delay);
@@ -467,7 +471,7 @@ namespace Prism::Quic::Detail
         }
         for (std::size_t Count = 0; Count < 128; ++Count)
         {
-            std::array<std::byte, 65536> Packet{};
+            std::array<std::byte, MaxTxPacketBytes> Packet{};
             ngtcp2_path_storage PathStorage{};
             auto Local = Socket_->local_endpoint();
             auto *Path = MakePath(PathStorage, Local, Peer_);

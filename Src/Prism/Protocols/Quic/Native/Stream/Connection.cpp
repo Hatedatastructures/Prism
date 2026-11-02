@@ -121,7 +121,7 @@ namespace Prism::Quic::Detail
         while (Offset < RetainedData->Bytes.size() && !Closed_ && Conn_ && !State->Closed &&
                !State->PeerStopSending)
         {
-            std::array<std::byte, 65536> Packet{};
+            std::array<std::byte, MaxTxPacketBytes> Packet{};
             ngtcp2_path_storage PathStorage{};
             auto Local = Socket_->local_endpoint();
             auto *Path = MakePath(PathStorage, Local, Peer_);

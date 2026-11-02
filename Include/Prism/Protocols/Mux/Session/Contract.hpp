@@ -111,7 +111,7 @@ namespace Prism::Mux
         [[nodiscard]] auto IsOpen() const -> bool override;
 
         /** @brief 流消费接收队列字节后的预算归还。 */
-        void OnStreamRxConsumed(std::uint32_t StreamId, std::size_t Bytes) noexcept override;
+        auto OnStreamRxConsumed(std::uint32_t StreamId, std::size_t Bytes) noexcept -> void override;
 
         /** @brief 获取执行器。 */
         [[nodiscard]] auto Executor() const -> Net::any_io_executor override;
@@ -158,6 +158,9 @@ namespace Prism::Mux
 
         auto DispatchOpen(const FrameType& Frame, std::span<const std::uint8_t> Payload) -> void;
         auto DispatchData(const FrameType& Frame, std::span<const std::uint8_t> Payload) -> void;
+        [[nodiscard]] auto IsRejectedStream(std::uint32_t StreamId) const noexcept -> bool;
+        auto RejectIncomingStream(std::uint32_t StreamId) -> void;
+        auto ForgetRejectedStream(std::uint32_t StreamId) noexcept -> void;
 
         Session(SharedTransmission Raw, const SessionOptions &Options);
 
@@ -202,6 +205,7 @@ namespace Prism::Mux
         std::deque<std::shared_ptr<StreamHandle<Memory>>> Incoming_; ///< 入向流队列。
         std::deque<std::shared_ptr<WriteRequest>> PendingWrites_; ///< 唯一 writer 队列。
         std::map<std::uint32_t, FlowState> Flow_; ///< 每流发送/接收窗口。
+        std::vector<std::uint32_t> RejectedStreams_; ///< 有界记录已拒绝流，丢弃 RST 在途前的数据。
         std::uint32_t NextId_{0}; ///< 下一个流 ID 候选。
         bool StreamIdExhausted_{false}; ///< 32 位流 ID 已耗尽。
         std::size_t SessionRxBytes_{0}; ///< 会话接收队列当前总字节数。

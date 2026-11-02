@@ -1,7 +1,7 @@
 /**
  * @file ProcessResources.hpp
  * @brief Prism 进程级资源句柄
- * @details Process 拥有稳定身份和控制数据面共用的有界块池。
+ * @details Process 拥有稳定身份和唯一运行时字节池，并将池共享给全部 Worker。
  *          协议视图保活同一个池；不在每个连接中创建最大预算存储。
  */
 
@@ -51,7 +51,7 @@ namespace Prism::Resource
         Prism::Memory::ResourcePointer MemoryResource{
             &AllocationMetrics};
         std::atomic<bool> Stopping{false};
-        /** @brief 控制 executor 上的 carrier/DNS/relay 共享总容量；租约保活真实存储。 */
+        /** @brief 唯一运行时池；Process 与所有 Worker 共用同一份按需增长的容量。 */
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
     };
 

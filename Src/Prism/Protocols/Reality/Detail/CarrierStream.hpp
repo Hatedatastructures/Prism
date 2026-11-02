@@ -175,24 +175,28 @@ namespace Prism::Reality::Detail
         [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
+            if (Buffer.empty()) co_return Prism::IoResult{0, {}};
+            if (WriteFailure_) co_return Prism::IoResult{0, *WriteFailure_};
+            const auto Count = (std::min)(Buffer.size(), MaxTlsContentLength);
             const auto Data = std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t *>(Buffer.data()), Buffer.size());
+                reinterpret_cast<const std::uint8_t *>(Buffer.data()), Count);
             auto [EncryptError, Record] = EncryptTlsRecord(
                 Tls13RecordSealInput{Keys_.ServerApplicationKey,
                                      std::span<const std::uint8_t, 12>(Keys_.ServerApplicationIv),
                                      WriteSequence_++, 0x17, Data});
             if (EncryptError != Prism::Error::None)
             {
-                co_return Prism::IoResult{0, Prism::Fault::FromNative(
-                    Prism::make_error_code(EncryptError))};
+                WriteFailure_ = Prism::Fault::FromNative(Prism::make_error_code(EncryptError));
+                co_return Prism::IoResult{0, *WriteFailure_};
             }
             const auto WriteResult = co_await WriteAll(
                 NextLayer_, std::as_bytes(std::span<const std::uint8_t>(Record)));
             if (WriteResult.Failure.Failed())
             {
-                co_return Prism::IoResult{0, WriteResult.Failure};
+                WriteFailure_ = WriteResult.Failure;
+                co_return Prism::IoResult{0, *WriteFailure_};
             }
-            co_return Prism::IoResult{Buffer.size(), {}};
+            co_return Prism::IoResult{Count, {}};
         }
 
         struct RecordRead final { std::shared_ptr<TlsRecordStream> Owner; std::span<std::byte> Buffer; };
@@ -235,6 +239,7 @@ namespace Prism::Reality::Detail
         Bytes Pending_;
         std::size_t PendingOffset_{0};
         std::optional<Prism::Fault::Failure> PendingTerminal_;
+        std::optional<Prism::Fault::Failure> WriteFailure_;
     };
 
 } // namespace Prism::Reality::Detail

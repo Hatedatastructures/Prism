@@ -41,6 +41,7 @@
 #include <boost/asio/strand.hpp>
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -199,7 +200,7 @@ namespace Prism::Application
 
         explicit RuntimeState(Options Value)
             : FailedOwner(std::make_shared<FailedShutdownOwner>(Value.WorkerCount)),
-              Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io),
+              Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io), MemoryMaintenanceTimer(Io),
               GenerationReaperSignal(Io),
               ShutdownCoordinator(Net::make_strand(Io.get_executor())),
               ShutdownResultTimer(ShutdownCoordinator),
@@ -308,7 +309,7 @@ namespace Prism::Application
         {
             if (ManagementController || StorageOwner || Generation || DnsResolver || Traffic ||
                 Services || DatagramClassifier || QuicPacketGateway || QuicConnectionRegistry ||
-                BoundaryDispatcher || Diagnose || Listener || DatagramListener || ProviderBindings ||
+                BoundaryDispatcher || Diagnose || TcpResources || !Listeners.empty() || DatagramListener || ProviderBindings ||
                 !RetiredGenerationSnapshots.empty() || !WorkerContexts.empty()) return false;
             if (Tasks)
             {
@@ -370,6 +371,24 @@ namespace Prism::Application
             return std::static_pointer_cast<const RuntimeGenerationSnapshot>(Active);
         }
 
+        [[nodiscard]] auto IsTcpReady() const noexcept -> bool
+        {
+            return !Listeners.empty() && std::all_of(Listeners.begin(), Listeners.end(),
+                [](const auto& Listener) { return Listener && Listener->IsReady(); });
+        }
+
+        [[nodiscard]] auto TcpEndpoints() const
+            -> std::vector<Net::ip::tcp::endpoint>
+        {
+            std::vector<Net::ip::tcp::endpoint> Endpoints;
+            Endpoints.reserve(Listeners.size());
+            for (const auto& Listener : Listeners)
+            {
+                if (Listener) Endpoints.push_back(Listener->LocalEndpoint());
+            }
+            return Endpoints;
+        }
+
         /** @brief 释放只供启动装配使用的 root/worker 初始 epoch 强引用。 */
         auto ReleaseInitialContextPins() noexcept -> void
         {
@@ -404,6 +423,7 @@ namespace Prism::Application
         Net::steady_timer DiagnoseFlushTimer;
         std::chrono::milliseconds DiagnoseFlushInterval{250};
         Net::steady_timer StatisticsFlushTimer;
+        Net::steady_timer MemoryMaintenanceTimer;
         Net::steady_timer GenerationReaperSignal;
         /** @brief 当前真实已 arm timer 的周期回执；未 arm 或已完成时为零。 */
         std::atomic<std::int64_t> StatisticsFlushArmedIntervalMilliseconds{0};
@@ -443,7 +463,8 @@ namespace Prism::Application
         std::filesystem::path ConfigurationPath;
         std::filesystem::path OperationsWebDirectory;
         std::unique_ptr<Prism::Runtime::Process> Process;
-        std::unique_ptr<Prism::Runtime::TcpListener> Listener;
+        std::shared_ptr<Prism::Runtime::TcpListenerResources> TcpResources;
+        std::vector<std::unique_ptr<Prism::Runtime::TcpListener>> Listeners;
         std::unique_ptr<Prism::Boundary::DatagramListener> DatagramListener;
         std::shared_ptr<Prism::Composition::Provider::BoundCatalog> ProviderBindings;
         /** @brief 由发布器退休、仍须等待 generation pin 归零后 Drain 的快照 owner。 */

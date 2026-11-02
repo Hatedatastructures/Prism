@@ -7,14 +7,20 @@ test('宽屏工作区展示完整清单和选中对象的详细数据', async ({
         { Path: '/accounts', Title: '账户目录', Column: '累计上行' },
     ]) {
         await page.goto(`${Case.Path}?source=demo`);
-        const Card = page.locator('[data-slot="card"]').filter({ has: page.getByText(Case.Title, { exact: true }) });
+        const Card = page.getByRole('region', { name: Case.Title, exact: true });
         await expect(Card).toBeVisible();
         if (Case.Path === '/accounts') {
             await expect(Card.getByRole('list')).toBeVisible();
             await Card.getByRole('button', { name: /northstar/ }).click();
             await expect(page.getByRole('region', { name: '账户详情', exact: true })).toContainText('northstar');
-        } else {
+        } else if ((page.viewportSize()?.width ?? 0) >= 768) {
             await expect(Card.getByRole('columnheader', { name: Case.Column, exact: true })).toBeVisible();
+        } else {
+            const Entries = Card.getByRole('list').getByRole('listitem');
+            await expect(Entries).not.toHaveCount(0);
+            if (Case.Path === '/workers') await Entries.first().locator('summary').click();
+            await expect(Entries.first()).toContainText(Case.Column);
+            await expect(Entries.first().getByText(Case.Column, { exact: true })).toBeVisible();
         }
         if (Case.Path !== '/accounts') {
             const Bounds = await Card.boundingBox();

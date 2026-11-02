@@ -19,6 +19,7 @@
 #include <boost/asio/io_context.hpp>
 #include <iostream>
 #include <utility>
+#include <vector>
 
 namespace Prism::Application
 {
@@ -47,7 +48,7 @@ namespace Prism::Application
     /** @brief 成功绑定后的只读就绪状态。 */
     struct Readiness final
     {
-        std::uint16_t Port{0};
+        std::vector<std::uint16_t> TcpPorts;
         std::uint16_t OperationsPort{0};
         Prism::GenerationId Generation{};
         std::uint16_t UdpPort{0};

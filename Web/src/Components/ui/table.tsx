@@ -1,20 +1,56 @@
 import * as React from "react"
 import { cn } from "cn"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+function Table({ className, ScrollLabel, ...props }: React.ComponentProps<"table"> & { ScrollLabel?: string }) {
+  const ScrollRef = React.useRef<HTMLDivElement>(null)
+  const HintId = React.useId()
+  const [ScopeLabel, SetScopeLabel] = React.useState("数据明细")
+  const [ScrollState, SetScrollState] = React.useState({ Left: false, Right: false })
+  const UpdateScroll = React.useCallback(() => {
+    const Element = ScrollRef.current
+    if (!Element) return
+    const Next = {
+      Left: Element.clientWidth > 0 && Element.scrollLeft > 1,
+      Right: Element.clientWidth > 0 && Element.scrollWidth - Element.clientWidth - Element.scrollLeft > 1,
+    }
+    SetScrollState(Current => Current.Left === Next.Left && Current.Right === Next.Right ? Current : Next)
+  }, [])
+  React.useEffect(() => {
+    const Element = ScrollRef.current
+    if (!Element) return
+    const Surface = Element.closest('section[aria-label], [data-slot="card"]')
+    const Label = Surface?.getAttribute('aria-label') ?? Surface?.querySelector('h2, h3')?.textContent
+    if (Label) SetScopeLabel(`${Label}明细`)
+    UpdateScroll()
+    const Observer = new ResizeObserver(UpdateScroll)
+    Observer.observe(Element)
+    if (Element.firstElementChild) Observer.observe(Element.firstElementChild)
+    return () => Observer.disconnect()
+  }, [UpdateScroll, props.children])
+  const HasOverflow = ScrollState.Left || ScrollState.Right
+  const Label = ScrollLabel ?? props['aria-label'] ?? ScopeLabel
   return (
-    <div
+    <div className="min-w-0">
+      <div className="table-scroll-shell" data-can-scroll-left={ScrollState.Left} data-can-scroll-right={ScrollState.Right}>
+      <div
+      ref={ScrollRef}
       data-slot="table-container"
-      tabIndex={0}
+      tabIndex={HasOverflow ? 0 : undefined}
       role="region"
-      aria-label="可滚动的数据表"
+      aria-label={Label}
+      aria-describedby={HasOverflow ? HintId : undefined}
+      onScroll={UpdateScroll}
       className="relative w-full overflow-x-auto rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}
         {...props}
+        aria-label={props['aria-label'] ?? (props['aria-labelledby'] ? undefined : Label)}
       />
+      </div>
+      </div>
+      {HasOverflow && <p id={HintId} className="mt-1.5 text-xs text-muted-foreground">左右滑动表格，或聚焦后使用方向键查看其余字段。</p>}
     </div>
   )
 }
@@ -57,7 +93,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted data-[state=selected]:[&>td:first-child]:shadow-[inset_3px_0_0_var(--primary)]",
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-accent data-[state=selected]:[&>td:first-child]:shadow-[inset_3px_0_0_var(--primary)]",
         className
       )}
       {...props}
@@ -70,7 +106,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-9 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        "h-10 px-3 text-left text-xs align-middle font-medium whitespace-nowrap text-muted-foreground [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
@@ -83,7 +119,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "px-2 py-1.5 text-[15px] align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "px-3 py-2.5 text-[15px] align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

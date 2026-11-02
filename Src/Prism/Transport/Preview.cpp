@@ -23,7 +23,7 @@ namespace Prism::Transport
             }
             return Inner;
         }
-        auto Bytes = Input.Bytes->TryAcquire(Input.Data.size());
+        auto Bytes = Input.Bytes->TryAcquireCompact(Input.Data.size());
         if (!Bytes) return std::unexpected(Bytes.error());
         std::memcpy(Bytes->WritableBytes().data(), Input.Data.data(), Input.Data.size());
         return SharedTransmission(new PreviewTransport(Inner, OwnedPrefix{std::move(*Bytes), Input.Terminal}));

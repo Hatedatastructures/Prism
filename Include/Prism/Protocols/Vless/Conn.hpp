@@ -33,6 +33,7 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthenticationRetry.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
@@ -55,7 +56,8 @@ namespace Prism::Vless
      * 实现 Transmission 接口可挂载装饰器链。由工厂创建，
      * 调用方以 shared_ptr 持有。
      */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    // 握手最多暂存一个 1 KiB 读取块；更大的调用方分配仍由 arena 上游承接。
+    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::Transmission
     {
     public:
@@ -274,21 +276,40 @@ namespace Prism::Vless
             Parser RequestParser(Uuid_, !AuthOwner_);
             std::error_code ParseError;
             const auto NeedMore = make_error_code(Error::NeedMore);
+            std::array<std::uint8_t, 1024> Chunk{};
             while (!RequestParser.IsDone())
             {
-                std::array<std::uint8_t, 1> Byte{};
-                const auto Read = co_await ReadExactIo(Byte);
-                if (Read.Failure.Failed())
+                const auto Read = co_await Prism::Transmission::ReadSome(
+                    std::as_writable_bytes(std::span(Chunk)));
+                if (Read.Bytes > Chunk.size())
                 {
-                    co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Read));
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
                 ParseError.clear();
-                RequestParser.Put(Net::const_buffer(Byte.data(), Byte.size()), ParseError);
+                const auto Consumed = RequestParser.Put(Net::const_buffer(Chunk.data(), Read.Bytes), ParseError);
                 if (ParseError && ParseError != NeedMore)
                 {
                     const auto ParserError = static_cast<Error>(ParseError.value());
                     co_return std::unexpected(
                         Prism::Protocol::Common::FailureFromProtocolError(ParserError));
+                }
+                if (RequestParser.IsDone())
+                {
+                    if (Consumed > Read.Bytes)
+                        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                    Buf_.assign(Chunk.begin() + Consumed, Chunk.begin() + Read.Bytes);
+                    Used_ = Read.Bytes - Consumed;
+                }
+                else if (Read.Failure.Failed())
+                {
+                    auto Failure = Prism::Protocol::Common::FailureFromIo(Read);
+                    if (Failure.Code == Prism::Fault::Code::InvalidArgument)
+                        Failure.Code = Prism::Fault::Code::IoError;
+                    co_return std::unexpected(Failure);
+                }
+                else if (Read.Bytes == 0)
+                {
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
             }
 
@@ -316,8 +337,22 @@ namespace Prism::Vless
                         Prism::Account::CredentialKind::Uuid,
                         std::as_bytes(std::span<const std::uint8_t>(RequestValue.Uuid))},
                     .Rate = {}});
+                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                {
+                    auto Retry = [Owner = AuthOwner_, Uuid = RequestValue.Uuid]() -> Prism::AuthenticationResult
+                    {
+                        return Owner->Authenticate(Prism::AuthenticationRequest{
+                            .Credential = {Prism::Account::CredentialKind::Uuid,
+                                std::as_bytes(std::span<const std::uint8_t>(Uuid))}});
+                    };
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
+                        std::move(Retry), AuthenticationResult.error());
+                }
                 if (!AuthenticationResult)
                 {
+                    if (AuthenticationResult.error().Code == Prism::Fault::Code::Canceled ||
+                        Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                        co_return std::unexpected(AuthenticationResult.error());
                     co_return std::unexpected(
                         Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
                 }

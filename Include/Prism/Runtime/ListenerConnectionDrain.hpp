@@ -119,6 +119,8 @@ namespace Prism::Runtime::Detail
 
         auto Block(Prism::Fault::Failure Error) noexcept -> void;
 
+        auto RecordTerminalFailure(Prism::Fault::Failure Error) noexcept -> void;
+
         auto BlockDispatch(Prism::Fault::Failure Error) noexcept -> void;
 
         auto BlockTerminal(Prism::Fault::Failure Error) noexcept -> void;

@@ -7,7 +7,7 @@ import { TrustedProxyOrigin } from './scripts/ProxyOrigin.ts';
 /** @brief 手动构建默认写入仓库 build/Web；CMake 通过 --outDir 写入二进制树。 */
 export default defineConfig({
     plugins: [Tailwind(), React()],
-    resolve: { alias: { '@': Path.resolve(__dirname, './src') } },
+    resolve: { alias: { '@': Path.resolve(import.meta.dirname, './src') } },
     base: '/',
     build: { outDir: '../build/Web', emptyOutDir: false, sourcemap: false, manifest: true },
     server: {

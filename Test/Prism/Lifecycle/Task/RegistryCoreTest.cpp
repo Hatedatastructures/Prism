@@ -5,6 +5,8 @@
 
 #include "LifecycleTestSupport.hpp"
 
+#include <array>
+
 namespace
 {
     /**
@@ -45,7 +47,75 @@ namespace
             }
         }
     }
+
+    struct ConcurrentReservations final
+    {
+        std::shared_ptr<Prism::Lifecycle::Detail::TaskRegistryState> State;
+        std::barrier<> *Start{};
+        std::vector<Prism::Lifecycle::TaskReservation> *Reservations{};
+        std::atomic<std::size_t> *Failures{};
+    };
+
+    auto ReserveConcurrent(ConcurrentReservations Input) -> void
+    {
+        Input.Start->arrive_and_wait();
+        for (std::size_t Index = 0; Index < 128; ++Index)
+        {
+            auto Reservation = Prism::Lifecycle::TaskReservation::Acquire(Input.State);
+            if (Reservation) Input.Reservations->push_back(std::move(*Reservation));
+            else Input.Failures->fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 } // namespace
+
+TEST(TaskLifecycle, ReservationsGrowByDemandAndReuseReleasedCapacity)
+{
+    namespace Lifecycle = Prism::Lifecycle;
+    Net::io_context Ioc;
+    auto State = std::make_shared<Lifecycle::Detail::TaskRegistryState>(Ioc.get_executor(), nullptr);
+    for (const auto &Entry : State->Pool->Segments) EXPECT_EQ(Entry.load(), nullptr);
+    std::vector<Lifecycle::TaskReservation> Reservations;
+    Reservations.reserve(Lifecycle::Detail::TaskSlotPool::Capacity);
+    for (std::size_t Index = 0; Index < Lifecycle::Detail::TaskSlotPool::Capacity; ++Index)
+    {
+        auto Reservation = Lifecycle::TaskReservation::Acquire(State);
+        ASSERT_TRUE(Reservation);
+        Reservations.push_back(std::move(*Reservation));
+        if (Index == 0) EXPECT_EQ(State->Pool->Segments[1].load(), nullptr);
+    }
+    auto Full = Lifecycle::TaskReservation::Acquire(State);
+    ASSERT_FALSE(Full);
+    EXPECT_EQ(Full.error().Code, Prism::Fault::Code::ResourceUnavailable);
+    Reservations.pop_back();
+    {
+        auto Reused = Lifecycle::TaskReservation::Acquire(State);
+        ASSERT_TRUE(Reused);
+    }
+    Reservations.clear();
+    EXPECT_EQ(State->Barrier.Active(), 0u);
+}
+
+TEST(TaskLifecycle, ConcurrentReservationsPublishDistinctSegments)
+{
+    namespace Lifecycle = Prism::Lifecycle;
+    constexpr std::size_t ProducerCount = 8;
+    Net::io_context Ioc;
+    auto State = std::make_shared<Lifecycle::Detail::TaskRegistryState>(Ioc.get_executor(), nullptr);
+    std::barrier Start(static_cast<std::ptrdiff_t>(ProducerCount));
+    std::array<std::vector<Lifecycle::TaskReservation>, ProducerCount> Reservations;
+    std::atomic<std::size_t> Failures{0};
+    std::vector<std::thread> Producers;
+    for (auto &Items : Reservations)
+    {
+        Items.reserve(128);
+        Producers.emplace_back(ReserveConcurrent, ConcurrentReservations{State, &Start, &Items, &Failures});
+    }
+    for (auto &Producer : Producers) Producer.join();
+    EXPECT_EQ(Failures.load(), 0u);
+    EXPECT_EQ(State->Barrier.Active(), ProducerCount * 128);
+    for (auto &Items : Reservations) Items.clear();
+    EXPECT_EQ(State->Barrier.Active(), 0u);
+}
 
 TEST(TaskLifecycle, CancelBeforeStartSkipsOperationAndCompletesOnce)
     {

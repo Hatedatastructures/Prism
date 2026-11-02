@@ -31,4 +31,4 @@ Trojan、VLESS、Shadowsocks 2022、VMess、QUIC 和各 TLS 伪装方案的认�
 
 ## 相关 Skill
 
-密码学原语见 `crypto-audit`，识别和回落见 `probe-audit`，敏感信息见 `leak-audit`。
+密码学原语见 `crypto-audit`，识别和回落见 `recognition-audit`，敏感信息见 `error-leak-audit`。
