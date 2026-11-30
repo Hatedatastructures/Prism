@@ -104,11 +104,6 @@ namespace Prism::Xhttp::Detail
         const std::shared_ptr<ServerState> &State,
         Prism::Fault::Failure Failure) noexcept -> void;
 
-    [[nodiscard]] auto WriteServerWire(
-        const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
-        std::span<const std::byte> Data)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-
     auto FinishServerStream(
         const std::weak_ptr<ServerState> &WeakState,
         std::int32_t StreamId)

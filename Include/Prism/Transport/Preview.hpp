@@ -72,6 +72,14 @@ namespace Prism::Transport
         [[nodiscard]] auto Release() -> SharedTransmission override;
         /** @brief 在空闲时借出可撤销的保序前缀、粘滞终态和下层直接字节流。 */
         [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
+        [[nodiscard]] auto DataPlaneLeaf() noexcept -> std::shared_ptr<Reliable> override
+        {
+            return Inner_ ? Inner_->DataPlaneLeaf() : nullptr;
+        }
+        [[nodiscard]] auto SupportsTlsBytePlane() const noexcept -> bool override
+        {
+            return Inner_ && Inner_->SupportsTlsBytePlane();
+        }
 
     protected:
         [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override;

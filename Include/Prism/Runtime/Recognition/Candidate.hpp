@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Contract/Ingress/StreamFactory.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Runtime/Recognition/Protocol.hpp>
@@ -61,6 +62,7 @@ namespace Prism::Recognition
         bool Polluted{false};
         bool NeedMore{false};
         std::shared_ptr<const void> PreparedState{};
+        std::shared_ptr<const Prism::Contract::PreparedIngress> PreparedIngress{};
         /** @brief NeedMore 时下一次可能改变认证结果所需的总字节数；未知时为空。 */
         std::optional<std::size_t> RequiredBytes{};
     };

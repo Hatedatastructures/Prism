@@ -1,4 +1,4 @@
-/** @file PrecommitFallbackTest.cpp @brief 第二方向准备失败后真实回退及提交前退休回收。 */
+/** @file PrecommitFallbackTest.cpp @brief 第二方向准备失败后关闭两端并退休。 */
 #include "TransferSessionTestSupport.hpp"
 
 #include <Prism/Foundation/Executor/ClosingStorage.hpp>
@@ -87,6 +87,7 @@ namespace
             co_return;
         }
         State->Preview = *Preview;
+        Preview->reset();
         State->Outbound =
             std::make_shared<Prism::Test::Relay::SecondTransferSnapshotFailure>(State->Preview);
 
@@ -104,48 +105,23 @@ namespace
                 (void)State->Done.try_send(boost::system::error_code{});
             });
 
-        constexpr std::array Payload{
-            std::byte{0x41}, std::byte{0x00}, std::byte{0x42}, std::byte{0x43}};
-        constexpr std::array ReplyAfterPrefix{std::byte{0x53}, std::byte{0x54}};
-        std::array<std::byte, Payload.size()> ReceivedPayload{};
-        std::array<std::byte, Prefix.size()> ReceivedPrefix{};
-        std::array<std::byte, ReplyAfterPrefix.size()> ReceivedReply{};
-        std::array<std::byte, 1> Probe{};
-
-        co_await Net::async_write(State->FirstClient, Net::buffer(Payload), Net::use_awaitable);
-        boost::system::error_code Error;
-        State->FirstClient.shutdown(Tcp::socket::shutdown_send, Error);
-        EXPECT_FALSE(Error);
-        co_await Net::async_read(State->SecondClient, Net::buffer(ReceivedPayload),
-            Net::use_awaitable);
-        EXPECT_EQ(ReceivedPayload, Payload);
-        Error.clear();
-        co_await State->SecondClient.async_read_some(
-            Net::buffer(Probe), Net::redirect_error(Net::use_awaitable, Error));
-        EXPECT_EQ(Error, Net::error::eof);
-
-        co_await Net::async_read(State->FirstClient, Net::buffer(ReceivedPrefix),
-            Net::use_awaitable);
-        EXPECT_EQ(ReceivedPrefix, Prefix);
-        co_await Net::async_write(
-            State->SecondClient, Net::buffer(ReplyAfterPrefix), Net::use_awaitable);
-        co_await Net::async_read(State->FirstClient, Net::buffer(ReceivedReply),
-            Net::use_awaitable);
-        EXPECT_EQ(ReceivedReply, ReplyAfterPrefix);
-        Error.clear();
-        State->SecondClient.shutdown(Tcp::socket::shutdown_send, Error);
-        EXPECT_FALSE(Error);
-        co_await State->FirstClient.async_read_some(
-            Net::buffer(Probe), Net::redirect_error(Net::use_awaitable, Error));
-        EXPECT_EQ(Error, Net::error::eof);
-
         co_await State->Done.async_receive(Net::use_awaitable);
         EXPECT_EQ(State->Error, nullptr);
         EXPECT_EQ(State->Outbound->SnapshotCalls(), 2U);
-        EXPECT_TRUE(State->Output.Failure.Succeeded())
-            << Prism::Fault::Describe(State->Output.Failure.Code);
-        EXPECT_EQ(State->Output.Total[0], Payload.size());
-        EXPECT_EQ(State->Output.Total[1], Prefix.size() + ReplyAfterPrefix.size());
+        EXPECT_EQ(State->Output.Failure.Code, Prism::Fault::Code::NotSupported);
+        EXPECT_EQ(State->Output.Total[0], 0U);
+        EXPECT_EQ(State->Output.Total[1], 0U);
+        std::array<std::byte, 1> Probe{};
+        boost::system::error_code Error;
+        const auto FirstCount = co_await State->FirstClient.async_read_some(
+            Net::buffer(Probe), Net::redirect_error(Net::use_awaitable, Error));
+        EXPECT_EQ(FirstCount, 0U);
+        EXPECT_TRUE(Error);
+        Error.clear();
+        const auto SecondCount = co_await State->SecondClient.async_read_some(
+            Net::buffer(Probe), Net::redirect_error(Net::use_awaitable, Error));
+        EXPECT_EQ(SecondCount, 0U);
+        EXPECT_TRUE(Error);
         EXPECT_TRUE(State->First->Activity()->IsRetired());
         EXPECT_TRUE(State->Outbound->Activity()->IsRetired());
         EXPECT_TRUE(State->Preview->Activity()->IsRetired());
@@ -153,12 +129,14 @@ namespace
         EXPECT_TRUE(co_await State->First->Activity()->Drain());
         EXPECT_TRUE(co_await State->Outbound->Activity()->Drain());
         EXPECT_EQ(State->Buffers->ActiveLeases(), 0U);
+        State->Outbound.reset();
+        State->Preview.reset();
         EXPECT_EQ(State->Bytes->UsedBytes(), 0U);
         CloseClients(State);
     }
 }
 
-TEST(StreamRelayTransfer, PrecommitFallbackPreservesPrereadSocketAndStorage)
+TEST(StreamRelayTransfer, PrecommitFailureClosesBothWithoutFallback)
 {
     auto ProcessStorage = Prism::Executor::ClosingStorage::ProcessStorage();
     const auto InitialProcessPending = ProcessStorage->Pending();

@@ -126,5 +126,5 @@ add_dependencies(PrismStartupValidation
     Socks5IngressTest Socks5CancelIngressTest HttpForwardBasicTest HttpForwardOperationsTest RealityCarrierStartupTest
     TrustTunnelStartupTest TuicStartupTest TuicUdpAdmissionTest RestlsStartupTest
     SessionAdmissionTest SessionCancelTest ProfileBootstrapTest SessionOrchestrationTest
-    SessionServicesTest SessionControlTest SessionDeliveryTest SessionModuleContractTest MuxServiceTest MuxE2ETest
+    SessionServicesTest SessionControlTest SessionDeliveryTest MuxServiceTest MuxE2ETest
     AdapterMuxLeaseTest H2MuxReadLifetimeTest H2MuxWriteLifetimeTest)

@@ -169,7 +169,8 @@ namespace Prism::Gun::Grpc::Detail
                 Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
         }
 
-        StreamTransport(Prism::SharedTransmission Lower, Config ConfigValue);
+        StreamTransport(Prism::SharedTransmission Lower, Config ConfigValue,
+            std::shared_ptr<Prism::Transport::IByteStream> Endpoint);
 
         auto HandleHeaders(const std::int32_t StreamId, const H2::HeaderList &Headers,
                            const bool EndStream) -> void;

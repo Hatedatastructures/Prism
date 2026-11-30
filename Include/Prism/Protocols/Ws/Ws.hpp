@@ -10,6 +10,7 @@
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/TlsStream.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -20,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 
 namespace Prism::Ws
 {
@@ -37,16 +39,25 @@ namespace Prism::Ws
         std::string Host;
     };
 
+    /** @brief 由装配层选定并移交的 TLS owner、握手凭证和透明 TCP 叶。 */
+    struct TlsCarrier final
+    {
+        std::shared_ptr<Prism::Transport::Encrypted> Owner;
+        Prism::Transport::HandshakenTls Ticket;
+        std::shared_ptr<Prism::Transport::Reliable> Leaf;
+    };
+    using Carrier = std::variant<SharedTransmission, TlsCarrier>;
+
     struct ConnectOptions final
     {
-        SharedTransmission Transport;
+        Carrier Transport;
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
         ClientOptions Client;
     };
 
     struct AcceptOptions final
     {
-        SharedTransmission Transport;
+        Carrier Transport;
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
         ServerOptions Server;
     };
@@ -98,6 +109,12 @@ namespace Prism::Ws
         [[nodiscard]] auto Release() -> SharedTransmission override;
 
     private:
+        /** @brief 在 Upgrade 完成、对外开放前消费 TLS 凭证并接入已激活的数据面。 */
+        [[nodiscard]] auto ActivateTls(std::shared_ptr<Prism::Transport::Encrypted> Carrier,
+            Prism::Transport::HandshakenTls Ticket, std::shared_ptr<Prism::Transport::Reliable> Leaf)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] static auto ActivateOwned(std::shared_ptr<StreamTransport> Owner, TlsCarrier Carrier)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         /** @brief 接管底层传输与 byte pool，初始化本连接的 WebSocket owner。 */
         explicit StreamTransport(
             SharedTransmission Transport,
@@ -129,8 +146,7 @@ namespace Prism::Ws
 
         /**
          * @brief 稳态 relay 直通借用：绕过 Transmission 前门逐次预约，读写直接驱动帧层与数据面。
-         * @details 借用期间 TLS 数据面惰性接管（接管失败静默回退通用异步路径）；
-         *          返回流的借用期不得超出本连接与 relay owner 的生存期，relay 在 drain 前先行归还。
+         * @details 返回流的借用期不得超出本连接与 relay owner 的生存期，relay 在 drain 前先行归还。
          *          握手未完成或连接已关闭时返回空。
          */
         [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;

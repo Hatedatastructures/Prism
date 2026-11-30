@@ -3,6 +3,7 @@
  * @brief Gun gRPC endpoint metadata 与 stream accept 的编译单元。
  */
 #include <Prism/Protocols/Gun/Grpc.hpp>
+#include <Prism/Transport/EstablishedActivation.hpp>
 #include <Prism/Protocols/Gun/Gun.hpp>
 
 #include <Prism/Protocols/Gun/Detail/GrpcStreamFactory.hpp>
@@ -471,12 +472,15 @@ namespace Prism::Gun::Grpc::Detail
             co_return std::unexpected(Prepared.error());
         }
         auto Admission = std::move(*Prepared);
+        auto Endpoint = co_await Prism::Transport::EstablishedActivation::Select(Lower);
+        if (!Endpoint)
+            co_return std::unexpected(co_await Admission.Retire(Endpoint.error()));
         std::shared_ptr<StreamTransport> Self;
         std::exception_ptr ConstructionFailure;
         try
         {
             Self = std::shared_ptr<StreamTransport>(
-                new StreamTransport(Lower, std::move(ConfigValue)));
+                new StreamTransport(Lower, std::move(ConfigValue), std::move(*Endpoint)));
         }
         catch (...)
         {
@@ -541,7 +545,8 @@ namespace Prism::Gun::Grpc::Detail
             std::move(Self));
     }
 
-    StreamTransport::StreamTransport(Prism::SharedTransmission Lower, Config ConfigValue)
+    StreamTransport::StreamTransport(Prism::SharedTransmission Lower, Config ConfigValue,
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint)
         : Prism::Transmission(SerialStreamExecutor(Lower->Executor())),
           Lower_(std::move(Lower)), Config_(std::move(ConfigValue)),
           Session_(std::make_shared<H2::Session>(Prism::Transmission::Executor(), true)),
@@ -553,10 +558,9 @@ namespace Prism::Gun::Grpc::Detail
                 Prism::Transmission::Activity(), Lower_->Activity(), CloseReceipt()});
         CloseNotify_ = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(
             Prism::Transmission::Executor(), 1);
-        // wire 写泵在构造环完成后惰性接管 TLS 数据面；失败回调沿既有 RecordFailure/Close 链，
-        // 不再依赖 WriteLoop 的冲刷失败路径。
+        // wire 读写使用构造前选定的唯一数据面。
         Wire_ = std::make_shared<Prism::Http2::Detail::WirePump>(
-            Lower_, Session_,
+            std::move(Endpoint), Session_,
             [this](const Prism::Fault::Failure Failure)
             {
                 WriterFailed_ = true;
@@ -1020,13 +1024,9 @@ namespace Prism::Gun::Grpc::Detail
             ReadInFlight_ = true;
             Prism::IoResult Part;
             if (auto *Plane = Wire_ ? Wire_->Plane() : nullptr)
-            {
                 Part = co_await Plane->ReadSome(Buffer);
-            }
             else
-            {
-                Part = co_await Lower_->ReadSome(Buffer);
-            }
+                Part.Failure = {Prism::Fault::Code::IoError};
             ReadInFlight_ = false;
             const auto Step = ProcessGrpcReadCompletion(
                 *Session_, GrpcReadCompletion{std::span<const std::byte>(Buffer), Part});

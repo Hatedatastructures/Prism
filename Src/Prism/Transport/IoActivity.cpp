@@ -303,7 +303,8 @@ namespace Prism::Transport::Detail
     }
 
     IoActivity::Operation::Operation(Operation&& Other) noexcept
-        : Owner_(std::move(Other.Owner_)), Index_(Other.Index_), Returned_(Other.Returned_)
+        : Owner_(std::move(Other.Owner_)), Index_(Other.Index_), Returned_(Other.Returned_),
+          Deferred_(Other.Deferred_)
     {
     }
 
@@ -321,9 +322,12 @@ namespace Prism::Transport::Detail
         }
         try
         {
-            boost::asio::dispatch(Owner_->Reclaimer->Executor(),
-                boost::asio::bind_allocator(Owner_->CleanupMemory,
-                    [Task = Retirement(Owner_, Index_)]() mutable { Task(boost::system::error_code{}); }));
+            auto Task = boost::asio::bind_allocator(Owner_->CleanupMemory,
+                [Item = Retirement(Owner_, Index_)]() mutable { Item(boost::system::error_code{}); });
+            if (Deferred_)
+                boost::asio::post(Owner_->Reclaimer->Executor(), std::move(Task));
+            else
+                boost::asio::dispatch(Owner_->Reclaimer->Executor(), std::move(Task));
         }
         catch (...)
         {
@@ -336,6 +340,11 @@ namespace Prism::Transport::Detail
     {
         if (Owner_ && !Returned_) Owner_->ReturnedOperations.fetch_add(1, std::memory_order_release);
         Returned_ = true;
+    }
+
+    auto IoActivity::Operation::DeferRetirement() noexcept -> void
+    {
+        Deferred_ = true;
     }
 
     auto IoActivity::Operation::RetainHandler(IoCompletion Handler) noexcept -> void
@@ -378,6 +387,10 @@ namespace Prism::Transport::Detail
     auto IoActivity::TryAcquireCloseControl(std::shared_ptr<void> Carrier)
         -> std::expected<Operation, Prism::Fault::Failure>
     {
+        State_->CloseRequested.store(true, std::memory_order_seq_cst);
+        auto Transfer = State_->TransferState.load(std::memory_order_seq_cst);
+        while ((Transfer == 1 || Transfer == 2) &&
+            !State_->TransferState.compare_exchange_weak(Transfer, 3, std::memory_order_seq_cst)) {}
         return Acquire(std::move(Carrier), Range{CloseIndex, CloseIndex + 1}, true);
     }
 
@@ -484,6 +497,34 @@ namespace Prism::Transport::Detail
         return DrainState(State_);
     }
 
+    auto IoActivity::SealForTransfer() noexcept -> bool
+    {
+        if (State_->CloseRequested.load(std::memory_order_seq_cst)) return false;
+        std::uint8_t Expected = 0;
+        if (!State_->TransferState.compare_exchange_strong(Expected, 1, std::memory_order_seq_cst))
+            return false;
+        if (!State_->CloseRequested.load(std::memory_order_seq_cst)) return true;
+        Expected = 1;
+        (void)State_->TransferState.compare_exchange_strong(Expected, 3, std::memory_order_seq_cst);
+        return false;
+    }
+
+    auto IoActivity::CommitTransfer() noexcept -> bool
+    {
+        std::uint8_t Expected = 1;
+        return State_->TransferState.compare_exchange_strong(Expected, 2, std::memory_order_seq_cst);
+    }
+
+    auto IoActivity::IsTransferSealed() const noexcept -> bool
+    {
+        return State_->TransferState.load(std::memory_order_seq_cst) != 0;
+    }
+
+    auto IoActivity::DrainForTransfer() -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        return DrainState(State_);
+    }
+
     auto IoActivity::DrainState(std::shared_ptr<State> Owner)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
@@ -546,12 +587,20 @@ namespace Prism::Transport::Detail
         -> std::expected<Operation, Prism::Fault::Failure>
     {
         if (!Carrier) return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        if (!AllowKnownControlFailure && State_->TransferState.load(std::memory_order_seq_cst) != 0)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         const auto CanPassKnownFailure = AllowKnownControlFailure &&
             !State_->Unrecoverable.load(std::memory_order_acquire);
         if (State_->Blocked.load(std::memory_order_acquire) && !CanPassKnownFailure)
             return std::unexpected(State_->Failure.Load());
         if (!State_->Barrier.Enter())
         {
+            State_->NotifyDrainState();
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+        }
+        if (!AllowKnownControlFailure && State_->TransferState.load(std::memory_order_seq_cst) != 0)
+        {
+            State_->Barrier.Leave();
             State_->NotifyDrainState();
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         }

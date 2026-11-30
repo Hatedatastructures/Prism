@@ -1940,13 +1940,13 @@ namespace Prism::Transport
                     return;
                 try
                 {
-                    Net::post(Owner->Worker, CancelOwner{Owner});
+                    Net::dispatch(Owner->Worker, CancelOwner{Owner});
                 }
                 catch (...)
                 {
                     try
                     {
-                        Net::dispatch(Owner->Worker, CancelOwner{Owner});
+                        Net::post(Owner->Worker, CancelOwner{Owner});
                     }
                     catch (...)
                     {

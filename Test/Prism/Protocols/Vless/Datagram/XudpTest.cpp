@@ -297,11 +297,14 @@ namespace
         {
             const auto Result = co_await ClientTransport->WriteSome(std::span<const std::byte>(
                 reinterpret_cast<const std::byte*>(Wire.data() + Offset), Wire.size() - Offset));
+            EXPECT_FALSE(Result.Failure.Failed());
+            EXPECT_GT(Result.Bytes, 0U);
             if (Result.Failure.Failed() || Result.Bytes == 0U)
                 co_return;
             Offset += Result.Bytes;
         }
         const auto Shutdown = co_await ClientTransport->WriteShutdown();
+        EXPECT_TRUE(Shutdown.has_value());
         if (!Shutdown)
             co_return;
     }
@@ -332,13 +335,22 @@ namespace
         EXPECT_TRUE(Drained);
     }
 
+    auto ParseOwnedTestFrame(SharedTransmission Server,
+        std::expected<Prism::Vless::Xudp::Frame, Prism::Fault::Failure>& Parsed) -> Net::awaitable<void>
+    {
+        Parsed = co_await Prism::Vless::Xudp::ReadFrame(Server);
+    }
+
     auto ParseTestFrame(const std::vector<std::uint8_t>& Wire) -> bool
     {
         Net::io_context Io;
         auto [Client, Server] = MakeTransport(Io, Wire);
         std::expected<Prism::Vless::Xudp::Frame, Prism::Fault::Failure> Parsed;
-        Prism::Testing::RunCoro(Io, [Server, &Parsed]() -> Net::awaitable<void>
-            { Parsed = co_await Prism::Vless::Xudp::ReadFrame(Server); });
+        std::exception_ptr Error;
+        Net::co_spawn(Io, ParseOwnedTestFrame(Server, Parsed),
+            [&Error](std::exception_ptr Failure) { Error = std::move(Failure); });
+        Io.run();
+        EXPECT_FALSE(Error);
         (void)Client;
         return Parsed.has_value();
     }

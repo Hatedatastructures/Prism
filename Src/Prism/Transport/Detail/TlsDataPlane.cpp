@@ -35,10 +35,12 @@ namespace Prism::Transport::Detail
     } // namespace
 
     TlsDataPlane::TlsDataPlane(Input Value)
-        : Engine_(Value.Engine), Leaf_(std::move(Value.Leaf)), Executor_(std::move(Value.Executor)),
+        : Engine_(Value.Engine), Owner_(std::move(Value.Owner)), Activity_(std::move(Value.Activity)),
+          Leaf_(std::move(Value.Leaf)), Executor_(std::move(Value.Executor)),
           Diagnostics_(Value.Diagnostics), Lease_(std::move(Value.Lease)),
           DirectView_(dynamic_cast<DirectTlsByteStream*>(Lease_.get())), Scratch_(Value.Scratch)
     {
+        if (!Owner_ || !Activity_) throw std::invalid_argument("TLS data plane requires an activity owner");
         const auto ScratchBytes = Scratch_[0].size() + Scratch_[1].size();
         if (Scratch_[0].size() == 0 || Scratch_[1].size() == 0 || ScratchBytes >= ReadCapacity)
             throw std::invalid_argument("invalid TLS scratch buffers");
@@ -58,15 +60,80 @@ namespace Prism::Transport::Detail
         return Executor_;
     }
 
-    /** @brief 首次实际 I/O 时惰性取得 direct operation token；此后持有到数据面销毁。 */
-    auto TlsDataPlane::EnsureToken() -> bool
+    auto TlsDataPlane::ReserveOperation() -> std::expected<IoActivity::Operation, Fault::Failure>
     {
-        if (!DirectView_ || !DirectView_->IsDuplexValid())
-            return false;
-        if (DirectToken_)
-            return true;
-        DirectToken_ = DirectView_->AcquireOperationLease();
-        return static_cast<bool>(DirectToken_);
+        std::shared_ptr<void> Token;
+        try { Token = DirectView_->AcquireOperationLease(); }
+        catch (const std::bad_alloc&)
+        { return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable}); }
+        catch (...) { return std::unexpected(Fault::Failure{Fault::Code::IoError}); }
+        if (!Token) return std::unexpected(Fault::Failure{
+            Leaf_->IsOpen() ? Fault::Code::Blocked : Fault::Code::Canceled});
+        auto Reservation = Activity_->TryAcquire(Owner_);
+        if (!Reservation) return std::unexpected(Reservation.error());
+        try { Reservation->AttachChildPin(std::move(Token)); }
+        catch (...)
+        {
+            Reservation->Returned();
+            return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+        }
+        Reservation->DeferRetirement();
+        return std::move(*Reservation);
+    }
+
+    auto TlsDataPlane::ReadSome(std::span<std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        if (Buffer.empty()) co_return Prism::IoResult{};
+        auto Reservation = ReserveOperation();
+        if (!Reservation) co_return Prism::IoResult{0, Reservation.error()};
+        Prism::IoResult Result;
+        try { Result = co_await ReadCore(Buffer); }
+        catch (const boost::system::system_error& Error)
+        { Result.Failure = Fault::FromNative(static_cast<std::error_code>(Error.code())); }
+        catch (...) { Result.Failure = {Fault::Code::IoError}; }
+        Reservation->Returned();
+        co_return Result;
+    }
+
+    auto TlsDataPlane::WriteSome(std::span<const std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        if (Buffer.empty()) co_return Prism::IoResult{};
+        auto Reservation = ReserveOperation();
+        if (!Reservation) co_return Prism::IoResult{0, Reservation.error()};
+        Prism::IoResult Result;
+        ++OutputUsers_;
+        try { Result = co_await WriteCore(Buffer); }
+        catch (const boost::system::system_error& Error)
+        { Result.Failure = Fault::FromNative(static_cast<std::error_code>(Error.code())); }
+        catch (...) { Result.Failure = {Fault::Code::IoError}; }
+        --OutputUsers_;
+        Reservation->Returned();
+        co_return Result;
+    }
+
+    auto TlsDataPlane::ShutdownWrite() -> boost::asio::awaitable<ControlResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        if (WriteShutdown_) co_return ControlResult{};
+        auto Reservation = ReserveOperation();
+        if (!Reservation) co_return std::unexpected(Reservation.error());
+        ControlResult Result;
+        ++OutputUsers_;
+        try { Result = co_await ShutdownCore(); }
+        catch (const boost::system::system_error& Error)
+        { Result = std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code()))); }
+        catch (...) { Result = std::unexpected(Fault::Failure{Fault::Code::IoError}); }
+        --OutputUsers_;
+        Reservation->Returned();
+        co_return Result;
     }
 
     auto TlsDataPlane::EnsureAggregate(const std::size_t Required) noexcept -> bool
@@ -137,8 +204,21 @@ namespace Prism::Transport::Detail
         return {Count, {}};
     }
 
+    auto TlsDataPlane::ReleaseIdleBuffers() noexcept -> void
+    {
+        if (InputOffset_ == InputEnd_)
+            std::vector<std::byte>{}.swap(InputStage_);
+        const bool CanReleaseAggregate = OutputUsers_ == 0 && !FlushActive_ && AggregateUsed_ == 0;
+        if (CanReleaseAggregate)
+        {
+            Aggregate_.reset();
+            AggregateCapacity_ = 0;
+        }
+    }
+
     auto TlsDataPlane::WaitAndFillInput() -> boost::asio::awaitable<Prism::IoResult>
     {
+        ReleaseIdleBuffers();
         boost::system::error_code WaitError;
         co_await Leaf_->NativeSocket().async_wait(Net::socket_base::wait_read,
             Net::redirect_error(Net::use_awaitable, WaitError));
@@ -151,62 +231,6 @@ namespace Prism::Transport::Detail
         co_return FillInput();
     }
 
-    auto TlsDataPlane::FlushAggregate() -> boost::asio::awaitable<Prism::IoResult>
-    {
-        // 冲刷串行化：读泵处理 close_notify 时与写泵的 flush 可能交错在同一串行域。
-        // 无界循环追加的密文由活动冲刷者按 while 条件重读自然带走，等待方只需一个
-        // 可写边沿即可重新检查；已密封的连接最多多走一次边界等待，不会死锁或重复写。
-        while (FlushActive_)
-        {
-            if (!DirectView_ || !DirectView_->IsDuplexValid())
-                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-            boost::system::error_code BusyWaitError;
-            co_await Leaf_->NativeSocket().async_wait(Net::socket_base::wait_write,
-                Net::redirect_error(Net::use_awaitable, BusyWaitError));
-            if (BusyWaitError)
-                co_return Prism::IoResult{0,
-                    Prism::Fault::FromNative(static_cast<std::error_code>(BusyWaitError))};
-        }
-        FlushActive_ = true;
-        struct FlushGuard final
-        {
-            bool& Active;
-            ~FlushGuard()
-            {
-                Active = false;
-            }
-        } Guard{FlushActive_};
-        std::size_t Sent = 0;
-        while (Sent < AggregateUsed_)
-        {
-            if (!DirectView_ || !DirectView_->IsDuplexValid())
-                co_return Prism::IoResult{Sent, {Prism::Fault::Code::Canceled}};
-            const auto Remaining = Net::buffer(Aggregate_.get() + Sent, AggregateUsed_ - Sent);
-            boost::system::error_code Error;
-            const auto Count = Leaf_->NativeSocket().write_some(Remaining, Error);
-            if (Diagnostics_)
-                Diagnostics_->RecordSynchronousWrite(Remaining.size(), Error, Count);
-            if (!Error && Count != 0)
-            {
-                Sent += Count;
-                continue;
-            }
-            if (!Error || NeedsAsyncWait(Error))
-            {
-                boost::system::error_code WaitError;
-                co_await Leaf_->NativeSocket().async_wait(Net::socket_base::wait_write,
-                    Net::redirect_error(Net::use_awaitable, WaitError));
-                if (WaitError)
-                    co_return Prism::IoResult{Sent,
-                        Prism::Fault::FromNative(static_cast<std::error_code>(WaitError))};
-                continue;
-            }
-            co_return Prism::IoResult{Sent, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
-        }
-        AggregateUsed_ = 0;
-        co_return Prism::IoResult{Sent, {}};
-    }
-
     auto TlsDataPlane::DrainEngineOutput() -> boost::asio::awaitable<Prism::IoResult>
     {
         if (!EnsureAggregate(SmallAggregateSize))
@@ -215,7 +239,7 @@ namespace Prism::Transport::Detail
         {
             if (AggregateUsed_ == AggregateCapacity_)
             {
-                const auto Flushed = co_await FlushAggregate();
+                const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
                 if (Flushed.Failure.Failed())
                     co_return Flushed;
             }
@@ -228,7 +252,7 @@ namespace Prism::Transport::Detail
         }
     }
 
-    auto TlsDataPlane::WriteSome(std::span<const std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
+    auto TlsDataPlane::WriteCore(std::span<const std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -240,10 +264,6 @@ namespace Prism::Transport::Detail
             co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
         if (!DirectView_ || !DirectView_->IsDuplexValid())
             co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-        if (!EnsureToken())
-        {
-            co_return Prism::IoResult{0, {Prism::Fault::Code::Blocked}};
-        }
         const auto Required = Buffer.size() >= RecordLimit ? AggregateSize :
             Buffer.size() + RecordOverheadAllowance;
         if (!EnsureAggregate(Required))
@@ -282,7 +302,7 @@ namespace Prism::Transport::Detail
             co_return Prism::IoResult{Accepted, {Prism::Fault::Code::Blocked}};
         }
 
-        const auto Flushed = co_await FlushAggregate();
+        const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
         if (Flushed.Failure.Failed())
         {
             Failed_ = true;
@@ -291,7 +311,7 @@ namespace Prism::Transport::Detail
         co_return Prism::IoResult{Accepted, {}};
     }
 
-    auto TlsDataPlane::ReadSome(std::span<std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
+    auto TlsDataPlane::ReadCore(std::span<std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -301,8 +321,6 @@ namespace Prism::Transport::Detail
             co_return Prism::IoResult{};
         if (!DirectView_ || !DirectView_->IsDuplexValid())
             co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-        if (!EnsureToken())
-            co_return Prism::IoResult{0, {Prism::Fault::Code::Blocked}};
         // 批量解密：SSL_read 每次最多交付一条 16KiB record；调用方缓冲通常远大于此，
         // 首条即返回会把 relay 迭代次数放大 4 倍。循环解密到缓冲满或引擎无即时明文；
         // 已有交付字节时绝不挂起等输入，只有零交付才进入密文填充等待。
@@ -374,7 +392,7 @@ namespace Prism::Transport::Detail
         }
     }
 
-    auto TlsDataPlane::ShutdownWrite() -> boost::asio::awaitable<ControlResult>
+    auto TlsDataPlane::ShutdownCore() -> boost::asio::awaitable<ControlResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -384,8 +402,6 @@ namespace Prism::Transport::Detail
             co_return ControlResult{};
         if (!DirectView_ || !DirectView_->IsDuplexValid())
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-        if (!EnsureToken())
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         if (!EnsureAggregate(SmallAggregateSize))
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
 
@@ -398,7 +414,7 @@ namespace Prism::Transport::Detail
         {
             co_return std::unexpected(Drained.Failure);
         }
-        const auto Flushed = co_await FlushAggregate();
+        const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
         if (Flushed.Failure.Failed())
         {
             co_return std::unexpected(Flushed.Failure);

@@ -3,6 +3,8 @@ PrismAddStaticTarget(PrismByteStream
     SOURCES
         BufferPool.cpp
         ConnectionLifetime.cpp
+        DataPlaneWriter.cpp
+        EstablishedStream.cpp
         RelayLane.cpp
         TcpStream.cpp
         NativeStreamRetirement.cpp
@@ -10,6 +12,8 @@ PrismAddStaticTarget(PrismByteStream
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/AeadByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/BufferPool.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ConnectionLifetime.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/DataPlaneWriter.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/EstablishedStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/QuicByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelayLane.hpp
@@ -20,7 +24,9 @@ PrismAddStaticTarget(PrismByteStream
 PrismAddStaticTarget(PrismTransport
     SOURCES
         ActivityGroup.cpp
+        CarrierStream.cpp
         Encrypted.cpp
+        EstablishedActivation.cpp
         IoCompletion.cpp
         IoActivity.cpp
         MemoryStream.cpp
@@ -38,16 +44,16 @@ PrismAddStaticTarget(PrismTransport
         Writer.cpp
         Detail/PadDriver.cpp
         Detail/TlsDataPlane.cpp
-        Detail/TlsDataPlaneTakeover.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ActivityGroupFactory.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/CarrierStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Connector.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/Io.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/Completion.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad/Driver.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/TrackedCompletion.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Encrypted.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Detail/TlsDataPlaneTakeover.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/EstablishedActivation.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/MemoryStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeTls.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad.hpp

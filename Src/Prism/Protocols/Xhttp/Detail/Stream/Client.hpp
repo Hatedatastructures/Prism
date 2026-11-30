@@ -53,11 +53,6 @@ namespace Prism::Xhttp::Detail
     /** @brief 仅由 Encrypted executor 调用；首 close failure 同步返回。 */
     auto CloseClientOwner(const std::weak_ptr<ClientState> &WeakState) noexcept
         -> Prism::Fault::Failure;
-[[nodiscard]] auto WriteClientWire(
-        const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
-        std::span<const std::byte> Data)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-
     [[nodiscard]] auto FlushClientFrames(
         const std::shared_ptr<ClientState> &State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
@@ -96,8 +91,8 @@ namespace Prism::Xhttp::Detail
         ClientDriverOutcome &Outcome) -> Net::awaitable<void>;
 
     [[nodiscard]] auto MakeClientState(
-        Prism::Transport::Encrypted::SharedStream Stream,
-        std::shared_ptr<Prism::Memory::BytePool> Bytes) -> std::shared_ptr<ClientState>;
+        std::shared_ptr<Prism::Transport::Encrypted> Encrypted,
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint) -> std::shared_ptr<ClientState>;
 
     [[nodiscard]] auto RetireClientState(
         FactoryRetirement<ClientState> &Retirement,

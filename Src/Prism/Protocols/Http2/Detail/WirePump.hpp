@@ -15,8 +15,6 @@
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
-#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
-#include <Prism/Transport/Encrypted.hpp>
 #include <Prism/Transport/IByteStream.hpp>
 
 #include <boost/asio/awaitable.hpp>
@@ -58,7 +56,7 @@ namespace Prism::Http2::Detail
         static constexpr std::size_t FlushThreshold{96U * 1024U};
 
         WirePump(
-            Prism::SharedTransmission Carrier,
+            std::shared_ptr<Prism::Transport::IByteStream> Endpoint,
             SharedH2Session Session,
             FailureCallback OnFailure);
 
@@ -117,7 +115,7 @@ namespace Prism::Http2::Detail
         /** @brief 封止并等待写协程排空存量退栈。 */
         [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 供读路径借用的数据面；未接管时为空。触发惰性接管尝试。 */
+        /** @brief 供读路径借用的已选定数据面。 */
         [[nodiscard]] auto Plane() noexcept -> Prism::Transport::IByteStream *;
 
     private:
@@ -137,9 +135,6 @@ namespace Prism::Http2::Detail
             std::size_t Offset{0};
             std::shared_ptr<CompletionChannel> Done;
         };
-
-        /** @brief 惰性接管 TLS 数据面；失败或已尝试后保持回退路径。 */
-        auto EnsurePlane() noexcept -> void;
 
         /** @brief 记录首个 wire 失败并一次性通知关闭链。 */
         auto RecordFailure(Prism::Fault::Failure Failure) noexcept -> void;
@@ -171,17 +166,15 @@ namespace Prism::Http2::Detail
         /** @brief 装配当前 DATA 事件的下一帧；返回 false 表示需要等待或事件完结前失败。 */
         [[nodiscard]] auto AssembleDataFrame(Event &Current) -> Net::awaitable<bool>;
 
-        /** @brief 冲刷一块密文到 plane 或回退载体。 */
+        /** @brief 冲刷一块 wire 字节到已选定端点。 */
         [[nodiscard]] auto WriteWire(std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>;
 
         /** @brief 失败事件并推进到下一个。 */
         auto CompleteEvent(std::shared_ptr<Event> &Current, Prism::Fault::Failure Failure) noexcept -> void;
 
-        Prism::SharedTransmission Carrier_;
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint_;
         SharedH2Session Session_;
         FailureCallback OnFailure_;
-        Prism::Transport::Detail::TlsDataPlaneTakeover Takeover_;
-        bool TakeoverTried_{false};
         std::deque<std::shared_ptr<Event>> Events_;
         std::vector<std::byte> Batch_;
         std::vector<std::byte> ControlBatch_;

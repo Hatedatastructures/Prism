@@ -90,6 +90,8 @@ namespace Prism::Vmess
         /// 是否允许 MUX command
         bool EnableMux = true;
 
+        std::shared_ptr<const PreparedRequest> Prepared;
+
     };
 
     /**

@@ -147,8 +147,9 @@ namespace Prism::Anytls::Detail
     inline auto RunFrames(std::shared_ptr<State> Root) -> Net::awaitable<void>
     {
         // 数据面接管激活时读路径必须经 plane 同步读：旧 ReadRelay 在接管后已封止。
-        FrameReader Reader(Root->Connection, Root->Connection->AcquireRelayStream(),
-            Root->Writer ? Root->Writer->Plane() : nullptr);
+        auto* Plane = Root->Writer ? Root->Writer->Plane() : nullptr;
+        auto Fast = Plane ? nullptr : Root->Connection->AcquireRelayStream();
+        FrameReader Reader(Root->Connection, std::move(Fast), Plane);
         try
         {
             while (!Root->Stopping.load())
@@ -290,8 +291,12 @@ namespace Prism::Anytls::Detail
             // 帧循环启动前完成接管尝试：Plane() 必须在 reader 首读前可见，
             // 否则接管激活后旧 ReadRelay 被封死而 reader 仍走旧路径立即 EOF。
             co_await Net::dispatch(Root->Executor, Net::use_awaitable);
-            const auto Ready = co_await Prism::Transport::Detail::AwaitTlsDataPlaneIdle(Root->Connection);
-            if (Ready && !Root->Stopping.load()) Root->Writer->EnsurePlane();
+            const auto Activated = co_await Root->Writer->EnsurePlane();
+            if (!Activated)
+            {
+                Root->RecordTerminalFailure(Activated.error());
+                Root->Stop();
+            }
             if (!Root->Stopping.load())
             {
                 Prism::Lifecycle::TaskRequest FrameTask{

@@ -6,6 +6,7 @@
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/ClientDriver.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/ReadCompletion.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/CarrierStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -115,7 +116,7 @@ namespace
     {
         auto Carrier = std::make_shared<CapturingCarrier>(Executor, Capture);
         return std::make_shared<Prism::Http2::Detail::WirePump>(
-            std::static_pointer_cast<Prism::Transmission>(std::move(Carrier)), Session,
+            std::make_shared<Prism::Transport::CarrierStream>(std::move(Carrier)), Session,
             Prism::Http2::Detail::WirePump::FailureCallback{});
     }
 

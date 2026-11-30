@@ -116,6 +116,7 @@ namespace Prism::Recognition
         Prism::Fault::Code FaultCode{Prism::Fault::Code::Success};
         boost::system::error_code NativeError{};
         CarrierMetadata Carrier{};
+        std::shared_ptr<const Prism::Contract::PreparedIngress> PreparedState{};
     };
 
     struct ResultStatusRequest

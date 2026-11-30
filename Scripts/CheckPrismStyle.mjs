@@ -121,10 +121,9 @@ for (const scope of scopes) {
     const { tree, recoveries } = ParseWithDefaultRecovery(source);
     if (!tree) throw new Error(`无法解析 ${relative}`);
     result.parseRecoveries.push(...recoveries.map(recovery => ({ path: relative, ...recovery })));
-    // 这两个 CPP 的已核生成宏展开为 TEST 函数定义，调用末尾不需要表达式分号。
+    // 此 CPP 的已核生成宏展开为 TEST 函数定义，调用末尾不需要表达式分号。
     const testDefinitionMacro =
-      ['Test/Prism/Integration/Layering/CarrierIntegrityTest.cpp',
-        'Test/Prism/Integration/Layering/CarrierThroughputTest.cpp'].some(
+      ['Test/Prism/Integration/Layering/CarrierThroughputTest.cpp'].some(
           file => file.toLowerCase() === relative.toLowerCase()) &&
       HasComboTestDefinition(tree);
     const stack = [tree.rootNode];

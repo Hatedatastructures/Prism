@@ -128,9 +128,11 @@ namespace Prism::Application::Startup::ProtocolServices
         }
         const auto ProtocolExecutor = Runtime->Io.get_executor();
         if (Runtime->DatagramListener)
-            Services.Quic.Listener = {Runtime->Io.get_executor(), ProtocolExecutor,
-                Runtime->DatagramListener->SharedSocket(), Runtime->Services->NativeTls,
-                Runtime->DatagramListener->SharedSender()};
+        {
+            const auto Socket = Runtime->DatagramListener->SharedSocket();
+            Services.Quic.Listener = {Socket->get_executor(), ProtocolExecutor, Socket,
+                Runtime->Services->NativeTls, Runtime->DatagramListener->SharedSender()};
+        }
         Services.Http3 = std::make_shared<Prism::Http3::ServerFactory>();
         const Prism::Contract::StreamServices Streams{Services.Quic.Streams, Runtime->Services->Traffic,
             Runtime->Services->RelayIdleTimeout, 65535U, Runtime->Process->Resources().Bytes};

@@ -352,6 +352,7 @@ namespace
     {
         std::array<std::uint8_t, 16> Uuid;
         std::string_view Payload;
+        const Prism::Recognition::CandidateSpec* Candidate{nullptr};
     };
 
     /** @brief 认证头和 payload 同批到达时仍必须交付完整 payload。 */
@@ -367,8 +368,20 @@ namespace
         EXPECT_EQ(Written.Bytes, Wire.size());
         auto Bytes =
             std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{64U * 1024U, 64U});
+        std::shared_ptr<const Prism::Contract::PreparedIngress> Prepared;
+        if (Request.Candidate)
+        {
+            Prism::Recognition::PrepareContext Context;
+            Context.Candidate = Request.Candidate->Id;
+            Context.Snapshot = Prism::Recognition::ProbeSnapshot{
+                std::make_shared<const std::vector<std::byte>>(Wire)};
+            const auto Result = Request.Candidate->SyncPrepare(Context);
+            Prepared = Result.PreparedIngress;
+            EXPECT_NE(Prepared, nullptr);
+        }
         auto Accepted = co_await Factory->Accept(
-            Prism::Contract::StreamAcceptInput{Inbound, {}, std::move(Bytes), Factory->GenerationUseState()});
+            Prism::Contract::StreamAcceptInput{Inbound, {}, std::move(Bytes), Factory->GenerationUseState(),
+                std::move(Prepared)});
         EXPECT_TRUE(Accepted);
         if (!Accepted)
         {
@@ -521,5 +534,53 @@ namespace
                 EXPECT_TRUE(co_await Factory->Drain());
                 EXPECT_TRUE(Factory->IsRetired());
             });
+    }
+
+    TEST(CanonicalFactory, PreparedVmessRetainsSecondCredentialAndCoalescedPayload)
+    {
+        Net::io_context Io;
+        const auto First = Prism::Testing::RecognitionWire::MakeUuid(121);
+        const auto Second = Prism::Testing::RecognitionWire::MakeUuid(131);
+        auto Accounts = MakeMultiVmessAccounts({First, Second});
+        auto Owner = Prism::Testing::MakeVmessProviderBinding(Prism::Vmess::ServerConfig{Second},
+            Prism::Testing::VmessIngressResources{{}, Accounts->Credentials, {}, Accounts->GenerationUseState,
+                Io.get_executor(), Accounts});
+        auto Factory = Owner->WithIngress({});
+        auto Candidate = Composition::CandidateFactory::MakeVmess(Composition::CandidateOptions{31}, Owner, {});
+        ASSERT_TRUE(Candidate);
+        constexpr std::string_view Payload = "prepared vmess payload";
+        Prism::Testing::RunCoro(Io, [&]() -> Net::awaitable<void>
+        {
+            EXPECT_TRUE(co_await AcceptVmessCoalescedOnce(Factory, Io,
+                VmessCoalescedRequest{Second, Payload, &Candidate->Spec}));
+            Factory->Close();
+            EXPECT_TRUE(co_await Factory->Drain());
+            EXPECT_TRUE(Factory->IsRetired());
+        });
+    }
+
+    TEST(CanonicalFactory, PreparedVmessFromOtherBindingFallsBackToFreshAuthentication)
+    {
+        Net::io_context Io;
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(141);
+        auto Accounts = MakeMultiVmessAccounts({Uuid});
+        const auto Resources = Prism::Testing::VmessIngressResources{{}, Accounts->Credentials, {},
+            Accounts->GenerationUseState, Io.get_executor(), Accounts};
+        auto OldOwner = Prism::Testing::MakeVmessProviderBinding(Prism::Vmess::ServerConfig{Uuid}, Resources);
+        auto NewOwner = Prism::Testing::MakeVmessProviderBinding(Prism::Vmess::ServerConfig{Uuid}, Resources);
+        auto Factory = NewOwner->WithIngress({});
+        auto Candidate = Composition::CandidateFactory::MakeVmess(Composition::CandidateOptions{32}, OldOwner, {});
+        ASSERT_TRUE(Candidate);
+        constexpr std::string_view Payload = "binding change payload";
+        Prism::Testing::RunCoro(Io, [&]() -> Net::awaitable<void>
+        {
+            EXPECT_TRUE(co_await AcceptVmessCoalescedOnce(Factory, Io,
+                VmessCoalescedRequest{Uuid, Payload, &Candidate->Spec}));
+            Factory->Close();
+            EXPECT_TRUE(co_await Factory->Drain());
+            EXPECT_TRUE(Factory->IsRetired());
+            OldOwner->Close();
+            EXPECT_TRUE(co_await OldOwner->Drain());
+        });
     }
 } // namespace

@@ -593,6 +593,9 @@ namespace Prism::Trusttunnel::Detail
         -> Net::awaitable<std::expected<
             std::shared_ptr<Http2DriverParameters>, Prism::Fault::Failure>>
     {
+        auto Endpoint = co_await Prism::Transport::Encrypted::Activate(Encrypted);
+        if (!Endpoint)
+            co_return std::unexpected(co_await Admission.Retire(Endpoint.error()));
         auto Session = std::make_shared<H2::Session>(Encrypted->Executor(), true,
             H2::ReceiveCreditPolicy::Deferred);
         auto Lifecycle = std::make_shared<CarrierLifecycle>(Encrypted->Executor());
@@ -600,7 +603,7 @@ namespace Prism::Trusttunnel::Detail
         // 嵌入 Transport，而 Transport 由 CarrierOwner 持有）在回调触发时解析。
         auto FailureCell = std::make_shared<Http2WireFailureCell>();
         auto Wire = std::make_shared<Prism::Http2::Detail::WirePump>(
-            std::static_pointer_cast<Prism::Transmission>(Encrypted), Session,
+            std::move(*Endpoint), Session,
             [FailureCell](const Prism::Fault::Failure Failure)
             {
                 if (!FailureCell->Carrier.expired())
@@ -924,13 +927,9 @@ namespace Prism::Trusttunnel::Detail
         {
             Prism::IoResult Part;
             if (auto *Plane = Driver->Wire ? Driver->Wire->Plane() : nullptr)
-            {
                 Part = co_await Plane->ReadSome(Buffer);
-            }
             else
-            {
-                Part = co_await Driver->Encrypted->ReadSome(Buffer);
-            }
+                Part.Failure = {Prism::Fault::Code::IoError};
             const auto Step = ProcessHttp2ReadCompletion(
                 Http2ReadCompletion{std::span<const std::byte>(Buffer), Part},
                 Driver->Session);

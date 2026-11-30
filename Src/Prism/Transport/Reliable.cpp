@@ -102,7 +102,6 @@ namespace Prism::Transport
             }
             Owner_->DirectWriteBorrowed_ = false;
             Owner_->RelayBorrowed_ = false;
-            if (DuplexPinned_) Lease_->End();
         }
 
         [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
@@ -287,8 +286,6 @@ namespace Prism::Transport
                     NonBlocking_ = true;
                     NonBlockingChanged_ = !OriginalNonBlocking_;
                 }
-                Lease_->RestoreReservation(std::move(*Reservation));
-                Lease_->Begin();
                 DuplexPinned_ = true;
                 Owner_->DirectWriteBorrowed_ = false;
                 Owner_->RelayBorrowed_ = true;
@@ -511,6 +508,11 @@ namespace Prism::Transport
         auto Result = std::move(Socket_);
         Socket_.reset();
         return Result;
+    }
+
+    auto Reliable::DataPlaneLeaf() noexcept -> std::shared_ptr<Reliable>
+    {
+        return std::static_pointer_cast<Reliable>(weak_from_this().lock());
     }
 
     auto Reliable::AcquireRelayStream() -> std::unique_ptr<IByteStream>

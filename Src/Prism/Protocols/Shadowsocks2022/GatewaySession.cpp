@@ -465,7 +465,8 @@ namespace Prism::Shadowsocks2022
         {
             return;
         }
-        PacketReservation Activity(shared_from_this(), Prism::Lifecycle::DrainReservation(Barrier), {});
+        ActivityReservation Activity(ActivityReservation::Key{}, shared_from_this(),
+            Prism::Lifecycle::DrainReservation(Barrier));
         if (!Expiry_)
         {
             Expiry_.emplace(Strand);
@@ -474,10 +475,7 @@ namespace Prism::Shadowsocks2022
         const auto Sequence = ++ExpirySequence_;
         const auto State = shared_from_this();
         auto Expired = [State, Sequence, Activity = std::move(Activity)](
-                           const boost::system::error_code& Error)
-        {
-            State->OnExpiry(Sequence, Error);
-        };
+                           const boost::system::error_code& Error) { State->OnExpiry(Sequence, Error); };
         Expiry_->async_wait(std::move(Expired));
         ExpiryPending_ = true;
     }

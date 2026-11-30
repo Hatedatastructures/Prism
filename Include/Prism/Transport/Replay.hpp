@@ -84,6 +84,14 @@ namespace Prism::Transport
          *          最终关闭权仍在原 owner；Close 撤销空闲预约，在途方向真实退出后释放活动槽。
          */
         [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
+        [[nodiscard]] auto DataPlaneLeaf() noexcept -> std::shared_ptr<Reliable> override
+        {
+            return Committed_ && Inner_ ? Inner_->DataPlaneLeaf() : nullptr;
+        }
+        [[nodiscard]] auto SupportsTlsBytePlane() const noexcept -> bool override
+        {
+            return (Committed_ || Mode_ == ReplayMode::Owned) && Inner_ && Inner_->SupportsTlsBytePlane();
+        }
         /** @brief 未真实写入且未提交时才可重新读取同一捕获内容；失败不改偏移。 */
         [[nodiscard]] auto Rewind() noexcept -> ControlResult;
         [[nodiscard]] auto CanRewind() const noexcept -> bool

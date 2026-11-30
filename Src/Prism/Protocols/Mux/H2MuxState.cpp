@@ -5,6 +5,7 @@
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Mux/H2Mux/Stream.hpp>
 #include <Prism/Protocols/Mux/H2Mux/StreamControl.hpp>
+#include <Prism/Transport/CarrierStream.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/system/error_code.hpp>
@@ -101,6 +102,7 @@ namespace Prism::Mux::H2Mux
           FlushGate(std::make_shared<FlushChannel>(Strand, 1)),
           Tasks(std::make_shared<Prism::Lifecycle::TaskRegistry>(Strand))
     {
+        Plane = std::make_shared<Prism::Transport::CarrierStream>(Raw);
         (void)DrainGate->try_send(boost::system::error_code{});
         (void)FlushGate->try_send(boost::system::error_code{});
     }
@@ -685,14 +687,12 @@ namespace Prism::Mux::H2Mux
     auto Http2State::WriteAll(const std::span<const std::byte> Data)
         -> Net::awaitable<std::expected<void, Failure>>
     {
-        EnsureTlsPlane();
-        auto* Plane = TlsTakeover.Plane();
+        auto Endpoint = Plane;
         std::size_t Offset = 0;
         while (Offset < Data.size())
         {
             const auto Remaining = Data.size() - Offset;
-            const auto Part = Plane ? co_await Plane->WriteSome(Data.subspan(Offset))
-                                    : co_await Raw->WriteSome(Data.subspan(Offset));
+            const auto Part = co_await Endpoint->WriteSome(Data.subspan(Offset));
             if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
             if (Part.Bytes == 0)
                 co_return std::unexpected(Failure{Prism::Fault::Code::WouldBlock});

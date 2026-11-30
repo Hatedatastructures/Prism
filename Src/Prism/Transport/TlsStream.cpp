@@ -10,6 +10,7 @@
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/ssl/context.hpp>
@@ -17,13 +18,30 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <memory>
+#include <new>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace Prism::Transport::Detail
 {
+    class TlsEngineStream final : public IByteStream
+    {
+    public:
+        explicit TlsEngineStream(std::shared_ptr<TlsStream> Owner) : Owner_(std::move(Owner)) {}
+        auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        { return Owner_->ReadActive(Buffer); }
+        auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        { return Owner_->WriteActive(Buffer); }
+        auto ShutdownWrite() -> Net::awaitable<ControlResult> override { return Owner_->WriteShutdownActive(); }
+        auto Executor() const -> Net::any_io_executor override { return Owner_->get_executor(); }
+    private:
+        std::shared_ptr<TlsStream> Owner_;
+    };
+
     namespace
     {
         /** @brief 复用载体已有的串行域；普通多线程执行器才建立 TLS strand。 */
@@ -66,7 +84,9 @@ namespace Prism::Transport::Detail
     TlsEngine::TlsEngine(Connector Next, Net::ssl::context& Context)
         : Next_(std::move(Next)), Executor_(SerialTlsExecutor(Next_.get_executor())),
           Input_(Next_, Executor_), Core_(Context.native_handle(), Executor_),
-          Activity_(std::make_shared<IoActivity>(Executor_, IoActivity::RetirementPolicy::OperationsDrained))
+          Activity_(std::make_shared<IoActivity>(Executor_, IoActivity::RetirementPolicy::OperationsDrained)),
+          RelayActivity_(std::make_shared<IoActivity>(Executor_, IoActivity::RetirementPolicy::OperationsDrained)),
+          PlaneActivity_(std::make_shared<IoActivity>(Executor_, IoActivity::RetirementPolicy::OperationsDrained))
     {
     }
 
@@ -80,6 +100,16 @@ namespace Prism::Transport::Detail
     auto TlsEngine::IsIdle() const noexcept -> bool
     {
         return Activity_->IsIdle();
+    }
+
+    auto TlsEngine::RelayActivity() const noexcept -> std::shared_ptr<IoActivity>
+    {
+        return RelayActivity_;
+    }
+
+    auto TlsEngine::PlaneActivity() const noexcept -> std::shared_ptr<IoActivity>
+    {
+        return PlaneActivity_;
     }
 
     auto TlsEngine::get_executor() const noexcept -> executor_type
@@ -105,6 +135,17 @@ namespace Prism::Transport::Detail
     auto TlsEngine::native_handle() noexcept -> SSL*
     {
         return Core_.engine_.native_handle();
+    }
+
+    auto TlsEngine::TryClaimHandshake() noexcept -> bool
+    {
+        const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
+        auto* Ssl = Core_.engine_.native_handle();
+        if (!Strand || !Strand->running_in_this_thread() || HandshakeClaimed_ || DataPlaneActive_ ||
+            !Ssl || ::SSL_is_init_finished(Ssl) != 1)
+            return false;
+        HandshakeClaimed_ = true;
+        return true;
     }
 
     auto TlsEngine::ReadSome(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input,
@@ -207,6 +248,64 @@ namespace Prism::Transport::Detail
         co_return Prism::Transmission::ControlResult{};
     }
 
+    auto TlsEngine::ReadActive(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input)
+        -> Net::awaitable<Prism::IoResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        const auto Current = co_await Net::this_coro::executor;
+        if (!Carrier || Current != Executor_)
+            co_return Prism::IoResult{0, {Fault::Code::InvalidArgument}};
+        if (!DataPlaneActive_ || !GenericDataPlane_)
+            co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        if (Input.empty()) co_return Prism::IoResult{};
+        auto Token = Net::as_tuple(Net::use_awaitable);
+        auto [Error, Bytes] = co_await Net::async_initiate<decltype(Token),
+            void(boost::system::error_code, std::size_t)>(
+            RelayInitiation<ReadStart, true>{this, ReadStart{Net::buffer(Input.data(), Input.size())},
+                std::move(Carrier)}, Token);
+        co_return Prism::IoResult{Bytes, Fault::FromNative(static_cast<std::error_code>(Error))};
+    }
+
+    auto TlsEngine::WriteActive(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input)
+        -> Net::awaitable<Prism::IoResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        const auto Current = co_await Net::this_coro::executor;
+        if (!Carrier || Current != Executor_)
+            co_return Prism::IoResult{0, {Fault::Code::InvalidArgument}};
+        if (!DataPlaneActive_ || !GenericDataPlane_)
+            co_return Prism::IoResult{0, {Fault::Code::Canceled}};
+        if (Input.empty()) co_return Prism::IoResult{};
+        auto Token = Net::as_tuple(Net::use_awaitable);
+        auto [Error, Bytes] = co_await Net::async_initiate<decltype(Token),
+            void(boost::system::error_code, std::size_t)>(
+            RelayInitiation<WriteStart, true>{this, WriteStart{Net::buffer(Input.data(), Input.size())},
+                std::move(Carrier)}, Token);
+        co_return Prism::IoResult{Bytes, Fault::FromNative(static_cast<std::error_code>(Error))};
+    }
+
+    auto TlsEngine::WriteShutdownActive(std::shared_ptr<TlsStream> Carrier)
+        -> Net::awaitable<Prism::Transmission::ControlResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (!!Cancellation.cancelled()) co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        const auto Current = co_await Net::this_coro::executor;
+        if (!Carrier || Current != Executor_)
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        if (!DataPlaneActive_ || !GenericDataPlane_)
+            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        auto Token = Net::as_tuple(Net::use_awaitable);
+        auto [Error] = co_await Net::async_initiate<decltype(Token), void(boost::system::error_code)>(
+            RelayInitiation<WriteShutdownStart, true>{this, WriteShutdownStart{}, std::move(Carrier)}, Token);
+        if (Error) co_return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error)));
+        co_return Prism::Transmission::ControlResult{};
+    }
+
     auto TlsEngine::Handshake(std::shared_ptr<TlsStream> Carrier,
         const Net::ssl::stream_base::handshake_type Side, IoCompletion Handler) -> void
     {
@@ -218,11 +317,30 @@ namespace Prism::Transport::Detail
         Initiate<ShutdownStart, true>(std::move(Carrier), ShutdownStart{}, std::move(Handler));
     }
 
+    auto TlsEngine::BeginOneWayDataPlane() noexcept -> bool
+    {
+        const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
+        if (!Strand || !Strand->running_in_this_thread() || DataPlaneOneWay_ || DataPlaneActive_)
+            return false;
+        DataPlaneOneWay_ = true;
+        return true;
+    }
+
+    auto TlsEngine::BeginGenericDataPlane() noexcept -> bool
+    {
+        if (!BeginOneWayDataPlane()) return false;
+        if (!Activity_->IsIdle() || !RelayActivity_->IsIdle() || !Input_.SealGenericDataPlane()) return false;
+        DataPlaneActive_ = true;
+        GenericDataPlane_ = true;
+        return true;
+    }
+
     auto TlsEngine::TryAcquireDataPlaneDriver() noexcept -> std::optional<DataPlaneDriver>
     {
         const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
-        if (!Strand || !Strand->running_in_this_thread() || DataPlaneActive_ || !Activity_->IsIdle() ||
-            RelayActive_.load(std::memory_order_acquire) != 0)
+        if (!Strand || !Strand->running_in_this_thread() || !DataPlaneOneWay_ || DataPlaneActive_ ||
+            !Activity_->IsIdle() ||
+            !RelayActivity_->IsIdle())
             return std::nullopt;
         auto* Ssl = Core_.engine_.native_handle();
         if (!Ssl || ::SSL_in_init(Ssl) != 0)
@@ -243,10 +361,11 @@ namespace Prism::Transport::Detail
         return Input_.TakeDuplexLease(Leaf);
     }
 
-    auto TlsEngine::ReleaseDataPlaneDriver() noexcept -> void
+    auto TlsEngine::SealNativeDataPlane() noexcept -> void
     {
-        DataPlaneActive_ = false;
+        Input_.SealNativeDataPlane();
     }
+
 } // namespace Prism::Transport::Detail
 
 namespace Prism::Transport
@@ -272,6 +391,16 @@ namespace Prism::Transport
     auto TlsStream::Activity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>
     {
         return Engine_->Activity();
+    }
+
+    auto TlsStream::DataPlaneActivity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    {
+        return Engine_->PlaneActivity();
+    }
+
+    auto TlsStream::RelayActivity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    {
+        return Engine_->RelayActivity();
     }
 
     auto TlsStream::IsIdle() const noexcept -> bool
@@ -304,58 +433,125 @@ namespace Prism::Transport
         return Engine_->native_handle();
     }
 
-    auto TlsStream::AcquireDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
-        -> std::unique_ptr<IByteStream>
+    auto TlsStream::TakeHandshaken() -> std::expected<HandshakenTls, Fault::Failure>
     {
-        return AcquireDataPlaneImpl(std::move(Leaf), std::move(Executor), true);
+        auto Owner = weak_from_this().lock();
+        if (!Owner || !Engine_->TryClaimHandshake())
+            return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        return HandshakenTls(std::move(Owner));
     }
 
-    auto TlsStream::AcquirePreparedDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
-        -> std::unique_ptr<IByteStream>
+    auto TlsStream::ActivateSealedDataPlane(std::shared_ptr<Reliable> Leaf)
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
     {
-        return AcquireDataPlaneImpl(std::move(Leaf), std::move(Executor), false);
+        auto Owner = weak_from_this().lock();
+        if (!Owner || !Leaf)
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        auto Relay = Engine_->RelayActivity();
+        Relay->Seal();
+        auto Result = co_await Relay->Drain();
+        if (!Result)
+            co_return std::unexpected(Result.error());
+        auto Engine = Activity();
+        Engine->Seal();
+        Result = co_await Engine->Drain();
+        if (!Result)
+            co_return std::unexpected(Result.error());
+        co_return co_await Net::co_spawn(get_executor(),
+            BuildSealedDataPlane(std::move(Owner), std::move(Leaf)), Net::use_awaitable);
     }
 
-    auto TlsStream::AcquireDataPlaneImpl(std::shared_ptr<Reliable> Leaf, executor_type Executor,
-        const bool Commit) -> std::unique_ptr<IByteStream>
+    auto TlsStream::ActivateSealedGeneric()
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
     {
-        if (!Leaf || !Leaf->IsOpen() || Executor != Engine_->get_executor())
-            return nullptr;
+        auto Owner = weak_from_this().lock();
+        if (!Owner) co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        auto Relay = Engine_->RelayActivity();
+        Relay->Seal();
+        auto Result = co_await Relay->Drain();
+        if (!Result) co_return std::unexpected(Result.error());
+        auto Engine = Activity();
+        Engine->Seal();
+        Result = co_await Engine->Drain();
+        if (!Result) co_return std::unexpected(Result.error());
+        co_return co_await Net::co_spawn(get_executor(), BuildSealedGeneric(std::move(Owner)), Net::use_awaitable);
+    }
+
+    auto TlsStream::BuildSealedGeneric(std::shared_ptr<TlsStream> Stream)
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    {
+        if (!Stream->Engine_->BeginGenericDataPlane())
+            co_return std::unexpected(Fault::Failure{Fault::Code::Blocked});
+        co_return std::unique_ptr<IByteStream>(std::make_unique<Detail::TlsEngineStream>(std::move(Stream)));
+    }
+
+    auto TlsStream::ReadActive(std::span<std::byte> Input) -> Net::awaitable<Prism::IoResult>
+    {
+        return Engine_->ReadActive(weak_from_this().lock(), Input);
+    }
+
+    auto TlsStream::WriteActive(std::span<const std::byte> Input) -> Net::awaitable<Prism::IoResult>
+    {
+        return Engine_->WriteActive(weak_from_this().lock(), Input);
+    }
+
+    auto TlsStream::WriteShutdownActive() -> Net::awaitable<Prism::Transmission::ControlResult>
+    {
+        return Engine_->WriteShutdownActive(weak_from_this().lock());
+    }
+
+    auto TlsStream::BuildSealedDataPlane(std::shared_ptr<TlsStream> Stream, std::shared_ptr<Reliable> Leaf)
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    {
+        if (!Stream->Engine_->BeginOneWayDataPlane())
+            co_return std::unexpected(Fault::Failure{Fault::Code::Blocked});
+        auto Plane = Stream->AcquireDataPlaneImpl(std::move(Leaf));
+        if (!Plane)
+            co_return std::unexpected(Plane.error());
+        co_return std::move(*Plane);
+    }
+
+    auto TlsStream::AcquireDataPlaneImpl(std::shared_ptr<Reliable> Leaf)
+        -> std::expected<std::unique_ptr<IByteStream>, Fault::Failure>
+    {
+        if (!Leaf || !Leaf->IsOpen())
+            return std::unexpected(Fault::Failure{Fault::Code::Canceled});
         auto Driver = Engine_->TryAcquireDataPlaneDriver();
         if (!Driver)
-            return nullptr;
+            return std::unexpected(Fault::Failure{Fault::Code::Blocked});
         auto Lease = Engine_->TakeDataPlaneLease(Leaf.get());
         if (!Lease)
         {
-            Engine_->ReleaseDataPlaneDriver();
-            return nullptr;
+            return std::unexpected(Fault::Failure{Fault::Code::Blocked});
         }
+        Engine_->SealNativeDataPlane();
         try
         {
-            Detail::TlsDataPlane::Input Input{Driver->Engine, std::move(Leaf),
+            Detail::TlsDataPlane::Input Input{Driver->Engine, weak_from_this().lock(), Engine_->PlaneActivity(),
+                std::move(Leaf),
                 std::span<const std::byte>(
                     static_cast<const std::byte*>(Driver->PendingInput.data()), Driver->PendingInput.size()),
-                std::move(Executor), Driver->Diagnostics, std::move(Lease), Driver->Scratch};
+                Engine_->get_executor(), Driver->Diagnostics, std::move(Lease), Driver->Scratch};
             auto Plane = std::make_unique<Detail::TlsDataPlane>(std::move(Input));
-            if (Commit)
-                Engine_->CommitDataPlaneDriver();
-            return Plane;
+            Engine_->CommitDataPlaneDriver();
+            return std::unique_ptr<IByteStream>(std::move(Plane));
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+        }
+        catch (const boost::system::system_error& Error)
+        {
+            return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
+        }
+        catch (const std::system_error& Error)
+        {
+            return std::unexpected(Fault::FromNative(Error.code()));
         }
         catch (...)
         {
-            Engine_->ReleaseDataPlaneDriver();
-            return nullptr;
+            return std::unexpected(Fault::Failure{Fault::Code::IoError});
         }
-    }
-
-    auto TlsStream::CommitPreparedDataPlane() noexcept -> void
-    {
-        Engine_->CommitDataPlaneDriver();
-    }
-
-    auto TlsStream::ReleaseDataPlane() noexcept -> void
-    {
-        Engine_->ReleaseDataPlaneDriver();
     }
 
     auto TlsStream::ReadSome(std::span<std::byte> Input, Prism::Transmission::Completion Handler) -> void

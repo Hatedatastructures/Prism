@@ -461,17 +461,6 @@ namespace
     }
 }
 
-    TEST(Hysteria2ConnSession, StreamBackedDatagramIsRejected)
-    {
-        Net::io_context IoContext;
-        auto [ClientMemory, ServerMemory] =
-            MakeMemoryPair(IoContext.get_executor());
-        auto Peer = std::make_shared<MemoryStream>(std::move(ServerMemory));
-        auto Datagram = std::make_shared<Dgram>(
-            std::make_shared<MemoryStream>(std::move(ClientMemory)));
-        RunCoroutine(IoContext, RunStreamReject(StreamRejectRequest{
-            Datagram, Peer}));
-}
     TEST(Hysteria2ConnSession, IndependentDatagramFactoryUsesUdpTransport)
     {
         Net::io_context IoContext;

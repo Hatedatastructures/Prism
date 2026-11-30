@@ -295,9 +295,9 @@ namespace Prism::Application::ReloadGenerationPreparation
         {
             BindingServices.Sender = std::make_shared<Prism::Boundary::DatagramSender>(
                 Request.State->DatagramListener->SharedSocket());
-            BindingServices.Quic.Listener = {Request.State->Io.get_executor(), ProtocolExecutor,
-                Request.State->DatagramListener->SharedSocket(), Request.Network.Session->NativeTls,
-                Request.State->DatagramListener->SharedSender()};
+            const auto Socket = Request.State->DatagramListener->SharedSocket();
+            BindingServices.Quic.Listener = {Socket->get_executor(), ProtocolExecutor, Socket,
+                Request.Network.Session->NativeTls, Request.State->DatagramListener->SharedSender()};
         }
         auto StreamEgress = std::make_shared<Prism::Network::StreamEgress>(
             Prism::Network::StreamEgressOptions{Request.State->Io.get_executor(), Request.Network.Resolver,

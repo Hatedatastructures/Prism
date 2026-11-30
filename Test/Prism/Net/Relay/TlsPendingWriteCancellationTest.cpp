@@ -420,6 +420,11 @@ namespace
             State->Outcome.FailedPhase = "relay-session-open";
             co_return std::nullopt;
         }
+        if (!(co_await State->InboundSession->ActivateTls()))
+        {
+            State->Outcome.FailedPhase = "activate-tls";
+            co_return std::nullopt;
+        }
         State->Lifetime = std::make_shared<Prism::Transport::ConnectionLifetime>(State->Executor);
         const auto Prepared = State->InboundSession->PrepareStream(State->Lifetime);
         if (!Prepared)

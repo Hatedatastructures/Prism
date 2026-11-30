@@ -224,17 +224,17 @@ namespace Prism::Composition::Recognition
         Spec.MinimumBytes = 60;
         Spec.Inspect = [](const Core::ProbeSnapshot& Snapshot)
         { return detail::InspectOpaqueLength(Snapshot, 60); };
-        Spec.SyncPrepare = [Uuid, Credentials, UdpEnabled](
+        Spec.SyncPrepare = [Uuid, Credentials, UdpEnabled, Owner](
                                  const Core::PrepareContext& Context) -> Core::PrepareResult
         {
             return detail::PrepareVmess(detail::VmessPrepareRequest{Context.Candidate, Uuid, Credentials,
-                Context.Snapshot, UdpEnabled});
+                Context.Snapshot, UdpEnabled, Owner});
         };
-        Spec.Prepare = [Uuid, Credentials, UdpEnabled](
+        Spec.Prepare = [Uuid, Credentials, UdpEnabled, Owner](
                            Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
         {
             co_return detail::PrepareVmess(detail::VmessPrepareRequest{Context.Candidate, Uuid, Credentials,
-                Context.Snapshot, UdpEnabled});
+                Context.Snapshot, UdpEnabled, Owner});
         };
         return CandidateBinding{std::move(Spec), std::move(Handler)};
     }

@@ -638,8 +638,6 @@ namespace Prism::Network::Relay
             std::shared_ptr<Transport::ConnectionLifetime> Lifetime;
             std::optional<Transport::ConnectionLifetime::Directions> Directions;
             std::array<std::unique_ptr<Transport::IByteStream>, 2> Streams;
-            std::array<bool, 2> Transferred{};
-            const auto BeforeCandidate = Owner->Output;
             try
             {
                 Lifetime = std::make_shared<Transport::ConnectionLifetime>(Owner->Input.Inbound->Executor());
@@ -647,6 +645,15 @@ namespace Prism::Network::Relay
                 bool Prepared = Directions.has_value();
                 if (!Prepared)
                     Owner->Record(0, {Fault::Code::Canceled});
+                for (std::size_t Direction = 0; Prepared && Direction < Owner->Direct.size(); ++Direction)
+                {
+                    const auto Activated = co_await Owner->Direct[Direction]->ActivateTls();
+                    if (!Activated)
+                    {
+                        Owner->Record(Direction, Activated.error());
+                        Prepared = false;
+                    }
+                }
                 for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
                 {
                     if (!Prepared)
@@ -693,7 +700,6 @@ namespace Prism::Network::Relay
                             break;
                         }
                         Streams[Direction] = std::move(*Result);
-                        Transferred[Direction] = true;
                     }
                 }
                 if (Prepared && Streams[0] && Streams[1])
@@ -719,45 +725,7 @@ namespace Prism::Network::Relay
                 Owner->Record(0, CurrentFailure());
             }
 
-            const auto TransferCount =
-                static_cast<std::size_t>(Transferred[0]) + static_cast<std::size_t>(Transferred[1]);
-            if (TransferCount == 0U)
-            {
-                // 迁移在提交前失败时，原 socket 和预读仍由 RelaySession 保持；
-                // 释放预约后交回旧 Pump，不能把可选优化失败变成连接终止。
-                bool CanFallback = true;
-                for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
-                {
-                    auto& Retirement = Owner->Retirement[Direction];
-                    if (!Retirement)
-                        continue;
-                    const auto Finished = Retirement->ReleaseUncommitted();
-                    if (!Finished)
-                    {
-                        Owner->Record(Direction, Finished.error());
-                        CanFallback = false;
-                    }
-                    if (!Retirement->IsRetired())
-                        CanFallback = false;
-                }
-                Directions.reset();
-                Lifetime.reset();
-                if (CanFallback)
-                {
-                    Owner->Output = BeforeCandidate;
-                    for (auto& Retirement : Owner->Retirement)
-                        Retirement.reset();
-                    co_return false;
-                }
-                Owner->Close();
-                for (auto& Retirement : Owner->Retirement)
-                    if (Retirement && !Retirement->IsRetired())
-                        (void)Retirement->Arm();
-                co_await FinishByteRelay(Owner);
-                co_return true;
-            }
-
-            // 一端已经移交后不能安全回退：关闭两端并等待退休，保留真实失败。
+            // 准备开始后无论是否提交，均关闭两端并等待退休，保留真实失败。
             if (Lifetime)
                 Lifetime->Cancel();
             Directions.reset();

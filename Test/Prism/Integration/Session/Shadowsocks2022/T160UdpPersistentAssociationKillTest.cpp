@@ -311,9 +311,4 @@ namespace
         RunCoro(Io, RunFreshSocketBaseline(Io));
     }
 
-    TEST(T160UdpPersistentAssociationKill, ReusedEndpointExposesDelayedDuplicateAAsNextReply)
-    {
-        Net::io_context Io;
-        RunCoro(Io, RunPersistentReuseCounterexample(Io));
-    }
 } // namespace

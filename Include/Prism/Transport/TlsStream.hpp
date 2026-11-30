@@ -22,6 +22,7 @@
 #include <openssl/base.h>
 
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <span>
 #include <type_traits>
@@ -35,12 +36,32 @@ namespace boost::asio::ssl
 namespace Prism::Transport::Detail
 {
     class TlsEngine;
+    class TlsEngineStream;
+    struct TlsActivationTestAccess;
 }
 
 namespace Prism::Transport
 {
     class IByteStream;
     class Reliable;
+    class TlsStream;
+    class Encrypted;
+
+    /** @brief 已完成握手的唯一移交凭证，只能由对应 TLS 流签发并消费一次。 */
+    class HandshakenTls final
+    {
+    public:
+        HandshakenTls(HandshakenTls&&) noexcept = default;
+        auto operator=(HandshakenTls&&) noexcept -> HandshakenTls& = default;
+        HandshakenTls(const HandshakenTls&) = delete;
+        auto operator=(const HandshakenTls&) -> HandshakenTls& = delete;
+
+    private:
+        friend class TlsStream;
+        friend class Encrypted;
+        explicit HandshakenTls(std::shared_ptr<TlsStream> Stream) noexcept : Stream_(std::move(Stream)) {}
+        std::shared_ptr<TlsStream> Stream_;
+    };
 
     /**
      * @brief TLS engine 的公开 owning facade；不暴露 Boost.Asio SSL detail 类型。
@@ -70,12 +91,16 @@ namespace Prism::Transport
         auto operator=(TlsStream&&) -> TlsStream& = delete;
 
         [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
+        [[nodiscard]] auto RelayActivity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
+        [[nodiscard]] auto DataPlaneActivity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
         [[nodiscard]] auto IsIdle() const noexcept -> bool;
         [[nodiscard]] auto get_executor() const noexcept -> executor_type;
         [[nodiscard]] auto next_layer() noexcept -> Connector&;
         [[nodiscard]] auto next_layer() const noexcept -> const Connector&;
         [[nodiscard]] auto lowest_layer() noexcept -> Prism::Transmission&;
         [[nodiscard]] auto native_handle() noexcept -> SSL*;
+        /** @brief 在 engine strand 确认握手并签发唯一凭证；失败保留原有驱动。 */
+        [[nodiscard]] auto TakeHandshaken() -> std::expected<HandshakenTls, Fault::Failure>;
 
         /** @brief typed 读保留领域失败和原生原因；buffer 借用到 completion 返回。 */
         auto ReadSome(std::span<std::byte> Input, Prism::Transmission::Completion Handler) -> void;
@@ -91,21 +116,6 @@ namespace Prism::Transport
         [[nodiscard]] auto ReadRelay(std::span<std::byte> Input) -> Net::awaitable<Prism::IoResult>;
         [[nodiscard]] auto WriteRelay(std::span<const std::byte> Input) -> Net::awaitable<Prism::IoResult>;
         [[nodiscard]] auto WriteShutdownRelay() -> Net::awaitable<Prism::Transmission::ControlResult>;
-
-        /**
-         * @brief relay 独占接管点：构造同步驱动稳态密文 I/O 的数据面字节流；不满足条件返回空。
-         * @details 前置条件：在 engine 串行域线程内调用、握手已完成、尚无数据面 owner；
-         *          任一不满足返回空且无副作用，调用方回退通用 relay 路径。
-         *          成功后旧 ReadRelay/WriteRelay/WriteShutdownRelay 封止为 Canceled 防止双驱动；
-         *          返回流借用 engine 与叶 socket，不拥有关闭权；调用方必须在释放本 facade 的
-         *          shared_ptr 之前先销毁返回流，并在流销毁后调用 ReleaseDataPlane 解除封止。
-         *          Leaf 仅借用其 NativeSocket 做同步/边界异步密文 I/O，executor 必须与叶 socket
-         *          串行域一致（RelaySession 借用链检查已保证）。
-         */
-        [[nodiscard]] auto AcquireDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
-            -> std::unique_ptr<IByteStream>;
-        /** @brief 数据面流销毁后解除 relay 封止；在原 executor 上调用，重复调用幂等。 */
-        auto ReleaseDataPlane() noexcept -> void;
 
         template <class Buffers, class Token>
         auto async_read_some(const Buffers& Input, Token&& Handler)
@@ -153,14 +163,23 @@ namespace Prism::Transport
 
     private:
         friend class RelaySession;
-        /** @brief 预备接管但不消费 core 预读；提交前销毁可无损回退。 */
-        [[nodiscard]] auto AcquirePreparedDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
-            -> std::unique_ptr<IByteStream>;
-        [[nodiscard]] auto AcquireDataPlaneImpl(
-            std::shared_ptr<Reliable> Leaf, executor_type Executor, bool Commit)
-            -> std::unique_ptr<IByteStream>;
-        /** @brief RelaySession 完成所有快照校验后一次性提交预读移交。 */
-        auto CommitPreparedDataPlane() noexcept -> void;
+        friend class Encrypted;
+        friend class Detail::TlsEngineStream;
+        friend struct Detail::TlsActivationTestAccess;
+        [[nodiscard]] auto ActivateSealedDataPlane(std::shared_ptr<Reliable> Leaf)
+            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        [[nodiscard]] auto ActivateSealedGeneric()
+            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        [[nodiscard]] static auto BuildSealedDataPlane(std::shared_ptr<TlsStream> Stream,
+            std::shared_ptr<Reliable> Leaf)
+            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        [[nodiscard]] static auto BuildSealedGeneric(std::shared_ptr<TlsStream> Stream)
+            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        [[nodiscard]] auto ReadActive(std::span<std::byte> Input) -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteActive(std::span<const std::byte> Input) -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteShutdownActive() -> Net::awaitable<Prism::Transmission::ControlResult>;
+        [[nodiscard]] auto AcquireDataPlaneImpl(std::shared_ptr<Reliable> Leaf)
+            -> std::expected<std::unique_ptr<IByteStream>, Fault::Failure>;
         [[nodiscard]] static auto ToAsioError(const Prism::Fault::Failure& Failure)
             -> boost::system::error_code;
         static auto PostAsioResult(executor_type QueueExecutor, Prism::Transmission::Completion Handler,

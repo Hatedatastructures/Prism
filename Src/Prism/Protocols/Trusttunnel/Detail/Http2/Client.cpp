@@ -259,8 +259,8 @@ namespace Prism::Trusttunnel::Detail
         return Http2ClientResult{};
     }
 
-    auto MakeHttp2ClientState(
-        const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted)
+    auto MakeHttp2ClientState(const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint)
         -> std::shared_ptr<Http2ClientState>
     {
         auto State = std::make_shared<Http2ClientState>(Encrypted->Executor());
@@ -269,7 +269,7 @@ namespace Prism::Trusttunnel::Detail
             H2::ReceiveCreditPolicy::Deferred);
         const std::weak_ptr<Http2ClientState> WeakState = State;
         State->Wire = std::make_shared<Prism::Http2::Detail::WirePump>(
-            std::static_pointer_cast<Prism::Transmission>(Encrypted), State->Session,
+            std::move(Endpoint), State->Session,
             [WeakState](const Prism::Fault::Failure Failure)
             {
                 const auto Locked = WeakState.lock();
@@ -325,13 +325,9 @@ namespace Prism::Trusttunnel::Detail
         {
             Prism::IoResult Part;
             if (auto *Plane = State->Wire ? State->Wire->Plane() : nullptr)
-            {
                 Part = co_await Plane->ReadSome(Buffer);
-            }
             else
-            {
-                Part = co_await State->Encrypted->ReadSome(Buffer);
-            }
+                Part.Failure = {Prism::Fault::Code::IoError};
             const auto Step = ProcessHttp2ReadCompletion(
                 Http2ReadCompletion{std::span<const std::byte>(Buffer), Part},
                 State->Session);
@@ -587,9 +583,12 @@ namespace Prism::Trusttunnel::Detail
             co_return std::unexpected(StreamResult.error());
         }
         auto Stream = std::move(*StreamResult);
-        auto State = MakeHttp2ClientState(
-            std::make_shared<Prism::Transport::Encrypted>(
-                std::move(Stream), std::move(Parameters.Bytes)));
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(
+            std::move(Stream), std::move(Parameters.Bytes));
+        auto Endpoint = co_await Prism::Transport::Encrypted::Activate(Encrypted);
+        if (!Endpoint)
+            co_return std::unexpected(co_await Admission.Retire(Endpoint.error()));
+        auto State = MakeHttp2ClientState(Encrypted, std::move(*Endpoint));
         auto Accepted =
             std::make_shared<AcceptedClientTransport<Http2ClientState>>(State);
         auto Tracked = Admission.Track(

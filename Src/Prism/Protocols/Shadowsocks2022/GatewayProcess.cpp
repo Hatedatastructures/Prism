@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "Detail/GatewaySession.hpp"
+#include "Detail/AdmissionBatch.hpp"
 #include "Detail/Target.hpp"
 
 namespace Prism::Shadowsocks2022
@@ -183,28 +184,51 @@ namespace Prism::Shadowsocks2022
         return false;
     }
 
-    auto Ss2022Gateway::Consume(Prism::Contract::DatagramPacket Packet) -> void
+    auto Ss2022Gateway::Consume(std::span<Prism::Contract::DatagramPacket> Packets) -> std::size_t
     {
+        if (Packets.empty())
+            return 0U;
         if (auto Storage = State_->Storage.lock(); Storage && Storage->IsSealed())
-            return;
-        auto Admission = State_->PreparePacketAdmission(std::move(Packet));
-        if (!Admission)
-            return;
-        const auto Self = shared_from_this();
-        try
-        {
-            if (State_->Context && !State_->Context->CanDispatch())
-            {
-                State_->BlockDispatch();
-                return;
-            }
-            Net::post(State_->Strand,
-                [Self, Admission = std::move(*Admission)]() mutable { Self->Start(std::move(Admission)); });
-        }
-        catch (...)
+            return 0U;
+        if (State_->Context && !State_->Context->CanDispatch())
         {
             State_->BlockDispatch();
+            return 0U;
         }
+        auto Admissions = std::make_shared<std::vector<GatewayState::PacketAdmission>>();
+        Admissions->reserve(Packets.size());
+        const auto Batch = State_->PrepareBatch();
+        if (!Batch)
+            return 0U;
+        for (auto& Packet : Packets)
+        {
+            auto Admission = State_->PreparePacketAdmission(Packet, Batch);
+            if (!Admission)
+                break;
+            Admissions->push_back(std::move(*Admission));
+        }
+        const auto Accepted = Admissions->size();
+        if (Accepted == 0U)
+            return 0U;
+        const auto Self = shared_from_this();
+        const auto Published = Detail::PublishAdmissions(
+            Detail::AdmissionBatch<GatewayState::PacketAdmission>{Packets, Admissions},
+            [Self, State = State_](const auto& Batch)
+            {
+                Net::post(State->Strand,
+                    [Self, Batch]() mutable
+                    {
+                        for (auto& Admission : *Batch)
+                            Self->Start(std::move(Admission));
+                    });
+            },
+            [](auto& Packet, auto& Admission) { Packet = std::move(Admission).TakePacket(); });
+        if (!Published)
+        {
+            State_->BlockDispatch();
+            return 0U;
+        }
+        return Accepted;
     }
 
     auto Ss2022Gateway::Close() noexcept -> void
@@ -532,7 +556,8 @@ namespace Prism::Shadowsocks2022
     }
 
     GatewayState::PacketBudget::PacketBudget(PacketBudget&& Other) noexcept
-        : Pending_(std::exchange(Other.Pending_, nullptr))
+        : Pending_(std::exchange(Other.Pending_, nullptr)), Bytes_(std::exchange(Other.Bytes_, nullptr)),
+          Size_(std::exchange(Other.Size_, 0U))
     {
     }
 
@@ -548,23 +573,47 @@ namespace Prism::Shadowsocks2022
             return;
         }
         Pending_->fetch_sub(1U, std::memory_order_acq_rel);
+        Bytes_->fetch_sub(Size_, std::memory_order_acq_rel);
         Pending_ = nullptr;
+        Bytes_ = nullptr;
+        Size_ = 0U;
     }
 
-    GatewayState::PacketBudget::PacketBudget(std::atomic<std::size_t>* Pending) : Pending_(Pending)
+    GatewayState::PacketBudget::PacketBudget(std::atomic<std::size_t>* Pending,
+        std::atomic<std::size_t>* Bytes, std::size_t Size)
+        : Pending_(Pending), Bytes_(Bytes), Size_(Size)
     {
+    }
+
+    GatewayState::ActivityReservation::ActivityReservation(Key, std::shared_ptr<GatewayState> Owner,
+        Prism::Lifecycle::DrainReservation Activity)
+        : Owner_(std::move(Owner)), Activity_(std::move(Activity))
+    {
+    }
+
+    GatewayState::ActivityReservation::ActivityReservation(ActivityReservation&& Other) noexcept
+        : Owner_(std::move(Other.Owner_)), Activity_(std::move(Other.Activity_))
+    {
+    }
+
+    GatewayState::ActivityReservation::~ActivityReservation() noexcept
+    {
+        if (!Owner_)
+            return;
+        Activity_.Transfer();
+        Owner_->Barrier.Leave();
+        Owner_->RequestPreparedRelease();
     }
 
     GatewayState::PacketReservation::PacketReservation(PacketReservation&& Other) noexcept
-        : Owner_(std::move(Other.Owner_)), Activity_(std::move(Other.Activity_)),
-          Budget_(std::move(Other.Budget_)), Completed_(std::exchange(Other.Completed_, true))
+        : Batch_(std::move(Other.Batch_)), Budget_(std::move(Other.Budget_)),
+          Completed_(std::exchange(Other.Completed_, true))
     {
     }
 
-    GatewayState::PacketReservation::PacketReservation(std::shared_ptr<GatewayState> Owner,
-        Prism::Lifecycle::DrainReservation Activity, PacketBudget Budget)
-        : Owner_(std::move(Owner)), Activity_(std::move(Activity)), Budget_(std::move(Budget)),
-          Completed_(false)
+    GatewayState::PacketReservation::PacketReservation(std::shared_ptr<ActivityReservation> Batch,
+        PacketBudget Budget)
+        : Batch_(std::move(Batch)), Budget_(std::move(Budget)), Completed_(false)
     {
     }
 
@@ -639,31 +688,50 @@ namespace Prism::Shadowsocks2022
         return DispatchFailed_.load();
     }
 
-    [[nodiscard]] auto GatewayState::PreparePacketAdmission(Prism::Contract::DatagramPacket Packet)
-        -> std::optional<PacketAdmission>
+    [[nodiscard]] auto GatewayState::PrepareBatch() -> std::shared_ptr<ActivityReservation>
     {
         const auto Owner = weak_from_this().lock();
-        if (!Owner)
+        if (!Owner || Closed.load(std::memory_order_acquire) || !Barrier.Enter())
+            return {};
+        Prism::Lifecycle::DrainReservation Activity(Barrier);
+        if (Closed.load(std::memory_order_acquire))
+            return {};
+        return std::make_shared<ActivityReservation>(ActivityReservation::Key{}, Owner, std::move(Activity));
+    }
+
+    [[nodiscard]] auto GatewayState::PreparePacketAdmission(Prism::Contract::DatagramPacket& Packet,
+        const std::shared_ptr<ActivityReservation>& Batch) -> std::optional<PacketAdmission>
+    {
+        if (!Batch || Batch->Owner_.get() != this)
             return std::nullopt;
-        auto Budget = ReservePacket();
+        auto Budget = ReservePacket(Packet.Payload.size());
         if (!Budget)
             return std::nullopt;
-        if (!Barrier.Enter())
+        if (Closed.load(std::memory_order_acquire))
             return std::nullopt;
-        Prism::Lifecycle::DrainReservation Activity(Barrier);
-        auto Reservation = PacketReservation(Owner, std::move(Activity), std::move(*Budget));
+        auto Reservation = PacketReservation(Batch, std::move(*Budget));
         return PacketAdmission(std::move(Packet), std::move(Reservation));
     }
 
-    [[nodiscard]] auto GatewayState::ReservePacket() noexcept -> std::optional<PacketBudget>
+    [[nodiscard]] auto GatewayState::ReservePacket(const std::size_t Bytes) noexcept -> std::optional<PacketBudget>
     {
+        if (Bytes > MaxPendingBytes)
+            return std::nullopt;
         auto Active = PendingPackets.load(std::memory_order_acquire);
         while (Active < MaxPendingPackets)
         {
             if (PendingPackets.compare_exchange_weak(Active, Active + 1U, std::memory_order_acq_rel,
                     std::memory_order_acquire))
             {
-                return PacketBudget(&PendingPackets);
+                auto Current = PendingBytes.load(std::memory_order_acquire);
+                while (Current <= MaxPendingBytes - Bytes)
+                {
+                    if (PendingBytes.compare_exchange_weak(Current, Current + Bytes,
+                            std::memory_order_acq_rel, std::memory_order_acquire))
+                        return PacketBudget(&PendingPackets, &PendingBytes, Bytes);
+                }
+                PendingPackets.fetch_sub(1U, std::memory_order_acq_rel);
+                return std::nullopt;
             }
         }
         return std::nullopt;
@@ -807,16 +875,8 @@ namespace Prism::Shadowsocks2022
         if (Completed_)
             return;
         Completed_ = true;
-        if (!Owner_)
-        {
-            Budget_.Release();
-            return;
-        }
-        Activity_.Transfer();
-        Owner_->Barrier.Leave();
         Budget_.Release();
-        Owner_->RequestPreparedRelease();
-        Owner_.reset();
+        Batch_.reset();
     }
 
 } // namespace Prism::Shadowsocks2022

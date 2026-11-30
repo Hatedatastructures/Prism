@@ -36,11 +36,7 @@ namespace Prism::Boundary
         [[nodiscard]] auto Send(Prism::Contract::DatagramPacket Packet)
             -> Net::awaitable<boost::system::error_code> override;
 
-        /**
-         * @brief 在调用线程用原生句柄直发，消除跨 executor 往返。
-         * @details 同步 WSASendTo/sendto 不触碰 asio 反应器状态；内核 socket 对象并发安全，
-         *          与 Go 运行时跨线程共享 UDP socket 的模型一致。仅内核缓冲满或 socket 已死回退。
-         */
+        /** @brief 跨线程不直接访问共享 socket，返回空值让调用方走 Send。 */
         [[nodiscard]] auto TryDirect(Prism::Contract::DatagramPacket& Packet) -> std::optional<bool> override;
 
     private:
@@ -102,6 +98,8 @@ namespace Prism::Boundary
     public:
         /** @brief 仅在回调期间借用接收数据，回调不得保存视图或其引用。 */
         using PacketHandler = std::function<void(const BoundaryPacketView&)>;
+        /** @brief 同步接纳有序前缀；抛出前不得接纳。余下包由 listener 按顺序重新分类。 */
+        using BatchHandler = std::function<std::size_t(std::span<const BoundaryPacketView>)>;
         using ErrorHandler = std::function<void(boost::system::error_code)>;
 
         struct StartRequest final
@@ -110,6 +108,7 @@ namespace Prism::Boundary
             std::shared_ptr<DatagramClassifier> Demux;
             PacketHandler Handler;
             ErrorHandler OnError;
+            BatchHandler OnBatch;
         };
 
         struct StopRequest final
@@ -126,8 +125,10 @@ namespace Prism::Boundary
 
         [[nodiscard]] auto Start(StartRequest Request) -> Net::awaitable<DatagramStartResult>;
 
+        /** @brief 任意线程可封止接收。cancel 和 close 在 socket executor 上执行。 */
         auto Stop(StopRequest Request) noexcept -> void;
 
+        /** @brief 等待接收协程退出和已请求的 socket 停止执行完成。 */
         [[nodiscard]] auto Drain() -> Net::awaitable<DatagramDrainResult>;
 
         [[nodiscard]] auto LocalEndpoint() const -> boost::asio::ip::udp::endpoint;
@@ -147,6 +148,11 @@ namespace Prism::Boundary
 
     private:
         struct State;
+
+        [[nodiscard]] static auto StartOnExecutor(std::shared_ptr<State> StateValue, StartRequest Request)
+            -> Net::awaitable<DatagramStartResult>;
+        [[nodiscard]] static auto DrainOnExecutor(std::shared_ptr<State> StateValue)
+            -> Net::awaitable<DatagramDrainResult>;
 
         static auto ReportPacketError(
             const std::shared_ptr<State>& StateValue,

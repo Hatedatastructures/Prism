@@ -90,6 +90,17 @@ namespace Prism::Transport
         [[nodiscard]] auto StreamOwner() const noexcept -> SharedStream;
         /** @brief 原域停止全部发起者后的排他冷移交；任何真实预约未退出时拒绝且保留实物。 */
         [[nodiscard]] auto ReleaseStream() -> std::expected<SharedStream, Fault::Failure>;
+        /**
+         * @brief 消费本连接的握手凭证，按外层、writer、engine 次序封止并等待真实退栈后激活。
+         * @details Leaf 和凭证按值移交；返回的流拥有 TLS engine 引用，调用方须先等待双向 I/O
+         *          退栈再销毁流并关闭本载体。失败保留首因并请求关闭，不恢复旧驱动。写半关闭
+         *          不关闭读方向；本接口跨各自 executor 等待，不假定 writer strand 与 engine strand 相同。
+         */
+        [[nodiscard]] auto ActivateDataPlane(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf)
+            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        /** @brief 显式 TLS 装配入口：在 engine strand 消费握手凭证并返回唯一已激活端点。 */
+        [[nodiscard]] static auto Activate(std::shared_ptr<Encrypted> Owner)
+            -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>;
         [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
         [[nodiscard]] static auto SslHandshake(HandshakeRequest Request) -> Net::awaitable<HandshakeResult>;
 
@@ -101,6 +112,11 @@ namespace Prism::Transport
         [[nodiscard]] auto OnCancel() -> ControlResult override;
 
     private:
+        enum class DataPlaneKind { Native, Byte };
+        [[nodiscard]] auto ActivateSelected(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf,
+            DataPlaneKind Kind) -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        [[nodiscard]] static auto ActivateOnExecutor(std::shared_ptr<Encrypted> Owner)
+            -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>;
         [[nodiscard]] static auto HandshakeFailure(const SharedStream& Stream,
             boost::system::error_code Error) -> Fault::Failure;
         [[nodiscard]] static auto ReadNegotiatedTlsInfo(const SharedStream& Stream) -> NegotiatedTlsInfo;

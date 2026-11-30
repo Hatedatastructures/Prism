@@ -19,10 +19,10 @@ param(
     [double]$CpuCores = 1,
 
     [ValidateRange(1, 64)]
-    [int]$BuildParallelism = 8,
+    [int]$BuildParallelism = 16,
 
     [ValidateRange(1, 64)]
-    [int]$TestParallelism = 8,
+    [int]$TestParallelism = 16,
 
     [switch]$PerformanceMode,
 

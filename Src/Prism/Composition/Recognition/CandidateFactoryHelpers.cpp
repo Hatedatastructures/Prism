@@ -289,7 +289,7 @@ namespace Prism::Composition::Recognition
             {
                 return {};
             }
-            return {Core::MatchState::Authenticated, Command};
+            return {Core::MatchState::Authenticated, Command, std::nullopt, Parser.Get(), Parser.Consumed()};
         }
 
         auto UpdateVmessTrial(VmessRequestInspection& State,
@@ -347,7 +347,15 @@ namespace Prism::Composition::Recognition
                 {
                     return NoMatch(RequestData.Id);
                 }
-                return Accepted(RequestData.Id);
+                auto Result = Accepted(RequestData.Id);
+                if (State.Request && RequestData.Binding)
+                {
+                    const auto Header = SnapshotBytes(RequestData.Snapshot).first(State.Consumed);
+                    Result.PreparedIngress = std::make_shared<const Prism::Vmess::PreparedRequest>(
+                        std::move(*State.Request), std::vector<std::uint8_t>(Header.begin(), Header.end()),
+                        std::move(RequestData.Binding));
+                }
+                return Result;
             }
             if (State.State == Core::MatchState::NeedMore)
             {

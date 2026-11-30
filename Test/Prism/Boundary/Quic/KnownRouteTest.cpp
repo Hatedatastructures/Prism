@@ -197,10 +197,14 @@ namespace
             return false;
         }
 
-        auto Consume(Prism::Contract::DatagramPacket Packet) -> void override
+        auto Consume(std::span<Prism::Contract::DatagramPacket> Packets) -> std::size_t override
         {
-            ++Consumed_;
-            GenerationUseObserved_ = static_cast<bool>(Packet.GenerationUse);
+            for (auto& Packet : Packets)
+            {
+                ++Consumed_;
+                GenerationUseObserved_ = static_cast<bool>(Packet.GenerationUse);
+            }
+            return Packets.size();
         }
 
         auto Close() noexcept -> void override

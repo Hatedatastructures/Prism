@@ -485,7 +485,13 @@ namespace
             }
             auto Encrypted =
                 std::make_shared<Prism::Transport::Encrypted>(std::move(*Stream), std::move(Bytes));
-            Result.State = Trusttunnel::Detail::MakeHttp2ClientState(Encrypted);
+            auto Endpoint = co_await Prism::Transport::Encrypted::Activate(Encrypted);
+            if (!Endpoint)
+            {
+                Result.Failure = co_await Admission.Retire(Endpoint.error());
+                co_return Result;
+            }
+            Result.State = Trusttunnel::Detail::MakeHttp2ClientState(Encrypted, std::move(*Endpoint));
             const auto Tracked = Admission.Track(std::static_pointer_cast<Prism::Transmission>(Encrypted));
             if (!Tracked)
             {

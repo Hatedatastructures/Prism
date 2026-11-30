@@ -54,6 +54,20 @@ namespace
         EXPECT_EQ(Parser.Get().dst.Port, 8080);
     }
 
+    TEST(VmessBeast, AuthIdRevalidationRejectsExpiredAndFutureValues)
+    {
+        const auto Key = Vmess::CmdKeyFromUuid(Uuid);
+        const std::array<std::uint8_t, 4> Random{};
+        const auto Now = static_cast<std::int64_t>(std::time(nullptr));
+        ASSERT_GT(Now, 3600);
+        EXPECT_EQ(Vmess::ValidateAuthId(Key, Vmess::CreateAuthId(Key, Now, Random)), Error::None);
+        EXPECT_EQ(Vmess::ValidateAuthId(Key, Vmess::CreateAuthId(Key, Now - 3600, Random)), Error::BadAuth);
+        EXPECT_EQ(Vmess::ValidateAuthId(Key, Vmess::CreateAuthId(Key, Now + 3600, Random)), Error::BadAuth);
+        auto Bad = Vmess::CreateAuthId(Key, Now, Random);
+        Bad[0] ^= 1U;
+        EXPECT_EQ(Vmess::ValidateAuthId(Key, Bad), Error::BadAuth);
+    }
+
     TEST(VmessBeast, SerializerReportsRandomSourceFailure)
     {
         Vmess::Message Message;

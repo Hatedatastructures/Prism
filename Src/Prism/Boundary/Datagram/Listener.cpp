@@ -11,10 +11,13 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/socket_base.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/container/static_vector.hpp>
 #include <boost/system/errc.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -39,9 +42,31 @@ namespace Prism::Boundary
     struct DatagramListener::State final : Prism::Contract::QuicDatagramSender,
                                            std::enable_shared_from_this<State>
     {
+        static constexpr std::size_t DatagramCapacity{65536U};
+
+        enum class StopMode : std::uint8_t
+        {
+            Running,
+            Receive,
+            CloseSocket,
+        };
+
+        struct ReceivedPacket final
+        {
+            std::span<const std::byte> Payload;
+            Net::ip::udp::endpoint Peer;
+        };
+
+        struct ReadBatch final
+        {
+            std::size_t Count{0};
+            boost::system::error_code Error;
+        };
+
         explicit State(Net::any_io_executor ExecutorValue)
-            : Context(Prism::Executor::ContextOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
-              Socket(Executor), Completion(Executor, 1)
+            : Context(Prism::Executor::ContextOwner::Find(ExecutorValue)),
+              Executor(Net::make_strand(ExecutorValue)), Socket(Executor),
+              Completion(Executor, 1)
         {
         }
 
@@ -53,16 +78,32 @@ namespace Prism::Boundary
         std::shared_ptr<DatagramClassifier> Demux;
         PacketHandler Handler;
         ErrorHandler OnError;
-        std::atomic<bool> Started{false};
-        std::atomic<bool> Closed{false};
+        BatchHandler OnBatch;
+        Net::ip::udp::endpoint BoundEndpoint;
+        std::atomic<StopMode> RequestedStop{StopMode::Running};
         std::atomic<bool> Bound{false};
         std::atomic<bool> Ready{false};
-        std::atomic<bool> Draining{false};
-        std::atomic<bool> ReceiveLoopStarted{false};
-        std::atomic<bool> ReceiveLoopCompleted{false};
+        bool Started{false};
+        bool ReceiveLoopCompleted{false};
+        StopMode AppliedStop{StopMode::Running};
         std::atomic<std::uint64_t> PacketsReceived{0};
         std::atomic<std::uint64_t> PacketsRejected{0};
         boost::system::error_code LastError;
+
+        [[nodiscard]] auto IsStopping() const noexcept
+            -> bool;
+        [[nodiscard]] auto CanDrain() const noexcept
+            -> bool;
+        auto ApplyStop() noexcept -> void;
+        auto NotifyDrain() noexcept -> void;
+        auto ReportReceiveError(boost::system::error_code Error) noexcept -> void;
+        auto DeliverPacket(const ReceivedPacket& Packet, const DatagramClassification* Cached) -> void;
+        [[nodiscard]] auto CollectReady(std::span<std::byte> Free, std::span<ReceivedPacket> Output)
+            -> ReadBatch;
+        [[nodiscard]] auto DeliverKnownBatch(std::span<const ReceivedPacket> Packets,
+            const DatagramClassification& FirstClassification) -> std::size_t;
+        [[nodiscard]] auto DeliverReady(const ReceivedPacket& First, std::span<std::byte> Free)
+            -> boost::system::error_code;
 
         [[nodiscard]] auto SendTo(const std::span<const std::byte> Payload,
             const boost::asio::ip::udp::endpoint& Peer) -> Net::awaitable<boost::system::error_code> override
@@ -113,7 +154,7 @@ namespace Prism::Boundary
                 boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
             for (std::size_t Index = 0; Index < Payloads.size();)
             {
-                if (Owner->Closed.load(std::memory_order_acquire) || !Owner->Socket.is_open())
+                if (Owner->IsStopping() || !Owner->Socket.is_open())
                 {
                     Results.push_back(Canceled);
                     break;
@@ -300,7 +341,7 @@ namespace Prism::Boundary
             std::span<const std::byte> Payload, boost::asio::ip::udp::endpoint Peer)
             -> Net::awaitable<boost::system::error_code>
         {
-            if (Owner->Closed.load(std::memory_order_acquire) || !Owner->Socket.is_open())
+            if (Owner->IsStopping() || !Owner->Socket.is_open())
             {
                 co_return boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
             }
@@ -332,6 +373,188 @@ namespace Prism::Boundary
         }
     };
 
+    auto DatagramListener::State::IsStopping() const noexcept
+        -> bool
+    {
+        return RequestedStop.load(std::memory_order_acquire) != StopMode::Running;
+    }
+
+    auto DatagramListener::State::CanDrain() const noexcept
+        -> bool
+    {
+        return (!Started || ReceiveLoopCompleted) &&
+            AppliedStop >= RequestedStop.load(std::memory_order_acquire);
+    }
+
+    auto DatagramListener::State::ApplyStop() noexcept -> void
+    {
+        const auto Mode = RequestedStop.load(std::memory_order_acquire);
+        if (Mode <= AppliedStop)
+            return;
+
+        Ready.store(false, std::memory_order_release);
+        boost::system::error_code Error;
+        Socket.cancel(Error);
+        if (Mode == StopMode::CloseSocket)
+            Socket.close(Error);
+        AppliedStop = Mode;
+    }
+
+    auto DatagramListener::State::NotifyDrain() noexcept -> void
+    {
+        if (!CanDrain())
+            return;
+        try
+        {
+            (void)Completion.try_send(boost::system::error_code{});
+        }
+        catch (...)
+        {
+            // 后续 Drain() 仍可直接观察完成状态。
+        }
+    }
+
+    auto DatagramListener::State::ReportReceiveError(const boost::system::error_code Error) noexcept -> void
+    {
+        LastError = Error;
+        if (!OnError)
+            return;
+        try
+        {
+            OnError(Error);
+        }
+        catch (...)
+        {
+            // 诊断回调不能破坏 packet pump 生命周期。
+        }
+    }
+
+    auto DatagramListener::State::DeliverPacket(const ReceivedPacket& Packet,
+        const DatagramClassification* Cached) -> void
+    {
+        if (Packet.Payload.empty())
+        {
+            PacketsRejected.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        try
+        {
+            const auto Classification = Cached ? *Cached : Demux->Classify(Packet.Payload);
+            const auto Sequence = PacketsReceived.fetch_add(1U, std::memory_order_relaxed) + 1U;
+            Handler(BoundaryPacketView{Packet.Payload, Packet.Peer, Classification, Sequence});
+        }
+        catch (...)
+        {
+            ReportPacketError(shared_from_this(),
+                boost::system::errc::make_error_code(boost::system::errc::io_error));
+        }
+    }
+
+    auto DatagramListener::State::CollectReady(std::span<std::byte> Free,
+        std::span<ReceivedPacket> Output) -> ReadBatch
+    {
+        ReadBatch Result;
+        for (auto& Packet : Output)
+        {
+            if (Free.size() < DatagramCapacity || IsStopping())
+                break;
+
+            boost::system::error_code Error;
+            const auto Size = Socket.receive_from(Net::buffer(Free.data(), DatagramCapacity), Packet.Peer, 0,
+                Error);
+            if (Error)
+            {
+                if (Error != Net::error::would_block && Error != Net::error::try_again &&
+                    !IsRecoverableReceiveError(Error))
+                {
+                    Result.Error = Error;
+                }
+                break;
+            }
+            Packet.Payload = Free.first(Size);
+            ++Result.Count;
+            if (Size == 0U)
+                break;
+            Free = Free.subspan(Size);
+        }
+        return Result;
+    }
+
+    auto DatagramListener::State::DeliverKnownBatch(const std::span<const ReceivedPacket> Packets,
+        const DatagramClassification& FirstClassification) -> std::size_t
+    {
+        if (Packets.size() < 2U || IsStopping())
+            return 0U;
+
+        std::array<DatagramClassification, DatagramReceiveBatchLimit> Classifications;
+        boost::container::static_vector<BoundaryPacketView, DatagramReceiveBatchLimit> Views;
+        const auto FirstSequence = PacketsReceived.load(std::memory_order_relaxed) + 1U;
+        try
+        {
+            for (const auto& Packet : Packets)
+            {
+                if (Packet.Payload.empty())
+                    break;
+                auto& Classification = Classifications[Views.size()];
+                Classification = Views.empty() ? FirstClassification : Demux->Classify(Packet.Payload);
+                Views.emplace_back(BoundaryPacketView{
+                    Packet.Payload, Packet.Peer, Classification, FirstSequence + Views.size()});
+            }
+            if (Views.size() < 2U || IsStopping())
+                return 0U;
+
+            const auto Accepted =
+                (std::min)(Views.size(), OnBatch(std::span<const BoundaryPacketView>(Views.data(), Views.size())));
+            PacketsReceived.fetch_add(Accepted, std::memory_order_relaxed);
+            return Accepted;
+        }
+        catch (...)
+        {
+            // 批送回调契约要求只在未接纳时抛出，单包路径会重新取得路由。
+            return 0U;
+        }
+    }
+
+    auto DatagramListener::State::DeliverReady(const ReceivedPacket& First, const std::span<std::byte> Free)
+        -> boost::system::error_code
+    {
+        if (!OnBatch || First.Payload.empty())
+        {
+            DeliverPacket(First, nullptr);
+            return {};
+        }
+
+        // 第一包立即交付；只合并已经就绪的后续包，不等待下一次到达。
+        DeliverPacket(First, nullptr);
+        if (IsStopping())
+            return {};
+        std::array<ReceivedPacket, DatagramReceiveBatchLimit> Packets;
+        const auto Extra = CollectReady(Free, Packets);
+        const auto ReadyPackets = std::span<const ReceivedPacket>(Packets).first(Extra.Count);
+        if (ReadyPackets.empty())
+            return Extra.Error;
+        DatagramClassification Classification;
+        try
+        {
+            Classification = Demux->Classify(ReadyPackets.front().Payload);
+        }
+        catch (...)
+        {
+            ReportPacketError(shared_from_this(),
+                boost::system::errc::make_error_code(boost::system::errc::io_error));
+            return Extra.Error;
+        }
+        const auto Accepted = DeliverKnownBatch(ReadyPackets, Classification);
+        for (const auto& Packet : ReadyPackets.subspan(Accepted))
+        {
+            if (IsStopping())
+                break;
+            // 已提交的前缀可能触发 owner 退役，余下数据报重新分类。
+            DeliverPacket(Packet, nullptr);
+        }
+        return Extra.Error;
+    }
+
     auto IsRecoverableReceiveError(const boost::system::error_code Error) noexcept -> bool
     {
         return Error == Net::error::connection_refused || Error == Net::error::connection_reset;
@@ -343,29 +566,8 @@ namespace Prism::Boundary
 
     auto DatagramSender::TryDirect(Prism::Contract::DatagramPacket& Packet) -> std::optional<bool>
     {
-        const auto Socket = Socket_.lock();
-        if (!Socket || !Socket->is_open())
-        {
-            return false;
-        }
-        if (!Socket->non_blocking())
-        {
-            return std::nullopt;
-        }
-        boost::system::error_code Error;
-        // 同步非阻塞 send_to 只走内核路径，不触碰 asio 反应器注册表；
-        // 与接收侧的 reactor 操作在内核层并发安全（UDP 数据报要么整包入队要么失败）。
-        const auto Sent = Socket->send_to(
-            Net::buffer(Packet.Payload.data(), Packet.Payload.size()), Packet.Peer, 0, Error);
-        if (!Error)
-        {
-            return Sent == Packet.Payload.size();
-        }
-        if (Error == Net::error::would_block || Error == Net::error::try_again)
-        {
-            return std::nullopt;
-        }
-        return false;
+        (void)Packet;
+        return std::nullopt;
     }
 
     auto DatagramSender::Send(Prism::Contract::DatagramPacket Packet)
@@ -430,17 +632,21 @@ namespace Prism::Boundary
 
     auto DatagramListener::Start(StartRequest Request) -> Net::awaitable<DatagramStartResult>
     {
-        const auto State = State_;
+        return Net::co_spawn(State_->Executor, StartOnExecutor(State_, std::move(Request)), Net::use_awaitable);
+    }
+
+    auto DatagramListener::StartOnExecutor(std::shared_ptr<State> State, StartRequest Request)
+        -> Net::awaitable<DatagramStartResult>
+    {
         if (!Request.Demux || !Request.Handler)
         {
             co_return DatagramStartResult{DatagramStartCode::Invalid, {}};
         }
-        co_await Net::dispatch(State->Executor, Net::use_awaitable);
-        if (State->Closed.load(std::memory_order_acquire))
+        if (State->IsStopping())
         {
             co_return DatagramStartResult{DatagramStartCode::Closed, {}};
         }
-        if (State->Started.exchange(true, std::memory_order_acq_rel))
+        if (State->Started)
         {
             co_return DatagramStartResult{DatagramStartCode::AlreadyStarted, {}};
         }
@@ -448,6 +654,7 @@ namespace Prism::Boundary
         State->Demux = std::move(Request.Demux);
         State->Handler = std::move(Request.Handler);
         State->OnError = std::move(Request.OnError);
+        State->OnBatch = std::move(Request.OnBatch);
         boost::system::error_code Error;
         State->Socket.open(Request.Endpoint.protocol(), Error);
         if (!Error)
@@ -464,17 +671,20 @@ namespace Prism::Boundary
         {
             State->Socket.bind(Request.Endpoint, Error);
         }
+        if (!Error)
+        {
+            State->BoundEndpoint = State->Socket.local_endpoint(Error);
+        }
         if (Error)
         {
             State->LastError = Error;
-            State->Started.store(false, std::memory_order_release);
             boost::system::error_code CloseError;
             State->Socket.close(CloseError);
             co_return DatagramStartResult{DatagramStartCode::BindFailed, Error};
         }
+        State->Started = true;
         State->Bound.store(true, std::memory_order_release);
         State->Ready.store(true, std::memory_order_release);
-        State->ReceiveLoopStarted.store(true, std::memory_order_release);
         Net::co_spawn(State->Executor, ReceiveLoop(State), Net::detached);
         co_return DatagramStartResult{DatagramStartCode::Success, {}};
     }
@@ -482,39 +692,63 @@ namespace Prism::Boundary
     auto DatagramListener::Stop(StopRequest Request) noexcept -> void
     {
         const auto State = State_;
-        if (State->Closed.exchange(true, std::memory_order_acq_rel))
+        auto Previous = State->RequestedStop.load(std::memory_order_acquire);
+        const auto Requested = Request.CloseSocket ? State::StopMode::CloseSocket : State::StopMode::Receive;
+        do
         {
-            return;
-        }
-        State->Draining.store(true, std::memory_order_release);
+            if (Previous >= Requested)
+                return;
+        } while (!State->RequestedStop.compare_exchange_weak(Previous, Requested, std::memory_order_acq_rel));
+
         State->Ready.store(false, std::memory_order_release);
-        boost::system::error_code CancelError;
-        State->Socket.cancel(CancelError);
-        if (Request.CloseSocket)
+        try
         {
-            boost::system::error_code Error;
-            State->Socket.close(Error);
+            Net::dispatch(State->Executor, [Weak = std::weak_ptr{State}]
+                {
+                    if (const auto Owner = Weak.lock())
+                    {
+                        Owner->ApplyStop();
+                        Owner->NotifyDrain();
+                    }
+                });
+        }
+        catch (...)
+        {
+            // Drain 在同一 executor 上接手已发布但未能派发的停止请求。
         }
     }
 
     auto DatagramListener::Drain() -> Net::awaitable<DatagramDrainResult>
     {
-        const auto State = State_;
-        co_await Net::dispatch(State->Executor, Net::use_awaitable);
-        if (!State->ReceiveLoopStarted.load(std::memory_order_acquire) ||
-            State->ReceiveLoopCompleted.load(std::memory_order_acquire))
+        return Net::co_spawn(State_->Executor, DrainOnExecutor(State_), Net::use_awaitable);
+    }
+
+    auto DatagramListener::DrainOnExecutor(std::shared_ptr<State> State) -> Net::awaitable<DatagramDrainResult>
+    {
+        State->ApplyStop();
+        while (!State->CanDrain())
         {
-            co_return DatagramDrainResult{true, State->PacketsReceived.load(std::memory_order_relaxed)};
+            boost::system::error_code Error;
+            co_await State->Completion.async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+            {
+                State->NotifyDrain();
+                co_return DatagramDrainResult{false, State->PacketsReceived.load(std::memory_order_relaxed)};
+            }
+            State->ApplyStop();
         }
-        boost::system::error_code Error;
-        co_await State->Completion.async_receive(Net::redirect_error(Net::use_awaitable, Error));
-        co_return DatagramDrainResult{!Error, State->PacketsReceived.load(std::memory_order_relaxed)};
+        State->NotifyDrain();
+        co_return DatagramDrainResult{true, State->PacketsReceived.load(std::memory_order_relaxed)};
     }
 
     auto DatagramListener::LocalEndpoint() const -> boost::asio::ip::udp::endpoint
     {
-        boost::system::error_code Error;
-        return State_->Socket.local_endpoint(Error);
+        if (!State_->Bound.load(std::memory_order_acquire) ||
+            State_->RequestedStop.load(std::memory_order_acquire) == State::StopMode::CloseSocket)
+        {
+            return {};
+        }
+        return State_->BoundEndpoint;
     }
 
     auto DatagramListener::SharedSocket() const -> std::shared_ptr<Net::ip::udp::socket>
@@ -525,7 +759,7 @@ namespace Prism::Boundary
     auto DatagramListener::Health() const noexcept -> DatagramListenerHealth
     {
         return {State_->Bound.load(std::memory_order_acquire), State_->Ready.load(std::memory_order_acquire),
-            State_->Draining.load(std::memory_order_acquire),
+            State_->IsStopping(),
             State_->PacketsReceived.load(std::memory_order_relaxed),
             State_->PacketsRejected.load(std::memory_order_relaxed), State_->LastError};
     }
@@ -533,7 +767,7 @@ namespace Prism::Boundary
     auto DatagramListener::IsReady() const noexcept -> bool
     {
         return State_->Ready.load(std::memory_order_acquire) &&
-            !State_->Closed.load(std::memory_order_acquire);
+            !State_->IsStopping();
     }
 
     auto DatagramListener::IsBound() const noexcept -> bool
@@ -545,76 +779,37 @@ namespace Prism::Boundary
         const boost::system::error_code Error) noexcept -> void
     {
         StateValue->PacketsRejected.fetch_add(1, std::memory_order_relaxed);
-        StateValue->LastError = Error;
-        if (!StateValue->OnError)
-        {
-            return;
-        }
-        try
-        {
-            StateValue->OnError(Error);
-        }
-        catch (...)
-        {
-            // 诊断回调不能破坏 packet pump 生命周期。
-        }
+        StateValue->ReportReceiveError(Error);
     }
 
     auto DatagramListener::ReceiveLoop(std::shared_ptr<State> StateValue) -> Net::awaitable<void>
     {
-        std::array<std::byte, 65536> Buffer{};
-        while (!StateValue->Closed.load(std::memory_order_acquire))
+        std::array<std::byte, 2U * State::DatagramCapacity> Buffer;
+        while (!StateValue->IsStopping())
         {
             boost::system::error_code Error;
             Net::ip::udp::endpoint Peer;
-            const auto Size = co_await StateValue->Socket.async_receive_from(Net::buffer(Buffer), Peer,
+            const auto Size = co_await StateValue->Socket.async_receive_from(
+                Net::buffer(Buffer.data(), State::DatagramCapacity), Peer,
                 Net::redirect_error(Net::use_awaitable, Error));
-            if (Error)
-            {
-                if (!StateValue->Closed.load(std::memory_order_acquire))
-                {
-                    if (IsRecoverableReceiveError(Error))
-                    {
-                        // UDP 对端退出后产生的 ICMP 拒绝不应终止入口泵。
-                        continue;
-                    }
-                    StateValue->LastError = Error;
-                    if (StateValue->OnError)
-                    {
-                        try
-                        {
-                            StateValue->OnError(Error);
-                        }
-                        catch (...)
-                        {
-                            // 入口错误回调不能让 receive pump 逃逸异常。
-                        }
-                    }
-                }
+            if (StateValue->IsStopping())
                 break;
-            }
-            if (Size == 0U || !StateValue->Demux || !StateValue->Handler)
+            if (!Error)
             {
-                StateValue->PacketsRejected.fetch_add(1, std::memory_order_relaxed);
-                continue;
+                const auto Span = std::span(Buffer);
+                Error = StateValue->DeliverReady(State::ReceivedPacket{Span.first(Size), Peer},
+                    Span.subspan(Size));
             }
-            try
+            if (Error && !IsRecoverableReceiveError(Error))
             {
-                const auto Payload = std::span<const std::byte>(Buffer.data(), Size);
-                const auto Classification = StateValue->Demux->Classify(Payload);
-                const auto Sequence =
-                    StateValue->PacketsReceived.fetch_add(1, std::memory_order_relaxed) + 1U;
-                StateValue->Handler(BoundaryPacketView{Payload, Peer, Classification, Sequence});
-            }
-            catch (...)
-            {
-                ReportPacketError(StateValue,
-                    boost::system::errc::make_error_code(boost::system::errc::io_error));
+                StateValue->ReportReceiveError(Error);
+                break;
             }
         }
         StateValue->Ready.store(false, std::memory_order_release);
-        StateValue->ReceiveLoopCompleted.store(true, std::memory_order_release);
-        (void)StateValue->Completion.try_send(boost::system::error_code{});
+        StateValue->ReceiveLoopCompleted = true;
+        StateValue->ApplyStop();
+        StateValue->NotifyDrain();
     }
 
     auto DatagramListener::SharedSender() const -> std::shared_ptr<Prism::Contract::QuicDatagramSender>

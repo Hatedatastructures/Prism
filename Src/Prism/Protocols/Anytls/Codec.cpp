@@ -2,6 +2,8 @@
 #include <Prism/Protocols/Anytls/Codec.hpp>
 #include <Prism/Protocols/Anytls/Frame.hpp>
 
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 
@@ -119,7 +121,8 @@ namespace Prism::Anytls
             Prism::IoResult Part;
             if (Plane_)
             {
-                Part = co_await Plane_->ReadSome(Bytes.subspan(Offset));
+                Part = co_await Net::co_spawn(Plane_->Executor(), Plane_->ReadSome(Bytes.subspan(Offset)),
+                    Net::use_awaitable);
             }
             else if (Fast_)
             {

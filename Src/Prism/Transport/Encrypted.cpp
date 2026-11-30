@@ -7,6 +7,7 @@
 #include <Prism/Transport/WriteDriver.hpp>
 
 #include <boost/asio/deferred.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/experimental/parallel_group.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -24,6 +25,23 @@
 
 namespace Prism::Transport::Detail
 {
+    class ActiveTlsStream final : public IByteStream
+    {
+    public:
+        ActiveTlsStream(std::shared_ptr<TlsStream> Owner, std::unique_ptr<IByteStream> Plane)
+            : Owner_(std::move(Owner)), Plane_(std::move(Plane)) {}
+        auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        { co_return co_await Plane_->ReadSome(Buffer); }
+        auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        { co_return co_await Plane_->WriteSome(Buffer); }
+        auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+        { co_return co_await Plane_->ShutdownWrite(); }
+        auto Executor() const -> Net::any_io_executor override { return Plane_->Executor(); }
+    private:
+        std::shared_ptr<TlsStream> Owner_;
+        std::unique_ptr<IByteStream> Plane_;
+    };
+
     class EncryptedRelayStream final : public IByteStream
     {
     public:
@@ -114,7 +132,7 @@ namespace Prism::Transport
               std::make_shared<Writer>(std::move(Bytes), std::make_shared<Detail::TlsWriteDriver>(Stream_))),
           Activity_(MakeActivityGroup(Transmission::Activity(),
               std::vector<std::shared_ptr<Contract::CarrierActivity>>{Writer_->Activity(),
-                  Stream_->Activity()}))
+                  Stream_->Activity(), Stream_->RelayActivity(), Stream_->DataPlaneActivity()}))
     {
     }
 
@@ -158,6 +176,8 @@ namespace Prism::Transport
 
     auto Encrypted::ReleaseStream() -> std::expected<SharedStream, Fault::Failure>
     {
+        if (IsIoTransferSealed())
+            return std::unexpected(Fault::Failure{Fault::Code::Canceled});
         if (!Stream_)
         {
             return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
@@ -170,6 +190,120 @@ namespace Prism::Transport
         Writer_.reset();
         Activity_.reset();
         return Result;
+    }
+
+    auto Encrypted::ActivateDataPlane(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf)
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    {
+        return ActivateSelected(std::move(Ticket), std::move(Leaf), DataPlaneKind::Native);
+    }
+
+    auto Encrypted::ActivateSelected(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf, DataPlaneKind Kind)
+        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    {
+        auto Owner = weak_from_this().lock();
+        if (!Owner || !Ticket.Stream_ || Ticket.Stream_ != Stream_ ||
+            (Kind == DataPlaneKind::Native && !Leaf))
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        auto Stream = std::move(Ticket.Stream_);
+        if (!SealIoForTransfer())
+            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        auto Result = co_await DrainIoForTransfer();
+        if (Result)
+            Result = co_await Writer_->DrainForTransfer();
+        if (!Result)
+        {
+            (void)Close();
+            co_return std::unexpected(Result.error());
+        }
+        if (!CommitIoTransfer())
+        {
+            (void)Close();
+            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        }
+        try
+        {
+            std::expected<std::unique_ptr<IByteStream>, Fault::Failure> Plane;
+            if (Kind == DataPlaneKind::Native)
+                Plane = co_await Stream->ActivateSealedDataPlane(std::move(Leaf));
+            else
+                Plane = co_await Stream->ActivateSealedGeneric();
+            if (!Plane)
+            {
+                (void)Close();
+                co_return std::unexpected(Plane.error());
+            }
+            co_return std::unique_ptr<IByteStream>(
+                std::make_unique<Detail::ActiveTlsStream>(std::move(Stream), std::move(*Plane)));
+        }
+        catch (const std::bad_alloc&)
+        {
+            (void)Close();
+            co_return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+        }
+        catch (const boost::system::system_error& Error)
+        {
+            (void)Close();
+            co_return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
+        }
+        catch (const std::system_error& Error)
+        {
+            (void)Close();
+            co_return std::unexpected(Fault::FromNative(Error.code()));
+        }
+        catch (...)
+        {
+            (void)Close();
+            co_return std::unexpected(Fault::Failure{Fault::Code::IoError});
+        }
+    }
+
+    auto Encrypted::ActivateOnExecutor(std::shared_ptr<Encrypted> Owner)
+        -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>
+    {
+        auto* Root = Owner->NextLayer();
+        if (!Root) co_return std::unexpected(Fault::Failure{Fault::Code::NotSupported});
+        const auto Kind = Root->SupportsTlsBytePlane() ? DataPlaneKind::Byte : DataPlaneKind::Native;
+        auto Leaf = Kind == DataPlaneKind::Native ? Root->DataPlaneLeaf() : nullptr;
+        if (Kind == DataPlaneKind::Native && !Leaf)
+            co_return std::unexpected(Fault::Failure{Fault::Code::NotSupported});
+        auto Ticket = Owner->Stream().TakeHandshaken();
+        if (!Ticket) co_return std::unexpected(Ticket.error());
+        auto Plane = co_await Owner->ActivateSelected(std::move(*Ticket), std::move(Leaf), Kind);
+        if (!Plane) co_return std::unexpected(Plane.error());
+        co_return std::shared_ptr<IByteStream>(std::move(*Plane));
+    }
+
+    auto Encrypted::Activate(std::shared_ptr<Encrypted> Owner)
+        -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>
+    {
+        if (!Owner) co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        std::expected<std::shared_ptr<IByteStream>, Fault::Failure> Result;
+        try
+        {
+            Result = co_await Net::co_spawn(Owner->Stream().get_executor(),
+                ActivateOnExecutor(Owner), Net::use_awaitable);
+        }
+        catch (const boost::system::system_error& Error)
+        {
+            Result = std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
+        }
+        catch (const std::bad_alloc&)
+        {
+            Result = std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+        }
+        catch (...)
+        {
+            Result = std::unexpected(Fault::Failure{Fault::Code::IoError});
+        }
+        if (!Result || !*Result)
+        {
+            const auto Failure = Result ? Fault::Failure{Fault::Code::Blocked} : Result.error();
+            (void)Owner->Close();
+            (void)co_await Owner->Activity()->Drain();
+            co_return std::unexpected(Failure);
+        }
+        co_return Result;
     }
 
     auto Encrypted::AcquireRelayStream() -> std::unique_ptr<IByteStream>

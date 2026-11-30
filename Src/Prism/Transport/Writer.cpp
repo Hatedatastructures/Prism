@@ -781,6 +781,12 @@ namespace Prism::Transport
         return State_->Drain();
     }
 
+    auto Writer::DrainForTransfer() -> Net::awaitable<ControlResult>
+    {
+        State_->Sealed.store(true);
+        return State::DrainState(State_);
+    }
+
     auto Writer::Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>
     {
         return State_;

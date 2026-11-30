@@ -331,34 +331,6 @@ namespace Prism::Vless
             return NextLayer_;
         }
 
-        /**
-         * @brief 稳态 relay 借用：握手完成后逐层下传；预读残留由组合流先行交付，不拒绝接管。
-         * @details 所有权：返回流以 shared_ptr 保活本连接，借用期不超过 relay owner 生存期；
-         *          预读字节（mihomo 常把首字节载荷与请求头打进同一 TLS record）按序先于底层流交付，
-         *          预读附带的读终态在缓冲排空后交付，与 Transmission 前门语义一致。
-         */
-        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
-        {
-            if (!Handshaken_ || Parsed_.Cmd != Command::Tcp || !NextLayer_)
-            {
-                return {};
-            }
-            auto Inner = NextLayer_->AcquireRelayStream();
-            if (!Inner)
-            {
-                return {};
-            }
-            try
-            {
-                auto Owner = std::static_pointer_cast<Conn>(Transmission::shared_from_this());
-                return std::make_unique<PendingRelayStream>(std::move(Owner), std::move(Inner));
-            }
-            catch (...)
-            {
-                return {};
-            }
-        }
-
         [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
         {
             return TransferReadState{std::as_bytes(std::span(Buf_.data(), Used_)),
@@ -371,58 +343,6 @@ namespace Prism::Vless
             Used_ = 0;
             ReadTerminal_.reset();
         }
-
-        /**
-         * @brief VLESS 稳态 relay 流：先交付预读缓冲，排空后直通内层借用流。
-         * @details 每个方向至多一项 I/O 由 relay 泵保证；半关闭只转发给内层，预读不影响写向。
-         */
-        class PendingRelayStream final : public Prism::Transport::IByteStream
-        {
-        public:
-            PendingRelayStream(std::shared_ptr<Conn> Owner,
-                std::unique_ptr<Prism::Transport::IByteStream> Inner) noexcept
-                : Owner_(std::move(Owner)), Inner_(std::move(Inner))
-            {
-            }
-
-            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override
-            {
-                if (Buffer.empty())
-                {
-                    co_return Prism::IoResult{};
-                }
-                if (Owner_->Used_ != 0 || Owner_->ReadTerminal_)
-                {
-                    const auto Pending = Owner_->TakePending(Buffer);
-                    if (Pending.Bytes != 0 || Pending.Failure.Failed() || Owner_->Used_ != 0)
-                    {
-                        co_return Pending;
-                    }
-                }
-                co_return co_await Inner_->ReadSome(Buffer);
-            }
-
-            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override
-            {
-                co_return co_await Inner_->WriteSome(Buffer);
-            }
-
-            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
-            {
-                co_return co_await Inner_->ShutdownWrite();
-            }
-
-            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-            {
-                return Inner_->Executor();
-            }
-
-        private:
-            std::shared_ptr<Conn> Owner_;
-            std::unique_ptr<Prism::Transport::IByteStream> Inner_;
-        };
 
         /** @brief 消费预读缓冲；无缓冲或上游已释放时返回 0 字节与确定的领域失败码。 */
         [[nodiscard]] auto TakePending(std::span<std::byte> Buffer) -> Prism::IoResult

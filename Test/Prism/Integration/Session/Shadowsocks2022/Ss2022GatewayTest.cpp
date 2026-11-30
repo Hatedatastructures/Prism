@@ -24,6 +24,7 @@
 #include <Prism/Contract/Services/Datagram/Association.hpp>
 #include <Prism/Net/Datagram/Association.hpp>
 #include <Prism/Net/Dns/Resolver.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Detail/AdmissionBatch.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -33,6 +34,80 @@
 
 namespace Prism::Testing::Shadowsocks2022Gateway
 {
+    struct InjectedAdmission final
+    {
+        InjectedAdmission(Prism::Contract::DatagramPacket Value, std::shared_ptr<std::size_t> Counter)
+            : Packet(std::move(Value)), Releases(std::move(Counter)) {}
+        InjectedAdmission(InjectedAdmission&&) noexcept = default;
+        ~InjectedAdmission() { if (Releases) ++*Releases; }
+        Prism::Contract::DatagramPacket Packet;
+        std::shared_ptr<std::size_t> Releases;
+    };
+
+    TEST(Ss2022Gateway, BatchPostExceptionRestoresPacketsAndReleasesEveryReservation)
+    {
+        std::vector<Prism::Contract::DatagramPacket> Packets(3U);
+        auto Releases = std::make_shared<std::size_t>(0U);
+        auto Admissions = std::make_shared<std::vector<InjectedAdmission>>();
+        Admissions->reserve(Packets.size());
+        for (std::size_t Index = 0; Index < Packets.size(); ++Index)
+        {
+            Packets[Index].Sequence = Index + 1U;
+            Packets[Index].Payload = {std::byte{static_cast<unsigned char>(Index + 1U)}};
+            Admissions->emplace_back(std::move(Packets[Index]), Releases);
+        }
+        const auto Published = Ss::Detail::PublishAdmissions(
+            Ss::Detail::AdmissionBatch<InjectedAdmission>{Packets, Admissions},
+            [](const auto&) { throw std::runtime_error("injected post failure"); },
+            [](auto& Packet, auto& Admission) { Packet = std::move(Admission.Packet); });
+        EXPECT_FALSE(Published);
+        EXPECT_TRUE(Admissions->empty());
+        EXPECT_EQ(*Releases, 3U);
+        for (std::size_t Index = 0; Index < Packets.size(); ++Index)
+        {
+            EXPECT_EQ(Packets[Index].Sequence, Index + 1U);
+            EXPECT_EQ(Packets[Index].Payload, (std::vector<std::byte>{std::byte{static_cast<unsigned char>(Index + 1U)}}));
+        }
+    }
+
+    auto CloseAndDrainFixture(Fixture& F) -> Net::awaitable<void>
+    {
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
+
+    TEST(Ss2022Gateway, BatchReservesOrderedPrefixAndPreservesUnacceptedSuffix)
+    {
+        Fixture F;
+        std::vector<Prism::Contract::DatagramPacket> Packets(130U);
+        for (std::size_t Index = 0U; Index < Packets.size(); ++Index)
+        {
+            Packets[Index].Sequence = Index;
+            Packets[Index].Payload = {std::byte{0x42}};
+        }
+        EXPECT_EQ(F.Gateway->Consume(Packets), 128U);
+        EXPECT_TRUE(Packets[127].Payload.empty());
+        EXPECT_EQ(Packets[128].Payload, (std::vector<std::byte>{std::byte{0x42}}));
+        EXPECT_EQ(Packets[129].Sequence, 129U);
+        F.Run(CloseAndDrainFixture(F));
+    }
+
+    TEST(Ss2022Gateway, ByteBudgetRejectsOnlyUnacceptedSuffixAndDrainsReservations)
+    {
+        Fixture F;
+        std::vector<Prism::Contract::DatagramPacket> Packets(9U);
+        for (std::size_t Index = 0; Index < Packets.size(); ++Index)
+        {
+            Packets[Index].Sequence = Index;
+            Packets[Index].Payload.resize(1024U * 1024U, std::byte{0x42});
+        }
+        EXPECT_EQ(F.Gateway->Consume(Packets), 8U);
+        EXPECT_TRUE(Packets[7].Payload.empty());
+        EXPECT_EQ(Packets[8].Payload.size(), 1024U * 1024U);
+        EXPECT_EQ(Packets[8].Sequence, 8U);
+        F.Run(CloseAndDrainFixture(F));
+    }
+
     struct TargetRequest final
     {
         std::string Payload;
@@ -120,7 +195,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         const std::string SecondPayload(512U, 'B');
         Fixture::PeerIdentity Identity{.Peer = F.Client.local_endpoint()};
         Identity.ClientSession.fill(0x61U);
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity));
+        F.Consume(F.PacketWithIdentity(F.Key, Identity));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
         const auto Request = co_await ReceiveTargetRequest(F.Echo);
@@ -179,7 +254,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
     {
         Fixture::PeerIdentity Identity{.Peer = F.Client.local_endpoint()};
         Identity.ClientSession.fill(0x62U);
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity));
+        F.Consume(F.PacketWithIdentity(F.Key, Identity));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
         ExpectServerReply(
@@ -237,9 +312,9 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         First.ClientSession.fill(0x41U);
         auto FirstPacket = F.PacketWithIdentity(F.Key, First, 0);
         auto Replay = F.CloneWithNewUseLease(FirstPacket);
-        F.Gateway->Consume(std::move(FirstPacket));
+        F.Consume(std::move(FirstPacket));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
-        F.Gateway->Consume(std::move(Replay));
+        F.Consume(std::move(Replay));
 
         const auto Request = co_await ReceiveTargetRequest(F.Echo);
         EXPECT_EQ(Request.Payload, "account-linked-raw-udp");
@@ -254,7 +329,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         ExpectServerReply(co_await ReceiveServerReply(F.Client, F.Key), "reply-a-extra",
             First.ClientSession, F.Echo.local_endpoint());
 
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, First, 1));
+        F.Consume(F.PacketWithIdentity(F.Key, First, 1));
         const auto Reused = co_await ReceiveTargetRequest(F.Echo);
         EXPECT_EQ(Reused.Payload, "account-linked-raw-udp");
         EXPECT_EQ(Reused.Source, FirstSource);
@@ -262,7 +337,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         Udp::socket OtherClient(F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         Fixture::PeerIdentity Second{.Peer = OtherClient.local_endpoint()};
         Second.ClientSession.fill(0x72U);
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Second, 0));
+        F.Consume(F.PacketWithIdentity(F.Key, Second, 0));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         const auto OtherRequest = co_await ReceiveTargetRequest(F.Echo);
         EXPECT_NE(OtherRequest.Source, FirstSource);
@@ -282,7 +357,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
             F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         Fixture::PeerIdentity Third{.Peer = OtherAccountClient.local_endpoint()};
         Third.ClientSession.fill(0x53U);
-        F.Gateway->Consume(F.PacketWithIdentity(F.OtherKey, Third, 0));
+        F.Consume(F.PacketWithIdentity(F.OtherKey, Third, 0));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         const auto AccountRequest = co_await ReceiveTargetRequest(F.Echo);
         EXPECT_NE(AccountRequest.Source, FirstSource);
@@ -309,7 +384,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         Udp::socket UpdatedClient(F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         auto Updated = First;
         Updated.Peer = UpdatedClient.local_endpoint();
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Updated, 2));
+        F.Consume(F.PacketWithIdentity(F.Key, Updated, 2));
         const auto UpdatedRequest = co_await ReceiveTargetRequest(F.Echo);
         EXPECT_EQ(UpdatedRequest.Source, FirstSource);
         co_await F.Echo.async_send_to(
@@ -384,7 +459,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         const std::size_t Count)
         -> Net::awaitable<void>
     {
-        F.Gateway->Consume(F.Packet(F.Key));
+        F.Consume(F.Packet(F.Key));
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
             co_await Signal->async_receive(Net::use_awaitable);
@@ -452,7 +527,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(InitialView));
         EXPECT_FALSE(F.Gateway->HasActiveAssociations());
 
-        F.Gateway->Consume(std::move(Initial));
+        F.Consume(std::move(Initial));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
         (void)co_await ReceiveTargetRequest(F.Echo);
@@ -465,10 +540,10 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         EXPECT_EQ(F.UseState->Outstanding(), 0U);
         EXPECT_EQ(F.Accounts->FindById(Prism::AccountId{1})->Runtime()->ActiveConnections(), 0U);
 
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity, 7U));
+        F.Consume(F.PacketWithIdentity(F.Key, Identity, 7U));
         auto ReplacementIdentity = Identity;
         ReplacementIdentity.ClientSession.fill(0x72U);
-        F.Gateway->Consume(F.PacketWithIdentity(F.Key, ReplacementIdentity, 0U));
+        F.Consume(F.PacketWithIdentity(F.Key, ReplacementIdentity, 0U));
         co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
         EXPECT_EQ(Associations->State()->Opens.load(), 2U);
@@ -510,7 +585,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         std::weak_ptr<const Prism::Foundation::GenerationLifetime> Weak=F.Pin;
         auto Run=[&]()->Net::awaitable<void>
         {
-            F.Gateway->Consume(F.Packet(F.Key));
+            F.Consume(F.Packet(F.Key));
             co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
             co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
             F.Accounts->ForEach([](const auto& Record){
@@ -525,10 +600,71 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         };
         F.Run(Run());
     }
+
+    auto WaitForTwoPeerSends(std::shared_ptr<ObservedAssociationFactory> Associations)
+        -> Net::awaitable<void>
+    {
+        for (std::size_t Index = 0; Index < 2U; ++Index)
+        {
+            co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+            co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
+        }
+    }
+
+    auto ExerciseBatchPeerDrain(Fixture& F, std::shared_ptr<ObservedAssociationFactory> Associations)
+        -> Net::awaitable<void>
+    {
+        std::array<Prism::Contract::DatagramPacket, 2> Packets{F.Packet(F.Key), F.Packet(F.OtherKey)};
+        EXPECT_EQ(F.Gateway->Consume(Packets), 2U);
+        co_await RunWithReceiveWatchdog(F, WaitForTwoPeerSends(Associations));
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+        EXPECT_EQ(Associations->State()->Opens.load(), 2U);
+        EXPECT_EQ(Associations->State()->Closes.load(), 2U);
+        EXPECT_EQ(Associations->State()->Drains.load(), 2U);
+        EXPECT_EQ(F.UseState->Outstanding(), 0U);
+    }
+
+    TEST(Ss2022Gateway, BatchCloseWaitsForEveryAssociationToRetire)
+    {
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations = Associations});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->HoldSend = true;
+        F.Run(ExerciseBatchPeerDrain(F, Associations));
+    }
+
+    auto ExerciseBatchFailureAndHeldSibling(Fixture& F,
+        std::shared_ptr<ObservedAssociationFactory> Associations) -> Net::awaitable<void>
+    {
+        std::array<Prism::Contract::DatagramPacket, 2> Packets{F.Packet(F.Key), F.Packet(F.OtherKey)};
+        EXPECT_EQ(F.Gateway->Consume(Packets), 2U);
+        co_await RunWithReceiveWatchdog(F, WaitForTwoPeerSends(Associations));
+        co_await Associations->State()->SendFailed->async_receive(Net::use_awaitable);
+        EXPECT_EQ(F.UseState->Outstanding(), 2U);
+        EXPECT_FALSE(Associations->State()->SendAborted.load());
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+        EXPECT_TRUE(Associations->State()->SendAborted.load());
+        EXPECT_EQ(Associations->State()->Drains.load(), 2U);
+        EXPECT_EQ(F.UseState->Outstanding(), 0U);
+    }
+
+    TEST(Ss2022Gateway, FailedBatchPacketDoesNotEndHeldSiblingBeforeDrain)
+    {
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations = Associations});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->HoldSend = true;
+        Associations->State()->FailFirstSend = true;
+        F.Run(ExerciseBatchFailureAndHeldSibling(F, Associations));
+    }
     auto FinishPeerExchange(Fixture& F,std::latch& Ready)->Net::awaitable<void>
     {
         using Net::experimental::awaitable_operators::operator&&;
-        F.Gateway->Consume(F.Packet(F.Key));co_await(F.EchoOnce()&&F.Receive(F.Key));
+        F.Consume(F.Packet(F.Key));co_await(F.EchoOnce()&&F.Receive(F.Key));
         co_await Net::post(F.Io,Net::use_awaitable);
         co_await Net::post(F.Io,Net::use_awaitable);
         Ready.count_down();
@@ -567,7 +703,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         auto Exchange=[&]()->Net::awaitable<void>
         {
             using Net::experimental::awaitable_operators::operator&&;
-            F->Gateway->Consume(F->Packet(F->Key));co_await(F->EchoOnce()&&F->Receive(F->Key));
+            F->Consume(F->Packet(F->Key));co_await(F->EchoOnce()&&F->Receive(F->Key));
             co_await Net::post(F->Io,Net::use_awaitable);co_await Net::post(F->Io,Net::use_awaitable);
         };
         Net::co_spawn(F->Io,Exchange(),[&](std::exception_ptr Error){EXPECT_FALSE(Error);F->Io.stop();});

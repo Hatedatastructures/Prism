@@ -159,7 +159,8 @@ namespace Prism::Trusttunnel::Detail
         -> Http2ClientResult;
 
     [[nodiscard]] auto MakeHttp2ClientState(
-        const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted)
+        const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint)
         -> std::shared_ptr<Http2ClientState>;
 
     [[nodiscard]] auto RunHttp2ClientDriver(

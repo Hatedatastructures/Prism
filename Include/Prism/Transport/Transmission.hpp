@@ -34,6 +34,8 @@ namespace Prism::Transport
     class IByteStream;
     class ReplayTransmission;
     class RelaySession;
+    class EstablishedActivation;
+    class Reliable;
 } // namespace Prism::Transport
 
 namespace Prism
@@ -68,6 +70,7 @@ namespace Prism
     class Transmission : public std::enable_shared_from_this<Transmission>
     {
         friend class Transport::RelaySession;
+        friend class Transport::EstablishedActivation;
 
     public:
         using ExecutorType = Net::any_io_executor;
@@ -179,6 +182,10 @@ namespace Prism
          *          relay 在持有 carrier 和唯一 ConnectionLifetime 时调用，每方向仍只有一个实际 I/O。
          */
         [[nodiscard]] virtual auto AcquireRelayStream() -> std::unique_ptr<Transport::IByteStream>;
+        /** @brief 冷装配时显式取得可直通的 TCP 叶；不透明层默认不提供此能力。 */
+        [[nodiscard]] virtual auto DataPlaneLeaf() noexcept -> std::shared_ptr<Transport::Reliable>;
+        /** @brief 显式声明该载体可作为 TLS engine 的通用字节数据面；默认不透明。 */
+        [[nodiscard]] virtual auto SupportsTlsBytePlane() const noexcept -> bool;
         template <class T>
         [[nodiscard]] auto lowest_layer() noexcept -> T*
         {
@@ -218,6 +225,12 @@ namespace Prism
         [[nodiscard]] auto AcquireIoSequence() -> std::expected<IoSequence, Fault::Failure>;
         /** @brief 原域排他冷移交前检查真实操作及控制预约；调用方同时停止所有发起者。 */
         [[nodiscard]] auto IoIdle() const noexcept -> bool;
+        /** @brief 移交时停止普通 I/O 准入，保留最终关闭入口。 */
+        [[nodiscard]] auto SealIoForTransfer() noexcept -> bool;
+        [[nodiscard]] auto CommitIoTransfer() noexcept -> bool;
+        [[nodiscard]] auto IsIoTransferSealed() const noexcept -> bool;
+        /** @brief 等待已有操作与完成回调真实退栈，不关闭底层资源。 */
+        [[nodiscard]] auto DrainIoForTransfer() -> Net::awaitable<ControlResult>;
         /** @brief 在原域独占预约内消费预读字节；空缓冲不消费。 */
         [[nodiscard]] virtual auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t;
         /** @brief 原域独占中继及唯一流冷移交使用的唯一透传入口，不消费预读或终态。 */

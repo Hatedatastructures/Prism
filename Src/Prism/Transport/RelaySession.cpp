@@ -3,6 +3,7 @@
 #include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <Prism/Transport/ConnectionLifetime.hpp>
 #include <Prism/Transport/Encrypted.hpp>
+#include <Prism/Transport/EstablishedStream.hpp>
 #include <Prism/Transport/RelaySession.hpp>
 #include <Prism/Transport/TcpStream.hpp>
 #include <Prism/Transport/TlsStream.hpp>
@@ -76,116 +77,33 @@ namespace Prism::Transport
         }
 
         /**
-         * @brief 将已握手 TLS facade 直接适配为 RelayLane 的有序字节流。
-         * @details TLS engine 继续拥有底层 Connector；本适配器只约束每方向最多一项操作并保留
-         * relay 的 buffer 借用期。RelaySession 在 lane 返回后关闭底层 socket。
+         * @brief 将已激活 TLS 数据面交付 RelayLane，并在 engine executor 执行。
+         * @details 每方向最多一项操作，缓冲区借用至完成；RelaySession 在 lane 返回后关闭 socket。
          */
         class AttachedTlsByteStream final : public IByteStream
         {
         public:
-            AttachedTlsByteStream(std::shared_ptr<TlsStream> Stream, std::unique_ptr<IByteStream> DataPlane,
-                Net::any_io_executor Executor)
-                : Stream_(std::move(Stream)), DataPlane_(std::move(DataPlane)), Executor_(std::move(Executor))
-            {
-            }
-            ~AttachedTlsByteStream() override
-            {
-                if (DataPlane_)
-                {
-                    DataPlane_.reset();
-                    Stream_->ReleaseDataPlane();
-                }
-            }
-
-            auto AttachReadSegments(std::vector<TcpReadSegment> Segments) noexcept -> void
-            {
-                ReadSegments_ = std::move(Segments);
-            }
-
-            auto AttachDataPlane(std::unique_ptr<IByteStream> Plane) noexcept -> void
-            {
-                DataPlane_ = std::move(Plane);
-            }
+            explicit AttachedTlsByteStream(std::shared_ptr<IByteStream> Plane) : Plane_(std::move(Plane)) {}
 
             auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
             {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                const auto Cancellation = co_await Net::this_coro::cancellation_state;
-                if (!!Cancellation.cancelled())
-                    co_return Prism::IoResult{0, {Fault::Code::Canceled}};
-                if (Buffer.empty())
-                    co_return Prism::IoResult{};
-                while (SegmentIndex_ < ReadSegments_.size())
-                {
-                    auto& Segment = ReadSegments_[SegmentIndex_];
-                    if (PrefixOffset_ < Segment.Bytes.size())
-                    {
-                        const auto Count = (std::min)(Buffer.size(), Segment.Bytes.size() - PrefixOffset_);
-                        std::memcpy(Buffer.data(), Segment.Bytes.data() + PrefixOffset_, Count);
-                        PrefixOffset_ += Count;
-                        if (PrefixOffset_ != Segment.Bytes.size())
-                            co_return Prism::IoResult{Count, {}};
-                        std::vector<std::byte>().swap(Segment.Bytes);
-                        PrefixOffset_ = 0;
-                        if (Segment.Terminal.Failed())
-                            co_return Prism::IoResult{Count,
-                                Segment.Delivery == TcpReadTerminalDelivery::WithLastPrefix
-                                    ? Segment.Terminal
-                                    : Fault::Failure{}};
-                        ++SegmentIndex_;
-                        co_return Prism::IoResult{Count, {}};
-                    }
-                    if (Segment.Terminal.Failed())
-                        co_return Prism::IoResult{0, Segment.Terminal};
-                    ++SegmentIndex_;
-                }
-                if (DataPlane_)
-                    co_return co_await DataPlane_->ReadSome(Buffer);
-                co_return co_await Stream_->ReadRelay(Buffer);
+                co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->ReadSome(Buffer), Net::use_awaitable);
             }
 
             auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
             {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                const auto Cancellation = co_await Net::this_coro::cancellation_state;
-                if (!!Cancellation.cancelled())
-                    co_return Prism::IoResult{0, {Fault::Code::Canceled}};
-                if (DataPlane_)
-                    co_return co_await DataPlane_->WriteSome(Buffer);
-                co_return co_await Stream_->WriteRelay(Buffer);
+                co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->WriteSome(Buffer), Net::use_awaitable);
             }
 
             auto ShutdownWrite() -> Net::awaitable<ControlResult> override
             {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                const auto Cancellation = co_await Net::this_coro::cancellation_state;
-                if (!!Cancellation.cancelled())
-                    co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
-                if (DataPlane_)
-                    co_return co_await DataPlane_->ShutdownWrite();
-                if (WriteShutdown_)
-                    co_return ControlResult{};
-                boost::system::error_code Error;
-                co_await Stream_->AsyncWriteShutdown(Net::redirect_error(Net::use_awaitable, Error));
-                if (Error)
-                    co_return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error)));
-                WriteShutdown_ = true;
-                co_return ControlResult{};
+                co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->ShutdownWrite(), Net::use_awaitable);
             }
 
-            auto Executor() const -> Net::any_io_executor override
-            {
-                return Executor_;
-            }
+            auto Executor() const -> Net::any_io_executor override { return Plane_->Executor(); }
 
         private:
-            std::shared_ptr<TlsStream> Stream_;
-            std::unique_ptr<IByteStream> DataPlane_;
-            Net::any_io_executor Executor_;
-            std::vector<TcpReadSegment> ReadSegments_;
-            std::size_t SegmentIndex_{0};
-            std::size_t PrefixOffset_{0};
-            bool WriteShutdown_{false};
+            std::shared_ptr<IByteStream> Plane_;
         };
     } // namespace
 
@@ -220,10 +138,11 @@ namespace Prism::Transport
         Reliable* Socket = nullptr;
         std::optional<std::size_t> TlsIndex;
         std::shared_ptr<TlsStream> TlsStreamOwner;
+        std::shared_ptr<Encrypted> TlsOwner;
         bool BelowTls = false;
         while (Current && Count < Layers.size())
         {
-            if (Current->Executor() != Executor)
+            if (!BelowTls && !dynamic_cast<Encrypted*>(Current.get()) && Current->Executor() != Executor)
                 co_return nullptr;
             if (auto* Candidate = dynamic_cast<Reliable*>(Current.get());
                 Candidate && Candidate->HasActiveDirectOperation())
@@ -253,6 +172,7 @@ namespace Prism::Transport
                     if (!Stream || !Next)
                         co_return nullptr;
                     TlsStreamOwner = std::move(Stream);
+                    TlsOwner = std::static_pointer_cast<Encrypted>(Current);
                     TlsIndex = Count - 1U;
                     BelowTls = true;
                     Current = Next->shared_from_this();
@@ -276,17 +196,17 @@ namespace Prism::Transport
         if (TlsIndex)
         {
             Session->Tls_ = TlsStreamOwner;
-            auto Leaf = std::static_pointer_cast<Reliable>(Current);
-            Session->TlsPlane_ = Session->Tls_->AcquirePreparedDataPlane(std::move(Leaf), Executor);
-            Session->TlsPlanePrepared_ = Session->TlsPlane_ != nullptr;
+            Session->TlsOwner_ = std::move(TlsOwner);
         }
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
-            if (!Session->TlsPlanePrepared_ || Index <= *TlsIndex)
+            if (!TlsIndex || Index < *TlsIndex)
             {
                 auto Reservation = Layers[Index]->Activity_->TryAcquire(Layers[Index]);
                 if (!Reservation)
+                {
                     co_return nullptr;
+                }
                 Session->Reservations_[Index].emplace(std::move(*Reservation));
             }
             const auto PrefixLayers = TlsIndex.value_or(Count - 1U);
@@ -316,7 +236,7 @@ namespace Prism::Transport
         if (TlsPlane_)
         {
             TlsPlane_.reset();
-            Tls_->ReleaseDataPlane();
+
         }
         if (!Active_)
             (void)Finish();
@@ -495,6 +415,8 @@ namespace Prism::Transport
     {
         if (!Active_ || !OnWorker() || !Lifetime || Prepared_ || Transferred_)
             return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        if (Tls_ && !TlsPlane_)
+            return std::unexpected(Fault::Failure{Fault::Code::Blocked});
         if (Socket_->RelayFailure_.Failed())
             return std::unexpected(Socket_->RelayFailure_);
         if (!Socket_->Socket_)
@@ -517,9 +439,9 @@ namespace Prism::Transport
             Prepared->Tls = Tls_ != nullptr;
             if (Prepared->Tls)
             {
-                auto Attached = std::make_unique<AttachedTlsByteStream>(Tls_, nullptr, Lifetime->Executor());
-                Attached->AttachDataPlane(std::move(TlsPlane_));
-                Prepared->Attached = std::move(Attached);
+                auto Attached = std::make_unique<AttachedTlsByteStream>(std::move(TlsPlane_));
+                Prepared->Attached = std::make_unique<EstablishedStream>(
+                    std::move(Attached), Prepared->ReadSegments);
             }
             else
             {
@@ -538,6 +460,17 @@ namespace Prism::Transport
         {
             return std::unexpected(Fault::Failure{Fault::Code::OversizedMsg});
         }
+    }
+
+    auto RelaySession::ActivateTls() -> Net::awaitable<Prism::Transmission::ControlResult>
+    {
+        if (!Active_ || !OnWorker() || Prepared_ || Transferred_)
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        if (!Tls_) co_return Prism::Transmission::ControlResult{};
+        auto Activated = co_await Encrypted::Activate(TlsOwner_);
+        if (!Activated) co_return std::unexpected(Activated.error());
+        TlsPlane_ = std::move(*Activated);
+        co_return Prism::Transmission::ControlResult{};
     }
 
     auto RelaySession::CommitStream() -> std::expected<std::unique_ptr<IByteStream>, Prism::Fault::Failure>
@@ -566,12 +499,8 @@ namespace Prism::Transport
         Socket_->RelayRetirement_ = Prepared_->Retirement;
         if (Prepared_->Tls)
         {
-            auto* Attached = dynamic_cast<AttachedTlsByteStream*>(Prepared_->Attached.get());
-            if (!Attached)
-                return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
-            if (TlsPlanePrepared_)
-                Tls_->CommitPreparedDataPlane();
-            Attached->AttachReadSegments(std::move(Prepared_->ReadSegments));
+
+            std::vector<TcpReadSegment>().swap(Prepared_->ReadSegments);
             Transferred_ = true;
             return std::move(Prepared_->Attached);
         }
@@ -792,9 +721,10 @@ namespace Prism::Transport
         if (TlsPlane_)
         {
             TlsPlane_.reset();
-            Tls_->ReleaseDataPlane();
+
         }
         Tls_.reset();
+        TlsOwner_.reset();
         Prepared_.reset();
         if (Error)
             return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error)));
@@ -950,20 +880,6 @@ namespace Prism::Transport
             return false;
         Armed_.store(true, std::memory_order_release);
         return true;
-    }
-
-    auto RelaySessionRetirement::ReleaseUncommitted() noexcept -> Prism::Transmission::ControlResult
-    {
-        if (!Session_ || !Session_->OnWorker() || Session_->Transferred_)
-            return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
-        const auto Result = Session_->Finish();
-        if (!Session_->HasPendingRetirement())
-        {
-            Session_.reset();
-            Retired_.store(true, std::memory_order_release);
-            Collect();
-        }
-        return Result;
     }
 
     auto RelaySessionRetirement::Retire() -> Net::awaitable<RelaySessionRetirementResult>

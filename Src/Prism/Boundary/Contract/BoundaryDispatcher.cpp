@@ -2,6 +2,8 @@
 #include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
 
 #include <atomic>
+#include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -10,6 +12,15 @@
 
 namespace Prism::Boundary
 {
+    namespace
+    {
+        [[nodiscard]] auto ConsumeOne(Prism::Contract::RawDatagramIngress& Owner,
+            Prism::Contract::DatagramPacket Packet) -> bool
+        {
+            std::array<Prism::Contract::DatagramPacket, 1> Packets{std::move(Packet)};
+            return Owner.Consume(Packets) == 1U;
+        }
+    }
     BoundaryDispatcher::BoundaryDispatcher(Options OptionsValue) : Options_(std::move(OptionsValue))
     {
     }
@@ -148,20 +159,20 @@ namespace Prism::Boundary
         {
             if (Binding.Owner && Binding.Owner->MatchesExistingAssociation(View))
             {
-                Binding.Owner->Consume(Prism::Contract::DatagramPacket{
+                if (ConsumeOne(*Binding.Owner, Prism::Contract::DatagramPacket{
                     std::vector<std::byte>(Packet.Payload.begin(), Packet.Payload.end()), Packet.Peer,
-                    Packet.Sequence, {}});
-                return RawDispatchResult::Consumed;
+                    Packet.Sequence, {}}))
+                    return RawDispatchResult::Consumed;
             }
         }
         for (const auto& Binding : Ingress->Bindings())
         {
             if (Binding.Owner && Binding.Owner->MatchesExistingAssociation(View))
             {
-                Binding.Owner->Consume(Prism::Contract::DatagramPacket{
+                if (ConsumeOne(*Binding.Owner, Prism::Contract::DatagramPacket{
                     std::vector<std::byte>(Packet.Payload.begin(), Packet.Payload.end()), Packet.Peer,
-                    Packet.Sequence, {}});
-                return RawDispatchResult::Consumed;
+                    Packet.Sequence, {}}))
+                    return RawDispatchResult::Consumed;
             }
         }
         for (const auto& Binding : Ingress->Bindings())
@@ -175,12 +186,57 @@ namespace Prism::Boundary
             {
                 return RawDispatchResult::ReservationFailed;
             }
-            Binding.Owner->Consume(Prism::Contract::DatagramPacket{
+            if (ConsumeOne(*Binding.Owner, Prism::Contract::DatagramPacket{
                 std::vector<std::byte>(Packet.Payload.begin(), Packet.Payload.end()), Packet.Peer,
-                Packet.Sequence, std::move(*Use)});
-            return RawDispatchResult::Consumed;
+                Packet.Sequence, std::move(*Use)}))
+                return RawDispatchResult::Consumed;
         }
         return RawDispatchResult::NotMatched;
+    }
+
+    auto BoundaryDispatcher::DispatchKnownBatch(std::span<const BoundaryPacketView> Packets,
+        const std::shared_ptr<const Prism::Contract::DatagramIngressSelection>& Selection) -> std::size_t
+    {
+        if (Packets.size() < 2U || !Selection ||
+            !Selection->Matches(Selection->GenerationOwner(), Selection->UseState()) || !Selection->Raw())
+            return 0U;
+        const auto Raw = Selection->Raw();
+        const auto FindOwner = [&Raw](const BoundaryPacketView& Packet)
+            -> std::shared_ptr<Prism::Contract::RawDatagramIngress>
+        {
+            if (Packet.Classification.Kind == DatagramKind::Quic)
+                return {};
+            const Prism::Contract::DatagramView View{Packet.Payload, Packet.Peer, Packet.Sequence};
+            for (const auto& Binding : Raw->RetiredBindings())
+                if (Binding.Owner && Binding.Owner->MatchesExistingAssociation(View))
+                    return Binding.Owner;
+            for (const auto& Binding : Raw->Bindings())
+                if (Binding.Owner && Binding.Owner->MatchesExistingAssociation(View))
+                    return Binding.Owner;
+            return {};
+        };
+        const auto Owner = FindOwner(Packets.front());
+        if (!Owner)
+            return 0U;
+        std::vector<Prism::Contract::DatagramPacket> Owned;
+        Owned.reserve(Packets.size());
+        for (const auto& Packet : Packets)
+        {
+            if (FindOwner(Packet) != Owner)
+                break;
+            Owned.push_back({std::vector<std::byte>(Packet.Payload.begin(), Packet.Payload.end()),
+                Packet.Peer, Packet.Sequence, {}});
+        }
+        if (Owned.size() < 2U)
+            return 0U;
+        const auto Accepted = (std::min)(Owner->Consume(Owned), Owned.size());
+        for (const auto& Packet : Packets.first(Accepted))
+        {
+            Notify(BoundaryDispatchStage::PacketReceived, Packet);
+            Notify(BoundaryDispatchStage::RawAssociationAccepted, Packet);
+        }
+        DatagramPackets_.fetch_add(Accepted, std::memory_order_relaxed);
+        return Accepted;
     }
 
     auto BoundaryDispatcher::Reject(const BoundaryPacketView& Packet) noexcept -> void

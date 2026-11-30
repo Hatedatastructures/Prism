@@ -35,6 +35,7 @@ namespace Prism::Shadowsocks2022
     public:
         /** @brief Fire-and-forget 接入的有界在途包预算；超限 UDP 包按丢包语义拒绝。 */
         static constexpr std::size_t MaxPendingPackets = 128U;
+        static constexpr std::size_t MaxPendingBytes = 8U * 1024U * 1024U;
 
         class PacketBudget final
         {
@@ -49,29 +50,50 @@ namespace Prism::Shadowsocks2022
             auto Release() noexcept -> void;
         private:
             friend class GatewayState;
-            explicit PacketBudget(std::atomic<std::size_t> *Pending);
+            PacketBudget(std::atomic<std::size_t>* Pending, std::atomic<std::size_t>* Bytes,
+                std::size_t Size);
             std::atomic<std::size_t> *Pending_{nullptr};
+            std::atomic<std::size_t> *Bytes_{nullptr};
+            std::size_t Size_{0U};
         };
 
-        /** @brief 持有 raw datagram 的活动预约、包预算及真实 GatewayState owner。 */
+        /** @brief 批次共持至最后一个包退出；计时器也可按值持有独立预约。 */
+        class ActivityReservation final
+        {
+            struct Key final
+            {
+            };
+
+        public:
+            ActivityReservation(Key, std::shared_ptr<GatewayState> Owner,
+                Prism::Lifecycle::DrainReservation Activity);
+            ActivityReservation(ActivityReservation&& Other) noexcept;
+            ~ActivityReservation() noexcept;
+            ActivityReservation(const ActivityReservation&) = delete;
+            auto operator=(const ActivityReservation&) -> ActivityReservation& = delete;
+
+        private:
+            friend class GatewayState;
+            std::shared_ptr<GatewayState> Owner_;
+            Prism::Lifecycle::DrainReservation Activity_;
+        };
+
+        /** @brief 持有逐包预算及该包所属批次的活动预约。 */
         class PacketReservation final
         {
         public:
-            PacketReservation(const PacketReservation &) = delete;
-            auto operator=(const PacketReservation &) -> PacketReservation & = delete;
-            PacketReservation(PacketReservation &&Other) noexcept;
-            auto operator=(PacketReservation &&Other) noexcept -> PacketReservation & = delete;
+            PacketReservation(const PacketReservation&) = delete;
+            auto operator=(const PacketReservation&) -> PacketReservation& = delete;
+            PacketReservation(PacketReservation&& Other) noexcept;
+            auto operator=(PacketReservation&& Other) noexcept -> PacketReservation& = delete;
             ~PacketReservation() noexcept;
 
         private:
             friend class GatewayState;
-            PacketReservation(std::shared_ptr<GatewayState> Owner,
-                Prism::Lifecycle::DrainReservation Activity,
-                PacketBudget Budget);
+            PacketReservation(std::shared_ptr<ActivityReservation> Batch, PacketBudget Budget);
             auto Complete() noexcept -> void;
 
-            std::shared_ptr<GatewayState> Owner_;
-            Prism::Lifecycle::DrainReservation Activity_;
+            std::shared_ptr<ActivityReservation> Batch_;
             PacketBudget Budget_;
             bool Completed_{true};
         };
@@ -80,14 +102,18 @@ namespace Prism::Shadowsocks2022
         class PacketAdmission final
         {
         public:
-            PacketAdmission(const PacketAdmission &) = delete;
-            auto operator=(const PacketAdmission &) -> PacketAdmission & = delete;
-            PacketAdmission(PacketAdmission &&Other) noexcept;
-            auto operator=(PacketAdmission &&Other) noexcept -> PacketAdmission & = delete;
-            [[nodiscard]] auto Packet() const noexcept
-                -> const Prism::Contract::DatagramPacket &
+            PacketAdmission(const PacketAdmission&) = delete;
+            auto operator=(const PacketAdmission&) -> PacketAdmission& = delete;
+            PacketAdmission(PacketAdmission&& Other) noexcept;
+            auto operator=(PacketAdmission&& Other) noexcept -> PacketAdmission& = delete;
+            [[nodiscard]] auto Packet() const noexcept -> const Prism::Contract::DatagramPacket&
             {
                 return Packet_;
+            }
+            /** @brief 投递失败时取回未消费包；预约由本票据析构归还。 */
+            [[nodiscard]] auto TakePacket() && noexcept -> Prism::Contract::DatagramPacket
+            {
+                return std::move(Packet_);
             }
 
         private:
@@ -147,15 +173,18 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto IsRetired() const noexcept -> bool override;
         [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
 
-        /** @brief 以真实活动预约和有界包预算取得一次 owning packet 准入资格。 */
-        [[nodiscard]] auto PreparePacketAdmission(
-            Prism::Contract::DatagramPacket Packet) -> std::optional<PacketAdmission>;
+        /** @brief 取得一批共享的真实活动预约；关闭后拒绝新批次。 */
+        [[nodiscard]] auto PrepareBatch() -> std::shared_ptr<ActivityReservation>;
+
+        /** @brief 借用批预约并以逐包预算取得一次 owning packet 准入资格。 */
+        [[nodiscard]] auto PreparePacketAdmission(Prism::Contract::DatagramPacket& Packet,
+            const std::shared_ptr<ActivityReservation>& Batch) -> std::optional<PacketAdmission>;
 
     private:
         friend class Ss2022Gateway;
 
         /** @brief 仅由准入票据申请；成功后由同一票据持有直到真实退栈。 */
-        [[nodiscard]] auto ReservePacket() noexcept -> std::optional<PacketBudget>;
+        [[nodiscard]] auto ReservePacket(std::size_t Bytes) noexcept -> std::optional<PacketBudget>;
 
         /** @brief 仅在 gateway strand 入队，接管已认证包预算至发送或丢弃。 */
         auto Enqueue(const std::shared_ptr<Session>& Peer, RelayRequest Request) -> void;
@@ -198,6 +227,7 @@ namespace Prism::Shadowsocks2022
         Prism::Lifecycle::DrainBarrier Barrier;
         std::atomic<bool> Closed{false};
         std::atomic<std::size_t> PendingPackets{0};
+        std::atomic<std::size_t> PendingBytes{0};
         std::unordered_map<SessionKey, PeerState, SessionHash> Peers;
 
     private:

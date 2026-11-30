@@ -39,6 +39,8 @@ namespace Prism::Vless::Xudp
         auto Cancel() noexcept -> void;
         Net::ip::udp::socket Socket;
         Queue Incoming;
+        /** @brief strand 上统计待处理载荷，限制预读突发的内存占用。 */
+        std::size_t IncomingBytes{0U};
         Net::experimental::channel<void(boost::system::error_code)> Ready;
         Net::steady_timer Deadline;
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks;

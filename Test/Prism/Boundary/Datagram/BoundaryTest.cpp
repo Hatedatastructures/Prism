@@ -13,6 +13,7 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -25,8 +26,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
@@ -45,6 +48,286 @@ namespace
     };
 
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
+
+    struct CloseOwnerResult final
+    {
+        explicit CloseOwnerResult(Net::any_io_executor Executor) : Signal(Executor, 1U) {}
+        auto Receive() -> void
+        {
+            const auto Owner = Listener.lock();
+            if (!Owner)
+                return;
+            std::jthread Stopper([Owner] { Owner->Stop({}); });
+            Stopper.join();
+            OpenDuringHandler = Owner->SharedSocket()->is_open();
+            (void)Signal.try_send(boost::system::error_code{});
+        }
+        CompletionChannel Signal;
+        std::weak_ptr<Prism::Boundary::DatagramListener> Listener;
+        Prism::Boundary::DatagramStartResult Start;
+        Prism::Boundary::DatagramDrainResult Drain;
+        bool OpenDuringHandler{false};
+    };
+
+    auto ObserveCrossThreadStop(std::shared_ptr<Prism::Boundary::DatagramListener> Listener,
+        std::shared_ptr<CloseOwnerResult> Result) -> Net::awaitable<void>
+    {
+        const auto Executor = co_await Net::this_coro::executor;
+        Result->Listener = Listener;
+        Result->Start = co_await Listener->Start({
+            Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0),
+            std::make_shared<Prism::Boundary::DatagramClassifier>(),
+            [Result](const Prism::Boundary::BoundaryPacketView&) { Result->Receive(); }, {}});
+        if (!Result->Start.Succeeded())
+            co_return;
+        Net::ip::udp::socket Client(Executor, Net::ip::udp::v4());
+        const std::array<std::byte, 1> Payload{std::byte{0x42}};
+        co_await Client.async_send_to(Net::buffer(Payload), Listener->LocalEndpoint(), Net::use_awaitable);
+        co_await Result->Signal.async_receive(Net::use_awaitable);
+        Result->Drain = co_await Listener->Drain();
+    }
+
+    TEST(PrismDatagramListener, CrossThreadStopDefersCloseUntilHandlerReturns)
+    {
+        Net::io_context Io;
+        auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+        auto Result = std::make_shared<CloseOwnerResult>(Io.get_executor());
+        Prism::Testing::RunCoro(Io, ObserveCrossThreadStop(Listener, Result));
+        EXPECT_TRUE(Result->Start.Succeeded());
+        EXPECT_TRUE(Result->OpenDuringHandler);
+        EXPECT_TRUE(Result->Drain.Completed);
+        EXPECT_FALSE(Listener->SharedSocket()->is_open());
+    }
+
+    TEST(PrismDatagramListener, ForeignThreadSenderDefersSocketOperationsToOwner)
+    {
+        Net::io_context Io;
+        auto Socket = std::make_shared<Net::ip::udp::socket>(Io, Net::ip::udp::v4());
+        Socket->non_blocking(true);
+        Prism::Boundary::DatagramSender Sender(Socket);
+        Prism::Contract::DatagramPacket Packet;
+        Packet.Peer = {Net::ip::address_v4::loopback(), 9};
+        Packet.Payload = {std::byte{0x42}};
+        EXPECT_FALSE(Sender.TryDirect(Packet).has_value());
+    }
+
+    auto ObserveStopEscalation(std::shared_ptr<Prism::Boundary::DatagramListener> Listener,
+        bool& OpenAfterReceiveStop, bool& ClosedAfterDrain) -> Net::awaitable<void>
+    {
+        const auto Started = co_await Listener->Start({
+            {Net::ip::address_v4::loopback(), 0},
+            std::make_shared<Prism::Boundary::DatagramClassifier>(),
+            [](const Prism::Boundary::BoundaryPacketView&) {}, {}});
+        EXPECT_TRUE(Started.Succeeded());
+        if (!Started.Succeeded())
+            co_return;
+        Listener->Stop({false});
+        const auto First = co_await Listener->Drain();
+        OpenAfterReceiveStop = First.Completed && Listener->SharedSocket()->is_open();
+        Listener->Stop({true});
+        const auto Second = co_await Listener->Drain();
+        ClosedAfterDrain = Second.Completed && !Listener->SharedSocket()->is_open();
+    }
+
+    TEST(PrismDatagramListener, ClosingAfterReceiveStopClosesSocketBeforeDrain)
+    {
+        Net::io_context Io;
+        auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+        bool OpenAfterReceiveStop = false;
+        bool ClosedAfterDrain = false;
+        Prism::Testing::RunCoro(Io, ObserveStopEscalation(Listener, OpenAfterReceiveStop, ClosedAfterDrain));
+        EXPECT_TRUE(OpenAfterReceiveStop);
+        EXPECT_TRUE(ClosedAfterDrain);
+    }
+
+    struct ConcurrentDrainResult final
+    {
+        std::size_t Completed{0U};
+        std::exception_ptr Failure;
+    };
+
+    auto StartConcurrentDrains(std::shared_ptr<Prism::Boundary::DatagramListener> Listener,
+        std::shared_ptr<ConcurrentDrainResult> Result) -> Net::awaitable<void>
+    {
+        const auto Executor = co_await Net::this_coro::executor;
+        const auto Started = co_await Listener->Start({
+            {Net::ip::address_v4::loopback(), 0},
+            std::make_shared<Prism::Boundary::DatagramClassifier>(),
+            [](const Prism::Boundary::BoundaryPacketView&) {}, {}});
+        EXPECT_TRUE(Started.Succeeded());
+        if (!Started.Succeeded())
+            co_return;
+        for (std::size_t Index = 0; Index < 2U; ++Index)
+        {
+            Net::co_spawn(Executor, Listener->Drain(),
+                [Result](std::exception_ptr Error, Prism::Boundary::DatagramDrainResult Drain)
+                {
+                    if (Error) Result->Failure = Error;
+                    if (Drain.Completed) ++Result->Completed;
+                });
+        }
+        co_await Net::post(Executor, Net::use_awaitable);
+        co_await Net::post(Executor, Net::use_awaitable);
+        co_await Net::post(Executor, Net::use_awaitable);
+        Listener->Stop({});
+    }
+
+    TEST(PrismDatagramListener, ConcurrentDrainWaitersBothCompleteAfterStop)
+    {
+        Net::io_context Io;
+        auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+        auto Result = std::make_shared<ConcurrentDrainResult>();
+        Net::co_spawn(Io, StartConcurrentDrains(Listener, Result),
+            [Result](std::exception_ptr Error) { if (Error) Result->Failure = Error; });
+        Io.run();
+        EXPECT_FALSE(Result->Failure);
+        EXPECT_EQ(Result->Completed, 2U);
+    }
+
+    struct FamilyObservation final
+    {
+        explicit FamilyObservation(Net::any_io_executor Executor) : Signal(Executor, 1U) {}
+        CompletionChannel Signal;
+        Net::ip::udp::endpoint Peer;
+        std::vector<std::byte> Payload;
+        bool Drained{false};
+    };
+
+    auto ObserveAddressFamily(std::shared_ptr<Prism::Boundary::DatagramListener> Listener,
+        std::shared_ptr<FamilyObservation> Result, Net::ip::address Address) -> Net::awaitable<void>
+    {
+        const auto Executor = co_await Net::this_coro::executor;
+        const auto Started = co_await Listener->Start({{Address, 0},
+            std::make_shared<Prism::Boundary::DatagramClassifier>(),
+            [Result](const Prism::Boundary::BoundaryPacketView& Packet)
+            {
+                Result->Peer = Packet.Peer;
+                Result->Payload.assign(Packet.Payload.begin(), Packet.Payload.end());
+                (void)Result->Signal.try_send(boost::system::error_code{});
+            }, {}});
+        EXPECT_TRUE(Started.Succeeded());
+        if (!Started.Succeeded()) co_return;
+        Net::ip::udp::socket Client(Executor, {Address, 0});
+        const auto ExpectedPeer = Client.local_endpoint();
+        const std::array<std::byte, 2> Payload{std::byte{0x31}, std::byte{0x42}};
+        co_await Client.async_send_to(Net::buffer(Payload), Listener->LocalEndpoint(), Net::use_awaitable);
+        co_await Result->Signal.async_receive(Net::use_awaitable);
+        EXPECT_EQ(Result->Peer, ExpectedPeer);
+        EXPECT_EQ(Result->Payload, (std::vector<std::byte>{std::byte{0x31}, std::byte{0x42}}));
+        Listener->Stop({});
+        Result->Drained = (co_await Listener->Drain()).Completed;
+    }
+
+    TEST(PrismDatagramListener, ReceivesAndDrainsIpv4AndIpv6Peers)
+    {
+        for (const auto Address : {Net::ip::address(Net::ip::address_v4::loopback()),
+                 Net::ip::address(Net::ip::address_v6::loopback())})
+        {
+            Net::io_context Io;
+            auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+            auto Result = std::make_shared<FamilyObservation>(Io.get_executor());
+            Prism::Testing::RunCoro(Io, ObserveAddressFamily(Listener, Result, Address));
+            EXPECT_TRUE(Result->Drained);
+        }
+    }
+
+    constexpr std::array<std::byte, 4> BatchCid{
+        std::byte{0x12}, std::byte{0x34}, std::byte{0x56}, std::byte{0x78}};
+
+    struct PartialBatchResult final
+    {
+        explicit PartialBatchResult(Net::any_io_executor Executor) : Signal(Executor, 1U) {}
+        auto Record(const Prism::Boundary::BoundaryPacketView& Packet) -> void
+        {
+            Sequences.push_back(Packet.Sequence);
+            Routes.push_back(Packet.Classification.Route);
+            if (Sequences.size() == 4U)
+                (void)Signal.try_send(boost::system::error_code{});
+        }
+        auto Accept(std::span<const Prism::Boundary::BoundaryPacketView> Packets) -> std::size_t
+        {
+            ++Calls;
+            Offered = Packets.size();
+            Classifier->RemoveQuicCid(BatchCid);
+            if (Accepted != 0U)
+                Record(Packets.front());
+            return Accepted;
+        }
+        CompletionChannel Signal;
+        std::shared_ptr<Prism::Boundary::DatagramClassifier> Classifier;
+        Prism::Boundary::DatagramStartResult Start;
+        Prism::Boundary::DatagramDrainResult Drain;
+        std::vector<std::uint64_t> Sequences;
+        std::vector<Prism::Boundary::DatagramRoute> Routes;
+        std::size_t Calls{0U};
+        std::size_t Offered{0U};
+        std::size_t Accepted{1U};
+        bool TimedOut{false};
+    };
+
+    auto ReceivePartialBatch(std::shared_ptr<Prism::Boundary::DatagramListener> Listener,
+        std::shared_ptr<PartialBatchResult> Result) -> Net::awaitable<void>
+    {
+        Result->Classifier = std::make_shared<Prism::Boundary::DatagramClassifier>();
+        if (!Result->Classifier->RegisterQuicCid(BatchCid))
+            co_return;
+        const auto Executor = co_await Net::this_coro::executor;
+        Result->Start = co_await Listener->Start({
+            Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0), Result->Classifier,
+            [Result](const Prism::Boundary::BoundaryPacketView& Packet) { Result->Record(Packet); }, {},
+            [Result](std::span<const Prism::Boundary::BoundaryPacketView> Packets)
+            { return Result->Accept(Packets); }});
+        if (!Result->Start.Succeeded())
+            co_return;
+        Net::ip::udp::socket Client(Executor, Net::ip::udp::v4());
+        const std::array<std::byte, 6> Payload{
+            std::byte{0x41}, BatchCid[0], BatchCid[1], BatchCid[2], BatchCid[3], std::byte{0xa1}};
+        for (std::size_t Index = 0; Index < 4U; ++Index)
+            Client.send_to(Net::buffer(Payload), Listener->LocalEndpoint());
+        Net::steady_timer Watchdog(Executor, std::chrono::seconds(2));
+        const auto Done = co_await Net::experimental::awaitable_operators::operator||(
+            Result->Signal.async_receive(Net::use_awaitable), Watchdog.async_wait(Net::use_awaitable));
+        Result->TimedOut = Done.index() != 0U;
+        Listener->Stop({});
+        Result->Drain = co_await Listener->Drain();
+    }
+
+    TEST(PrismDatagramListener, ReclassifiesUnacceptedSuffixAfterPartialBatch)
+    {
+        Net::io_context Io;
+        auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+        auto Result = std::make_shared<PartialBatchResult>(Io.get_executor());
+        Prism::Testing::RunCoro(Io, ReceivePartialBatch(Listener, Result));
+        ASSERT_TRUE(Result->Start.Succeeded());
+        ASSERT_FALSE(Result->TimedOut);
+        ASSERT_EQ(Result->Calls, 1U);
+        ASSERT_GE(Result->Offered, 2U);
+        EXPECT_EQ(Result->Sequences, (std::vector<std::uint64_t>{1U, 2U, 3U, 4U}));
+        ASSERT_EQ(Result->Routes.size(), 4U);
+        EXPECT_EQ(Result->Routes[0], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_EQ(Result->Routes[1], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_NE(Result->Routes[2], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_NE(Result->Routes[3], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_TRUE(Result->Drain.Completed);
+    }
+
+    TEST(PrismDatagramListener, ReclassifiesFirstPacketWhenBatchAcceptsNothing)
+    {
+        Net::io_context Io;
+        auto Listener = std::make_shared<Prism::Boundary::DatagramListener>(Io.get_executor());
+        auto Result = std::make_shared<PartialBatchResult>(Io.get_executor());
+        Result->Accepted = 0U;
+        Prism::Testing::RunCoro(Io, ReceivePartialBatch(Listener, Result));
+        ASSERT_TRUE(Result->Start.Succeeded());
+        ASSERT_FALSE(Result->TimedOut);
+        ASSERT_EQ(Result->Calls, 1U);
+        ASSERT_EQ(Result->Routes.size(), 4U);
+        EXPECT_EQ(Result->Routes[0], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_NE(Result->Routes[1], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_NE(Result->Routes[2], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_NE(Result->Routes[3], Prism::Boundary::DatagramRoute::RegisteredCid);
+        EXPECT_TRUE(Result->Drain.Completed);
+    }
 
     auto SendFromBlockingSocket(std::shared_ptr<Net::ip::udp::socket> Socket,
         std::shared_ptr<bool> Received) -> Net::awaitable<void>

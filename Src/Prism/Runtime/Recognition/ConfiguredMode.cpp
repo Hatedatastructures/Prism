@@ -369,6 +369,7 @@ namespace Prism::Recognition
             else
             {
                 Result.transport = std::move(Committed.Transport);
+                Result.PreparedState = Prepared.Result().PreparedIngress;
             }
         }
         else

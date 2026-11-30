@@ -9,6 +9,7 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/Encrypted.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ssl/context.hpp>
@@ -25,7 +26,7 @@ namespace Prism::Native
     /** @brief TLS 握手完成后的 owning transport 与协商元数据。 */
     struct NegotiatedTlsSession final
     {
-        SharedTransmission Transport;
+        std::shared_ptr<Prism::Transport::Encrypted> Transport;
         std::string ServerName;
         std::string Alpn;
         std::string TlsVersion;

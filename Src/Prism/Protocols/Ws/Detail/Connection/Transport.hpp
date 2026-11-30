@@ -78,12 +78,12 @@ namespace Prism::Ws::Detail
             }
 
             auto *Plane = Session_.Plane();
+            if (!Plane)
+                co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
             Prism::IoResult Result;
             while (Result.Bytes < Data.size())
             {
-                const auto Part = Plane
-                    ? co_await Plane->WriteSome(AsBytes(Data.subspan(Result.Bytes)))
-                    : co_await Upstream->WriteSome(AsBytes(Data.subspan(Result.Bytes)));
+                const auto Part = co_await Plane->WriteSome(AsBytes(Data.subspan(Result.Bytes)));
                 if (Part.Bytes > Data.size() - Result.Bytes)
                 {
                     Result.Failure = Part.Failure;
@@ -115,16 +115,10 @@ namespace Prism::Ws::Detail
          */
         [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<Prism::Transmission::ControlResult>
         {
-            if (auto *Plane = Session_.Plane())
-            {
-                co_return co_await Plane->ShutdownWrite();
-            }
-            auto Upstream = Session_.Underlying();
-            if (!Upstream)
-            {
+            auto *Plane = Session_.Plane();
+            if (!Plane)
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            }
-            co_return co_await Upstream->WriteShutdown();
+            co_return co_await Plane->ShutdownWrite();
         }
 
         /** @brief 读取一段 Upgrade 字节并将同次终态留给后续字段或帧读取。 */
@@ -159,7 +153,10 @@ namespace Prism::Ws::Detail
             {
                 co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
             }
-            auto Result = co_await Upstream->ReadSome(AsBytes(Buffer));
+            auto *Plane = Session_.Plane();
+            if (!Plane)
+                co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+            auto Result = co_await Plane->ReadSome(AsBytes(Buffer));
             if (Result.Bytes > Buffer.size())
             {
                 PendingFailure_ = Prism::Fault::Failure{
@@ -226,9 +223,12 @@ namespace Prism::Ws::Detail
                 }
 
                 auto *Plane = Session_.Plane();
-                const auto Part = Plane
-                    ? co_await Plane->ReadSome(Buffer.subspan(Done))
-                    : co_await Upstream->ReadSome(Buffer.subspan(Done));
+                if (!Plane)
+                {
+                    ErrorCode = make_error_code(Error::NotOpen);
+                    co_return false;
+                }
+                const auto Part = co_await Plane->ReadSome(Buffer.subspan(Done));
                 const auto Count = Part.Bytes;
                 if (Count > Buffer.size() - Done)
                 {

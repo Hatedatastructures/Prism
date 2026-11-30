@@ -59,15 +59,15 @@ namespace Prism::Xhttp::Detail
                         Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
             }
         }
+        if (Detail::IsLocalCloseCancellation(true, FirstFailure))
+            FirstFailure = {};
         if (State->Transport)
         {
             State->Transport->RecordCloseFailure(FirstFailure);
             if (FirstFailure.Failed())
                 State->Transport->NotifyError(Prism::Fault::ToNative(FirstFailure));
         }
-        return Detail::IsLocalCloseCancellation(State->Closing.load(std::memory_order_acquire), FirstFailure)
-            ? Prism::Fault::Failure{}
-            : FirstFailure;
+        return FirstFailure;
     }
 
     auto CloseServerOwner(const std::weak_ptr<ServerState>& WeakState) noexcept -> Prism::Fault::Failure
@@ -110,20 +110,6 @@ namespace Prism::Xhttp::Detail
         {
             State->Transport->RecordCloseFailure(Closed);
         }
-    }
-
-    [[nodiscard]] auto WriteServerWire(const std::shared_ptr<Prism::Transport::Encrypted>& Encrypted,
-        std::span<const std::byte> Data) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-    {
-
-        const auto Result = co_await Encrypted->WriteExact(Data);
-        if (Result.Failure.Failed())
-        {
-            co_return std::unexpected(Result.Failure);
-        }
-        if (Result.Bytes != Data.size())
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-        co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
     auto FinishServerStream(const std::weak_ptr<ServerState>& WeakState, const std::int32_t StreamId)
@@ -231,13 +217,9 @@ namespace Prism::Xhttp::Detail
         {
             Prism::IoResult Part;
             if (auto *Plane = State->Wire ? State->Wire->Plane() : nullptr)
-            {
                 Part = co_await Plane->ReadSome(Buffer);
-            }
             else
-            {
-                Part = co_await State->Encrypted->ReadSome(Buffer);
-            }
+                Part.Failure = {Prism::Fault::Code::IoError};
             const auto Read = Part.Bytes;
             if (Read != 0U && Part.Failure.Code == Prism::Fault::Code::Eof)
                 State->Transport->PreserveAcceptedDataForOutputFailure();
@@ -466,13 +448,16 @@ namespace Prism::Xhttp::Detail
             std::move(Handshake.Bytes));
         Retirement.Attach(State);
         Admission.Release();
+        auto Endpoint = co_await Prism::Transport::Encrypted::Activate(State->Encrypted);
+        if (!Endpoint)
+            co_return std::unexpected(co_await Retirement.Retire(Endpoint.error()));
         State->Session = std::make_shared<h2::Session>(State->Encrypted->Executor(), true,
             h2::ReceiveCreditPolicy::Deferred);
         State->Session->SendSettings(WideDataSettings);
         State->Path = Cfg_.Path;
         State->Host = Cfg_.Host;
         State->Wire = std::make_shared<h2detail::WirePump>(
-            std::static_pointer_cast<Prism::Transmission>(State->Encrypted), State->Session,
+            std::move(*Endpoint), State->Session,
             [WeakState = std::weak_ptr<ServerState>(State)](const Prism::Fault::Failure Failure)
             { HandleServerWireFailure(WeakState, Failure); });
         State->DriverDone = std::make_shared<DriverCompletionChannel>(State->Encrypted->Executor(), 1);

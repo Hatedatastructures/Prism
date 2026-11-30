@@ -22,6 +22,12 @@
 #include <Prism/Account/Authenticator.hpp>
 #include <Prism/Protocols/Vless/Types.hpp>
 #include <Prism/Protocols/Vmess/Types.hpp>
+#include <Prism/Protocols/Vmess/RequestCodec.hpp>
+
+namespace Prism::Vmess
+{
+    class Binding;
+}
 
 namespace Prism::Composition::Recognition
 {
@@ -103,6 +109,8 @@ namespace Prism::Composition::Recognition
             Core::MatchState State{Core::MatchState::Rejected};
             std::optional<Prism::Vmess::Command> Command;
             std::optional<std::size_t> RequiredBytes;
+            std::optional<Prism::Vmess::Message> Request;
+            std::size_t Consumed{0};
         };
 
         [[nodiscard]] auto InspectVmessUuid(
@@ -116,6 +124,7 @@ namespace Prism::Composition::Recognition
             Prism::Account::CredentialIndexView Credentials;
             Core::ProbeSnapshot Snapshot{};
             bool UdpEnabled{true};
+            std::shared_ptr<const Prism::Vmess::Binding> Binding;
         };
 
         auto UpdateVmessTrial(

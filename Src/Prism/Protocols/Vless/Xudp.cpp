@@ -1,5 +1,6 @@
 /** @file Xudp.cpp @brief VLESS XUDP 生命周期与数据面状态机实现。 */
 #include <Prism/Protocols/Vless/Xudp/Detail/Association.hpp>
+#include <Prism/Protocols/Vless/Xudp/Detail/FrameReader.hpp>
 #include <Prism/Protocols/Vless/Xudp/Detail/Session.hpp>
 #include <Prism/Protocols/Vless/Xudp/Detail/State.hpp>
 #include <Prism/Protocols/Vless/Xudp/Detail/Writer.hpp>
@@ -12,6 +13,7 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
@@ -398,7 +400,7 @@ namespace Prism::Vless::Xudp
     }
 
     Association::Association(Net::any_io_executor Ex, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Scope)
-        : Socket(Ex), Incoming(Ex, 32), Ready(Ex, 1), Deadline(Ex), Tasks(std::move(Scope))
+        : Socket(Ex), Incoming(Ex, 256), Ready(Ex, 1), Deadline(Ex), Tasks(std::move(Scope))
     {
     }
 
@@ -719,6 +721,7 @@ namespace Prism::Vless::Xudp
                     Root->RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                 break;
             }
+            Value->IncomingBytes -= Packet.Payload.size();
             Value->SendTimedOut = false;
             if (Root->Services.IdleTimeout.count() > 0)
             {
@@ -904,7 +907,10 @@ namespace Prism::Vless::Xudp
             return false;
         }
         Value->Identity = Task->Identity();
-        (void)Value->Incoming.try_send(boost::system::error_code{}, std::move(Packet));
+        const auto PayloadBytes = Packet.Payload.size();
+        Value->IncomingBytes += PayloadBytes;
+        if (!Value->Incoming.try_send(boost::system::error_code{}, std::move(Packet)))
+            Value->IncomingBytes -= PayloadBytes;
         Root->Associations.emplace(Value->Id, std::move(Value));
         return true;
     }
@@ -931,16 +937,17 @@ namespace Prism::Vless::Xudp
         return {};
     }
 
-    [[nodiscard]] auto ReadFrameForRoot(Prism::SharedTransmission Inbound,
-        Prism::Transport::RelaySession* Borrowed)
-        -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>;
-
     auto RunFrames(std::shared_ptr<State> Root) -> Net::awaitable<void>
     {
         FrameCompletion Completion(Root);
+        BufferedFrameInput Input(Root->Inbound, Root->Borrowed.get());
         while (!Root->Stopping.load())
         {
-            auto Packet = co_await ReadFrameForRoot(Root->Inbound, Root->Borrowed.get());
+            if (Input.HasBuffered())
+                co_await Net::post(Root->Executor, Net::use_awaitable);
+            if (Root->Stopping.load())
+                break;
+            auto Packet = co_await ReadBufferedFrame(Input);
             if (!Packet)
             {
                 const auto Failure = Packet.error();
@@ -978,9 +985,22 @@ namespace Prism::Vless::Xudp
                 if (!StartAssociation(Root, std::move(*Packet)))
                     break;
             }
-            else if (!Found->second->Incoming.try_send(boost::system::error_code{}, std::move(*Packet)))
+            else
             {
-                Found->second->Cancel();
+                constexpr std::size_t MaxIncomingBytes = 2U * 1024U * 1024U;
+                const auto Association = Found->second;
+                const auto PayloadBytes = Packet->Payload.size();
+                if (PayloadBytes > MaxIncomingBytes - Association->IncomingBytes)
+                    Association->Cancel();
+                else
+                {
+                    Association->IncomingBytes += PayloadBytes;
+                    if (!Association->Incoming.try_send(boost::system::error_code{}, std::move(*Packet)))
+                    {
+                        Association->IncomingBytes -= PayloadBytes;
+                        Association->Cancel();
+                    }
+                }
             }
         }
         Root->Stop();
@@ -1382,36 +1402,52 @@ namespace Prism::Vless::Xudp
         return std::nullopt;
     }
 
-    [[nodiscard]] auto ReadBorrowedExact(Prism::Transport::RelaySession* Session,
-        std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    BufferedFrameInput::BufferedFrameInput(Prism::SharedTransmission Inbound,
+        Prism::Transport::RelaySession* Borrowed)
+        : Inbound_(std::move(Inbound)), Borrowed_(Borrowed)
     {
-        std::size_t Done = 0U;
-        while (Done < Buffer.size())
+    }
+
+    auto BufferedFrameInput::ReadExact(std::span<std::byte> Output) -> Net::awaitable<Prism::IoResult>
+    {
+        std::size_t Done = 0;
+        while (Done < Output.size())
         {
-            const auto Part = co_await Session->Read(Buffer.subspan(Done));
-            if (Part.Bytes > Buffer.size() - Done)
+            if (Begin_ != End_)
+            {
+                const auto Count = (std::min)(End_ - Begin_, Output.size() - Done);
+                std::copy_n(Buffer_.begin() + static_cast<std::ptrdiff_t>(Begin_), Count,
+                    Output.begin() + static_cast<std::ptrdiff_t>(Done));
+                Begin_ += Count;
+                Done += Count;
+                continue;
+            }
+            if (Terminal_)
+                co_return Prism::IoResult{Done, *Terminal_};
+            if (!Inbound_)
+                co_return Prism::IoResult{Done, {Prism::Fault::Code::InvalidArgument}};
+            const auto Limit = ReadAhead_ ? Buffer_.size() : (std::min)(Buffer_.size(), Output.size() - Done);
+            const auto Space = std::span(Buffer_).first(Limit);
+            const auto Part = Borrowed_ ? co_await Borrowed_->Read(Space) :
+                co_await Inbound_->ReadSome(Space);
+            if (Part.Bytes > Space.size())
                 co_return Prism::IoResult{Done, {Prism::Fault::Code::InvalidArgument, Part.Failure.Native}};
-            Done += Part.Bytes;
+            Begin_ = 0;
+            End_ = Part.Bytes;
             if (Part.Failure.Failed())
-                co_return Prism::IoResult{Done, Part.Failure};
-            if (Part.Bytes == 0U)
+                Terminal_ = Part.Failure;
+            if (Part.Bytes == 0U && !Terminal_)
                 co_return Prism::IoResult{Done, {Prism::Fault::Code::WouldBlock}};
         }
         co_return Prism::IoResult{Done, {}};
     }
 
-    [[nodiscard]] auto ReadFrameForRoot(Prism::SharedTransmission Inbound,
-        Prism::Transport::RelaySession* Borrowed)
+    [[nodiscard]] auto ReadBufferedFrame(BufferedFrameInput& Input)
         -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>
     {
-        if (!Inbound)
-        {
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-        }
         std::array<std::uint8_t, 6> Prefix{};
         const auto PrefixBytes = std::as_writable_bytes(std::span<std::uint8_t>(Prefix));
-        const auto PrefixRead = Borrowed ? co_await ReadBorrowedExact(Borrowed, PrefixBytes) :
-            co_await Inbound->ReadExact(PrefixBytes);
+        const auto PrefixRead = co_await Input.ReadExact(PrefixBytes);
         if (PrefixRead.Failure.Failed())
         {
             auto Failure = PrefixRead.Failure;
@@ -1445,12 +1481,11 @@ namespace Prism::Vless::Xudp
         {
             std::vector<std::uint8_t> Body(Length - 4U);
             const auto BodyBytes = std::as_writable_bytes(std::span<std::uint8_t>(Body));
-            const auto BodyRead = Borrowed ? co_await ReadBorrowedExact(Borrowed, BodyBytes) :
-                co_await Inbound->ReadExact(BodyBytes);
+            const auto BodyRead = co_await Input.ReadExact(BodyBytes);
             if (BodyRead.Failure.Failed())
             {
                 auto Failure = BodyRead.Failure;
-                if (Failure.Code == Prism::Fault::Code::Eof && BodyRead.Bytes > 0U)
+                if (Failure.Code == Prism::Fault::Code::Eof)
                     Failure.Code = Prism::Fault::Code::BadMessage;
                 co_return std::unexpected(std::move(Failure));
             }
@@ -1480,12 +1515,11 @@ namespace Prism::Vless::Xudp
         }
         std::array<std::uint8_t, 2> PayloadLengthWire{};
         const auto LengthBytes = std::as_writable_bytes(std::span<std::uint8_t>(PayloadLengthWire));
-        const auto LengthRead = Borrowed ? co_await ReadBorrowedExact(Borrowed, LengthBytes) :
-            co_await Inbound->ReadExact(LengthBytes);
+        const auto LengthRead = co_await Input.ReadExact(LengthBytes);
         if (LengthRead.Failure.Failed())
         {
             auto Failure = LengthRead.Failure;
-            if (Failure.Code == Prism::Fault::Code::Eof && LengthRead.Bytes > 0U)
+            if (Failure.Code == Prism::Fault::Code::Eof)
                 Failure.Code = Prism::Fault::Code::BadMessage;
             co_return std::unexpected(std::move(Failure));
         }
@@ -1497,12 +1531,11 @@ namespace Prism::Vless::Xudp
             static_cast<std::size_t>(PayloadLengthWire[0] << 8U | PayloadLengthWire[1]);
         Result.Payload.resize(PayloadLength);
         const auto PayloadBytes = std::as_writable_bytes(std::span<std::uint8_t>(Result.Payload));
-        const auto PayloadRead = Borrowed ? co_await ReadBorrowedExact(Borrowed, PayloadBytes) :
-            co_await Inbound->ReadExact(PayloadBytes);
+        const auto PayloadRead = co_await Input.ReadExact(PayloadBytes);
         if (PayloadRead.Failure.Failed())
         {
             auto Failure = PayloadRead.Failure;
-            if (Failure.Code == Prism::Fault::Code::Eof && PayloadRead.Bytes > 0U)
+            if (Failure.Code == Prism::Fault::Code::Eof)
                 Failure.Code = Prism::Fault::Code::BadMessage;
             co_return std::unexpected(std::move(Failure));
         }
@@ -1516,7 +1549,9 @@ namespace Prism::Vless::Xudp
     [[nodiscard]] auto ReadFrame(Prism::SharedTransmission Inbound)
         -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>
     {
-        co_return co_await ReadFrameForRoot(std::move(Inbound), nullptr);
+        BufferedFrameInput Input(std::move(Inbound));
+        Input.DisableReadAhead();
+        co_return co_await ReadBufferedFrame(Input);
     }
 
     [[nodiscard]] auto EncodeReply(Reply Value) -> std::vector<std::byte>

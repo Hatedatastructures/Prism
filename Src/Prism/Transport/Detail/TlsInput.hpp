@@ -13,6 +13,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/strand.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -58,7 +59,8 @@ namespace Prism::Transport::Detail
         {
             if (const auto* Path = std::getenv("PRISM_TLS_LEAF_DIAGNOSTICS"); Path && *Path)
                 Diagnostics_ = std::make_shared<LeafDiagnostics>(Path, NextInstanceId());
-            Probe_->Io = FindDirect(*Probe_->Root, Executor_, Probe_->Leaf, Probe_->View);
+            if (Probe_->Root->Executor().target<Net::strand<Net::any_io_executor>>())
+                Probe_->Io = FindDirect(*Probe_->Root, Probe_->Leaf, Probe_->View);
         }
         ~TlsInput()
         {
@@ -74,6 +76,17 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto HasDirectWriteLease() const noexcept -> bool
         {
             return Probe_->View != nullptr;
+        }
+        /** @brief 通用数据面独占 engine 后禁止旧的延迟直写探测。 */
+        [[nodiscard]] auto SealGenericDataPlane() noexcept -> bool
+        {
+            Probe_->Alive.store(false, std::memory_order_release);
+            return !Probe_->Io && Probe_->FallbackActive == 0;
+        }
+        /** @brief 原生数据面取得租约后禁止旧的延迟探测重新进入。 */
+        auto SealNativeDataPlane() noexcept -> void
+        {
+            Probe_->Alive.store(false, std::memory_order_release);
         }
         /** @brief 仅诊断启用时向同步数据面借用现有叶写计数器。 */
         [[nodiscard]] auto HasLeafDiagnostics() const noexcept -> bool
@@ -101,7 +114,7 @@ namespace Prism::Transport::Detail
                 {
                     Probe_->Leaf = nullptr;
                     Probe_->View = nullptr;
-                    Probe_->Io = FindDirect(*Probe_->Root, Executor_, Probe_->Leaf, Probe_->View);
+                    Probe_->Io = FindDirect(*Probe_->Root, Probe_->Leaf, Probe_->View);
                 }
                 if (!Probe_->View || Probe_->Leaf != ExpectedLeaf || !Probe_->View->TryUpgradeToDuplex())
                     return {};
@@ -327,7 +340,7 @@ namespace Prism::Transport::Detail
         };
 
         /** @brief 只接受空闲的完整已知纯字节链；写用 lease 递归 pin 各层，读仍走 Connector。 */
-        [[nodiscard]] static auto FindDirect(Transmission& Root, const executor_type& Executor,
+        [[nodiscard]] static auto FindDirect(Transmission& Root,
             Reliable*& Leaf, DirectTlsByteStream*& View) noexcept -> std::unique_ptr<IByteStream>
         {
             try
@@ -348,8 +361,6 @@ namespace Prism::Transport::Detail
                 if (!FoundLeaf)
                     return {};
                 auto Stream = Root.AcquireRelayStream();
-                if (!Stream || Stream->Executor() != Executor)
-                    return {};
                 auto* Direct = dynamic_cast<DirectTlsByteStream*>(Stream.get());
                 if (!Direct || !Direct->PrepareWriteOnlyLease())
                     return {};
@@ -378,7 +389,8 @@ namespace Prism::Transport::Detail
                     if (!State->Alive.load(std::memory_order_acquire) || State->Io ||
                         State->FallbackActive != 0)
                         return;
-                    State->Io = FindDirect(*State->Root, State->Executor, State->Leaf, State->View);
+                    if (State->Root->Executor().target<Net::strand<Net::any_io_executor>>())
+                        State->Io = FindDirect(*State->Root, State->Leaf, State->View);
                 });
         }
 

@@ -309,6 +309,13 @@ namespace
 
         ASSERT_TRUE(Result.success);
         EXPECT_EQ(Result.Status, Core::RecognitionStatus::Accepted);
+        const auto Prepared = std::dynamic_pointer_cast<const Prism::Vmess::PreparedRequest>(
+            Result.PreparedState);
+        ASSERT_NE(Prepared, nullptr);
+        EXPECT_EQ(Prepared->Request.uuid, Uuid);
+        EXPECT_EQ(Prepared->Consumed, Wire.size());
+        EXPECT_TRUE(Prepared->TryConsume());
+        EXPECT_FALSE(Prepared->TryConsume());
         EXPECT_EQ(Result.CryptoTrials, 1U);
         EXPECT_EQ(Result.preread, Wire);
         EXPECT_EQ(*PrepareSizes, (std::vector<std::size_t>{60U, Wire.size()}));

@@ -90,11 +90,3 @@ AddPrismTest(Datagram/EgressTest.cpp DatagramEgressTest)
 target_sources(DatagramEgressTest PRIVATE Datagram/DirectReceiveCancellationTest.cpp)
 target_link_libraries(DatagramEgressTest PRIVATE
     PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
-if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Datagram/SendReceiveOverlapProbe.cpp DatagramSendReceiveOverlapProbe)
-    target_link_libraries(DatagramSendReceiveOverlapProbe PRIVATE
-        PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
-    AddPrismTest(Datagram/NonBlockingSendProbe.cpp DatagramNonBlockingSendProbe)
-    target_link_libraries(DatagramNonBlockingSendProbe PRIVATE
-        PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
-endif()

@@ -3,6 +3,7 @@
  * @brief XHTTP 传输关闭、完成与终态错误测试。
  */
 #include <Prism/Protocols/Xhttp/Detail/Stream/Client.hpp>
+#include <Prism/Transport/CarrierStream.hpp>
 
 #include "../Core/ErrorMatrixSupport.hpp"
 
@@ -150,7 +151,7 @@
         State->Session = std::make_shared<Prism::Http2::Session>(Context->Io.get_executor(), false);
         State->Session->SendSettings();
         State->Wire = std::make_shared<Prism::Http2::Detail::WirePump>(
-            std::static_pointer_cast<Prism::Transmission>(
+            std::make_shared<Prism::Transport::CarrierStream>(
                 std::make_shared<FailingCarrier>(Context->Io.get_executor(), Failure)),
             State->Session, Prism::Http2::Detail::WirePump::FailureCallback{});
         State->DriverDone = std::make_shared<Xhttp::Detail::DriverCompletionChannel>(

@@ -100,7 +100,6 @@ namespace Prism::Transport
             if (DuplexPinned_)
             {
                 Inner_.reset();
-                Lease_->End();
             }
         }
 
@@ -208,8 +207,6 @@ namespace Prism::Transport
                 auto Reservation = Owner_->AcquireIoSequence();
                 auto* Inner = dynamic_cast<Detail::DirectTlsByteStream*>(Inner_.get());
                 if (!Reservation || !Inner || !Inner->TryUpgradeToDuplex()) return false;
-                Lease_->RestoreReservation(std::move(*Reservation));
-                Lease_->Begin();
                 DuplexPinned_ = true;
                 Owner_->DirectWriteBorrowed_ = false;
                 Owner_->RelayBorrowed_ = true;

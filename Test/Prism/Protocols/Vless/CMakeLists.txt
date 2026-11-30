@@ -67,12 +67,12 @@ if(PRISM_ENABLE_STRESS)
 endif()
 
 AddPrismTest(Datagram/XudpTest.cpp VlessXudpTest)
-target_sources(VlessXudpTest PRIVATE Datagram/XudpNativeWriterTest.cpp)
+target_sources(VlessXudpTest PRIVATE Datagram/XudpNativeWriterTest.cpp Datagram/XudpBufferedReaderTest.cpp)
 target_include_directories(VlessXudpTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 target_link_libraries(VlessXudpTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime
     PrismLifecycle PrismNetworkModel PrismProtocolVless)
 AddPrismTest(Datagram/XudpSessionOwnerTest.cpp)
-target_sources(XudpSessionOwnerTest PRIVATE Datagram/XudpDeadlineTest.cpp)
+target_sources(XudpSessionOwnerTest PRIVATE Datagram/XudpDeadlineTest.cpp Datagram/XudpLifecycleTest.cpp)
 target_include_directories(XudpSessionOwnerTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 target_link_libraries(XudpSessionOwnerTest PRIVATE
     PrismAccount

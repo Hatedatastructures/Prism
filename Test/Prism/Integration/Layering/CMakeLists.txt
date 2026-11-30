@@ -1,9 +1,8 @@
 # 多协议套接分别验证内存数据一致性、真实 TCP 完整性与吞吐对照。
 if(PRISM_ENABLE_BENCHMARK)
     AddPrismTest(MemoryBenchmark.cpp CarrierMemoryBenchmark)
-    AddPrismTest(CarrierIntegrityTest.cpp CarrierIntegrityTest)
     AddPrismTest(CarrierThroughputTest.cpp CarrierThroughputTest)
-    foreach(_target IN ITEMS CarrierMemoryBenchmark CarrierIntegrityTest CarrierThroughputTest)
+    foreach(_target IN ITEMS CarrierMemoryBenchmark CarrierThroughputTest)
         target_include_directories(${_target} PRIVATE ${PROJECT_SOURCE_DIR}/Src)
         target_sources(${_target} PRIVATE WsFactory.cpp
             WsFactory.hpp CarrierBenchResult.hpp

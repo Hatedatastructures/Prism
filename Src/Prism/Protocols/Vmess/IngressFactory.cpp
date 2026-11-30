@@ -137,8 +137,31 @@ namespace Prism::Vmess
                 Admission, Attempt, Tracked.error());
         }
         Replay->EnableWrites();
-        auto Accepted = co_await AcceptCandidate(
-            Replay, Material->Configuration, Material->Credentials);
+        auto PreparedValue = std::dynamic_pointer_cast<const PreparedRequest>(Input.PreparedState);
+        auto Accepted = std::expected<AcceptedSession, Prism::Fault::Failure>{
+            std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::AuthFailed})};
+        if (PreparedValue && PreparedValue->Binding.get() == Binding_.get())
+        {
+            if (!PreparedValue->TryConsume())
+                co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt,
+                    Prism::Fault::Failure{Prism::Fault::Code::AuthFailed});
+            auto Configuration = Material->Configuration;
+            Configuration.uuid = PreparedValue->Request.uuid;
+            Configuration.Prepared = std::move(PreparedValue);
+            try
+            {
+                Accepted = co_await Vmess::AcceptSession(Replay, Configuration);
+            }
+            catch (...)
+            {
+                Accepted = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(
+                    std::current_exception()));
+            }
+        }
+        else
+        {
+            Accepted = co_await AcceptCandidate(Replay, Material->Configuration, Material->Credentials);
+        }
         if (!Accepted)
         {
             co_return co_await Prism::Protocols::RejectProviderAccept(

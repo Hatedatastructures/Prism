@@ -12,7 +12,7 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
-#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
+#include <Prism/Transport/EstablishedActivation.hpp>
 
 #include <array>
 #include <atomic>
@@ -101,17 +101,7 @@ namespace Prism::Mux::H2Mux
         std::atomic<bool> FlushInProgress{false};
         /** @brief 底层写失败后，后续写者必须收到相同失败，不能把已收集帧误报成功。 */
         std::optional<FlushResult> FlushFailure;
-        /// TLS 数据面接管租约：稳态读写经 plane 同步驱动，旧异步 TLS 机器封止。
-        Prism::Transport::Detail::TlsDataPlaneTakeover TlsTakeover;
-        bool TlsTakeoverTried{false};
-        /** @brief 惰性接管 TLS 数据面；失败保持空租约并回退原异步路径。 */
-        auto EnsureTlsPlane() noexcept -> void
-        {
-            if (TlsTakeoverTried || !Raw || TlsTakeover.Plane())
-                return;
-            TlsTakeoverTried = true;
-            TlsTakeover = Prism::Transport::Detail::TryTakeoverTlsDataPlane(*Raw);
-        }
+        std::shared_ptr<Prism::Transport::IByteStream> Plane;
         std::deque<std::shared_ptr<Http2Stream>> Incoming;
         std::map<std::int32_t, std::shared_ptr<Http2Stream>> Streams;
         std::deque<std::int32_t> DeferredRefusedStreams;

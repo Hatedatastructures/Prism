@@ -209,6 +209,7 @@ namespace Prism::Vmess
         }
         auto C = std::make_shared<Conn<>>(ConnOptions{
             .Executor = upstream->Executor(), .Uuid = cfg.uuid, .AuthenticatorOwner = cfg.AuthenticatorOwner});
+        C->SetPrepared(cfg.Prepared);
         auto Handshake = co_await C->ReadHandshake(
             std::move(upstream), cfg.EnableUdp, cfg.EnableMux);
         if (!Handshake)

@@ -109,9 +109,39 @@ namespace Prism
         return {};
     }
 
+    auto Transmission::DataPlaneLeaf() noexcept -> std::shared_ptr<Transport::Reliable>
+    {
+        return {};
+    }
+
+    auto Transmission::SupportsTlsBytePlane() const noexcept -> bool
+    {
+        return false;
+    }
+
     auto Transmission::IoIdle() const noexcept -> bool
     {
         return Activity_->IsIdle();
+    }
+
+    auto Transmission::SealIoForTransfer() noexcept -> bool
+    {
+        return Activity_->SealForTransfer();
+    }
+
+    auto Transmission::CommitIoTransfer() noexcept -> bool
+    {
+        return Activity_->CommitTransfer();
+    }
+
+    auto Transmission::IsIoTransferSealed() const noexcept -> bool
+    {
+        return Activity_->IsTransferSealed();
+    }
+
+    auto Transmission::DrainIoForTransfer() -> Net::awaitable<ControlResult>
+    {
+        return Activity_->DrainForTransfer();
     }
 
     auto Transmission::ReadForwardingPrefix(std::span<std::byte>) noexcept -> std::size_t

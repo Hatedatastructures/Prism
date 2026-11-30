@@ -469,20 +469,9 @@ namespace Prism::Vmess
         return SealAuthHeader(CmdKey, Input, {});
     }
 
-    [[nodiscard]] auto OpenAuthHeader(std::span<const std::uint8_t, 16> CmdKey,
-        std::span<const std::uint8_t> Header, std::vector<std::uint8_t>& Output) -> Error
+    auto ValidateAuthId(std::span<const std::uint8_t, 16> CmdKey,
+        std::span<const std::uint8_t, 16> AuthId) -> Error
     {
-        constexpr std::size_t AuthIdLength = 16;
-        constexpr std::size_t LengthCipherLength = 18;
-        constexpr std::size_t NonceLength = 8;
-        constexpr std::size_t AeadTagLength = 16;
-        constexpr std::size_t MinimumBodyLength = 2;
-        constexpr std::size_t BodyOffset = AuthIdLength + LengthCipherLength + NonceLength;
-        if (Header.size() < BodyOffset + MinimumBodyLength + AeadTagLength)
-        {
-            return Error::NeedMore;
-        }
-        const auto AuthId = Header.first(AuthIdLength);
         const auto AuthKey = Kdf(CmdKey, KdfAuthId);
         const auto AuthPlain = detail::AesEcbDecrypt(std::span<const std::uint8_t, 16>(AuthKey.data(), 16),
             std::span<const std::uint8_t, 16>(AuthId.data(), 16));
@@ -522,6 +511,27 @@ namespace Prism::Vmess
             Difference = AuthTimestamp - Now;
         }
         if (Difference > Tolerance)
+        {
+            return Error::BadAuth;
+        }
+        return Error::None;
+    }
+
+    [[nodiscard]] auto OpenAuthHeader(std::span<const std::uint8_t, 16> CmdKey,
+        std::span<const std::uint8_t> Header, std::vector<std::uint8_t>& Output) -> Error
+    {
+        constexpr std::size_t AuthIdLength = 16;
+        constexpr std::size_t LengthCipherLength = 18;
+        constexpr std::size_t NonceLength = 8;
+        constexpr std::size_t AeadTagLength = 16;
+        constexpr std::size_t MinimumBodyLength = 2;
+        constexpr std::size_t BodyOffset = AuthIdLength + LengthCipherLength + NonceLength;
+        if (Header.size() < BodyOffset + MinimumBodyLength + AeadTagLength)
+        {
+            return Error::NeedMore;
+        }
+        const auto AuthId = Header.first(AuthIdLength);
+        if (ValidateAuthId(CmdKey, std::span<const std::uint8_t, 16>(AuthId.data(), 16)) != Error::None)
         {
             return Error::BadAuth;
         }

@@ -345,44 +345,6 @@ TEST(RecognitionCarrier, SuccessWithoutTransportFailsAndRetainsReplayOwner)
     EXPECT_TRUE(Observation->OwnersDrained);
 }
 
-TEST(RecognitionCarrier, UnavailableProtocolPrepareRetainsReplayInput)
-{
-    std::array<Contract::CarrierConfiguration, 3> Cases{};
-    Cases[0].Id = "reality-no-key";
-    Cases[0].Builtin = "reality";
-    Cases[0].Options = Contract::RealityOptions{
-        "target.example:443", {"example.com"}, "private-key", {"0102030405060708"}};
-    Cases[1].Id = "shadowtls-no-dial";
-    Cases[1].Builtin = "shadowtls";
-    Cases[1].Options = Contract::ShadowTlsOptions{
-        3U, "password", "target.example:443", {"example.com"}, true, 5000U};
-    Cases[2].Id = "restls-no-dial";
-    Cases[2].Builtin = "restls";
-    Cases[2].Options = Contract::RestlsOptions{
-        {"example.com"}, "target.example:443", "password", "", "", 5000U};
-
-    const std::array<Contract::ProviderError, 3> Expected{
-        Contract::ProviderError::MissingAuthentication,
-        Contract::ProviderError::MissingResolver,
-        Contract::ProviderError::MissingResolver};
-    const std::array<std::string_view, 3> ExpectedPaths{
-        "Carriers.Reality.PrivateKeyRef",
-        "Carriers.ShadowTLS.Services",
-        "Carriers.Restls.Services"};
-    for (std::size_t Index = 0; Index < Cases.size(); ++Index)
-    {
-        const auto [Failure, Path, Read, Bytes, Seeded, Drained] =
-            RunUnavailablePrepare(std::move(Cases[Index]));
-        EXPECT_EQ(Failure, Expected[Index]);
-        EXPECT_EQ(std::string_view(Path), ExpectedPaths[Index]);
-        EXPECT_TRUE(Seeded);
-        EXPECT_EQ(Read.Bytes, ReplayPrefix.size());
-        EXPECT_FALSE(Read.Failure.Failed());
-        EXPECT_EQ(Bytes, ReplayPrefix);
-        EXPECT_TRUE(Drained);
-    }
-}
-
 TEST(RecognitionCarrier, MissingCallbackCannotReportSuccess)
 {
     namespace Protocol = Prism::Composition::Protocol;

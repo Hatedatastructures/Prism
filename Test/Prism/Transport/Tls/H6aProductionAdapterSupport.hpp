@@ -364,6 +364,8 @@ namespace Prism::Test::H6aProductionAdapter
             throw std::runtime_error("H6a RelaySession::Open failed");
         if (!AttachedSession_->HasTls())
             throw std::runtime_error("H6a RelaySession did not reserve a TLS stream");
+        if (!(co_await AttachedSession_->ActivateTls()))
+            throw std::runtime_error("H6a TLS activation failed");
         Lifetime_ = std::make_shared<Transport::ConnectionLifetime>(Executor_);
         const auto Prepared = AttachedSession_->PrepareStream(Lifetime_);
         if (!Prepared)

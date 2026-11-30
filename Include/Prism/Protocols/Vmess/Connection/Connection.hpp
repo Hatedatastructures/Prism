@@ -399,6 +399,11 @@ namespace Prism::Vmess
             return Handshake_.Parsed();
         }
 
+        auto SetPrepared(std::shared_ptr<const PreparedRequest> Prepared) -> void
+        {
+            Handshake_.SetPrepared(std::move(Prepared));
+        }
+
         [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
         {
             return Handshake_.TakeAuthLease();

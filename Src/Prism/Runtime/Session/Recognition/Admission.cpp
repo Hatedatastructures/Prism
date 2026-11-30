@@ -474,7 +474,8 @@ namespace Prism::Runtime
                     Prism::Contract::RequestMetadata{
                         Context.TaskIdentity, Context.SourceIp, Run.LogState->Trace},
                     Run.Services->Bytes,
-                    Run.Services->GenerationUseState});
+                    Run.Services->GenerationUseState,
+                    std::move(Run.Recognition.PreparedState)});
             if (!Accepted)
             {
                 const auto Error = Accepted.error().Code;

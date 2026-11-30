@@ -348,6 +348,60 @@ TEST(CarrierActivityReceipt, DrainWithoutCloseRequestDoesNotWaitForCloseReceipt)
     EXPECT_FALSE(Activity->IsRetired());
 }
 
+/** @brief 移交停止普通预约，同时等待已有回调退栈并保留最终关闭槽。 */
+TEST(CarrierActivityReceipt, TransferSealKeepsCloseAdmissionAndWaitsForReturn)
+{
+    Net::io_context Io;
+    using ActivityType = Prism::Transport::Detail::IoActivity;
+    auto Activity = std::make_shared<ActivityType>(Io.get_executor());
+    auto Carrier = std::make_shared<int>(1);
+    auto Acquired = Activity->TryAcquire(Carrier);
+    ASSERT_TRUE(Acquired);
+    std::optional<ActivityType::Operation> Operation{std::move(*Acquired)};
+    ASSERT_TRUE(Activity->SealForTransfer());
+    const auto Rejected = Activity->TryAcquire(Carrier);
+    ASSERT_FALSE(Rejected);
+    EXPECT_EQ(Rejected.error().Code, Prism::Fault::Code::Canceled);
+    auto CloseAcquired = Activity->TryAcquireCloseControl(Carrier);
+    ASSERT_TRUE(CloseAcquired);
+    EXPECT_FALSE(Activity->CommitTransfer());
+    std::optional<ActivityType::Operation> Close{std::move(*CloseAcquired)};
+    std::optional<Result> Outcome;
+    std::exception_ptr Exception;
+    Net::co_spawn(Io, Activity->DrainForTransfer(), [&](std::exception_ptr Error, Result Value) {
+        Exception = std::move(Error);
+        Outcome.emplace(std::move(Value));
+    });
+    Net::post(Io, [&] {
+        EXPECT_FALSE(Outcome.has_value());
+        Operation->Returned();
+        Operation.reset();
+        Close->Returned();
+        Close.reset();
+    });
+    Io.run();
+    EXPECT_EQ(Exception, nullptr);
+    ASSERT_TRUE(Outcome.has_value());
+    EXPECT_TRUE(*Outcome);
+}
+
+/** @brief 已提交移交后仍允许最终关闭，但不能再次开放普通 I/O。 */
+TEST(CarrierActivityReceipt, TransferCommitKeepsCloseAdmission)
+{
+    Net::io_context Io;
+    auto Activity = std::make_shared<Prism::Transport::Detail::IoActivity>(Io.get_executor());
+    auto Carrier = std::make_shared<int>(1);
+    ASSERT_TRUE(Activity->SealForTransfer());
+    ASSERT_TRUE(Activity->CommitTransfer());
+    EXPECT_FALSE(Activity->TryAcquire(Carrier));
+    {
+        auto Close = Activity->TryAcquireCloseControl(Carrier);
+        ASSERT_TRUE(Close);
+        Close->Returned();
+    }
+    Io.run();
+}
+
 /** @brief TLS操作活动等全部预约退栈即可退休，不需要伪造底层关闭回执。 */
 TEST(CarrierActivityReceipt, OperationsDrainedActivityWaitsForOperationsAndRetires)
 {

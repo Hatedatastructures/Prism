@@ -49,8 +49,7 @@ target_link_libraries(SessionDeliveryTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismNet PrismRuntime PrismTestSupport
     PrismTransport)
 target_sources(SessionDeliveryTest PRIVATE Session/LifecycleSupport.hpp Session/DependenciesTest.cpp)
-AddPrismTest(Session/ModuleContractTest.cpp SessionModuleContractTest)
-target_link_libraries(SessionModuleContractTest PRIVATE PrismFoundation PrismTransport PrismRuntime PrismTestSupport)
+target_sources(SessionControlTest PRIVATE Session/ModuleContractTest.cpp)
 
 AddPrismTest(Traffic/IdentityTest.cpp TrafficIdentityTest)
 target_link_libraries(TrafficIdentityTest PRIVATE PrismTransport PrismRuntime PrismTestSupport)

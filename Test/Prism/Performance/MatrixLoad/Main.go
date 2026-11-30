@@ -31,7 +31,9 @@ type window struct {
 
 type options struct {
 	role, mode, listen, proxy, target, ready, window, output string
+	schedule                                                 string
 	connections, requests, rate, payload, slowReadBytes      int
+	streamsPerConnection, totalStreams                       int
 	transport                                                string
 	sourceStart                                              int
 	directTLS                                                *tls.Config
@@ -47,20 +49,26 @@ type request struct {
 	ReadyQpc     int64  `json:"readyQpc,omitempty"`
 	FirstQpc     int64  `json:"firstByteQpc,omitempty"`
 	CompleteQpc  int64  `json:"completeQpc,omitempty"`
+	User         int    `json:"user"`
+	Kind         string `json:"kind,omitempty"`
+	PayloadBytes int    `json:"payloadBytes,omitempty"`
+	Close        string `json:"close,omitempty"`
 	Error        string `json:"error,omitempty"`
 }
 
 type summary struct {
-	Role          string    `json:"role"`
-	Mode          string    `json:"mode"`
-	Pid           int       `json:"pid"`
-	QpcFrequency  int64     `json:"qpcFrequency"`
-	Window        window    `json:"window"`
-	Connections   int       `json:"connections"`
-	VerifiedBytes int64     `json:"verifiedBytes"`
-	Failures      int64     `json:"failures"`
-	Requests      []request `json:"requests,omitempty"`
-	Status        string    `json:"status"`
+	Role           string         `json:"role"`
+	Mode           string         `json:"mode"`
+	Pid            int            `json:"pid"`
+	QpcFrequency   int64          `json:"qpcFrequency"`
+	Window         window         `json:"window"`
+	Connections    int            `json:"connections"`
+	VerifiedBytes  int64          `json:"verifiedBytes"`
+	Failures       int64          `json:"failures"`
+	Requests       []request      `json:"requests,omitempty"`
+	ScheduleSha256 string         `json:"scheduleSha256,omitempty"`
+	Xhttp          *xhttpEvidence `json:"xhttp,omitempty"`
+	Status         string         `json:"status"`
 }
 
 func writeJSON(path string, data any) error {
@@ -128,7 +136,7 @@ func validPayload(data, pattern []byte, offset int64) bool {
 	return true
 }
 
-func writeAll(conn net.Conn, data []byte) error {
+func writeAll(conn io.Writer, data []byte) error {
 	for len(data) > 0 {
 		n, err := conn.Write(data)
 		if err != nil {
@@ -260,8 +268,11 @@ func handshake(conn net.Conn, mode byte) error {
 		return err
 	}
 	var ack [1]byte
-	if _, err := io.ReadFull(conn, ack[:]); err != nil || ack[0] != 0x7f {
-		return errors.New("target readiness handshake failed")
+	if _, err := io.ReadFull(conn, ack[:]); err != nil {
+		return fmt.Errorf("target readiness handshake read: %w", err)
+	}
+	if ack[0] != 0x7f {
+		return fmt.Errorf("target readiness handshake returned unexpected byte: %02x", ack[0])
 	}
 	return nil
 }
@@ -299,8 +310,8 @@ func produce(conn net.Conn, w window) error {
 			return err
 		}
 	}
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		return tcp.CloseWrite()
+	if closer, ok := conn.(interface{ CloseWrite() error }); ok {
+		return closer.CloseWrite()
 	}
 	return nil
 }
@@ -370,7 +381,12 @@ func runTarget(o options) error {
 	if err != nil {
 		return err
 	}
-	waitUntil(w.T1+5*w.Frequency, w.Frequency)
+	grace := int64(5)
+	if o.mode == "down" || o.mode == "up" || o.mode == "duplex" || o.mode == "slow" {
+		// These clients are already handshaken before READY; stop accepting at T1.
+		grace = 0
+	}
+	waitUntil(w.T1+grace*w.Frequency, w.Frequency)
 	_ = listener.Close()
 	<-acceptDone
 	wg.Wait()
@@ -447,8 +463,18 @@ func runClient(o options) error {
 	if err := prepareDirect(&o); err != nil {
 		return err
 	}
-	mode := map[string]byte{"down": 'D', "up": 'U', "duplex": 'E', "slow": 'S'}[o.mode]
+	mode := map[string]byte{"down": 'D', "up": 'U', "duplex": 'E', "equal": 'E', "slow": 'S'}[o.mode]
+	var replay replaySchedule
+	var fingerprint string
+	if o.mode == "equal" {
+		var err error
+		replay, fingerprint, err = readReplay(o.schedule, o.connections)
+		if err != nil {
+			return err
+		}
+	}
 	connections := make([]net.Conn, 0, o.connections)
+	var xhttp *xhttpEvidence
 	defer func() {
 		for _, c := range connections {
 			_ = c.Close()
@@ -458,19 +484,27 @@ func runClient(o options) error {
 		if mode == 0 {
 			return errors.New("invalid client mode")
 		}
-		for i := 0; i < o.connections; i++ {
-			conn, _, err := socks(o.proxy, o.target)
+		if o.transport == "xhttp-direct" {
+			var err error
+			connections, xhttp, err = openXhttpConnections(o, mode)
 			if err != nil {
 				return err
 			}
-			connections = append(connections, conn)
-			_ = conn.SetDeadline(time.Now().Add(90 * time.Second))
-			if err = handshake(conn, mode); err != nil {
-				return err
+		} else {
+			for i := 0; i < o.connections; i++ {
+				conn, _, err := socks(o.proxy, o.target)
+				if err != nil {
+					return err
+				}
+				connections = append(connections, conn)
+				_ = conn.SetDeadline(time.Now().Add(90 * time.Second))
+				if err = handshake(conn, mode); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	if err := writeJSON(o.ready, map[string]any{"role": "client", "pid": os.Getpid(), "connections": len(connections)}); err != nil {
+	if err := writeJSON(o.ready, map[string]any{"role": "client", "pid": os.Getpid(), "connections": len(connections), "xhttp": xhttp}); err != nil {
 		return err
 	}
 	w, err := readWindow(o.window)
@@ -479,6 +513,9 @@ func runClient(o options) error {
 	}
 	if o.mode == "latency" {
 		return writeJSON(o.output, runLatency(o, w))
+	}
+	if o.mode == "equal" {
+		return writeJSON(o.output, runReplay(o, w, connections, replay, fingerprint))
 	}
 	var verified, failures int64
 	var wg sync.WaitGroup
@@ -528,33 +565,40 @@ func runClient(o options) error {
 		}(conn)
 	}
 	wg.Wait()
-	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), VerifiedBytes: atomic.LoadInt64(&verified), Failures: atomic.LoadInt64(&failures), Status: "complete"})
+	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), Xhttp: xhttp, VerifiedBytes: atomic.LoadInt64(&verified), Failures: atomic.LoadInt64(&failures), Status: "complete"})
 }
 
 func main() {
 	var o options
 	flag.StringVar(&o.role, "role", "", "target or client")
-	flag.StringVar(&o.mode, "mode", "latency", "latency, down, up, duplex or slow")
+	flag.StringVar(&o.mode, "mode", "latency", "latency, down, up, duplex, equal or slow")
 	flag.StringVar(&o.listen, "listen", "127.0.0.1:0", "target listening address")
 	flag.StringVar(&o.proxy, "proxy", "", "SOCKS5 front")
 	flag.StringVar(&o.target, "target", "", "target endpoint")
 	flag.StringVar(&o.ready, "ready", "", "ready marker")
 	flag.StringVar(&o.window, "window", "", "QPC barrier file")
 	flag.StringVar(&o.output, "output", "", "result JSON")
+	flag.StringVar(&o.schedule, "schedule", "", "equal-load replay schedule JSON")
 	flag.IntVar(&o.connections, "connections", 1, "pre-established connections")
+	flag.IntVar(&o.streamsPerConnection, "streams-per-connection", 1, "XHTTP streams per physical H2 connection")
+	flag.IntVar(&o.totalStreams, "total-streams", 0, "expected total XHTTP streams (0 means connections * streams-per-connection)")
 	flag.IntVar(&o.requests, "requests", 100, "open-loop request count")
 	flag.IntVar(&o.rate, "rate", 100, "open-loop requests per second")
 	flag.IntVar(&o.payload, "payload", 4096, "request bytes")
 	flag.IntVar(&o.slowReadBytes, "slow-read-bytes", 1024, "slow-read bytes per second")
-	flag.StringVar(&o.transport, "transport", "socks", "socks or trojan-direct")
+	flag.StringVar(&o.transport, "transport", "socks", "socks, trojan-direct or xhttp-direct")
 	flag.IntVar(&o.sourceStart, "source-start", 0, "first exclusive TCP source port for direct churn")
 	flag.Parse()
 	if o.ready == "" || o.window == "" || o.output == "" || o.connections < 1 || o.requests < 1 || o.rate < 1 || o.payload < 1 || o.payload > blockSize || o.slowReadBytes < 1 {
 		fmt.Fprintln(os.Stderr, "invalid options")
 		os.Exit(2)
 	}
-	if o.transport != "socks" && o.transport != "trojan-direct" {
+	if o.transport != "socks" && o.transport != "trojan-direct" && o.transport != "xhttp-direct" {
 		fmt.Fprintln(os.Stderr, "invalid transport")
+		os.Exit(2)
+	}
+	if o.transport == "xhttp-direct" && (o.role != "client" || (o.mode != "down" && o.mode != "up") || o.streamsPerConnection < 1 || o.connections > 64 || o.streamsPerConnection > 64 || o.connections*o.streamsPerConnection > 256 || (o.totalStreams != 0 && o.totalStreams != o.connections*o.streamsPerConnection)) {
+		fmt.Fprintln(os.Stderr, "invalid XHTTP physical connection / stream plan")
 		os.Exit(2)
 	}
 	var err error

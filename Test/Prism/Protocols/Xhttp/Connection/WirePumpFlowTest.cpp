@@ -2,6 +2,7 @@
 #include <Prism/Protocols/Http2/Detail/Frame.hpp>
 #include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/CarrierStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -95,7 +96,8 @@ namespace
         std::vector<std::byte> Discard;
         (void)State->Session->Collect(Discard);
         State->Carrier = std::make_shared<RecordingCarrier>(Io.get_executor());
-        State->Wire = std::make_shared<H2::Detail::WirePump>(State->Carrier, State->Session,
+        State->Wire = std::make_shared<H2::Detail::WirePump>(
+            std::make_shared<Prism::Transport::CarrierStream>(State->Carrier), State->Session,
             H2::Detail::WirePump::FailureCallback{});
         State->Done = std::make_shared<Signal>(Io.get_executor(), 1);
         return State;
@@ -239,7 +241,8 @@ namespace
         const auto Stream = Session->OpenStream({{":method", "POST"}, {":path", "/"}}, false);
         ASSERT_TRUE(Stream);
         auto Carrier = std::make_shared<BlockingCarrier>(Io.get_executor());
-        auto Wire = std::make_shared<H2::Detail::WirePump>(Carrier, Session,
+        auto Wire = std::make_shared<H2::Detail::WirePump>(
+            std::make_shared<Prism::Transport::CarrierStream>(Carrier), Session,
             H2::Detail::WirePump::FailureCallback{});
         std::exception_ptr Exception;
         Net::co_spawn(Io, CheckCanceledDrain(Wire, Carrier, *Stream),

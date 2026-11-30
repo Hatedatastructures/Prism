@@ -79,6 +79,12 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         std::shared_ptr<Ss::Binding> Binding;
         std::shared_ptr<Prism::Contract::RawDatagramIngress> Gateway;
 
+        auto Consume(Prism::Contract::DatagramPacket Packet) -> void
+        {
+            std::array<Prism::Contract::DatagramPacket, 1> Packets{std::move(Packet)};
+            (void)Gateway->Consume(Packets);
+        }
+
         explicit Fixture(FixtureOptions Options = {})
         {
             Key.fill(0x32);
@@ -243,11 +249,13 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         std::atomic<bool> SendAborted{false};
         bool Scripted{false};
         bool HoldSend{false};
+        bool FailFirstSend{false};
         Udp::endpoint ResolveTo{Udp::v4(), 9U};
         Prism::Contract::DatagramSendResult SendResult{};
         std::deque<Prism::Contract::DatagramPacketResult> Replies;
         std::shared_ptr<Signal> Opened;
         std::shared_ptr<Signal> SendStarted;
+        std::shared_ptr<Signal> SendFailed;
         std::shared_ptr<Signal> Closed;
         std::shared_ptr<Signal> Drained;
 
@@ -257,6 +265,7 @@ namespace Prism::Testing::Shadowsocks2022Gateway
             const auto Executor = Context->Io.get_executor();
             Opened = std::make_shared<Signal>(Executor, 16U);
             SendStarted = std::make_shared<Signal>(Executor, 16U);
+            SendFailed = std::make_shared<Signal>(Executor, 1U);
             Closed = std::make_shared<Signal>(Executor, 16U);
             Drained = std::make_shared<Signal>(Executor, 16U);
         }
@@ -279,11 +288,16 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         [[nodiscard]] auto Send(Udp::endpoint Target, std::span<const std::uint8_t> Payload)
             -> Net::awaitable<Prism::Contract::DatagramSendResult> override
         {
-            ++State_->Sends;
+            const auto SendIndex = ++State_->Sends;
             Notify(State_->SendStarted);
             if (!State_->Scripted)
             {
                 co_return co_await Inner_->Send(std::move(Target), Payload);
+            }
+            if (State_->FailFirstSend && SendIndex == 1U)
+            {
+                Notify(State_->SendFailed);
+                co_return Prism::Contract::DatagramSendResult{0U, {Prism::Fault::Code::IoError}};
             }
             if (State_->HoldSend)
             {

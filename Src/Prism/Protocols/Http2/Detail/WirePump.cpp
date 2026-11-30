@@ -18,10 +18,10 @@
 namespace Prism::Http2::Detail
 {
     WirePump::WirePump(
-        Prism::SharedTransmission Carrier,
+        std::shared_ptr<Prism::Transport::IByteStream> Endpoint,
         SharedH2Session Session,
         FailureCallback OnFailure)
-        : Carrier_(std::move(Carrier)), Session_(std::move(Session)), OnFailure_(std::move(OnFailure))
+        : Endpoint_(std::move(Endpoint)), Session_(std::move(Session)), OnFailure_(std::move(OnFailure))
     {
         Batch_.reserve(FlushThreshold);
         Inflight_.reserve(FlushThreshold);
@@ -57,20 +57,9 @@ namespace Prism::Http2::Detail
         }
     }
 
-    auto WirePump::EnsurePlane() noexcept -> void
-    {
-        if (TakeoverTried_ || !Carrier_)
-        {
-            return;
-        }
-        TakeoverTried_ = true;
-        Takeover_ = Prism::Transport::Detail::TryTakeoverTlsDataPlane(*Carrier_);
-    }
-
     auto WirePump::Plane() noexcept -> Prism::Transport::IByteStream *
     {
-        EnsurePlane();
-        return Takeover_.Plane();
+        return Endpoint_.get();
     }
 
     auto WirePump::Close() noexcept -> void
@@ -429,15 +418,8 @@ namespace Prism::Http2::Detail
 
     auto WirePump::WriteWire(std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>
     {
-        if (auto *Plane = Takeover_.Plane())
-        {
-            co_return co_await Plane->WriteSome(Chunk);
-        }
-        if (Carrier_)
-        {
-            co_return co_await Carrier_->WriteSome(Chunk);
-        }
-        co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+        if (!Endpoint_) co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+        co_return co_await Endpoint_->WriteSome(Chunk);
     }
 
     auto WirePump::DrainControl() noexcept -> bool
@@ -456,7 +438,6 @@ namespace Prism::Http2::Detail
         {
             co_return WriteResult{};
         }
-        EnsurePlane();
         std::vector<std::byte> Pending;
         Pending.swap(ControlBatch_);
         std::size_t Offset = 0;
@@ -493,7 +474,6 @@ namespace Prism::Http2::Detail
         {
             co_return WriteResult{};
         }
-        EnsurePlane();
         std::size_t Offset = 0;
         Inflight_.clear();
         Inflight_.swap(Batch_);
@@ -739,22 +719,15 @@ namespace Prism::Http2::Detail
                 Prism::Fault::Failure Failure = Flushed ? Prism::Fault::Failure{} : Flushed.error();
                 if (Failure.Succeeded())
                 {
-                    if (auto *Plane = Takeover_.Plane())
+                    if (Endpoint_)
                     {
-                        const auto Shutdown = co_await Plane->ShutdownWrite();
+                        const auto Shutdown = co_await Endpoint_->ShutdownWrite();
                         if (!Shutdown)
                         {
                             Failure = Shutdown.error();
                         }
                     }
-                    else if (Carrier_)
-                    {
-                        const auto Shutdown = co_await Carrier_->WriteShutdown();
-                        if (!Shutdown)
-                        {
-                            Failure = Shutdown.error();
-                        }
-                    }
+                    else Failure = {Prism::Fault::Code::IoError};
                 }
                 if (Current->Done)
                 {

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace Prism::Boundary
@@ -90,6 +91,10 @@ namespace Prism::Boundary
         /** @brief 同步借用入口包；异步普通数据报消费前创建拥有型副本。 */
         auto Dispatch(const BoundaryPacketView& Packet,
             std::shared_ptr<const Prism::Contract::DatagramIngressSelection> Selection) -> void;
+
+        /** @brief 已有关联的同 owner 有序前缀；余下数据报由调用者重新分类。 */
+        [[nodiscard]] auto DispatchKnownBatch(std::span<const BoundaryPacketView> Packets,
+            const std::shared_ptr<const Prism::Contract::DatagramIngressSelection>& Selection) -> std::size_t;
 
         [[nodiscard]] auto Snapshot() const noexcept -> BoundarySnapshot;
 

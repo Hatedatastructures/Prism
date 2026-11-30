@@ -75,6 +75,7 @@ namespace Prism::Transport
          *          调用者仍须持有本载体到流及真实 I/O 全部退出。
          */
         [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
+        [[nodiscard]] auto DataPlaneLeaf() noexcept -> std::shared_ptr<Reliable> override;
         /**
          * @brief 为一次 TLS 操作取得叶 socket 活动 token；关闭已开始或活动耗尽时返回空。
          * @details token 必须覆盖整次 TLS 操作并在原 executor 上释放；最后一个 token 释放时，

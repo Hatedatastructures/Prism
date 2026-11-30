@@ -354,7 +354,13 @@ namespace
             }
             ClientEncrypted = std::make_shared<Prism::Transport::Encrypted>(
                 std::move(*Stream), Bytes);
-            ClientState = Trusttunnel::Detail::MakeHttp2ClientState(ClientEncrypted);
+            auto Endpoint = co_await Prism::Transport::Encrypted::Activate(ClientEncrypted);
+            if (!Endpoint)
+            {
+                Observation.ClientFailure = co_await Admission.Retire(Endpoint.error());
+                co_return nullptr;
+            }
+            ClientState = Trusttunnel::Detail::MakeHttp2ClientState(ClientEncrypted, std::move(*Endpoint));
             ClientEncryptedReceipt = ClientEncrypted;
             ClientStateReceipt = ClientState;
             const auto Tracked = Admission.Track(
@@ -458,7 +464,7 @@ namespace
             const auto EndStream = co_await State->Transport->ReadSome(EndStreamBuffer);
             Observation.ClientResponseEndStream =
                 EndStream.Bytes == 0U && EndStream.Failure.Code == Prism::Fault::Code::Eof;
-            const auto TlsCloseNotify = co_await ClientEncrypted->WriteShutdown();
+            const auto TlsCloseNotify = co_await State->Wire->ShutdownWrite();
             Observation.ClientTlsCloseNotify = static_cast<bool>(TlsCloseNotify);
             if (!TlsCloseNotify && Observation.ClientFailure.Succeeded())
                 Observation.ClientFailure = TlsCloseNotify.error();

@@ -16,8 +16,8 @@
 
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Protocols/Ws/Detail/Connection/DataPlaneLease.hpp>
 #include <Prism/Protocols/Ws/Detail/FrameWriteGate.hpp>
+#include <Prism/Transport/CarrierStream.hpp>
 #include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
@@ -51,6 +51,7 @@ namespace Prism::Ws::Detail
             if (NextLayer_)
             {
                 FrameWriter_ = std::make_shared<FrameWriteGate>(NextLayer_->Executor());
+                Plane_ = std::make_unique<Prism::Transport::CarrierStream>(NextLayer_);
             }
         }
 
@@ -85,6 +86,7 @@ namespace Prism::Ws::Detail
         [[nodiscard]] auto Release() -> SharedTransmission
         {
             MarkClosed(true);
+            Plane_.reset();
             return std::move(NextLayer_);
         }
 
@@ -130,25 +132,16 @@ namespace Prism::Ws::Detail
             return Client_;
         }
 
-        /**
-         * @brief 在连接 executor 串行域内惰性接管 TLS 同步数据面；失败或已尝试后保持空租约。
-         * @details 只在稳态借用入口调用一次；接管判定（engine strand、握手完成、链透明、
-         *          executor 一致）由 TryAcquireTlsDataPlane 集中完成，失败静默回退异步路径。
-         */
-        auto TryAttachDataPlane() noexcept -> void
-        {
-            if (PlaneTried_ || !NextLayer_)
-            {
-                return;
-            }
-            PlaneTried_ = true;
-            PlaneLease_ = TryAcquireTlsDataPlane(*NextLayer_);
-        }
-
-        /** @brief 返回已接管的数据面；未接管时为空。 */
+        /** @brief 返回连接构造时选定的数据面。 */
         [[nodiscard]] auto Plane() const noexcept -> Prism::Transport::IByteStream *
         {
-            return PlaneLease_.Plane();
+            return Plane_.get();
+        }
+
+        /** @brief 仅在握手结束且外层未开放前移交已激活的数据面。 */
+        auto AttachPlane(std::unique_ptr<Prism::Transport::IByteStream> Plane) noexcept -> void
+        {
+            Plane_ = std::move(Plane);
         }
 
         [[nodiscard]] auto IsHandshaken() const noexcept -> bool
@@ -205,8 +198,7 @@ namespace Prism::Ws::Detail
 
     private:
         SharedTransmission NextLayer_;
-        TlsDataPlaneLease PlaneLease_;
-        bool PlaneTried_{false};
+        std::unique_ptr<Prism::Transport::IByteStream> Plane_;
         std::shared_ptr<Prism::Memory::BytePool> Bytes_;
         std::string Accept_;
         bool Client_{false};

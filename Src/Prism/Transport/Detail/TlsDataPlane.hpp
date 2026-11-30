@@ -2,11 +2,16 @@
 #pragma once
 
 #include <Prism/Transport/IByteStream.hpp>
+#include <Prism/Transport/Activity/Io.hpp>
 #include <Prism/Transport/Reliable.hpp>
+#include <Prism/Transport/Detail/DirectTlsByteStream.hpp>
+#include <Prism/Transport/Detail/TlsInput.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ssl/detail/engine.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/use_awaitable.hpp>
 
 #include <array>
 #include <cstddef>
@@ -46,6 +51,8 @@ namespace Prism::Transport::Detail
         struct Input final
         {
             boost::asio::ssl::detail::engine& Engine;
+            std::shared_ptr<TlsStream> Owner;
+            std::shared_ptr<IoActivity> Activity;
             std::shared_ptr<Reliable> Leaf;
             std::span<const std::byte> PendingInput;
             boost::asio::any_io_executor Executor;
@@ -76,22 +83,30 @@ namespace Prism::Transport::Detail
         static constexpr std::size_t RecordOverheadAllowance{256U};
         static constexpr std::size_t ReadCapacity{4U * 16640U};
 
+        [[nodiscard]] auto ReadCore(std::span<std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteCore(std::span<const std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto ShutdownCore() -> boost::asio::awaitable<ControlResult>;
+        [[nodiscard]] auto ReserveOperation() -> std::expected<IoActivity::Operation, Fault::Failure>;
+
         /** @brief 同步把聚合缓冲完整写入叶 socket；仅在 would_block 时挂起等可写。 */
-        [[nodiscard]] auto FlushAggregate() -> boost::asio::awaitable<Prism::IoResult>;
+        template<typename Socket>
+        [[nodiscard]] auto FlushAggregateWith(Socket& SocketValue) -> boost::asio::awaitable<Prism::IoResult>;
         /** @brief 把 engine 密文输出 drain 进聚合缓冲；聚合满时先冲刷。返回冲刷错误（无错误为空）。 */
         [[nodiscard]] auto DrainEngineOutput() -> boost::asio::awaitable<Prism::IoResult>;
         /** @brief 同步非阻塞填充密文 staging；无数据返回 0 字节无错误。 */
         [[nodiscard]] auto FillInput() -> Prism::IoResult;
         /** @brief 挂起等叶 socket 可读后填充 staging。 */
         [[nodiscard]] auto WaitAndFillInput() -> boost::asio::awaitable<Prism::IoResult>;
-        /** @brief 首次实际 I/O 时惰性取得 direct operation token；成功后持有到数据面销毁。 */
-        [[nodiscard]] auto EnsureToken() -> bool;
+        /** @brief 读侧进入等待时归还无借用且无待交付数据的存储。 */
+        auto ReleaseIdleBuffers() noexcept -> void;
         /** @brief 按需申请或在空闲时扩大聚合存储；扩容失败时可继续使用已有容量。 */
         [[nodiscard]] auto EnsureAggregate(std::size_t Required) noexcept -> bool;
         /** @brief 返回当前尚未送入引擎的第一段连续密文。 */
         [[nodiscard]] auto StagedInput() const noexcept -> boost::asio::const_buffer;
 
         boost::asio::ssl::detail::engine& Engine_;
+        std::shared_ptr<TlsStream> Owner_;
+        std::shared_ptr<IoActivity> Activity_;
         std::shared_ptr<Reliable> Leaf_;
         boost::asio::any_io_executor Executor_;
         TlsInput* Diagnostics_{nullptr};
@@ -100,6 +115,9 @@ namespace Prism::Transport::Detail
         std::unique_ptr<std::byte[]> Aggregate_;
         std::size_t AggregateCapacity_{0};
         std::size_t AggregateUsed_{0};
+        /** @brief 已交付叶 socket 的聚合前缀，跨取消与后续冲刷保留。 */
+        std::size_t AggregateSent_{0};
+        std::size_t OutputUsers_{0};
         std::array<boost::asio::mutable_buffer, 2> Scratch_;
         std::size_t InputOffset_{0};
         std::size_t InputEnd_{0};
@@ -112,7 +130,59 @@ namespace Prism::Transport::Detail
         bool Failed_{false};
         /** @brief 冲刷串行化：同一时刻只允许一个协程执行 FlushAggregate 的索引变更与写循环。 */
         bool FlushActive_{false};
-        /** @brief direct operation token 最后销毁：close 全程等待数据面真实退出后才允许最终关闭。 */
-        std::shared_ptr<void> DirectToken_;
     };
+
+    template<typename Socket>
+    auto TlsDataPlane::FlushAggregateWith(Socket& SocketValue) -> boost::asio::awaitable<Prism::IoResult>
+    {
+        while (FlushActive_)
+        {
+            if (!DirectView_ || !DirectView_->IsDuplexValid())
+                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            boost::system::error_code Error;
+            co_await SocketValue.async_wait(boost::asio::socket_base::wait_write,
+                boost::asio::redirect_error(boost::asio::use_awaitable, Error));
+            if (Error)
+                co_return Prism::IoResult{0, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+        }
+        FlushActive_ = true;
+        struct FlushGuard final
+        {
+            bool& Active;
+            ~FlushGuard() { Active = false; }
+        } Guard{FlushActive_};
+        std::size_t Sent = 0;
+        while (AggregateSent_ < AggregateUsed_)
+        {
+            if (!DirectView_ || !DirectView_->IsDuplexValid())
+                co_return Prism::IoResult{Sent, {Prism::Fault::Code::Canceled}};
+            const auto Remaining = boost::asio::buffer(Aggregate_.get() + AggregateSent_,
+                AggregateUsed_ - AggregateSent_);
+            boost::system::error_code Error;
+            const auto Count = SocketValue.write_some(Remaining, Error);
+            if (Diagnostics_)
+                Diagnostics_->RecordSynchronousWrite(Remaining.size(), Error, Count);
+            if (!Error && Count != 0)
+            {
+                Sent += Count;
+                AggregateSent_ += Count;
+                continue;
+            }
+            if (!Error || Error == boost::asio::error::would_block || Error == boost::asio::error::try_again ||
+                Error == boost::asio::error::interrupted)
+            {
+                boost::system::error_code WaitError;
+                co_await SocketValue.async_wait(boost::asio::socket_base::wait_write,
+                    boost::asio::redirect_error(boost::asio::use_awaitable, WaitError));
+                if (WaitError)
+                    co_return Prism::IoResult{Sent,
+                        Prism::Fault::FromNative(static_cast<std::error_code>(WaitError))};
+                continue;
+            }
+            co_return Prism::IoResult{Sent, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+        }
+        AggregateUsed_ = 0;
+        AggregateSent_ = 0;
+        co_return Prism::IoResult{Sent, {}};
+    }
 } // namespace Prism::Transport::Detail

@@ -40,7 +40,7 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto MatchesExistingAssociation(
             Prism::Contract::DatagramView Packet) const -> bool override;
         /** @brief 接管包并在本 strand 注册在途任务；close 后直接拒绝，bad auth/replay 不触发 egress。 */
-        auto Consume(Prism::Contract::DatagramPacket Packet) -> void override;
+        [[nodiscard]] auto Consume(std::span<Prism::Contract::DatagramPacket> Packets) -> std::size_t override;
         /** @brief 任意线程封止，取消会话的 DNS、收发与等待，排空后释放账户与代次租约。 */
         auto Close() noexcept -> void override;
         /** @brief 暴露 GatewayState 的 closed+barrier 物理退休事实，不读取公开 Drain 错误。 */

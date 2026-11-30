@@ -14,10 +14,13 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -148,14 +151,19 @@ namespace
             return HasExistingAssociation_;
         }
 
-        auto Consume(Prism::Contract::DatagramPacket Packet) -> void override
+        auto Consume(std::span<Prism::Contract::DatagramPacket> Packets) -> std::size_t override
         {
-            if (Packet.GenerationUse)
+            const auto Accepted = (std::min)(Packets.size(), Limit);
+            for (auto& Packet : Packets.first(Accepted))
             {
-                ++NewAssociations;
-                return;
+                Sequences.push_back(Packet.Sequence);
+                Peers.push_back(Packet.Peer);
+                if (Packet.GenerationUse)
+                    ++NewAssociations;
+                else
+                    ++ExistingAssociations;
             }
-            ++ExistingAssociations;
+            return Accepted;
         }
 
         auto Close() noexcept -> void override
@@ -170,6 +178,9 @@ namespace
 
         std::size_t ExistingAssociations{0U};
         std::size_t NewAssociations{0U};
+        std::size_t Limit{(std::numeric_limits<std::size_t>::max)()};
+        std::vector<std::uint64_t> Sequences;
+        std::vector<boost::asio::ip::udp::endpoint> Peers;
 
     private:
         [[nodiscard]] auto MatchesCredential(Prism::Contract::DatagramView Packet) const noexcept -> bool
@@ -211,6 +222,98 @@ namespace
         return std::make_shared<const Prism::Contract::DatagramIngressSelection>(
             Prism::Contract::DatagramIngressSelection::Options{std::move(Generation), std::move(UseState),
                 std::move(Raw), std::move(Quic)});
+    }
+
+    TEST(BoundaryDispatcher, ExistingRawBatchStopsAtDifferentOwnerAndKeepsOrder)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{27U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto First = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        auto Second = std::make_shared<CredentialAssociationIngress>("b", "two", true);
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{27U}, UseState,
+                {{First, UseState}, {Second, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto One = MakeCredentialPacket("a|one|first");
+        auto Two = MakeCredentialPacket("a|one|second");
+        auto Three = MakeCredentialPacket("b|two|third");
+        One.Sequence = 1U;
+        Two.Sequence = 2U;
+        Three.Sequence = 3U;
+        const std::array<BoundaryPacketView, 3> Views{One, Two, Three};
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [](BoundaryPacket) {}});
+        EXPECT_EQ(Dispatcher.DispatchKnownBatch(Views, Selection), 2U);
+        EXPECT_EQ(First->ExistingAssociations, 2U);
+        EXPECT_EQ(First->Sequences, (std::vector<std::uint64_t>{1U, 2U}));
+        EXPECT_EQ(Second->ExistingAssociations, 0U);
+        Dispatcher.Dispatch(Three, Selection);
+        EXPECT_EQ(Second->ExistingAssociations, 1U);
+    }
+
+    TEST(BoundaryDispatcher, RawPartialBatchLeavesSuffixForOrderedRedispatch)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{28U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto Owner = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        Owner->Limit = 1U;
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{28U}, UseState,
+                {{Owner, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto First = MakeCredentialPacket("a|one|first");
+        auto Second = MakeCredentialPacket("a|one|second");
+        First.Sequence = 4U;
+        Second.Sequence = 5U;
+        Second.Peer = {boost::asio::ip::make_address_v6("::1"), 45124U};
+        const std::array<BoundaryPacketView, 2> Views{First, Second};
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [](BoundaryPacket) {}});
+        EXPECT_EQ(Dispatcher.DispatchKnownBatch(Views, Selection), 1U);
+        Dispatcher.Dispatch(Second, Selection);
+        EXPECT_EQ(Owner->Sequences, (std::vector<std::uint64_t>{4U, 5U}));
+        ASSERT_EQ(Owner->Peers.size(), 2U);
+        EXPECT_TRUE(Owner->Peers[0].address().is_v4());
+        EXPECT_TRUE(Owner->Peers[1].address().is_v6());
+    }
+
+    TEST(BoundaryDispatcher, RejectedSinglePacketFallsBackToNextMatchingOwner)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{29U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto First = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        auto Second = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        First->Limit = 0U;
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{29U}, UseState,
+                {{First, UseState}, {Second, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [](BoundaryPacket) {}});
+        Dispatcher.Dispatch(MakeCredentialPacket("a|one|first"), Selection);
+        EXPECT_EQ(First->ExistingAssociations, 0U);
+        EXPECT_EQ(Second->ExistingAssociations, 1U);
+    }
+
+    TEST(BoundaryDispatcher, PartialBatchReclassifiesSuffixAgainstChangedOwner)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{30U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto First = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        auto Second = std::make_shared<CredentialAssociationIngress>("a", "one", true);
+        First->Limit = 1U;
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{30U}, UseState,
+                {{First, UseState}, {Second, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto One = MakeCredentialPacket("a|one|first");
+        auto Two = MakeCredentialPacket("a|one|second");
+        One.Sequence = 1U;
+        Two.Sequence = 2U;
+        const std::array<BoundaryPacketView, 2> Views{One, Two};
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [](BoundaryPacket) {}});
+        ASSERT_EQ(Dispatcher.DispatchKnownBatch(Views, Selection), 1U);
+        First->Limit = 0U;
+        Dispatcher.Dispatch(Two, Selection);
+        EXPECT_EQ(First->Sequences, (std::vector<std::uint64_t>{1U}));
+        EXPECT_EQ(Second->Sequences, (std::vector<std::uint64_t>{2U}));
     }
 
     TEST(BoundaryDispatcher, KnownQuicOwnerPrecedesMatchingRawBinding)

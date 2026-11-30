@@ -39,7 +39,8 @@ namespace Prism::Contract
         [[nodiscard]] virtual auto MatchesExistingAssociation(DatagramView Packet) const -> bool = 0;
         /** @brief 是否仍有已建立的 association 应留在后续 generation 的路由快照中。 */
         [[nodiscard]] virtual auto HasActiveAssociations() const noexcept -> bool = 0;
-        virtual auto Consume(DatagramPacket Packet) -> void = 0;
+        /** @brief 按序接管已拥有包的前缀；返回后缀仍归调用者，调用者可重新分类。 */
+        [[nodiscard]] virtual auto Consume(std::span<DatagramPacket> Packets) -> std::size_t = 0;
         virtual auto Close() noexcept -> void = 0;
         /** @brief 等待协议拥有的任务实际退栈；失败保留首因与仍在途 owner。 */
         [[nodiscard]] virtual auto Drain()

@@ -158,6 +158,9 @@ namespace Prism::Boundary
         }
     };
 
+    /** @brief 每次监听读就绪最多一起移交的数据报数量。 */
+    inline constexpr std::size_t DatagramReceiveBatchLimit{16U};
+
     inline BoundaryPacket::operator BoundaryPacketView() const noexcept
     {
         return {Payload, Peer, Classification, Sequence};

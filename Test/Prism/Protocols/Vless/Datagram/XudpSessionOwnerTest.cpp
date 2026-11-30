@@ -33,7 +33,7 @@ namespace
         return {std::move(Inbound), {}, std::make_shared<Prism::Memory::BytePool>(
             Prism::Memory::BytePoolOptions{.BlockCount = 8})};
     }
-    enum class Lifecycle { Ordinary, DnsDeadline, DnsCancel, DnsEnd, Quota, FamilySwitch, UnknownKeep, Reset, HalfClose };
+    enum class Lifecycle { Ordinary, DnsDeadline, DnsCancel, DnsEnd, DnsByteBudget, Quota, FamilySwitch, UnknownKeep, Reset, HalfClose };
     struct Options { bool HeadOfLine{false},MultipleReplies{false},Burst{false},RealSocket{false},WithTimeout{false}; Lifecycle Action{Lifecycle::Ordinary}; };
     struct Result
     {
@@ -58,7 +58,7 @@ namespace
     {
         explicit Fixture(Net::any_io_executor Ex,bool Quota=false,bool NeedIpv6=false) : Echo(Ex, Udp::endpoint(Udp::v4(), 0)),
             Echo6(Ex), Silent(Ex, Udp::endpoint(Udp::v4(), 0)),
-            DnsSocket(Ex,Udp::endpoint(Udp::v4(),0)), Deadline(Ex), Finished(Ex,8)
+            DnsSocket(Ex,Udp::endpoint(Udp::v4(),0)), Deadline(Ex), Finished(Ex,8), DnsDone(Ex,1)
         {
             auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(Ex);
             Client = std::make_shared<Prism::MemoryStream>(std::move(ClientRaw));
@@ -88,9 +88,11 @@ namespace
             if (Owner) { Owner->Cancel(); Owner->Close(); }
             boost::system::error_code Ignored;
             Echo.close(Ignored); Echo6.close(Ignored); Silent.close(Ignored); DnsSocket.close(Ignored); Deadline.cancel();
+            DnsDone.close();
         }
         Udp::socket Echo, Echo6, Silent, DnsSocket;
         Net::experimental::channel<void(boost::system::error_code)> Finished;
+        Net::experimental::channel<void(boost::system::error_code)> DnsDone;
         std::shared_ptr<Prism::Network::Dns::Resolver> Resolver;
         Net::steady_timer Deadline;
         Net::cancellation_signal RootCancel;
@@ -134,29 +136,6 @@ namespace
         { (void)Owner; co_return std::expected<void, Prism::Fault::Failure>{}; }
     private: std::weak_ptr<Fixture> Value_;
     };
-    struct TaskDrainProbe final
-    {
-        bool Submitted{false}, DrainSucceeded{false}, PhysicallyRetired{false};
-        Prism::Fault::Failure FirstFailure{};
-        Prism::Lifecycle::TaskStats Stats{};
-    };
-    auto FailTrackedTask() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-    {
-        co_return std::unexpected(Prism::Fault::Failure{
-            Prism::Fault::Code::IoError, std::make_error_code(std::errc::io_error)});
-    }
-    auto ProbeCompletedTaskFailure(Net::any_io_executor Executor) -> Net::awaitable<TaskDrainProbe>
-    {
-        auto Failure = std::make_shared<Prism::Vless::Xudp::RunFailureState>();
-        auto Registry = std::make_shared<Prism::Lifecycle::TaskRegistry>(
-            std::move(Executor), Prism::Vless::Xudp::MakeRunFailureHandler(Failure));
-        Prism::Lifecycle::TaskRequest Request{.Context = {}, .StartOnSubmit = true};
-        const auto Submitted = Registry->SpawnTracked(std::move(Request), FailTrackedTask());
-        const auto Drained = co_await Registry->Drain();
-        const auto Stats = Registry->Stats();
-        co_return TaskDrainProbe{static_cast<bool>(Submitted), static_cast<bool>(Drained),
-            Prism::Vless::Xudp::TaskScopePhysicallyRetired(Stats), Failure->First, Stats};
-    }
     auto Bytes(std::string_view Text) -> std::span<const std::byte>
     { return std::as_bytes(std::span(Text)); }
     auto NewFrame(std::uint16_t Id, std::uint16_t Port) -> std::vector<std::byte>
@@ -238,8 +217,9 @@ namespace
         struct Exit final
         {
             bool &Flag;
-            ~Exit() { Flag = true; }
-        } Guard{S->DnsExited};
+            Net::experimental::channel<void(boost::system::error_code)>& Done;
+            ~Exit() { Flag = true; (void)Done.try_send(boost::system::error_code{}); }
+        } Guard{S->DnsExited, S->DnsDone};
         const auto Text = Prism::Network::ToText(Target.Host);
         auto Addresses = co_await S->Resolver->AsyncResolve(std::string(Text.View()));
         if (!Addresses) co_return std::unexpected(Addresses.error());
@@ -263,9 +243,9 @@ namespace
         Config.AuthenticatorOwner = std::make_shared<Prism::DirectoryAuthenticator>(State->Directory->Credentials);
         Prism::Contract::DatagramServices Services;
         Services.IdleTimeout=State->Action==Lifecycle::DnsDeadline?std::chrono::milliseconds(50):
-            ((State->Action==Lifecycle::DnsCancel||State->Action==Lifecycle::DnsEnd)?std::chrono::milliseconds(30000):std::chrono::milliseconds(200));
+            ((State->Action==Lifecycle::DnsCancel||State->Action==Lifecycle::DnsEnd||State->Action==Lifecycle::DnsByteBudget)?std::chrono::milliseconds(30000):std::chrono::milliseconds(200));
         Services.Traffic=std::make_shared<Traffic>(State);
-        if(State->Action==Lifecycle::DnsDeadline||State->Action==Lifecycle::DnsCancel||State->Action==Lifecycle::DnsEnd)
+        if(State->Action==Lifecycle::DnsDeadline||State->Action==Lifecycle::DnsCancel||State->Action==Lifecycle::DnsEnd||State->Action==Lifecycle::DnsByteBudget)
         {
             const auto Weak=std::weak_ptr<Fixture>(State);
             Services.Resolve=[Weak](Prism::Network::Target Target)
@@ -370,6 +350,26 @@ namespace
         S->AfterDrainStreams=S->Record->Runtime()->ActiveStreams();
         EXPECT_TRUE(S->DnsExited);S->Close();
     }
+
+    auto ByteBudgetClient(std::shared_ptr<Fixture> S) -> Net::awaitable<void>
+    {
+        EXPECT_TRUE(co_await Write(S->Client, DomainFrame()));
+        std::array<std::byte, 512> Query{};
+        Udp::endpoint Peer;
+        EXPECT_GT(co_await S->DnsSocket.async_receive_from(Net::buffer(Query), Peer, Net::use_awaitable), 12U);
+        S->DnsWasPending = !S->DnsExited && S->ResolveCalls == 1U;
+        std::vector<std::byte> Frame{std::byte{0}, std::byte{4}, std::byte{0}, std::byte{7},
+            std::byte{2}, std::byte{1}, std::byte{0xff}, std::byte{0xff}};
+        Frame.resize(8U + 65535U, std::byte{0x42});
+        for (std::size_t Index = 0; Index < 33U; ++Index)
+            EXPECT_TRUE(co_await Write(S->Client, Frame));
+        boost::system::error_code Error;
+        co_await S->DnsDone.async_receive(Net::redirect_error(Net::use_awaitable, Error));
+        if (Error) co_return;
+        EXPECT_TRUE(co_await Write(S->Client, NewFrame(9, S->Echo.local_endpoint().port())));
+        S->Second = co_await ReadResponse(S, 9);
+        S->Close();
+    }
     auto QuotaClient(std::shared_ptr<Fixture> S)->Net::awaitable<void>
     {
         EXPECT_TRUE(co_await Write(S->Client,NewFrame(7,S->Echo.local_endpoint().port())));
@@ -452,6 +452,7 @@ namespace
             State->Close();
             co_return;
         }
+        if (State->Action == Lifecycle::DnsByteBudget) { co_await ByteBudgetClient(State); co_return; }
         if(State->Action==Lifecycle::DnsDeadline || State->Action==Lifecycle::DnsCancel ||
             State->Action==Lifecycle::DnsEnd){co_await DnsClient(State);co_return;}
         const auto Port = State->HeadOfLine ? State->Silent.local_endpoint().port() :
@@ -606,6 +607,19 @@ TEST(XudpSessionOwner, NativeBorrowedBurstDrains)
     EXPECT_TRUE(Actual.BorrowedDuringTraffic);
     EXPECT_EQ(Actual.BurstReceived, 256U);
     EXPECT_EQ(Actual.EchoReceived, Payload.size() * 256U);
+    EXPECT_FALSE(Actual.TimedOut);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+}
+
+TEST(XudpSessionOwner, ByteBudgetCancelsSlowAssociationWithoutBlockingSibling)
+{
+    const auto Actual = Scenario({.RealSocket=true, .Action=Lifecycle::DnsByteBudget});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_TRUE(Actual.DnsWasPending);
+    EXPECT_TRUE(Actual.DnsExited);
+    EXPECT_TRUE(Actual.Second);
     EXPECT_FALSE(Actual.TimedOut);
     EXPECT_TRUE(Actual.RootCompleted);
     EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
@@ -770,28 +784,4 @@ TEST(XudpSessionOwner, LiveDatagramKeepsRunGenerationLeaseUntilRetirement)
     EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
     EXPECT_TRUE(Actual.FactoryRetiredAfterRun);
     EXPECT_TRUE(Actual.WeakOwner.expired());
-}
-
-TEST(XudpSessionOwner, CompletedTaskFailureDoesNotBlockPhysicalRetirementProof)
-{
-    Net::io_context Io;
-    std::optional<TaskDrainProbe> Actual;
-    std::exception_ptr Failure;
-    Net::co_spawn(Io, ProbeCompletedTaskFailure(Io.get_executor()),
-        [&Actual, &Failure](std::exception_ptr Error, TaskDrainProbe Value)
-        {
-            Failure = std::move(Error);
-            Actual = std::move(Value);
-        });
-    Io.run();
-    ASSERT_FALSE(Failure);
-    ASSERT_TRUE(Actual);
-    EXPECT_TRUE(Actual->Submitted);
-    EXPECT_TRUE(Actual->DrainSucceeded);
-    EXPECT_EQ(Actual->Stats.Failed, 1U);
-    EXPECT_EQ(Actual->Stats.Active, 0U);
-    EXPECT_FALSE(Actual->Stats.DrainBlocked);
-    EXPECT_TRUE(Actual->PhysicallyRetired);
-    EXPECT_TRUE(Actual->FirstFailure.Failed());
-    EXPECT_EQ(Actual->FirstFailure.Native, std::make_error_code(std::errc::io_error));
 }

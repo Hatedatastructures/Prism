@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include <Prism/Protocols/Vmess/AuthKdf.hpp>
+#include <Prism/Foundation/Error.hpp>
 
 namespace Prism::Vmess
 {
@@ -68,5 +69,9 @@ namespace Prism::Vmess
                                             std::int64_t TimeSec,
                                             std::span<const std::uint8_t, 4> RandomBytes)
         -> std::array<std::uint8_t, 16>;
+
+    /** @brief 接入时复核 AuthID 的认证与当前时间窗口。 */
+    [[nodiscard]] auto ValidateAuthId(std::span<const std::uint8_t, 16> CmdKey,
+        std::span<const std::uint8_t, 16> AuthId) -> Error;
 
 } // namespace Prism::Vmess

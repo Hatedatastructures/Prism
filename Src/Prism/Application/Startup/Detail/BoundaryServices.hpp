@@ -464,6 +464,18 @@ namespace Prism::Application::BoundaryStartup
                 : std::shared_ptr<const Prism::Contract::DatagramIngressSelection>{};
             Dispatcher->Dispatch(Packet, Selection);
         }
+
+        [[nodiscard]] auto Batch(std::span<const Prism::Boundary::BoundaryPacketView> Packets) const
+            -> std::size_t
+        {
+            const auto StateValue = State.lock();
+            if (!StateValue)
+                return 0U;
+            const auto Generation = StateValue->ActiveGenerationSnapshot();
+            const auto Selection = Generation ? Generation->Services.DatagramSelection
+                : std::shared_ptr<const Prism::Contract::DatagramIngressSelection>{};
+            return Dispatcher->DispatchKnownBatch(Packets, Selection);
+        }
     };
 
     [[nodiscard]] inline auto StartDatagramListener(const std::shared_ptr<Application::RuntimeState>& State,
@@ -489,7 +501,9 @@ namespace Prism::Application::BoundaryStartup
         };
         Net::co_spawn(State->Io.get_executor(),
             State->DatagramListener->Start(Prism::Boundary::DatagramListener::StartRequest{Endpoint,
-                State->DatagramClassifier, Handler, OnError}),
+                State->DatagramClassifier, Handler, OnError,
+                [Handler](std::span<const Prism::Boundary::BoundaryPacketView> Packets)
+                { return Handler.Batch(Packets); }}),
             [&Result](std::exception_ptr Failure, Prism::Boundary::DatagramStartResult Started)
             {
                 Result.Failure = std::move(Failure);

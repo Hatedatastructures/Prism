@@ -73,6 +73,8 @@ namespace Prism::Transport::Detail
             /** @brief 原域回收的独立分配材料，不借用用户erased handler的raw impl代理。 */
             std::allocator<std::byte> CleanupMemory;
             std::atomic<bool> Blocked{false}, Unrecoverable{false};
+            std::atomic<std::uint8_t> TransferState{0};
+            std::atomic<bool> CloseRequested{false};
             std::atomic<std::size_t> KnownControlFailures{0}, KnownCloseControlFailures{0};
             std::atomic<std::size_t> ControlRetriesInFlight{0};
             std::atomic<bool> CloseAccepted{false}, CloseDelivered{false};
@@ -130,6 +132,8 @@ namespace Prism::Transport::Detail
             ~Operation();
             /** @brief 只能在真实用户completion返回后标记，handler成员随后销毁才发送通知。 */
             auto Returned() noexcept -> void;
+            /** @brief 请求在原域的后续 turn 退休，确保当前 completion 栈已经退出。 */
+            auto DeferRetirement() noexcept -> void;
             /** @brief handler丢弃时连同其buffer/frame拥有保存在预建槽，不先析构再标失败。 */
             auto RetainHandler(IoCompletion Handler) noexcept -> void;
             /** @brief 把逐操作子活动挂到本预约；本预约真实退役时释放并继续阻塞 drain。 */
@@ -140,6 +144,7 @@ namespace Prism::Transport::Detail
             std::shared_ptr<State> Owner_;
             std::size_t Index_;
             bool Returned_{false};
+            bool Deferred_{false};
         };
         explicit IoActivity(boost::asio::any_io_executor Executor,
             RetirementPolicy Policy = RetirementPolicy::CloseReceiptRequired);
@@ -172,6 +177,14 @@ namespace Prism::Transport::Detail
         /** @brief 所有原域控制、数据预约和槽位真实归还后的独立关闭回执。 */
         [[nodiscard]] auto IsRetired() const noexcept -> bool override;
         auto Seal() noexcept -> void override;
+        /** @brief 移交只停止普通准入，仍允许唯一最终关闭预约。 */
+        [[nodiscard]] auto SealForTransfer() noexcept -> bool;
+        /** @brief 与最终关闭请求竞争，成功后移交不可撤回。 */
+        [[nodiscard]] auto CommitTransfer() noexcept -> bool;
+        [[nodiscard]] auto IsTransferSealed() const noexcept -> bool;
+        /** @brief 等待已接纳操作真实退栈，不封止最终关闭预约。 */
+        [[nodiscard]] auto DrainForTransfer()
+            -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>;
         [[nodiscard]] auto Executor() const -> boost::asio::any_io_executor override;
         [[nodiscard]] auto Drain() -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> override;
     private:

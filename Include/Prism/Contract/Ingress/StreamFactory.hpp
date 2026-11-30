@@ -12,6 +12,11 @@
 
 namespace Prism::Contract
 {
+    /** @brief 候选交接的单连接只读状态，以动态类型限制协议消费。 */
+    struct PreparedIngress
+    {
+        virtual ~PreparedIngress() = default;
+    };
     /**
      * @struct StreamAcceptInput
      * @brief 协议接入的唯一 owning 输入。
@@ -25,6 +30,7 @@ namespace Prism::Contract
         RequestMetadata Metadata{};
         std::shared_ptr<Prism::Memory::BytePool> Bytes{};
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUseState;
+        std::shared_ptr<const PreparedIngress> PreparedState{};
     };
 
     /**

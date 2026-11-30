@@ -2,10 +2,11 @@
 #pragma once
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Protocols/Anytls/Frame.hpp>
-#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
+#include <Prism/Transport/Encrypted.hpp>
 #include <Prism/Transport/IByteStream.hpp>
 
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -245,13 +246,13 @@ namespace Prism::Anytls::Detail
         /** @brief frame reader 借用的同步数据面；未接管 TLS 时为空。 */
         [[nodiscard]] auto Plane() noexcept -> Prism::Transport::IByteStream*
         {
-            return Takeover_.Plane();
+            return Plane_.get();
         }
 
         /** @brief 在 task tree 排空后、carrier drain 前归还数据面驱动权并释放直连 token。 */
         auto ReleasePlane() noexcept -> void
         {
-            Takeover_.Reset();
+            Plane_.reset();
         }
 
     private:
@@ -293,33 +294,29 @@ namespace Prism::Anytls::Detail
                 FirstFailure_ = Failure;
         }
 
-        /**
-         * @brief 惰性接管 TLS 稳态数据面；失败或非 TLS 链保持回退异步路径。
-         * @details 接管后 frame reader 必须经 Plane() 同步读，旧 ReadRelay/WriteRelay 已封止。
-         */
     public:
-        /** @brief 在帧循环启动前于 engine strand 上执行一次接管尝试；失败回退异步路径。 */
-        auto EnsurePlane() noexcept -> void
+        /** @brief 在帧循环启动前激活所选 TLS，失败由根连接退休。 */
+        [[nodiscard]] auto EnsurePlane() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            if (TakeoverTried_ || !Stream_)
-            {
-                return;
-            }
-            TakeoverTried_ = true;
-            // Conn 的直接流判定保留认证状态与粘滞读终态；失败时不能绕过它。
-            if (!Fast_)
-                return;
-            Takeover_ = Prism::Transport::Detail::TryTakeoverTlsDataPlane(*Stream_);
+            if (!Stream_ || !Fast_) co_return std::expected<void, Prism::Fault::Failure>{};
+            auto* Next = Stream_->NextLayer();
+            auto* Tls = dynamic_cast<Prism::Transport::Encrypted*>(Next);
+            if (!Tls) co_return std::expected<void, Prism::Fault::Failure>{};
+            auto Owner = std::static_pointer_cast<Prism::Transport::Encrypted>(Tls->shared_from_this());
+            Fast_.reset();
+            auto Result = co_await Prism::Transport::Encrypted::Activate(std::move(Owner));
+            if (!Result) co_return std::unexpected(Result.error());
+            Plane_ = std::move(*Result);
+            co_return std::expected<void, Prism::Fault::Failure>{};
         }
-
     private:
         /** @brief 冲刷批次到 plane 或回退载体；批次内帧严格保序。 */
         [[nodiscard]] static auto WriteWire(const std::shared_ptr<FrameWriter>& Owner,
             std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>
         {
-            if (auto* Plane = Owner->Takeover_.Plane())
+            if (auto* Plane = Owner->Plane_.get())
             {
-                co_return co_await Plane->WriteSome(Chunk);
+                co_return co_await Net::co_spawn(Plane->Executor(), Plane->WriteSome(Chunk), Net::use_awaitable);
             }
             if (Owner->Fast_)
             {
@@ -400,8 +397,7 @@ namespace Prism::Anytls::Detail
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks_;
         Prism::Lifecycle::TaskIdentity Identity_;
         Prism::Fault::Failure FirstFailure_;
-        Prism::Transport::Detail::TlsDataPlaneTakeover Takeover_;
-        bool TakeoverTried_{false};
+        std::shared_ptr<Prism::Transport::IByteStream> Plane_;
         std::vector<std::byte> Batch_;
         std::vector<std::byte> Inflight_;
         bool Closed_{false};

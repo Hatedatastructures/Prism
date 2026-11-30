@@ -1,10 +1,12 @@
-/** @file TlsTakeoverTest.cpp @brief TLS 数据面租约移动赋值的释放顺序。 */
+/** @file TlsTakeoverTest.cpp @brief TLS 单向数据面激活与排他契约。 */
+#include "TlsActivationTestSupport.hpp"
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/Connector.hpp>
 #include <Prism/Transport/ConnectionLifetime.hpp>
-#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
 #include <Prism/Transport/Encrypted.hpp>
+#include <Prism/Transport/EstablishedActivation.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
+#include <Prism/Transport/Preview.hpp>
 #include <Prism/Transport/RelaySession.hpp>
 #include <Prism/Transport/TcpStream.hpp>
 #include <Prism/Transport/TlsStream.hpp>
@@ -32,56 +34,6 @@ namespace
 {
     namespace Net = boost::asio;
 
-    class LifetimePlane final : public Prism::Transport::IByteStream
-    {
-    public:
-        LifetimePlane(Net::any_io_executor Executor, std::weak_ptr<Prism::Transport::TlsStream> Stream,
-            bool& StreamAlive) : Executor_(std::move(Executor)), Stream_(std::move(Stream)), Alive_(StreamAlive)
-        {
-        }
-        ~LifetimePlane() override { Alive_ = !Stream_.expired(); }
-        [[nodiscard]] auto ReadSome(std::span<std::byte>)
-            -> Net::awaitable<Prism::IoResult> override
-        {
-            co_return Prism::IoResult{};
-        }
-        [[nodiscard]] auto WriteSome(std::span<const std::byte>)
-            -> Net::awaitable<Prism::IoResult> override
-        {
-            co_return Prism::IoResult{};
-        }
-        [[nodiscard]] auto ShutdownWrite()
-            -> Net::awaitable<ControlResult> override
-        {
-            co_return ControlResult{};
-        }
-        [[nodiscard]] auto Executor() const
-            -> Net::any_io_executor override
-        {
-            return Executor_;
-        }
-
-    private:
-        Net::any_io_executor Executor_;
-        std::weak_ptr<Prism::Transport::TlsStream> Stream_;
-        bool& Alive_;
-    };
-}
-
-TEST(TlsDataPlaneTakeover, MoveAssignmentRetiresPlaneBeforeTlsOwner)
-{
-    Net::io_context Io;
-    Net::ssl::context Context(Net::ssl::context::tls);
-    auto [Client, Server] = Prism::MakeMemoryPair(Io.get_executor());
-    auto Carrier = std::make_shared<Prism::MemoryStream>(std::move(Server));
-    auto Stream = std::make_shared<Prism::Transport::TlsStream>(Prism::Transport::Connector(Carrier), Context);
-    std::weak_ptr<Prism::Transport::TlsStream> Weak = Stream;
-    bool StreamAliveAtPlaneDestruction = false;
-    auto Plane = std::make_unique<LifetimePlane>(Io.get_executor(), Weak, StreamAliveAtPlaneDestruction);
-    Prism::Transport::Detail::TlsDataPlaneTakeover Lease(std::move(Stream), std::move(Plane));
-    Lease = Prism::Transport::Detail::TlsDataPlaneTakeover{};
-    EXPECT_TRUE(StreamAliveAtPlaneDestruction);
-    EXPECT_TRUE(Weak.expired());
 }
 
 #include <Prism/Transport/Reliable.hpp>
@@ -180,20 +132,17 @@ namespace
             EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Result));
         });
         EXPECT_FALSE(Fixture->Server_->IsIdle());
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->ServerLeaf_, Fixture->Executor_);
-        EXPECT_FALSE(Plane) << "an in-flight TLS read must prevent takeover";
-        if (Plane)
-        {
-            Plane.reset();
-            Fixture->Server_->ReleaseDataPlane();
-        }
         const std::array<std::byte, 1> Payload{std::byte{0x5a}};
-        const auto Sent = co_await Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable);
+        auto [Plane, Sent] = co_await (
+            Prism::Transport::Detail::TlsActivationTestAccess::Activate(Fixture->Server_, Fixture->ServerLeaf_) &&
+            Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable));
+        EXPECT_TRUE(Plane) << "activation must wait for the in-flight read to retire";
         const auto Result = co_await Done.async_receive(Net::use_awaitable);
         EXPECT_EQ(Sent, 1U);
         EXPECT_EQ(Result.Bytes, 1U);
         EXPECT_FALSE(Result.Failure.Failed());
         EXPECT_EQ(Received, Payload);
+        Plane.reset();
         co_await Fixture->Close();
     }
 
@@ -201,13 +150,16 @@ namespace
     {
         co_await Fixture->Handshake();
         const bool WasNonBlocking = Fixture->ServerLeaf_->NativeSocket().non_blocking();
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->ServerLeaf_, Fixture->Executor_);
-        EXPECT_TRUE(Plane);
-        if (!Plane)
+        auto Pool = std::make_shared<Prism::Memory::BytePool>();
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(Fixture->Server_, Pool);
+        auto Activated = co_await Prism::Transport::Encrypted::Activate(Encrypted);
+        EXPECT_TRUE(Activated);
+        if (!Activated)
         {
             co_await Fixture->Close();
             co_return;
         }
+        auto Plane = std::move(*Activated);
         EXPECT_TRUE(Fixture->ServerLeaf_->NativeSocket().non_blocking());
         ResultChannel Done(Fixture->Executor_, 1);
         const std::array<std::byte, 1> Payload{std::byte{0x5a}};
@@ -218,15 +170,13 @@ namespace
         EXPECT_EQ(Result.Bytes, 0U);
         EXPECT_EQ(Result.Failure.Code, Prism::Fault::Code::Canceled);
         Plane.reset();
-        Fixture->Server_->ReleaseDataPlane();
         EXPECT_EQ(Fixture->ServerLeaf_->NativeSocket().non_blocking(), WasNonBlocking);
-        std::array<std::byte, 1> Received{};
-        const auto [Sent, Read] = co_await (
-            Fixture->Server_->async_write_some(Net::buffer(Payload), Net::use_awaitable) &&
-            Fixture->Client_->async_read_some(Net::buffer(Received), Net::use_awaitable));
-        EXPECT_EQ(Sent, 1U);
-        EXPECT_EQ(Read, 1U);
-        EXPECT_EQ(Received, Payload);
+        Fixture->Server_->WriteSome(Payload, [&Done](Prism::IoResult Value) {
+            EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Value));
+        });
+        const auto Rejected = co_await Done.async_receive(Net::use_awaitable);
+        EXPECT_EQ(Rejected.Bytes, 0U);
+        EXPECT_EQ(Rejected.Failure.Code, Prism::Fault::Code::Canceled);
         co_await Fixture->Close();
     }
 
@@ -241,41 +191,25 @@ namespace
                 EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Result));
             });
         co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->ServerLeaf_, Fixture->Executor_);
-        EXPECT_FALSE(Plane) << "an in-flight relay read must prevent takeover";
-        if (Plane)
-        {
-            Plane.reset();
-            Fixture->Server_->ReleaseDataPlane();
-        }
         const std::array<std::byte, 1> Payload{std::byte{0x73}};
-        const auto Sent = co_await Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable);
+        auto [Plane, Sent] = co_await (
+            Prism::Transport::Detail::TlsActivationTestAccess::Activate(Fixture->Server_, Fixture->ServerLeaf_) &&
+            Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable));
+        EXPECT_TRUE(Plane) << "activation must wait for the in-flight relay read to retire";
         const auto Result = co_await Done.async_receive(Net::use_awaitable);
         EXPECT_EQ(Sent, 1U);
         EXPECT_EQ(Result.Bytes, 1U);
         EXPECT_FALSE(Result.Failure.Failed());
         EXPECT_EQ(Received, Payload);
-        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        auto AfterDrain = Fixture->Server_->AcquireDataPlane(Fixture->ServerLeaf_, Fixture->Executor_);
-        EXPECT_TRUE(AfterDrain);
-        if (AfterDrain)
-        {
-            AfterDrain.reset();
-            Fixture->Server_->ReleaseDataPlane();
-        }
+        Plane.reset();
         co_await Fixture->Close();
     }
 
     auto CheckUnrelatedLeaf(std::shared_ptr<TakeoverFixture> Fixture) -> Net::awaitable<void>
     {
         co_await Fixture->Handshake();
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->ClientLeaf_, Fixture->Executor_);
+        auto Plane = co_await Prism::Transport::Detail::TlsActivationTestAccess::Activate(Fixture->Server_, Fixture->ClientLeaf_);
         EXPECT_FALSE(Plane) << "takeover must use the leaf actually owned by the TLS connector";
-        if (Plane)
-        {
-            Plane.reset();
-            Fixture->Server_->ReleaseDataPlane();
-        }
         co_await Fixture->Close();
     }
 
@@ -283,18 +217,10 @@ namespace
     {
         co_await Fixture->Handshake();
         co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        const auto Executor = Fixture->Server_->get_executor();
-        EXPECT_EQ(Executor, Fixture->Executor_);
         EXPECT_TRUE(Fixture->Server_->IsIdle());
-        const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>();
-        EXPECT_TRUE(Strand && Strand->running_in_this_thread());
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->ServerLeaf_, Fixture->Executor_);
+        auto Plane = co_await Prism::Transport::Detail::TlsActivationTestAccess::Activate(
+            Fixture->Server_, Fixture->ServerLeaf_);
         EXPECT_FALSE(Plane) << "takeover must not bypass an opaque TLS carrier";
-        if (Plane)
-        {
-            Plane.reset();
-            Fixture->Server_->ReleaseDataPlane();
-        }
         co_await Fixture->Close();
     }
 
@@ -322,7 +248,7 @@ namespace
     }
 }
 
-TEST(TlsDataPlaneTakeover, RejectsInFlightFacadeRead)
+TEST(TlsDataPlaneTakeover, WaitsForInFlightFacadeRead)
 {
     RunTakeoverScenario(1);
 }
@@ -332,7 +258,7 @@ TEST(TlsDataPlaneTakeover, RejectsFacadeWriteWhilePlaneOwnsEngine)
     RunTakeoverScenario(0);
 }
 
-TEST(TlsDataPlaneTakeover, RejectsInFlightRelayRead)
+TEST(TlsDataPlaneTakeover, WaitsForInFlightRelayRead)
 {
     RunTakeoverScenario(2);
 }
@@ -349,6 +275,76 @@ TEST(TlsDataPlaneTakeover, RejectsOpaqueCarrier)
 
 namespace
 {
+    auto CheckEstablishedPrefix(std::shared_ptr<TakeoverFixture> Fixture) -> Net::awaitable<void>
+    {
+        co_await Fixture->Handshake();
+        auto Pool = std::make_shared<Prism::Memory::BytePool>();
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(Fixture->Server_, Pool);
+        const std::array Prefix{std::byte{0x41}, std::byte{0x42}};
+        auto Root = Prism::Transport::PreviewTransport::Create(Encrypted, {Prefix, Pool, {}});
+        if (!Root) throw std::runtime_error("preview creation failed");
+        auto Selected = co_await Prism::Transport::EstablishedActivation::Select(*Root);
+        if (!Selected) throw std::runtime_error("activation failed");
+        auto Plane = std::move(*Selected);
+        std::array<std::byte, 2> ReadPrefix{};
+        const auto First = co_await Plane->ReadSome(ReadPrefix);
+        EXPECT_EQ(First.Bytes, Prefix.size());
+        EXPECT_EQ(ReadPrefix, Prefix);
+        const std::array Payload{std::byte{0x59}};
+        std::array<std::byte, 1> Received{};
+        const auto [Sent, Read] = co_await (
+            Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable) &&
+            Plane->ReadSome(Received));
+        EXPECT_EQ(Sent, Payload.size());
+        EXPECT_EQ(Read.Bytes, Payload.size());
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Received, Payload);
+        Plane.reset();
+        const auto ServerClose = co_await Prism::Testing::CloseFixture(*Root);
+        const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
+        Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
+        Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
+        EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
+    }
+
+    auto CheckSealedActivation(std::shared_ptr<TakeoverFixture> Fixture) -> Net::awaitable<void>
+    {
+        co_await Fixture->Handshake();
+        auto Pool = std::make_shared<Prism::Memory::BytePool>();
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(Fixture->Server_, Pool);
+        auto Ticket = Fixture->Server_->TakeHandshaken();
+        EXPECT_TRUE(Ticket);
+        if (!Ticket) co_return;
+        EXPECT_FALSE(Fixture->Server_->TakeHandshaken());
+        auto Activated = co_await Encrypted->ActivateDataPlane(std::move(*Ticket), Fixture->ServerLeaf_);
+        EXPECT_TRUE(Activated);
+        if (!Activated) co_return;
+        EXPECT_FALSE(Encrypted->ReleaseStream());
+        auto Plane = std::move(*Activated);
+        const std::array<std::byte, 1> Payload{std::byte{0x62}};
+        std::array<std::byte, 1> Received{};
+        const auto [Sent, Read] = co_await (
+            Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable) &&
+            Plane->ReadSome(Received));
+        EXPECT_EQ(Sent, 1U);
+        EXPECT_EQ(Read.Bytes, 1U);
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Received, Payload);
+        Plane.reset();
+        EXPECT_FALSE(Fixture->Server_->TakeHandshaken());
+        ResultChannel Done(Fixture->Executor_, 1);
+        Encrypted->WriteSome(Payload, [&Done](Prism::IoResult Value) {
+            EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Value));
+        });
+        const auto Rejected = co_await Done.async_receive(Net::use_awaitable);
+        EXPECT_EQ(Rejected.Failure.Code, Prism::Fault::Code::Canceled);
+        const auto ServerClose = co_await Prism::Testing::CloseFixture(Encrypted);
+        const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
+        Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
+        Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
+        EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
+    }
+
     auto CheckRelaySessionTakeover(std::shared_ptr<TakeoverFixture> Fixture) -> Net::awaitable<void>
     {
         co_await Fixture->Handshake();
@@ -356,6 +352,7 @@ namespace
         auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(Fixture->Server_, Pool);
         auto Session = co_await Prism::Transport::RelaySession::Open(Encrypted, Fixture->Executor_);
         if (!Session) throw std::runtime_error("relay session open failed");
+        if (!(co_await Session->ActivateTls())) throw std::runtime_error("TLS activation failed");
         auto Lifetime = std::make_shared<Prism::Transport::ConnectionLifetime>(Fixture->Executor_);
         if (!Session->PrepareStream(Lifetime)) throw std::runtime_error("relay prepare failed");
         auto Result = Session->CommitStream();
@@ -402,25 +399,54 @@ namespace
         auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(Fixture->Server_, Pool);
         auto Session = co_await Prism::Transport::RelaySession::Open(Encrypted, Fixture->Executor_);
         if (!Session) throw std::runtime_error("relay session open failed");
+        if (!(co_await Session->ActivateTls())) throw std::runtime_error("TLS activation failed");
         auto Lifetime = std::make_shared<Prism::Transport::ConnectionLifetime>(Fixture->Executor_);
         if (!Session->PrepareStream(Lifetime)) throw std::runtime_error("relay prepare failed");
-        EXPECT_TRUE(Session->Finish().has_value());
+        EXPECT_TRUE((co_await Session->AbortUncommitted()).has_value());
         Session.reset();
 
         const std::array<std::byte, 1> Payload{std::byte{0x47}};
-        std::array<std::byte, 1> Received{};
-        const auto [Sent, Read] = co_await (
-            Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable) &&
-            Fixture->Server_->async_read_some(Net::buffer(Received), Net::use_awaitable));
-        EXPECT_EQ(Sent, 1U);
-        EXPECT_EQ(Read, 1U);
-        EXPECT_EQ(Received, Payload);
+        ResultChannel Done(Fixture->Executor_, 1);
+        Fixture->Server_->WriteSome(Payload, [&Done](Prism::IoResult Value) {
+            EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Value));
+        });
+        const auto Rejected = co_await Done.async_receive(Net::use_awaitable);
+        EXPECT_EQ(Rejected.Bytes, 0U);
+        EXPECT_EQ(Rejected.Failure.Code, Prism::Fault::Code::Canceled);
         const auto ServerClose = co_await Prism::Testing::CloseFixture(Encrypted);
         const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
         Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
         Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
         EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
     }
+}
+
+TEST(TlsDataPlaneTakeover, EstablishedActivationPreservesPrefixBeforeTlsPayload)
+{
+    Net::io_context Context;
+    Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
+    auto Fixture = std::make_shared<TakeoverFixture>(Executor, false);
+    std::exception_ptr Error;
+    bool Done = false;
+    Net::co_spawn(Executor, CheckEstablishedPrefix(Fixture),
+        [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
+    Context.run();
+    EXPECT_TRUE(Done);
+    if (Error) std::rethrow_exception(Error);
+}
+
+TEST(TlsDataPlaneTakeover, SealedActivationConsumesHandshakeAndNeverReopensFacade)
+{
+    Net::io_context Context;
+    Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
+    auto Fixture = std::make_shared<TakeoverFixture>(Executor, false);
+    std::exception_ptr Error;
+    bool Done = false;
+    Net::co_spawn(Executor, CheckSealedActivation(Fixture),
+        [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
+    Context.run();
+    EXPECT_TRUE(Done);
+    if (Error) std::rethrow_exception(Error);
 }
 
 TEST(TlsDataPlaneTakeover, RelaySessionUsesExclusiveTlsDataPlane)
@@ -437,7 +463,7 @@ TEST(TlsDataPlaneTakeover, RelaySessionUsesExclusiveTlsDataPlane)
     if (Error) std::rethrow_exception(Error);
 }
 
-TEST(TlsDataPlaneTakeover, UncommittedRelaySessionRestoresTlsFacade)
+TEST(TlsDataPlaneTakeover, UncommittedRelaySessionKeepsTlsFacadeSealed)
 {
     Net::io_context Context;
     Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
@@ -599,7 +625,7 @@ namespace
         co_await Fixture->Server_->async_handshake(Net::ssl::stream_base::server, Net::use_awaitable);
         EXPECT_TRUE(co_await HandshakeDone.async_receive(Net::use_awaitable));
         co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        auto Plane = Fixture->Server_->AcquireDataPlane(Fixture->Leaf_, Fixture->Executor_);
+        auto Plane = co_await Prism::Transport::Detail::TlsActivationTestAccess::Activate(Fixture->Server_, Fixture->Leaf_);
         EXPECT_TRUE(Plane) << "consumed preview should retain the TLS fast path";
         if (Plane)
         {
@@ -649,7 +675,6 @@ namespace
             EXPECT_EQ(ClosedWrite.Bytes, 0U);
             EXPECT_EQ(ClosedWrite.Failure.Code, Prism::Fault::Code::Canceled);
             Plane.reset();
-            Fixture->Server_->ReleaseDataPlane();
         }
         const auto ServerClose = co_await Prism::Testing::CloseFixture(Fixture->Preview_);
         const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);

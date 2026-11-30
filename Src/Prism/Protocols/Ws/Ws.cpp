@@ -6,6 +6,7 @@
 #include <Prism/Protocols/Ws/Detail/FrameWriteGate.hpp>
 #include <Prism/Protocols/Ws/Detail/StreamOwner.hpp>
 #include <Prism/Transport/ActivityGroupFactory.hpp>
+#include <Prism/Transport/Encrypted.hpp>
 
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 
@@ -13,9 +14,12 @@
 #include <boost/asio/co_composed.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
+#include <boost/asio/use_awaitable.hpp>
 
 #include <atomic>
 #include <memory>
+#include <new>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <tuple>
@@ -26,6 +30,21 @@ namespace Prism::Ws
 {
     namespace
     {
+        struct SelectedCarrier final
+        {
+            SharedTransmission Root;
+            std::optional<TlsCarrier> Tls;
+        };
+
+        [[nodiscard]] auto SelectCarrier(Carrier Value) -> SelectedCarrier
+        {
+            if (auto* Plain = std::get_if<SharedTransmission>(&Value))
+                return {std::move(*Plain), {}};
+            auto Tls = std::get<TlsCarrier>(std::move(Value));
+            auto Root = std::static_pointer_cast<Prism::Transmission>(Tls.Owner);
+            return {std::move(Root), std::move(Tls)};
+        }
+
         [[nodiscard]] auto SelectExecutor(const SharedTransmission &Upstream)
             -> Net::any_io_executor
         {
@@ -205,6 +224,44 @@ namespace Prism::Ws
         return Impl_->Close_.Release();
     }
 
+    auto StreamTransport::ActivateTls(std::shared_ptr<Prism::Transport::Encrypted> Carrier,
+        Prism::Transport::HandshakenTls Ticket, std::shared_ptr<Prism::Transport::Reliable> Leaf)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        auto Owner = weak_from_this().lock();
+        if (!Owner || !Carrier || !Leaf || Impl_->Session_.NextLayer() != Carrier.get() ||
+            !Impl_->Session_.IsHandshaken() || !IoIdle())
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        auto Plane = co_await Carrier->ActivateDataPlane(std::move(Ticket), std::move(Leaf));
+        if (!Plane) co_return std::unexpected(Plane.error());
+        Impl_->Session_.AttachPlane(std::move(*Plane));
+        co_return std::expected<void, Prism::Fault::Failure>{};
+    }
+
+    auto StreamTransport::ActivateOwned(std::shared_ptr<StreamTransport> Owner, TlsCarrier Carrier)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        try
+        {
+            const auto Executor = Carrier.Owner->Stream().get_executor();
+            co_return co_await Net::co_spawn(Executor,
+                Owner->ActivateTls(Carrier.Owner, std::move(Carrier.Ticket), std::move(Carrier.Leaf)),
+                Net::use_awaitable);
+        }
+        catch (const boost::system::system_error& Error)
+        {
+            co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
+        }
+        catch (const std::bad_alloc&)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        }
+        catch (...)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+        }
+    }
+
     auto StreamTransport::WriteHandshake(std::string_view Key, std::string_view Host)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
@@ -322,7 +379,6 @@ namespace Prism::Ws
             {
                 return {};
             }
-            Impl_->Session_.TryAttachDataPlane();
             auto Owner =
                 std::static_pointer_cast<StreamTransport>(Prism::Transmission::shared_from_this());
             return std::make_unique<WsRelayByteStream>(std::move(Owner), Impl_.get());
@@ -444,26 +500,28 @@ namespace Prism::Ws
     auto Connect(ConnectOptions Options)
         -> Net::awaitable<std::expected<ConnectResult, Prism::Fault::Failure>>
     {
-        if (!Options.Transport)
+        auto Selected = SelectCarrier(std::move(Options.Transport));
+        if (!Selected.Root)
         {
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::IoError});
         }
-        auto TicketResult = co_await Prism::Contract::InboundAdmission::Prepare(Options.Transport);
+        auto TicketResult = co_await Prism::Contract::InboundAdmission::Prepare(Selected.Root);
         if (!TicketResult)
         {
             co_return std::unexpected(TicketResult.error());
         }
         auto Ticket = std::move(*TicketResult);
-        if (!Options.Bytes)
+        if (!Options.Bytes || (Selected.Tls && !Selected.Tls->Leaf))
         {
             const auto Failure = co_await Ticket.Retire(
-                Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                Prism::Fault::Failure{Options.Bytes ? Prism::Fault::Code::NotSupported :
+                    Prism::Fault::Code::IoError});
             co_return std::unexpected(Failure);
         }
 
         auto Connection = std::shared_ptr<StreamTransport>(new StreamTransport(
-            Options.Transport, std::move(Options.Bytes), true));
+            Selected.Root, std::move(Options.Bytes), true));
         const auto Tracked = Ticket.Track(Connection);
         if (!Tracked)
         {
@@ -478,6 +536,16 @@ namespace Prism::Ws
             co_return std::unexpected(Failure);
         }
 
+        if (Selected.Tls)
+        {
+            auto Activated = co_await StreamTransport::ActivateOwned(Connection, std::move(*Selected.Tls));
+            if (!Activated)
+            {
+                const auto Failure = co_await Ticket.Retire(Activated.error());
+                co_return std::unexpected(Failure);
+            }
+        }
+
         ConnectResult Result;
         Result.Accept = Connection->Accept();
         Result.Connection = std::move(Connection);
@@ -488,26 +556,28 @@ namespace Prism::Ws
     auto Accept(AcceptOptions Options)
         -> Net::awaitable<std::expected<AcceptResult, Prism::Fault::Failure>>
     {
-        if (!Options.Transport)
+        auto Selected = SelectCarrier(std::move(Options.Transport));
+        if (!Selected.Root)
         {
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::IoError});
         }
-        auto TicketResult = co_await Prism::Contract::InboundAdmission::Prepare(Options.Transport);
+        auto TicketResult = co_await Prism::Contract::InboundAdmission::Prepare(Selected.Root);
         if (!TicketResult)
         {
             co_return std::unexpected(TicketResult.error());
         }
         auto Ticket = std::move(*TicketResult);
-        if (!Options.Bytes)
+        if (!Options.Bytes || (Selected.Tls && !Selected.Tls->Leaf))
         {
             const auto Failure = co_await Ticket.Retire(
-                Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                Prism::Fault::Failure{Options.Bytes ? Prism::Fault::Code::NotSupported :
+                    Prism::Fault::Code::IoError});
             co_return std::unexpected(Failure);
         }
 
         auto Connection = std::shared_ptr<StreamTransport>(new StreamTransport(
-            Options.Transport, std::move(Options.Bytes), false));
+            Selected.Root, std::move(Options.Bytes), false));
         const auto Tracked = Ticket.Track(Connection);
         if (!Tracked)
         {
@@ -521,6 +591,15 @@ namespace Prism::Ws
         {
             const auto Failure = co_await Ticket.Retire(Handshake.error());
             co_return std::unexpected(Failure);
+        }
+        if (Selected.Tls)
+        {
+            auto Activated = co_await StreamTransport::ActivateOwned(Connection, std::move(*Selected.Tls));
+            if (!Activated)
+            {
+                const auto Failure = co_await Ticket.Retire(Activated.error());
+                co_return std::unexpected(Failure);
+            }
         }
         Result.Connection = std::move(Connection);
         Ticket.Release();

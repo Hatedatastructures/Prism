@@ -287,6 +287,8 @@ namespace
             co_await Prism::Transport::RelaySession::Open(Probe->State->Inbound, Probe->State->Executor);
         if (!Session || !Session->HasTls())
             throw std::runtime_error("TLS relay session was not opened");
+        if (!(co_await Session->ActivateTls()))
+            throw std::runtime_error("TLS data plane activation failed");
         auto Created = Prism::Transport::RelaySessionRetirement::Create(Session);
         if (!Created)
             throw std::runtime_error("retirement owner was not created");

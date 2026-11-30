@@ -29,7 +29,7 @@
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Transport/Transmission.hpp>
-#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
+#include <Prism/Transport/EstablishedActivation.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Protocols/Mux/Codec.hpp>
 #include <Prism/Protocols/Mux/Stream/State.hpp>
@@ -164,8 +164,6 @@ namespace Prism::Mux
             -> std::shared_ptr<WriteRequest>;
         auto RawWrite(std::vector<std::uint8_t> Frame) -> Net::awaitable<ProtocolEc>;
 
-        /** @brief 惰性接管 TLS 数据面；失败或已尝试后保持回退通用异步路径。 */
-        auto EnsureTlsPlane() noexcept -> void;
         /** @brief 经数据面或回退载体写完整帧；返回 wire 错误与 typed 终态。 */
         [[nodiscard]] auto WriteFrameSteady(std::span<const std::uint8_t> Buffer)
             -> Net::awaitable<Detail::FrameWriteResult>;
@@ -237,12 +235,8 @@ namespace Prism::Mux
         bool Canceled_{false}; ///< Accept 被取消（一次性）。
         bool WriterRunning_{false}; ///< writer 协程已运行。
         /// TLS 数据面接管租约：读写经 plane 同步驱动后旧 TLS 异步机器封止。
-        Prism::Transport::Detail::TlsDataPlaneTakeover TlsTakeover_;
-        bool TlsTakeoverTried_{false};
-        /// 帧层批量明文溢出缓冲：plane 单次大读按序消费多帧，摊薄 plane 调用次数。
-        std::vector<std::byte> RxCarry_;
-        std::size_t RxCarryOffset_{0};
-        Prism::Fault::Failure RxCarryTerminal_{};
+        std::shared_ptr<Prism::Transport::IByteStream> Plane_;
+        bool PlaneReady_{false};
     };
 
 } // namespace Prism::Mux

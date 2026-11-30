@@ -212,6 +212,11 @@ namespace Prism::Vmess::detail
             return Session_.Parsed_;
         }
 
+        auto SetPrepared(std::shared_ptr<const PreparedRequest> Prepared) -> void
+        {
+            Prepared_ = std::move(Prepared);
+        }
+
         [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
         {
             return std::move(Session_.AuthLease_);
@@ -300,41 +305,67 @@ namespace Prism::Vmess::detail
         [[nodiscard]] auto ReadRequest(Message &Output)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            Parser RequestParser(Session_.Uuid_);
-            std::error_code ParseError;
-            std::array<std::uint8_t, 42> Prefix{};
-            const auto PrefixRead = co_await Io_.ReadExactIo(Prefix);
-            if (PrefixRead.Failure.Failed())
+            if (Prepared_)
             {
-                co_return std::unexpected(PrefixRead.Failure);
-            }
-            RequestParser.Put(Net::const_buffer(Prefix.data(), Prefix.size()), ParseError);
-            const auto NeedMore = make_error_code(Error::NeedMore);
-            if (ParseError && ParseError != NeedMore)
-            {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
-            }
-            std::array<std::uint8_t, 1024> Chunk{};
-            while (!RequestParser.IsDone())
-            {
-                const auto Count = (std::min)(RequestParser.Needed(), Chunk.size());
-                if (Count == 0U)
+                auto Prepared = std::exchange(Prepared_, {});
+                std::array<std::uint8_t, 1024> Discard{};
+                auto Remaining = Prepared->Consumed;
+                std::size_t Offset = 0;
+                while (Remaining > 0U)
                 {
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                    const auto Count = (std::min)(Remaining, Discard.size());
+                    const auto Part = co_await Io_.ReadExactIo(std::span(Discard).first(Count));
+                    if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
+                    if (!std::equal(Discard.begin(), Discard.begin() + Count, Prepared->Wire.begin() + Offset))
+                        co_return std::unexpected(
+                            Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+                    Offset += Count;
+                    Remaining -= Count;
                 }
-                const auto Part = co_await Io_.ReadExactIo(std::span(Chunk).first(Count));
-                if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
-                ParseError.clear();
-                RequestParser.Put(Net::const_buffer(Chunk.data(), Count), ParseError);
+                const auto CmdKey = CmdKeyFromUuid(Session_.Uuid_);
+                if (ValidateAuthId(CmdKey, Prepared->Request.AuthId) != Error::None)
+                    co_return std::unexpected(
+                        Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+                Output = Prepared->Request;
+            }
+            else
+            {
+                Parser RequestParser(Session_.Uuid_);
+                std::error_code ParseError;
+                std::array<std::uint8_t, 42> Prefix{};
+                const auto PrefixRead = co_await Io_.ReadExactIo(Prefix);
+                if (PrefixRead.Failure.Failed())
+                {
+                    co_return std::unexpected(PrefixRead.Failure);
+                }
+                RequestParser.Put(Net::const_buffer(Prefix.data(), Prefix.size()), ParseError);
+                const auto NeedMore = make_error_code(Error::NeedMore);
                 if (ParseError && ParseError != NeedMore)
                 {
                     co_return std::unexpected(
                         Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
                 }
-            }
+                std::array<std::uint8_t, 1024> Chunk{};
+                while (!RequestParser.IsDone())
+                {
+                    const auto Count = (std::min)(RequestParser.Needed(), Chunk.size());
+                    if (Count == 0U)
+                    {
+                        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                    }
+                    const auto Part = co_await Io_.ReadExactIo(std::span(Chunk).first(Count));
+                    if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
+                    ParseError.clear();
+                    RequestParser.Put(Net::const_buffer(Chunk.data(), Count), ParseError);
+                    if (ParseError && ParseError != NeedMore)
+                    {
+                        co_return std::unexpected(
+                            Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+                    }
+                }
 
-            Output = RequestParser.Get();
+                Output = RequestParser.Get();
+            }
             std::memcpy(Session_.AuthId_.data(), Output.AuthId.data(), Session_.AuthId_.size());
             const std::string_view GotUuid(
                 reinterpret_cast<const char *>(Output.uuid.data()), Output.uuid.size());
@@ -447,6 +478,7 @@ namespace Prism::Vmess::detail
             return Prism::Crypto::FillRandom(Data).has_value();
         }
 
+        std::shared_ptr<const PreparedRequest> Prepared_;
         Session &Session_;
         ConnIo<Memory> &Io_;
         ConnChunk<Memory> &Chunk_;

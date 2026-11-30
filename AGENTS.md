@@ -79,17 +79,17 @@ Stop-Process -Id <pid> -Force
 
 `PrismWeb` 是独立的 opt-in target，不属于默认 `all`，也不是 `Prism` 的依赖。需要 Web 资源时显式构建 `PrismWeb`，结果及 `catalog.json` 生成在 `build/Web/`；`Operations.WebDirectory` 可覆盖运行目录。
 
-构建统一使用固定 `-j 8`，不因白天、夜间或其他当前时间条件降低并行度：
+构建统一使用固定 `-j 16`，不因白天、夜间或其他当前时间条件降低并行度：
 
 ```powershell
-cmake --build build --config Release --target Prism -j 8
-cmake --build build --config Release --target PrismWeb -j 8
+cmake --build build --config Release --target Prism -j 16
+cmake --build build --config Release --target PrismWeb -j 16
 ```
 
 全量功能验收先构建当前测试 target，再运行：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 8
+ctest --test-dir build --output-on-failure -j 16
 ```
 
 全量 CTest 默认使用固定 8 路并行。新增联网测试必须优先绑定端口 `0` 后读取

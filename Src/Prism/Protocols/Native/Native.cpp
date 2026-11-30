@@ -82,7 +82,7 @@ namespace Prism::Native
                 co_return std::unexpected(Rejected.error());
             }
             NegotiatedTlsSession Negotiated;
-            Negotiated.Transport = Child;
+            Negotiated.Transport = std::move(Transport);
             Negotiated.ServerName = std::move(Handshake.Negotiated.ServerName);
             Negotiated.Alpn = std::move(Handshake.Negotiated.Alpn);
             Negotiated.TlsVersion = std::move(Handshake.Negotiated.Version);

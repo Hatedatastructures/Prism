@@ -136,6 +136,40 @@ namespace
         EXPECT_EQ(Result.Reads, 1U);
     }
 
+    auto ReadIndependentFrames(std::shared_ptr<ChunkedInput> Carrier, Observation& Result)
+        -> Net::awaitable<void>
+    {
+        auto First = co_await Xudp::ReadFrame(Carrier);
+        auto Second = co_await Xudp::ReadFrame(Carrier);
+        if (First)
+            Result.Frames.push_back(std::move(*First));
+        if (Second)
+            Result.Frames.push_back(std::move(*Second));
+        const auto Closed = Carrier->Close();
+        const auto Drained = co_await Carrier->Activity()->Drain();
+        Result.Drained = Closed.has_value() && Drained.has_value();
+    }
+
+    TEST(XudpBufferedReader, IndependentReadFrameCallsDoNotConsumeFollowingFrame)
+    {
+        auto Wire = KeepFrame(1U, {1U});
+        const auto Second = KeepFrame(2U, {2U});
+        Wire.insert(Wire.end(), Second.begin(), Second.end());
+        Net::io_context Io;
+        auto Carrier = std::make_shared<ChunkedInput>(Io.get_executor(), std::move(Wire), 4096U,
+            Fault::Failure{Fault::Code::Eof});
+        Observation Result;
+        std::exception_ptr Failure;
+        Net::co_spawn(Io, ReadIndependentFrames(Carrier, Result),
+            [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
+        Io.run();
+        ASSERT_FALSE(Failure);
+        ASSERT_EQ(Result.Frames.size(), 2U);
+        EXPECT_EQ(Result.Frames[0].SessionId, 1U);
+        EXPECT_EQ(Result.Frames[1].SessionId, 2U);
+        EXPECT_TRUE(Result.Drained);
+    }
+
     TEST(XudpBufferedReader, OneByteFragmentsAndTruncatedFrame)
     {
         auto Wire = KeepFrame(3U, {7U, 8U, 9U});

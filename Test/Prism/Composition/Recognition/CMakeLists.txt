@@ -29,7 +29,8 @@ target_sources(CarrierSelectionTest PRIVATE CarrierTestSupport.hpp
 target_link_libraries(CarrierSelectionTest PRIVATE PrismFoundation PrismTransport PrismRuntime PrismComposition PrismProtocolHttp2 PrismProtocolXhttp PrismProtocolGun PrismProtocolReality PrismProtocolShadowtls PrismProtocolWs PrismProtocolAnytls PrismTestSupport)
 AddPrismTest(CarrierProtocolTest.cpp)
 target_sources(CarrierProtocolTest PRIVATE CarrierTestSupport.hpp
-    ../../Protocols/Ws/Admission/FactorySupport.hpp)
+    ../../Protocols/Ws/Admission/FactorySupport.hpp
+    WebsocketTlsActivationTest.cpp)
 target_link_libraries(CarrierProtocolTest PRIVATE
     PrismFoundation PrismTransport PrismRuntime PrismComposition PrismProtocolHttp2
     PrismProtocolXhttp PrismProtocolGun PrismProtocolReality PrismProtocolShadowtls

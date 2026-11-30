@@ -28,6 +28,7 @@ namespace Prism::Transport
 {
     class ConnectionLifetime;
     class TlsStream;
+    class Encrypted;
     /** @brief socket 等待的实际错误及空闲缓冲回收时机。 */
     struct RelayWaitResult final
     {
@@ -37,7 +38,8 @@ namespace Prism::Transport
 
     /**
      * @brief 在单一 strand 上借用已确认透传的载体链，并直接驱动 TCP socket。
-     * @details Open 不消费输入；成功后逐层保留操作预约和底层 socket 所有者，读取先按外层到内层交付预读。
+     * @details Open 不消费输入；成功后保留透传层预约与底层 socket 所有者，读取先按外层到内层交付预读。
+     *          双端选定移交后由 ActivateTls 单向封止并激活 TLS，失败时关闭整条连接。
      *          调用者必须独占两方向数据面，各方向同时最多一项 I/O；span 借用至操作完成。
      *          读取返回完整 IoResult，写入错误写入调用者提供的 error_code；
      *          调用者须在发起前检查协程取消状态；
@@ -74,7 +76,7 @@ namespace Prism::Transport
         {
             return Active_ && !Transferred_ && !Tls_;
         }
-        /** @brief 该预约是否包含 TLS 层；用于选择不透明字节泵或旧回退泵。 */
+        /** @brief 该预约是否包含 TLS 层。 */
         [[nodiscard]] auto HasTls() const noexcept -> bool
         {
             return Tls_ != nullptr;
@@ -102,10 +104,13 @@ namespace Prism::Transport
          * @details 按层复制预读和终态，保留每层读取边界；不支持完整快照的层返回 NotSupported，
          *          不消费任何状态。两端必须共享同一个 Lifetime。
          *          调用者须已停止旧链的其他 I/O 发起者并保持本会话直到退休，所有操作在原 strand 执行。
-         *          失败保持原 socket 和预读；已有取消首因、错误和容量耗尽按原值返回。
+         *          失败保持原 socket 和预读；已激活 TLS 保持封止，调用方必须关闭并退休连接。
+         *          已有取消首因、错误和容量耗尽按原值返回。
          */
         [[nodiscard]] auto PrepareStream(std::shared_ptr<ConnectionLifetime> Lifetime)
             -> std::expected<void, Prism::Fault::Failure>;
+        /** @brief 在选定双向移交后封止并激活 TLS，失败必须关闭整条连接。 */
+        [[nodiscard]] auto ActivateTls() -> Net::awaitable<Prism::Transmission::ControlResult>;
         /**
          * @brief 在原 strand 依次收取预读并一次性移交 socket；成功后旧会话不可再驱动数据 I/O。
          * @details 所有潜在分配均在 PrepareStream 完成；先验证所有快照，再无失败地提交。
@@ -161,9 +166,9 @@ namespace Prism::Transport
         std::size_t PrefixIndex_{0};
         std::shared_ptr<Reliable> Socket_;
         std::shared_ptr<TlsStream> Tls_;
-        std::unique_ptr<IByteStream> TlsPlane_;
+        std::shared_ptr<Encrypted> TlsOwner_;
+        std::shared_ptr<IByteStream> TlsPlane_;
         std::unique_ptr<PreparedStream> Prepared_;
-        bool TlsPlanePrepared_{false};
         bool NonBlocking_{false};
         bool RestoreNonBlocking_{false};
         bool OriginalNativeNonBlocking_{false};
@@ -204,12 +209,6 @@ namespace Prism::Transport
          * @details 调用方须先确认 Lane 已结束，或 Lane 从未启动且已销毁提交的流；错误执行域返回 false。
          */
         [[nodiscard]] auto Arm() noexcept -> bool;
-        /**
-         * @brief 原 worker 在流尚未提交时归还预约并解除存储保活。
-         * @details 不关闭载体；仅当预约已交还时标记退休。错误保留首因，后续 Activity drain
-         *          仍须等待已投递的预约退休；未能归还时由调用方关闭并驱动 Retire。
-         */
-        [[nodiscard]] auto ReleaseUncommitted() noexcept -> Prism::Transmission::ControlResult;
         /** @brief 先允许重试，再创建本次关闭协程；分配失败记录首因并将异常交给调用方。 */
         [[nodiscard]] auto Retire() -> Net::awaitable<RelaySessionRetirementResult>;
         /** @brief 接收 ClosingStorage 的显式重试事件；仅投递至原 worker。 */

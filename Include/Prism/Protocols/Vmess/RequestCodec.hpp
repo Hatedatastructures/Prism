@@ -9,17 +9,21 @@
 #pragma once
 
 #include <Prism/Foundation/Error.hpp>
+#include <Prism/Contract/Ingress/StreamFactory.hpp>
 #include <Prism/Protocols/Vmess/Types.hpp>
 
 #include <boost/asio/buffer.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace Prism::Vmess
@@ -80,6 +84,24 @@ namespace Prism::Vmess
         std::uint8_t RespHeader{0};
         std::array<std::uint8_t, AuthHeaderLen> AuthId{}; ///< 已验证的加密 AuthID
         std::uint8_t Option{0};                           ///< 请求头 option 位（响应数据层对称使用）
+    };
+
+    /** @brief 单次识别的拥有型结果；只允许原 binding 的接入消费。 */
+    struct PreparedRequest final : Prism::Contract::PreparedIngress
+    {
+        PreparedRequest(Message Value, std::vector<std::uint8_t> Header, std::shared_ptr<const void> Owner)
+            : Request(std::move(Value)), Wire(std::move(Header)), Consumed(Wire.size()),
+              Binding(std::move(Owner)) {}
+        Message Request;
+        std::vector<std::uint8_t> Wire;
+        std::size_t Consumed{0};
+        std::shared_ptr<const void> Binding;
+        mutable std::atomic_bool ConsumedOnce{false};
+
+        [[nodiscard]] auto TryConsume() const noexcept -> bool
+        {
+            return !ConsumedOnce.exchange(true, std::memory_order_acq_rel);
+        }
     };
 
     /**
@@ -172,6 +194,12 @@ namespace Prism::Vmess
         [[nodiscard]] auto IsDone() const -> bool
         {
             return Done_;
+        }
+
+        /** @brief 已认证握手头的准确长度，不含尾随数据。 */
+        [[nodiscard]] auto Consumed() const noexcept -> std::size_t
+        {
+            return Done_ ? Required_ : 0U;
         }
 
         /**

@@ -90,6 +90,7 @@ namespace Prism::Mux
         const auto Drained = co_await Tasks_->Drain();
         if (!Drained) co_return;
         co_await Net::dispatch(Ex_, Net::use_awaitable);
+        Plane_.reset();
         RetireStreamsOnExecutor();
         co_return;
     }
@@ -212,6 +213,18 @@ namespace Prism::Mux
     inline auto Session<C, Memory>::RunFrame(std::shared_ptr<Session> Self)
         -> Net::awaitable<void>
     {
+        auto Selected = co_await Prism::Transport::EstablishedActivation::Select(Self->Raw_);
+        co_await Net::dispatch(Self->Ex_, Net::use_awaitable);
+        if (!Selected || Self->SessionClosed_)
+        {
+            Self->Teardown(Selected ? Prism::Fault::Failure{Prism::Fault::Code::Canceled} : Selected.error());
+            Self->CancelRaw();
+            (void)Self->Raw_->Close();
+            co_return;
+        }
+        Self->Plane_ = std::move(*Selected);
+        Self->PlaneReady_ = true;
+        Self->StartWriter();
         co_await Self->FrameLoop();
     }
 

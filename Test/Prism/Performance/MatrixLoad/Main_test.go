@@ -2,9 +2,32 @@ package main
 
 import (
 	"net"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestPreconnectedTargetStopsAcceptingAtWindowEnd(t *testing.T) {
+	dir := t.TempDir()
+	hz, now := clockFrequency(), clockNow()
+	windowPath := filepath.Join(dir, "window.json")
+	if err := writeJSON(windowPath, window{WarmupQpc: now, T0: now + hz/20, T1: now + hz/10, Frequency: hz}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runTarget(options{mode: "down", listen: "127.0.0.1:0", ready: filepath.Join(dir, "ready.json"), window: windowPath, output: filepath.Join(dir, "out.json")})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("preconnected target did not stop after its window")
+	}
+}
 
 func TestDownloadCountsOnlyVerifiedWindowBytes(t *testing.T) {
 	reader, writer := net.Pipe()

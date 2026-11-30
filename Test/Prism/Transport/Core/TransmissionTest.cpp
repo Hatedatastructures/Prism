@@ -421,11 +421,8 @@ namespace
         EXPECT_EQ(Released, nullptr);
     }
 
-    TEST(PrismTransmission, Concept)
-    {
-        static_assert(Prism::TransmissionLike<Prism::Transmission>);
-        static_assert(Prism::TransmissionLike<LeafTransmission>);
-        static_assert(Prism::TransmissionLike<Decorator>);
-    }
+    static_assert(Prism::TransmissionLike<Prism::Transmission>);
+    static_assert(Prism::TransmissionLike<LeafTransmission>);
+    static_assert(Prism::TransmissionLike<Decorator>);
 
 } // namespace

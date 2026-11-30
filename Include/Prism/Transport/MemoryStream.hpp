@@ -61,6 +61,7 @@ namespace Prism
         };
         explicit MemoryStream(ExecutorType Executor);
         [[nodiscard]] auto IsOpen() const -> bool override { return !In_->Closed.load(); }
+        [[nodiscard]] auto SupportsTlsBytePlane() const noexcept -> bool override { return true; }
         auto SetTimeout(std::chrono::milliseconds Timeout) -> void override { In_->Timeout = Timeout; }
     protected:
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override;

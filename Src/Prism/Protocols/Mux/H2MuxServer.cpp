@@ -115,6 +115,7 @@ namespace Prism::Mux::H2Mux
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         co_await Net::dispatch(State_->Strand, Net::use_awaitable);
         State_->Close();
+        State_->Plane.reset();
         (void)co_await State_->Drain();
         co_await Net::dispatch(State_->Strand, Net::use_awaitable);
         Completion.Publish();
@@ -158,6 +159,10 @@ namespace Prism::Mux::H2Mux
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::dispatch(State_->Strand, Net::use_awaitable);
+        auto Selected = co_await Prism::Transport::EstablishedActivation::Select(State_->Raw);
+        if (!Selected) co_return std::unexpected(Selected.error());
+        co_await Net::dispatch(State_->Strand, Net::use_awaitable);
+        State_->Plane = std::move(*Selected);
         const auto MaxAdvertised = (std::min)(
             State_->MaxStreams,
             static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()));
@@ -178,16 +183,7 @@ namespace Prism::Mux::H2Mux
         std::array<std::byte, 16 * 1024> Buffer{};
         while (!State_->Closed && State_->Raw && State_->Raw->IsOpen())
         {
-            State_->EnsureTlsPlane();
-            Prism::IoResult Part;
-            if (auto *Plane = State_->TlsTakeover.Plane())
-            {
-                Part = co_await Plane->ReadSome(Buffer);
-            }
-            else
-            {
-                Part = co_await State_->Raw->ReadSome(Buffer);
-            }
+            const auto Part = co_await State_->Plane->ReadSome(Buffer);
             co_await Net::dispatch(State_->Strand, Net::use_awaitable);
             if (Part.Bytes > Buffer.size())
             {

@@ -263,6 +263,8 @@ namespace Prism::Transport
         [[nodiscard]] auto Close() -> ControlResult;
         [[nodiscard]] auto Cancel() -> ControlResult;
         [[nodiscard]] auto Drain() -> Net::awaitable<ControlResult>;
+        /** @brief 外层发起者已封止并退栈后，停止写准入并等待在途任务；保留最终关闭。 */
+        [[nodiscard]] auto DrainForTransfer() -> Net::awaitable<ControlResult>;
         [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>;
         /** @brief 原域排他冷移交使用真实预约计数，不能据此推断并发发起安全。 */
         [[nodiscard]] auto IsIdle() const noexcept -> bool;

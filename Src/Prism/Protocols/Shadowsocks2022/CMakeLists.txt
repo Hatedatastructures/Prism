@@ -32,6 +32,7 @@ PrismAddStaticTarget(PrismProtocolShadowsocks2022
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Types.hpp
     PRIVATE_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Accept.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/AdmissionBatch.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/GatewaySession.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Target.hpp
 )

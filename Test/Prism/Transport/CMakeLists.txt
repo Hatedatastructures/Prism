@@ -28,7 +28,7 @@ AddPrismTest(Tls/TlsWriteBatchingTest.cpp TlsWriteBatchingTest)
 target_include_directories(TlsWriteBatchingTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TlsWriteBatchingTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_sources(TlsWriteBatchingTest PRIVATE Core/Resources.hpp Tls/TlsOperationLayoutTest.cpp)
-target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsTakeoverTest.cpp)
+target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsTakeoverTest.cpp Tls/TlsActivationTestSupport.hpp)
 target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsStagedReadTest.cpp)
 AddPrismTest(Tls/T87FullWriteCancellationProbe.cpp)
 target_sources(T87FullWriteCancellationProbe PRIVATE
@@ -331,6 +331,8 @@ target_sources(TransmissionLayerTest PRIVATE
 
 AddPrismTest(Core/ByteStreamResourceTest.cpp)
 target_sources(ByteStreamResourceTest PRIVATE
+    Core/DataPlaneWriterTest.cpp
+    Core/EstablishedStreamTest.cpp
     Core/BufferPoolResourceTest.cpp
     Core/IdleTcpRelayTest.cpp
     Core/ScatterResetTest.cpp
@@ -339,11 +341,6 @@ target_link_libraries(ByteStreamResourceTest PRIVATE PrismByteStream PrismFounda
 
 AddPrismTest(Core/DirectIoFairnessTest.cpp)
 target_link_libraries(DirectIoFairnessTest PRIVATE PrismByteStream PrismFoundation)
-
-if(WIN32)
-    AddPrismTest(Core/T177WinsockReadinessProbe.cpp)
-    target_link_libraries(T177WinsockReadinessProbe PRIVATE PrismFoundation ws2_32)
-endif()
 
 AddPrismTest(Core/RelayTransferTerminalTest.cpp)
 target_link_libraries(RelayTransferTerminalTest PRIVATE

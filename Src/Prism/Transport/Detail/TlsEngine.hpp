@@ -83,11 +83,14 @@ namespace Prism::Transport::Detail
         ~TlsEngine();
         [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
         [[nodiscard]] auto IsIdle() const noexcept -> bool;
+        [[nodiscard]] auto RelayActivity() const noexcept -> std::shared_ptr<IoActivity>;
+        [[nodiscard]] auto PlaneActivity() const noexcept -> std::shared_ptr<IoActivity>;
         [[nodiscard]] auto get_executor() const noexcept -> executor_type;
         [[nodiscard]] auto next_layer() noexcept -> Connector&;
         [[nodiscard]] auto next_layer() const noexcept -> const Connector&;
         [[nodiscard]] auto lowest_layer() noexcept -> Prism::Transmission&;
         [[nodiscard]] auto native_handle() noexcept -> SSL*;
+        [[nodiscard]] auto TryClaimHandshake() noexcept -> bool;
         auto ReadSome(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input, IoCompletion Handler)
             -> void;
         auto ReadSomeBound(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input,
@@ -103,6 +106,12 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto WriteRelay(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input)
             -> Net::awaitable<Prism::IoResult>;
         [[nodiscard]] auto WriteShutdownRelay(std::shared_ptr<TlsStream> Carrier)
+            -> Net::awaitable<Prism::Transmission::ControlResult>;
+        [[nodiscard]] auto ReadActive(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input)
+            -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteActive(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input)
+            -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteShutdownActive(std::shared_ptr<TlsStream> Carrier)
             -> Net::awaitable<Prism::Transmission::ControlResult>;
         auto Handshake(std::shared_ptr<TlsStream> Carrier, Net::ssl::stream_base::handshake_type Side,
             IoCompletion Handler) -> void;
@@ -121,14 +130,14 @@ namespace Prism::Transport::Detail
             TlsInput* Diagnostics;
             std::array<boost::asio::mutable_buffer, 2> Scratch;
         };
+        [[nodiscard]] auto BeginOneWayDataPlane() noexcept -> bool;
+        [[nodiscard]] auto BeginGenericDataPlane() noexcept -> bool;
         [[nodiscard]] auto TryAcquireDataPlaneDriver() noexcept -> std::optional<DataPlaneDriver>;
-        /** @brief 移交已升级的递归双向密文租约；失败时保留旧驱动可回退。 */
+        /** @brief 移交已升级的递归双向密文租约；失败后保持单向封止。 */
         [[nodiscard]] auto TakeDataPlaneLease(Reliable* Leaf) noexcept -> std::unique_ptr<IByteStream>;
+        auto SealNativeDataPlane() noexcept -> void;
         /** @brief 仅在数据面构造成功后提交预读密文所有权。 */
         auto CommitDataPlaneDriver() noexcept -> void;
-        /** @brief 数据面 owner 销毁时在原 executor 归还驱动权；重复调用幂等。 */
-        auto ReleaseDataPlaneDriver() noexcept -> void;
-
     private:
         struct ReadStart;
         struct WriteStart;
@@ -236,62 +245,42 @@ namespace Prism::Transport::Detail
             LaunchRequest<Start> Request_;
         };
 
-        class RelayGuard final
+        struct RelayOwnership
         {
-        public:
-            explicit RelayGuard(std::atomic<std::size_t>& Count) noexcept : Count_(&Count)
-            {
-                Count_->fetch_add(1, std::memory_order_acq_rel);
-            }
-            RelayGuard(const RelayGuard&) = delete;
-            RelayGuard(RelayGuard&& Other) noexcept : Count_(std::exchange(Other.Count_, nullptr)) {}
-            ~RelayGuard()
-            {
-                if (Count_) Count_->fetch_sub(1, std::memory_order_acq_rel);
-            }
-        private:
-            std::atomic<std::size_t>* Count_;
-        };
-
-        struct RelayOwnership final
-        {
+            IoActivity::Operation Operation;
             std::shared_ptr<void> Child;
             std::shared_ptr<TlsStream> Carrier;
-            RelayGuard Guard;
         };
 
         template <class Handler>
-        class RelayCompletion final : public AssociatedCompletion<Handler>
+        class RelayCompletion final : private RelayOwnership, public AssociatedCompletion<Handler>
         {
         public:
             RelayCompletion(Handler Callback, RelayOwnership Ownership)
-                : AssociatedCompletion<Handler>(std::move(Callback)), Ownership_(std::move(Ownership))
+                : RelayOwnership(std::move(Ownership)), AssociatedCompletion<Handler>(std::move(Callback))
             {
             }
             template <class... Args>
             auto operator()(Args... Values) -> void
             {
                 std::move(this->Handler_)(std::move(Values)...);
+                this->Operation.Returned();
             }
-
-        private:
-            RelayOwnership Ownership_;
         };
 
-        template <class Start>
+        template <class Start, bool Active>
         struct RelayRequest final
         {
             TlsEngine* Owner;
             Start Work;
-            std::shared_ptr<void> Child;
-            std::shared_ptr<TlsStream> Carrier;
+            RelayOwnership Ownership;
         };
 
-        template <class Start, class Handler>
+        template <class Start, class Handler, bool Active>
         class RelayLaunch final : public AssociatedCompletion<Handler>
         {
         public:
-            RelayLaunch(RelayRequest<Start> Request, Handler Callback)
+            RelayLaunch(RelayRequest<Start, Active> Request, Handler Callback)
                 : AssociatedCompletion<Handler>(std::move(Callback)), Request_(std::move(Request))
             {
             }
@@ -302,17 +291,24 @@ namespace Prism::Transport::Detail
             }
             auto operator()() -> void
             {
-                RelayOwnership Ownership{std::move(Request_.Child), std::move(Request_.Carrier),
-                    RelayGuard(Request_.Owner->RelayActive_)};
-                auto Completion = RelayCompletion<Handler>(std::move(this->Handler_), std::move(Ownership));
+                auto Completion = RelayCompletion<Handler>(
+                    std::move(this->Handler_), std::move(Request_.Ownership));
+                if (Request_.Owner->DataPlaneActive_ != Active || (Active && !Request_.Owner->GenericDataPlane_))
+                {
+                    if constexpr (std::is_same_v<Start, WriteShutdownStart>)
+                        Completion(Net::error::operation_aborted);
+                    else
+                        Completion(Net::error::operation_aborted, std::size_t{0});
+                    return;
+                }
                 std::move(Request_.Work)(*Request_.Owner, std::move(Completion));
             }
 
         private:
-            RelayRequest<Start> Request_;
+            RelayRequest<Start, Active> Request_;
         };
 
-        template <class Start>
+        template <class Start, bool Active = false>
         struct RelayInitiation
         {
             TlsEngine* Owner;
@@ -334,9 +330,26 @@ namespace Prism::Transport::Detail
                     });
                     return;
                 }
+                auto Activity = Active ? Owner->PlaneActivity_ : Owner->RelayActivity_;
+                auto Reservation = Activity->TryAcquire(Carrier);
+                if (!Reservation)
+                {
+                    auto Rejected = std::forward<Handler>(Callback);
+                    const auto Error = ToAsioFailure(Reservation.error());
+                    Net::post(Owner->Executor_, [Rejected = std::move(Rejected), Error,
+                        Carrier = std::move(Carrier)]() mutable {
+                        if constexpr (std::is_same_v<Start, WriteShutdownStart>)
+                            Rejected(Error);
+                        else
+                            Rejected(Error, std::size_t{0});
+                    });
+                    return;
+                }
+                if constexpr (Active) Reservation->DeferRetirement();
                 Net::dispatch(Owner->Executor_,
-                    RelayLaunch<Start, std::decay_t<Handler>>(
-                        RelayRequest<Start>{Owner, std::move(Work), std::move(Child), std::move(Carrier)},
+                    RelayLaunch<Start, std::decay_t<Handler>, Active>(
+                        RelayRequest<Start, Active>{Owner, std::move(Work),
+                            RelayOwnership{std::move(*Reservation), std::move(Child), std::move(Carrier)}},
                         std::forward<Handler>(Callback)));
             }
         };
@@ -468,7 +481,11 @@ namespace Prism::Transport::Detail
         TlsInput Input_;
         SslDetail::stream_core Core_;
         std::shared_ptr<IoActivity> Activity_;
-        std::atomic<std::size_t> RelayActive_{0};
+        std::shared_ptr<IoActivity> RelayActivity_;
+        std::shared_ptr<IoActivity> PlaneActivity_;
         bool DataPlaneActive_{false};
+        bool DataPlaneOneWay_{false};
+        bool GenericDataPlane_{false};
+        bool HandshakeClaimed_{false};
     };
 } // namespace Prism::Transport::Detail

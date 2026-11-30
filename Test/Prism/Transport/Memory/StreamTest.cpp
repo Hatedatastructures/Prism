@@ -428,11 +428,8 @@ TEST(Transport, AsyncReadTimeoutDisabled)
     Prism::Testing::ExpectFixtureCloseReceipt(SecondClose);
 }
 
-TEST(Transport, InterfaceTransmissionLike)
-{
-    static_assert(Prism::TransmissionLike<Prism::MemoryStream>);
-    static_assert(Prism::TransmissionLike<Prism::Transport::Reliable>);
-}
+static_assert(Prism::TransmissionLike<Prism::MemoryStream>);
+static_assert(Prism::TransmissionLike<Prism::Transport::Reliable>);
 
 TEST(Transport, InterfaceIsOpen)
 {
