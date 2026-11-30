@@ -1,14 +1,14 @@
 # tuic 子模块测试
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp TuicClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp TuicClientServerPerf)
     target_link_libraries(TuicClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolTuic PrismTestSupport)
-    AddPrismTest(Performance/DatagramAllocationProbe.cpp TuicDatagramAllocationProbe)
+    AddPrismPerfTest(Performance/DatagramAllocationProbe.cpp TuicDatagramAllocationProbe)
     target_sources(TuicDatagramAllocationProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)
     target_link_libraries(TuicDatagramAllocationProbe PRIVATE
         PrismFoundation PrismIoContracts PrismTransport PrismProtocolTuic PrismTestSupport)
-    AddPrismTest(Performance/ReplyEndpointRouteProbe.cpp TuicReplyEndpointRouteProbe)
+    AddPrismPerfTest(Performance/ReplyEndpointRouteProbe.cpp TuicReplyEndpointRouteProbe)
     target_sources(TuicReplyEndpointRouteProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)

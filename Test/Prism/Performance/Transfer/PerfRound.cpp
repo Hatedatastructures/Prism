@@ -231,7 +231,8 @@ namespace TransferPerf
                 Result.Sent += Written;
             }
         }
-        Endpoint.Reliable->Shutdown();
+        if (!(co_await Endpoint.Reliable->WriteShutdown()))
+            ++Result.Errors;
         std::array<std::byte, 2> PeerFin{};
         const auto [PeerError, PeerCount] = co_await EndpointRead(
             EndpointReadRequest{Endpoint, Request.Mode, PeerFin, nullptr});
@@ -256,7 +257,7 @@ namespace TransferPerf
         const auto Port = Request.ServerState->Acceptor->local_endpoint().port();
         const auto ConnectError = co_await ClientSocket->Connect(
             Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Port));
-        if (ConnectError)
+        if (!ConnectError)
         {
             SignalLaneReady(LaneReadyRequest{
                 Request.Ready, Request.ReadySignaled, Request.LaneIndex, false});
@@ -351,7 +352,8 @@ namespace TransferPerf
             }
             Result.BlockSamples.push_back(NowNs() - BlockStart);
         }
-        Endpoint.Reliable->Shutdown();
+        if (!(co_await Endpoint.Reliable->WriteShutdown()))
+            ++Result.Errors;
         std::array<std::byte, 2> PeerFin{};
         const auto [PeerError, PeerCount] = co_await EndpointRead(
             EndpointReadRequest{Endpoint, Request.Mode, PeerFin, nullptr});

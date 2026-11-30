@@ -57,8 +57,6 @@ namespace Prism::Transport::Detail
             : Next_(Next), Executor_(std::move(Executor)),
               Probe_(std::make_shared<DirectProbe>(Next.Transmission(), Executor_))
         {
-            if (const auto* Path = std::getenv("PRISM_TLS_LEAF_DIAGNOSTICS"); Path && *Path)
-                Diagnostics_ = std::make_shared<LeafDiagnostics>(Path, NextInstanceId());
             if (Probe_->Root->Executor().target<Net::strand<Net::any_io_executor>>())
                 Probe_->Io = FindDirect(*Probe_->Root, Probe_->Leaf, Probe_->View);
         }
@@ -88,14 +86,6 @@ namespace Prism::Transport::Detail
         {
             Probe_->Alive.store(false, std::memory_order_release);
         }
-        /** @brief 仅诊断启用时向同步数据面借用现有叶写计数器。 */
-        [[nodiscard]] auto HasLeafDiagnostics() const noexcept -> bool
-        {
-            return Diagnostics_ != nullptr;
-        }
-        /** @brief 同步叶写真实返回后记录完成；可重试的非阻塞状态不计为完成。 */
-        auto RecordSynchronousWrite(std::size_t Requested, boost::system::error_code Error,
-            std::size_t Bytes) noexcept -> void;
         /** @brief 为一次 TLS 操作递归 pin 所有直写层；未启用直写时返回空。 */
         [[nodiscard]] auto AcquireOperationLease() -> std::shared_ptr<void>
         {
@@ -147,180 +137,6 @@ namespace Prism::Transport::Detail
         }
 
     private:
-        static auto NextInstanceId() noexcept -> std::uint64_t
-        {
-            static std::atomic<std::uint64_t> NextId{0};
-            return NextId.fetch_add(1, std::memory_order_relaxed) + 1;
-        }
-
-        /** @brief 仅诊断开启时分配的 leaf 写计数状态；completion 通过 shared_ptr 保活。 */
-        struct LeafDiagnostics final
-        {
-            LeafDiagnostics(const char* PathValue, const std::uint64_t InstanceValue)
-                : Path(PathValue), Instance(InstanceValue)
-            {
-            }
-            ~LeafDiagnostics()
-            {
-                ++SnapshotIndex;
-                WriteLine(true);
-            }
-
-            auto RecordDirectInitiation(const std::size_t Requested) noexcept -> void
-            {
-                ++DirectInitiated;
-                DirectRequestedBytes += Requested;
-            }
-            auto RecordDirectCompletion(const std::size_t Requested, const boost::system::error_code& Error,
-                const std::size_t Bytes) noexcept -> void
-            {
-                ++LeafCompletedCalls;
-                LeafCompletedBytes += Bytes;
-                if (Bytes != 0 && Bytes < Requested)
-                    ++LeafPartialCompletions;
-                if (Bytes == 0)
-                    ++LeafZeroCompletions;
-                if (Error)
-                {
-                    ++LeafFailures;
-                    if (Error == Net::error::operation_aborted)
-                        ++LeafCanceled;
-                    LastFailureText = "direct_leaf_error";
-                    LastFailureValue = Error.value();
-                }
-                MaybeSnapshot();
-            }
-            auto MaybeSnapshot() noexcept -> void
-            {
-                if (LeafCompletedBytes < NextSnapshotBytes)
-                    return;
-                ++SnapshotIndex;
-                WriteLine(false);
-                NextSnapshotBytes =
-                    ((LeafCompletedBytes / (64ULL * 1024ULL * 1024ULL)) + 1) * 64ULL * 1024ULL * 1024ULL;
-            }
-            auto RecordAbandonedCompletion() noexcept -> void
-            {
-                ++AbandonedCompletions;
-            }
-            auto RecordDirectInitiationFailure() noexcept -> void
-            {
-                ++DirectInitiationFailures;
-                LastFailureText = "direct_initiation_exception";
-                LastFailureValue = 0;
-            }
-            auto RecordDirectRejected() noexcept -> void
-            {
-                ++DirectRejected;
-                LastFailureText = "direct_rejected_no_active_operation";
-                LastFailureValue = 0;
-            }
-            auto RecordFallbackInitiation() noexcept -> void
-            {
-                ++FallbackWrites;
-            }
-            auto RecordFallbackInitiationFailure() noexcept -> void
-            {
-                ++FallbackInitiationFailures;
-                LastFailureText = "fallback_initiation_exception";
-                LastFailureValue = 0;
-            }
-            auto WriteLine(const bool Complete) const noexcept -> void
-            {
-                char Failure[96] = "none";
-                if (LastFailureText)
-                {
-                    if (LastFailureValue != 0)
-                        (void)std::snprintf(Failure, sizeof(Failure), "%s:%d", LastFailureText,
-                            LastFailureValue);
-                    else
-                        (void)std::snprintf(Failure, sizeof(Failure), "%s", LastFailureText);
-                }
-                char Line[1024] = {};
-                const auto Process = [&]() noexcept -> unsigned long
-                {
-#ifdef _WIN32
-                    return static_cast<unsigned long>(::_getpid());
-#else
-                    return static_cast<unsigned long>(::getpid());
-#endif
-                }();
-                const auto Length = std::snprintf(Line, sizeof(Line),
-                    "{\"schema\":\"prism-tls-leaf/1\",\"pid\":%lu,\"instance\":%llu,"
-                    "\"snapshotIndex\":%llu,\"snapshotComplete\":%s,"
-                    "\"directInitiated\":%llu,\"directRequestedBytes\":%llu,"
-                    "\"directInitiationFailures\":%llu,\"directRejected\":%llu,"
-                    "\"leafCompletedCalls\":%llu,\"leafCompletedBytes\":%llu,"
-                    "\"leafPartialCompletions\":%llu,\"leafZeroCompletions\":%llu,"
-                    "\"leafFailures\":%llu,\"leafCanceled\":%llu,\"abandonedCompletions\":%llu,"
-                    "\"fallbackWrites\":%llu,\"fallbackInitiationFailures\":%llu,"
-                    "\"lastFailure\":\"%s\"}\n",
-                    static_cast<unsigned long>(Process), static_cast<unsigned long long>(Instance),
-                    static_cast<unsigned long long>(SnapshotIndex), Complete ? "true" : "false",
-                    static_cast<unsigned long long>(DirectInitiated),
-                    static_cast<unsigned long long>(DirectRequestedBytes),
-                    static_cast<unsigned long long>(DirectInitiationFailures),
-                    static_cast<unsigned long long>(DirectRejected),
-                    static_cast<unsigned long long>(LeafCompletedCalls),
-                    static_cast<unsigned long long>(LeafCompletedBytes),
-                    static_cast<unsigned long long>(LeafPartialCompletions),
-                    static_cast<unsigned long long>(LeafZeroCompletions),
-                    static_cast<unsigned long long>(LeafFailures),
-                    static_cast<unsigned long long>(LeafCanceled),
-                    static_cast<unsigned long long>(AbandonedCompletions),
-                    static_cast<unsigned long long>(FallbackWrites),
-                    static_cast<unsigned long long>(FallbackInitiationFailures), Failure);
-                if (Length <= 0)
-                    return;
-                auto* File = std::fopen(Path.c_str(), "a");
-                if (!File)
-                    return;
-                const auto Count = static_cast<std::size_t>(Length);
-                (void)std::fwrite(Line, 1, Count < sizeof(Line) ? Count : sizeof(Line) - 1, File);
-                (void)std::fclose(File);
-            }
-
-            std::string Path;
-            std::uint64_t Instance{0};
-            std::uint64_t SnapshotIndex{0};
-            std::uint64_t NextSnapshotBytes{64ULL * 1024ULL * 1024ULL};
-            std::uint64_t DirectInitiated{0};
-            std::uint64_t DirectRequestedBytes{0};
-            std::uint64_t DirectInitiationFailures{0};
-            std::uint64_t DirectRejected{0};
-            std::uint64_t LeafCompletedCalls{0};
-            std::uint64_t LeafCompletedBytes{0};
-            std::uint64_t LeafPartialCompletions{0};
-            std::uint64_t LeafZeroCompletions{0};
-            std::uint64_t LeafFailures{0};
-            std::uint64_t LeafCanceled{0};
-            std::uint64_t AbandonedCompletions{0};
-            std::uint64_t FallbackWrites{0};
-            std::uint64_t FallbackInitiationFailures{0};
-            const char* LastFailureText{nullptr};
-            int LastFailureValue{0};
-        };
-
-        struct DirectCompletionGuard final
-        {
-            explicit DirectCompletionGuard(std::shared_ptr<LeafDiagnostics> DiagnosticsValue)
-                : Diagnostics(std::move(DiagnosticsValue))
-            {
-            }
-            DirectCompletionGuard(const DirectCompletionGuard&) = delete;
-            auto operator=(const DirectCompletionGuard&) -> DirectCompletionGuard& = delete;
-            ~DirectCompletionGuard()
-            {
-                if (Started && !Completed && !InitiationFailed)
-                    Diagnostics->RecordAbandonedCompletion();
-            }
-
-            std::shared_ptr<LeafDiagnostics> Diagnostics;
-            bool Started{false};
-            bool Completed{false};
-            bool InitiationFailed{false};
-        };
-
         /** @brief 延迟直连探测的共享状态；posted 任务只持有本状态，不捕获 TlsInput 裸指针。 */
         struct DirectProbe final
         {
@@ -407,30 +223,6 @@ namespace Prism::Transport::Detail
         }
 
         template <class Handler>
-        class DirectWriteCompletion final : public AssociatedCompletion<Handler>
-        {
-        public:
-            DirectWriteCompletion(std::shared_ptr<DirectCompletionGuard> Guard, const std::size_t Requested,
-                Handler Callback)
-                : AssociatedCompletion<Handler>(std::move(Callback)), Guard_(std::move(Guard)),
-                  Requested_(Requested)
-            {
-            }
-            auto operator()(const boost::system::error_code Error, const std::size_t Bytes) -> void
-            {
-                if (Guard_->Completed)
-                    return;
-                Guard_->Completed = true;
-                Guard_->Diagnostics->RecordDirectCompletion(Requested_, Error, Bytes);
-                std::move(this->Handler_)(Error, Bytes);
-            }
-
-        private:
-            std::shared_ptr<DirectCompletionGuard> Guard_;
-            std::size_t Requested_;
-        };
-
-        template <class Handler>
         class ReadReady final : public AssociatedCompletion<Handler>
         {
         public:
@@ -505,56 +297,15 @@ namespace Prism::Transport::Detail
                 auto* View = Owner->Probe_->View;
                 if (!View)
                 {
-                    auto Diagnostics = Owner->Diagnostics_;
-                    if (Diagnostics)
-                    {
-                        try
-                        {
-                            Owner->Next_.async_write_some(Sequence, std::forward<Handler>(Callback));
-                            Diagnostics->RecordFallbackInitiation();
-                        }
-                        catch (...)
-                        {
-                            Diagnostics->RecordFallbackInitiationFailure();
-                            throw;
-                        }
-                    }
-                    else
-                        Owner->Next_.async_write_some(Sequence, std::forward<Handler>(Callback));
+                    Owner->Next_.async_write_some(Sequence, std::forward<Handler>(Callback));
                     return;
                 }
                 auto* Leaf = Owner->Probe_->Leaf;
                 if (!Leaf->HasActiveDirectOperation())
                 {
-                    if (Owner->Diagnostics_)
-                        Owner->Diagnostics_->RecordDirectRejected();
                     auto Rejected = std::forward<Handler>(Callback);
                     Net::post(Owner->Executor_, [RejectedHandler = std::move(Rejected)]() mutable
                         { RejectedHandler(Net::error::operation_aborted, std::size_t{0}); });
-                    return;
-                }
-                if (Owner->Diagnostics_)
-                {
-                    auto Diagnostics = Owner->Diagnostics_;
-                    std::shared_ptr<DirectCompletionGuard> Guard;
-                    std::size_t Requested = 0;
-                    try
-                    {
-                        Requested = Net::buffer_size(Sequence);
-                        Guard = std::make_shared<DirectCompletionGuard>(Diagnostics);
-                        Guard->Started = true;
-                        Leaf->NativeSocket().async_write_some(Sequence,
-                            DirectWriteCompletion<std::decay_t<Handler>>(Guard, Requested,
-                                std::forward<Handler>(Callback)));
-                        Diagnostics->RecordDirectInitiation(Requested);
-                    }
-                    catch (...)
-                    {
-                        if (Guard)
-                            Guard->InitiationFailed = true;
-                        Diagnostics->RecordDirectInitiationFailure();
-                        throw;
-                    }
                     return;
                 }
                 Leaf->NativeSocket().async_write_some(Sequence, std::forward<Handler>(Callback));
@@ -613,18 +364,13 @@ namespace Prism::Transport::Detail
             auto operator()(Handler&& Callback) -> void
             {
                 Owner->BeginFallback();
-                auto Diagnostics = Owner->Diagnostics_;
                 try
                 {
                     Owner->Next_.async_write_some(Sequence,
                         WriteCompletion<std::decay_t<Handler>>(Owner, std::forward<Handler>(Callback)));
-                    if (Diagnostics)
-                        Diagnostics->RecordFallbackInitiation();
                 }
                 catch (...)
                 {
-                    if (Diagnostics)
-                        Diagnostics->RecordFallbackInitiationFailure();
                     Owner->EndFallback();
                     throw;
                 }
@@ -647,17 +393,6 @@ namespace Prism::Transport::Detail
         executor_type Executor_;
         std::shared_ptr<DirectProbe> Probe_;
         boost::system::error_code ReadFailure_;
-        std::shared_ptr<LeafDiagnostics> Diagnostics_;
     };
 
-    inline auto TlsInput::RecordSynchronousWrite(const std::size_t Requested,
-        const boost::system::error_code Error, const std::size_t Bytes) noexcept -> void
-    {
-        if (!Diagnostics_) return;
-        if (Error == Net::error::would_block) return;
-        if (Error == Net::error::try_again) return;
-        if (Error == Net::error::interrupted) return;
-        Diagnostics_->RecordDirectInitiation(Requested);
-        Diagnostics_->RecordDirectCompletion(Requested, Error, Bytes);
-    }
 } // namespace Prism::Transport::Detail

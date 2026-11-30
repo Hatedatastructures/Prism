@@ -38,7 +38,7 @@ target_link_libraries(TrustTunnelIngressTest PRIVATE
     OpenSSL::SSL OpenSSL::Crypto)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Datagram/T414SubmitBlockPerf.cpp TrusttunnelSubmitBlockPerf)
+    AddPrismPerfTest(Datagram/T414SubmitBlockPerf.cpp TrusttunnelSubmitBlockPerf)
     target_sources(TrusttunnelSubmitBlockPerf PRIVATE Datagram/T414SubmitBlockPerfSupport.hpp)
     target_include_directories(TrusttunnelSubmitBlockPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(TrusttunnelSubmitBlockPerf PRIVATE

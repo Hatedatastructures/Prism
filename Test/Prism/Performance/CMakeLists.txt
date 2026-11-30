@@ -7,6 +7,15 @@ if(NOT PRISM_ENABLE_BENCHMARK)
     return()
 endif()
 
+# 性能目标需要 Google Benchmark；仅在显式启用性能构建时获取。
+set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(PrismGoogleBenchmark
+    URL https://github.com/google/benchmark/archive/refs/tags/v1.9.1.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(PrismGoogleBenchmark)
+
 set(_PERF_TIMEOUT 600)
 # 无参数的 Perf_Recognition 保留既有 1000/7/10000、HTTP/VLESS 和三模式矩阵；
 # --owner-compare 是显式的 8/64/1024、1/2/4、五轮 AB/BA owner 合同入口。
@@ -30,12 +39,6 @@ target_compile_options(AllProtoTransfer PRIVATE ${_perf_compile_options})
 target_link_libraries(AllProtoTransfer PRIVATE PrismTransport PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolTrojan PrismProtocolVless PrismProtocolVmess PrismTestSupport)
 add_test(NAME Perf_AllProtoTransfer COMMAND AllProtoTransfer)
 set_tests_properties(Perf_AllProtoTransfer PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-
-add_executable(ChunkLimit Transfer/ChunkLimit.cpp)
-target_compile_options(ChunkLimit PRIVATE ${_perf_compile_options})
-target_link_libraries(ChunkLimit PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
-add_test(NAME Perf_ChunkLimit COMMAND ChunkLimit)
-set_tests_properties(Perf_ChunkLimit PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
 add_executable(CodecPerf Protocol/CodecPerf.cpp)
 target_compile_options(CodecPerf PRIVATE ${_perf_compile_options})
@@ -148,73 +151,6 @@ add_test(NAME Perf_ValidationCompareValidation
 set_tests_properties(Perf_ValidationCompareValidation
         PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-# Same-trace DNS cache structure comparison; A/B/C are selected per process.
-add_executable(DnsCacheCompare
-        Dns/CacheCompare.cpp
-        Dns/CacheAlloc.cpp
-        Dns/CacheCompareMeasure.cpp
-        Dns/CacheMeasure.hpp
-        Dns/CacheScenario.cpp
-        Dns/CacheScenario.hpp
-        Dns/CacheVariants.hpp)
-target_compile_options(DnsCacheCompare PRIVATE ${_perf_compile_options})
-target_link_libraries(DnsCacheCompare PRIVATE PrismNet)
-if(WIN32)
-    target_link_libraries(DnsCacheCompare PRIVATE psapi)
-endif()
-add_test(NAME Perf_DnsCacheCompareValidation COMMAND DnsCacheCompare --validate-only)
-set_tests_properties(Perf_DnsCacheCompareValidation PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-add_test(NAME Perf_DnsCacheCompareSmoke
-        COMMAND DnsCacheCompare --variant A --capacity 64 --hit-rate 95
-                --distribution uniform --executors 1 --operations 1000)
-set_tests_properties(Perf_DnsCacheCompareSmoke PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-
-# SessionRegistry A/B/C same-trace comparison.  This is an experiment harness;
-# it does not replace Prism/Runtime/Session/Registry.hpp.
-add_executable(SessionRegistryCompare
-        Registry/Compare.cpp
-        Registry/Compare.hpp
-        Registry/CompareCorrect.cpp
-        Registry/CompareCorrect.hpp
-        Registry/CompareMeasure.cpp
-        Registry/ModelATest.cpp
-        Registry/ModelBTest.cpp
-        Registry/ModelCTest.cpp
-        Registry/CompareModels.cpp
-        Registry/CompareModels.hpp
-        Registry/CompareReport.cpp
-        Registry/CompareSampling.cpp
-        Registry/CompareSampling.hpp
-        Registry/CompareTrace.cpp
-        Registry/CompareTrace.hpp)
-target_compile_options(SessionRegistryCompare PRIVATE ${_perf_compile_options})
-target_link_libraries(SessionRegistryCompare PRIVATE PrismRuntime)
-if(WIN32)
-    target_link_libraries(SessionRegistryCompare PRIVATE psapi)
-endif()
-add_test(NAME Perf_SessionRegistryCompareValidation
-        COMMAND SessionRegistryCompare --validate-only)
-set_tests_properties(Perf_SessionRegistryCompareValidation
-        PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-
-# Mailbox 旧实现同 trace 基线；1/2/4 producer 由 CLI 分别运行。
-add_executable(MailboxCompare
-        Mailbox/Compare.cpp
-        Mailbox/Compare.hpp
-        Mailbox/CompareMeasure.cpp
-        Mailbox/CompareTrace.cpp
-        Mailbox/CompareTrace.hpp)
-target_include_directories(MailboxCompare PRIVATE ${PROJECT_SOURCE_DIR}/Src)
-target_compile_options(MailboxCompare PRIVATE ${_perf_compile_options})
-target_link_libraries(MailboxCompare PRIVATE PrismRuntime)
-if(WIN32)
-    target_link_libraries(MailboxCompare PRIVATE psapi)
-endif()
-add_test(NAME Perf_MailboxCompareValidation
-        COMMAND MailboxCompare --validate-only)
-set_tests_properties(Perf_MailboxCompareValidation
-        PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-
 # TokenBucket 正常路径同 trace 基线；固定 Now 的 1/2/4 线程与单线程补发由 CLI 选择。
 add_executable(TokenBucketCompare Rate/TokenBucketCompare.cpp)
 target_compile_options(TokenBucketCompare PRIVATE ${_perf_compile_options})
@@ -275,14 +211,4 @@ add_custom_target(PreviewCodecBench DEPENDS CodecPerf CorePerf)
 add_custom_target(PreviewTransportBench DEPENDS
         TransferPerf TransferPerfMux ProtocolTransferBench ConcurrentBench)
 add_custom_target(PreviewRuntimeBench DEPENDS AllProtoTransfer MultiConnLinear VmessDepth VmessMultiThread)
-add_custom_target(PreviewDnsBench DEPENDS DnsPerf DnsCacheCompare)
-
-# 任务身份快照同输入五轮对照；原集合仅作为实验基线，未进入正式生产接口。
-add_executable(TaskIdSetCompare
-        Task/IdSetCompare.cpp
-        Task/IdSetMeasurement.cpp
-        Task/IdSetMeasurement.hpp)
-target_compile_options(TaskIdSetCompare PRIVATE ${_perf_compile_options})
-target_link_libraries(TaskIdSetCompare PRIVATE PrismLifecycle)
-add_test(NAME Perf_TaskIdSetCompare COMMAND TaskIdSetCompare)
-set_tests_properties(Perf_TaskIdSetCompare PROPERTIES LABELS perf TIMEOUT 1800)
+add_custom_target(PreviewDnsBench DEPENDS DnsPerf)

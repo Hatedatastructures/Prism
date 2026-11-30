@@ -56,8 +56,6 @@ namespace Prism::Transport::Detail
             std::shared_ptr<Reliable> Leaf;
             std::span<const std::byte> PendingInput;
             boost::asio::any_io_executor Executor;
-            /** @brief 可选借用；TlsStream 持有 engine，生命周期覆盖数据面。 */
-            TlsInput* Diagnostics;
             /** @brief 接管完整密文链的可撤销双向租约。 */
             std::unique_ptr<IByteStream> Lease;
             /** @brief 借用旧 stream_core 的两个空闲缓冲，仅在独占期使用。 */
@@ -109,7 +107,6 @@ namespace Prism::Transport::Detail
         std::shared_ptr<IoActivity> Activity_;
         std::shared_ptr<Reliable> Leaf_;
         boost::asio::any_io_executor Executor_;
-        TlsInput* Diagnostics_{nullptr};
         std::unique_ptr<IByteStream> Lease_;
         DirectTlsByteStream* DirectView_{nullptr};
         std::unique_ptr<std::byte[]> Aggregate_;
@@ -160,8 +157,6 @@ namespace Prism::Transport::Detail
                 AggregateUsed_ - AggregateSent_);
             boost::system::error_code Error;
             const auto Count = SocketValue.write_some(Remaining, Error);
-            if (Diagnostics_)
-                Diagnostics_->RecordSynchronousWrite(Remaining.size(), Error, Count);
             if (!Error && Count != 0)
             {
                 Sent += Count;

@@ -1,5 +1,5 @@
 /**
- * @file T160UdpPersistentAssociationKillTest.cpp
+ * @file DatagramAssociationIsolationTest.cpp
  * @brief 证明持久 UDP association 无法区分上一请求迟到回复与当前请求回复。
  * @details 测试使用真实 loopback UDP 和 Network::DatagramAssociationFactory；
  *          基线通过不同客户端 endpoint 隔离迟到的 A，持久复用则在同一 endpoint
@@ -305,7 +305,7 @@ namespace
         }
     }
 
-    TEST(T160UdpPersistentAssociationKill, FreshSocketsIsolateCorrectPayloadUnderDistinctEndpoints)
+    TEST(DatagramAssociationIsolation, FreshSocketsIsolatePayloadPerEndpoint)
     {
         Net::io_context Io;
         RunCoro(Io, RunFreshSocketBaseline(Io));

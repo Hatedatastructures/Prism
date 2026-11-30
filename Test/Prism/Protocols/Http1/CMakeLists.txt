@@ -21,7 +21,7 @@ target_link_libraries(HttpForwardSecurityTest PRIVATE PrismFoundation PrismAccou
     PrismRuntime PrismComposition PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ChunkedForwardPerf.cpp Http1ChunkedForwardPerf)
+    AddPrismPerfTest(Performance/ChunkedForwardPerf.cpp Http1ChunkedForwardPerf)
     target_include_directories(Http1ChunkedForwardPerf PRIVATE
         ${PROJECT_SOURCE_DIR}/Src
         ${CMAKE_CURRENT_SOURCE_DIR}/Core)

@@ -1,6 +1,6 @@
 # vless 子模块测试
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp VlessClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp VlessClientServerPerf)
     target_link_libraries(VlessClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolVless)
 endif()
 AddPrismTest(Connection/ErrorMatrix.cpp VlessConnErrorMatrix)
@@ -62,7 +62,7 @@ target_link_libraries(VlessGoldenVectorTest PRIVATE PrismFoundation PrismProtoco
 AddPrismTest(Codec/BeastTest.cpp VlessBeastTest)
 target_link_libraries(VlessBeastTest PRIVATE PrismFoundation PrismProtocolVless)
 if(PRISM_ENABLE_STRESS)
-    AddPrismTest(Stress/StressTest.cpp VlessStressTest)
+    AddPrismStressTest(Stress/StressTest.cpp VlessStressTest)
     target_link_libraries(VlessStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolVless)
 endif()
 

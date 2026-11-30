@@ -1,4 +1,5 @@
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file PerfPipeline.cpp
  * @brief 配置、确定性和混合识别 pipeline 性能 owner。
@@ -115,9 +116,10 @@ namespace
             auto operator()(State Operation, ReadInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->ReadPartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                ++*Input.Owner->ReadCalls_;
+                if (!Input.Owner->Inner_) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                const auto Result = co_await Input.Owner->Inner_->ReadSome(Input.Buffer, Net::deferred);
+                co_return std::tuple{Result};
             }
         };
         struct WriteWork final
@@ -126,9 +128,9 @@ namespace
             auto operator()(State Operation, WriteInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->WritePartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                if (!Input.Owner->Inner_) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                const auto Result = co_await Input.Owner->Inner_->WriteSome(Input.Buffer, Net::deferred);
+                co_return std::tuple{Result};
             }
         };
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &Error)
@@ -206,7 +208,7 @@ namespace
         auto State = std::make_shared<PipelineExecutionState>(PipelineExecutionState{
             Writer,
             Inbound,
-            Core::Pipeline(ScenarioValue.Profile),
+            Core::Pipeline(ScenarioValue.Profile, std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8})),
             Output,
             ScenarioValue});
         Prism::Recognition::Perf::ResetAllocationCounters();
@@ -253,7 +255,7 @@ namespace
             Composition::CandidateBinding Binding;
             if (Index == 0 && Protocol == "HTTP")
             {
-                Binding = Composition::CandidateFactory::MakeHttp(Composition::CandidateOptions{Id});
+                Binding = Composition::CandidateFactory::MakeHttp(Composition::CandidateOptions{Id}, Prism::Testing::MakeHttp1Binding());
             }
             else if (Index == 0 && Protocol == "VLESS")
             {
@@ -273,7 +275,7 @@ namespace
                 }
                 if (Protocol == "VLESS")
                 {
-                    Binding = Composition::CandidateFactory::MakeHttp(std::move(Options));
+                    Binding = Composition::CandidateFactory::MakeHttp(std::move(Options), Prism::Testing::MakeHttp1Binding());
                 }
                 else
                 {

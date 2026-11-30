@@ -12,7 +12,7 @@ target_sources(QuicOwnershipTest PRIVATE
     ../../../TestSupport/Prism/QuicFactory.hpp)
 target_include_directories(QuicOwnershipTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/NativeHysteria2Perf.cpp NativeHysteria2Perf)
+    AddPrismPerfTest(Performance/NativeHysteria2Perf.cpp NativeHysteria2Perf)
     target_sources(NativeHysteria2Perf PRIVATE
         Core/LoopbackSupport.hpp
         Core/NativeDatagramSendTestAccess.hpp)
@@ -22,11 +22,11 @@ if(PRISM_ENABLE_BENCHMARK)
         PrismProtocolQuicNative PrismProtocolHysteria2 PrismTestSupport
         OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 
-    AddPrismTest(Performance/NativeUdpSendCost.cpp NativeUdpSendCostPerf)
+    AddPrismPerfTest(Performance/NativeUdpSendCost.cpp NativeUdpSendCostPerf)
     target_link_libraries(NativeUdpSendCostPerf PRIVATE
         PrismFoundation PrismTestSupport Threads::Threads)
 
-    AddPrismTest(Performance/HighResolutionPumpTimerProbe.cpp QuicHighResolutionPumpTimerProbe)
+    AddPrismPerfTest(Performance/HighResolutionPumpTimerProbe.cpp QuicHighResolutionPumpTimerProbe)
     target_link_libraries(QuicHighResolutionPumpTimerProbe PRIVATE
         PrismFoundation Threads::Threads)
 endif()

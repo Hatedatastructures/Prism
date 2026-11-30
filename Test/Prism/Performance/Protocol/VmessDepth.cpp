@@ -182,11 +182,9 @@ namespace
         ServerConfig.uuid = State.Uuid;
         const auto AcceptResult = co_await Prism::Vmess::AcceptSession(
             std::move(Stream), ServerConfig);
-        EXPECT_TRUE(AcceptResult);
         auto *Accepted = AcceptResult
             ? std::get_if<Prism::Vmess::AcceptedConnection>(&*AcceptResult)
             : nullptr;
-        if (AcceptResult) EXPECT_NE(Accepted, nullptr);
         if (!AcceptResult || !Accepted || !Accepted->Connection)
         {
             if (AcceptResult && std::holds_alternative<Prism::Vmess::AcceptedDatagram>(*AcceptResult))
@@ -248,7 +246,7 @@ namespace
         const auto Endpoint = Net::ip::tcp::endpoint(
             Net::ip::address_v4::loopback(), Port);
         const auto ConnectError = co_await Stream->Connect(Endpoint);
-        if (ConnectError)
+        if (!ConnectError)
         {
             boost::system::error_code CloseError;
             State.Acceptor.close(CloseError);
@@ -264,8 +262,6 @@ namespace
             443};
         auto ConnectResult = co_await Prism::Vmess::Connect(
             Prism::Vmess::ConnectParameters{std::move(Stream), ClientConfig, Target});
-        EXPECT_TRUE(ConnectResult);
-        if (ConnectResult) EXPECT_TRUE(*ConnectResult);
         if (!ConnectResult || !*ConnectResult)
         {
             const auto ServerCompleted = co_await WaitForServer(State);

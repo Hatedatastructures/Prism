@@ -2,16 +2,16 @@
 AddPrismTest(Codec/BeastTest.cpp Shadowsocks2022BeastTest)
 target_link_libraries(Shadowsocks2022BeastTest PRIVATE PrismFoundation PrismProtocolShadowsocks2022)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp Ss2022ClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp Ss2022ClientServerPerf)
     target_link_libraries(Ss2022ClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolShadowsocks2022)
-    AddPrismTest(Performance/UdpReplyStagingProbe.cpp Ss2022UdpReplyStagingProbe)
+    AddPrismPerfTest(Performance/UdpReplyStagingProbe.cpp Ss2022UdpReplyStagingProbe)
     target_sources(Ss2022UdpReplyStagingProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)
     target_link_libraries(Ss2022UdpReplyStagingProbe PRIVATE
         PrismFoundation
         PrismProtocolShadowsocks2022)
-    AddPrismTest(Performance/PeerKeyProbe.cpp Ss2022PeerKeyProbe)
+    AddPrismPerfTest(Performance/PeerKeyProbe.cpp Ss2022PeerKeyProbe)
     target_sources(Ss2022PeerKeyProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)

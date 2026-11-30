@@ -3,6 +3,7 @@
  * @brief fake DNS server、resolver preflight 与 runtime helper 所有者。
  */
 
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include "PerfRuntime.hpp"
 
 namespace DnsPerf

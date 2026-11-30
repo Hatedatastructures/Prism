@@ -136,9 +136,11 @@ namespace TransferPerfMux
             auto operator()(State Operation, ReadInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->ReadPartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                const auto Window = Input.Buffer.first((std::min)(Input.Owner->Fragment_, Input.Buffer.size()));
+                const auto Result = co_await Input.Owner->Inner_->ReadSome(Window, Net::deferred);
+                if (Result.Bytes > 0 && Result.Bytes < Input.Buffer.size())
+                    ++Input.Owner->Metrics_->ReadPartials;
+                co_return std::tuple{Result};
             }
         };
         struct WriteWork final
@@ -147,9 +149,11 @@ namespace TransferPerfMux
             auto operator()(State Operation, WriteInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->WritePartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                const auto Window = Input.Buffer.first((std::min)(Input.Owner->Fragment_, Input.Buffer.size()));
+                const auto Result = co_await Input.Owner->Inner_->WriteSome(Window, Net::deferred);
+                if (Result.Bytes > 0 && Result.Bytes < Input.Buffer.size())
+                    ++Input.Owner->Metrics_->WritePartials;
+                co_return std::tuple{Result};
             }
         };
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &ErrorCode)
@@ -767,31 +771,3 @@ namespace TransferPerfMux
     }
 
 } // namespace TransferPerfMux
-
-int main()
-{
-    bool AllValid = true;
-    for (const auto LaneCount : TransferPerfMux::LaneCounts)
-    {
-        for (std::size_t Round = 0; Round < TransferPerfMux::RoundCount; ++Round)
-        {
-            const auto ForwardOrder = Round % 2U == 0U;
-            TransferPerfMux::RoundRequest Request;
-            Request.Input = TransferPerfMux::LaneInput{};
-            Request.Round = Round;
-            Request.LaneCount = LaneCount;
-            Request.ForwardOrder = ForwardOrder;
-            Request.ServerFirst = ForwardOrder;
-            const auto Result = TransferPerfMux::RunRound(Request);
-            TransferPerfMux::PrintRound(Result);
-            AllValid = Result.Valid() && AllValid;
-        }
-    }
-    std::printf(
-        "TransferPerfMux: lane-counts=1,2,4 rounds=%zu total-bytes-per-lane=%zu "
-        "block-bytes=%zu fragment-bytes=%zu valid=%s\n",
-        TransferPerfMux::RoundCount, TransferPerfMux::TotalBytes,
-        TransferPerfMux::BlockSize, TransferPerfMux::FragmentBytes,
-        AllValid ? "yes" : "no");
-    return AllValid ? 0 : 1;
-}

@@ -30,8 +30,8 @@ target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismRuntime
     PrismProtocolShadowsocks2022)
 
-AddPrismTest(T160UdpPersistentAssociationKillTest.cpp)
-target_link_libraries(T160UdpPersistentAssociationKillTest PRIVATE
+AddPrismTest(DatagramAssociationIsolationTest.cpp)
+target_link_libraries(DatagramAssociationIsolationTest PRIVATE
     PrismFoundation
     PrismNet
     PrismDatagramContract)

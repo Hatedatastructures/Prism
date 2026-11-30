@@ -115,7 +115,7 @@ namespace Prism::Application::Configuration::Perf::Report
 
     auto PrintBoundaries() -> void
     {
-        std::puts("construction_boundary=generated PreviewConfiguration plus glz JSON serialization; "
+        std::puts("construction_boundary=generated PrismConfiguration plus glz JSON serialization; "
                   "--input reports construction_ns=0 and excludes file/decode setup");
         std::puts("parser_boundary=full ConfigurationParser::Parse including required-root precheck, glaze "
                   "decode, secret option setup, and ConfigurationValidator");

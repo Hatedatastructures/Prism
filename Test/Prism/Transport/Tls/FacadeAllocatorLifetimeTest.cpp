@@ -34,12 +34,12 @@
 #include <string>
 #include <utility>
 
-#include "TlsPathCostSupport.hpp"
+#include "TlsFixture.hpp"
 
 namespace
 {
     namespace Net = boost::asio;
-    namespace Cost = Prism::Test::TlsPathCost;
+    namespace Cost = Prism::Test::TlsFixture;
     namespace Transport = Prism::Transport;
     using Net::experimental::awaitable_operators::operator&&;
 

@@ -7,7 +7,7 @@
 
 #include "IdTool.hpp"
 
-#include <Test/Prism/Integration/Layering/CarrierBenchResult.hpp>
+#include <Test/Prism/Integration/Carrier/CarrierBenchResult.hpp>
 
 #include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
 

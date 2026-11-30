@@ -64,9 +64,9 @@ int main(int argc, char **argv)
         ProtocolSeries VmessSeries;
         for (std::size_t Round = 0; Round < SocksSeries.Rounds.size(); ++Round)
         {
-            SocksSeries.Rounds[Round] = RunSocksRound(ProtocolRoundOptions{
+            SocksSeries.Rounds[Round] = RunSocksRound(ProtocolTransferBench::ProtocolRoundOptions{
                 TotalBytes, BlockSize, LaneCount, ExpectedInputHash});
-            VmessSeries.Rounds[Round] = RunVmessRound(ProtocolRoundOptions{
+            VmessSeries.Rounds[Round] = RunVmessRound(ProtocolTransferBench::ProtocolRoundOptions{
                 TotalBytes, BlockSize, LaneCount, ExpectedInputHash});
             MatrixGroups += 2U;
         }

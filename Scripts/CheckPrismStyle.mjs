@@ -123,7 +123,7 @@ for (const scope of scopes) {
     result.parseRecoveries.push(...recoveries.map(recovery => ({ path: relative, ...recovery })));
     // 此 CPP 的已核生成宏展开为 TEST 函数定义，调用末尾不需要表达式分号。
     const testDefinitionMacro =
-      ['Test/Prism/Integration/Layering/CarrierThroughputTest.cpp'].some(
+      ['Test/Prism/Stress/Integration/CarrierThroughputTest.cpp'].some(
           file => file.toLowerCase() === relative.toLowerCase()) &&
       HasComboTestDefinition(tree);
     const stack = [tree.rootNode];

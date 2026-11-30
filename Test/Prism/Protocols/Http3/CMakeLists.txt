@@ -24,7 +24,7 @@ AddPrismTest(Codec/QpackFuzzTest.cpp Http3QpackFuzzTest)
 target_link_libraries(Http3QpackFuzzTest PRIVATE PrismProtocolHttp3Core PrismProtocolHttpCompression)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/Http3RequestPerf.cpp Http3RequestPerf)
+    AddPrismPerfTest(Performance/Http3RequestPerf.cpp Http3RequestPerf)
     target_sources(Http3RequestPerf PRIVATE
         ../Quic/Core/LoopbackSupport.hpp
         Performance/Http3BenchmarkSupport.hpp)

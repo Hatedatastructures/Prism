@@ -3,6 +3,7 @@
  * @brief DNS coalescer 所有者、fake resolver 批次与 round 生命周期实现。
  */
 
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include "PerfCoalescer.hpp"
 
 #include <algorithm>

@@ -2,9 +2,9 @@
 AddPrismTest(Codec/BeastTest.cpp VmessBeastTest)
 target_link_libraries(VmessBeastTest PRIVATE PrismFoundation PrismProtocolVmess)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp VmessClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp VmessClientServerPerf)
     target_link_libraries(VmessClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolVmess)
-    AddPrismTest(Performance/DatagramBufferPerf.cpp VmessDatagramBufferPerf)
+    AddPrismPerfTest(Performance/DatagramBufferPerf.cpp VmessDatagramBufferPerf)
     target_link_libraries(VmessDatagramBufferPerf PRIVATE
         PrismFoundation
         PrismIoContracts
@@ -61,7 +61,7 @@ target_link_libraries(VmessCodecFuzzTest PRIVATE PrismFoundation PrismProtocolVm
 AddPrismTest(Codec/GoldenVectorTest.cpp VmessGoldenVectorTest)
 target_link_libraries(VmessGoldenVectorTest PRIVATE PrismFoundation PrismProtocolVmess)
 if(PRISM_ENABLE_STRESS)
-    AddPrismTest(Stress/StressTest.cpp VmessStressTest)
+    AddPrismStressTest(Stress/StressTest.cpp VmessStressTest)
     target_link_libraries(VmessStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolVmess)
 endif()
 target_compile_options(VmessCodecDeep PRIVATE -O0 -fno-inline)

@@ -1,13 +1,13 @@
 # restls 子模块
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/RecordBuildProbe.cpp RestlsRecordBuildProbe)
+    AddPrismPerfTest(Performance/RecordBuildProbe.cpp RestlsRecordBuildProbe)
     target_sources(RestlsRecordBuildProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)
     target_include_directories(RestlsRecordBuildProbe PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(RestlsRecordBuildProbe PRIVATE
         PrismFoundation PrismIoContracts PrismProtocolRestls PrismTransport)
-    AddPrismTest(Performance/ConnStreamPerf.cpp RestlsConnStreamPerf)
+    AddPrismPerfTest(Performance/ConnStreamPerf.cpp RestlsConnStreamPerf)
     target_include_directories(RestlsConnStreamPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(RestlsConnStreamPerf PRIVATE
         PrismFoundation PrismIoContracts PrismProtocolRestls PrismTransport)

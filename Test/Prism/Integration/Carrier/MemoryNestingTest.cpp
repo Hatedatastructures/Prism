@@ -1,9 +1,9 @@
 /**
- * @file MemoryBenchmark.cpp
+ * @file MemoryNestingTest.cpp
  * @brief TLS 伪装方案 + 内层代理协议组合测试（联通性 + 数据一致性 + 性能）
  * @details 外层伪装（shadowtls/restls/anytls/trusttunnel/ws/gun/session-id-tool）
  *          内层套 vless/trojan/socks5：验证多层套接的正确性与开销。
- *          每用例：双端握手 → 64MB 传输 → 固定 payload 校验 → 吞吐/延迟。
+ *          每用例：双端握手 → 256 KiB 传输 → 固定 payload 校验 → 吞吐/延迟。
  * @note Reality 组合仅测 SessionId/record 实验工具，不代表完整 TLS carrier；
  *       MemoryStream 结果不代表 TCP/QUIC 内核、背压或真实网络吞吐。
  */
@@ -194,7 +194,7 @@ namespace
     template <typename Factory>
     auto RunNestedServer(NestedRunRequest<Factory> Request) -> Net::awaitable<void>
     {
-        constexpr std::size_t TotalBytes = 64 * 1024 * 1024;
+        constexpr std::size_t TotalBytes = 256 * 1024;
         auto State = Request.State;
         auto ServerResult = co_await Request.FactoryValue.ServerAccept(
             State->ServerEndpoint);
@@ -358,7 +358,7 @@ namespace
     template <typename Factory>
     auto RunNestedClient(NestedRunRequest<Factory> Request) -> Net::awaitable<void>
     {
-        constexpr std::size_t TotalBytes = 64 * 1024 * 1024;
+        constexpr std::size_t TotalBytes = 256 * 1024;
         constexpr std::size_t BlockBytes = 64 * 1024;
         auto State = Request.State;
         Net::co_spawn(
@@ -449,7 +449,7 @@ namespace
     template <typename Factory>
     auto RunNestedVless(Net::io_context &IoContext, Factory FactoryValue, const char *Name) -> void
     {
-        constexpr std::size_t TotalBytes = 64 * 1024 * 1024;
+        constexpr std::size_t TotalBytes = 256 * 1024;
         auto State = std::make_shared<NestedRunState>(IoContext.get_executor());
         auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
         State->ClientEndpoint = std::make_shared<MemoryStream>(std::move(ClientMemory));

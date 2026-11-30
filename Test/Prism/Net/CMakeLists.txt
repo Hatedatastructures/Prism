@@ -10,7 +10,7 @@ target_link_libraries(DialerNgxTest PRIVATE PrismFoundation PrismTransport Prism
 AddPrismTest(Dialer/StreamEgressTransferTest.cpp StreamEgressTransferTest)
 target_include_directories(StreamEgressTransferTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(StreamEgressTransferTest PRIVATE PrismFoundation PrismTransport PrismNet PrismNetworkModel PrismTestSupport)
-AddPrismTest(Dialer/SingleCandidateLatencyPerf.cpp DialerLatencyPerf 60 RUN_SERIAL)
+AddPrismPerfTest(Dialer/SingleCandidateLatencyPerf.cpp DialerLatencyPerf 60 RUN_SERIAL)
 target_link_libraries(DialerLatencyPerf PRIVATE
     PrismFoundation PrismTransport PrismNet PrismNetworkModel)
 if (WIN32)

@@ -1,6 +1,6 @@
 # trojan 子模块测试
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp TrojanClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp TrojanClientServerPerf)
     target_link_libraries(TrojanClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolTrojan)
 endif()
 AddPrismTest(Codec/Deep.cpp TrojanCodecDeep)
@@ -43,7 +43,7 @@ target_link_libraries(TrojanGoldenVectorTest PRIVATE PrismFoundation PrismProtoc
 AddPrismTest(Codec/BeastTest.cpp TrojanBeastTest)
 target_link_libraries(TrojanBeastTest PRIVATE PrismFoundation PrismProtocolTrojan)
 if(PRISM_ENABLE_STRESS)
-    AddPrismTest(Stress/StressTest.cpp TrojanStressTest)
+    AddPrismStressTest(Stress/StressTest.cpp TrojanStressTest)
     target_link_libraries(TrojanStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolTrojan)
 endif()
 target_compile_options(TrojanCodecDeep PRIVATE -O0 -fno-inline)

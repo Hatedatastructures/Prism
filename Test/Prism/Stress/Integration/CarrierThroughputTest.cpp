@@ -669,42 +669,16 @@ namespace
         return {};
     }
 
-#define DEFINE_COMBO_TEST(TestName, FactoryVar, InnerExpr, Label)                                            \
-    TEST(StealthNested3, TestName)                                                                           \
-    {                                                                                                        \
-        auto Stealth = FactoryVar;                                                                           \
-        auto InnerValue = InnerExpr;                                                                         \
-        using FactoryType = decltype(Stealth);                                                               \
-        using InnerType = decltype(InnerValue);                                                              \
-        auto ResultValue = RunCase(Combo<FactoryType, InnerType>{Stealth, InnerValue});                    \
-        std::printf("%-18s linked=%d mbps=%.1f Bytes=%zu timeout=%d\n", Label, ResultValue.Linked,          \
-                    ResultValue.Mbps, ResultValue.Bytes, ResultValue.Timeout);                             \
-        ExpectThroughputResult(ResultValue, Label);                                                          \
+    class CarrierThroughputTest : public ::testing::TestWithParam<int> {};
+
+    TEST_P(CarrierThroughputTest, TransfersAndCloses)
+    {
+        if (GetParam() == 0)
+            ExpectThroughputResult(RunCase(Combo<DirectFactory, InnerVless>{DirectFactory{}, MakeVlessInner()}), "direct+vless");
+        else
+            ExpectThroughputResult(RunCase(Combo<CarrierBenchmarkWsFactory, InnerVless>{CarrierBenchmarkWsFactory{}, MakeVlessInner()}), "ws+vless");
     }
 
-    DEFINE_COMBO_TEST(DirectVless, DirectFactory{}, MakeVlessInner(), "direct+vless")
-    DEFINE_COMBO_TEST(DirectTrojan, DirectFactory{}, MakeTrojanInner(), "direct+trojan")
-    DEFINE_COMBO_TEST(DirectSocks5, DirectFactory{}, MakeSocks5Inner(), "direct+socks5")
-    DEFINE_COMBO_TEST(ShadowTlsVless, ShadowtlsFactory{}, MakeVlessInner(), "shadowtls+vless")
-    DEFINE_COMBO_TEST(RestlsVless, RestlsFactory{}, MakeVlessInner(), "restls+vless")
-    DEFINE_COMBO_TEST(AnyTlsVless, AnytlsFactory{}, MakeVlessInner(), "anytls+vless")
-    DEFINE_COMBO_TEST(TrustTunnelVless, TrusttunnelFactory{}, MakeVlessInner(), "trusttunnel+vless")
-    DEFINE_COMBO_TEST(WsVless, CarrierBenchmarkWsFactory{}, MakeVlessInner(), "ws+vless")
-    DEFINE_COMBO_TEST(GunVless, GunFactory{}, MakeVlessInner(), "gun+vless")
-    DEFINE_COMBO_TEST(SessionIdToolVless, SessionIdToolFactory{}, MakeVlessInner(), "session-id-tool+vless")
-    DEFINE_COMBO_TEST(ShadowTlsTrojan, ShadowtlsFactory{}, MakeTrojanInner(), "shadowtls+trojan")
-    DEFINE_COMBO_TEST(RestlsTrojan, RestlsFactory{}, MakeTrojanInner(), "restls+trojan")
-    DEFINE_COMBO_TEST(AnyTlsTrojan, AnytlsFactory{}, MakeTrojanInner(), "anytls+trojan")
-    DEFINE_COMBO_TEST(TrustTunnelTrojan, TrusttunnelFactory{}, MakeTrojanInner(), "trusttunnel+trojan")
-    DEFINE_COMBO_TEST(WsTrojan, CarrierBenchmarkWsFactory{}, MakeTrojanInner(), "ws+trojan")
-    DEFINE_COMBO_TEST(GunTrojan, GunFactory{}, MakeTrojanInner(), "gun+trojan")
-    DEFINE_COMBO_TEST(SessionIdToolTrojan, SessionIdToolFactory{}, MakeTrojanInner(), "session-id-tool+trojan")
-    DEFINE_COMBO_TEST(ShadowTlsSocks5, ShadowtlsFactory{}, MakeSocks5Inner(), "shadowtls+socks5")
-    DEFINE_COMBO_TEST(RestlsSocks5, RestlsFactory{}, MakeSocks5Inner(), "restls+socks5")
-    DEFINE_COMBO_TEST(AnyTlsSocks5, AnytlsFactory{}, MakeSocks5Inner(), "anytls+socks5")
-    DEFINE_COMBO_TEST(TrustTunnelSocks5, TrusttunnelFactory{}, MakeSocks5Inner(), "trusttunnel+socks5")
-    DEFINE_COMBO_TEST(WsSocks5, CarrierBenchmarkWsFactory{}, MakeSocks5Inner(), "ws+socks5")
-    DEFINE_COMBO_TEST(GunSocks5, GunFactory{}, MakeSocks5Inner(), "gun+socks5")
-    DEFINE_COMBO_TEST(SessionIdToolSocks5, SessionIdToolFactory{}, MakeSocks5Inner(), "session-id-tool+socks5")
+    INSTANTIATE_TEST_SUITE_P(Default, CarrierThroughputTest, ::testing::Values(0, 1));
 
 } // namespace

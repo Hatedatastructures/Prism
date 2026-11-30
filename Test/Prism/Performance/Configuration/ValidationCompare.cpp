@@ -10,6 +10,8 @@
 #include "ValidationMeasure.hpp"
 #include "ValidationCompareCase.hpp"
 
+#include <boost/asio/ip/address.hpp>
+
 #include <charconv>
 #include <cstddef>
 #include <cstdint>

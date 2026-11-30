@@ -24,10 +24,8 @@ namespace ProtocolTransferBench
             co_return;
         }
         auto Reliable = std::make_shared<Transport::Reliable>(std::move(Socket));
-        auto [ErrorValue, ProtocolRequest, Conn] = co_await Socks5::Accept(
-            Reliable, Socks5::ServerConfig{});
-        (void)ProtocolRequest;
-        if (ErrorValue != Error::None || !Conn)
+        auto Accepted = co_await Socks5::Accept(Reliable, Socks5::ServerConfig{});
+        if (!Accepted || !Accepted->Connection)
         {
             ++Metric.Errors;
             SignalLaneReady(Metric, true, Request.Ready);
@@ -36,6 +34,7 @@ namespace ProtocolTransferBench
             SignalLaneCleanup(Metric, true, Request.CleanupDone);
             co_return;
         }
+        auto Conn = std::move(Accepted->Connection);
         Metric.ServerOwner = Conn;
         Metric.ServerBuffer = std::make_shared<std::vector<std::uint8_t>>(Request.BlockSize);
         SignalLaneReady(Metric, true, Request.Ready);
@@ -82,7 +81,7 @@ namespace ProtocolTransferBench
         const auto ConnectError = co_await Reliable->Connect(
             Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(),
                                    Request.Acceptor->local_endpoint().port()));
-        if (ConnectError)
+        if (!ConnectError)
         {
             ++Metric.Errors;
             SignalLaneReady(Metric, false, Request.Ready);
@@ -91,10 +90,10 @@ namespace ProtocolTransferBench
             SignalLaneCleanup(Metric, false, Request.CleanupDone);
             co_return;
         }
-        auto [ErrorValue, Conn] = co_await Socks5::Connect(
-            Reliable, Socks5::ClientConfig{},
-            Socks5::Address{Socks5::AddressType::Domain, "Target.internal", 443});
-        if (ErrorValue != Error::None || !Conn)
+        const Socks5::ClientConfig Config{};
+        const Socks5::Address Target{Socks5::AddressType::Domain, "Target.internal", 443};
+        auto Connected = co_await Socks5::Connect({Reliable, Config, Target});
+        if (!Connected || !*Connected)
         {
             ++Metric.Errors;
             SignalLaneReady(Metric, false, Request.Ready);
@@ -103,6 +102,7 @@ namespace ProtocolTransferBench
             SignalLaneCleanup(Metric, false, Request.CleanupDone);
             co_return;
         }
+        auto Conn = std::move(*Connected);
         Metric.ClientOwner = Conn;
         SignalLaneReady(Metric, false, Request.Ready);
         (void)co_await Request.Start->async_receive(Net::use_awaitable);

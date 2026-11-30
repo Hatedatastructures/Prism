@@ -14,7 +14,7 @@ AddPrismTest(Datagram/RelayCloseTest.cpp DatagramRelayCloseTest)
 target_link_libraries(DatagramRelayCloseTest PRIVATE
     PrismFoundation PrismNetworkModel PrismProtocolsCommon PrismTestSupport)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/EndpointAddressRouteProbe.cpp UdpReplyEndpointRouteProbe)
+    AddPrismPerfTest(Performance/EndpointAddressRouteProbe.cpp UdpReplyEndpointRouteProbe)
     target_sources(UdpReplyEndpointRouteProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)

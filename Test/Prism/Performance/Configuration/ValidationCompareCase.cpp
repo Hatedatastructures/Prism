@@ -54,10 +54,10 @@ namespace Prism::Application::Configuration::Perf::Scenario
         }
 
         auto MakeNativeCarrier(const std::string_view Id)
-            -> Prism::Application::Configuration::CarrierConfiguration
+            -> Prism::Contract::CarrierConfiguration
         {
-            using Prism::Application::Configuration::CarrierConfiguration;
-            using Prism::Application::Configuration::NativeTlsOptions;
+            using Prism::Contract::CarrierConfiguration;
+            using Prism::Contract::NativeTlsOptions;
 
             CarrierConfiguration Carrier;
             Carrier.Id = std::string{Id};
@@ -71,7 +71,7 @@ namespace Prism::Application::Configuration::Perf::Scenario
             return Carrier;
         }
 
-        auto MakeConfiguration(const ScenarioSpec &Spec) -> PreviewConfiguration
+        auto MakeConfiguration(const ScenarioSpec &Spec) -> PrismConfiguration
         {
             using Prism::Application::Configuration::AccountConfiguration;
             using Prism::Application::Configuration::BuiltinConfiguration;
@@ -80,7 +80,7 @@ namespace Prism::Application::Configuration::Perf::Scenario
             using Prism::Contract::ProtocolConfiguration;
             using Prism::Application::Configuration::RouteConfiguration;
 
-            PreviewConfiguration Configuration = PreviewConfiguration::Defaults();
+            PrismConfiguration Configuration = PrismConfiguration::Defaults();
             Configuration.Runtime.WorkerCount = 1;
             Configuration.Runtime.RequiredCapabilities = {"Stream", "Datagram", "Multiplex"};
             Configuration.Listeners.Tcp.push_back(
@@ -139,7 +139,7 @@ namespace Prism::Application::Configuration::Perf::Scenario
             return Configuration;
         }
 
-        auto SerializeConfiguration(const PreviewConfiguration &Configuration) -> std::string
+        auto SerializeConfiguration(const PrismConfiguration &Configuration) -> std::string
         {
             std::string Json;
             if (const auto Error = glz::write_json(Configuration, Json); Error)
@@ -150,9 +150,9 @@ namespace Prism::Application::Configuration::Perf::Scenario
             return Json;
         }
 
-        auto DecodeConfiguration(const std::string_view Json) -> PreviewConfiguration
+        auto DecodeConfiguration(const std::string_view Json) -> PrismConfiguration
         {
-            PreviewConfiguration Configuration;
+            PrismConfiguration Configuration;
             if (const auto Error = glz::read_json(Configuration, Json); Error)
             {
                 throw std::runtime_error("input configuration decode failed: " +

@@ -1,13 +1,13 @@
 # hysteria2 子模块测试
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp Hysteria2ClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp Hysteria2ClientServerPerf)
     target_link_libraries(Hysteria2ClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolHysteria2 PrismProtocolQuic PrismTestSupport)
-    AddPrismTest(Performance/FragmentReassemblyProbe.cpp Hysteria2FragmentReassemblyProbe)
+    AddPrismPerfTest(Performance/FragmentReassemblyProbe.cpp Hysteria2FragmentReassemblyProbe)
     target_sources(Hysteria2FragmentReassemblyProbe PRIVATE
         ../Mux/Performance/PerfAllocation.cpp
         ../Mux/Performance/PerfAllocation.hpp)
     target_link_libraries(Hysteria2FragmentReassemblyProbe PRIVATE PrismProtocolHysteria2)
-    AddPrismTest(Performance/FragmentReassemblyPerf.cpp Hysteria2FragmentReassemblyPerf)
+    AddPrismPerfTest(Performance/FragmentReassemblyPerf.cpp Hysteria2FragmentReassemblyPerf)
     target_link_libraries(Hysteria2FragmentReassemblyPerf PRIVATE PrismFoundation PrismTransport
         PrismProtocolHysteria2 PrismProtocolQuic PrismTestSupport)
 endif()
@@ -56,7 +56,7 @@ target_compile_options(Hysteria2CodecDeepTest PRIVATE -O0 -fno-inline)
 AddPrismTest(Codec/RoundtripTest.cpp Hysteria2RoundtripTest)
 target_link_libraries(Hysteria2RoundtripTest PRIVATE PrismFoundation PrismProtocolHysteria2)
 if(PRISM_ENABLE_STRESS)
-    AddPrismTest(Stress/StressTest.cpp Hysteria2StressTest)
+    AddPrismStressTest(Stress/StressTest.cpp Hysteria2StressTest)
  target_link_libraries(Hysteria2StressTest PRIVATE PrismTransport PrismProtocolHysteria2 PrismTestSupport)
 endif()
 # Hysteria2 HTTP/3 auth owner contract.

@@ -5,7 +5,7 @@ target_link_libraries(XhttpNgxE2E PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismProtocolHttp2 PrismProtocolXhttp
     OpenSSL::SSL OpenSSL::Crypto)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/StreamOnePerf.cpp XhttpStreamOnePerf)
+    AddPrismPerfTest(Performance/StreamOnePerf.cpp XhttpStreamOnePerf)
     target_include_directories(XhttpStreamOnePerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_sources(XhttpStreamOnePerf PRIVATE Performance/StreamOneWireTrace.hpp)
     target_link_libraries(XhttpStreamOnePerf PRIVATE
@@ -18,7 +18,7 @@ if(PRISM_ENABLE_BENCHMARK)
         OpenSSL::SSL
         OpenSSL::Crypto)
 
-    AddPrismTest(Performance/SplitPacketPerf.cpp XhttpSplitPacketPerf)
+    AddPrismPerfTest(Performance/SplitPacketPerf.cpp XhttpSplitPacketPerf)
     target_include_directories(XhttpSplitPacketPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(XhttpSplitPacketPerf PRIVATE
         PrismFoundation
@@ -30,7 +30,7 @@ if(PRISM_ENABLE_BENCHMARK)
         OpenSSL::SSL
         OpenSSL::Crypto)
 
-    AddPrismTest(Performance/SocketPacketPerf.cpp XhttpSplitPacketSocketPerf)
+    AddPrismPerfTest(Performance/SocketPacketPerf.cpp XhttpSplitPacketSocketPerf)
     target_include_directories(XhttpSplitPacketSocketPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(XhttpSplitPacketSocketPerf PRIVATE
         PrismFoundation

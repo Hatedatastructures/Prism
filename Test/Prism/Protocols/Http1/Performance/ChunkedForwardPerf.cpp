@@ -37,7 +37,7 @@
 #include <utility>
 #include <vector>
 
-#include "Core/HttpTestSupport.hpp"
+#include "../Core/HttpTestSupport.hpp"
 
 namespace
 {

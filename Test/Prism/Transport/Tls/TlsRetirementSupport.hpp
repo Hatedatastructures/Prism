@@ -1,4 +1,4 @@
-/** @file H6aRetirementSupport.hpp @brief H6a 测试运行的完整长期 owner 与退休回执。 */
+/** @file TlsRetirementSupport.hpp @brief H6a 测试运行的完整长期 owner 与退休回执。 */
 #pragma once
 
 #include <Prism/Foundation/Executor/ContextOwner.hpp>
@@ -140,30 +140,6 @@ namespace Prism::Test::H6aProductionAdapter
         bool CorrectnessPassed{false};
         bool IdentityPreflightOk{false};
         bool IdentityPostflightOk{false};
-    };
-
-    struct WitnessEvidence;
-    class JsonlOutput final
-    {
-    public:
-        explicit JsonlOutput(const std::filesystem::path& Directory);
-        JsonlOutput(const JsonlOutput&) = delete;
-        auto operator=(const JsonlOutput&) -> JsonlOutput& = delete;
-
-        auto WriteSuite(const SuiteIdentity& Identity) -> void;
-        auto WriteWitness(const WitnessEvidence& Evidence) -> void;
-        auto WriteBlock(const BlockRecord& Block) -> void;
-        auto WriteSample(const Sample& Value) -> void;
-        auto WriteFailure(const SuiteIdentity& Identity, const std::string& Failure) -> void;
-        auto Flush() -> void;
-        [[nodiscard]] auto Path() const noexcept -> const std::filesystem::path&
-        {
-            return Path_;
-        }
-
-    private:
-        std::filesystem::path Path_;
-        std::ofstream File_;
     };
 
     enum class RetirementStage

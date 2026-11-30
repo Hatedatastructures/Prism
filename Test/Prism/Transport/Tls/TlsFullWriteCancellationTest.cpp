@@ -1,4 +1,4 @@
-/** @file T87FullWriteCancellationProbe.cpp @brief 真实 TLS fallback 写入取消的受控探针。 */
+/** @file TlsFullWriteCancellationTest.cpp @brief 真实 TLS fallback 写入取消的受控探针。 */
 #include <Prism/Transport/Connector.hpp>
 #include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/TlsStream.hpp>
@@ -22,11 +22,11 @@
 #include <utility>
 
 #include "../Core/CancellationSocketFixture.hpp"
-#include "TlsPathCostSupport.hpp"
+#include "TlsFixture.hpp"
 
 namespace
 {
-    namespace Cost = Prism::Test::TlsPathCost;
+    namespace Cost = Prism::Test::TlsFixture;
     using Net::experimental::awaitable_operators::operator&&;
     using Strand = Net::strand<Net::any_io_executor>;
     using WorkGuard = Net::executor_work_guard<Net::io_context::executor_type>;
@@ -156,7 +156,7 @@ namespace
     /** @brief 逐阶段输出真实见证，外部超时终止时也保留已经发生的事件。 */
     auto LogWitness(const ProbeState& State, const char* Stage) -> void
     {
-        std::cout << "[T87FullWriteFallback] stage=" << Stage
+        std::cout << "[TlsFullWriteCancellation] stage=" << Stage
                   << " requestedMode=" << (State.Mode == WriteMode::Full ? "full" : "partial")
                   << " modeBefore=" << State.ModeBefore << " modeAfter=" << State.ModeAfter
                   << " peerMode=" << State.PeerMode << " cipher=" << State.Cipher
@@ -200,7 +200,7 @@ namespace
 
     auto LogReceipts(const ProbeState& State) -> void
     {
-        std::cout << "[T87FullWriteFallback] receipts";
+        std::cout << "[TlsFullWriteCancellation] receipts";
         LogReceipt("serverClose", State.ServerClose);
         LogReceipt("peerClose", State.PeerClose);
         LogReceipt("gateDispatch", State.GateDispatch);
@@ -609,7 +609,7 @@ namespace
 
     auto CheckScenario(const ProbeState& State, const ProbeCase Kind) -> void
     {
-        std::cout << "[T87FullWriteFallback] case=" << static_cast<unsigned>(Kind)
+        std::cout << "[TlsFullWriteCancellation] case=" << static_cast<unsigned>(Kind)
                   << " requestedMode=" << (State.Mode == WriteMode::Full ? "full" : "partial")
                   << " modeBefore=" << State.ModeBefore << " modeAfter=" << State.ModeAfter
                   << " modeAtReturn=" << State.ModeAtReturn << " peerMode=" << State.PeerMode
@@ -769,15 +769,15 @@ namespace
     }
 } // namespace
 
-TEST(T87FullWriteFallback, NormalSingleWrite)
+TEST(TlsFullWriteCancellation, NormalSingleWrite)
 {
     RunComparison(ProbeCase::Normal);
 }
-TEST(T87FullWriteFallback, CancelAfterPeerPrefix)
+TEST(TlsFullWriteCancellation, CancelAfterPeerPrefix)
 {
     RunComparison(ProbeCase::CancelAfterPrefix);
 }
-TEST(T87FullWriteFallback, CancelBeforeLaunch)
+TEST(TlsFullWriteCancellation, CancelBeforeLaunch)
 {
     RunComparison(ProbeCase::CancelBeforeLaunch);
 }

@@ -32,7 +32,7 @@ AddPrismTest(Codec/FrameCodecTest.cpp GunFrameCodecTest)
 target_link_libraries(GunFrameCodecTest PRIVATE PrismProtocolGun)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/SocketGrpcPerf.cpp GunSocketGrpcPerf)
+    AddPrismPerfTest(Performance/SocketGrpcPerf.cpp GunSocketGrpcPerf)
     target_include_directories(GunSocketGrpcPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(GunSocketGrpcPerf PRIVATE
         PrismFoundation

@@ -1,4 +1,4 @@
-/** @file T162AwaitableCancellationProbeTest.cpp @brief 判别 awaitable 合取对内外取消的传播。 */
+/** @file ConnectionCancellationTest.cpp @brief 判别 awaitable 合取对内外取消的传播。 */
 #include <Prism/Transport/ConnectionLifetime.hpp>
 #include <Prism/Transport/TcpStream.hpp>
 
@@ -589,7 +589,7 @@ namespace
         EXPECT_EQ(State->WriteWaitError, Net::error::operation_aborted);
     }
 
-    TEST(T162AwaitableCancellation, PeerFailureCancelsPendingRead)
+    TEST(ConnectionCancellation, PeerFailureCancelsPendingRead)
     {
         Net::io_context Io;
         std::exception_ptr Failure;
@@ -599,7 +599,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, ParentCancellationReachesBothPendingReads)
+    TEST(ConnectionCancellation, ParentCancellationReachesBothPendingReads)
     {
         Net::io_context Io;
         Net::cancellation_signal Cancellation;
@@ -612,7 +612,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, ConnectionLifetimeCancelReachesBothPendingReads)
+    TEST(ConnectionCancellation, ConnectionLifetimeCancelReachesBothPendingReads)
     {
         Net::io_context Io;
         const auto Executor = Net::make_strand(Net::any_io_executor(Io.get_executor()));
@@ -626,7 +626,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, ConnectionLifetimeCancelReachesPendingWriteWait)
+    TEST(ConnectionCancellation, ConnectionLifetimeCancelReachesPendingWriteWait)
     {
         Net::io_context Io;
         std::exception_ptr Failure;
@@ -636,7 +636,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, ConnectionLifetimeCancelReachesDirectTcpReadAndWrite)
+    TEST(ConnectionCancellation, ConnectionLifetimeCancelReachesDirectTcpReadAndWrite)
     {
         Net::io_context Io;
         const auto Executor = Net::make_strand(Net::any_io_executor(Io.get_executor()));
@@ -647,7 +647,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, PeerWriteFailureCancelsPendingDirectTcpRead)
+    TEST(ConnectionCancellation, PeerWriteFailureCancelsPendingDirectTcpRead)
     {
         Net::io_context Io;
         const auto Executor = Net::make_strand(Net::any_io_executor(Io.get_executor()));
@@ -658,7 +658,7 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    TEST(T162AwaitableCancellation, PeerWriteFailureCancelsPendingTcpReadWait)
+    TEST(ConnectionCancellation, PeerWriteFailureCancelsPendingTcpReadWait)
     {
         Net::io_context Io;
         const auto Executor = Net::make_strand(Net::any_io_executor(Io.get_executor()));

@@ -1,4 +1,5 @@
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file StabilityTest.cpp
  * @brief Preview 多模式识别稳定性回归
@@ -11,6 +12,7 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
 
 #include <array>
 #include <chrono>
@@ -19,6 +21,7 @@
 #include <exception>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -38,11 +41,16 @@ namespace
     namespace Core = Prism::Recognition;
     namespace Composition = Prism::Composition::Recognition;
 
+    auto MakeBytes() -> std::shared_ptr<Prism::Memory::BytePool>
+    {
+        return std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
+    }
+
     auto BuildProfile(Core::RecognitionMode Mode) -> Core::SharedProfile
     {
         const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(17);
         std::vector<Composition::CandidateBinding> Bindings;
-        Bindings.push_back(Composition::CandidateFactory::MakeHttp(Prism::Composition::Recognition::CandidateOptions{1}));
+        Bindings.push_back(Composition::CandidateFactory::MakeHttp(Prism::Composition::Recognition::CandidateOptions{1}, Prism::Testing::MakeHttp1Binding()));
         if (Mode == Core::RecognitionMode::MixedTrial)
         {
             Bindings.push_back(Prism::Testing::MakeVmessCandidate(Prism::Composition::Recognition::CandidateOptions{2}, Prism::Vmess::ServerConfig{Uuid}));
@@ -61,7 +69,7 @@ namespace
     {
         if (Result.transport)
         {
-            Result.transport->Close();
+            (void)Result.transport->Close();
             Result.transport.reset();
         }
     }
@@ -76,36 +84,43 @@ namespace
         Core::RecognizeResult Result;
     };
 
-    auto RunRecognitionOnce(const std::shared_ptr<RunOnceState>& State)
-        -> Net::awaitable<void>
+    auto WriteRecognitionWire(const std::shared_ptr<RunOnceState>& State) -> Net::awaitable<void>
     {
-        std::error_code Error;
-        if (State->Fragment)
+        std::size_t Offset = 0;
+        while (Offset < State->Wire.size())
         {
-            for (std::size_t Index = 0; Index < State->Wire.size(); ++Index)
-            {
-                const auto WriteWindow = std::span<const std::byte>(State->Wire).subspan(Index, 1);
-                const auto Written = co_await State->Writer->async_write_some(WriteWindow, Error);
-                if (Error || Written != 1)
-                {
-                    co_return;
-                }
-            }
+            const auto Bytes = State->Fragment ? 1U : State->Wire.size() - Offset;
+            const auto Written = co_await State->Writer->WriteSome(
+                std::span<const std::byte>(State->Wire).subspan(Offset, Bytes));
+            if (Written.Failure.Failed() || Written.Bytes == 0 || Written.Bytes > Bytes)
+                throw std::runtime_error("recognition fixture write failed");
+            Offset += Written.Bytes;
         }
-        else
-        {
-            const auto WriteWindow = std::span<const std::byte>(State->Wire);
-            const auto Written = co_await State->Writer->async_write_some(WriteWindow, Error);
-            if (Error || Written != State->Wire.size())
-            {
-                co_return;
-            }
-        }
-        State->Writer->Shutdown();
-        Core::Pipeline Pipeline(std::move(State->Profile));
+        if (!(co_await State->Writer->WriteShutdown()))
+            throw std::runtime_error("recognition fixture shutdown failed");
+    }
+
+    auto ReadRecognitionWire(const std::shared_ptr<RunOnceState>& State) -> Net::awaitable<void>
+    {
+        Core::Pipeline Pipeline(State->Profile, MakeBytes());
         State->Result = co_await Pipeline.Recognize(State->Reader);
+        if (State->Fragment && State->Result.transport)
+        {
+            std::array<std::byte, 256> Buffer{};
+            for (;;)
+            {
+                const auto Read = co_await State->Result.transport->ReadSome(Buffer);
+                if (Read.Failure.Failed() || Read.Bytes == 0) break;
+            }
+        }
+    }
+
+    auto RunRecognitionOnce(const std::shared_ptr<RunOnceState>& State) -> Net::awaitable<void>
+    {
+        using Net::experimental::awaitable_operators::operator&&;
+        co_await (WriteRecognitionWire(State) && ReadRecognitionWire(State));
         CloseResultTransport(State->Result);
-        State->Writer->Close();
+        (void)State->Writer->Close();
     }
 
     auto RunOnce(Core::SharedProfile Profile, std::vector<std::byte> Wire, bool Fragment)
@@ -129,17 +144,18 @@ namespace
         auto [WriterValue, ReaderValue] = Prism::MakeMemoryPair(Io.get_executor());
         auto Writer = std::make_shared<Prism::MemoryStream>(std::move(WriterValue));
         auto Reader = std::make_shared<Prism::MemoryStream>(std::move(ReaderValue));
-        Core::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes);
+        auto Bytes = MakeBytes();
+        Core::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, Bytes);
         Core::RecognitionControl Control;
         Control.Deadline = Core::RecognitionControl::Clock::now() + std::chrono::milliseconds(100);
         Core::RecognizeResult Result;
-        auto Run = [Writer, Reader, Profile = std::move(Profile), &Buffer,
+        auto Run = [Writer, Reader, Profile = std::move(Profile), Bytes, &Buffer,
                     Control = std::move(Control), &Result]() mutable -> Net::awaitable<void>
         {
-            Core::Pipeline Pipeline(std::move(Profile));
+            Core::Pipeline Pipeline(std::move(Profile), Bytes);
             Result = co_await Pipeline.Recognize(Reader, Buffer, std::move(Control));
             CloseResultTransport(Result);
-            Writer->Close();
+            (void)Writer->Close();
         };
         Prism::Testing::RunCoro(Io, std::move(Run));
         return Result;
@@ -163,7 +179,6 @@ namespace
         {
             if (Error) ++State->Failures;
             ++State->Completed;
-            if (State->Completed == State->Results.size()) State->Context->stop();
         }
     };
 
@@ -173,18 +188,17 @@ namespace
         auto [WriterValue, ReaderValue] = Prism::MakeMemoryPair(State->Context->get_executor());
         auto Writer = std::make_shared<Prism::MemoryStream>(std::move(WriterValue));
         auto Reader = std::make_shared<Prism::MemoryStream>(std::move(ReaderValue));
-        std::error_code Error;
         const auto WriteWindow = std::span<const std::byte>(State->Wire);
-        const auto Written = co_await Writer->async_write_some(WriteWindow, Error);
-        if (Error || Written != State->Wire.size())
+        const auto Written = co_await Writer->WriteSome(WriteWindow);
+        if (Written.Failure.Failed() || Written.Bytes != State->Wire.size())
         {
             co_return;
         }
-        Writer->Shutdown();
-        Core::Pipeline Pipeline(State->Profile);
+        if (!(co_await Writer->WriteShutdown())) co_return;
+        Core::Pipeline Pipeline(State->Profile, MakeBytes());
         State->Results[Index] = co_await Pipeline.Recognize(Reader);
         CloseResultTransport(State->Results[Index]);
-        Writer->Close();
+        (void)Writer->Close();
     }
 
     auto RunConcurrent(Core::SharedProfile Profile, const std::vector<std::byte> &Wire,

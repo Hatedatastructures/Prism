@@ -25,7 +25,7 @@ target_include_directories(WsAcceptFrameTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(WsAcceptFrameTest PRIVATE PrismFoundation PrismProtocolWs)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/BulkPerf.cpp WsStreamBulkPerf)
+    AddPrismPerfTest(Performance/BulkPerf.cpp WsStreamBulkPerf)
     target_include_directories(WsStreamBulkPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_sources(WsStreamBulkPerf PRIVATE
         Performance/BulkPerfAlloc.cpp

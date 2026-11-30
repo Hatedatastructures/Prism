@@ -12,7 +12,7 @@
 - **运行测试**：CTest 启动已构建的测试程序并检查退出结果。
 
 仓库的 GoogleTest target 使用 `POST_BUILD` discovery，测试清单在构建目标时生成。
-因此全量 CTest 不会在 8 路测试执行期间再并发启动大量 `--gtest_list_tests` 子进程；
+因此全量 CTest 不会在 16 路测试执行期间再并发启动大量 `--gtest_list_tests` 子进程；
 修改或新增 test target 后必须重新构建该 target，再按当前 CTest 注册名运行。
 
 在仓库根目录配置项目：
@@ -25,16 +25,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 ```powershell
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
-cmake --build build --config Release -j 8
+cmake --build build --config Release -j 16
 ```
 
-`-j` 是构建工具的并发参数；当前仓库规则固定使用 8 路构建与 8 路 CTest，并通过 `Scripts/InvokePrismGuarded.ps1` 施加资源门禁。实际执行应遵守[仓库执行与临时产物规范](Prism/AgentExecution.md)，避免构建与压测并行。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
+`-j` 是构建工具的并发参数；当前仓库规则固定使用 16 路构建与 16 路 CTest，并通过 `Scripts/InvokePrismGuarded.ps1` 施加资源门禁。实际执行应遵守[仓库执行与临时产物规范](Prism/AgentExecution.md)，避免构建与压测并行。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
 
 构建完成后先看 CTest 当前发现了什么，再选择运行范围：
 
 ```powershell
 ctest --test-dir build -N
-ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 8 --timeout 30
+ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 16 --timeout 30
 ```
 
 第一条只列出测试，不执行测试。第二条中的 `-R` 按测试名称的正则表达式筛选；`--output-on-failure` 只在失败时打印详细输出；`--timeout 30` 限制单个用例的最长运行时间为 30 秒。筛选名称需要以 `ctest -N` 的当前输出为准。
@@ -42,7 +42,7 @@ ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 8 --time
 确认改动相关用例通过后，按项目验收要求再运行全量功能测试：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 8 --timeout 30
+ctest --test-dir build --output-on-failure -j 16 --timeout 30
 ```
 
 如果 CTest 报告找不到测试程序，先确认你构建的是默认目标、而不是只构建了 `Prism`，并确认 `build/` 是当前源码配置生成的构建目录。不要把旧构建目录里的测试结果当成本次源码的结果。
@@ -55,11 +55,11 @@ ctest --test-dir build --output-on-failure -j 8 --timeout 30
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
-在 Windows PowerShell 中，每次构建前先检查当前时间，并使用当前仓库规定的 `-j 8`：
+在 Windows PowerShell 中，每次构建前先检查当前时间，并使用当前仓库规定的 `-j 16`：
 
 ```powershell
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
-cmake --build build --config Release --target Prism -j 8
+cmake --build build --config Release --target Prism -j 16
 ```
 
 产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux）。
@@ -75,14 +75,14 @@ ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure
 全量 CTest 示例：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 8 --timeout 30
+ctest --test-dir build --output-on-failure -j 16 --timeout 30
 ```
 
 新增联网测试优先绑定端口 `0` 后读取系统分配的端口。必须使用固定端口的测试要通过
 `RESOURCE_LOCK` 或 `RUN_SERIAL` 显式隔离；使用 `AddPrismTest` 时可在 target 和 timeout
 之后传入第四个参数 `RUN_SERIAL`，例如
 `AddPrismTest(Source.cpp TargetTest 300 RUN_SERIAL)`。资源密集、会内部并发运行或测量截止时间的
-基准矩阵不得与普通 8 路 CTest 混跑。
+基准矩阵不得与普通 16 路 CTest 混跑。
 
 改动影响的 focused tests 通过后，再执行更大范围回归。CTest discovery 成功不等于测试已运行；构建成功也不等于真实请求、互操作或性能通过。
 
@@ -92,17 +92,15 @@ ctest --test-dir build --output-on-failure -j 8 --timeout 30
 | --- | --- | --- |
 | `PRISM_BUILD_TESTING` | 配置 Prism 功能测试 | `ON` |
 | `PRISM_ENABLE_INTEROP` | 注册外部客户端互操作矩阵，需要 PowerShell | `OFF` |
-| `PRISM_ENABLE_BENCHMARK` | 启用已接线的协议基准、Integration/Layering 承载基准，以及启用实验测试时的实验性能目标；完整 `Test/Prism/Performance` 目录未接入 | `OFF` |
-| `PRISM_ENABLE_STRESS` | 启用已接线的部分协议压力目标；完整 `Test/Prism/Stress` 目录未接入 | `OFF` |
+| `PRISM_ENABLE_BENCHMARK` | 启用 `Test/Prism/Performance` 与已接线的协议基准，及启用实验测试时的实验性能目标 | `OFF` |
+| `PRISM_ENABLE_STRESS` | 启用 `Test/Prism/Stress` 与已接线的协议压力目标 | `OFF` |
 | `PRISM_ENABLE_EXPERIMENT_TESTS` | 启用独立实验测试 | `OFF` |
 | `PRISM_ENABLE_COVERAGE` | GCC/Clang 覆盖率编译 | `OFF` |
 | `PRISM_ENABLE_ASAN` | GCC/Clang AddressSanitizer | `OFF` |
 
 互操作矩阵由 `Scripts/Interop/RunMatrix.ps1` 驱动；仅打开 CMake 选项不会代替实际运行和结果检查。性能、压力、互操作、Linux 和全量测试应分别记录命令、配置、源码版本、退出码与输出。
 
-`Test/Prism/Performance` 与 `Test/Prism/Stress` 源码保留，但两个完整目录都未加入 `Test/Prism/CMakeLists.txt`。`PRISM_ENABLE_BENCHMARK` 单独控制已接线的协议基准及 `Integration/Layering` 承载基准；`PRISM_ENABLE_STRESS` 单独控制已接线的协议压力目标。这两个选项都不会把对应的完整目录接入构建。`Test/Experiments/Prism/Performance` 是独立实验路径，先由 `PRISM_ENABLE_EXPERIMENT_TESTS` 接入；其性能目标还要求 `PRISM_ENABLE_BENCHMARK=ON`。
-
-`perf` 与 `stress` 标签按测试源文件名规则设置，不是可选 benchmark/stress 目标的完整清单；要确认实际注册目标，请以当前构建树的 CTest discovery 结果为准。
+`Test/Prism/Performance` 由 `PRISM_ENABLE_BENCHMARK` 接线，`Test/Prism/Stress` 由 `PRISM_ENABLE_STRESS` 接线。性能与压力用例使用显式 `perf`、`stress` 标签；普通用例使用 `AddPrismTest`，性能与压力 GoogleTest 目标分别使用 `AddPrismPerfTest` 和 `AddPrismStressTest`，压力用例单独串行执行。`Test/Experiments/Prism/Performance` 仍由实验选项控制。
 
 `Test/Prism/Integration/Matrix/RunCurrentMihomoCase.ps1`、`MihomoUdp.ps1` 和 `MihomoQuic.ps1` 是手动本机入口，目前没有注册为 CTest 用例，也不由 `RunMatrix.ps1` 调用。它们要求 Windows 上的 PowerShell 7.4 或更新版本；Windows PowerShell 5.1 和 PowerShell 7.0–7.3 不支持这些脚本使用的 `Start-Process -Environment` 参数。
 

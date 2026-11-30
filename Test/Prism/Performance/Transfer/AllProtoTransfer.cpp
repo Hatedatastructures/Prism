@@ -227,7 +227,7 @@ namespace
             State->IoContext.get_executor());
         const auto ConnectError = co_await Upstream->Connect(
             Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), State->Port));
-        if (ConnectError)
+        if (!ConnectError)
         {
             State->Completed = 0;
             boost::system::error_code CancelError;
@@ -343,18 +343,18 @@ namespace
 
     auto ConnectSocks5(ReliablePtr Upstream) -> Net::awaitable<ProtocolResult>
     {
-        auto [ErrorCode, Conn] = co_await Prism::Socks5::Connect(
-            Upstream, Prism::Socks5::ClientConfig{},
-            Prism::Socks5::Address{Prism::Socks5::AddressType::Domain, "t.internal", 443});
-        co_return ToTransmission(ErrorCode, std::move(Conn));
+        const Prism::Socks5::ClientConfig Config{};
+        const Prism::Socks5::Address Target{Prism::Socks5::AddressType::Domain, "t.internal", 443};
+        auto Result = co_await Prism::Socks5::Connect({Upstream, Config, Target});
+        co_return ToTransmission(std::move(Result));
     }
 
     auto AcceptSocks5(ReliablePtr Upstream) -> Net::awaitable<ProtocolResult>
     {
-        auto [ErrorCode, Request, Conn] = co_await Prism::Socks5::Accept(
-            Upstream, Prism::Socks5::ServerConfig{});
-        (void)Request;
-        co_return ToTransmission(ErrorCode, std::move(Conn));
+        auto Result = co_await Prism::Socks5::Accept(Upstream, Prism::Socks5::ServerConfig{});
+        if (!Result) co_return std::unexpected(Result.error());
+        if (!Result->Connection) co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        co_return Prism::SharedTransmission{std::move(Result->Connection)};
     }
 
     auto ConnectTrojan(ReliablePtr Upstream) -> Net::awaitable<ProtocolResult>
@@ -454,11 +454,9 @@ namespace
             0xE9, 0x8C, 0x8A, 0x74, 0xDA, 0x86, 0x6F, 0x1C};
         Prism::Shadowsocks2022::ClientConfig Config;
         Config.Psk = Psk;
-        auto [ErrorCode, Conn] = co_await Prism::Shadowsocks2022::Connect(
-            Upstream, Config,
-            Prism::Shadowsocks2022::Address{
-                Prism::Shadowsocks2022::AddressType::Domain, "t.internal", 443});
-        co_return ToTransmission(ErrorCode, std::move(Conn));
+        auto Result = co_await Prism::Shadowsocks2022::Connect(Upstream, Config,
+            Prism::Shadowsocks2022::Address{Prism::Shadowsocks2022::AddressType::Domain, "t.internal", 443});
+        co_return ToTransmission(std::move(Result));
     }
 
     auto AcceptShadowsocks(ReliablePtr Upstream) -> Net::awaitable<ProtocolResult>
@@ -468,10 +466,10 @@ namespace
             0xE9, 0x8C, 0x8A, 0x74, 0xDA, 0x86, 0x6F, 0x1C};
         Prism::Shadowsocks2022::ServerConfig Config;
         Config.Psk = Psk;
-        auto [ErrorCode, Request, Conn] = co_await Prism::Shadowsocks2022::Accept(
-            Upstream, Config);
-        (void)Request;
-        co_return ToTransmission(ErrorCode, std::move(Conn));
+        auto Result = co_await Prism::Shadowsocks2022::Accept(Upstream, Config);
+        if (!Result) co_return std::unexpected(Result.error());
+        if (!Result->Connection) co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        co_return Prism::SharedTransmission{std::move(Result->Connection)};
     }
 
     struct ProtocolGateRequest final

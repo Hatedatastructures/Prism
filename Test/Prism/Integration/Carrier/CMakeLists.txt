@@ -14,3 +14,13 @@ foreach(_target IN ITEMS VmessCarrierErrorTest CarrierHandshakeErrorTest HttpCar
 endforeach()
 target_sources(HttpCarrierErrorTest PRIVATE ../../Protocols/Ws/Admission/FactorySupport.hpp)
 target_link_libraries(HttpCarrierErrorTest PRIVATE PrismFoundation)
+
+# 多协议内存嵌套与 TrustTunnel 双端握手、关闭契约。
+AddPrismTest(MemoryNestingTest.cpp CarrierMemoryNestingTest)
+target_sources(CarrierMemoryNestingTest PRIVATE
+    CarrierMemoryTtTest.cpp MemorySupport.hpp WsFactory.cpp WsFactory.hpp CarrierBenchResult.hpp
+    ../../Protocols/Ws/Admission/FactorySupport.hpp)
+target_include_directories(CarrierMemoryNestingTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(CarrierMemoryNestingTest PRIVATE PrismFoundation PrismTransport PrismProtocolAnytls
+    PrismProtocolGun PrismProtocolReality PrismProtocolRestls PrismProtocolShadowtls
+    PrismProtocolSocks5 PrismProtocolTrojan PrismProtocolTrusttunnel PrismProtocolVless PrismProtocolWs)

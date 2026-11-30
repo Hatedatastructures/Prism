@@ -347,7 +347,7 @@ namespace Prism::Transport::Detail
             return std::nullopt;
         DataPlaneActive_ = true;
         const auto Pending = Core_.input_;
-        return DataPlaneDriver{Core_.engine_, Pending, Input_.HasLeafDiagnostics() ? &Input_ : nullptr,
+        return DataPlaneDriver{Core_.engine_, Pending,
             {Core_.input_buffer_, Core_.output_buffer_}};
     }
 
@@ -531,7 +531,7 @@ namespace Prism::Transport
                 std::move(Leaf),
                 std::span<const std::byte>(
                     static_cast<const std::byte*>(Driver->PendingInput.data()), Driver->PendingInput.size()),
-                Engine_->get_executor(), Driver->Diagnostics, std::move(Lease), Driver->Scratch};
+                Engine_->get_executor(), std::move(Lease), Driver->Scratch};
             auto Plane = std::make_unique<Detail::TlsDataPlane>(std::move(Input));
             Engine_->CommitDataPlaneDriver();
             return std::unique_ptr<IByteStream>(std::move(Plane));

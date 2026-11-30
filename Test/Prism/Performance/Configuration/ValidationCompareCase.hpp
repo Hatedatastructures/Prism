@@ -23,8 +23,6 @@ namespace Prism::Application::Configuration::Perf::Scenario
         Prism::Application::Configuration::ConfigurationErrorCode;
     using ConfigurationParser = Prism::Application::Configuration::ConfigurationParser;
     using ConfigurationValidator = Prism::Application::Configuration::ConfigurationValidator;
-    using PreviewConfiguration =
-        Prism::Application::Configuration::PreviewConfiguration;
     using ValidationOptions =
         Prism::Application::Configuration::ValidationOptions;
     using ValidationRequest =
@@ -50,7 +48,7 @@ namespace Prism::Application::Configuration::Perf::Scenario
 
     struct Scenario final
     {
-        PreviewConfiguration Configuration{};
+        PrismConfiguration Configuration{};
         std::string Json;
         std::size_t Nodes{0};
         std::uint64_t TraceHash{FnvOffset};

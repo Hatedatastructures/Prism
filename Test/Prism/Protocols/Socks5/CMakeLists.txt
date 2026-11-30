@@ -4,7 +4,7 @@ target_link_libraries(Socks5BeastTest PRIVATE PrismFoundation PrismProtocolSocks
 AddPrismTest(Codec/OwnerTest.cpp Socks5CodecOwnerTest)
 target_link_libraries(Socks5CodecOwnerTest PRIVATE PrismFoundation PrismProtocolSocks5)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/ClientServerPerf.cpp Socks5ClientServerPerf)
+    AddPrismPerfTest(Performance/ClientServerPerf.cpp Socks5ClientServerPerf)
     target_link_libraries(Socks5ClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolSocks5)
 endif()
 AddPrismTest(Connection/ErrorMatrix.cpp Socks5ConnErrorMatrix)
@@ -76,6 +76,6 @@ target_link_libraries(Socks5DeferredReplyTest PRIVATE
     PrismTransport
     PrismProtocolSocks5)
 if(PRISM_ENABLE_STRESS)
-    AddPrismTest(Stress/StressTest.cpp Socks5StressTest)
+    AddPrismStressTest(Stress/StressTest.cpp Socks5StressTest)
     target_link_libraries(Socks5StressTest PRIVATE PrismFoundation PrismTransport PrismProtocolSocks5)
 endif()

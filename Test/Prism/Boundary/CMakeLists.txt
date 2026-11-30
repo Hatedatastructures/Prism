@@ -33,19 +33,19 @@ target_sources(QuicConnectionRegistryTest PRIVATE
     Quic/RegistryOwnerTest.cpp
 )
 
-AddPrismTest(Quic/NativeReceiveHolPerfTest.cpp QuicReceiveHolPerfTest)
-target_sources(QuicReceiveHolPerfTest PRIVATE
+AddPrismTest(Quic/NativeReceiveHolTest.cpp QuicReceiveHolTest)
+target_sources(QuicReceiveHolTest PRIVATE
     Quic/NativeReceiveHolTestSupport.hpp
     ../../TestSupport/Prism/QuicFactory.hpp)
-target_link_libraries(QuicReceiveHolPerfTest PRIVATE
+target_link_libraries(QuicReceiveHolTest PRIVATE
     PrismFoundation PrismTransport PrismBoundary
     PrismProtocolQuic PrismProtocolQuicNative
     PrismDatagramContract PrismIngressContract
     OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     if (CMAKE_BUILD_TYPE STREQUAL "Debug")
-        target_compile_options(QuicReceiveHolPerfTest PRIVATE -U_FORTIFY_SOURCE)
+        target_compile_options(QuicReceiveHolTest PRIVATE -U_FORTIFY_SOURCE)
     else()
-        target_compile_options(QuicReceiveHolPerfTest PRIVATE -O3)
+        target_compile_options(QuicReceiveHolTest PRIVATE -O3)
     endif()
 endif()

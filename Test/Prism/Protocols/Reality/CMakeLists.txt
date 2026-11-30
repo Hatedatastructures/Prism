@@ -28,7 +28,7 @@ target_include_directories(RealityKeyMaterialTest PRIVATE ${PROJECT_SOURCE_DIR}/
 target_link_libraries(RealityKeyMaterialTest PRIVATE PrismProtocolReality)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/RecordBulkPerf.cpp RealityRecordBulkPerf)
+    AddPrismPerfTest(Performance/RecordBulkPerf.cpp RealityRecordBulkPerf)
     target_include_directories(RealityRecordBulkPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(RealityRecordBulkPerf PRIVATE
         PrismFoundation PrismIoContracts PrismTransport PrismProtocolReality OpenSSL::Crypto)

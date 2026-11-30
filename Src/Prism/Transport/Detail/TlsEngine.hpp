@@ -127,7 +127,6 @@ namespace Prism::Transport::Detail
         {
             SslDetail::engine& Engine;
             boost::asio::const_buffer PendingInput;
-            TlsInput* Diagnostics;
             std::array<boost::asio::mutable_buffer, 2> Scratch;
         };
         [[nodiscard]] auto BeginOneWayDataPlane() noexcept -> bool;

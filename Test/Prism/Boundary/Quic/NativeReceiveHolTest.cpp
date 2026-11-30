@@ -1,5 +1,5 @@
 /**
- * @file NativeReceiveHolPerfTest.cpp
+ * @file NativeReceiveHolTest.cpp
  * @brief 验证或证伪跨 QUIC 连接的接收队头阻塞。
  */
 
@@ -789,7 +789,7 @@ namespace
     }
 } // namespace
 
-TEST(QuicReceiveHolPerfTest, BContinuesWhileAReadIsHeld)
+TEST(QuicReceiveHolTest, BContinuesWhileAReadIsHeld)
 {
     const auto Outcome = RunHolTest();
     ASSERT_TRUE(Outcome.SetupSucceeded);

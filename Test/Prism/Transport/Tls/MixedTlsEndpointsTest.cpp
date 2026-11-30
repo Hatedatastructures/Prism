@@ -25,14 +25,14 @@
 #include <utility>
 
 #include "../Core/Resources.hpp"
-#include "TlsPathCostRawAsioSupport.hpp"
-#include "TlsPathCostSupport.hpp"
+#include "TlsTransferFixture.hpp"
+#include "TlsFixture.hpp"
 
 namespace
 {
     namespace Net = boost::asio;
-    namespace Cost = Prism::Test::TlsPathCost;
-    namespace Harness = Prism::Test::TlsPathCostRawAsio;
+    namespace Cost = Prism::Test::TlsFixture;
+    namespace Harness = Prism::Test::TlsTransferFixture;
     namespace Transport = Prism::Transport;
     using Tcp = Net::ip::tcp;
     using Net::experimental::awaitable_operators::operator&&;

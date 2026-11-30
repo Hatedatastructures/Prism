@@ -136,6 +136,17 @@ test("expands source-root prefixes and permits multiple test CPP files in one ta
   assert.ok(result.summary.reachableTargets.includes("PrismFoundation"));
 });
 
+test("recognizes explicitly classified performance and stress tests", (t) => {
+  const root = createFixture(t, [
+    "AddPrismPerfTest(FirstTest.cpp PerfOwner)",
+    "AddPrismStressTest(SecondTest.cpp StressOwner)",
+  ].join("\n"));
+  const result = runScanner(root);
+  assert.equal(result.exitCode, 0, JSON.stringify(result.problems, null, 2));
+  assert.equal(result.summary.counts.unregisteredTestSources, 0);
+  assert.equal(result.summary.counts.unknownTestSourceTargets, 0);
+});
+
 test("rejects one test CPP registered by multiple targets", (t) => {
   const root = createFixture(t, [
     "AddPrismTest(FirstTest.cpp)",

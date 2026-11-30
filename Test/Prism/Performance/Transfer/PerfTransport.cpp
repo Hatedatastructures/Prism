@@ -91,9 +91,8 @@ namespace TransferPerf
             auto operator()(State Operation, ReadInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->ReadPartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                const auto Result = co_await Input.Owner->Inner_->ReadSome(Input.Buffer, Net::deferred);
+                co_return std::tuple{Result};
             }
         };
         struct WriteWork final
@@ -102,9 +101,8 @@ namespace TransferPerf
             auto operator()(State Operation, WriteInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                const auto Count = co_await Input.Owner->WritePartial(Input.Buffer, Error);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                const auto Result = co_await Input.Owner->Inner_->WriteSome(Input.Buffer, Net::deferred);
+                co_return std::tuple{Result};
             }
         };
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &ErrorCode)
@@ -390,7 +388,7 @@ namespace TransferPerf
         auto ClientReliable = std::make_shared<Prism::Transport::Reliable>(Executor);
         const auto ConnectError = co_await ClientReliable->Connect(
             Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Port));
-        if (ConnectError)
+        if (!ConnectError)
         {
             boost::system::error_code CloseError;
             Acceptor->close(CloseError);

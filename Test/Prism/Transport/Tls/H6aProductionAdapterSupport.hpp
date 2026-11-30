@@ -39,18 +39,14 @@
 #include <vector>
 
 #include "../Core/Resources.hpp"
-#include "H6aRetirementSupport.hpp"
-#include "TlsPathCostFacadeSupport.hpp"
-#include "TlsPathCostRawAsioSupport.hpp"
-#include "TlsPathCostSupport.hpp"
+#include "TlsRetirementSupport.hpp"
+#include "TlsFixture.hpp"
 
 namespace Prism::Test::H6aProductionAdapter
 {
     namespace Net = boost::asio;
     namespace Transport = Prism::Transport;
-    namespace Cost = Prism::Test::TlsPathCost;
-    namespace Facade = Prism::Test::TlsPathCostFacade;
-    namespace Raw = Prism::Test::TlsPathCostRawAsio;
+    namespace Cost = Prism::Test::TlsFixture;
     using Net::experimental::awaitable_operators::operator&&;
 
     constexpr std::size_t Blocks = 4;
@@ -63,7 +59,7 @@ namespace Prism::Test::H6aProductionAdapter
     constexpr std::size_t ProductionRequestBytes = 64U * 1024U;
     constexpr std::size_t FullCheckEveryChunks = 256;
     constexpr std::string_view Schema = "h6a-production-adapter/1";
-    constexpr std::string_view TestPath = "Test/Prism/Transport/Tls/H6aProductionAdapterTest.cpp";
+    constexpr std::string_view TestPath = "Test/Prism/Transport/Tls/TlsSessionRetirementTest.cpp";
     constexpr std::string_view SupportPath = "Test/Prism/Transport/Tls/H6aProductionAdapterSupport.hpp";
     constexpr std::string_view DesignText = "three-server-adapters-same-upgrade-native-tls-root";
     constexpr std::string_view VerificationText =
@@ -110,15 +106,6 @@ namespace Prism::Test::H6aProductionAdapter
         return Result;
     }
 
-    /** @brief 64 MiB witness 的独立结果。 */
-    struct WitnessEvidence final
-    {
-        std::string Arm;
-        Facade::Witness Diagnostic;
-        bool PreviewPresent{false};
-        bool HasTls{false};
-    };
-
     /** @brief 从冻结 TLS 支持复制证书和 TLS 1.3 配置，供 NativeTls shared context 使用。 */
     class SharedTlsContexts final
     {
@@ -133,14 +120,6 @@ namespace Prism::Test::H6aProductionAdapter
 
     class ProductionSession;
     using RunOwner = H6aRunOwner<ProductionSession, SharedTlsContexts>;
-
-    /** @brief 独立 64 MiB witness session 的完整 owner、arm 与诊断路径。 */
-    struct WitnessRequest final
-    {
-        std::shared_ptr<RunOwner> Owner;
-        ArmKind Arm{ArmKind::AsioFacade};
-        std::filesystem::path Path;
-    };
 
     /** @brief 真实 UpgradeNativeTls 根上的 fresh server session；只改变 server 操作入口。 */
     class ProductionSession final
@@ -270,10 +249,13 @@ namespace Prism::Test::H6aProductionAdapter
         std::uint64_t CloseNs_{0};
     };
 
-    [[nodiscard]] auto OutputDirectory() -> std::filesystem::path;
-    [[nodiscard]] auto ExceptionText(const std::exception_ptr& Failure) -> std::string;
-    [[nodiscard]] auto ClearDiagnosticEnvironment() -> bool;
-    [[nodiscard]] auto RunWitness(WitnessRequest Request) -> Net::awaitable<WitnessEvidence>;
+    [[nodiscard]] inline auto ExceptionText(const std::exception_ptr& Failure) -> std::string
+    {
+        if (!Failure) return {};
+        try { std::rethrow_exception(Failure); }
+        catch (const std::exception& Error) { return Error.what(); }
+        catch (...) { return "non-standard exception"; }
+    }
     [[nodiscard]] auto MakeSampleIdentity(SampleSeed Seed) -> Sample;
 
     inline SharedTlsContexts::SharedTlsContexts()
@@ -514,7 +496,7 @@ namespace Prism::Test::H6aProductionAdapter
     inline auto ProductionSession::CorrectnessPass() -> Net::awaitable<void>
     {
         Counters = {};
-        co_await Transfer({WarmupBytes, false, true}, Counters);
+        co_await Transfer({256U * 1024U, false, true}, Counters);
     }
 
     inline auto ProductionSession::Measure(TransferCounters& Counters) -> Net::awaitable<TransferObservation>
@@ -573,24 +555,6 @@ namespace Prism::Test::H6aProductionAdapter
             Client_->next_layer().cancel(Retirement_.ClientCancel);
     }
 
-    inline auto OutputDirectory() -> std::filesystem::path
-    {
-        const auto* Value = std::getenv("PRISM_H6A_OUTPUT_DIR");
-        if (!Value || !*Value)
-            throw std::runtime_error("PRISM_H6A_OUTPUT_DIR must name a new directory");
-        return std::filesystem::path{Value};
-    }
-
-    inline auto ExceptionText(const std::exception_ptr& Failure) -> std::string
-    {
-        return Facade::ExceptionText(Failure);
-    }
-
-    inline auto ClearDiagnosticEnvironment() -> bool
-    {
-        return Raw::ClearDiagnosticEnvironment();
-    }
-
     inline auto MakeSampleIdentity(SampleSeed Seed) -> Sample
     {
         Sample Result;
@@ -603,196 +567,6 @@ namespace Prism::Test::H6aProductionAdapter
         Result.RequestBytes = Seed.Arm == ArmKind::AsioFacade ? LogicalBlockBytes : ProductionRequestBytes;
         Result.ShapeMixed = true;
         return Result;
-    }
-
-    inline auto RunWitness(WitnessRequest Request) -> Net::awaitable<WitnessEvidence>
-    {
-        WitnessEvidence Evidence;
-        Evidence.Arm = ArmName(Request.Arm);
-        std::error_code ExistenceError;
-        if (std::filesystem::exists(Request.Path, ExistenceError) || ExistenceError)
-        {
-            Evidence.Diagnostic.Detail = "witness path already exists or cannot be checked";
-            co_return Evidence;
-        }
-        if (!Facade::SetEnvironment("PRISM_TLS_LEAF_DIAGNOSTICS", Request.Path.generic_string()))
-        {
-            Evidence.Diagnostic.Detail = "could not set leaf diagnostics";
-            co_return Evidence;
-        }
-        std::string SetupFailure;
-        std::shared_ptr<ProductionSession> Session;
-        try
-        {
-            Session = Request.Owner->AddSession(Request.Arm);
-            co_await Session->Handshake();
-            Evidence.PreviewPresent = Session->PreviewPresent();
-            Evidence.HasTls = Session->HasTls();
-            co_await Session->PrepareArm();
-            co_await Session->CorrectnessPass();
-            co_await Session->Settle();
-        }
-        catch (...)
-        {
-            if (Session)
-                Session->PreserveFailure(std::current_exception());
-            SetupFailure = ExceptionText(std::current_exception());
-        }
-        if (Session)
-        {
-            try
-            {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                co_await Session->Finish();
-            }
-            catch (...)
-            {
-                SetupFailure = SetupFailure.empty()
-                    ? ExceptionText(std::current_exception())
-                    : SetupFailure + "; close: " + ExceptionText(std::current_exception());
-            }
-        }
-        Session.reset();
-        const auto Cleared = ClearDiagnosticEnvironment();
-        auto Diagnostic = Facade::ReadWitness(Request.Path);
-        if (!Cleared)
-            SetupFailure = SetupFailure.empty() ? "diagnostic environment cleanup failed"
-                                                : SetupFailure + "; diagnostic environment cleanup failed";
-        if (!SetupFailure.empty())
-            Diagnostic.Detail =
-                Diagnostic.Detail.empty() ? SetupFailure : SetupFailure + "; " + Diagnostic.Detail;
-        Diagnostic.Confirmed = Diagnostic.Confirmed && SetupFailure.empty();
-        Evidence.Diagnostic = std::move(Diagnostic);
-        co_return Evidence;
-    }
-
-    inline Prism::Test::H6aProductionAdapter::JsonlOutput::JsonlOutput(const std::filesystem::path& Directory)
-    {
-        std::error_code Error;
-        std::filesystem::create_directories(Directory, Error);
-        if (Error)
-            throw std::runtime_error("could not create H6a output directory");
-        Path_ = Directory / "h6a-production-adapter.jsonl";
-        File_.open(Path_, std::ios::out | std::ios::trunc);
-        if (!File_)
-            throw std::runtime_error("could not create H6a JSONL");
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::WriteSuite(const SuiteIdentity& Identity)
-        -> void
-    {
-        File_ << "{\"schema\":\"" << Schema << "\",\"record\":\"suite\",\"pid\":" << Identity.Pid
-              << ",\"sourceSha256\":\"" << Identity.SourceSha << "\",\"supportSha256\":\""
-              << Identity.SupportSha << "\",\"retirementSha256\":\"" << Identity.RetirementSha
-              << "\",\"tlsSupportSha256\":\"" << Identity.TlsSupportSha << "\",\"facadeSupportSha256\":\""
-              << Identity.FacadeSupportSha << "\",\"rawSupportSha256\":\"" << Identity.RawSupportSha
-              << "\",\"tlsInputSha256\":\"" << Identity.TlsInputSha << "\",\"tlsEngineSha256\":\""
-              << Identity.TlsEngineSha << "\",\"tlsStreamSha256\":\"" << Identity.TlsStreamSha
-              << "\",\"relaySessionSha256\":\"" << Identity.RelaySessionSha << "\",\"nativeTlsSha256\":\""
-              << Identity.NativeTlsSha << "\",\"cmakeSha256\":\"" << Identity.CmakeSha
-              << "\",\"exeSha256\":\"" << Identity.ExeSha << "\",\"exePostSha256\":\"" << Identity.ExePostSha
-              << "\",\"outputDirFresh\":" << (Identity.OutputDirFresh ? "true" : "false")
-              << ",\"completed\":" << (Identity.Completed ? "true" : "false")
-              << ",\"finished\":" << (Identity.Finished ? "true" : "false")
-              << ",\"timedOut\":" << (Identity.TimedOut ? "true" : "false")
-              << ",\"correctnessPassed\":" << (Identity.CorrectnessPassed ? "true" : "false")
-              << ",\"shutdownMode\":\"" << Prism::Test::TlsPathCost::EscapeJson(Identity.ShutdownMode)
-              << "\",\"design\":\"" << DesignText << "\",\"order\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Identity.Order)
-              << "\",\"abbaBlocks\":" << Identity.Blocks << ",\"samplesPerArm\":" << Identity.SamplesPerArm
-              << ",\"identityPreflightOk\":" << (Identity.IdentityPreflightOk ? "true" : "false")
-              << ",\"identityPostflightOk\":" << (Identity.IdentityPostflightOk ? "true" : "false")
-              << ",\"shapeMixed\":true,\"clientInProcess\":true,\"verification\":\"" << VerificationText
-              << "\",\"payloadBytes\":" << PayloadBytes << ",\"warmupBytes\":" << WarmupBytes
-              << ",\"logicalBlockBytes\":" << LogicalBlockBytes
-              << ",\"productionRequestBytes\":" << ProductionRequestBytes << "}\n";
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::WriteWitness(const WitnessEvidence& Evidence)
-        -> void
-    {
-        File_ << "{\"schema\":\"" << Schema << "\",\"record\":\"witness\",\"arm\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Evidence.Arm)
-              << "\",\"confirmed\":" << (Evidence.Diagnostic.Confirmed ? "true" : "false")
-              << ",\"previewPresent\":" << (Evidence.PreviewPresent ? "true" : "false")
-              << ",\"hasTls\":" << (Evidence.HasTls ? "true" : "false")
-              << ",\"instances\":" << Evidence.Diagnostic.Instances
-              << ",\"lines\":" << Evidence.Diagnostic.Lines
-              << ",\"directInitiated\":" << Evidence.Diagnostic.DirectInitiated << ",\"directComplete\":"
-              << (Evidence.Diagnostic.DirectInitiated == Evidence.Diagnostic.LeafCompletedCalls ? "true"
-                                                                                                : "false")
-              << ",\"fallbackWrites\":" << Evidence.Diagnostic.FallbackWrites
-              << ",\"leafCompletedCalls\":" << Evidence.Diagnostic.LeafCompletedCalls
-              << ",\"leafCompletedBytes\":" << Evidence.Diagnostic.LeafCompletedBytes
-              << ",\"leafZeroCompletions\":" << Evidence.Diagnostic.LeafZeroCompletions
-              << ",\"leafFailures\":" << Evidence.Diagnostic.LeafFailures
-              << ",\"leafCanceled\":" << Evidence.Diagnostic.LeafCanceled
-              << ",\"directInitiationFailures\":" << Evidence.Diagnostic.DirectInitiationFailures
-              << ",\"directRejected\":" << Evidence.Diagnostic.DirectRejected
-              << ",\"fallbackInitiationFailures\":" << Evidence.Diagnostic.FallbackInitiationFailures
-              << ",\"abandonedCompletions\":" << Evidence.Diagnostic.AbandonedCompletions << ",\"detail\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Evidence.Diagnostic.Detail) << "\"}\n";
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::WriteBlock(const BlockRecord& Block) -> void
-    {
-        File_ << "{\"schema\":\"" << Schema << "\",\"record\":\"block\",\"blockId\":" << Block.BlockId
-              << ",\"sampleCount\":" << Block.SampleCount << ",\"validSamples\":" << Block.ValidSamples
-              << ",\"completed\":" << (Block.Completed ? "true" : "false") << ",\"failure\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Block.Failure) << "\"}\n";
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::WriteSample(const Sample& Value) -> void
-    {
-        File_ << "{\"schema\":\"" << Schema << "\",\"record\":\"sample\",\"arm\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Value.Arm) << "\",\"phase\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Value.Phase) << "\",\"blockId\":" << Value.BlockId
-              << ",\"position\":" << Value.Position << ",\"repeat\":" << Value.Repeat
-              << ",\"sessionId\":" << Value.SessionId
-              << ",\"freshSession\":" << (Value.FreshSession ? "true" : "false")
-              << ",\"requestBytes\":" << Value.RequestBytes << ",\"bytes\":" << Value.Bytes
-              << ",\"logicalChunks\":" << Value.LogicalChunks << ",\"writeAttempts\":" << Value.WriteAttempts
-              << ",\"writePartials\":" << Value.WritePartials << ",\"readAttempts\":" << Value.ReadAttempts
-              << ",\"readPartials\":" << Value.ReadPartials << ",\"wallNs\":" << Value.WallNs
-              << ",\"cpuNs\":" << Value.CpuNs << ",\"handshakeNs\":" << Value.HandshakeNs
-              << ",\"warmupNs\":" << Value.WarmupNs << ",\"closeNs\":" << Value.CloseNs
-              << ",\"tlsVersion\":\"" << Prism::Test::TlsPathCost::EscapeJson(Value.TlsVersion)
-              << "\",\"cipher\":\"" << Prism::Test::TlsPathCost::EscapeJson(Value.Cipher)
-              << "\",\"peerVerified\":" << (Value.PeerVerified ? "true" : "false")
-              << ",\"tlsSessionReused\":" << (Value.TlsSessionReused ? "true" : "false")
-              << ",\"socketOptions\":\"" << Prism::Test::TlsPathCost::EscapeJson(Value.SocketOptions)
-              << "\",\"shutdownMode\":\"" << Prism::Test::TlsPathCost::EscapeJson(Value.ShutdownMode)
-              << "\",\"previewPresent\":" << (Value.PreviewPresent ? "true" : "false")
-              << ",\"hasTls\":" << (Value.HasTls ? "true" : "false")
-              << ",\"attachedCommitted\":" << (Value.AttachedCommitted ? "true" : "false")
-              << ",\"shapeMixed\":" << (Value.ShapeMixed ? "true" : "false")
-              << ",\"clientInProcess\":" << (Value.ClientInProcess ? "true" : "false")
-              << ",\"directWitness\":\"" << Prism::Test::TlsPathCost::EscapeJson(Value.DirectWitness)
-              << "\",\"settled\":" << (Value.Settled ? "true" : "false")
-              << ",\"completed\":" << (Value.Completed ? "true" : "false")
-              << ",\"valid\":" << (Value.Valid ? "true" : "false") << ",\"failure\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Value.Failure) << "\"}\n";
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::WriteFailure(const SuiteIdentity& Identity,
-        const std::string& Failure) -> void
-    {
-        File_ << "{\"schema\":\"" << Schema << "\",\"record\":\"runFailure\",\"pid\":" << Identity.Pid
-              << ",\"sourceSha256\":\"" << Identity.SourceSha << "\",\"supportSha256\":\""
-              << Identity.SupportSha << "\",\"retirementSha256\":\"" << Identity.RetirementSha
-              << "\",\"rawSupportSha256\":\"" << Identity.RawSupportSha << "\",\"tlsInputSha256\":\""
-              << Identity.TlsInputSha << "\",\"tlsEngineSha256\":\"" << Identity.TlsEngineSha
-              << "\",\"tlsStreamSha256\":\"" << Identity.TlsStreamSha << "\",\"relaySessionSha256\":\""
-              << Identity.RelaySessionSha << "\",\"nativeTlsSha256\":\"" << Identity.NativeTlsSha
-              << "\",\"exeSha256\":\"" << Identity.ExeSha << "\",\"failure\":\""
-              << Prism::Test::TlsPathCost::EscapeJson(Failure) << "\"}\n";
-    }
-
-    inline auto Prism::Test::H6aProductionAdapter::JsonlOutput::Flush() -> void
-    {
-        File_.flush();
-        if (!File_)
-            throw std::runtime_error("could not flush H6a JSONL output");
     }
 
 } // namespace Prism::Test::H6aProductionAdapter

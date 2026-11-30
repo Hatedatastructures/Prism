@@ -26,15 +26,13 @@ namespace Prism::Transport::Detail
 {
     struct TlsDataPlaneTestAccess final
     {
-        static auto SeedIdleBuffers(TlsDataPlane& Plane) -> void
-        {
-            Plane.InputStage_.resize(Plane.InputTailCapacity_);
-            if (!Plane.EnsureAggregate(68U * 1024U)) throw std::bad_alloc();
-        }
-
         static auto IdleBuffersReleased(const TlsDataPlane& Plane) -> bool
         {
             return Plane.InputStage_.capacity() == 0 && Plane.AggregateCapacity_ == 0;
+        }
+        static auto AggregateCapacity(const TlsDataPlane& Plane) -> std::size_t
+        {
+            return Plane.AggregateCapacity_;
         }
         static auto ReleaseIdle(TlsDataPlane& Plane) -> void { Plane.ReleaseIdleBuffers(); }
         static auto HasPendingOutput(const TlsDataPlane& Plane) -> bool
@@ -137,6 +135,29 @@ namespace
         EXPECT_TRUE(Prism::Transport::Detail::TlsDataPlaneTestAccess::IdleBuffersReleased(Plane));
         const std::array<std::byte, 1> Payload{std::byte{42}};
         EXPECT_EQ(co_await Net::async_write(Client, Net::buffer(Payload), Net::use_awaitable), 1U);
+    }
+
+    auto CheckPlaneWrite(Prism::Transport::IByteStream& Plane, Prism::Transport::TlsStream& Client,
+        std::span<const std::byte> Payload) -> Net::awaitable<void>
+    {
+        std::vector<std::byte> Received(Payload.size());
+        const auto [Written, Read] = co_await (Plane.WriteSome(Payload) &&
+            Net::async_read(Client, Net::buffer(Received), Net::use_awaitable));
+        EXPECT_FALSE(Written.Failure.Failed());
+        EXPECT_EQ(Written.Bytes, Payload.size());
+        EXPECT_EQ(Read, Payload.size());
+        EXPECT_TRUE(std::equal(Received.begin(), Received.end(), Payload.begin()));
+    }
+
+    auto CheckWriteWhileReadWaits(Prism::Transport::IByteStream& Plane, Prism::Transport::TlsStream& Client,
+        Prism::Transport::Detail::TlsDataPlane& DataPlane) -> Net::awaitable<void>
+    {
+        co_await Net::post(Plane.Executor(), Net::use_awaitable);
+        std::vector<std::byte> Payload(32U * 1024U, std::byte{17});
+        co_await CheckPlaneWrite(Plane, Client, Payload);
+        EXPECT_GE(Prism::Transport::Detail::TlsDataPlaneTestAccess::AggregateCapacity(DataPlane), Payload.size());
+        const std::array<std::byte, 1> Next{std::byte{43}};
+        EXPECT_EQ(co_await Net::async_write(Client, Net::buffer(Next), Net::use_awaitable), 1U);
     }
 
     struct ReceivedTls final
@@ -384,12 +405,21 @@ namespace
             Total += Next.Bytes;
         }
         EXPECT_EQ(Received, Payload);
-        Prism::Transport::Detail::TlsDataPlaneTestAccess::SeedIdleBuffers(*DataPlane);
         std::array<std::byte, 1> Next{};
+        co_await CheckPlaneWrite(*Plane, *Client, Payload);
+        EXPECT_GE(Prism::Transport::Detail::TlsDataPlaneTestAccess::AggregateCapacity(*DataPlane), Payload.size());
+        Next[0] = std::byte{};
+        const auto WaitingRead = co_await (Plane->ReadSome(Next) &&
+            CheckWriteWhileReadWaits(*Plane, *Client, *DataPlane));
+        EXPECT_FALSE(WaitingRead.Failure.Failed());
+        EXPECT_EQ(WaitingRead.Bytes, 1U);
+        EXPECT_EQ(Next[0], std::byte{43});
         const auto ReadResult = co_await (Plane->ReadSome(Next) && CheckIdleAndSend(Executor, *Client, *DataPlane));
         EXPECT_FALSE(ReadResult.Failure.Failed());
         EXPECT_EQ(ReadResult.Bytes, 1U);
         EXPECT_EQ(Next[0], std::byte{42});
+        co_await CheckPlaneWrite(*Plane, *Client, Payload);
+        EXPECT_GE(Prism::Transport::Detail::TlsDataPlaneTestAccess::AggregateCapacity(*DataPlane), Payload.size());
         Plane.reset();
         const auto ServerClose = co_await Prism::Testing::CloseFixture(ServerLeaf);
         const auto ClientClose = co_await Prism::Testing::CloseFixture(ClientLeaf);

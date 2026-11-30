@@ -5,20 +5,20 @@ target_include_directories(AnytlsWireTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 target_link_libraries(AnytlsWireTest PRIVATE PrismProtocolMux)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismTest(Performance/MuxPerf.cpp)
+    AddPrismPerfTest(Performance/MuxPerf.cpp)
  target_link_libraries(MuxPerf PRIVATE PrismFoundation PrismAccount PrismIoContracts
      PrismIngressContract PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022
      PrismProtocolSocks5 PrismProtocolMux PrismProtocolTrojan PrismProtocolHttp2
      PrismRuntime PrismTestSupport)
-    AddPrismTest(Performance/H2MuxMultiStreamPerf.cpp)
+    AddPrismPerfTest(Performance/H2MuxMultiStreamPerf.cpp)
     target_link_libraries(H2MuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
         PrismProtocolHttp2 PrismProtocolMux PrismTestSupport)
-    AddPrismTest(Performance/SmuxMultiStreamPerf.cpp SmuxMultiStreamPerf 300 RUN_SERIAL)
+    AddPrismPerfTest(Performance/SmuxMultiStreamPerf.cpp SmuxMultiStreamPerf 300 RUN_SERIAL)
     target_sources(SmuxMultiStreamPerf PRIVATE
         Performance/SmuxReceiveDiagnostics.hpp)
     target_link_libraries(SmuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
         PrismProtocolMux PrismTestSupport)
-    AddPrismTest(Performance/YamuxMultiStreamPerf.cpp YamuxMultiStreamPerf 300 RUN_SERIAL)
+    AddPrismPerfTest(Performance/YamuxMultiStreamPerf.cpp YamuxMultiStreamPerf 300 RUN_SERIAL)
     target_sources(YamuxMultiStreamPerf PRIVATE
         Performance/YamuxReceiveDiagnostics.hpp)
     target_link_libraries(YamuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
@@ -33,7 +33,7 @@ if(PRISM_ENABLE_BENCHMARK)
         PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
         PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
         PrismProtocolHttp2 PrismProtocolMux PrismProtocolTrojan PrismRuntime PrismTestSupport)
-    AddPrismTest(Mux/RealRootEgressTopology.cpp MuxEgressTopologyPerf)
+    AddPrismPerfTest(Mux/RealRootEgressTopology.cpp MuxEgressTopologyPerf)
     target_link_libraries(MuxEgressTopologyPerf PRIVATE
         PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
         PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
@@ -136,7 +136,7 @@ target_link_libraries(MuxServiceTest PRIVATE
     PrismLifecycle PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
     PrismProtocolTrojan PrismProtocolMux PrismRuntime)
 
-AddPrismTest(Mux/SingMuxFirstResponsePerf.cpp SingMuxFirstResponsePerf 60 RUN_SERIAL)
+AddPrismPerfTest(Mux/SingMuxFirstResponsePerf.cpp SingMuxFirstResponsePerf 60 RUN_SERIAL)
 target_link_libraries(SingMuxFirstResponsePerf PRIVATE
     PrismAccount PrismFoundation PrismLifecycle PrismRuntime PrismTransport
     PrismProtocolTrojan PrismProtocolMux PrismTestSupport)

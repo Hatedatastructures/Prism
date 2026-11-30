@@ -37,7 +37,7 @@ namespace Prism::Transport::Detail
     TlsDataPlane::TlsDataPlane(Input Value)
         : Engine_(Value.Engine), Owner_(std::move(Value.Owner)), Activity_(std::move(Value.Activity)),
           Leaf_(std::move(Value.Leaf)), Executor_(std::move(Value.Executor)),
-          Diagnostics_(Value.Diagnostics), Lease_(std::move(Value.Lease)),
+          Lease_(std::move(Value.Lease)),
           DirectView_(dynamic_cast<DirectTlsByteStream*>(Lease_.get())), Scratch_(Value.Scratch)
     {
         if (!Owner_ || !Activity_) throw std::invalid_argument("TLS data plane requires an activity owner");
