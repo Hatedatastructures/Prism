@@ -65,11 +65,11 @@ namespace Prism::Shadowsocks2022
         /**
          * @brief 完整解析一包 UDP 数据报。
          * @param Payload 密文数据报
-         * @param SessionAead 可选的按会话复用 AEAD；密钥身份由调用方按分离头会话匹配保证
+         * @param ReuseSession 是否在 gateway strand 按凭据和会话查找 AEAD
          * @param DerivedSubkey 可选输出：未走复用路径时回写逐包派生的子密钥，供调用方建立缓存
          */
         [[nodiscard]] auto Parse(std::span<const std::byte> Payload,
-            Prism::Crypto::AeadContext *SessionAead = nullptr,
+            bool ReuseSession = false,
             std::vector<std::uint8_t> *DerivedSubkey = nullptr) const -> std::optional<Parsed>;
         [[nodiscard]] static auto AcceptId(GatewayState::ReplayWindow& Window, std::uint64_t Id) -> bool;
         [[nodiscard]] auto Admit(const Parsed& Packet, Prism::Foundation::GenerationUseLease GenerationUse)

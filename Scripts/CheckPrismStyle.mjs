@@ -1,4 +1,5 @@
 import { GetPrismAbiContract } from './PrismAbiContracts.mjs';
+import { HasSyntaxErrors, ParseConditionalElse } from './PrismStyleConditional.mjs';
 // 使用 CodeGraph 已安装的 C++ 语法树检查真实函数、lambda 和参数；不构建或改写源码。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,6 +61,10 @@ parser.setLanguage(language);
 function ParseWithDefaultRecovery(source) {
   let tree = parser.parse(source);
   if (!tree) return { tree, recoveries: [] };
+  if (HasSyntaxErrors(tree)) {
+    const conditional = ParseConditionalElse(parser, source);
+    if (conditional) { tree.delete(); return conditional; }
+  }
   const edits = [], recoveries = [], pending = [tree.rootNode];
   while (pending.length) {
     const node = pending.pop();

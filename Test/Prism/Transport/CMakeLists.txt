@@ -28,7 +28,8 @@ AddPrismTest(Tls/TlsWriteBatchingTest.cpp TlsWriteBatchingTest)
 target_include_directories(TlsWriteBatchingTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TlsWriteBatchingTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_sources(TlsWriteBatchingTest PRIVATE Core/Resources.hpp Tls/TlsOperationLayoutTest.cpp)
-target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsTakeoverTest.cpp Tls/TlsActivationTestSupport.hpp)
+target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsTakeoverTest.cpp Tls/TlsPreviewLeaseTest.cpp
+    Tls/TlsActivationTestSupport.hpp)
 target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsStagedReadTest.cpp)
 AddPrismTest(Tls/TlsFullWriteCancellationTest.cpp)
 target_sources(TlsFullWriteCancellationTest PRIVATE

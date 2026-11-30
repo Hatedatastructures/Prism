@@ -341,6 +341,9 @@ namespace Prism::Shadowsocks2022
             std::span<const std::uint8_t> Packet,
             UdpParseState &State) -> Error;
 
+        /** @brief 使用同一凭据刚解出的分离头完成认证和解析；状态未经认证，不得提前使用。 */
+        [[nodiscard]] auto ParseDecodedUdpPacket(const UdpParseInput &Input, UdpParseState &State) -> Error;
+
         [[nodiscard]] auto OpenUdpBody(std::span<const std::uint8_t> SessionKey,
                                               std::span<const std::uint8_t> Packet,
                                               UdpParseState &State) -> Error;

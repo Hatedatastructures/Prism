@@ -53,6 +53,7 @@
 - 只在命名空间别名中缩短 owner 段，例如 `namespace Fault = Prism::Fault::Code;` 所在的 `Fault` 命名空间别名本身。不要为项目类型新增 `using Failure = ...;` 一类别名。
 - 同一文件不得混用多种 namespace 限定深度。成员名与类型名同名时使用完整限定，例如 `Fault::Code`。
 - 禁止 `using namespace`。
+- Go 源文件可使用工具链识别的 `_test`、`_windows` 及配合 `//go:build` 的 `_other` 后缀；`Test/Prism/CMake/Fixtures/TrafficBoundary/` 的输入文本允许 `.header.txt` 与 `.implementation.txt` 后缀，主文件名仍使用 PascalCase。
 - 第三方 API、STL/allocator 强制要求的方法名（`assign`、`clear`、`empty`、`size`、`data`、`begin`、`end`、`do_allocate`、`get_executor`、`async_read_some`）保留其规定名称，不套用 PascalCase 规则。
 
 ## 排版与签名

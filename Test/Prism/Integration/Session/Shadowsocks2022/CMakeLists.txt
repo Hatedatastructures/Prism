@@ -16,7 +16,8 @@ target_link_libraries(SS2022DirectRelayTest PRIVATE
     PrismTestSupport)
 
 AddPrismTest(Ss2022GatewayTest.cpp)
-target_sources(Ss2022GatewayTest PRIVATE Ss2022GatewayFixture.hpp Ss2022BatchReservationTest.cpp)
+target_sources(Ss2022GatewayTest PRIVATE
+    Ss2022GatewayFixture.hpp Ss2022BatchReservationTest.cpp Ss2022CryptoReuseTest.cpp)
 target_include_directories(Ss2022GatewayTest PRIVATE "${CMAKE_SOURCE_DIR}/Src")
 target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismFoundation

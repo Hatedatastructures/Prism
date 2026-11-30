@@ -768,22 +768,17 @@ namespace Prism::Shadowsocks2022
         return Output;
     }
 
-    [[nodiscard]] auto ParseUdpPacket(const UdpParseInput& Input) -> Error
+    [[nodiscard]] auto detail::ParseDecodedUdpPacket(const UdpParseInput& Input, UdpParseState& State)
+        -> Error
     {
         if (!Input.Target || !Input.payload)
             return Error::BadLength;
         Input.payload->clear();
-        if (Input.packet.size() < MinUdpPacketSize ||
-            Input.packet.size() > MaxUdpPacketSize)
+        if (Input.packet.size() < MinUdpPacketSize || Input.packet.size() > MaxUdpPacketSize)
         {
             return Error::BadLength;
         }
-        detail::UdpParseState State;
-        auto ErrorValue = detail::DecodeSeparateHeaderCached(
-            Input.SessionKey, Input.HeaderKey, Input.packet, State);
-        if (ErrorValue != Error::None)
-            return ErrorValue;
-        ErrorValue = detail::OpenUdpBody(Input, Input.packet, State);
+        auto ErrorValue = detail::OpenUdpBody(Input, Input.packet, State);
         if (ErrorValue != Error::None)
             return ErrorValue;
         ErrorValue = detail::ValidateUdpBody(Input, State);
@@ -801,6 +796,21 @@ namespace Prism::Shadowsocks2022
         if (Input.Timestamp)
             *Input.Timestamp = State.Timestamp;
         return Error::None;
+    }
+
+    [[nodiscard]] auto ParseUdpPacket(const UdpParseInput& Input) -> Error
+    {
+        if (!Input.Target || !Input.payload)
+            return Error::BadLength;
+        Input.payload->clear();
+        if (Input.packet.size() < MinUdpPacketSize || Input.packet.size() > MaxUdpPacketSize)
+            return Error::BadLength;
+        detail::UdpParseState State;
+        const auto ErrorValue =
+            detail::DecodeSeparateHeaderCached(Input.SessionKey, Input.HeaderKey, Input.packet, State);
+        if (ErrorValue != Error::None)
+            return ErrorValue;
+        return detail::ParseDecodedUdpPacket(Input, State);
     }
 
 } // namespace Prism::Shadowsocks2022

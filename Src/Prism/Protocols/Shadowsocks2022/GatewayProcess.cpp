@@ -263,10 +263,8 @@ namespace Prism::Shadowsocks2022
             Net::use_awaitable);
     }
 
-
-    [[nodiscard]] auto Ss2022Gateway::Parse(std::span<const std::byte> Payload,
-        Prism::Crypto::AeadContext *SessionAead,
-        std::vector<std::uint8_t> *DerivedSubkey) const -> std::optional<Parsed>
+    [[nodiscard]] auto Ss2022Gateway::Parse(std::span<const std::byte> Payload, bool ReuseSession,
+        std::vector<std::uint8_t>* DerivedSubkey) const -> std::optional<Parsed>
     {
         const auto Value = State_->Value.load();
         if (!Value)
@@ -278,11 +276,24 @@ namespace Prism::Shadowsocks2022
             Parsed Result;
             Result.Credential = Record;
             const auto Key = WireKey(Record);
+            detail::UdpParseState HeaderState;
+            if (detail::DecodeSeparateHeaderCached(Key, HeaderKeyFor(Key), Bytes, HeaderState) !=
+                Prism::Error::None)
+                continue;
+            Prism::Crypto::AeadContext* SessionAead = nullptr;
+            if (ReuseSession)
+            {
+                const GatewayState::SessionKey RouteKey{&Record.Material(), HeaderState.SessionId};
+                const auto Found = State_->Peers.find(RouteKey);
+                if (Found != State_->Peers.end() && Found->second.Relay && Found->second.Relay->InboundAead)
+                    SessionAead = &*Found->second.Relay->InboundAead;
+            }
             std::uint8_t Type = HeaderTypeClient;
-            const auto ErrorValue =
-                ParseUdpPacket(UdpParseInput{Key, Bytes, &Result.Target, &Result.Payload, &Result.Session,
-                    &Result.PacketId, nullptr, &Type, nullptr, 0, Value->Input.Config.TimeWindow,
-                    SessionAead, DerivedSubkey, HeaderKeyFor(Key)});
+            const auto ErrorValue = detail::ParseDecodedUdpPacket(
+                UdpParseInput{Key, Bytes, &Result.Target, &Result.Payload, &Result.Session, &Result.PacketId,
+                    nullptr, &Type, nullptr, 0, Value->Input.Config.TimeWindow, SessionAead, DerivedSubkey,
+                    HeaderKeyFor(Key)},
+                HeaderState);
             if (ErrorValue == Prism::Error::None && Type == HeaderTypeClient)
                 return Result;
         }
@@ -466,37 +477,8 @@ namespace Prism::Shadowsocks2022
         try
         {
             const auto Value = State_->Value.load();
-            // 先用按凭据缓存的分离头 AES key 解密出会话身份，再按会话复用 AEAD 开包：
-            // 每个稳态包只付出 1 块 AES-ECB（无 key schedule）+ 1 次显式 nonce AEAD open；
-            // 首次/未知会话走逐包派生路径，subkey 回写后在会话上建立缓存。
-            const auto Bytes = std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t*>(Admission.Packet().Payload.data()),
-                Admission.Packet().Payload.size());
-            Prism::Crypto::AeadContext *SessionAead = nullptr;
-            if (Value && Bytes.size() >= SeparateHdrLen)
-            {
-                for (const auto& Record : Value->Credentials)
-                {
-                    const auto Key = WireKey(Record);
-                    detail::UdpParseState HeaderState;
-                    if (detail::DecodeSeparateHeaderCached(Key, HeaderKeyFor(Key), Bytes, HeaderState)
-                        != Prism::Error::None)
-                    {
-                        continue;
-                    }
-                    const GatewayState::SessionKey RouteKey{&Record.Material(), HeaderState.SessionId};
-                    const auto Found = State_->Peers.find(RouteKey);
-                    if (Found != State_->Peers.end() && Found->second.Relay
-                        && Found->second.Relay->InboundAead)
-                    {
-                        SessionAead = &*Found->second.Relay->InboundAead;
-                    }
-                    break;
-                }
-            }
             std::vector<std::uint8_t> DerivedSubkey;
-            auto Decoded = Parse(Admission.Packet().Payload, SessionAead,
-                SessionAead == nullptr ? &DerivedSubkey : nullptr);
+            auto Decoded = Parse(Admission.Packet().Payload, true, &DerivedSubkey);
             if (!Decoded)
             {
                 return;

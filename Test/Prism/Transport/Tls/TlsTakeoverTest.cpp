@@ -345,6 +345,17 @@ namespace
         EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
     }
 
+    auto CheckCrossStrandWrite(Prism::Transport::IByteStream& Stream, Net::any_io_executor Target)
+        -> Net::awaitable<bool>
+    {
+        auto TargetRan = std::make_shared<bool>(false);
+        Net::post(Target, [TargetRan] { *TargetRan = true; });
+        const auto Result = co_await Stream.WriteSome({});
+        EXPECT_EQ(Result.Bytes, 0U);
+        EXPECT_FALSE(Result.Failure.Failed());
+        co_return *TargetRan;
+    }
+
     auto CheckRelaySessionTakeover(std::shared_ptr<TakeoverFixture> Fixture) -> Net::awaitable<void>
     {
         co_await Fixture->Handshake();
@@ -358,6 +369,17 @@ namespace
         auto Result = Session->CommitStream();
         if (!Result) throw std::runtime_error("relay commit failed");
         auto Stream = std::move(*Result);
+
+        auto Yielded = std::make_shared<bool>(false);
+        Net::post(Fixture->Executor_, [Yielded] { *Yielded = true; });
+        const auto EmptyWrite = co_await Stream->WriteSome({});
+        EXPECT_EQ(EmptyWrite.Bytes, 0U);
+        EXPECT_FALSE(EmptyWrite.Failure.Failed());
+        EXPECT_FALSE(*Yielded) << "same-executor empty TLS write must not schedule another task";
+        const auto Other = Net::make_strand(Fixture->Executor_);
+        const auto TargetRan = co_await Net::co_spawn(Other,
+            CheckCrossStrandWrite(*Stream, Fixture->Executor_), Net::use_awaitable);
+        EXPECT_TRUE(TargetRan) << "cross-executor TLS write must enter the target strand";
 
         const std::array<std::byte, 1> Probe{std::byte{0x35}};
         ResultChannel Done(Fixture->Executor_, 1);
@@ -382,6 +404,15 @@ namespace
         EXPECT_EQ(Read.Bytes, 1U);
         EXPECT_FALSE(Read.Failure.Failed());
         EXPECT_EQ(Received, Payload);
+        const std::array<std::byte, 2> Reply{std::byte{0x17}, std::byte{0x29}};
+        std::array<std::byte, 2> ReplyReceived{};
+        const auto [Written, ReplyRead] = co_await (
+            Stream->WriteSome(Reply) &&
+            Fixture->Client_->async_read_some(Net::buffer(ReplyReceived), Net::use_awaitable));
+        EXPECT_EQ(Written.Bytes, Reply.size());
+        EXPECT_FALSE(Written.Failure.Failed());
+        EXPECT_EQ(ReplyRead, Reply.size());
+        EXPECT_EQ(ReplyReceived, Reply);
         Stream.reset();
         co_await Net::post(Fixture->Executor_, Net::use_awaitable);
         EXPECT_TRUE((co_await Session->FinishTransferred()).has_value());
@@ -413,6 +444,143 @@ namespace
         const auto Rejected = co_await Done.async_receive(Net::use_awaitable);
         EXPECT_EQ(Rejected.Bytes, 0U);
         EXPECT_EQ(Rejected.Failure.Code, Prism::Fault::Code::Canceled);
+        const auto ServerClose = co_await Prism::Testing::CloseFixture(Encrypted);
+        const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
+        Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
+        Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
+        EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
+    }
+
+    enum class PendingEnd { Cancel, HalfClose, Reset };
+    using StartedChannel = Net::experimental::channel<Net::any_io_executor, void(boost::system::error_code)>;
+
+    auto StartAttachedRead(Prism::Transport::IByteStream& Stream, std::span<std::byte> Buffer,
+        StartedChannel& Started) -> Net::awaitable<Prism::IoResult>
+    {
+        (void)Started.try_send(boost::system::error_code{});
+        co_return co_await Stream.ReadSome(Buffer);
+    }
+
+    auto CheckAttachedPendingRead(std::shared_ptr<TakeoverFixture> Fixture, PendingEnd End)
+        -> Net::awaitable<void>
+    {
+        co_await Fixture->Handshake();
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(
+            Fixture->Server_, std::make_shared<Prism::Memory::BytePool>());
+        auto Session = co_await Prism::Transport::RelaySession::Open(Encrypted, Fixture->Executor_);
+        if (!Session || !(co_await Session->ActivateTls())) throw std::runtime_error("TLS relay open failed");
+        auto Lifetime = std::make_shared<Prism::Transport::ConnectionLifetime>(Fixture->Executor_);
+        if (!Session->PrepareStream(Lifetime)) throw std::runtime_error("TLS relay prepare failed");
+        auto Commit = Session->CommitStream();
+        if (!Commit) throw std::runtime_error("TLS relay commit failed");
+        auto Stream = std::move(*Commit);
+        std::array<std::byte, 32> Buffer{};
+        StartedChannel Started(Fixture->Executor_, 1);
+        ResultChannel Done(Fixture->Executor_, 1);
+        Net::cancellation_signal Cancellation;
+        std::exception_ptr Error;
+        Net::co_spawn(Fixture->Executor_, StartAttachedRead(*Stream, Buffer, Started),
+            Net::bind_cancellation_slot(Cancellation.slot(),
+                [&Done, &Error](std::exception_ptr Failure, Prism::IoResult Result)
+                { Error = Failure; (void)Done.try_send(boost::system::error_code{}, Result); }));
+        co_await Started.async_receive(Net::use_awaitable);
+        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
+        EXPECT_FALSE(Done.ready());
+        if (End == PendingEnd::Cancel)
+            Cancellation.emit(Net::cancellation_type::terminal);
+        else if (End == PendingEnd::HalfClose)
+            co_await Fixture->Client_->AsyncWriteShutdown(Net::use_awaitable);
+        else
+        {
+            boost::system::error_code SocketError;
+            Fixture->ClientLeaf_->NativeSocket().set_option(Net::socket_base::linger(true, 0), SocketError);
+            EXPECT_FALSE(SocketError);
+            Fixture->ClientLeaf_->NativeSocket().close(SocketError);
+            EXPECT_FALSE(SocketError);
+        }
+        const auto Read = co_await Done.async_receive(Net::use_awaitable);
+        EXPECT_FALSE(Error);
+        EXPECT_EQ(Read.Bytes, 0U);
+        if (End == PendingEnd::Cancel) EXPECT_EQ(Read.Failure.Code, Prism::Fault::Code::Canceled);
+        if (End == PendingEnd::HalfClose) EXPECT_EQ(Read.Failure.Code, Prism::Fault::Code::Eof);
+        if (End == PendingEnd::Reset) EXPECT_EQ(Read.Failure.Code, Prism::Fault::Code::ConnectionReset);
+        Stream.reset();
+        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
+        EXPECT_TRUE((co_await Session->FinishTransferred()).has_value());
+        const auto ServerClose = co_await Prism::Testing::CloseFixture(Encrypted);
+        const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
+        Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
+        Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
+        EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
+    }
+
+    auto StartAttachedWrite(Prism::Transport::IByteStream& Stream, std::span<const std::byte> Buffer,
+        StartedChannel& Started) -> Net::awaitable<Prism::IoResult>
+    {
+        (void)Started.try_send(boost::system::error_code{});
+        co_return co_await Stream.WriteSome(Buffer);
+    }
+
+    auto CheckAttachedPendingWrite(std::shared_ptr<TakeoverFixture> Fixture, PendingEnd End)
+        -> Net::awaitable<void>
+    {
+        co_await Fixture->Handshake();
+        boost::system::error_code SocketError;
+        Fixture->ServerLeaf_->NativeSocket().set_option(Net::socket_base::send_buffer_size(4096), SocketError);
+        EXPECT_FALSE(SocketError);
+        auto Encrypted = std::make_shared<Prism::Transport::Encrypted>(
+            Fixture->Server_, std::make_shared<Prism::Memory::BytePool>());
+        auto Session = co_await Prism::Transport::RelaySession::Open(Encrypted, Fixture->Executor_);
+        if (!Session || !(co_await Session->ActivateTls())) throw std::runtime_error("TLS relay open failed");
+        auto Lifetime = std::make_shared<Prism::Transport::ConnectionLifetime>(Fixture->Executor_);
+        if (!Session->PrepareStream(Lifetime)) throw std::runtime_error("TLS relay prepare failed");
+        auto Commit = Session->CommitStream();
+        if (!Commit) throw std::runtime_error("TLS relay commit failed");
+        auto Stream = std::move(*Commit);
+        std::vector<std::byte> Buffer(4U * 1024U * 1024U, std::byte{0x73});
+        StartedChannel Started(Fixture->Executor_, 1);
+        ResultChannel Done(Fixture->Executor_, 1);
+        Net::cancellation_signal Cancellation;
+        std::exception_ptr Error;
+        Net::co_spawn(Fixture->Executor_, StartAttachedWrite(*Stream, Buffer, Started),
+            Net::bind_cancellation_slot(Cancellation.slot(),
+                [&Done, &Error](std::exception_ptr Failure, Prism::IoResult Result)
+                { Error = Failure; (void)Done.try_send(boost::system::error_code{}, Result); }));
+        co_await Started.async_receive(Net::use_awaitable);
+        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
+        EXPECT_FALSE(Done.ready());
+        if (End == PendingEnd::Cancel)
+            Cancellation.emit(Net::cancellation_type::terminal);
+        else if (End == PendingEnd::Reset)
+        {
+            Fixture->ClientLeaf_->NativeSocket().set_option(Net::socket_base::linger(true, 0), SocketError);
+            EXPECT_FALSE(SocketError);
+            Fixture->ClientLeaf_->NativeSocket().close(SocketError);
+            EXPECT_FALSE(SocketError);
+        }
+        else
+        {
+            co_await Fixture->Client_->AsyncWriteShutdown(Net::use_awaitable);
+            std::vector<std::byte> Received(Buffer.size());
+            const auto [Written, Count] = co_await (Done.async_receive(Net::use_awaitable) &&
+                Net::async_read(*Fixture->Client_, Net::buffer(Received), Net::use_awaitable));
+            EXPECT_FALSE(Error);
+            EXPECT_FALSE(Written.Failure.Failed());
+            EXPECT_EQ(Written.Bytes, Buffer.size());
+            EXPECT_EQ(Count, Buffer.size());
+            EXPECT_EQ(Received, Buffer);
+        }
+        if (End != PendingEnd::HalfClose)
+        {
+            const auto Written = co_await Done.async_receive(Net::use_awaitable);
+            EXPECT_FALSE(Error);
+            EXPECT_LT(Written.Bytes, Buffer.size());
+            if (End == PendingEnd::Cancel) EXPECT_EQ(Written.Failure.Code, Prism::Fault::Code::Canceled);
+            if (End == PendingEnd::Reset) EXPECT_EQ(Written.Failure.Code, Prism::Fault::Code::ConnectionReset);
+        }
+        Stream.reset();
+        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
+        EXPECT_TRUE((co_await Session->FinishTransferred()).has_value());
         const auto ServerClose = co_await Prism::Testing::CloseFixture(Encrypted);
         const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
         Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
@@ -477,74 +645,30 @@ TEST(TlsDataPlaneTakeover, UncommittedRelaySessionKeepsTlsFacadeSealed)
     if (Error) std::rethrow_exception(Error);
 }
 
-#include <Prism/Transport/Detail/DirectTlsByteStream.hpp>
-#include <Prism/Transport/Detail/TlsDataPlane.hpp>
-#include <Prism/Transport/Preview.hpp>
-
 namespace
 {
-    struct PreviewLeaseFixture final
-    {
-        PreviewLeaseFixture(Net::any_io_executor Executor, bool Terminal) : Executor_(std::move(Executor))
-        {
-            Net::ip::tcp::acceptor Acceptor(Executor_, {Net::ip::address_v4::loopback(), 0});
-            Net::ip::tcp::socket PeerSocket(Executor_);
-            PeerSocket.connect(Acceptor.local_endpoint());
-            Leaf_ = std::make_shared<Prism::Transport::Reliable>(Acceptor.accept());
-            Peer_ = std::make_shared<Prism::Transport::Reliable>(std::move(PeerSocket));
-            auto Pool = std::make_shared<Prism::Memory::BytePool>();
-            const std::array<std::byte, 1> Prefix{std::byte{0x39}};
-            const auto Failure = Terminal ? Prism::Fault::Failure{Prism::Fault::Code::Eof} :
-                Prism::Fault::Failure{};
-            auto Created = Prism::Transport::PreviewTransport::Create(Leaf_, {Prefix, Pool, Failure});
-            if (!Created) throw std::runtime_error("could not create preview carrier");
-            Preview_ = std::move(*Created);
-        }
-        Net::any_io_executor Executor_;
-        std::shared_ptr<Prism::Transport::Reliable> Leaf_, Peer_;
-        Prism::SharedTransmission Preview_;
-    };
-
-    auto CheckPreviewUpgrade(std::shared_ptr<PreviewLeaseFixture> Fixture, bool Terminal)
-        -> Net::awaitable<void>
-    {
-        auto Lease = Fixture->Preview_->AcquireRelayStream();
-        auto* View = dynamic_cast<Prism::Transport::Detail::DirectTlsByteStream*>(Lease.get());
-        EXPECT_TRUE(View);
-        if (!View) co_return;
-        EXPECT_TRUE(View->PrepareWriteOnlyLease());
-        EXPECT_FALSE(View->TryUpgradeToDuplex());
-        std::array<std::byte, 1> Received{};
-        const auto Read = co_await Fixture->Preview_->ReadSome(Received);
-        EXPECT_EQ(Read.Bytes, 1U);
-        EXPECT_EQ(Received[0], std::byte{0x39});
-        EXPECT_EQ(Read.Failure.Code, Terminal ? Prism::Fault::Code::Eof : Prism::Fault::Code::Success);
-        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        const bool Upgraded = View->TryUpgradeToDuplex();
-        EXPECT_EQ(Upgraded, !Terminal);
-        if (Upgraded)
-        {
-            EXPECT_TRUE(View->IsDuplexValid());
-            EXPECT_TRUE(Fixture->Leaf_->NativeSocket().non_blocking());
-            EXPECT_TRUE(Fixture->Preview_->Close().has_value());
-            EXPECT_TRUE((co_await Fixture->Preview_->AwaitCloseDispatch()).has_value());
-            EXPECT_FALSE(View->IsDuplexValid());
-        }
-        Lease.reset();
-        const auto PreviewClose = co_await Prism::Testing::CloseFixture(Fixture->Preview_);
-        Prism::Testing::ExpectFixtureCloseReceipt(PreviewClose);
-        const auto PeerClose = co_await Prism::Testing::CloseFixture(Fixture->Peer_);
-        Prism::Testing::ExpectFixtureCloseReceipt(PeerClose);
-    }
-
-    auto RunPreviewUpgrade(bool Terminal) -> void
+    auto ExpectAttachedPendingRead(PendingEnd End) -> void
     {
         Net::io_context Context;
         Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
-        auto Fixture = std::make_shared<PreviewLeaseFixture>(Executor, Terminal);
+        auto Fixture = std::make_shared<TakeoverFixture>(Executor, false);
         std::exception_ptr Error;
         bool Done = false;
-        Net::co_spawn(Executor, CheckPreviewUpgrade(Fixture, Terminal),
+        Net::co_spawn(Executor, CheckAttachedPendingRead(Fixture, End),
+            [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
+        Context.run();
+        EXPECT_TRUE(Done);
+        if (Error) std::rethrow_exception(Error);
+    }
+
+    auto ExpectAttachedPendingWrite(PendingEnd End) -> void
+    {
+        Net::io_context Context;
+        Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
+        auto Fixture = std::make_shared<TakeoverFixture>(Executor, false);
+        std::exception_ptr Error;
+        bool Done = false;
+        Net::co_spawn(Executor, CheckAttachedPendingWrite(Fixture, End),
             [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
         Context.run();
         EXPECT_TRUE(Done);
@@ -552,235 +676,32 @@ namespace
     }
 }
 
-TEST(TlsDuplexLease, PreviewRequiresConsumedPrefixAndRevokesOnClose)
+TEST(TlsDataPlaneTakeover, AttachedPendingReadCanceledAndRetired)
 {
-    RunPreviewUpgrade(false);
+    ExpectAttachedPendingRead(PendingEnd::Cancel);
 }
 
-TEST(TlsDuplexLease, PreviewStickyTerminalNeverUpgrades)
+TEST(TlsDataPlaneTakeover, AttachedPendingReadObservesPeerHalfClose)
 {
-    RunPreviewUpgrade(true);
+    ExpectAttachedPendingRead(PendingEnd::HalfClose);
 }
 
-namespace
+TEST(TlsDataPlaneTakeover, AttachedPendingReadObservesPeerReset)
 {
-    auto ReadPlaneFully(Prism::Transport::IByteStream& Plane, std::span<std::byte> Buffer)
-        -> Net::awaitable<Prism::IoResult>
-    {
-        std::size_t Total = 0;
-        while (Total < Buffer.size())
-        {
-            const auto Part = co_await Plane.ReadSome(Buffer.subspan(Total));
-            Total += Part.Bytes;
-            if (Part.Failure.Failed()) co_return Prism::IoResult{Total, Part.Failure};
-            if (Part.Bytes == 0) co_return Prism::IoResult{Total, {Prism::Fault::Code::IoError}};
-        }
-        co_return Prism::IoResult{Total, {}};
-    }
-
-    struct PreviewTlsFixture final
-    {
-        explicit PreviewTlsFixture(Net::any_io_executor Executor)
-            : Executor_(std::move(Executor)), ServerContext_(Net::ssl::context::tls_server),
-              ClientContext_(Net::ssl::context::tls_client)
-        {
-            const auto Root = std::filesystem::path(PRISM_TEST_REPO_ROOT);
-            ServerContext_.use_certificate_chain_file((Root / "cert.pem").string());
-            ServerContext_.use_private_key_file((Root / "key.pem").string(), Net::ssl::context::pem);
-            ClientContext_.set_verify_mode(Net::ssl::verify_none);
-            Net::ip::tcp::acceptor Acceptor(Executor_, {Net::ip::address_v4::loopback(), 0});
-            Net::ip::tcp::socket ClientSocket(Executor_);
-            ClientSocket.connect(Acceptor.local_endpoint());
-            Leaf_ = std::make_shared<Prism::Transport::Reliable>(Acceptor.accept());
-            ClientLeaf_ = std::make_shared<Prism::Transport::Reliable>(std::move(ClientSocket));
-            Client_ = std::make_shared<Prism::Transport::TlsStream>(
-                Prism::Transport::Connector(ClientLeaf_), ClientContext_);
-        }
-        Net::any_io_executor Executor_;
-        Net::ssl::context ServerContext_, ClientContext_;
-        std::shared_ptr<Prism::Transport::Reliable> Leaf_, ClientLeaf_;
-        Prism::SharedTransmission Preview_;
-        std::shared_ptr<Prism::Transport::TlsStream> Server_, Client_;
-    };
-
-    auto CheckPreviewTlsTransfer(std::shared_ptr<PreviewTlsFixture> Fixture) -> Net::awaitable<void>
-    {
-        Net::experimental::channel<Net::any_io_executor, void(boost::system::error_code, bool)> HandshakeDone(
-            Fixture->Executor_, 1);
-        Net::co_spawn(Fixture->Executor_,
-            Fixture->Client_->async_handshake(Net::ssl::stream_base::client, Net::use_awaitable),
-            [&HandshakeDone](std::exception_ptr Error) {
-                EXPECT_TRUE(HandshakeDone.try_send(boost::system::error_code{}, !Error));
-            });
-        std::array<std::byte, 4096> Prefix{};
-        const auto Read = co_await Fixture->Leaf_->ReadSome(Prefix);
-        if (Read.Failure.Failed() || Read.Bytes == 0) throw std::runtime_error("client hello preread failed");
-        auto Pool = std::make_shared<Prism::Memory::BytePool>();
-        auto Created = Prism::Transport::PreviewTransport::Create(
-            Fixture->Leaf_, {std::span<const std::byte>(Prefix).first(Read.Bytes), Pool, {}});
-        if (!Created) throw std::runtime_error("could not create handshake preview");
-        Fixture->Preview_ = std::move(*Created);
-        Fixture->Server_ = std::make_shared<Prism::Transport::TlsStream>(
-            Prism::Transport::Connector(Fixture->Preview_), Fixture->ServerContext_);
-        co_await Fixture->Server_->async_handshake(Net::ssl::stream_base::server, Net::use_awaitable);
-        EXPECT_TRUE(co_await HandshakeDone.async_receive(Net::use_awaitable));
-        co_await Net::post(Fixture->Executor_, Net::use_awaitable);
-        auto Plane = co_await Prism::Transport::Detail::TlsActivationTestAccess::Activate(Fixture->Server_, Fixture->Leaf_);
-        EXPECT_TRUE(Plane) << "consumed preview should retain the TLS fast path";
-        if (Plane)
-        {
-            const std::array<std::byte, 4> Payload{std::byte{0x11}, std::byte{0x22},
-                std::byte{0x33}, std::byte{0x44}};
-            std::array<std::byte, 4> Received{};
-            const auto [Sent, ReceivedByPlane] = co_await (
-                Fixture->Client_->async_write_some(Net::buffer(Payload), Net::use_awaitable) &&
-                Plane->ReadSome(Received));
-            EXPECT_EQ(Sent, Payload.size());
-            EXPECT_EQ(ReceivedByPlane.Bytes, Payload.size());
-            EXPECT_FALSE(ReceivedByPlane.Failure.Failed());
-            EXPECT_EQ(Received, Payload);
-            Received.fill(std::byte{});
-            const auto [SentByPlane, ReceivedByClient] = co_await (
-                Plane->WriteSome(Payload) &&
-                Fixture->Client_->async_read_some(Net::buffer(Received), Net::use_awaitable));
-            EXPECT_EQ(SentByPlane.Bytes, Payload.size());
-            EXPECT_FALSE(SentByPlane.Failure.Failed());
-            EXPECT_EQ(ReceivedByClient, Payload.size());
-            EXPECT_EQ(Received, Payload);
-            std::vector<std::byte> Bulk(256U * 1024U);
-            for (std::size_t Index = 0; Index < Bulk.size(); ++Index)
-                Bulk[Index] = std::byte{static_cast<unsigned char>(Index % 251U)};
-            std::vector<std::byte> BulkReceived(Bulk.size());
-            const auto [BulkSent, BulkRead] = co_await (
-                Net::async_write(*Fixture->Client_, Net::buffer(Bulk), Net::use_awaitable) &&
-                ReadPlaneFully(*Plane, BulkReceived));
-            EXPECT_EQ(BulkSent, Bulk.size());
-            EXPECT_EQ(BulkRead.Bytes, Bulk.size());
-            EXPECT_FALSE(BulkRead.Failure.Failed());
-            EXPECT_EQ(BulkReceived, Bulk);
-            std::fill(BulkReceived.begin(), BulkReceived.end(), std::byte{});
-            const auto [BulkWritten, ClientRead] = co_await (
-                Plane->WriteSome(Bulk) &&
-                Net::async_read(*Fixture->Client_, Net::buffer(BulkReceived), Net::use_awaitable));
-            EXPECT_EQ(BulkWritten.Bytes, Bulk.size());
-            EXPECT_FALSE(BulkWritten.Failure.Failed());
-            EXPECT_EQ(ClientRead, Bulk.size());
-            EXPECT_EQ(BulkReceived, Bulk);
-            EXPECT_TRUE(Fixture->Preview_->Close().has_value());
-            EXPECT_TRUE((co_await Fixture->Preview_->AwaitCloseDispatch()).has_value());
-            const auto ClosedRead = co_await Plane->ReadSome(Received);
-            EXPECT_EQ(ClosedRead.Bytes, 0U);
-            EXPECT_EQ(ClosedRead.Failure.Code, Prism::Fault::Code::Canceled);
-            const auto ClosedWrite = co_await Plane->WriteSome(Payload);
-            EXPECT_EQ(ClosedWrite.Bytes, 0U);
-            EXPECT_EQ(ClosedWrite.Failure.Code, Prism::Fault::Code::Canceled);
-            Plane.reset();
-        }
-        const auto ServerClose = co_await Prism::Testing::CloseFixture(Fixture->Preview_);
-        const auto ClientClose = co_await Prism::Testing::CloseFixture(Fixture->ClientLeaf_);
-        Prism::Testing::ExpectFixtureCloseReceipt(ServerClose);
-        Prism::Testing::ExpectFixtureCloseReceipt(ClientClose);
-        EXPECT_TRUE((co_await Fixture->Server_->Activity()->Drain()).has_value());
-        EXPECT_TRUE((co_await Fixture->Client_->Activity()->Drain()).has_value());
-    }
+    ExpectAttachedPendingRead(PendingEnd::Reset);
 }
 
-TEST(TlsDuplexLease, RealTlsPreviewHandshakeAndBidirectionalTransfer)
+TEST(TlsDataPlaneTakeover, AttachedPendingWriteCanceledAndRetired)
 {
-    Net::io_context Context;
-    Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
-    auto Fixture = std::make_shared<PreviewTlsFixture>(Executor);
-    std::exception_ptr Error;
-    bool Done = false;
-    Net::co_spawn(Executor, CheckPreviewTlsTransfer(Fixture),
-        [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
-    Context.run();
-    EXPECT_TRUE(Done);
-    if (Error) std::rethrow_exception(Error);
+    ExpectAttachedPendingWrite(PendingEnd::Cancel);
 }
 
-TEST(TlsDuplexLease, IdleDataPlaneDoesNotEmbedLargeWriteStorage)
+TEST(TlsDataPlaneTakeover, AttachedPendingWriteSurvivesPeerHalfClose)
 {
-    EXPECT_LT(sizeof(Prism::Transport::Detail::TlsDataPlane), 16U * 1024U);
+    ExpectAttachedPendingWrite(PendingEnd::HalfClose);
 }
 
-#ifdef _WIN32
-namespace
+TEST(TlsDataPlaneTakeover, AttachedPendingWriteObservesPeerReset)
 {
-    using PageQuery = BOOL(WINAPI*)(HANDLE, PVOID, DWORD);
-    using StartedChannel = Net::experimental::channel<Net::any_io_executor, void(boost::system::error_code, bool)>;
-
-    [[nodiscard]] auto ResidentPages(void* Memory, std::size_t Size) -> std::size_t
-    {
-        SYSTEM_INFO Info{};
-        ::GetSystemInfo(&Info);
-        const auto Count = (Size + Info.dwPageSize - 1U) / Info.dwPageSize;
-        std::vector<PSAPI_WORKING_SET_EX_INFORMATION> Pages(Count);
-        for (std::size_t Index = 0; Index < Count; ++Index)
-            Pages[Index].VirtualAddress = static_cast<std::byte*>(Memory) + Index * Info.dwPageSize;
-        const auto Query = reinterpret_cast<PageQuery>(
-            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "K32QueryWorkingSetEx"));
-        if (!Query || !Query(::GetCurrentProcess(), Pages.data(),
-                static_cast<DWORD>(Pages.size() * sizeof(Pages[0]))))
-            throw std::runtime_error("working set query failed");
-        return static_cast<std::size_t>(std::count_if(Pages.begin(), Pages.end(),
-            [](const auto& Page) { return Page.VirtualAttributes.Valid != 0; }));
-    }
-
-    [[nodiscard]] auto PendingDirectRead(Prism::Transport::TcpStream& Stream,
-        std::span<std::byte> Buffer, StartedChannel& Started) -> Net::awaitable<Prism::IoResult>
-    {
-        if (!Started.try_send(boost::system::error_code{}, true))
-            throw std::runtime_error("read start signal failed");
-        co_return co_await Stream.ReadSomeDirect(Buffer);
-    }
-
-    auto CheckPendingReadResidency(Prism::Transport::TcpStream& Stream, Net::ip::tcp::socket& Peer,
-        std::span<std::byte> Buffer) -> Net::awaitable<void>
-    {
-        const auto Executor = co_await Net::this_coro::executor;
-        StartedChannel Started(Executor, 1);
-        ResultChannel Done(Executor, 1);
-        std::exception_ptr ReadError;
-        Net::co_spawn(Executor, PendingDirectRead(Stream, Buffer, Started),
-            [&Done, &ReadError](std::exception_ptr Error, Prism::IoResult Result) {
-                ReadError = Error;
-                EXPECT_TRUE(Done.try_send(boost::system::error_code{}, Result));
-            });
-        EXPECT_TRUE(co_await Started.async_receive(Net::use_awaitable));
-        co_await Net::post(Executor, Net::use_awaitable);
-        EXPECT_EQ(ResidentPages(Buffer.data(), Buffer.size()), 0U)
-            << "an idle direct TCP read must not pin the user buffer";
-        const std::array<std::byte, 1> Payload{std::byte{0x5a}};
-        EXPECT_EQ(co_await Net::async_write(Peer, Net::buffer(Payload), Net::use_awaitable), 1U);
-        const auto Result = co_await Done.async_receive(Net::use_awaitable);
-        EXPECT_FALSE(ReadError);
-        EXPECT_EQ(Result.Bytes, 1U);
-        EXPECT_FALSE(Result.Failure.Failed());
-        EXPECT_EQ(Buffer[0], Payload[0]);
-    }
+    ExpectAttachedPendingWrite(PendingEnd::Reset);
 }
-
-TEST(TlsDataPlaneTakeover, PendingDirectTcpReadDoesNotPinBuffer)
-{
-    Net::io_context Context;
-    Net::any_io_executor Executor = Net::make_strand(Net::any_io_executor(Context.get_executor()));
-    Net::ip::tcp::acceptor Acceptor(Executor, {Net::ip::address_v4::loopback(), 0});
-    Net::ip::tcp::socket Peer(Executor);
-    Peer.connect(Acceptor.local_endpoint());
-    Prism::Transport::TcpStream Stream({.Socket = Acceptor.accept()});
-    constexpr std::size_t Size = 64U * 1024U;
-    void* Memory = ::VirtualAlloc(nullptr, Size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    ASSERT_NE(Memory, nullptr);
-    EXPECT_EQ(ResidentPages(Memory, Size), 0U);
-    std::exception_ptr Error;
-    bool Done = false;
-    Net::co_spawn(Executor,
-        CheckPendingReadResidency(Stream, Peer, {static_cast<std::byte*>(Memory), Size}),
-        [&Error, &Done](std::exception_ptr Value) { Error = Value; Done = true; });
-    Context.run();
-    EXPECT_TRUE(Done);
-    EXPECT_TRUE(::VirtualFree(Memory, 0, MEM_RELEASE));
-    if (Error) std::rethrow_exception(Error);
-}
-#endif

@@ -39,7 +39,7 @@ function createFixture(t, testCMake, extraTestFiles = []) {
   writeFile(root, "Test/Prism/SecondTest.cpp", "TEST(Probe, Second) {}\n");
   writeFile(root, "Test/TestSupport/CMakeLists.txt", [
     "add_library(PrismTestSupport INTERFACE)",
-    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/tests)",
+    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/Test)",
   ].join("\n"));
   for (const [relativePath, content] of extraTestFiles) writeFile(root, relativePath, content);
   writeFile(root, "Test/Prism/CMakeLists.txt", testCMake);
@@ -99,7 +99,7 @@ function createPublicHeaderOwnerFixture(t, {
   ]]);
   const supportCMake = [
     "add_library(PrismTestSupport INTERFACE)",
-    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/Include ${PROJECT_SOURCE_DIR}/tests)",
+    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/Include ${PROJECT_SOURCE_DIR}/Test)",
   ];
   if (testSupportLinks.length > 0) {
     supportCMake.push(`target_link_libraries(PrismTestSupport INTERFACE ${testSupportLinks.join(" ")})`);
@@ -251,7 +251,7 @@ test("requires the test target to own the private Src include root", (t) => {
   assert.equal(withoutPrivateRoot.summary.counts.danglingIncludes, 1);
   assert.ok(withoutPrivateRoot.problems.danglingIncludes.registeredTest[0].includes("Private.hpp"));
 
-  fs.appendFileSync(path.join(root, "tests", "Prism", "CMakeLists.txt"),
+  fs.appendFileSync(path.join(root, "Test", "Prism", "CMakeLists.txt"),
     "\ntarget_include_directories(FirstTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)\n");
   const withPrivateRoot = runScanner(root);
 
@@ -277,7 +277,7 @@ test("rejects case-mismatched private includes on case-sensitive and insensitive
 
 test("rejects declared subdirectories that have no CMakeLists file", (t) => {
   const root = createFixture(t, "AddPrismTest(FirstTest.cpp)\nadd_subdirectory(Empty)\n");
-  fs.mkdirSync(path.join(root, "tests", "Prism", "Empty"));
+  fs.mkdirSync(path.join(root, "Test", "Prism", "Empty"));
 
   const result = runScanner(root);
 
@@ -353,7 +353,7 @@ test("reports partial public-owner coverage for ambiguous TestSupport headers", 
   ]]);
   writeFile(root, "Test/TestSupport/CMakeLists.txt", [
     "add_library(PrismTestSupport INTERFACE)",
-    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/Include ${PROJECT_SOURCE_DIR}/tests)",
+    "target_include_directories(PrismTestSupport INTERFACE ${PROJECT_SOURCE_DIR}/Include ${PROJECT_SOURCE_DIR}/Test)",
   ].join("\n"));
   fs.appendFileSync(path.join(root, "Src", "Prism", "CMakeLists.txt"), [
     "",

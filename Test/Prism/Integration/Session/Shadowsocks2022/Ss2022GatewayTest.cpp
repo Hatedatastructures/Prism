@@ -412,6 +412,58 @@ namespace Prism::Testing::Shadowsocks2022Gateway
         EXPECT_EQ(Traffic->Down, 71U);
     }
 
+    auto ExerciseMixedCredentialBatch(Fixture& F,
+        const std::shared_ptr<ObservedAssociationFactory>& Associations) -> Net::awaitable<void>
+    {
+        Fixture::PeerIdentity First{.Peer = F.Client.local_endpoint()};
+        Fixture::PeerIdentity Second{.Peer = F.Client.local_endpoint()};
+        First.ClientSession.fill(0x41U);
+        Second.ClientSession.fill(0x52U);
+        F.Consume(F.PacketWithIdentity(F.Key, First, 0));
+        const auto A = co_await ReceiveTargetRequest(F.Echo);
+        F.Consume(F.PacketWithIdentity(F.OtherKey, Second, 0));
+        const auto B = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_NE(A.Source, B.Source);
+        std::vector<Prism::Contract::DatagramPacket> Batch;
+        auto BadHeader = F.PacketWithIdentity(F.Key, First, 1);
+        BadHeader.Payload[0] ^= std::byte{1};
+        Batch.push_back(std::move(BadHeader));
+        auto BadTag = F.PacketWithIdentity(F.OtherKey, Second, 1);
+        BadTag.Payload.back() ^= std::byte{1};
+        Batch.push_back(std::move(BadTag));
+        Batch.push_back(F.PacketWithIdentity(F.Key, First, 1));
+        Batch.push_back(F.PacketWithIdentity(F.OtherKey, Second, 1));
+        EXPECT_EQ(F.Gateway->Consume(Batch), 4U);
+        const auto A2 = co_await ReceiveTargetRequest(F.Echo);
+        const auto B2 = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_EQ(A2.Source, A.Source);
+        EXPECT_EQ(B2.Source, B.Source);
+        EXPECT_EQ(Associations->State()->Sends.load(), 4U);
+        co_await F.Echo.async_send_to(Net::buffer(std::string_view{"first"}), A.Source, Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.Key), "first", First.ClientSession,
+            F.Echo.local_endpoint());
+        co_await F.Echo.async_send_to(Net::buffer(std::string_view{"second"}), B.Source, Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.OtherKey), "second", Second.ClientSession,
+            F.Echo.local_endpoint());
+        co_await F.Echo.async_send_to(Net::buffer(std::string_view{"first-again"}), A.Source,
+            Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.Key), "first-again", First.ClientSession,
+            F.Echo.local_endpoint());
+        co_await F.Echo.async_send_to(Net::buffer(std::string_view{"second-again"}), B.Source,
+            Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.OtherKey), "second-again",
+            Second.ClientSession, F.Echo.local_endpoint());
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
+
+    TEST(Ss2022Gateway, MixedCredentialBatchRejectsTamperingAndKeepsSessionsSeparate)
+    {
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations = Associations});
+        F.Run(RunWithReceiveWatchdog(F, ExerciseMixedCredentialBatch(F, Associations)));
+    }
+
     TEST(Ss2022Gateway, SameClientSessionReusesAssociationAndRoutesDelayedReplies)
     {
         auto Associations = std::make_shared<ObservedAssociationFactory>();

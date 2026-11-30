@@ -8,6 +8,49 @@ import (
 	"time"
 )
 
+func TestPayloadValidationAcrossPatternBoundaries(t *testing.T) {
+	pattern := []byte{3, 4, 5, 6}
+	for _, offset := range []int64{0, 1, 3, 4, 9} {
+		data := make([]byte, 19)
+		for i := range data {
+			data[i] = pattern[(int(offset)+i)%len(pattern)]
+		}
+		if !validPayload(data, pattern, offset) {
+			t.Fatalf("valid payload rejected at offset %d", offset)
+		}
+		for _, index := range []int{0, 3, len(data) - 1} {
+			data[index] ^= 1
+			if validPayload(data, pattern, offset) {
+				t.Fatalf("corruption accepted at offset %d index %d", offset, index)
+			}
+			data[index] ^= 1
+		}
+	}
+}
+
+func TestSamplePayloadMakesItsCoverageExplicit(t *testing.T) {
+	pattern := payload()
+	data := append([]byte(nil), pattern[:1024]...)
+	ok, checked := samplePayload(data, pattern, 0)
+	if !ok || checked != 176 {
+		t.Fatalf("unexpected sampled validation: ok=%v checked=%d", ok, checked)
+	}
+	for _, index := range []int{0, 256, 512, 768, 1023} {
+		data[index] ^= 1
+		if ok, _ = samplePayload(data, pattern, 0); ok {
+			t.Fatalf("missed sampled corruption at %d", index)
+		}
+		data[index] ^= 1
+	}
+	data[100] ^= 1
+	if ok, _ = samplePayload(data, pattern, 0); !ok {
+		t.Fatal("unexpectedly checked an unsampled region")
+	}
+	if validPayload(data, pattern, 0) {
+		t.Fatal("full validation failed to detect corruption")
+	}
+}
+
 func TestPreconnectedTargetStopsAcceptingAtWindowEnd(t *testing.T) {
 	dir := t.TempDir()
 	hz, now := clockFrequency(), clockNow()
@@ -41,7 +84,7 @@ func TestDownloadCountsOnlyVerifiedWindowBytes(t *testing.T) {
 		writer.Close()
 	}()
 	var verified int64
-	if err := countRead(reader, w, &verified); err != nil {
+	if err := countRead(reader, w, &verified, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-writeDone; err != nil {
@@ -63,7 +106,7 @@ func TestCorruptPayloadIsRejected(t *testing.T) {
 		writer.Write([]byte{0, 1, 2})
 	}()
 	var verified int64
-	if err := countRead(reader, w, &verified); err == nil {
+	if err := countRead(reader, w, &verified, nil, false); err == nil {
 		t.Fatal("corrupt data was accepted")
 	}
 }

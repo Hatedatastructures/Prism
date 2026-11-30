@@ -245,4 +245,68 @@ namespace
         Io.run();
         EXPECT_FALSE(State->Exception);
     }
+
+    auto ReadFirstStream(std::shared_ptr<Xhttp::ServerState> Server, std::array<std::byte, 4> Payload)
+        -> Net::awaitable<void>
+    {
+        std::array<std::byte, 4> Received{};
+        const auto Read = co_await Server->Transport->ReadSome(Received);
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Read.Bytes, Payload.size());
+        EXPECT_EQ(Received, Payload);
+        EXPECT_TRUE(Server->Transport->Close());
+        EXPECT_TRUE(co_await Server->Transport->Activity()->Drain());
+    }
+
+    TEST(XhttpH2ReceiveOwnership, SecondStreamIsRefusedAndFirstStreamSurvives)
+    {
+        Net::io_context Io;
+        auto Server = std::make_shared<Xhttp::ServerState>();
+        Server->Session = std::make_shared<H2::Session>(Io.get_executor(), true, H2::ReceiveCreditPolicy::Deferred);
+        Server->Transport = std::make_shared<Xhttp::XhttpTransport>(Xhttp::XhttpTransport::Options{
+            .Executor = Io.get_executor(), .Write = Xhttp::XhttpTransport::WriteCb(DiscardWrite)});
+        Server->Session->SendSettings(Xhttp::WideDataSettings);
+        std::vector<std::byte> Output;
+        EXPECT_TRUE(Server->Session->Collect(Output));
+        Output.clear();
+        const std::weak_ptr<Xhttp::ServerState> Weak = Server;
+        Server->Session->OnData = [Weak](std::int32_t Id, std::span<const std::byte> Bytes)
+        { Xhttp::HandleServerData(Weak, Id, Bytes); };
+        constexpr std::string_view Preface{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"};
+        std::error_code Error;
+        EXPECT_TRUE(Server->Session->Feed(std::as_bytes(std::span(Preface)), Error));
+        const auto First = H2::Detail::BuildFrame({H2::Detail::FrameType::Headers,
+            H2::Detail::FlagEndHeaders, 1, {}});
+        EXPECT_TRUE(Server->Session->Feed(First, Error));
+        Server->Transport->BindStream(1);
+        Server->Session->OnHeaders = [Weak](std::int32_t Id, const H2::HeaderList& Headers, bool End)
+        { Xhttp::HandleServerHeaders(Weak, Xhttp::ServerHeadersEvent{Id, Headers, End}); };
+        auto Second = H2::Detail::BuildFrame({H2::Detail::FrameType::Headers,
+            H2::Detail::FlagEndHeaders, 3, {}});
+        const std::array<std::byte, 4> Payload{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+        const auto LateData = H2::Detail::BuildFrame({H2::Detail::FrameType::Data, 0, 3, Payload});
+        Second.insert(Second.end(), LateData.begin(), LateData.end());
+        EXPECT_TRUE(Server->Session->Feed(Second, Error));
+        EXPECT_FALSE(Error);
+        EXPECT_TRUE(Server->Session->Collect(Output));
+        bool Refused = false;
+        for (std::size_t Offset = 0; Offset < Output.size();)
+        {
+            const auto Remaining = std::span<const std::byte>(Output).subspan(Offset);
+            const auto Header = H2::Detail::ParseFrameHeader(Remaining);
+            ASSERT_TRUE(Header);
+            ASSERT_GE(Remaining.size(), H2::Detail::FrameHeaderSize + Header->Length);
+            if (Header->Type == H2::Detail::FrameType::RstStream && Header->StreamId == 3 && Header->Length == 4)
+                Refused = H2::Detail::DecodeU31(Remaining.subspan(H2::Detail::FrameHeaderSize, 4)) == H2::ErrorRefusedStream;
+            Offset += H2::Detail::FrameHeaderSize + Header->Length;
+        }
+        EXPECT_TRUE(Refused);
+        EXPECT_EQ(ConnectionCredit(Output), Payload.size());
+        EXPECT_TRUE(FeedData(*Server->Session, Payload));
+        std::exception_ptr Exception;
+        Net::co_spawn(Io, ReadFirstStream(Server, Payload),
+            [&Exception](std::exception_ptr ErrorValue) { Exception = std::move(ErrorValue); });
+        Io.run();
+        EXPECT_FALSE(Exception);
+    }
 } // namespace

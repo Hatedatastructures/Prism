@@ -4,8 +4,12 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/write.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -14,6 +18,8 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <map>
+#include <iostream>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -121,6 +127,28 @@ namespace
         return Result;
     }
 
+    TEST(XudpBufferedReader, EightAssociationsEightPacketsPreserveOrderAcrossReadWindows)
+    {
+        std::vector<std::byte> Wire;
+        for (std::uint8_t Packet = 0; Packet < 8U; ++Packet)
+        {
+            for (std::uint16_t Association = 1; Association <= 8U; ++Association)
+            {
+                const auto Frame = KeepFrame(Association, std::vector<std::uint8_t>(1200U, Packet));
+                Wire.insert(Wire.end(), Frame.begin(), Frame.end());
+            }
+        }
+        const auto Result = Observe(std::move(Wire), 65536U, {Fault::Code::Eof});
+        ASSERT_EQ(Result.Frames.size(), 64U);
+        for (std::size_t Index = 0; Index < Result.Frames.size(); ++Index)
+        {
+            EXPECT_EQ(Result.Frames[Index].SessionId, Index % 8U + 1U);
+            EXPECT_EQ(Result.Frames[Index].Payload, std::vector<std::uint8_t>(1200U, Index / 8U));
+        }
+        EXPECT_EQ(Result.Terminal.Code, Fault::Code::Eof);
+        EXPECT_EQ(Result.Reads, 19U);
+    }
+
     TEST(XudpBufferedReader, MultipleFramesPrecedeEofInSameRead)
     {
         auto Wire = KeepFrame(1U, {1U, 2U, 3U});
@@ -203,10 +231,135 @@ namespace
 
     TEST(XudpBufferedReader, TruncatedImmediatelyAfterHeaderIsBadMessage)
     {
-        const std::vector<std::byte> Header{std::byte{0}, std::byte{4}, std::byte{0},
-            std::byte{1}, std::byte{2}, std::byte{1}};
+        const std::vector<std::byte> Header{std::byte{0}, std::byte{4}, std::byte{0}, std::byte{1},
+            std::byte{2}, std::byte{1}};
         const auto Result = Observe(Header, 4096U, {Fault::Code::Eof});
         EXPECT_TRUE(Result.Frames.empty());
         EXPECT_EQ(Result.Terminal.Code, Fault::Code::BadMessage);
     }
-}
+
+    class MeasuredSocketInput final : public Prism::Transmission
+    {
+    public:
+        explicit MeasuredSocketInput(Net::ip::tcp::socket Socket)
+            : Prism::Transmission(Socket.get_executor()), Socket_(std::move(Socket))
+        {
+        }
+        [[nodiscard]] auto Sizes() const noexcept -> const std::vector<std::size_t>&
+        {
+            return Sizes_;
+        }
+
+    protected:
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        {
+            Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
+                [this, Handler = std::move(Handler)](boost::system::error_code Error,
+                    std::size_t Count) mutable
+                {
+                    if (Count != 0U)
+                        Sizes_.push_back(Count);
+                    PostResult(Executor(), std::move(Handler),
+                        {Count, Fault::FromNative(static_cast<std::error_code>(Error))});
+                });
+        }
+        auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
+        {
+            PostResult(Executor(), std::move(Handler), {0U, {Fault::Code::NotSupported}});
+        }
+        auto StartWriteShutdown(Completion Handler) -> void override
+        {
+            PostResult(Executor(), std::move(Handler), {});
+        }
+        [[nodiscard]] auto OnClose() -> ControlResult override
+        {
+            boost::system::error_code Error;
+            Socket_.close(Error);
+            return {};
+        }
+        [[nodiscard]] auto OnCancel() -> ControlResult override
+        {
+            boost::system::error_code Error;
+            Socket_.cancel(Error);
+            return {};
+        }
+
+    private:
+        Net::ip::tcp::socket Socket_;
+        std::vector<std::size_t> Sizes_;
+    };
+
+    auto WriteEightByEight(std::shared_ptr<Net::ip::tcp::socket> Socket) -> Net::awaitable<void>
+    {
+        for (std::uint8_t Packet = 0; Packet < 8U; ++Packet)
+        {
+            for (std::uint16_t Id = 1; Id <= 8U; ++Id)
+            {
+                const auto Wire = KeepFrame(Id, std::vector<std::uint8_t>(1200U, Packet));
+                co_await Net::async_write(*Socket, Net::buffer(Wire), Net::use_awaitable);
+            }
+        }
+        boost::system::error_code Error;
+        Socket->shutdown(Net::ip::tcp::socket::shutdown_send, Error);
+        EXPECT_FALSE(Error);
+    }
+
+    auto ReadMeasuredSocket(std::shared_ptr<MeasuredSocketInput> Carrier, Observation& Result)
+        -> Net::awaitable<void>
+    {
+        Xudp::BufferedFrameInput Input(Carrier);
+        while (true)
+        {
+            auto Frame = co_await Xudp::ReadBufferedFrame(Input);
+            if (!Frame)
+            {
+                Result.Terminal = Frame.error();
+                break;
+            }
+            Result.Frames.push_back(std::move(*Frame));
+        }
+        Result.Reads = Carrier->Sizes().size();
+        const auto Closed = Carrier->Close();
+        const auto Drained = co_await Carrier->Activity()->Drain();
+        Result.Drained = Closed.has_value() && Drained.has_value();
+    }
+
+    auto MeasureSocketReads(Net::io_context& Io, Observation& Result, std::vector<std::size_t>& Sizes)
+        -> Net::awaitable<void>
+    {
+        using Tcp = Net::ip::tcp;
+        Tcp::acceptor Acceptor(Io, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
+        auto Client = std::make_shared<Tcp::socket>(Io);
+        co_await Client->async_connect(Acceptor.local_endpoint(), Net::use_awaitable);
+        auto Carrier =
+            std::make_shared<MeasuredSocketInput>(co_await Acceptor.async_accept(Net::use_awaitable));
+        using Net::experimental::awaitable_operators::operator&&;
+        co_await (WriteEightByEight(Client) && ReadMeasuredSocket(Carrier, Result));
+        Sizes = Carrier->Sizes();
+    }
+
+    TEST(XudpBufferedReader, LoopbackEightByEightReportsReadSizesAndPreservesFrames)
+    {
+        Net::io_context Io;
+        Observation Result;
+        std::vector<std::size_t> Sizes;
+        std::exception_ptr Failure;
+        Net::co_spawn(Io, MeasureSocketReads(Io, Result, Sizes),
+            [&Failure](std::exception_ptr Error) { Failure = Error; });
+        Io.run();
+        ASSERT_FALSE(Failure);
+        ASSERT_TRUE(Result.Drained);
+        ASSERT_EQ(Result.Frames.size(), 64U);
+        for (std::size_t Index = 0; Index < Result.Frames.size(); ++Index)
+        {
+            EXPECT_EQ(Result.Frames[Index].SessionId, Index % 8U + 1U);
+            EXPECT_EQ(Result.Frames[Index].Payload, std::vector<std::uint8_t>(1200U, Index / 8U));
+        }
+        EXPECT_EQ(Result.Terminal.Code, Fault::Code::Eof);
+        std::map<std::size_t, std::size_t> Histogram;
+        for (const auto Size : Sizes)
+            ++Histogram[Size];
+        for (const auto& [Size, Count] : Histogram)
+            std::cout << "XUDP_READ_BYTES " << Size << " " << Count << '\n';
+    }
+} // namespace

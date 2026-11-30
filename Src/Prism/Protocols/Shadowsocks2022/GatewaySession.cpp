@@ -109,21 +109,33 @@ namespace Prism::Shadowsocks2022
             std::memcpy(SeparatePlain.data(), Peer.ServerId.data(), SessionIdLen);
             for (std::size_t I = 0; I < PacketIdLen; ++I)
             {
-                SeparatePlain[SessionIdLen + I] = static_cast<std::uint8_t>((PacketId >> (56 - I * 8)) & 0xFF);
+                SeparatePlain[SessionIdLen + I] =
+                    static_cast<std::uint8_t>((PacketId >> (56 - I * 8)) & 0xFF);
             }
-            const auto Separate = detail::CryptSeparate(Key,
-                std::span<const std::uint8_t, SeparateHdrLen>(SeparatePlain), true);
-            if (!Separate)
+            if (!Detail::EnsureReplyHeaderCipher(Peer, Key,
+                    [](EVP_CIPHER_CTX* Context, std::span<const std::uint8_t, 16> Material)
+                    {
+                        return EVP_EncryptInit_ex(Context, EVP_aes_128_ecb(), nullptr, Material.data(),
+                                   nullptr) == 1;
+                    }))
+                return std::nullopt;
+            std::array<std::uint8_t, SeparateHdrLen> Separate{};
+            int SeparateBytes = 0;
+            // ECB 无 padding 且每次恰好一块；各块独立，整个上下文仅在 gateway strand 使用。
+            if (EVP_EncryptUpdate(Peer.ReplyHeaderCipher.get(), Separate.data(), &SeparateBytes,
+                    SeparatePlain.data(), SeparatePlain.size()) != 1 ||
+                SeparateBytes != SeparateHdrLen)
             {
+                Peer.ReplyHeaderCipher.reset();
                 return std::nullopt;
             }
             std::vector<std::uint8_t> Plain;
             Plain.reserve(1 + UdpTsLen + 32 + 2 + Reply.Payload.size());
             Plain.push_back(HeaderTypeServer);
-            const auto Timestamp = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::seconds>(
+            const auto Timestamp =
+                static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch())
-                    .count());
+                        .count());
             for (std::size_t I = 0; I < UdpTsLen; ++I)
             {
                 Plain.push_back(static_cast<std::uint8_t>((Timestamp >> (56 - I * 8)) & 0xFF));
@@ -141,11 +153,11 @@ namespace Prism::Shadowsocks2022
             std::memcpy(Nonce.data() + SessionIdLen / 2, SeparatePlain.data() + SessionIdLen, PacketIdLen);
             Prism::Contract::DatagramPacket Output{{}, Peer.Client, 0};
             // 直接写入输出 payload，消除临时 wire 的整块复制；布局 [separate][cipher+tag]。
-            Output.Payload.resize(Separate->size() + Plain.size() + AeadTagLen);
-            std::memcpy(Output.Payload.data(), Separate->data(), Separate->size());
+            Output.Payload.resize(Separate.size() + Plain.size() + AeadTagLen);
+            std::memcpy(Output.Payload.data(), Separate.data(), Separate.size());
             const auto Sealed = Peer.CryptoAead->Seal(Prism::Crypto::SealInput{
                 std::span<std::uint8_t>(
-                    reinterpret_cast<std::uint8_t*>(Output.Payload.data()) + Separate->size(),
+                    reinterpret_cast<std::uint8_t*>(Output.Payload.data()) + Separate.size(),
                     Plain.size() + AeadTagLen),
                 std::span<const std::uint8_t>(Plain),
                 std::span<const std::uint8_t>(Nonce), {}});

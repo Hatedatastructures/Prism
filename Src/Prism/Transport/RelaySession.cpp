@@ -87,16 +87,25 @@ namespace Prism::Transport
 
             auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
             {
+                const auto Executor = co_await Net::this_coro::executor;
+                if (Executor == Plane_->Executor())
+                    co_return co_await Plane_->ReadSome(Buffer);
                 co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->ReadSome(Buffer), Net::use_awaitable);
             }
 
             auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
             {
+                const auto Executor = co_await Net::this_coro::executor;
+                if (Executor == Plane_->Executor())
+                    co_return co_await Plane_->WriteSome(Buffer);
                 co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->WriteSome(Buffer), Net::use_awaitable);
             }
 
             auto ShutdownWrite() -> Net::awaitable<ControlResult> override
             {
+                const auto Executor = co_await Net::this_coro::executor;
+                if (Executor == Plane_->Executor())
+                    co_return co_await Plane_->ShutdownWrite();
                 co_return co_await Net::co_spawn(Plane_->Executor(), Plane_->ShutdownWrite(), Net::use_awaitable);
             }
 

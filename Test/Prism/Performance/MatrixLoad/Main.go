@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime/pprof"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,8 @@ type summary struct {
 	ScheduleSha256 string         `json:"scheduleSha256,omitempty"`
 	Xhttp          *xhttpEvidence `json:"xhttp,omitempty"`
 	Status         string         `json:"status"`
+	ValidationMode string         `json:"validationMode,omitempty"`
+	CheckedBytes   int64          `json:"checkedBytes,omitempty"`
 }
 
 func writeJSON(path string, data any) error {
@@ -128,12 +131,34 @@ func payload() []byte {
 }
 
 func validPayload(data, pattern []byte, offset int64) bool {
-	for i, value := range data {
-		if value != pattern[(int(offset)+i)%len(pattern)] {
+	position := int(offset % int64(len(pattern)))
+	for len(data) > 0 {
+		n := min(len(data), len(pattern)-position)
+		if !bytes.Equal(data[:n], pattern[position:position+n]) {
 			return false
 		}
+		data = data[n:]
+		position = 0
 	}
 	return true
+}
+
+// Sampled validation is a diagnostic mode only. Small reads remain fully
+// checked; larger reads check both ends and three interior regions.
+func samplePayload(data, pattern []byte, offset int64) (bool, int) {
+	if len(data) < 512 {
+		return validPayload(data, pattern, offset), len(data)
+	}
+	regions := [][2]int{{0, 64}, {len(data) / 4, 16}, {len(data) / 2, 16}, {3 * len(data) / 4, 16}, {len(data) - 64, 64}}
+	checked := 0
+	for _, region := range regions {
+		start, size := region[0], region[1]
+		if !validPayload(data[start:start+size], pattern, offset+int64(start)) {
+			return false, checked + size
+		}
+		checked += size
+	}
+	return true, checked
 }
 
 func writeAll(conn io.Writer, data []byte) error {
@@ -277,7 +302,7 @@ func handshake(conn net.Conn, mode byte) error {
 	return nil
 }
 
-func countRead(conn net.Conn, w window, count *int64) error {
+func countRead(conn net.Conn, w window, count, checked *int64, sampled bool) error {
 	data, pattern := make([]byte, blockSize), payload()
 	var offset int64
 	for {
@@ -285,12 +310,21 @@ func countRead(conn net.Conn, w window, count *int64) error {
 		n, err := conn.Read(data)
 		now := clockNow()
 		if n > 0 {
-			if !validPayload(data[:n], pattern, offset) {
+			ok, checkedNow := true, n
+			if sampled {
+				ok, checkedNow = samplePayload(data[:n], pattern, offset)
+			} else {
+				ok = validPayload(data[:n], pattern, offset)
+			}
+			if !ok {
 				return errors.New("payload mismatch")
 			}
 			offset += int64(n)
 			if before >= w.T0 && now <= w.T1 {
 				atomic.AddInt64(count, int64(n))
+				if checked != nil {
+					atomic.AddInt64(checked, int64(checkedNow))
+				}
 			}
 		}
 		if err != nil {
@@ -341,7 +375,7 @@ func serveConn(conn net.Conn, windowPath string, verified, failures *int64) {
 			atomic.AddInt64(failures, 1)
 		}
 	case 'U':
-		if err = countRead(conn, w, verified); err != nil {
+		if err = countRead(conn, w, verified, nil, false); err != nil {
 			atomic.AddInt64(failures, 1)
 		}
 	case 'E':
@@ -517,7 +551,8 @@ func runClient(o options) error {
 	if o.mode == "equal" {
 		return writeJSON(o.output, runReplay(o, w, connections, replay, fingerprint))
 	}
-	var verified, failures int64
+	var verified, failures, checked int64
+	sampled := os.Getenv("PRISM_HARNESS_SAMPLE_VALIDATE") == "1"
 	var wg sync.WaitGroup
 	for _, conn := range connections {
 		wg.Add(1)
@@ -529,13 +564,13 @@ func runClient(o options) error {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "down":
-				if countRead(c, w, &verified) != nil {
+				if countRead(c, w, &verified, &checked, sampled) != nil {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "duplex":
 				writeDone := make(chan error, 1)
 				go func() { writeDone <- produce(c, w) }()
-				if countRead(c, w, &verified) != nil || <-writeDone != nil {
+				if countRead(c, w, &verified, &checked, sampled) != nil || <-writeDone != nil {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "slow":
@@ -565,7 +600,11 @@ func runClient(o options) error {
 		}(conn)
 	}
 	wg.Wait()
-	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), Xhttp: xhttp, VerifiedBytes: atomic.LoadInt64(&verified), Failures: atomic.LoadInt64(&failures), Status: "complete"})
+	validation := "full"
+	if sampled {
+		validation = "sampled-first-last-64-and-three-interior-16"
+	}
+	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), Xhttp: xhttp, VerifiedBytes: atomic.LoadInt64(&verified), CheckedBytes: atomic.LoadInt64(&checked), ValidationMode: validation, Failures: atomic.LoadInt64(&failures), Status: "complete"})
 }
 
 func main() {
@@ -602,6 +641,24 @@ func main() {
 		os.Exit(2)
 	}
 	var err error
+	var profile *os.File
+	if path := os.Getenv("PRISM_HARNESS_CPU_PROFILE_PATH"); path != "" {
+		if o.role != "client" {
+			fmt.Fprintln(os.Stderr, "CPU profile is restricted to client diagnostics")
+			os.Exit(2)
+		}
+		profile, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			err = pprof.StartCPUProfile(profile)
+		}
+		if err != nil {
+			if profile != nil {
+				_ = profile.Close()
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	switch o.role {
 	case "target":
 		err = runTarget(o)
@@ -609,6 +666,12 @@ func main() {
 		err = runClient(o)
 	default:
 		err = errors.New("role must be target or client")
+	}
+	if profile != nil {
+		pprof.StopCPUProfile()
+		if closeErr := profile.Close(); err == nil {
+			err = closeErr
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

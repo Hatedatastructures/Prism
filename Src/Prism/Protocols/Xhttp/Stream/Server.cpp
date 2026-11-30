@@ -127,8 +127,18 @@ namespace Prism::Xhttp::Detail
         -> void
     {
         const auto State = WeakState.lock();
-        if (!State || State->Transport->StreamId_ >= 0)
+        if (!State)
         {
+            return;
+        }
+        if (State->Transport->StreamId_ >= 0)
+        {
+            if (Event.StreamId != State->Transport->StreamId_)
+            {
+                const auto Reset = State->Session->ResetStream(Event.StreamId, h2::ErrorRefusedStream);
+                if (!Reset)
+                    FailServerControl(State, Reset.error());
+            }
             return;
         }
         bool IsPost = false;

@@ -140,8 +140,13 @@ foreach ($TestFile in $TestLayoutFiles) {
                 $Problems.Add("Test/Prism/$TestRelative 目录未使用 PascalCase: $($Parts[$PartIndex])")
             }
         }
-        if ($TestFile.Name -cne 'CMakeLists.txt' -and
-            [IO.Path]::GetFileNameWithoutExtension($TestFile.Name) -cnotmatch '^[A-Z][A-Za-z0-9]*$') {
+        $Stem = [IO.Path]::GetFileNameWithoutExtension($TestFile.Name)
+        if ($TestFile.Extension -ceq '.go') {
+            $Stem = $Stem -creplace '(?:_(?:windows|other))?(?:_test)?$', ''
+        }
+        $IsTrafficFixture = $TestRelative -cmatch '^CMake/Fixtures/TrafficBoundary/[A-Z][A-Za-z0-9]*\.(?:header|implementation)\.txt$'
+        if ($TestFile.Name -cne 'CMakeLists.txt' -and -not $IsTrafficFixture -and
+            $Stem -cnotmatch '^[A-Z][A-Za-z0-9]*$') {
             $Problems.Add("Test/Prism/$TestRelative 文件名未使用 PascalCase")
         }
     }
