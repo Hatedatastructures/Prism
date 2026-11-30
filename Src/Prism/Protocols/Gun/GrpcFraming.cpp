@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace Prism::Gun::Grpc
 {
@@ -75,30 +76,55 @@ namespace Prism::Gun::Grpc
         const std::span<const std::byte> Data,
         std::vector<std::vector<std::byte>>& Messages) -> bool
     {
-        Buffer_.insert(Buffer_.end(), Data.begin(), Data.end());
-        while (Buffer_.size() >= 5U)
+        std::size_t Offset = 0;
+        while (Offset < Data.size() ||
+               (HasExpectedLength_ && Payload_.size() == ExpectedLength_))
         {
-            if (Buffer_[0] != std::byte{0})
+            if (!HasExpectedLength_)
             {
-                return false;
+                const auto HeaderBytes = (std::min)(5U - HeaderBytes_, Data.size() - Offset);
+                std::copy_n(Data.begin() + static_cast<std::ptrdiff_t>(Offset), HeaderBytes,
+                    Header_.begin() + static_cast<std::ptrdiff_t>(HeaderBytes_));
+                HeaderBytes_ += HeaderBytes;
+                Offset += HeaderBytes;
+                if (HeaderBytes_ < 5U)
+                {
+                    continue;
+                }
+                if (Header_[0] != std::byte{0})
+                {
+                    return false;
+                }
+                ExpectedLength_ =
+                    (static_cast<std::size_t>(std::to_integer<std::uint8_t>(Header_[1])) << 24U) |
+                    (static_cast<std::size_t>(std::to_integer<std::uint8_t>(Header_[2])) << 16U) |
+                    (static_cast<std::size_t>(std::to_integer<std::uint8_t>(Header_[3])) << 8U) |
+                    static_cast<std::size_t>(std::to_integer<std::uint8_t>(Header_[4]));
+                if (ExpectedLength_ > MaxMessageBytes_)
+                {
+                    return false;
+                }
+                HasExpectedLength_ = true;
             }
-            const auto Length =
-                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Buffer_[1])) << 24U) |
-                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Buffer_[2])) << 16U) |
-                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Buffer_[3])) << 8U) |
-                static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Buffer_[4]));
-            if (Length > MaxMessageBytes_)
+
+            const auto RemainingPayload = ExpectedLength_ - Payload_.size();
+            const auto PayloadBytes = (std::min)(RemainingPayload, Data.size() - Offset);
+            if (PayloadBytes != 0U)
             {
-                return false;
+                Payload_.insert(Payload_.end(),
+                    Data.begin() + static_cast<std::ptrdiff_t>(Offset),
+                    Data.begin() + static_cast<std::ptrdiff_t>(Offset + PayloadBytes));
+                Offset += PayloadBytes;
             }
-            const auto Total = 5U + static_cast<std::size_t>(Length);
-            if (Buffer_.size() < Total)
+            if (Payload_.size() != ExpectedLength_)
             {
                 break;
             }
-            Messages.emplace_back(Buffer_.begin() + 5,
-                Buffer_.begin() + static_cast<std::ptrdiff_t>(Total));
-            Buffer_.erase(Buffer_.begin(), Buffer_.begin() + static_cast<std::ptrdiff_t>(Total));
+            Messages.emplace_back(std::move(Payload_));
+            Payload_.clear();
+            HeaderBytes_ = 0;
+            ExpectedLength_ = 0;
+            HasExpectedLength_ = false;
         }
         return true;
     }

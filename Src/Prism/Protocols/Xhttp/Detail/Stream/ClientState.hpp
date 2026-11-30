@@ -9,8 +9,10 @@
 #include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 #include <Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Stream/Transport.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Wire.hpp>
 #include <Prism/Transport/Encrypted.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
 #include <boost/asio/this_coro.hpp>
 
@@ -23,8 +25,9 @@ namespace Prism::Xhttp::Detail
     struct ClientState final
     {
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
+
         SharedH2Session Session;
-        std::shared_ptr<WireWriter> Wire;
+        std::shared_ptr<h2detail::WirePump> Wire;
         std::shared_ptr<XhttpTransport> Transport;
         std::shared_ptr<ResponseChannel> Response;
         std::shared_ptr<DriverCompletionChannel> DriverDone;

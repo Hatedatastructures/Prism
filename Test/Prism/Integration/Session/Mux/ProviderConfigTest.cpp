@@ -116,7 +116,7 @@ namespace
             if (Plane->PostDial)
             {
                 const auto PostDialFailure =
-                    co_await Plane->PostDial(Prism::Fault::Failure{});
+                    co_await Plane->PostDial(Plane->Transport(), Prism::Fault::Failure{});
                 EXPECT_TRUE(PostDialFailure.Succeeded());
             }
             std::vector<std::byte> Incoming(S->Wire.size());std::error_code Error;
@@ -265,11 +265,15 @@ namespace
         A::ProtocolProfile::ProtocolFactoryContext Context{Phase->Generation->Configuration(),*Phase->Generation,
             Phase->Accounts,{},{},&*Bound,{},
             {.Egress=Prism::Testing::UnavailableEgress()}};
-        auto Profile=A::ProtocolProfile::MakeTcpProfile(Context);
-        if(!Profile){ADD_FAILURE()<<Profile.error().Path<<": "<<Profile.error().Message;return {};}
-        const auto CandidateId=Profile->Profile->CandidateIdAt(0);
+        auto Profiles=A::ProtocolProfile::MakeTcpProfiles(Context);
+        if(!Profiles){ADD_FAILURE()<<Profiles.error().Path<<": "<<Profiles.error().Message;return {};}
+        if((*Profiles)->Entries.size()!=1U){ADD_FAILURE()<<"expected one listener profile";return {};}
+        const auto& Profile=(*Profiles)->Entries.begin()->second;
+        if(!Profile.Profile || Profile.Profile->CandidateCount()!=1U)
+        {ADD_FAILURE()<<"expected one candidate";return {};}
+        const auto CandidateId=Profile.Profile->CandidateIdAt(0);
         S->ColdMode=Phase->Generation->Configuration().ProtocolBindings.front().MuxModes.front()=="Smux";
-        S->Factory=Profile->Resolver(CandidateId);EXPECT_TRUE(S->Factory);
+        S->Factory=Profile.ResolveCandidate(CandidateId);EXPECT_TRUE(S->Factory);
         const auto Done = [S](std::exception_ptr Error)
         { RecordScenarioFailure(S, std::move(Error)); };
         Net::co_spawn(Io,Server(S),Done);Net::co_spawn(Io,Client(S),Done);Net::co_spawn(Io,Watchdog(S),Done);Io.run();
@@ -624,12 +628,12 @@ namespace
 
     template<typename TProfile>
     auto FindCandidateIdByName(const TProfile& Profile, const std::string_view CandidateName)
-        -> std::optional<decltype(Profile->Profile->CandidateIdAt(0))>
+        -> std::optional<decltype(Profile.Profile->CandidateIdAt(0))>
     {
-        for (std::size_t Index = 0; Index < Profile->Profile->CandidateCount(); ++Index)
+        for (std::size_t Index = 0; Index < Profile.Profile->CandidateCount(); ++Index)
         {
-            const auto Id = Profile->Profile->CandidateIdAt(Index);
-            if (Profile->Profile->CandidateName(Id) == CandidateName) return Id;
+            const auto Id = Profile.Profile->CandidateIdAt(Index);
+            if (Profile.Profile->CandidateName(Id) == CandidateName) return Id;
         }
         return std::nullopt;
     }
@@ -695,14 +699,22 @@ namespace
             Phase->Generation->Configuration(), *Phase->Generation,
             Phase->Accounts,
             {}, {}, BoundOwner.get(), Datagram, {}};
-        const auto Profile = A::ProtocolProfile::MakeTcpProfile(Context);
-        EXPECT_TRUE(Profile);
-        if (!Profile)
+        const auto Profiles = A::ProtocolProfile::MakeTcpProfiles(Context);
+        EXPECT_TRUE(Profiles);
+        if (!Profiles)
         {
             return *Summary;
         }
-        EXPECT_EQ(Profile->Profile->CandidateCount(), 2U);
-        if (Profile->Profile->CandidateCount() != 2U)
+        EXPECT_EQ((*Profiles)->Entries.size(), 1U);
+        if ((*Profiles)->Entries.size() != 1U)
+        {
+            return *Summary;
+        }
+        const auto& Profile = (*Profiles)->Entries.begin()->second;
+        EXPECT_TRUE(Profile.Profile);
+        if (!Profile.Profile) return *Summary;
+        EXPECT_EQ(Profile.Profile->CandidateCount(), 2U);
+        if (Profile.Profile->CandidateCount() != 2U)
         {
             return *Summary;
         }
@@ -717,8 +729,8 @@ namespace
         {
             return *Summary;
         }
-        const auto DisabledFactory = Profile->Resolver(*DisabledId);
-        const auto EnabledFactory = Profile->Resolver(*EnabledId);
+        const auto DisabledFactory = Profile.ResolveCandidate(*DisabledId);
+        const auto EnabledFactory = Profile.ResolveCandidate(*EnabledId);
         EXPECT_TRUE(DisabledFactory);
         EXPECT_TRUE(EnabledFactory);
         if (!DisabledFactory || !EnabledFactory)

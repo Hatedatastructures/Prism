@@ -37,9 +37,7 @@ namespace Prism::Middleware::Builtin
     {
     public:
         /// 拨号函数签名（typed 目标 → owning 传输；失败保留领域码与原生 cause）
-        using DialFn =
-            std::function<Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>(
-                const Prism::Network::Target&)>;
+        using DialFn = Context::DialFn;
 
         /**
          * @brief 构造函数

@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include <Prism/Boundary/Quic/ConnectionId.hpp>
+
 #include <boost/asio/ip/udp.hpp>
 
 #include <cstddef>
@@ -52,6 +54,13 @@ namespace Prism::Boundary
         Truncated,
     };
 
+    enum class QuicCidRegistration : std::uint8_t
+    {
+        Inserted,
+        AlreadyRegistered,
+        Invalid,
+    };
+
     struct DatagramClassification final
     {
         DatagramKind Kind{DatagramKind::Invalid};
@@ -59,15 +68,18 @@ namespace Prism::Boundary
         DatagramRoute Route{DatagramRoute::Ordinary};
         QuicHeaderError Error{QuicHeaderError::None};
         std::uint32_t Version{0};
-        std::vector<std::byte> ConnectionIdBytes;
+        QuicConnectionId ConnectionIdBytes;
     };
 
     class DatagramClassifier final
     {
     public:
-        [[nodiscard]] auto Classify(std::span<const std::byte> Payload) const
-            -> DatagramClassification;
+        [[nodiscard]] auto Classify(std::span<const std::byte> Payload) const -> DatagramClassification;
 
+        /** @brief 区分本次插入、已有 marker 和非法 CID，供注册表只回滚自己的发布。 */
+        [[nodiscard]] auto TryRegisterQuicCid(std::span<const std::byte> ConnectionId) -> QuicCidRegistration;
+
+        /** @brief 兼容 bool 调用点；只有本次真正插入时返回 true。 */
         auto RegisterQuicCid(std::span<const std::byte> ConnectionId) -> bool;
 
         auto RemoveQuicCid(std::span<const std::byte> ConnectionId) -> void;
@@ -77,16 +89,9 @@ namespace Prism::Boundary
     private:
         static constexpr std::size_t MaxConnectionIdLength = 20U;
 
-        struct CidKey final
-        {
-            std::vector<std::byte> Bytes;
-
-            [[nodiscard]] auto operator==(const CidKey& Other) const noexcept -> bool;
-        };
-
         struct CidHash final
         {
-            [[nodiscard]] auto operator()(const CidKey& Key) const noexcept -> std::size_t;
+            [[nodiscard]] auto operator()(const QuicConnectionId& Key) const noexcept -> std::size_t;
         };
 
         struct LongHeader final
@@ -105,33 +110,57 @@ namespace Prism::Boundary
         [[nodiscard]] auto ClassifyShortHeader(std::span<const std::byte> Payload) const
             -> DatagramClassification;
 
-        [[nodiscard]] static auto ParseLongHeader(
-            std::span<const std::byte> Payload,
+        [[nodiscard]] static auto ParseLongHeader(std::span<const std::byte> Payload,
             LongHeader& Header) noexcept -> QuicHeaderError;
 
-        [[nodiscard]] static auto HashPrefix(std::span<const std::byte> Payload) noexcept
-            -> std::uint64_t;
+        [[nodiscard]] static auto HashPrefix(std::span<const std::byte> Payload) noexcept -> std::uint64_t;
 
-        [[nodiscard]] auto IsRegistered(std::span<const std::byte> ConnectionId) const
-            -> bool;
+        [[nodiscard]] auto IsRegistered(std::span<const std::byte> ConnectionId) const -> bool;
 
         [[nodiscard]] auto FindExactShortCid(std::span<const std::byte> Payload) const noexcept
             -> std::span<const std::byte>;
 
-        [[nodiscard]] static auto MakeQuic(
-            const std::uint32_t Version,
-            std::span<const std::byte> ConnectionId,
-            const bool Registered) -> DatagramClassification;
+        [[nodiscard]] static auto MakeQuic(const std::uint32_t Version,
+            std::span<const std::byte> ConnectionId, const bool Registered) -> DatagramClassification;
 
-        std::unordered_set<CidKey, CidHash> RegisteredCids_;
+        std::unordered_set<QuicConnectionId, CidHash> RegisteredCids_;
+        std::uint32_t RegisteredLengths_{0};
     };
 
+    struct BoundaryPacketView;
+
+    /** @brief 异步回退路径拥有的数据报。 */
     struct BoundaryPacket final
     {
         std::vector<std::byte> Payload;
         boost::asio::ip::udp::endpoint Peer;
         DatagramClassification Classification{};
         std::uint64_t Sequence{0};
+
+        /** @brief 借用本包直至同步处理返回。 */
+        [[nodiscard]] operator BoundaryPacketView() const noexcept;
     };
+
+    /**
+     * @brief 同步分发期间借用接收缓冲、端点及分类结果。
+     * @details 视图及其中的引用不得保存或跨异步挂起；需要延迟处理时必须先调用 Own。
+     */
+    struct BoundaryPacketView final
+    {
+        std::span<const std::byte> Payload;
+        const boost::asio::ip::udp::endpoint& Peer;
+        const DatagramClassification& Classification;
+        std::uint64_t Sequence{0};
+
+        [[nodiscard]] auto Own() const -> BoundaryPacket
+        {
+            return {std::vector<std::byte>(Payload.begin(), Payload.end()), Peer, Classification, Sequence};
+        }
+    };
+
+    inline BoundaryPacket::operator BoundaryPacketView() const noexcept
+    {
+        return {Payload, Peer, Classification, Sequence};
+    }
 
 } // namespace Prism::Boundary

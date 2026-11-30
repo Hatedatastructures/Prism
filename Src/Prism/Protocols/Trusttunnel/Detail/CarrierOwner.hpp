@@ -11,7 +11,7 @@
 #include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/Encrypted.hpp>
 
@@ -163,7 +163,7 @@ namespace Prism::Trusttunnel::Detail
     struct CarrierOwnerLayers final
     {
         std::shared_ptr<Http2Transport> Transport;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::shared_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
         std::shared_ptr<CarrierLifecycle> Lifecycle;
         /** @brief accepted generation pin；仅 Retire 在完整物理退休后释放。 */
@@ -176,7 +176,7 @@ namespace Prism::Trusttunnel::Detail
         explicit CarrierOwner(CarrierOwnerLayers Layers);
 
         std::shared_ptr<Http2Transport> Transport;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::shared_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
         std::shared_ptr<CarrierLifecycle> Lifecycle;
         /** @brief generation pin；仅 Retire 在完整物理退休后释放。 */

@@ -4,8 +4,15 @@ target_link_libraries(VmessBeastTest PRIVATE PrismFoundation PrismProtocolVmess)
 if(PRISM_ENABLE_BENCHMARK)
     AddPrismTest(Performance/ClientServerPerf.cpp VmessClientServerPerf)
     target_link_libraries(VmessClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolVmess)
+    AddPrismTest(Performance/DatagramBufferPerf.cpp VmessDatagramBufferPerf)
+    target_link_libraries(VmessDatagramBufferPerf PRIVATE
+        PrismFoundation
+        PrismIoContracts
+        PrismTransport
+        PrismProtocolVmess)
 endif()
 AddPrismTest(Codec/Deep.cpp VmessCodecDeep)
+target_sources(VmessCodecDeep PRIVATE Codec/NonceLifetimeTest.cpp)
 target_link_libraries(VmessCodecDeep PRIVATE PrismFoundation PrismProtocolVmess)
 AddPrismTest(Connection/ErrorMatrix.cpp VmessConnErrorMatrix)
 target_link_libraries(VmessConnErrorMatrix PRIVATE PrismAccount PrismFoundation PrismRuntime PrismTransport

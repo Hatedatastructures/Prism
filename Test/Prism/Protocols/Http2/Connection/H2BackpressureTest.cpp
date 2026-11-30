@@ -162,6 +162,17 @@ namespace
         EXPECT_EQ(Results[0]->error().Code, Prism::Fault::Code::ConnectionAborted);
     }
 
+    auto WakeBlockedStreamAgain(H2::Session &Session, const std::int32_t StreamId,
+        const std::optional<std::expected<void, Prism::Fault::Failure>> &Completion) -> Net::awaitable<void>
+    {
+        co_await Net::post(Session.Executor(), Net::use_awaitable);
+        EXPECT_FALSE(Completion);
+        EXPECT_TRUE(FeedWindowUpdate(Session, static_cast<std::uint32_t>(StreamId), 1));
+        co_await Net::post(Session.Executor(), Net::use_awaitable);
+        EXPECT_FALSE(Completion);
+        EXPECT_TRUE(FeedWindowUpdate(Session, 0, 1));
+    }
+
     TEST(H2Backpressure, StreamWaitSurvivesConnectionWindowChanges)
     {
         Net::io_context IoContext;
@@ -184,7 +195,7 @@ namespace
         Net::co_spawn(IoContext, Session->AwaitWritable(WaitingStream, 1),
             [&](std::exception_ptr Error, Result Value)
             {
-                Exception = std::move(Error);
+                if (Error) Exception = std::move(Error);
                 Completion.emplace(std::move(Value));
                 (void)Deadline.cancel();
             });
@@ -192,11 +203,8 @@ namespace
         {
             EXPECT_EQ(Session->SubmitData(*OtherStream, Payload, false), H2::SubmitDataStatus::Accepted);
             EXPECT_TRUE(FeedWindowUpdate(*Session, static_cast<std::uint32_t>(WaitingStream), 1));
-            Net::post(IoContext, [&]
-            {
-                EXPECT_FALSE(Completion);
-                EXPECT_TRUE(FeedWindowUpdate(*Session, 0, 1));
-            });
+            Net::co_spawn(IoContext, WakeBlockedStreamAgain(*Session, WaitingStream, Completion),
+                [&](std::exception_ptr Error) { if (Error) Exception = std::move(Error); });
         });
         IoContext.run();
         EXPECT_FALSE(Exception);

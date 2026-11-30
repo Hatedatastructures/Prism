@@ -10,7 +10,9 @@ namespace Prism::Middleware::Builtin
     auto RelayMiddleware::Handle(Prism::SharedTransmission& Inbound, Context& ContextValue)
         -> Net::awaitable<Prism::Fault::Failure>
     {
-        auto Outbound = ContextValue.Outbound;
+        auto* Selected = std::get_if<Prism::SharedTransmission>(&ContextValue.Outbound);
+        if (!Selected) co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+        auto Outbound = *Selected;
         if (!Outbound) Outbound = Outbound_;
         auto Timeout = IdleTimeout_;
         if (ContextValue.Timeout.count() > 0) Timeout = ContextValue.Timeout;
@@ -26,7 +28,7 @@ namespace Prism::Middleware::Builtin
                 .Protocol = static_cast<std::uint64_t>(ContextValue.DataPlane.Protocol)}};
         Last_ = co_await Prism::Network::Relay::Run(
             {Inbound, Outbound, ContextValue.BufferSize, Timeout, Observation,
-             ContextValue.Bytes, ContextValue.FirstTransfer});
+             ContextValue.Bytes, ContextValue.FirstTransfer, ContextValue.RelayBuffers});
         Observation.Complete(Last_.Failure);
         co_return Last_.Failure;
     }

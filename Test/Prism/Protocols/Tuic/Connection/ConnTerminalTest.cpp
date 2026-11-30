@@ -4,6 +4,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <Prism/Protocols/Tuic/Codec.hpp>
 #include <Prism/Protocols/Tuic/Connection/Connection.hpp>
 
 #include <array>
@@ -12,6 +13,8 @@
 #include <iterator>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -28,6 +31,17 @@ namespace
     using Terminal::ReadStep;
     using Terminal::RunCoroutine;
     using Terminal::ScriptedTransport;
+
+    [[nodiscard]] auto MakePayload(const std::string_view Text) -> Tuic::DatagramPayload
+    {
+        const auto* Data = reinterpret_cast<const std::uint8_t*>(Text.data());
+        return {Data, Data + Text.size()};
+    }
+
+    [[nodiscard]] auto PayloadText(const Tuic::DatagramPayload& Payload) -> std::string_view
+    {
+        return {reinterpret_cast<const char*>(Payload.data()), Payload.size()};
+    }
 
     auto MakeConnPacketSteps(Prism::Fault::Failure FinalFailure)
         -> std::deque<ReadStep>
@@ -52,6 +66,137 @@ namespace
             {{'d', 'e', 'f'}, {}}};
     }
 
+    auto MakeAssociatedPacketSteps() -> std::deque<ReadStep>
+    {
+        Tuic::Message Connect;
+        Connect.Cmd = Tuic::CmdConnect;
+        Connect.dst = {
+            Tuic::AddressType::Ipv4,
+            "203.0.113.7",
+            443};
+
+        Tuic::Message Packet;
+        Packet.Cmd = Tuic::CmdPacket;
+        Packet.AssocId = 0xCAFEU;
+        Packet.PktId = 37U;
+        Packet.dst = {
+            Tuic::AddressType::Ipv4,
+            "198.51.100.53",
+            53};
+        Packet.payload = MakePayload("query");
+
+        auto First = Tuic::Build(Packet);
+        Packet.AssocId = 0x1234U;
+        Packet.PktId = 38U;
+        Packet.payload = MakePayload("other");
+        return {
+            {Tuic::Build(Connect), {}},
+            {std::move(First), {}},
+            {Tuic::Build(Packet), {}}};
+    }
+
+    auto MakeConnFragment(std::uint16_t Association, std::uint8_t FragmentId,
+        std::string Payload) -> std::vector<std::uint8_t>
+    {
+        Tuic::Message Fragment;
+        Fragment.Cmd = Tuic::CmdPacket;
+        Fragment.AssocId = Association;
+        Fragment.PktId = 7U;
+        Fragment.FragTotal = 2U;
+        Fragment.FragId = FragmentId;
+        Fragment.dst = {FragmentId == 0U ? Tuic::AddressType::Ipv4 : Tuic::AddressType::None,
+            "198.51.100.53", 53U};
+        Fragment.payload = MakePayload(Payload);
+        return Tuic::Build(Fragment);
+    }
+
+    auto VerifyConnInterleavedFragments(Net::any_io_executor Executor) -> Net::awaitable<void>
+    {
+        Tuic::Message Connect;
+        Connect.Cmd = Tuic::CmdConnect;
+        Connect.dst = {Tuic::AddressType::Ipv4, "203.0.113.7", 443U};
+        std::deque<ReadStep> Steps{
+            {Tuic::Build(Connect), {}},
+            {MakeConnFragment(1U, 0U, "a"), {}},
+            {MakeConnFragment(2U, 1U, "y"), {}},
+            {MakeConnFragment(2U, 0U, "x"), {}},
+            {MakeConnFragment(1U, 1U, "b"), {}}};
+        auto Upstream = std::make_shared<ScriptedTransport>(
+            std::move(Executor), Prism::Transmission::Type::Tcp, std::move(Steps));
+        auto Server = std::make_shared<Tuic::Conn<>>(
+            Upstream, std::array<std::uint8_t, Tuic::UuidLen>{});
+        Server->MarkAuthenticated();
+        const auto [HandshakeError, Request] = co_await Server->ReadHandshake();
+        EXPECT_EQ(HandshakeError, Prism::Error::None);
+        EXPECT_EQ(Request.Cmd, Tuic::CmdConnect);
+
+        Tuic::ReceivedDatagram First;
+        Tuic::ReceivedDatagram Second;
+        EXPECT_EQ(co_await Server->AsyncReceiveDatagram(First), Prism::Error::None);
+        EXPECT_EQ(co_await Server->AsyncReceiveDatagram(Second), Prism::Error::None);
+        EXPECT_EQ(First.AssocId, 2U);
+        EXPECT_EQ(First.Target.Host, "198.51.100.53");
+        EXPECT_EQ(PayloadText(First.Payload), "xy");
+        EXPECT_EQ(Second.AssocId, 1U);
+        EXPECT_EQ(Second.Target.Port, 53U);
+        EXPECT_EQ(PayloadText(Second.Payload), "ab");
+        EXPECT_TRUE(co_await CloseAndDrain(*Server));
+        EXPECT_TRUE(co_await DrainActivity(*Upstream));
+    }
+
+    auto VerifyConnPacketReplyPreservesAssociationId(Net::any_io_executor Executor)
+        -> Net::awaitable<void>
+    {
+        auto Upstream = std::make_shared<ScriptedTransport>(
+            std::move(Executor),
+            Prism::Transmission::Type::Tcp,
+            MakeAssociatedPacketSteps());
+        auto Server = std::make_shared<Tuic::Conn<>>(
+            Upstream, std::array<std::uint8_t, Tuic::UuidLen>{});
+        Server->MarkAuthenticated();
+
+        const auto [HandshakeError, Connect] = co_await Server->ReadHandshake();
+        EXPECT_EQ(HandshakeError, Prism::Error::None);
+        EXPECT_EQ(Connect.dst.Host, "203.0.113.7");
+
+        Tuic::ReceivedDatagram Received;
+        const auto ReceiveError = co_await Server->AsyncReceiveDatagram(Received);
+        EXPECT_EQ(ReceiveError, Prism::Error::None);
+        EXPECT_EQ(Received.AssocId, 0xCAFEU);
+        EXPECT_EQ(Received.Target.Host, "198.51.100.53");
+        EXPECT_EQ(PayloadText(Received.Payload), "query");
+
+        Tuic::ReceivedDatagram Other;
+        EXPECT_EQ(co_await Server->AsyncReceiveDatagram(Other), Prism::Error::None);
+        EXPECT_EQ(Other.AssocId, 0x1234U);
+        EXPECT_EQ(PayloadText(Other.Payload), "other");
+
+        const Tuic::Address ReplySource{
+            Tuic::AddressType::Ipv4,
+            "192.0.2.53",
+            5353};
+        Tuic::DatagramSendRequest ReplyRequest{
+            Received.AssocId, ReplySource, MakePayload("reply")};
+        const auto SendError = co_await Server->AsyncSendDatagram(std::move(ReplyRequest));
+        EXPECT_EQ(SendError, Prism::Error::None);
+        EXPECT_FALSE(Upstream->Written.empty());
+
+        Tuic::Message Reply;
+        std::size_t Consumed = 0;
+        if (!Upstream->Written.empty())
+        {
+            EXPECT_EQ(Tuic::Parse(Upstream->Written, Reply, Consumed), Prism::Error::None);
+        }
+        EXPECT_EQ(Consumed, Upstream->Written.size());
+        EXPECT_EQ(Reply.Cmd, Tuic::CmdPacket);
+        EXPECT_EQ(Reply.AssocId, 0xCAFEU);
+        EXPECT_EQ(Reply.dst.Host, ReplySource.Host);
+        EXPECT_EQ(PayloadText(Reply.payload), "reply");
+
+        EXPECT_TRUE(co_await CloseAndDrain(*Server));
+        EXPECT_TRUE(co_await DrainActivity(*Upstream));
+    }
+
     auto VerifyConnFrameBeforeEof(Net::any_io_executor Executor)
         -> Net::awaitable<void>
     {
@@ -69,16 +214,15 @@ namespace
         EXPECT_EQ(
             co_await Connection->WriteHandshake(Target), Prism::Error::None);
 
-        Tuic::Address Source{};
-        std::vector<std::uint8_t> Payload;
-        const auto PacketError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        Tuic::ReceivedDatagram Received;
+        const auto PacketError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(PacketError, Prism::Error::None);
-        EXPECT_EQ(Source.Port, 80);
-        EXPECT_EQ(Payload, (std::vector<std::uint8_t>{'a', 'b', 'c'}));
+        EXPECT_EQ(Received.Target.Port, 80);
+        EXPECT_EQ(PayloadText(Received.Payload), "abc");
         const auto ReadsAfterPacket = Upstream->ReadsDone;
         EXPECT_EQ(ReadsAfterPacket, 6U);
 
-        const auto TerminalError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        const auto TerminalError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(TerminalError, Prism::Error::UnexpectedEof);
         EXPECT_EQ(Upstream->ReadsDone, ReadsAfterPacket);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
@@ -106,15 +250,14 @@ namespace
         EXPECT_EQ(
             co_await Connection->WriteHandshake(Target), Prism::Error::None);
 
-        Tuic::Address Source{};
-        std::vector<std::uint8_t> Payload;
-        const auto PacketError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        Tuic::ReceivedDatagram Received;
+        const auto PacketError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(PacketError, Prism::Error::None);
-        EXPECT_EQ(Payload, (std::vector<std::uint8_t>{'a', 'b', 'c'}));
-        const auto TerminalError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        EXPECT_EQ(PayloadText(Received.Payload), "abc");
+        const auto TerminalError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(TerminalError, Prism::Error::IoError);
         EXPECT_EQ(Upstream->ReadsDone, 6U);
-        const auto NextPacketError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        const auto NextPacketError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(NextPacketError, Prism::Error::IoError);
         EXPECT_EQ(Upstream->ReadsDone, 6U);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
@@ -139,13 +282,12 @@ namespace
         Target.Port = 443;
         EXPECT_EQ(co_await Connection->WriteHandshake(Target), Prism::Error::None);
 
-        Tuic::Address Source{};
-        std::vector<std::uint8_t> Payload;
-        const auto FirstError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        Tuic::ReceivedDatagram Received;
+        const auto FirstError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(FirstError, Prism::Error::Canceled);
         EXPECT_EQ(Upstream->ReadsDone, 3U);
 
-        const auto RetryError = co_await Connection->AsyncReceiveDatagram(Source, Payload);
+        const auto RetryError = co_await Connection->AsyncReceiveDatagram(Received);
         EXPECT_EQ(RetryError, Prism::Error::Canceled);
         EXPECT_EQ(Upstream->ReadsDone, 3U);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
@@ -216,4 +358,18 @@ TEST(TuicTerminalRead, ConnHandshakeTerminalIsStickyForRawReads)
     RunCoroutine(
         IoContext,
         VerifyConnCompleteHandshakeTerminalIsSticky(IoContext.get_executor()));
+}
+
+TEST(TuicTerminalRead, ConnPacketReplyPreservesAssociationId)
+{
+    Net::io_context IoContext;
+    RunCoroutine(
+        IoContext,
+        VerifyConnPacketReplyPreservesAssociationId(IoContext.get_executor()));
+}
+
+TEST(TuicTerminalRead, ConnReassemblesInterleavedAssociations)
+{
+    Net::io_context IoContext;
+    RunCoroutine(IoContext, VerifyConnInterleavedFragments(IoContext.get_executor()));
 }

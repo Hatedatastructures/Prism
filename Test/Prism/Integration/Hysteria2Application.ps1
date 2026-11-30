@@ -10,30 +10,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OperationsCommandAuth.ps1')
+. (Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
 $App = $null
 $RunDirectory = $null
 $script:OutputRoot = $null
 $script:RunId = $null
+$AllocatedPorts = @()
 
 function Write-Evidence([string]$Message) {
     Write-Host $Message
     if ($script:EvidencePath) {
         Add-Content -LiteralPath $script:EvidencePath -Value $Message
     }
-}
-
-function Get-FreeTcpPort {
-    $Listener = [System.Net.Sockets.TcpListener]::new(
-        [System.Net.IPAddress]::Loopback, 0)
-    try { $Listener.Start(); return [int]$Listener.LocalEndpoint.Port }
-    finally { $Listener.Stop() }
-}
-
-function Get-FreeUdpPort {
-    $Client = [System.Net.Sockets.UdpClient]::new(
-        [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
-    try { return [int]$Client.Client.LocalEndPoint.Port }
-    finally { $Client.Dispose() }
 }
 
 function New-Hysteria2Configuration($Request) {
@@ -109,12 +97,21 @@ function Invoke-GoClient($Request) {
     }
     $Pattern = switch ($Request.Mode) {
         'bad-auth' { '(?m)^BAD_AUTH_CLOSE=.*egress=none target_bytes=0 TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT\r?$' }
-        'tcp' { '(?m)^PAYLOAD TCP bytes=\d+ SHA256=[0-9a-f]{64} FIN_SENT=true PEER_EOF=true TARGET_BYTES=\d+ TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT\r?$' }
+        'tcp' { '(?m)^PAYLOAD TCP bytes=\d+ SHA256=[0-9a-f]{64} HALF_CLOSE_INTERFACE=(?:true|false) FIN_SENT=(?:true|false) PEER_EOF=(?:true|false) TARGET_BYTES=\d+ TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT\r?$' }
         'udp' { '(?m)^PAYLOAD UDP bytes=\d+ SHA256=[0-9a-f]{64} TARGET_PACKETS=1 TARGET_BYTES=\d+ TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT\r?$' }
         default { throw "Unknown Hysteria2 mode $($Request.Mode)" }
     }
     if ($Output -notmatch $Pattern) {
         throw "Go Hysteria2 client $($Request.Name) did not emit the required $($Request.Mode) evidence"
+    }
+    if ($Request.Mode -eq 'tcp') {
+        $HalfClose = [regex]::Match($Output,
+            'HALF_CLOSE_INTERFACE=(true|false) FIN_SENT=(true|false) PEER_EOF=(true|false)')
+        if (-not $HalfClose.Success -or
+            ($HalfClose.Groups[1].Value -ne $HalfClose.Groups[2].Value) -or
+            ($HalfClose.Groups[2].Value -ne $HalfClose.Groups[3].Value)) {
+            throw "Go Hysteria2 client $($Request.Name) emitted inconsistent half-close evidence"
+        }
     }
 }
 
@@ -140,10 +137,30 @@ function Wait-Ready($Request) {
 function Stop-App($Request) {
     if ($null -eq $Request -or $Request.HasExited) { return }
     $Actual = Get-CimInstance Win32_Process -Filter "ProcessId = $($Request.Id)" -ErrorAction SilentlyContinue
-    if (-not $Actual -or $Actual.Name -ne 'Prism.exe' -or
-        -not [string]::Equals($Actual.ExecutablePath,$script:PrismPath,[StringComparison]::OrdinalIgnoreCase) -or
-        $Actual.CreationDate.ToUniversalTime() -ne $script:AppStart) {
-        Write-Evidence "CLEANUP_REFUSED pid=$($Request.Id)"
+    $StartDeltaSeconds = if ($Actual -and $Actual.CreationDate) {
+        [Math]::Abs(($Actual.CreationDate.ToUniversalTime() - $script:AppStart).TotalSeconds)
+    }
+    else {
+        [double]::PositiveInfinity
+    }
+    $Mismatch = if (-not $Actual) {
+        'missing'
+    }
+    elseif ($Actual.Name -ne 'Prism.exe') {
+        'name'
+    }
+    elseif (-not [string]::Equals($Actual.ExecutablePath,
+            $script:PrismPath, [StringComparison]::OrdinalIgnoreCase)) {
+        'path'
+    }
+    elseif ($StartDeltaSeconds -gt 2) {
+        'start_time'
+    }
+    else {
+        $null
+    }
+    if ($Mismatch) {
+        Write-Evidence "CLEANUP_REFUSED pid=$($Request.Id) reason=$Mismatch start_delta_seconds=$StartDeltaSeconds"
         return
     }
     try { $Request.Kill() } catch { }
@@ -158,7 +175,7 @@ function Request-ApplicationDrain($Request) {
     if ($null -eq $Request -or $Request.Process.HasExited) {
         return $false
     }
-    $Uri = "http://127.0.0.1:$($Request.OperationsPort)/Operations/Drain?worker=0&stop_accepting=true&force=false"
+    $Uri = "http://127.0.0.1:$($Request.OperationsPort)/Operations/Drain?worker=0&force=false"
     $Headers = Get-OperationsCommandHeaders -Port $Request.OperationsPort
     $Response = Invoke-RestMethod -Method Post -Uri $Uri -Headers $Headers -TimeoutSec 5
     $Status = [string]$Response.status
@@ -209,9 +226,10 @@ try {
     $Certificate = Join-Path $Repo 'cert.pem'
     $PrivateKey = Join-Path $Repo 'key.pem'
     $ConfigPath = Join-Path $RunDirectory 'prism-hysteria2.json'
-    $TcpPort = Get-FreeTcpPort
-    $OperationsPort = Get-FreeTcpPort
-    $QuicPort = Get-FreeUdpPort
+    $TcpPort = Get-FreeInteropPort
+    $OperationsPort = Get-FreeInteropPort
+    $QuicPort = Get-FreeInteropPort
+    $AllocatedPorts = @($TcpPort, $OperationsPort, $QuicPort)
     $Password = 'hysteria2_application_password'
     New-Hysteria2Configuration ([pscustomobject]@{
         Path = $ConfigPath; RunDirectory = $RunDirectory; TcpPort = $TcpPort; QuicPort = $QuicPort
@@ -287,7 +305,14 @@ catch {
     throw
 }
 finally {
-    Stop-App $App
-    Remove-Item Env:PRISM_SECRET_SECRET_HYSTERIA2_PASSWORD -ErrorAction SilentlyContinue
-    Retain-RunArtifacts
+    try {
+        Stop-App $App
+        Remove-Item Env:PRISM_SECRET_SECRET_HYSTERIA2_PASSWORD -ErrorAction SilentlyContinue
+        Retain-RunArtifacts
+    }
+    finally {
+        if ($AllocatedPorts.Count -gt 0) {
+            Complete-InteropPortCleanup -Ports $AllocatedPorts -TimeoutSeconds 10
+        }
+    }
 }

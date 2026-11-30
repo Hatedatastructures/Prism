@@ -337,7 +337,8 @@ namespace
             -> Prism::Middleware::Builtin::DialMiddleware::DialFn
         {
             return [this, Code](const Prism::Network::Target &)
-                       -> Net::awaitable<std::expected<SharedTransmission, Prism::Fault::Failure>>
+                       -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                           Prism::Fault::Failure>>
             {
                 DialCalled_.store(true, std::memory_order_release);
                 LeaseHeldAtDial_.store(Account_->Runtime()->ActiveConnections() == 1U,
@@ -349,14 +350,16 @@ namespace
         auto MakeDialSuccess() -> Prism::Middleware::Builtin::DialMiddleware::DialFn
         {
             return [this](const Prism::Network::Target &)
-                       -> Net::awaitable<std::expected<SharedTransmission, Prism::Fault::Failure>>
+                       -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                           Prism::Fault::Failure>>
             {
                 DialCalled_.store(true, std::memory_order_release);
                 LeaseHeldAtDial_.store(Account_->Runtime()->ActiveConnections() == 1U,
                                        std::memory_order_release);
                 OutboundTransferred_.store(true, std::memory_order_release);
-                if (DialOutbound_) co_return DialOutbound_;
-                co_return Outbound_;
+                if (DialOutbound_)
+                    co_return Prism::Middleware::Context::DialStream{DialOutbound_};
+                co_return Prism::Middleware::Context::DialStream{Outbound_};
             };
         }
 
@@ -405,7 +408,7 @@ namespace
         }
 
     private:
-        using PostDialFn = std::function<Net::awaitable<FaultFailure>(FaultFailure)>;
+        using PostDialFn = std::function<Net::awaitable<FaultFailure>(SharedTransmission, FaultFailure)>;
 
         auto AcceptAuthenticationFailure(SharedTransmission Inbound)
             -> Net::awaitable<Prism::Contract::AcceptOutcome>
@@ -415,7 +418,7 @@ namespace
                 Prism::AuthenticationRequest{
                     .Identity = "provider-fixture", .Credential = Credential.View(), .Rate = {}});
             EXPECT_FALSE(static_cast<bool>(Result));
-            (void)co_await MakePostDial(Inbound)(FaultFailure{FaultCode::AuthFailed});
+            (void)co_await MakePostDial()(Inbound, FaultFailure{FaultCode::AuthFailed});
             (void)Inbound->Close();
             co_return std::unexpected(Prism::Contract::FailureFromProtocolError(Prism::Error::BadAuth));
         }
@@ -445,7 +448,7 @@ namespace
             Plane.AccountId = Result->AccountId();
             Plane.AccountLease = std::move(*Result);
             Plane.ProtocolAuthenticated = true;
-            Plane.PostDial = MakePostDial(Inbound);
+            Plane.PostDial = MakePostDial();
             co_return Plane;
         }
 
@@ -457,7 +460,7 @@ namespace
                 [this,Inbound](Prism::Contract::MuxRootRequest)
                     ->Net::awaitable<std::expected<void, FaultFailure>>
                 {
-                    (void)co_await MakePostDial(Inbound)(FaultFailure{FaultCode::BadGateway});
+                    (void)co_await MakePostDial()(Inbound, FaultFailure{FaultCode::BadGateway});
                     co_return std::unexpected(FaultFailure{FaultCode::BadGateway});
                 });
             Accepted->Root=Prism::Contract::MuxRootDataPlane{std::move(Inbound),std::move(Owner)};
@@ -480,9 +483,10 @@ namespace
             co_return CallbackStatus;
         }
 
-        auto MakePostDial(const SharedTransmission &Client) -> PostDialFn
+        auto MakePostDial() -> PostDialFn
         {
-            return [this, Client](const FaultFailure Status) -> Net::awaitable<FaultFailure>
+            return [this](SharedTransmission Client, const FaultFailure Status)
+                -> Net::awaitable<FaultFailure>
             {
                 co_return co_await RunPostDial(Client, Status);
             };

@@ -4,6 +4,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+. (Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
 $Utf8=[Text.UTF8Encoding]::new($false)
 $Owned=[Collections.Generic.List[object]]::new()
 $Cases=[Collections.Generic.List[object]]::new()
@@ -34,6 +35,8 @@ $Status='FAIL'
 $MainCompleted=$false
 $MainFailure=$null
 $CleanupHealthy=$true
+$PortCleanupSucceeded=$false
+$PortCleanupFailure=$null
 $ProcessInventoryCaptured=$false
 $LiveDirectoryCleanupFailed=$false
 $EvidenceTimeUtc=[DateTime]::UtcNow.ToString('o')
@@ -644,14 +647,6 @@ function ReadLive($Path){
     $Reader=[IO.StreamReader]::new($Stream)
     try{return $Reader.ReadToEnd()}finally{$Reader.Dispose()}
 }
-function FreePort {
-    $L=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
-    $L.Start();try{return $L.LocalEndpoint.Port}finally{$L.Stop()}
-}
-function FreeUdpPort {
-    $U=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,0))
-    try{return $U.Client.LocalEndPoint.Port}finally{$U.Dispose()}
-}
 function Launch($Path,$Arguments,$Name){
     $FullPath=GetCanonicalPath $Path
     $Out=Join-Path $OutputDirectory ($Name+'.stdout.log');$Err=Join-Path $OutputDirectory ($Name+'.stderr.log')
@@ -786,8 +781,8 @@ function AssertCaseContract {
 function Config($Kind,$Name){
     $Value=Get-Content -Raw (Join-Path $RepoRoot 'Include/Prism/Application/Configuration/PrismConfiguration.json')|ConvertFrom-Json -AsHashtable
     $Value.Runtime.WorkerCount=2
-    $Value.Listeners.Tcp[0].Port=FreePort
-    $Value.Listeners.Udp[0].Port=FreeUdpPort
+    $Value.Listeners.Tcp[0].Port=Get-FreeInteropPort
+    $Value.Listeners.Udp[0].Port=Get-FreeInteropPort
     $Value.Listeners.Quic=@()
     $Value.Operations.Enabled=$false
     $Value.Logging.Level='Trace';$Value.Logging.Console=$false
@@ -887,12 +882,20 @@ try{
     $Echo=Launch (Get-Command node).Source @((Join-Path $RepoRoot 'Test/Prism/Integration/ProviderEcho.mjs')) 'echo'
     $Ready=WaitReady $Echo (Join-Path $OutputDirectory 'echo.stdout.log') '(?m)^\{.*\}$'
     $EchoPorts=$Ready.Value|ConvertFrom-Json
+    if(-not (Test-InteropOwnedTcpPort -ProcessId $Echo.Id -Port ([int]$EchoPorts.tcp)) -or
+        -not (Test-InteropOwnedUdpPort -ProcessId $Echo.Id -Port ([int]$EchoPorts.udp)) -or
+        -not (Test-InteropOwnedTcpPort -ProcessId $Echo.Id -Port ([int]$EchoPorts.control))){
+        throw 'Echo fixture endpoints are not owned exclusively by the launched Node process'
+    }
     $Socks=Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropSocks5.exe'
     $Ss=Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropSs2022Client.exe'
     $Raw=Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropProviderDatagrams.exe'
     $SocksConfig=Config 'socks5' 'socks-real'
     $Server=Launch $Prism @($SocksConfig.Path) 'socks-server'
     $null=WaitReady $Server (Join-Path $OutputDirectory 'socks-server.stdout.log') 'Prism READY.*'
+    if(-not (Test-InteropOwnedTcpPort -ProcessId $Server.Id -Port ([int]$SocksConfig.Tcp))){
+        throw 'SOCKS listener is not owned by the launched Prism process'
+    }
     for($Round=1;$Round-le 3;$Round++){
         $null=Client $Socks @('-mode','client','-addr',('127.0.0.1:'+$SocksConfig.Tcp),'-target',('127.0.0.1:'+$EchoPorts.tcp),'-username','user','-password','prepared-socks-password') ('socks-tcp-'+$Round) 0
     }
@@ -900,8 +903,18 @@ try{
     $null=Client $Socks @('-mode','client','-addr',('127.0.0.1:'+$SocksConfig.Tcp),'-target',('127.0.0.1:'+$EchoPorts.tcp),'-username','user','-password','wrong-password') 'socks-bad-auth' 1
     $After=StatsCount $EchoPorts
     if($After-ne $Before){throw 'Bad SOCKS authentication reached upstream'}
-    $Refused=FreePort
-    $null=Client $Socks @('-mode','client','-addr',('127.0.0.1:'+$SocksConfig.Tcp),'-target',('127.0.0.1:'+$Refused),'-username','user','-password','prepared-socks-password') 'socks-postdial-refused' 1
+    $Refused=Get-FreeInteropPort
+    $RefusedSocket=[Net.Sockets.Socket]::new(
+        [Net.Sockets.AddressFamily]::InterNetwork,
+        [Net.Sockets.SocketType]::Stream,
+        [Net.Sockets.ProtocolType]::Tcp)
+    try{
+        $RefusedSocket.ExclusiveAddressUse=$true
+        $RefusedSocket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback,$Refused))
+        $null=Client $Socks @('-mode','client','-addr',('127.0.0.1:'+$SocksConfig.Tcp),'-target',('127.0.0.1:'+$Refused),'-username','user','-password','prepared-socks-password') 'socks-postdial-refused' 1
+    }finally{
+        $RefusedSocket.Dispose()
+    }
     $Text=Client $Raw @('socksudp',$SocksConfig.Tcp,$EchoPorts.udp,'prepared-socks-password') 'socks-udp-control' 0
     $Bound=[int][regex]::Match($Text,'BND_PORT=(\d+)').Groups[1].Value
     $Remaining=@(Get-NetUDPEndpoint -LocalPort $Bound -ErrorAction SilentlyContinue|Where-Object OwningProcess -eq $Server.Id)
@@ -921,6 +934,10 @@ try{
     $SsConfig=Config 'ss2022' 'ss-real'
     $Server=Launch $Prism @($SsConfig.Path) 'ss-server'
     $null=WaitReady $Server (Join-Path $OutputDirectory 'ss-server.stdout.log') 'Prism READY.*'
+    if(-not (Test-InteropOwnedTcpPort -ProcessId $Server.Id -Port ([int]$SsConfig.Tcp)) -or
+        -not (Test-InteropOwnedUdpPort -ProcessId $Server.Id -Port ([int]$SsConfig.Udp))){
+        throw 'SS2022 listeners are not owned by the launched Prism process'
+    }
     $Keys=@('5n5ESu953i/pjIp02oZvHA==','d3d3d3d3d3d3d3d3d3d3dw==')
     for($Index=0;$Index-lt $Keys.Count;$Index++){
         for($Round=1;$Round-le 3;$Round++){
@@ -980,6 +997,19 @@ try{
             $CleanupHealthy=$false
             RecordEvidenceFailure ('owner cleanup '+[string]$Entry.Name) $_
         }
+    }
+    try{
+        $LeasedPorts=@($script:InteropPortLeases.Keys)
+        if($LeasedPorts.Count -gt 0){
+            Complete-InteropPortCleanup -Ports $LeasedPorts -TimeoutSeconds 10
+        }else{
+            Release-InteropPortLeases
+        }
+        $PortCleanupSucceeded=$true
+    }catch{
+        $PortCleanupFailure=[string]$_
+        $CleanupHealthy=$false
+        RecordEvidenceFailure 'port cleanup' $_
     }
     try{
         $ConfirmedIdentities=[Collections.Generic.List[object]]::new()
@@ -1227,6 +1257,8 @@ try{
             LiveDirectoryRemaining=$LiveDirectoryRemaining
             LiveDirectoryCleanupFailed=$LiveDirectoryCleanupFailed
             EvidenceFailures=@($EvidenceFailures.ToArray())
+            PortCleanupSucceeded=$PortCleanupSucceeded
+            PortCleanupFailure=$PortCleanupFailure
         }
     }catch{
         $CleanupHealthy=$false
@@ -1254,6 +1286,8 @@ try{
             LiveDirectoryRemaining=$true
             LiveDirectoryCleanupFailed=$true
             EvidenceFailures=@($EvidenceFailures.ToArray())
+            PortCleanupSucceeded=$false
+            PortCleanupFailure=if($null-ne$PortCleanupFailure){$PortCleanupFailure}else{'cleanup evidence assembly failed before port status was recorded'}
         }
     }
     if(-not (TryWriteJson (Join-Path $OutputDirectory 'cleanup-inventory.json') $CleanupEvidence 'cleanup inventory evidence')){$CleanupHealthy=$false}

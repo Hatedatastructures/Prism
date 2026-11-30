@@ -70,7 +70,7 @@ namespace Prism::Quic::Detail
     NativeStreamActivity::NativeStreamActivity(std::shared_ptr<StreamState> State)
         : State_(RequireState(std::move(State))),
           Context_(Prism::Executor::ContextOwner::Find(State_->Executor)),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(State_->Executor)),
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(State_->Executor)),
           Operations_(Reclaimer_), BufferedReads_(Reclaimer_),
           CloseActions_(Reclaimer_), NativeTerminal_(Reclaimer_)
     {

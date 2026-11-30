@@ -6,9 +6,10 @@
  */
 #pragma once
 
+#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Io/IoResult.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -21,8 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <expected>
 #include <exception>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <new>
@@ -43,32 +44,28 @@ namespace Prism::Xhttp::Detail::Detail
     {
     public:
         using WriteResult = std::expected<void, Prism::Fault::Failure>;
-        using WriteCallback = std::function<Net::awaitable<WriteResult>(
-            std::int32_t, std::span<const std::byte>)>;
+        using WriteCallback =
+            std::function<Net::awaitable<Prism::IoResult>(std::int32_t, std::span<const std::byte>)>;
         using FinishCallback = std::function<Net::awaitable<WriteResult>(std::int32_t)>;
         using FailureCallback = std::function<void(Prism::Fault::Failure)>;
 
-        StreamWriteQueue(
-            Net::any_io_executor Executor,
-            WriteCallback Write,
-            FinishCallback Finish);
+        StreamWriteQueue(Net::any_io_executor Executor, WriteCallback Write, FinishCallback Finish);
 
         /**
          * @brief 按序提交 DATA 并等待本次写完成。
          * @param Data 本次借用载荷；入队前复制，调用者可在 awaitable 完成后复用。
-         * @return 写入字节数或保留原生 category/value 的 Failure。
+         * @return 已完成前缀字节数与可能同时出现的原生 Failure。
          * @details 未绑定 stream 时复制并计入暂存；executor 固定为构造输入。
          */
         [[nodiscard]] auto Write(std::span<const std::byte> Data)
-            -> Net::awaitable<std::expected<std::size_t, Prism::Fault::Failure>>;
+            -> Net::awaitable<Prism::IoResult>;
 
         /**
          * @brief 排入并等待 END_STREAM，结束本端写方向但保留读取方向。
          * @return 成功或传输/协议边界交付的原始 Failure。
          * @details 仅通过已绑定 stream 的 FinishCallback 提交，不关闭底层 carrier。
          */
-        [[nodiscard]] auto Finish()
-            -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto Finish() -> Net::awaitable<WriteResult>;
 
         /** @brief 绑定唯一 h2 stream 并启动匹配前暂存；失败回调由逻辑传输接收。 */
         void BindStream(std::int32_t StreamId, FailureCallback Failure);
@@ -77,15 +74,14 @@ namespace Prism::Xhttp::Detail::Detail
         void Close();
 
         /** @brief 等待 writer 与排队请求物理退栈，并返回写入首因。 */
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /** @brief 只读 writer loop、active request 与队列全部退栈的事实。 */
         [[nodiscard]] auto IsRetired() const noexcept -> bool;
 
     private:
-        using CompletionChannel = Net::experimental::channel<
-            void(boost::system::error_code, std::size_t, Prism::Fault::Failure)>;
+        using CompletionChannel =
+            Net::experimental::channel<void(boost::system::error_code, std::size_t, Prism::Fault::Failure)>;
 
         using IdleChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
@@ -107,9 +103,7 @@ namespace Prism::Xhttp::Detail::Detail
 
         struct WriteRequest final
         {
-            WriteRequest(
-                Net::any_io_executor Executor,
-                WriteCommand Command);
+            WriteRequest(Net::any_io_executor Executor, WriteCommand Command);
 
             std::int32_t StreamId;
             std::vector<std::byte> Data;
@@ -121,9 +115,17 @@ namespace Prism::Xhttp::Detail::Detail
 
         [[nodiscard]] static auto ExceptionFailure() noexcept -> Prism::Fault::Failure;
 
-        [[nodiscard]] auto Enqueue(
-            WriteCommand Command)
-            -> Net::awaitable<std::expected<std::size_t, Prism::Fault::Failure>>;
+        /** @brief 当前写可直接借用调用者 span 且不会与 owned queue 重叠。 */
+        [[nodiscard]] auto CanWriteDirect() const noexcept -> bool;
+
+        [[nodiscard]] auto Enqueue(WriteCommand Command)
+            -> Net::awaitable<Prism::IoResult>;
+
+        [[nodiscard]] auto WriteDirect(WriteCommand Command)
+            -> Net::awaitable<Prism::IoResult>;
+
+        auto RunDirectWriter(WriteCommand Command, std::shared_ptr<CompletionChannel> Completion)
+            -> Net::awaitable<void>;
 
         void QueueWrite(QueuedWrite Value);
 

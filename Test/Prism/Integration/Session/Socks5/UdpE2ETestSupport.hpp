@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -11,6 +12,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -362,7 +364,7 @@ namespace Socks5UdpTestSupport
             co_await Listener.Shutdown();
             co_return;
         }
-        Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({Prism::Network::ParseHost(Flow.DialHost).value_or(Prism::Network::Host{}), Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;
         if (Dialed)
@@ -387,10 +389,19 @@ namespace Socks5UdpTestSupport
         }
         auto Connection = std::move(*ConnectResult);
         const auto Bind = Connection->BindEndpoint();
-        const Udp::endpoint BindEndpoint(
-            Net::ip::make_address(Bind.Host), Bind.Port);
         EXPECT_EQ(Bind.Type, Flow.ExpectedType);
-        EXPECT_EQ(Bind.Host, Flow.ExpectedHost);
+        Net::ip::address BindAddress;
+        if (Bind.Type == Socks5::AddressType::Ipv6 && Bind.Host.size() == 16U)
+        {
+            Net::ip::address_v6::bytes_type Bytes{};
+            std::copy(Bind.Host.begin(), Bind.Host.end(), Bytes.begin());
+            BindAddress = Net::ip::address_v6(Bytes);
+        }
+        else
+        {
+            BindAddress = Net::ip::make_address(Bind.Host);
+        }
+        const Udp::endpoint BindEndpoint(BindAddress, Bind.Port);
         EXPECT_EQ(BindEndpoint.address(), Net::ip::make_address(Flow.ExpectedHost));
         Udp::socket ClientSocket(Flow.Io.get_executor());
         boost::system::error_code SocketError;
@@ -437,7 +448,7 @@ namespace Socks5UdpTestSupport
     auto RunSocks5UdpPeerFlow(Socks5UdpPeerFlow Flow) -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
-        Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;
         if (Dialed)

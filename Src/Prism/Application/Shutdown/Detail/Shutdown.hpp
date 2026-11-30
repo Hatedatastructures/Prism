@@ -41,6 +41,7 @@ namespace Prism::Application::Shutdown
     inline auto ScheduleShutdown(const std::shared_ptr<Application::RuntimeState>& State) noexcept -> void;
     inline auto ArmDiagnoseFlush(const std::shared_ptr<Application::RuntimeState>& State) -> void;
     inline auto ArmStatisticsFlush(const std::shared_ptr<Application::RuntimeState>& State) -> void;
+    inline auto ArmStatisticsDrain(const std::shared_ptr<Application::RuntimeState>& State) -> void;
     inline auto ArmMemoryMaintenance(const std::shared_ptr<Application::RuntimeState>& State) -> void;
 
     /** @brief 控制 executor 定期回收空闲块；停止或取消时不延长应用生命周期。 */
@@ -107,6 +108,34 @@ namespace Prism::Application::Shutdown
         const ShutdownOutcome Result) noexcept -> void
     {
         CompleteGenerationReaper(Weak, ExceptionValue, Result);
+    }
+
+    /** @brief 按实际观察量调整队列消费频率，空闲时逐步减少唤醒。 */
+    inline auto OnStatisticsDrain(const std::weak_ptr<Application::RuntimeState>& Weak,
+        const boost::system::error_code Error) -> void
+    {
+        const auto State = Weak.lock();
+        if (Error || !State || State->StopRequested.load(std::memory_order_acquire) ||
+            !State->Traffic || State->Traffic->IsSealed()) return;
+        const auto Before = State->Traffic->ConsumedObservations();
+        State->Traffic->Flush();
+        if (State->Traffic->ConsumedObservations() != Before)
+            State->StatisticsDrainInterval = std::chrono::milliseconds{25};
+        else
+            State->StatisticsDrainInterval = (std::min)(
+                State->StatisticsDrainInterval * 2, std::chrono::milliseconds{250});
+        ArmStatisticsDrain(State);
+    }
+
+    /** @brief 队列消费与用户指定的历史采样间隔独立，回调只弱持应用。 */
+    inline auto ArmStatisticsDrain(const std::shared_ptr<Application::RuntimeState>& State) -> void
+    {
+        if (State->StopRequested.load(std::memory_order_acquire) || !State->Traffic ||
+            State->Traffic->IsSealed()) return;
+        State->StatisticsDrainTimer.expires_after(State->StatisticsDrainInterval);
+        const auto Weak = std::weak_ptr<Application::RuntimeState>(State);
+        State->StatisticsDrainTimer.async_wait([Weak](boost::system::error_code Error)
+            { OnStatisticsDrain(Weak, Error); });
     }
 
     /** @brief 控制 executor 定期消费数值观察队列；弱持应用，观察失败不进入业务停机错误。 */

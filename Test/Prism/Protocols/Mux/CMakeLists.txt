@@ -10,25 +10,49 @@ if(PRISM_ENABLE_BENCHMARK)
      PrismIngressContract PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022
      PrismProtocolSocks5 PrismProtocolMux PrismProtocolTrojan PrismProtocolHttp2
      PrismRuntime PrismTestSupport)
-    AddPrismTest(Mux/RealRootMatrix.cpp MuxRealRootMatrix)
+    AddPrismTest(Performance/H2MuxMultiStreamPerf.cpp)
+    target_link_libraries(H2MuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
+        PrismProtocolHttp2 PrismProtocolMux PrismTestSupport)
+    AddPrismTest(Performance/SmuxMultiStreamPerf.cpp SmuxMultiStreamPerf 300 RUN_SERIAL)
+    target_sources(SmuxMultiStreamPerf PRIVATE
+        Performance/SmuxReceiveDiagnostics.hpp)
+    target_link_libraries(SmuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
+        PrismProtocolMux PrismTestSupport)
+    AddPrismTest(Performance/YamuxMultiStreamPerf.cpp YamuxMultiStreamPerf 300 RUN_SERIAL)
+    target_sources(YamuxMultiStreamPerf PRIVATE
+        Performance/YamuxReceiveDiagnostics.hpp)
+    target_link_libraries(YamuxMultiStreamPerf PRIVATE PrismFoundation PrismTransport
+        PrismProtocolMux PrismTestSupport)
+    AddPrismTest(Mux/RealRootMatrix.cpp MuxRealRootMatrix 300 RUN_SERIAL)
     target_link_libraries(MuxRealRootMatrix PRIVATE
         PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
         PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
         PrismProtocolHttp2 PrismProtocolMux PrismProtocolTrojan PrismRuntime PrismTestSupport)
-    AddPrismTest(Mux/RealRootLifecycleTest.cpp MuxRealRootLifecycleTest)
+    AddPrismTest(Mux/RealRootLifecycleTest.cpp MuxRealRootLifecycleTest 60 RUN_SERIAL)
     target_link_libraries(MuxRealRootLifecycleTest PRIVATE
         PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
         PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
         PrismProtocolHttp2 PrismProtocolMux PrismProtocolTrojan PrismRuntime PrismTestSupport)
-    foreach(_case IN ITEMS MuxPerf MuxRealRootMatrix MuxRealRootLifecycleTest)
-target_sources(${_case} PRIVATE Performance/PerfAllocation.cpp Performance/PerfAllocation.hpp)
+    AddPrismTest(Mux/RealRootEgressTopology.cpp MuxEgressTopologyPerf)
+    target_link_libraries(MuxEgressTopologyPerf PRIVATE
+        PrismFoundation PrismAccount PrismIoContracts PrismIngressContract PrismLifecycle
+        PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
+        PrismProtocolHttp2 PrismProtocolMux PrismProtocolTrojan PrismRuntime PrismTestSupport)
+    foreach(_case IN ITEMS MuxPerf MuxRealRootMatrix MuxRealRootLifecycleTest
+            MuxEgressTopologyPerf)
+        target_sources(${_case} PRIVATE
+            Performance/PerfAllocation.cpp
+            Performance/PerfAllocation.hpp)
         target_sources(${_case} PRIVATE
             Mux/RealRootFixture.hpp
             Mux/RealRootMeasurement.hpp
+            Mux/RealRootTrace.hpp
+            Mux/RealRootTransfer.hpp
             Mux/AcceptSupport.hpp
             Mux/RealRootWorkload.hpp
             Mux/RootMetrics.hpp
-            Mux/RealRootMatrixControl.hpp)
+            Mux/RealRootMatrixControl.hpp
+            Mux/RealRootEgressTopologySupport.hpp)
     endforeach()
 endif()
 
@@ -37,6 +61,11 @@ target_sources(MuxSessionTest PRIVATE Mux/SessionTestSupport.hpp)
 target_link_libraries(MuxSessionTest PRIVATE
     PrismTransport PrismProtocolMux PrismLifecycle PrismTestSupport)
 target_compile_options(MuxSessionTest PRIVATE -O0 -fno-inline)
+
+AddPrismTest(Mux/YamuxFlowControlSessionTest.cpp MuxYamuxFlowControlTest)
+target_sources(MuxYamuxFlowControlTest PRIVATE Mux/SessionTestSupport.hpp)
+target_link_libraries(MuxYamuxFlowControlTest PRIVATE
+    PrismTransport PrismProtocolMux PrismLifecycle PrismTestSupport)
 
 AddPrismTest(Mux/ReadCompletionTest.cpp MuxReadCompletionTest)
 target_include_directories(MuxReadCompletionTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
@@ -99,9 +128,15 @@ target_link_libraries(MuxRootCloseTest PRIVATE
 AddPrismTest(Mux/ServiceTest.cpp MuxServiceTest)
 target_sources(MuxServiceTest PRIVATE
     Mux/BootstrapPriorityTest.cpp
+    Mux/PendingDialCancellationTest.cpp
     Mux/RetirementBudgetTest.cpp
     Mux/RootCloseTestSupport.hpp)
 target_link_libraries(MuxServiceTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismStreamContract PrismProtocolsCommon
     PrismLifecycle PrismTransport PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5
     PrismProtocolTrojan PrismProtocolMux PrismRuntime)
+
+AddPrismTest(Mux/SingMuxFirstResponsePerf.cpp SingMuxFirstResponsePerf 60 RUN_SERIAL)
+target_link_libraries(SingMuxFirstResponsePerf PRIVATE
+    PrismAccount PrismFoundation PrismLifecycle PrismRuntime PrismTransport
+    PrismProtocolTrojan PrismProtocolMux PrismTestSupport)

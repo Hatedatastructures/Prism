@@ -20,29 +20,23 @@ namespace Prism::Socks5
         const auto Value = Detail::ToNetworkTarget(Target);
         if (!Value)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
         }
         const auto Ip = Prism::Network::IpAddress(Value->Host);
         if (!Ip)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
         }
         co_return Net::ip::udp::endpoint(*Ip, Target.Port);
     }
 
-
-    UdpAssoc::UdpAssoc(Net::any_io_executor Executor, std::shared_ptr<Conn<>> Tcp,
-              UdpAssocOptions Options)
+    UdpAssoc::UdpAssoc(Net::any_io_executor Executor, std::shared_ptr<Conn<>> Tcp, UdpAssocOptions Options)
         : Ex_(Net::make_strand(std::move(Executor))),
           Retirement_(std::make_shared<UdpAssocRetirement>(Ex_, std::move(Tcp))),
-          BindGate_(std::make_shared<UdpAssocBindGate>(Ex_, Retirement_)),
-          Opts_(std::move(Options))
+          BindGate_(std::make_shared<UdpAssocBindGate>(Ex_, Retirement_)), Opts_(std::move(Options))
     {
         Observation_.Sink = std::move(Opts_.Traffic);
-        Observation_.Owner = Prism::Foundation::TrafficEvent{
-            .Generation = Opts_.TaskIdentity.Generation,
+        Observation_.Owner = Prism::Foundation::TrafficEvent{.Generation = Opts_.TaskIdentity.Generation,
             .Worker = Opts_.TaskIdentity.WorkerId,
             .Session = Opts_.TaskIdentity.SessionId,
             .Stream = Opts_.TaskIdentity.StreamId,
@@ -56,8 +50,7 @@ namespace Prism::Socks5
         co_return co_await BindGate_->Run();
     }
 
-    [[nodiscard]] auto UdpAssoc::Run()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto UdpAssoc::Run() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         auto Self = shared_from_this();
         co_await Net::dispatch(Ex_, Net::use_awaitable);
@@ -70,24 +63,23 @@ namespace Prism::Socks5
             const auto CloseWasRequested = Retirement_->IsCloseRequested();
             RequestRetirement();
             const auto Drain = co_await Retirement_->RunDrain();
-            if (!Drain) co_return std::unexpected(Drain.error());
+            if (!Drain)
+                co_return std::unexpected(Drain.error());
             if (!Retirement_->IsCancelled() && CloseWasRequested &&
                 Failure.Code == Prism::Fault::Code::Canceled)
             {
                 co_return std::expected<void, Prism::Fault::Failure>{};
             }
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         }
         auto Reservation = std::move(*Admission);
         auto Result = Prism::Fault::Code::Success;
         try
         {
             Result = co_await Net::co_spawn(Ex_, Self->Execute(),
-                Net::bind_cancellation_slot(
-                    Retirement_->CancellationSlot(), Net::use_awaitable));
+                Net::bind_cancellation_slot(Retirement_->CancellationSlot(), Net::use_awaitable));
         }
-        catch (const boost::system::system_error &ErrorValue)
+        catch (const boost::system::system_error& ErrorValue)
         {
             Result = Prism::Fault::ToCode(ErrorValue.code());
             if (Result != Prism::Fault::Code::Canceled)
@@ -100,8 +92,7 @@ namespace Prism::Socks5
         }
         /** @brief 先让 Execute completion handler 退栈，再归还 Run 预约并退休 socket。 */
         co_await Net::post(Ex_, Net::use_awaitable);
-        if (Result == Prism::Fault::Code::Canceled &&
-            !Retirement_->IsCloseRequested())
+        if (Result == Prism::Fault::Code::Canceled && !Retirement_->IsCloseRequested())
         {
             RequestCancellationRetirement();
         }
@@ -109,10 +100,10 @@ namespace Prism::Socks5
         Reservation.Complete();
         RequestRetirement();
         const auto Drain = co_await Retirement_->RunDrain();
-        if (!Drain) co_return std::unexpected(Drain.error());
+        if (!Drain)
+            co_return std::unexpected(Drain.error());
         if (Retirement_->IsCancelled())
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         if (CloseWasRequested && Result == Prism::Fault::Code::Canceled)
             co_return std::expected<void, Prism::Fault::Failure>{};
         if (Prism::Fault::Failed(Result))
@@ -120,15 +111,16 @@ namespace Prism::Socks5
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    [[nodiscard]] auto UdpAssoc::Activity() const
-        -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    [[nodiscard]] auto UdpAssoc::Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>
     {
         PinRetirementOwner();
         return Retirement_;
     }
 
     auto UdpAssoc::Cancel() noexcept -> void
-    { RequestRetirement(true); }
+    {
+        RequestRetirement(true);
+    }
 
     auto UdpAssoc::Execute() -> Net::awaitable<Prism::Fault::Code>
     {
@@ -137,8 +129,7 @@ namespace Prism::Socks5
         {
             if (Reply.error().Transport.Failed())
                 co_return Reply.error().Transport.Code;
-            co_return Prism::Fault::ToCode(
-                Prism::make_error_code(Reply.error().Protocol));
+            co_return Prism::Fault::ToCode(Prism::make_error_code(Reply.error().Protocol));
         }
         co_return co_await RunCore();
     }
@@ -152,20 +143,23 @@ namespace Prism::Socks5
     }
 
     auto UdpAssoc::Close() noexcept -> void
-    { RequestRetirement(); }
+    {
+        RequestRetirement();
+    }
 
     auto UdpAssoc::PinRetirementOwner() const noexcept -> void
     {
         try
         {
             const auto Owner = std::const_pointer_cast<UdpAssoc>(weak_from_this().lock());
-            if (!Owner) return;
+            if (!Owner)
+                return;
             const std::weak_ptr<UdpAssoc> Weak = Owner;
-            Retirement_->PinOwner(
-                std::static_pointer_cast<void>(Owner),
+            Retirement_->PinOwner(std::static_pointer_cast<void>(Owner),
                 [Weak]
                 {
-                    if (const auto Value = Weak.lock()) Value->Report();
+                    if (const auto Value = Weak.lock())
+                        Value->Report();
                 });
         }
         catch (...)
@@ -187,7 +181,8 @@ namespace Prism::Socks5
             const std::weak_ptr<UdpAssoc> Weak = Owner;
             auto Completion = [Weak]
             {
-                if (const auto Value = Weak.lock()) Value->Report();
+                if (const auto Value = Weak.lock())
+                    Value->Report();
             };
             auto OwnerPin = std::static_pointer_cast<void>(std::move(Owner));
             if (Cancelled)
@@ -203,22 +198,33 @@ namespace Prism::Socks5
 
     auto UdpAssoc::Report() noexcept -> void
     {
-        if (Reported_) return;
+        if (Reported_)
+            return;
         Reported_ = true;
-        Observation_.Complete();
+        auto Failure = Retirement_->LoadFailure();
+        if (Failure.Succeeded() && Retirement_->IsCancelled())
+            Failure = Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+        Observation_.Complete(Failure);
         if (Opts_.OnSessionEnd)
         {
-            try { Opts_.OnSessionEnd({DatagramCount_, SentBytes_, RecvBytes_}); } catch (...) {}
+            try
+            {
+                Opts_.OnSessionEnd({DatagramCount_, SentBytes_, RecvBytes_});
+            }
+            catch (...)
+            {
+            }
         }
     }
 
     auto UdpAssoc::RequestCancellationRetirement() noexcept -> void
     {
-        if (!Retirement_->IsCloseRequested()) RequestRetirement(true);
+        if (!Retirement_->IsCloseRequested())
+            RequestRetirement(true);
     }
 
-    [[nodiscard]] auto UdpAssoc::ObserveNativeError(
-        const boost::system::error_code &ErrorCode) noexcept -> Prism::Fault::Code
+    [[nodiscard]] auto UdpAssoc::ObserveNativeError(const boost::system::error_code& ErrorCode) noexcept
+        -> Prism::Fault::Code
     {
         const auto Code = Prism::Fault::ToCode(ErrorCode);
         if (Code != Prism::Fault::Code::Canceled)
@@ -232,7 +238,7 @@ namespace Prism::Socks5
         {
             Net::steady_timer Idle(Ex_);
             std::vector<std::byte> Rx(65535);
-            ReplyWorkspace Reply;
+            ReplyWorkspace Reply{std::span<std::byte>(Rx), {}};
             while (true)
             {
                 if (Retirement_->IsCloseRequested())
@@ -244,7 +250,8 @@ namespace Prism::Socks5
                 if (ErrorCode)
                 {
                     const auto Code = ObserveNativeError(ErrorCode);
-                    if (Code == Prism::Fault::Code::Canceled) co_return Code;
+                    if (Code == Prism::Fault::Code::Canceled)
+                        co_return Code;
                     RequestRetirement();
                     co_return Prism::Fault::Code::Success;
                 }
@@ -254,11 +261,13 @@ namespace Prism::Socks5
                     co_return Prism::Fault::Code::Success;
                 }
                 const auto ControlPeer = BindGate_->ControlPeer();
-                if (!ControlPeer || ClientEp.address() != ControlPeer->address()) continue;
+                if (!ControlPeer || ClientEp.address() != ControlPeer->address())
+                    continue;
                 AcceptedDatagram Packet;
-                const auto Window = std::span<const std::uint8_t>(
-                    reinterpret_cast<const std::uint8_t*>(Rx.data()), *Size);
-                if (ParseUdpDatagram(Window, Packet.Target, Packet.Payload) != Error::None) continue;
+                const auto Window =
+                    std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Rx.data()), *Size);
+                if (ParseUdpDatagram(Window, Packet.Target, Packet.Payload) != Error::None)
+                    continue;
                 Packet.Peer = ClientEp;
                 ++DatagramCount_;
                 if (!FirstTargetReported_ && !Packet.Target.Host.empty() && Packet.Target.Port != 0U)
@@ -266,11 +275,17 @@ namespace Prism::Socks5
                     FirstTargetReported_ = true;
                     if (Opts_.OnFirstTarget)
                     {
-                        try { Opts_.OnFirstTarget(Packet.Target); } catch (...) {}
+                        try
+                        {
+                            Opts_.OnFirstTarget(Packet.Target);
+                        }
+                        catch (...)
+                        {
+                        }
                     }
                 }
-                const auto Status = co_await Prism::Protocols::AwaitDatagramDeadline(
-                    Exchange(Packet, Reply), {Ex_, Opts_.IdleTimeout});
+                const auto Status = co_await Prism::Protocols::AwaitDatagramDeadline(Exchange(Packet, Reply),
+                    {Ex_, Opts_.IdleTimeout});
                 if (Prism::Fault::Failed(Status))
                 {
                     // 先启动最终关闭以唤醒并发 TCP watcher，再等待它退栈完成 drain。
@@ -284,8 +299,7 @@ namespace Prism::Socks5
         }
         catch (const boost::asio::multiple_exceptions& ErrorValue)
         {
-            const auto Cause = UdpAssocRetirement::FailureFromException(
-                ErrorValue.first_exception());
+            const auto Cause = UdpAssocRetirement::FailureFromException(ErrorValue.first_exception());
             if (Cause.Code == Prism::Fault::Code::Canceled)
             {
                 RequestCancellationRetirement();
@@ -316,15 +330,16 @@ namespace Prism::Socks5
             co_return Target.error().Code;
         }
         boost::system::error_code ErrorCode;
-        auto &Egress = Retirement_->Egress();
-        auto &Ingress = Retirement_->Ingress();
+        auto& Egress = Retirement_->Egress();
+        auto& Ingress = Retirement_->Ingress();
         auto Protocol = Retirement_->EgressProtocol();
         if (!Egress.is_open() || !Protocol || *Protocol != Target->protocol())
         {
             if (Egress.is_open())
             {
                 const auto Close = Retirement_->CloseEgress();
-                if (Close.Failed()) co_return Close.Code;
+                if (Close.Failed())
+                    co_return Close.Code;
             }
             Egress.open(Target->protocol(), ErrorCode);
             if (!ErrorCode)
@@ -336,9 +351,9 @@ namespace Prism::Socks5
         {
             co_return ObserveNativeError(ErrorCode);
         }
-        const auto Sent = co_await Egress.async_send_to(
-            Net::buffer(Packet.Payload.data(), Packet.Payload.size()), *Target,
-            Net::redirect_error(Net::use_awaitable, ErrorCode));
+        const auto Sent =
+            co_await Egress.async_send_to(Net::buffer(Packet.Payload.data(), Packet.Payload.size()), *Target,
+                Net::redirect_error(Net::use_awaitable, ErrorCode));
         if (ErrorCode)
         {
             co_return ObserveNativeError(ErrorCode);
@@ -346,14 +361,13 @@ namespace Prism::Socks5
         if (Retirement_->IsCloseRequested())
             co_return Prism::Fault::Code::Canceled;
         SentBytes_ += Sent;
-        Observation_.Transfer(
-            Sent, Prism::Foundation::TrafficObservation::Direction::Upload);
+        Observation_.Transfer(Sent, Prism::Foundation::TrafficObservation::Direction::Upload);
         Net::ip::udp::endpoint Source;
         std::size_t Size = 0;
         for (;;)
         {
-            Size = co_await Egress.async_receive_from(Net::buffer(Reply.Payload), Source,
-                Net::redirect_error(Net::use_awaitable, ErrorCode));
+            Size = co_await Egress.async_receive_from(Net::buffer(Reply.Payload.data(), Reply.Payload.size()),
+                Source, Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
                 co_return ObserveNativeError(ErrorCode);
@@ -375,8 +389,7 @@ namespace Prism::Socks5
             co_return ObserveNativeError(ErrorCode);
         }
         RecvBytes_ += Size;
-        Observation_.Transfer(
-            Size, Prism::Foundation::TrafficObservation::Direction::Download);
+        Observation_.Transfer(Size, Prism::Foundation::TrafficObservation::Direction::Download);
         co_return Prism::Fault::Code::Success;
     }
 
@@ -388,19 +401,17 @@ namespace Prism::Socks5
         {
             try
             {
-                co_return co_await Options.Socket.async_receive_from(
-                    Net::buffer(Options.Buffer), Options.Endpoint, Net::use_awaitable);
+                co_return co_await Options.Socket.async_receive_from(Net::buffer(Options.Buffer),
+                    Options.Endpoint, Net::use_awaitable);
             }
-            catch (const boost::system::system_error &ErrorValue)
+            catch (const boost::system::system_error& ErrorValue)
             {
                 Options.Error = ErrorValue.code();
                 co_return std::nullopt;
             }
         }
         Options.Idle.expires_after(Opts_.IdleTimeout);
-        auto Receive = Options.Socket.async_receive_from(
-            Net::buffer(Options.Buffer),
-            Options.Endpoint,
+        auto Receive = Options.Socket.async_receive_from(Net::buffer(Options.Buffer), Options.Endpoint,
             Net::redirect_error(Net::use_awaitable, Options.Error));
         auto Wait = Options.Idle.async_wait(Net::use_awaitable);
         auto Result = co_await (std::move(Receive) || std::move(Wait));

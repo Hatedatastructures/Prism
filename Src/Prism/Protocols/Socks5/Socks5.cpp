@@ -1,10 +1,11 @@
 /** @file Socks5.cpp @brief SOCKS5 连接工厂握手实现。 */
-#include <Prism/Protocols/Socks5/Socks5.hpp>
-#include <Prism/Protocols/Socks5/Reply.hpp>
-#include <Prism/Protocols/Common/ExactIo.hpp>
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
+#include <Prism/Protocols/Common/ExactIo.hpp>
+#include <Prism/Protocols/Socks5/MessageCodec.hpp>
+#include <Prism/Protocols/Socks5/Reply.hpp>
+#include <Prism/Protocols/Socks5/Socks5.hpp>
 
 #include <exception>
 #include <expected>
@@ -34,12 +35,10 @@ namespace Prism::Socks5
         }
     }
 
-    auto SendConnectDeferredReply(
-        std::shared_ptr<Conn<>> Connection,
-        Prism::Diagnose::ContextState Trace,
+    auto SendConnectDeferredReply(Prism::SharedTransmission Carrier, Prism::Diagnose::ContextState Trace,
         Prism::Fault::Failure Status) -> Net::awaitable<Prism::Fault::Failure>
     {
-        if (!Connection)
+        if (!Carrier)
         {
             if (Status.Failed())
             {
@@ -48,28 +47,27 @@ namespace Prism::Socks5
             co_return Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen);
         }
 
-        const auto Reply = co_await Connection->SendConnectReply(ToReplyCode(Status.Code));
+        Reply ReplyValue;
+        ReplyValue.Code = ToReplyCode(Status.Code);
+        ReplyValue.Bind = Address{AddressType::Ipv4, "0.0.0.0", 0};
+        const auto Wire = BuildReply(ReplyValue);
         auto Failure = Prism::Fault::Failure{};
-        if (!Reply)
+        if (Wire.empty())
+        {
+            Failure = Prism::Protocol::Common::FailureFromProtocolError(Error::BadAddress);
+        }
+        else
+        {
+            const auto Result = co_await Prism::Protocol::Common::WriteAllIo(Carrier, Wire);
+            Failure = Result.Failure;
+        }
+        if (Failure.Failed())
         {
             (void)Prism::Diagnose::Warn(Trace, "Socks5ConnectReplyWriteFailed Action=Close");
-            if (Reply.error().Transport.Failed())
-            {
-                Failure = Reply.error().Transport;
-            }
-            else if (Reply.error().Protocol != Error::None)
-            {
-                Failure = Prism::Protocol::Common::FailureFromProtocolError(
-                    Reply.error().Protocol);
-            }
-            else
-            {
-                Failure = {Prism::Fault::Code::IoError};
-            }
         }
         if (Status.Failed() || Failure.Failed())
         {
-            const auto Closed = Connection->Close();
+            const auto Closed = Carrier->Close();
             if (!Failure.Failed() && !Closed)
             {
                 Failure = Closed.error();

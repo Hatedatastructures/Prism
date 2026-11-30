@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -108,6 +109,7 @@ namespace
         {
             std::vector<std::byte> Bytes;
             Fault::Failure Failure;
+            std::size_t Offset{0};
         };
 
         explicit ScriptedTransmission(Net::any_io_executor Executor)
@@ -147,13 +149,19 @@ namespace
             }
             auto Step = std::move(Steps_.front());
             Steps_.erase(Steps_.begin());
-            const auto Count = (std::min)(Buffer.size(), Step.Bytes.size());
+            const auto Available = Step.Bytes.size() - Step.Offset;
+            const auto Count = (std::min)(Buffer.size(), Available);
             if (Count != 0U)
             {
-                std::memcpy(Buffer.data(), Step.Bytes.data(), Count);
+                std::memcpy(Buffer.data(), Step.Bytes.data() + Step.Offset, Count);
+                Step.Offset += Count;
             }
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {Count, std::move(Step.Failure)});
+            auto Failure = Step.Failure;
+            if (Step.Offset != Step.Bytes.size() && !Failure.Failed())
+            {
+                Steps_.insert(Steps_.begin(), std::move(Step));
+            }
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), {Count, std::move(Failure)});
         }
 
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
@@ -306,6 +314,37 @@ namespace
         EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
     }
 
+    auto RunDirectChunk(const bool Corrupt) -> Net::awaitable<void>
+    {
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        auto Parts = EncodeRecord(TestKey());
+        if (Corrupt) Parts.Payload.back() ^= std::byte{1};
+        Fixture.Raw->QueueRead({Parts.Header, {}});
+        Fixture.Raw->QueueRead({Parts.Payload, Corrupt ? Fault::Failure{} : ResetFailure()});
+        std::array<std::byte, 16> Buffer;
+        Buffer.fill(std::byte{0x7f});
+        const auto Read = co_await Fixture.RecordValue.ReadSome(Buffer);
+        const auto Plain = Plaintext();
+        if (Corrupt)
+        {
+            EXPECT_EQ(Read.Bytes, 0U);
+            EXPECT_EQ(Read.Failure.Code, Fault::Code::AuthFailed);
+            EXPECT_TRUE(std::all_of(Buffer.begin(), Buffer.begin() + Plain.size(),
+                [](std::byte Value) { return Value == std::byte{}; }));
+            const Fault::Failure AuthFailure{Fault::Code::AuthFailed};
+            co_await VerifyStickyFailure(Fixture, AuthFailure, 2U);
+        }
+        else
+        {
+            EXPECT_EQ(Read.Bytes, Plain.size());
+            EXPECT_FALSE(Read.Failure.Failed());
+            EXPECT_TRUE(std::equal(Buffer.begin(), Buffer.begin() + Plain.size(),
+                std::as_bytes(std::span(Plain)).begin()));
+            co_await VerifyStickyFailure(Fixture, ResetFailure(), 2U);
+        }
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
     auto RunHeaderTerminal(Fault::Failure Terminal, const bool CompleteField)
         -> Net::awaitable<void>
     {
@@ -436,6 +475,148 @@ namespace
         EXPECT_TRUE(co_await Activity->Drain());
     }
 
+    auto RunReadWindowStructure() -> Net::awaitable<void>
+    {
+        constexpr std::size_t RecordCount = 4U;
+        constexpr std::size_t PlainSize = 5U;
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        SS2022::ChunkCodec Encoder{TestKey()};
+        std::vector<std::uint8_t> Wire;
+        std::array<std::array<std::uint8_t, PlainSize>, RecordCount> Plain{};
+        for (std::size_t Index = 0; Index < RecordCount; ++Index)
+        {
+            Plain[Index].fill(static_cast<std::uint8_t>(0x30U + Index));
+            const auto RecordBytes = Encoder.Seal(Plain[Index]);
+            Wire.insert(Wire.end(), RecordBytes.begin(), RecordBytes.end());
+        }
+        const auto Bytes = std::as_bytes(std::span(Wire));
+        Fixture.Raw->QueueRead({std::vector<std::byte>(Bytes.begin(), Bytes.end()), Fault::Failure{}});
+
+        std::size_t PlainBytesRead = 0;
+        for (const auto& Expected : Plain)
+        {
+            std::array<std::byte, PlainSize> Actual{};
+            const auto Read = co_await Fixture.RecordValue.ReadSome(Actual);
+            EXPECT_FALSE(Read.Failure.Failed());
+            EXPECT_EQ(Read.Bytes, Actual.size());
+            EXPECT_TRUE(std::equal(Actual.begin(), Actual.end(), std::as_bytes(std::span(Expected)).begin()));
+            PlainBytesRead += Read.Bytes;
+        }
+        std::printf("T157_SS2022_READ_WINDOW records=%zu plaintext_bytes=%zu wire_bytes=%zu "
+                    "lower_reads=%zu\n",
+            RecordCount, PlainBytesRead, Wire.size(), Fixture.Raw->ReadsDone());
+        EXPECT_EQ(Fixture.Raw->ReadsDone(), 1U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunPreloadedTerminal(const Fault::Failure& Terminal) -> Net::awaitable<void>
+    {
+        constexpr std::size_t RecordCount = 4U;
+        constexpr std::size_t PlainSize = 5U;
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        SS2022::ChunkCodec Encoder{TestKey()};
+        std::vector<std::uint8_t> Wire;
+        std::array<std::array<std::uint8_t, PlainSize>, RecordCount> Plain{};
+        for (std::size_t Index = 0; Index < RecordCount; ++Index)
+        {
+            Plain[Index].fill(static_cast<std::uint8_t>(0x50U + Index));
+            const auto RecordBytes = Encoder.Seal(Plain[Index]);
+            Wire.insert(Wire.end(), RecordBytes.begin(), RecordBytes.end());
+        }
+        const auto Bytes = std::as_bytes(std::span(Wire));
+        Fixture.Raw->QueueRead({std::vector<std::byte>(Bytes.begin(), Bytes.end()), Terminal});
+
+        for (const auto& Expected : Plain)
+        {
+            std::array<std::byte, PlainSize> Actual{};
+            const auto Read = co_await Fixture.RecordValue.ReadSome(Actual);
+            EXPECT_FALSE(Read.Failure.Failed());
+            EXPECT_EQ(Read.Bytes, Actual.size());
+            EXPECT_TRUE(std::equal(Actual.begin(), Actual.end(), std::as_bytes(std::span(Expected)).begin()));
+        }
+        EXPECT_EQ(Fixture.Raw->ReadsDone(), 1U);
+        co_await VerifyStickyFailure(Fixture, Terminal, 1U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunCoalescedHeaderTruncation() -> Net::awaitable<void>
+    {
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        SS2022::ChunkCodec Encoder{TestKey()};
+        const auto FirstWire = Encoder.Seal(Plaintext());
+        const auto SecondWire = Encoder.Seal(Plaintext());
+        const auto FirstBytes = std::as_bytes(std::span(FirstWire));
+        const auto SecondBytes = std::as_bytes(std::span(SecondWire));
+        std::vector<std::byte> Bytes(FirstBytes.begin(), FirstBytes.end());
+        Bytes.push_back(SecondBytes.front());
+        Fixture.Raw->QueueRead({std::move(Bytes), EofFailure()});
+
+        std::array<std::byte, 5> Actual{};
+        const auto First = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(First.Bytes, Actual.size());
+        EXPECT_FALSE(First.Failure.Failed());
+        const auto Second = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(Second.Bytes, 0U);
+        EXPECT_EQ(Second.Failure.Code, Fault::Code::BadMessage);
+        co_await VerifyStickyFailure(Fixture, TruncatedFailure(), 1U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunCoalescedPayloadTruncation() -> Net::awaitable<void>
+    {
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        SS2022::ChunkCodec Encoder{TestKey()};
+        const auto FirstWire = Encoder.Seal(Plaintext());
+        const auto SecondWire = Encoder.Seal(Plaintext());
+        const auto FirstBytes = std::as_bytes(std::span(FirstWire));
+        const auto SecondBytes = std::as_bytes(std::span(SecondWire));
+        std::vector<std::byte> Bytes(FirstBytes.begin(), FirstBytes.end());
+        const auto HalfWire = SecondBytes.size() / 2U;
+        Bytes.insert(Bytes.end(), SecondBytes.begin(), SecondBytes.begin() + HalfWire);
+        Fixture.Raw->QueueRead({std::move(Bytes), EofFailure()});
+
+        std::array<std::byte, 5> Actual{};
+        const auto First = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(First.Bytes, Actual.size());
+        EXPECT_FALSE(First.Failure.Failed());
+        const auto Second = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(Second.Bytes, 0U);
+        EXPECT_EQ(Second.Failure.Code, Fault::Code::BadMessage);
+        co_await VerifyStickyFailure(Fixture, TruncatedFailure(), 1U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
+    auto RunCoalescedAuthenticationFailure() -> Net::awaitable<void>
+    {
+        auto Fixture = ReadFixture(co_await Net::this_coro::executor, TestKey());
+        SS2022::ChunkCodec Encoder{TestKey()};
+        const std::array<std::uint8_t, 5> FirstPlain{0x61, 0x62, 0x63, 0x64, 0x65};
+        const std::array<std::uint8_t, 5> SecondPlain{0x71, 0x72, 0x73, 0x74, 0x75};
+        auto FirstWire = Encoder.Seal(FirstPlain);
+        auto SecondWire = Encoder.Seal(SecondPlain);
+        SecondWire.back() ^= std::uint8_t{1};
+        const auto ThirdWire = Encoder.Seal(FirstPlain);
+        const auto FirstBytes = std::as_bytes(std::span(FirstWire));
+        std::vector<std::byte> Bytes(FirstBytes.begin(), FirstBytes.end());
+        const auto SecondBytes = std::as_bytes(std::span(SecondWire));
+        const auto ThirdBytes = std::as_bytes(std::span(ThirdWire));
+        Bytes.insert(Bytes.end(), SecondBytes.begin(), SecondBytes.end());
+        Bytes.insert(Bytes.end(), ThirdBytes.begin(), ThirdBytes.end());
+        Fixture.Raw->QueueRead({std::move(Bytes), ResetFailure()});
+
+        std::array<std::byte, 5> Actual{};
+        const auto First = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(First.Bytes, Actual.size());
+        EXPECT_FALSE(First.Failure.Failed());
+        EXPECT_TRUE(std::equal(Actual.begin(), Actual.end(), std::as_bytes(std::span(FirstPlain)).begin()));
+        const auto Second = co_await Fixture.RecordValue.ReadSome(Actual);
+        EXPECT_EQ(Second.Bytes, 0U);
+        EXPECT_EQ(Second.Failure.Code, Fault::Code::AuthFailed);
+        const Fault::Failure AuthFailure{Fault::Code::AuthFailed};
+        co_await VerifyStickyFailure(Fixture, AuthFailure, 1U);
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
+
     auto RunCoroutine(Net::awaitable<void> Operation) -> void
     {
         Net::io_context Io;
@@ -457,6 +638,16 @@ namespace
     TEST(Ss2022ConnTerminalRead, CompleteChunkPrecedesEof)
     {
         RunCoroutine(RunCompleteChunkTerminal(EofFailure()));
+    }
+
+    TEST(Ss2022ConnTerminalRead, DirectChunkPrecedesReset)
+    {
+        RunCoroutine(RunDirectChunk(false));
+    }
+
+    TEST(Ss2022ConnTerminalRead, DirectChunkAuthenticationFailureClearsOutput)
+    {
+        RunCoroutine(RunDirectChunk(true));
     }
 
     TEST(Ss2022ConnTerminalRead, CompleteLengthResetCannotCompleteChunk)
@@ -507,6 +698,41 @@ namespace
     TEST(Ss2022ConnTerminalRead, GrowingRecordsDoNotRetainSessionArenaBlocks)
     {
         RunCoroutine(RunGrowingRecordsWithoutArenaRetention());
+    }
+
+    TEST(Ss2022ConnTerminalRead, RecordReadWindowPreservesFourRecords)
+    {
+        RunCoroutine(RunReadWindowStructure());
+    }
+
+    TEST(Ss2022ConnTerminalRead, PreloadedRecordsPrecedeEof)
+    {
+        RunCoroutine(RunPreloadedTerminal(EofFailure()));
+    }
+
+    TEST(Ss2022ConnTerminalRead, PreloadedRecordsPrecedeReset)
+    {
+        RunCoroutine(RunPreloadedTerminal(ResetFailure()));
+    }
+
+    TEST(Ss2022ConnTerminalRead, PreloadedRecordsPrecedeCancellation)
+    {
+        RunCoroutine(RunPreloadedTerminal(Fault::Failure{Fault::Code::Canceled}));
+    }
+
+    TEST(Ss2022ConnTerminalRead, CoalescedPartialHeaderIsTruncated)
+    {
+        RunCoroutine(RunCoalescedHeaderTruncation());
+    }
+
+    TEST(Ss2022ConnTerminalRead, CoalescedPartialPayloadIsTruncated)
+    {
+        RunCoroutine(RunCoalescedPayloadTruncation());
+    }
+
+    TEST(Ss2022ConnTerminalRead, CoalescedAuthenticationFailureKeepsEarlierRecords)
+    {
+        RunCoroutine(RunCoalescedAuthenticationFailure());
     }
 
 } // namespace

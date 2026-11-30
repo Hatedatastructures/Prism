@@ -10,7 +10,13 @@
 
 #include <atomic>
 #include <cstddef>
+#include <expected>
 #include <memory>
+
+namespace Prism::Runtime
+{
+    class WorkerTestAccess;
+}
 
 namespace Prism::Runtime::Detail
 {
@@ -26,6 +32,19 @@ namespace Prism::Runtime::Detail
             std::shared_ptr<GenerationPublication> Publication;
         };
 
+        /** @brief 一次入队尝试的业务结果与实际槽位发布事实。 */
+        struct PostOutcome final
+        {
+            WorkerDispatchResult Result{WorkerDispatchResult::Closed};
+            bool Published{false};
+        };
+
+        /** @brief `Tail_` 已预留、槽位尚待发布的线性化票据。 */
+        struct Reservation final
+        {
+            std::size_t Position{0};
+        };
+
         Mailbox();
         explicit Mailbox(Options Value);
         ~Mailbox() noexcept;
@@ -36,7 +55,10 @@ namespace Prism::Runtime::Detail
 
         [[nodiscard]] auto Post(Prism::GenerationId Generation, Command CommandValue) noexcept
             -> WorkerDispatchResult;
+        [[nodiscard]] auto TryPost(Prism::GenerationId Generation, Command CommandValue) noexcept
+            -> PostOutcome;
         [[nodiscard]] auto TryReceive(Command& CommandValue) noexcept -> bool;
+        [[nodiscard]] auto HasPublished() const noexcept -> bool;
         auto Close() noexcept -> void;
         [[nodiscard]] auto IsClosed() const noexcept -> bool;
         [[nodiscard]] auto Capacity() const noexcept -> std::size_t;
@@ -44,11 +66,18 @@ namespace Prism::Runtime::Detail
         [[nodiscard]] auto Generation() const noexcept -> Prism::GenerationId;
 
     private:
+        friend class Prism::Runtime::WorkerTestAccess;
+
         struct Slot final
         {
             std::atomic<std::size_t> Sequence{0};
             Command Value{};
         };
+
+        [[nodiscard]] auto ReservePost(Prism::GenerationId Generation) noexcept
+            -> std::expected<Reservation, WorkerDispatchResult>;
+        [[nodiscard]] auto PublishReserved(Reservation Reserved, Command CommandValue) noexcept
+            -> PostOutcome;
 
         const std::size_t Capacity_;
         const Prism::GenerationId Generation_;
@@ -58,4 +87,4 @@ namespace Prism::Runtime::Detail
         std::atomic<std::size_t> Tail_{0};
         std::atomic<bool> Closed_{false};
     };
-}
+} // namespace Prism::Runtime::Detail

@@ -4,9 +4,91 @@
  */
 
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp>
+#include <Prism/Foundation/Error.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
+#include <Prism/Protocols/Http2/Session.hpp>
 
 namespace Prism::Trusttunnel::Detail
 {
+    auto Http2ReceiveCredit::operator()(std::int32_t StreamId, std::size_t Bytes) const
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        return Return({Session, Wire, StreamId, Bytes});
+    }
+
+    auto Http2ReceiveCredit::Return(Request Value)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        const auto Session = Value.Session.lock();
+        const auto Wire = Value.Wire.lock();
+        if (!Session || !Wire)
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+        if (Session->ConsumeData(Value.StreamId, Value.Bytes))
+            co_return co_await Wire->FlushControl();
+        co_return std::expected<void, Prism::Fault::Failure>{};
+    }
+
+    namespace
+    {
+        /**
+         * @brief TrustTunnel 稳态 relay 直通流；读写绕过前门直接驱动传输的协程体。
+         * @details 所有权：借用 Http2Transport，生存期由 relay 在 drain 前归还保证；
+         *          语义与 Transmission 前门一致，包括部分读、短写与 END_STREAM 半关闭。
+         */
+        class Http2RelayByteStream final : public Prism::Transport::IByteStream
+        {
+        public:
+            explicit Http2RelayByteStream(std::shared_ptr<Http2Transport> Owner) noexcept
+                : Owner_(std::move(Owner))
+            {
+            }
+
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                std::error_code Error;
+                const auto Count = co_await Owner_->ReadPartial(Buffer, Error);
+                co_return Prism::IoResult{Count, Prism::Fault::FromNative(Error)};
+            }
+
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                const auto Result = co_await Owner_->WritePartial(Buffer);
+                co_return Prism::IoResult{Result.Bytes, Result.Failure};
+            }
+
+            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+            {
+                co_return co_await Owner_->ShutdownPartial();
+            }
+
+            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            {
+                return Owner_->Executor();
+            }
+
+        private:
+            std::shared_ptr<Http2Transport> Owner_;
+        };
+    } // namespace
+
+    auto Http2Transport::AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream>
+    {
+        try
+        {
+            if (Closed_ || TerminalError_)
+            {
+                return {};
+            }
+            return std::make_unique<Http2RelayByteStream>(Owner());
+        }
+        catch (...)
+        {
+            return {};
+        }
+    }
+
     auto Http2Transport::StartRead(std::span<std::byte> Buffer, Completion Handler) -> void
     {
         Initiate<ReadWork>(ReadInput{Owner(), Buffer}, std::move(Handler));
@@ -26,6 +108,7 @@ namespace Prism::Trusttunnel::Detail
     {
         if (Closed_)
         {
+            CloseCarrier();
             if (CloseFailure_.Failed())
             {
                 return std::unexpected(CloseFailure_);
@@ -77,11 +160,21 @@ namespace Prism::Trusttunnel::Detail
         {
             return;
         }
-        std::vector<std::byte> Copy(Data.begin(), Data.end());
-        if (!Notify_.try_send(boost::system::error_code{}, std::move(Copy)))
+        if (Data.size() > ReceiveLimit - BufferedBytes_)
         {
+            NotifyError({Prism::Fault::Code::ProtocolError});
             CloseLocal();
+            return;
         }
+        if (!ReadOverflow_.empty())
+            ReadOverflow_.insert(ReadOverflow_.end(), Data.begin(), Data.end());
+        else
+        {
+            std::vector<std::byte> Copy(Data.begin(), Data.end());
+            if (!Notify_.try_send(boost::system::error_code{}, std::move(Copy)))
+                ReadOverflow_.insert(ReadOverflow_.end(), Data.begin(), Data.end());
+        }
+        BufferedBytes_ += Data.size();
     }
 
     void Http2Transport::NotifyEof()
@@ -89,7 +182,8 @@ namespace Prism::Trusttunnel::Detail
         RemoteEnded_ = true;
         if (!Closed_ && !TerminalError_ && !DrainTerminal_ && !Eof_)
         {
-            if (!Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{}))
+            if (!ReadOverflow_.empty() ||
+                !Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{}))
             {
                 EofPending_ = true;
             }
@@ -104,6 +198,7 @@ namespace Prism::Trusttunnel::Detail
         }
         TerminalError_ = Prism::Fault::ToNative(Failure);
         DrainTerminal_ = false;
+        DiscardReceive();
         (void)Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{});
     }
 
@@ -119,7 +214,14 @@ namespace Prism::Trusttunnel::Detail
         DrainTerminal_ = true;
         Eof_ = false;
         EofPending_ = false;
-        (void)Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{});
+        if (ReadOverflow_.empty())
+            (void)Notify_.try_send(boost::system::error_code{}, std::vector<std::byte>{});
+    }
+
+    auto Http2Transport::NotifyReset(Prism::Fault::Failure Failure) -> void
+    {
+        NotifyReadTerminal(Failure);
+        CloseLocal();
     }
 
     auto Http2Transport::CloseCarrierForReadTerminal() -> Prism::Fault::Failure
@@ -169,6 +271,7 @@ namespace Prism::Trusttunnel::Detail
         Closed_ = true;
         if (!DrainTerminal_)
         {
+            DiscardReceive();
             Notify_.cancel();
         }
         while (!WriteQueue_.empty())
@@ -187,13 +290,30 @@ namespace Prism::Trusttunnel::Detail
         WriterRunning_ = false;
     }
 
+    auto Http2Transport::DiscardReceive() -> void
+    {
+        std::vector<std::byte>{}.swap(ReadCurrent_);
+        std::vector<std::byte>{}.swap(ReadOverflow_);
+        ReadOffset_ = 0;
+        BufferedBytes_ = 0;
+        while (Notify_.try_receive([](boost::system::error_code, std::vector<std::byte>) {}))
+        {
+        }
+    }
+
     auto Http2Transport::ReadPartial(std::span<std::byte> Buffer, std::error_code &Error)
         -> Net::awaitable<std::size_t>
     {
         Error.clear();
+        if (Buffer.empty()) co_return 0;
+        if (TerminalError_ && !DrainTerminal_)
+        {
+            Error = TerminalError_;
+            co_return 0;
+        }
         while (ReadOffset_ >= ReadCurrent_.size())
         {
-            if (TerminalError_ && (!DrainTerminal_ || !Notify_.ready()))
+            if (TerminalError_ && (!DrainTerminal_ || (!Notify_.ready() && ReadOverflow_.empty())))
             {
                 Error = TerminalError_;
                 co_return 0;
@@ -205,12 +325,21 @@ namespace Prism::Trusttunnel::Detail
             }
             if (Eof_)
             {
+                Error = make_error_code(Prism::Error::UnexpectedEof);
                 co_return 0;
+            }
+            if (!Notify_.ready() && !ReadOverflow_.empty())
+            {
+                ReadCurrent_ = std::move(ReadOverflow_);
+                ReadOverflow_.clear();
+                ReadOffset_ = 0;
+                break;
             }
             if (EofPending_ && !Notify_.ready())
             {
                 EofPending_ = false;
                 Eof_ = true;
+                Error = make_error_code(Prism::Error::UnexpectedEof);
                 co_return 0;
             }
             boost::system::error_code ChannelError;
@@ -219,13 +348,17 @@ namespace Prism::Trusttunnel::Detail
             auto Block = co_await std::move(Receive);
             if (ChannelError)
             {
-                if (Closed_) co_return 0;
                 if (TerminalError_)
                 {
                     Error = TerminalError_;
                     co_return 0;
                 }
                 Error = std::make_error_code(std::errc::not_connected);
+                co_return 0;
+            }
+            if (TerminalError_ && !DrainTerminal_)
+            {
+                Error = TerminalError_;
                 co_return 0;
             }
             if (Block.empty())
@@ -236,6 +369,7 @@ namespace Prism::Trusttunnel::Detail
                     co_return 0;
                 }
                 Eof_ = true;
+                Error = make_error_code(Prism::Error::UnexpectedEof);
                 co_return 0;
             }
             ReadCurrent_ = std::move(Block);
@@ -244,7 +378,12 @@ namespace Prism::Trusttunnel::Detail
         const auto Count = (std::min)(Buffer.size(), ReadCurrent_.size() - ReadOffset_);
         std::memcpy(Buffer.data(), ReadCurrent_.data() + ReadOffset_, Count);
         ReadOffset_ += Count;
-        Error.clear();
+        BufferedBytes_ -= Count;
+        if (ConsumeFunction_ && !Closed_)
+        {
+            const auto Credit = co_await ConsumeFunction_(StreamId_, Count);
+            if (!Credit) Error = Prism::Fault::ToNative(Credit.error());
+        }
         co_return Count;
     }
 

@@ -2,9 +2,18 @@
  * @file TrafficTest.cpp
  * @brief 验证 Trojan runtime traffic identity 与数据面生命周期。
  */
-#include <gtest/gtest.h>
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Generation/Lifetime.hpp>
+#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Protocols/Trojan/Trojan.hpp>
+#include <Prism/Runtime/Listener.hpp>
+#include <Prism/Runtime/Session.hpp>
+#include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/io_context.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -15,16 +24,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Transmission.hpp>
 
 #include "RuntimeTestSupport.hpp"
 
@@ -47,10 +46,10 @@ namespace
     using TrojanE2E::TrojanTcpEchoOwner;
     struct TrojanTrafficFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
-        TrojanTcpEchoOwner &Echo;
-        Prism::Testing::TrafficRecorder &Recorder;
+        Net::io_context& Ioc;
+        Runtime::TcpListener& Listener;
+        TrojanTcpEchoOwner& Echo;
+        Prism::Testing::TrafficRecorder& Recorder;
     };
 
     /** @brief 驱动 Trojan payload 并等待 traffic identity 记录收尾。 */
@@ -60,28 +59,27 @@ namespace
         SharedTransmission Proxy;
         try
         {
-            const auto StartResult = co_await Flow.Listener.Start(
-                Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+            const auto StartResult =
+                co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
             EXPECT_EQ(StartResult, Fault::Code::Success);
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::Dialer::Dialer Dialer(Flow.Ioc.get_executor());
-                auto Raw = co_await Dialer.Connect(Network::Target{
-                    *Prism::Network::ParseHost("127.0.0.1"), ListenPort});
+                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                auto Raw = co_await Dialer.Connect(
+                    Network::Target{*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw)
                 {
                     const Trojan::ClientConfig Config{"Secret"};
                     const Trojan::Address Target{Trojan::AddressType::Domain, "example.com", 80};
                     auto ProtocolConnect = co_await Trojan::Connect(
-                        Trojan::ConnectParameters{
-                            std::move(*Raw), Config, Target, Trojan::Command::Connect});
+                        Trojan::ConnectParameters{std::move(*Raw), Config, Target, Trojan::Command::Connect});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -95,7 +93,7 @@ namespace
                     {
                         const std::string Payload = "traffic identity Probe";
                         const auto Written = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         EXPECT_FALSE(Written.Failure.Failed())
                             << "FaultCode=" << Fault::Describe(Written.Failure.Code)
                             << " NativeCategory=" << Written.Failure.Native.category().name()
@@ -105,16 +103,16 @@ namespace
                         std::size_t Received = 0;
                         while (Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
-                            if (Read.Failure.Failed() || Read.Bytes == 0) break;
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
+                            if (Read.Failure.Failed() || Read.Bytes == 0)
+                                break;
                             Received += Read.Bytes;
                         }
                         Net::steady_timer Timer(Flow.Ioc.get_executor());
-                        const auto Deadline = std::chrono::steady_clock::now() +
-                                              std::chrono::seconds(2);
+                        const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                         while ((Flow.Recorder.Up == 0u || Flow.Recorder.Down == 0u) &&
-                               std::chrono::steady_clock::now() < Deadline)
+                            std::chrono::steady_clock::now() < Deadline)
                         {
                             Timer.expires_after(std::chrono::milliseconds(5));
                             co_await Timer.async_wait(Net::use_awaitable);
@@ -153,22 +151,19 @@ namespace
         auto StateObj = std::make_shared<TrojanChainState>(
             TrojanChainState{IoContext.get_executor(), EchoPort});
         const Trojan::ServerConfig Configuration{"Secret"};
-        auto Accounts = TrojanE2E::MakeTrojanListenerAccounts(
-            Configuration, Prism::GenerationId{5});
+        auto Accounts = TrojanE2E::MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{5});
 
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
 
-
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
-            .Executor = IoContext.get_executor(),
-            .Factory = TrojanSessionFactory{
-                .Chain = StateObj, .Configuration = Configuration, .Accounts = Accounts,
+        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+            .Factory = TrojanSessionFactory{.Chain = StateObj,
+                .Configuration = Configuration,
+                .Accounts = Accounts,
                 .Traffic = Recorder},
             .Publication = Accounts->Publication});
 
-        RunCoro(IoContext, RunTrojanTrafficFlow(
-            TrojanTrafficFlow{IoContext, Listener, Echo, *Recorder}));
+        RunCoro(IoContext,
+            RunTrojanTrafficFlow(TrojanTrafficFlow{IoContext, Listener, Echo, *Recorder}));
         EXPECT_EQ(Recorder->LastEvent.Account, Prism::AccountId{1});
         ASSERT_TRUE(Accounts->Generation);
         EXPECT_EQ(Accounts->Generation->Id(), Prism::GenerationId{5});

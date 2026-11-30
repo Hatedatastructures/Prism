@@ -51,13 +51,10 @@ TEST(TuicFactory, KeepsHandshakeDatagramProviderBeforeAuthentication)
     TuicTestHarness Harness;
     ASSERT_TRUE(Harness.Installed());
     std::size_t ExchangeCalls = 0;
-    Harness.Binding().Services.ExchangeDatagram = [&ExchangeCalls](Prism::Tuic::DatagramRequest Request)
-        -> Net::awaitable<Prism::Tuic::DatagramResult>
-    {
-        ++ExchangeCalls;
-        co_return Prism::Tuic::DatagramResult{
-            Prism::Error::None, std::move(Request.Target), std::move(Request.Payload)};
-    };
+    auto AssociationProbe = std::make_shared<Prism::Testing::TuicAssociation::Probe>();
+    AssociationProbe->OnSend = [&ExchangeCalls](auto, auto) { ++ExchangeCalls; };
+    Harness.Binding().Services.Associations =
+        std::make_shared<Prism::Testing::TuicAssociation::Factory>(AssociationProbe);
     auto Options = Harness.Configure();
     auto Provider = std::make_shared<RecordingDatagramProvider>(Harness.Io.get_executor());
     Provider->Inject(MakePacketWire());

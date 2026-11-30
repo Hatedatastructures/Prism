@@ -57,7 +57,7 @@ namespace
     auto MakeManualTask(Net::any_io_executor Executor, Prism::Lifecycle::TaskCancelFn Cancel = {})
         -> ManualTask
     {
-        auto Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor);
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Executor);
         auto Domain = std::make_shared<Prism::Lifecycle::CancellationDomain>(Executor, Reclaimer);
         auto Receipt = std::make_shared<Prism::Lifecycle::TaskRetirementReceipt>();
         auto State = std::make_shared<Prism::Lifecycle::TaskState>(

@@ -299,9 +299,9 @@ namespace
 
     struct NoopWriter final
     {
-        auto operator()(std::int32_t, ConstBytes) const -> Net::awaitable<WireWriteResult>
+        auto operator()(std::int32_t, ConstBytes Data) const -> Net::awaitable<Prism::IoResult>
         {
-            co_return WireWriteResult{};
+            co_return Prism::IoResult{Data.size(), {}};
         }
     };
 
@@ -441,9 +441,12 @@ namespace
         std::shared_ptr<WriteProbe> Probe;
 
         auto operator()(std::int32_t, ConstBytes Data) const
-            -> Net::awaitable<WireWriteResult>
+            -> Net::awaitable<Prism::IoResult>
         {
-            co_return co_await ProbeWrite(Executor, Probe, Data);
+            const auto Result = co_await ProbeWrite(Executor, Probe, Data);
+            if (!Result)
+                co_return Prism::IoResult{0, Result.error()};
+            co_return Prism::IoResult{Data.size(), {}};
         }
     };
 
@@ -533,7 +536,7 @@ namespace
         std::shared_ptr<BufferedWriteState> State;
 
         auto operator()(const std::int32_t StreamId, ConstBytes Data) const
-            -> Net::awaitable<WireWriteResult>
+            -> Net::awaitable<Prism::IoResult>
         {
             State->StreamId = StreamId;
             State->Data.assign(AsStrView(Data));
@@ -541,7 +544,7 @@ namespace
             {
                 (void)State->Completion->try_send(boost::system::error_code{});
             }
-            co_return WireWriteResult{};
+            co_return Prism::IoResult{Data.size(), {}};
         }
     };
 
@@ -565,10 +568,9 @@ namespace
 
     struct FailingWriter final
     {
-        auto operator()(std::int32_t, ConstBytes) const -> Net::awaitable<WireWriteResult>
+        auto operator()(std::int32_t, ConstBytes) const -> Net::awaitable<Prism::IoResult>
         {
-            co_return std::unexpected(Prism::Fault::FromNative(
-                std::make_error_code(std::errc::broken_pipe)));
+            co_return Prism::IoResult{0, Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
         }
     };
 

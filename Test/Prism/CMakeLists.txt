@@ -50,3 +50,9 @@ add_subdirectory(Integration/Session)
 add_subdirectory(Application/Configuration)
 add_subdirectory(Application)
 add_subdirectory(Composition/Provider)
+
+if(WIN32)
+    add_executable(NativeRioInteropProbe EXCLUDE_FROM_ALL
+        Performance/NativeRioInteropProbe.cpp Performance/NativeRioAbi.hpp)
+    target_link_libraries(NativeRioInteropProbe PRIVATE ws2_32)
+endif()

@@ -40,22 +40,15 @@ namespace
         Prism::Tuic::DatagramSessionReport SessionReport{};
     };
 
-    /** @brief 验证原 UDP 请求字节并返回原目标与响应负载。 */
-    auto ExchangeObservedDatagram(
+    /** @brief 验证实际 UDP 发送目标与请求字节。 */
+    auto ObserveDatagramSend(
         const std::shared_ptr<DatagramObservation> &Observation,
-        Prism::Tuic::DatagramRequest Request)
-        -> Net::awaitable<Prism::Tuic::DatagramResult>
+        Net::ip::udp::endpoint Target, std::span<const std::uint8_t> Payload) -> void
     {
         ++Observation->ExchangeCalls;
-        EXPECT_EQ(Request.AccountId, Prism::AccountId{42});
-        EXPECT_EQ(Request.Target.Host, "203.0.113.7");
-        EXPECT_EQ(Request.Payload, (std::vector<std::uint8_t>{
+        EXPECT_EQ(Target.address().to_string(), "203.0.113.7");
+        EXPECT_EQ(std::vector<std::uint8_t>(Payload.begin(), Payload.end()), (std::vector<std::uint8_t>{
             'r', 'e', 'q', 'u', 'e', 's', 't', '-', 'p', 'a', 'y', 'l', 'o', 'a', 'd'}));
-        const auto UploadedBytes = static_cast<std::uint64_t>(Request.Payload.size());
-        co_return Prism::Tuic::DatagramResult{
-            Prism::Error::None,
-            {Prism::Tuic::AddressType::Ipv4, "198.51.100.4", 53},
-            {'o', 'k'}, UploadedBytes, 2U};
     }
 
     /** @brief 区分流量增量与 datagram session 终结报告。 */
@@ -63,6 +56,7 @@ namespace
         const std::shared_ptr<DatagramObservation> &Observation,
         Prism::Tuic::DatagramSessionReport Report) -> void
     {
+        EXPECT_EQ(Report.AccountId, Prism::AccountId{42});
         if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes)
         {
             Observation->ByteUploaded += Report.UploadedBytes;
@@ -297,13 +291,22 @@ TEST(TuicAdmission, RetainsPreAuthenticationDatagramProviderUntilAuthentication)
     AdmissionHarness Harness(Io);
     auto Observation = std::make_shared<DatagramObservation>();
     Prism::Tuic::AdmissionServices Services;
-    Services.ExchangeDatagram = [Observation](Prism::Tuic::DatagramRequest Request)
-    { return ExchangeObservedDatagram(Observation, std::move(Request)); };
+    auto AssociationProbe = std::make_shared<Prism::Testing::TuicAssociation::Probe>();
+    AssociationProbe->OnSend = [Observation](auto Target, auto Payload)
+    { ObserveDatagramSend(Observation, Target, Payload); };
+    AssociationProbe->MakeReplies = [](auto, auto)
+    {
+        return std::vector<Prism::Testing::TuicAssociation::Reply>{{
+            {Net::ip::make_address("198.51.100.4"), 53U}, {'o', 'k'}}};
+    };
+    Services.Associations = std::make_shared<Prism::Testing::TuicAssociation::Factory>(AssociationProbe);
     Services.ReportDatagramSession = [Observation](Prism::Tuic::DatagramSessionReport Report)
     { RecordDatagramObservation(Observation, std::move(Report)); };
     Harness.Install(std::move(Services));
     auto Provider = std::make_shared<ScriptedDatagramProvider>(
         Io.get_executor(), MakePacketWire());
+    Provider->SetTerminalError(
+        static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe)));
     Harness.SubmitDatagram(Provider);
     Io.run();
     EXPECT_FALSE(Provider->IsClosed());
@@ -328,6 +331,11 @@ TEST(TuicAdmission, RetainsPreAuthenticationDatagramProviderUntilAuthentication)
     EXPECT_EQ(Observation->SessionReport.DatagramCount, 1U);
     EXPECT_EQ(Observation->SessionReport.UploadedBytes, std::string_view{"request-payload"}.size());
     EXPECT_EQ(Observation->SessionReport.DownloadedBytes, 2U);
+    EXPECT_TRUE(Observation->SessionReport.Failure.Succeeded());
+    EXPECT_EQ(AssociationProbe->Opened, 1U);
+    EXPECT_EQ(AssociationProbe->Closed, 1U);
+    EXPECT_EQ(AssociationProbe->Drained, 1U);
+    EXPECT_EQ(AssociationProbe->Active, 0U);
     EXPECT_EQ(Harness.Record()->Runtime()->ActiveConnections(), 1U);
     Io.restart();
     Harness.Admission()->OnClosed();

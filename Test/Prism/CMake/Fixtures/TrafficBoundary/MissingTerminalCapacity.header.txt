@@ -1,0 +1,8 @@
+#pragma once
+
+struct WorkerQueue
+{
+    static constexpr std::size_t EventCapacity = 768;
+    boost::lockfree::queue<Prism::Foundation::TrafficEvent,
+        boost::lockfree::capacity<EventCapacity + TerminalCapacity>> Events;
+};

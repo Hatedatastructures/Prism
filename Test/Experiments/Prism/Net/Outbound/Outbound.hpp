@@ -16,7 +16,7 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "../Route/Route.hpp"
 #include <Prism/Transport/Transmission.hpp>
 
@@ -79,7 +79,7 @@ namespace Prism::Experiments::Outbound
                 ErrorCode = make_error_code(Error::BadAddress);
                 co_return nullptr;
             }
-            Prism::Network::Dialer::Dialer Dialer(Ex_);
+            Prism::Network::StreamEgress Dialer({Ex_, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect(
                 {Prism::Network::ParseHost(DialHost).value_or(Prism::Network::Host{}), DialPort});
             if (!Dialed)

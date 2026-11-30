@@ -1,253 +1,451 @@
 /** @file Ss2022GatewayTest.cpp @brief 真实账户关联 raw UDP、bad auth/replay/多 key/取消退栈。 */
 #include <gtest/gtest.h>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
 #include <latch>
+#include <memory>
 #include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 #include <TestSupport/Prism/Account/Admission.hpp>
+#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <Prism/Boundary/Datagram/Listener.hpp>
 #include <Prism/Boundary/Datagram/Classifier.hpp>
-#include <Prism/Net/Datagram/Egress.hpp>
+#include <Prism/Contract/Services/Datagram/Association.hpp>
+#include <Prism/Net/Datagram/Association.hpp>
 #include <Prism/Net/Dns/Resolver.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
-namespace
+#include "Ss2022GatewayFixture.hpp"
+
+namespace Prism::Testing::Shadowsocks2022Gateway
 {
-    namespace Net=boost::asio;namespace Ss=Prism::Shadowsocks2022;
-    using Udp=Net::ip::udp;
-    struct Fixture final
+    struct TargetRequest final
     {
-        std::shared_ptr<Prism::Executor::ClosingStorage> Storage=std::make_shared<Prism::Executor::ClosingStorage>();
-        std::shared_ptr<Prism::Executor::ContextOwner> Context=Prism::Executor::ContextOwner::Create(Storage);
-        Net::io_context& Io=Context->Io;
-        Udp::socket Echo{Io,Udp::endpoint(Net::ip::address_v4::loopback(),0)};
-        Udp::socket Client{Io,Udp::endpoint(Net::ip::address_v4::loopback(),0)};
-        std::shared_ptr<Udp::socket> Listener=std::make_shared<Udp::socket>(Io,Udp::endpoint(Net::ip::address_v4::loopback(),0));
-        Prism::Foundation::GenerationPin Pin=Prism::Testing::ProviderPin();
-        std::shared_ptr<Prism::Foundation::GenerationUseState> UseState=std::make_shared<Prism::Foundation::GenerationUseState>();
-        std::shared_ptr<Prism::Account::AccountStore> Accounts=std::make_shared<Prism::Account::AccountStore>();
-        Prism::Account::CredentialIndexView Credentials;
-        std::array<std::uint8_t,16> Key{},OtherKey{};
-        std::shared_ptr<Ss::Binding> Binding;
-        std::shared_ptr<Prism::Contract::RawDatagramIngress> Gateway;
-        explicit Fixture(
-            std::shared_ptr<Prism::Contract::DatagramEgress> Egress = {},
-            std::chrono::milliseconds PeerIdleTimeout = std::chrono::milliseconds(60000))
+        std::string Payload;
+        Udp::endpoint Source;
+    };
+    auto ReceiveTargetRequest(Udp::socket& Echo) -> Net::awaitable<TargetRequest>
+    {
+        std::array<std::byte, 2048> Bytes{};
+        Udp::endpoint Source;
+        const auto Size =
+            co_await Echo.async_receive_from(Net::buffer(Bytes), Source, Net::use_awaitable);
+        co_return TargetRequest{
+            std::string(reinterpret_cast<const char*>(Bytes.data()), Size), std::move(Source)};
+    }
+    auto RunWithReceiveWatchdog(Fixture& F, Net::awaitable<void> Operation,
+        const std::chrono::milliseconds Timeout = std::chrono::milliseconds{2000})
+        -> Net::awaitable<void>
+    {
+        using Net::experimental::awaitable_operators::operator||;
+        Net::steady_timer Watchdog(F.Io);
+        Watchdog.expires_after(Timeout);
+        const auto Result =
+            co_await(std::move(Operation) || Watchdog.async_wait(Net::use_awaitable));
+        if (Result.index() != 1U)
         {
-            Key.fill(0x32);OtherKey.fill(0x77);
-            for(const auto& [Id,Bytes]:std::array{std::pair{1,Key},std::pair{2,OtherKey}})
-            {
-                std::vector<Prism::Account::CredentialMaterial> Materials;
-                Materials.push_back({Prism::Account::CredentialScope{1U},{},
-                    Prism::Account::Credential::Psk(
-                        std::string_view(reinterpret_cast<const char*>(Bytes.data()),Bytes.size()))});
-                auto Owned=std::make_shared<const Prism::Account::AccountMaterials>(
-                    Prism::Account::AccountMaterials::CreateRequest{
-                        Prism::AccountId{static_cast<std::uint64_t>(Id)},
-                        "ss2022-gateway-account",std::move(Materials)});
-                auto Prepared=Accounts->PrepareUpsert(Prism::Account::AccountDefinition{
-                    std::move(Owned),{.Quota={.MaxConnections=1}}});
-                EXPECT_TRUE(Prepared);
-                if(!Prepared)continue;
-                EXPECT_TRUE(Accounts->Commit(*Prepared));
-            }
-            const auto Authority = Prism::Testing::AttachAccountAdmissionAuthority(
-                Accounts->RuntimeRegistry());
-            if (!Authority)throw std::runtime_error("account authority attachment failed");
-            auto View=Accounts->CompileScope(Prism::Account::CredentialScope{1U});
-            EXPECT_TRUE(View);
-            if(View)Credentials=std::move(*View);
-            auto Resolver=std::make_shared<Prism::Network::Dns::Resolver>(Io.get_executor());
-            auto Prepared=Ss::Prepare({"raw",Pin,{.RawUdp=true,.PeerIdleTimeout=PeerIdleTimeout}},{Io.get_executor(),{Pin,Credentials,
-                std::make_shared<Prism::DirectoryAuthenticator>(Credentials)},
-                Egress?std::move(Egress):std::make_shared<Prism::Network::DatagramEgress>(Resolver),
-                std::make_shared<Prism::Boundary::DatagramSender>(Listener),{}});
-            if(!Prepared)throw std::runtime_error("gateway prepare failed");
-            Binding=*Ss::Bind(std::move(*Prepared),{});Gateway=Binding->RawIngress();
+            co_return;
         }
-        auto Packet(const std::array<std::uint8_t,16>& Bytes,std::uint64_t Id=0)->Prism::Contract::DatagramPacket
-        {
-            const Ss::Address Target{Ss::AddressType::Ipv4,"127.0.0.1",Echo.local_endpoint().port()};
-            const std::string Payload="account-linked-raw-udp";
-            auto Wire=Ss::BuildUdpPacket(Ss::UdpBuildInput{Bytes,Id,&Target,
-                std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Payload.data()),Payload.size())});
-            Prism::Contract::DatagramPacket Result{
-                {reinterpret_cast<const std::byte*>(Wire.data()),
-                    reinterpret_cast<const std::byte*>(Wire.data()+Wire.size())},
-                Client.local_endpoint(),Id};
-            auto Lease=UseState->Acquire();
-            EXPECT_TRUE(Lease);
-            if(Lease)Result.GenerationUse=std::move(*Lease);
-            return Result;
-        }
-        /** @brief Peer 与 SS2022 客户端会话共同组成已有 raw association 身份。 */
-        struct PeerIdentity final
-        {
-            Udp::endpoint Peer;
-            std::array<std::uint8_t, Ss::SessionIdLen> ClientSession{};
-        };
-        auto PacketWithIdentity(const std::array<std::uint8_t,16>& Bytes,
-            const PeerIdentity& Identity) -> Prism::Contract::DatagramPacket
-        {
-            const Ss::Address Target{Ss::AddressType::Ipv4,"127.0.0.1",Echo.local_endpoint().port()};
-            const std::string Payload="account-linked-raw-udp";
-            auto Wire=Ss::BuildUdpPacket(Ss::UdpBuildInput{Bytes,0,&Target,
-                std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Payload.data()),Payload.size()),
-                std::span<const std::uint8_t>(Identity.ClientSession)});
-            Prism::Contract::DatagramPacket Result{
-                {reinterpret_cast<const std::byte*>(Wire.data()),
-                    reinterpret_cast<const std::byte*>(Wire.data()+Wire.size())},
-                Identity.Peer,0};
-            auto Lease=UseState->Acquire();
-            EXPECT_TRUE(Lease);
-            if(Lease)Result.GenerationUse=std::move(*Lease);
-            return Result;
-        }
+        ADD_FAILURE() << "SS2022 receive watchdog expired";
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
 
-        /** @brief 为重放场景复制相同 wire 身份并取得独立 move-only 代次租约。 */
-        auto CloneWithNewUseLease(const Prism::Contract::DatagramPacket& Original)
-            -> Prism::Contract::DatagramPacket
-        {
-            Prism::Contract::DatagramPacket Copy{
-                Original.Payload, Original.Peer, Original.Sequence};
-            auto Lease = UseState->Acquire();
-            EXPECT_TRUE(Lease);
-            if (Lease) Copy.GenerationUse = std::move(*Lease);
-            return Copy;
-        }
-
-        auto EchoOnce()->Net::awaitable<void>
-        {
-            std::array<std::byte,2048> Bytes{};Udp::endpoint Peer;
-            const auto Size=co_await Echo.async_receive_from(Net::buffer(Bytes),Peer,Net::use_awaitable);
-            EXPECT_EQ(std::string(reinterpret_cast<const char*>(Bytes.data()),Size),"account-linked-raw-udp");
-            co_await Echo.async_send_to(Net::buffer(Bytes.data(),Size),Peer,Net::use_awaitable);
-        }
-        auto Receive(const std::array<std::uint8_t,16>& Bytes)->Net::awaitable<void>
-        {
-            std::array<std::uint8_t,4096> Wire{};Udp::endpoint Peer;
-            const auto Size=co_await Client.async_receive_from(Net::buffer(Wire),Peer,Net::use_awaitable);
-            Ss::Address Target;std::vector<std::uint8_t> Payload;std::uint8_t Type=0;
-            EXPECT_EQ(Ss::ParseUdpPacket(Ss::UdpParseInput{Bytes,std::span(Wire).first(Size),&Target,&Payload,
-                nullptr,nullptr,nullptr,&Type}),Prism::Error::None);
-            EXPECT_EQ(Type,Ss::HeaderTypeServer);EXPECT_EQ(std::string(Payload.begin(),Payload.end()),"account-linked-raw-udp");
-        }
-        auto Run(Net::awaitable<void> Operation)->void
-        {
-            Net::co_spawn(Io,std::move(Operation),[](std::exception_ptr Error){EXPECT_FALSE(Error);});Io.run();
-        }
+    struct ServerReply final
+    {
+        std::vector<std::uint8_t> Payload;
+        Ss::Address Source;
+        std::array<std::uint8_t, Ss::SessionIdLen> ClientSession{};
     };
 
-    /** @brief 验证账户切换与重放均不产生第二次有效回显。 */
-    auto RunSecondAccountAndReplay(
-        Fixture& F,
-        Prism::Contract::DatagramPacket& Packet,
-        Prism::Contract::DatagramPacket& Replay) -> Net::awaitable<void>
+    auto ReceiveServerReply(Udp::socket& Client, std::span<const std::uint8_t> Key)
+        -> Net::awaitable<ServerReply>
+    {
+        std::array<std::uint8_t, 4096> Wire{};
+        Udp::endpoint Peer;
+        const auto Size =
+            co_await Client.async_receive_from(Net::buffer(Wire), Peer, Net::use_awaitable);
+        Ss::Address Source;
+        std::vector<std::uint8_t> Payload;
+        std::array<std::uint8_t, Ss::SessionIdLen> Session{};
+        std::array<std::uint8_t, Ss::SessionIdLen> RemoteSession{};
+        std::uint8_t Type = 0;
+        EXPECT_EQ(Ss::ParseUdpPacket(Ss::UdpParseInput{
+                      Key,
+                      std::span(Wire).first(Size),
+                      &Source,
+                      &Payload,
+                      &Session,
+                      nullptr,
+                      nullptr,
+                      &Type,
+                      &RemoteSession}),
+            Prism::Error::None);
+        EXPECT_EQ(Type, Ss::HeaderTypeServer);
+        co_return ServerReply{std::move(Payload), std::move(Source), RemoteSession};
+    }
+
+    auto ExpectServerReply(const ServerReply& Reply, const std::string_view Payload,
+        const std::array<std::uint8_t, Ss::SessionIdLen>& Session, const Udp::endpoint& Source)
+        -> void
+    {
+        EXPECT_EQ(std::string(Reply.Payload.begin(), Reply.Payload.end()), Payload);
+        EXPECT_EQ(Reply.ClientSession, Session);
+        EXPECT_EQ(Reply.Source.Type, Ss::AddressType::Ipv4);
+        EXPECT_EQ(Reply.Source.Host, Source.address().to_string());
+        EXPECT_EQ(Reply.Source.Port, Source.port());
+    }
+
+    auto ExerciseIdleRefresh(Fixture& F, const std::shared_ptr<ObservedAssociationFactory>& Associations,
+        std::chrono::milliseconds Idle)
+        -> Net::awaitable<void>
+    {
+        constexpr auto FirstReplyDelay = std::chrono::milliseconds{500};
+        constexpr auto BeforeRefreshedDeadline = std::chrono::milliseconds{400};
+        const std::string FirstPayload(512U, 'A');
+        const std::string SecondPayload(512U, 'B');
+        Fixture::PeerIdentity Identity{.Peer = F.Client.local_endpoint()};
+        Identity.ClientSession.fill(0x61U);
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
+        const auto Request = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_EQ(Request.Payload, "account-linked-raw-udp");
+        const auto RequestReceived = std::chrono::steady_clock::now();
+
+        Net::steady_timer Timer(F.Io);
+        Timer.expires_after(FirstReplyDelay);
+        co_await Timer.async_wait(Net::use_awaitable);
+        co_await F.Echo.async_send_to(
+            Net::buffer(FirstPayload), Request.Source, Net::use_awaitable);
+        ExpectServerReply(
+            co_await ReceiveServerReply(F.Client, F.Key), FirstPayload,
+            Identity.ClientSession, F.Echo.local_endpoint());
+
+        const auto FirstReplyReceived = std::chrono::steady_clock::now();
+        Timer.expires_at(FirstReplyReceived + Idle - BeforeRefreshedDeadline);
+        co_await Timer.async_wait(Net::use_awaitable);
+        EXPECT_GE(std::chrono::steady_clock::now(), RequestReceived + Idle);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        co_await F.Echo.async_send_to(
+            Net::buffer(SecondPayload), Request.Source, Net::use_awaitable);
+        ExpectServerReply(
+            co_await ReceiveServerReply(F.Client, F.Key), SecondPayload,
+            Identity.ClientSession, F.Echo.local_endpoint());
+
+        co_await Associations->State()->Closed->async_receive(Net::use_awaitable);
+        co_await Associations->State()->Drained->async_receive(Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        EXPECT_EQ(Associations->State()->Opens.load(), 1U);
+        EXPECT_EQ(Associations->State()->Closes.load(), 1U);
+        EXPECT_EQ(Associations->State()->Drains.load(), 1U);
+        EXPECT_EQ(F.UseState->Outstanding(), 0U);
+        EXPECT_EQ(
+            F.Accounts->FindById(Prism::AccountId{1})->Runtime()->ActiveConnections(), 0U);
+        EXPECT_FALSE(F.Gateway->HasActiveAssociations());
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
+
+    TEST(Ss2022Gateway, DownstreamRepliesRefreshIdlePastOriginalDeadlineThenExpire)
+    {
+        constexpr auto Idle = std::chrono::milliseconds{1000};
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations = Associations, .PeerIdleTimeout = Idle});
+        Associations->State()->Observe(F.Context);
+        F.Run(RunWithReceiveWatchdog(
+            F, ExerciseIdleRefresh(F, Associations, Idle), std::chrono::milliseconds{6000}));
+    }
+
+    auto ExerciseTerminalReceive(Fixture& F, const std::shared_ptr<ObservedAssociationFactory>& Associations,
+        const std::string& Payload)
+        -> Net::awaitable<void>
+    {
+        Fixture::PeerIdentity Identity{.Peer = F.Client.local_endpoint()};
+        Identity.ClientSession.fill(0x62U);
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
+        ExpectServerReply(
+            co_await ReceiveServerReply(F.Client, F.Key), Payload,
+            Identity.ClientSession, F.Echo.local_endpoint());
+
+        co_await Associations->State()->Closed->async_receive(Net::use_awaitable);
+        co_await Associations->State()->Drained->async_receive(Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        EXPECT_EQ(Associations->State()->Opens.load(), 1U);
+        EXPECT_EQ(Associations->State()->Resolves.load(), 1U);
+        EXPECT_EQ(Associations->State()->Sends.load(), 1U);
+        EXPECT_EQ(Associations->State()->Receives.load(), 5U);
+        EXPECT_EQ(Associations->State()->Closes.load(), 1U);
+        EXPECT_EQ(Associations->State()->Drains.load(), 1U);
+        EXPECT_EQ(F.UseState->Outstanding(), 0U);
+        EXPECT_EQ(
+            F.Accounts->FindById(Prism::AccountId{1})->Runtime()->ActiveConnections(), 0U);
+        EXPECT_FALSE(F.Gateway->HasActiveAssociations());
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
+
+    TEST(Ss2022Gateway, RecoverableReceiveErrorsContinueUntilTerminalIoErrorDrains)
+    {
+        const std::string Payload(512U, 'R');
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations = Associations});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->ResolveTo = F.Echo.local_endpoint();
+        Associations->State()->Replies.push_back(
+            {.Failure = {Prism::Fault::Code::OversizedMsg}});
+        Associations->State()->Replies.push_back(
+            {.Failure = {Prism::Fault::Code::ConnectionReset}});
+        Associations->State()->Replies.push_back(
+            {.Failure = {Prism::Fault::Code::ConnectionRefused}});
+        Associations->State()->Replies.push_back({
+            .Payload = std::vector<std::uint8_t>(Payload.begin(), Payload.end()),
+            .Source = F.Echo.local_endpoint()});
+        Associations->State()->Replies.push_back(
+            {.Failure = {Prism::Fault::Code::IoError}});
+
+        F.Run(RunWithReceiveWatchdog(
+            F, ExerciseTerminalReceive(F, Associations, Payload), std::chrono::milliseconds{4000}));
+    }
+
+    auto ExerciseSessionRouting(Fixture& F, const std::shared_ptr<ObservedAssociationFactory>& Associations,
+        const std::shared_ptr<Prism::Testing::TrafficRecorder>& Traffic)
+        -> Net::awaitable<void>
     {
         using Net::experimental::awaitable_operators::operator&&;
-        using Net::experimental::awaitable_operators::operator||;
-        F.Gateway->Consume(std::move(Packet));
-        co_await(F.EchoOnce()&&F.Receive(F.OtherKey));
+        Fixture::PeerIdentity First{.Peer = F.Client.local_endpoint()};
+        First.ClientSession.fill(0x41U);
+        auto FirstPacket = F.PacketWithIdentity(F.Key, First, 0);
+        auto Replay = F.CloneWithNewUseLease(FirstPacket);
+        F.Gateway->Consume(std::move(FirstPacket));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
         F.Gateway->Consume(std::move(Replay));
-        Net::steady_timer Timer(F.Io);
-        Timer.expires_after(std::chrono::milliseconds(30));
-        std::array<std::byte,1024> Buffer{};Udp::endpoint Peer;
-        const auto Result=co_await(F.Echo.async_receive_from(Net::buffer(Buffer),Peer,Net::use_awaitable)||Timer.async_wait(Net::use_awaitable));
-        EXPECT_EQ(Result.index(),1);F.Binding->Close();EXPECT_TRUE(co_await F.Binding->Drain());
+
+        const auto Request = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_EQ(Request.Payload, "account-linked-raw-udp");
+        const auto FirstSource = Request.Source;
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-a"}), FirstSource, Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.Key), "reply-a",
+            First.ClientSession, F.Echo.local_endpoint());
+
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-a-extra"}), FirstSource, Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(F.Client, F.Key), "reply-a-extra",
+            First.ClientSession, F.Echo.local_endpoint());
+
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, First, 1));
+        const auto Reused = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_EQ(Reused.Payload, "account-linked-raw-udp");
+        EXPECT_EQ(Reused.Source, FirstSource);
+
+        Udp::socket OtherClient(F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        Fixture::PeerIdentity Second{.Peer = OtherClient.local_endpoint()};
+        Second.ClientSession.fill(0x72U);
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Second, 0));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        const auto OtherRequest = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_NE(OtherRequest.Source, FirstSource);
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-a-late"}), FirstSource, Net::use_awaitable);
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-b"}), OtherRequest.Source, Net::use_awaitable);
+        auto [FirstReply, SecondReply] = co_await (
+            ReceiveServerReply(F.Client, F.Key) &&
+            ReceiveServerReply(OtherClient, F.Key));
+        ExpectServerReply(FirstReply, "reply-a-late", First.ClientSession,
+            F.Echo.local_endpoint());
+        ExpectServerReply(SecondReply, "reply-b", Second.ClientSession,
+            F.Echo.local_endpoint());
+
+        Udp::socket OtherAccountClient(
+            F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        Fixture::PeerIdentity Third{.Peer = OtherAccountClient.local_endpoint()};
+        Third.ClientSession.fill(0x53U);
+        F.Gateway->Consume(F.PacketWithIdentity(F.OtherKey, Third, 0));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        const auto AccountRequest = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_NE(AccountRequest.Source, FirstSource);
+        EXPECT_NE(AccountRequest.Source, OtherRequest.Source);
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-other-account"}), AccountRequest.Source,
+            Net::use_awaitable);
+        ExpectServerReply(
+            co_await ReceiveServerReply(OtherAccountClient, F.OtherKey),
+            "reply-other-account", Third.ClientSession, F.Echo.local_endpoint());
+
+        auto OtherPeer = First;
+        OtherPeer.Peer = Udp::endpoint(
+            Net::ip::make_address_v4("127.0.0.2"), First.Peer.port());
+        auto DifferentPeer = F.PacketWithIdentity(F.Key, OtherPeer, 1);
+        EXPECT_TRUE(F.Gateway->MatchesExistingAssociation(
+            {DifferentPeer.Payload, DifferentPeer.Peer, DifferentPeer.Sequence}));
+        auto UnknownSession = First;
+        UnknownSession.ClientSession.fill(0x33U);
+        auto Unknown = F.PacketWithIdentity(F.Key, UnknownSession, 0);
+        EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(
+            {Unknown.Payload, Unknown.Peer, Unknown.Sequence}));
+
+        Udp::socket UpdatedClient(F.Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        auto Updated = First;
+        Updated.Peer = UpdatedClient.local_endpoint();
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Updated, 2));
+        const auto UpdatedRequest = co_await ReceiveTargetRequest(F.Echo);
+        EXPECT_EQ(UpdatedRequest.Source, FirstSource);
+        co_await F.Echo.async_send_to(
+            Net::buffer(std::string_view{"reply-updated"}), FirstSource, Net::use_awaitable);
+        ExpectServerReply(co_await ReceiveServerReply(UpdatedClient, F.Key), "reply-updated",
+            First.ClientSession, F.Echo.local_endpoint());
+
+        boost::system::error_code ReceiveError;
+        std::array<std::uint8_t, 1024> Unexpected{};
+        Udp::endpoint UnexpectedPeer;
+        F.Client.non_blocking(true);
+        (void)F.Client.receive_from(
+            Net::buffer(Unexpected), UnexpectedPeer, 0, ReceiveError);
+        F.Client.non_blocking(false);
+        EXPECT_EQ(ReceiveError, Net::error::would_block);
+        EXPECT_EQ(Associations->State()->Opens.load(), 3U);
+        EXPECT_EQ(Associations->State()->Resolves.load(), 5U);
+        EXPECT_EQ(Associations->State()->Sends.load(), 5U);
+
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+        EXPECT_EQ(Traffic->Calls, 11);
+        EXPECT_EQ(Traffic->ByteCalls, 11);
+        EXPECT_EQ(Traffic->Up, 110U);
+        EXPECT_EQ(Traffic->Down, 71U);
     }
 
-    TEST(Ss2022Gateway, AuthenticatedPacketRelaysAndBuildsServerPacket)
+    TEST(Ss2022Gateway, SameClientSessionReusesAssociationAndRoutesDelayedReplies)
     {
-        Fixture F;
-        auto Run=[&]()->Net::awaitable<void>
-        {
-            using Net::experimental::awaitable_operators::operator&&;
-            F.Gateway->Consume(F.Packet(F.Key));co_await(F.EchoOnce()&&F.Receive(F.Key));
-            F.Binding->Close();EXPECT_TRUE(co_await F.Binding->Drain());
-        };
-        F.Run(Run());
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        auto Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
+        Fixture F({.Associations=Associations,.Traffic=Traffic,.MaxConnections=2U});
+        Associations->State()->Observe(F.Context);
+        F.Run(RunWithReceiveWatchdog(F, ExerciseSessionRouting(F, Associations, Traffic)));
     }
-    TEST(Ss2022Gateway, BadAuthenticationDoesNotReachOutbound)
-    {
-        Fixture F;auto Bad=F.Packet(F.Key);Bad.Payload.back()^=std::byte{1};
-        EXPECT_FALSE(F.Gateway->Matches({Bad.Payload,Bad.Peer,Bad.Sequence}));F.Gateway->Consume(std::move(Bad));
-        auto Run=[&]()->Net::awaitable<void>
-        {
-            using Net::experimental::awaitable_operators::operator||;
-            Net::steady_timer Timer(F.Io);Timer.expires_after(std::chrono::milliseconds(30));
-            std::array<std::byte,1024> Buffer{};Udp::endpoint Peer;
-            auto Result=co_await(F.Echo.async_receive_from(Net::buffer(Buffer),Peer,Net::use_awaitable)||Timer.async_wait(Net::use_awaitable));
-            EXPECT_EQ(Result.index(),1);F.Binding->Close();EXPECT_TRUE(co_await F.Binding->Drain());
-        };
-        F.Run(Run());
-    }
-    TEST(Ss2022Gateway, ClaimsAuthenticatedQuicLikeUnknownCidBeforeQuicPacketGateway)
-    {
-        Fixture F;Prism::Boundary::DatagramClassifier Classifier;bool Found=false;
-        for(std::uint64_t I=0;I<1024;++I)
-        {
-            const auto Packet=F.Packet(F.Key,I);const auto Classification=Classifier.Classify(Packet.Payload);
-            if(Classification.Kind!=Prism::Boundary::DatagramKind::Quic
-                || Classification.Route!=Prism::Boundary::DatagramRoute::UnknownCid)continue;
-            EXPECT_TRUE(F.Gateway->Matches({Packet.Payload,Packet.Peer,Packet.Sequence}));
-            auto TamperedPayload=Packet.Payload;
-            TamperedPayload.back()^=std::byte{1};
-            const auto TamperedClassification=Classifier.Classify(TamperedPayload);
-            EXPECT_EQ(TamperedClassification.Kind,Classification.Kind);
-            EXPECT_EQ(TamperedClassification.Route,Classification.Route);
-            EXPECT_EQ(TamperedClassification.ConnectionIdBytes,Classification.ConnectionIdBytes);
-            EXPECT_FALSE(F.Gateway->Matches({TamperedPayload,Packet.Peer,Packet.Sequence}));
-            Found=true;
-            break;
-        }
-        EXPECT_TRUE(Found);
-        const std::vector<std::byte> Initial={std::byte{0xC0},std::byte{0},std::byte{0},std::byte{0},std::byte{1},std::byte{0},std::byte{0},std::byte{0}};
-        EXPECT_FALSE(F.Gateway->Matches({Initial,{},{}}));
-        F.Accounts->ForEach([](const auto& Record){EXPECT_EQ(Record->Runtime()->ActiveConnections(),0);});
-        F.Binding->Close();
-        auto Drain=[&]()->Net::awaitable<void>{EXPECT_TRUE(co_await F.Binding->Drain());};
-        F.Run(Drain());
-    }
-    TEST(Ss2022Gateway, SecondAccountAndReplayUseRealEgressAndDrain)
-    {
-        Fixture F;auto Packet=F.Packet(F.OtherKey);
-        auto Replay=F.CloneWithNewUseLease(Packet);
-        F.Run(RunSecondAccountAndReplay(F, Packet, Replay));
-    }
-    class PendingEgress final : public Prism::Contract::DatagramEgress
+
+    class CompletionSignalTrafficSink final : public Prism::Testing::TrafficRecorder
     {
     public:
-        std::function<void()> Started;
-        bool Finished{false};
-        auto Exchange(Prism::Contract::DatagramExchangeRequest Request)
-            ->Net::awaitable<Prism::Contract::DatagramExchangeResult> override
+        using CompletionSignal = Net::experimental::channel<void(boost::system::error_code)>;
+
+        auto Watch(const std::shared_ptr<CompletionSignal>& Signal) noexcept -> void
         {
-            EXPECT_EQ(Request.AccountId,Prism::AccountId{1});
-            Net::steady_timer Wait(co_await Net::this_coro::executor);Wait.expires_after(std::chrono::seconds(30));
-            Started();boost::system::error_code ErrorValue;
-            co_await Wait.async_wait(Net::redirect_error(Net::use_awaitable,ErrorValue));
-            EXPECT_EQ(ErrorValue,Net::error::operation_aborted);Finished=true;
-            co_return Prism::Contract::DatagramExchangeResult{};
+            Signal_ = Signal;
         }
-    };
-    auto ExerciseExistingAssociationSnapshot(
-        Fixture& F,
-        const std::shared_ptr<PendingEgress>& Pending) -> Net::awaitable<void>
-    {
-        auto Started = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(F.Io, 1);
-        Pending->Started = [Weak = std::weak_ptr(Started)]
+
+        auto Report(Prism::Foundation::TrafficEvent Event) noexcept -> void override
         {
-            if (const auto Signal = Weak.lock())
+            Prism::Testing::TrafficRecorder::Report(Event);
+            if (Event.Kind != Prism::Foundation::TrafficEventKind::Completed)
             {
-                (void)Signal->try_send(boost::system::error_code{});
+                return;
             }
-        };
+            try
+            {
+                if (const auto Signal = Signal_.lock())
+                {
+                    (void)Signal->try_send(boost::system::error_code{});
+                }
+            }
+            catch (...)
+            {
+            }
+        }
+
+    private:
+        std::weak_ptr<CompletionSignal> Signal_;
+    };
+
+    auto RunTrafficCompletions(Fixture& F,
+        const std::shared_ptr<CompletionSignalTrafficSink::CompletionSignal>& Signal,
+        const std::size_t Count)
+        -> Net::awaitable<void>
+    {
+        F.Gateway->Consume(F.Packet(F.Key));
+        for (std::size_t Index = 0; Index < Count; ++Index)
+        {
+            co_await Signal->async_receive(Net::use_awaitable);
+        }
+        F.Binding->Close();
+        EXPECT_TRUE(co_await F.Binding->Drain());
+    }
+
+    TEST(Ss2022Gateway, ReportsSendBytesAndFailureWithoutStartingReceive)
+    {
+        auto Traffic = std::make_shared<CompletionSignalTrafficSink>();
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations=Associations,.Traffic=Traffic});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->SendResult = {
+            .Bytes = 5U, .Failure = {Prism::Fault::Code::Timeout}};
+        auto Signal = std::make_shared<CompletionSignalTrafficSink::CompletionSignal>(F.Io, 1);
+        Traffic->Watch(Signal);
+
+        F.Run(RunTrafficCompletions(F, Signal, 1U));
+
+        EXPECT_EQ(Traffic->Calls, 1);
+        EXPECT_EQ(Traffic->ByteCalls, 1);
+        EXPECT_EQ(Traffic->Up, 5U);
+        EXPECT_EQ(Traffic->Down, 0U);
+        EXPECT_EQ(Traffic->LastEvent.Failure.Code, Prism::Fault::Code::Timeout);
+        EXPECT_EQ(Associations->State()->Receives.load(), 0U);
+    }
+
+    TEST(Ss2022Gateway, ReportsSenderFailureWithoutDownload)
+    {
+        auto Traffic = std::make_shared<CompletionSignalTrafficSink>();
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations=Associations,.Traffic=Traffic});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->SendResult = {.Bytes = 22U};
+        Associations->State()->Replies.push_back({
+            .Payload = {1U, 2U, 3U, 4U, 5U, 6U, 7U},
+            .Source = {Net::ip::make_address_v4("127.0.0.1"), 9U}});
+        auto Signal = std::make_shared<CompletionSignalTrafficSink::CompletionSignal>(F.Io, 2);
+        Traffic->Watch(Signal);
+        F.Listener->close();
+
+        F.Run(RunTrafficCompletions(F, Signal, 2U));
+
+        EXPECT_EQ(Traffic->Calls, 2);
+        EXPECT_EQ(Traffic->ByteCalls, 1);
+        EXPECT_EQ(Traffic->Up, 22U);
+        EXPECT_EQ(Traffic->Down, 0U);
+        EXPECT_TRUE(Traffic->LastEvent.Failure.Failed());
+        EXPECT_EQ(Associations->State()->Opens.load(), 1U);
+    }
+    auto ExerciseExistingAssociationSnapshot(Fixture& F,
+        const std::shared_ptr<ObservedAssociationFactory>& Associations)
+        -> Net::awaitable<void>
+    {
         Fixture::PeerIdentity Identity{.Peer = F.Client.local_endpoint()};
         Identity.ClientSession.fill(0x41U);
-        auto Initial = F.PacketWithIdentity(F.Key, Identity);
+        auto Initial = F.PacketWithIdentity(F.Key, Identity, 7U);
         const Prism::Contract::DatagramView InitialView{
             Initial.Payload, Initial.Peer, Initial.Sequence};
         EXPECT_TRUE(F.Gateway->Matches(InitialView));
@@ -255,47 +453,32 @@ namespace
         EXPECT_FALSE(F.Gateway->HasActiveAssociations());
 
         F.Gateway->Consume(std::move(Initial));
-        co_await Started->async_receive(Net::use_awaitable);
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
+        (void)co_await ReceiveTargetRequest(F.Echo);
         EXPECT_TRUE(F.Gateway->HasActiveAssociations());
-        {
-            auto Same = F.PacketWithIdentity(F.Key, Identity);
-            const Prism::Contract::DatagramView SameView{Same.Payload, Same.Peer, Same.Sequence};
-            EXPECT_TRUE(F.Gateway->MatchesExistingAssociation(SameView));
+        co_await Associations->State()->Closed->async_receive(Net::use_awaitable);
+        co_await Associations->State()->Drained->async_receive(Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        co_await Net::post(F.Io, Net::use_awaitable);
+        EXPECT_FALSE(F.Gateway->HasActiveAssociations());
+        EXPECT_EQ(F.UseState->Outstanding(), 0U);
+        EXPECT_EQ(F.Accounts->FindById(Prism::AccountId{1})->Runtime()->ActiveConnections(), 0U);
 
-            auto OtherPeer = Identity;
-            OtherPeer.Peer = Udp::endpoint(
-                Net::ip::make_address_v4("127.0.0.2"), Identity.Peer.port());
-            auto DifferentPeer = F.PacketWithIdentity(F.Key, OtherPeer);
-            const Prism::Contract::DatagramView PeerView{
-                DifferentPeer.Payload, DifferentPeer.Peer, DifferentPeer.Sequence};
-            EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(PeerView));
-
-            auto OtherSession = Identity;
-            OtherSession.ClientSession.fill(0x72U);
-            auto DifferentSession = F.PacketWithIdentity(F.Key, OtherSession);
-            const Prism::Contract::DatagramView SessionView{
-                DifferentSession.Payload, DifferentSession.Peer, DifferentSession.Sequence};
-            EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(SessionView));
-
-            auto OtherAccount = F.PacketWithIdentity(F.OtherKey, Identity);
-            const Prism::Contract::DatagramView AccountView{
-                OtherAccount.Payload, OtherAccount.Peer, OtherAccount.Sequence};
-            EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(AccountView));
-        }
-        Net::steady_timer Expiration(F.Io);
-        Expiration.expires_after(std::chrono::milliseconds(20));
-        co_await Expiration.async_wait(Net::use_awaitable);
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, Identity, 7U));
         auto ReplacementIdentity = Identity;
         ReplacementIdentity.ClientSession.fill(0x72U);
-        auto Replacement = F.PacketWithIdentity(F.Key, ReplacementIdentity);
-        F.Gateway->Consume(std::move(Replacement));
-        co_await Started->async_receive(Net::use_awaitable);
+        F.Gateway->Consume(F.PacketWithIdentity(F.Key, ReplacementIdentity, 0U));
+        co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+        co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
+        EXPECT_EQ(Associations->State()->Opens.load(), 2U);
+        EXPECT_EQ(Associations->State()->Resolves.load(), 2U);
         {
-            auto ExpiredSession = F.PacketWithIdentity(F.Key, Identity);
+            auto ExpiredSession = F.PacketWithIdentity(F.Key, Identity, 7U);
             const Prism::Contract::DatagramView ExpiredView{
                 ExpiredSession.Payload, ExpiredSession.Peer, ExpiredSession.Sequence};
             EXPECT_FALSE(F.Gateway->MatchesExistingAssociation(ExpiredView));
-            auto CurrentSession = F.PacketWithIdentity(F.Key, ReplacementIdentity);
+            auto CurrentSession = F.PacketWithIdentity(F.Key, ReplacementIdentity, 0U);
             const Prism::Contract::DatagramView CurrentView{
                 CurrentSession.Payload, CurrentSession.Peer, CurrentSession.Sequence};
             EXPECT_TRUE(F.Gateway->MatchesExistingAssociation(CurrentView));
@@ -305,36 +488,42 @@ namespace
         F.Binding->Close();
         const auto Drained = co_await F.Binding->Drain();
         EXPECT_TRUE(Drained);
-        EXPECT_TRUE(Pending->Finished);
         EXPECT_FALSE(F.Gateway->HasActiveAssociations());
         EXPECT_EQ(F.UseState->Outstanding(), 0U);
     }
 
     TEST(Ss2022Gateway, ExistingAssociationSnapshotMatchesIdentityAndExpiresOldSession)
     {
-        auto Pending = std::make_shared<PendingEgress>();
-        Fixture F(Pending, std::chrono::milliseconds(5));
-        F.Run(ExerciseExistingAssociationSnapshot(F, Pending));
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations=Associations,.PeerIdleTimeout=std::chrono::milliseconds(5)});
+        Associations->State()->Observe(F.Context);
+        F.Run(ExerciseExistingAssociationSnapshot(F, Associations));
     }
 
-    TEST(Ss2022Gateway, CloseCancelsEgressAndDrainWaitsForActualExitAndLeaseRelease)
+    TEST(Ss2022Gateway, CloseCancelsAssociationAndDrainWaitsForExitAndLeaseRelease)
     {
-        auto Pending=std::make_shared<PendingEgress>();Fixture F(Pending);
-        auto Started=std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(F.Io,1);
-        Pending->Started=[Weak=std::weak_ptr(Started)]{if(auto Signal=Weak.lock())(void)Signal->try_send(boost::system::error_code{});};
+        auto Associations = std::make_shared<ObservedAssociationFactory>();
+        Fixture F({.Associations=Associations});
+        Associations->State()->Observe(F.Context);
+        Associations->State()->Scripted = true;
+        Associations->State()->HoldSend = true;
         std::weak_ptr<const Prism::Foundation::GenerationLifetime> Weak=F.Pin;
         auto Run=[&]()->Net::awaitable<void>
         {
-            F.Gateway->Consume(F.Packet(F.Key));co_await Started->async_receive(Net::use_awaitable);
+            F.Gateway->Consume(F.Packet(F.Key));
+            co_await Associations->State()->Opened->async_receive(Net::use_awaitable);
+            co_await Associations->State()->SendStarted->async_receive(Net::use_awaitable);
             F.Accounts->ForEach([](const auto& Record){
                 if(Record->AccountId()==Prism::AccountId{1})EXPECT_EQ(Record->Runtime()->ActiveConnections(),1);});
-            F.Pin.reset();EXPECT_FALSE(Weak.expired());F.Binding->Close();EXPECT_FALSE(Pending->Finished);
-            EXPECT_TRUE(co_await F.Binding->Drain());EXPECT_TRUE(Pending->Finished);
+            F.Pin.reset();EXPECT_FALSE(Weak.expired());F.Binding->Close();
+            EXPECT_TRUE(co_await F.Binding->Drain());
+            EXPECT_TRUE(Associations->State()->SendAborted.load());
+            EXPECT_EQ(Associations->State()->Closes.load(), 1U);
+            EXPECT_EQ(Associations->State()->Drains.load(), 1U);
             F.Accounts->ForEach([](const auto& Record){EXPECT_EQ(Record->Runtime()->ActiveConnections(),0);});
             EXPECT_TRUE(Weak.expired());EXPECT_FALSE(F.Gateway->Matches({{}, {},0}));
         };
         F.Run(Run());
-
     }
     auto FinishPeerExchange(Fixture& F,std::latch& Ready)->Net::awaitable<void>
     {

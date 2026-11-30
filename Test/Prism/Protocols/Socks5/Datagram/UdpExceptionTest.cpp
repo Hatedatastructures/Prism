@@ -26,6 +26,7 @@
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Protocols/Socks5/UdpAssoc.hpp>
 #include <Prism/Transport/Reliable.hpp>
+#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <gtest/gtest.h>
 
 #include "TcpPair.hpp"
@@ -72,6 +73,8 @@ namespace
         bool DrainSucceeded{false};
         Failure DrainFailure{Prism::Fault::Code::Blocked};
         bool ActivityRetired{false};
+        std::size_t TrafficCompleted{0U};
+        Failure TrafficFailure{Prism::Fault::Code::Blocked};
         bool ClientDatagramsClosed{false};
         bool ClientControlClosed{false};
     };
@@ -128,8 +131,10 @@ namespace
         co_await TestSupport::MakeTcpPair(IoContext, Pair);
         auto Connection = std::make_shared<Socks5::Conn<>>(
             std::make_shared<Prism::Transport::Reliable>(std::move(Pair.Server)));
+        const auto Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
         Socks5::UdpAssocOptions Options;
         Options.IdleTimeout = std::chrono::milliseconds::zero();
+        Options.Traffic = Traffic;
         Options.Resolve = [Exception](const Socks5::Address&)
         {
             return RaiseResolveException(Exception);
@@ -183,6 +188,8 @@ namespace
         Outcome.DrainSucceeded = Drain.has_value();
         if (!Drain) Outcome.DrainFailure = Drain.error();
         Outcome.ActivityRetired = Activity->IsRetired();
+        Outcome.TrafficCompleted = static_cast<std::size_t>(Traffic->Calls);
+        Outcome.TrafficFailure = Traffic->LastEvent.Failure;
         if (ClientDatagrams.is_open()) ClientDatagrams.close();
         Outcome.ClientDatagramsClosed = !ClientDatagrams.is_open();
         Pair.Client.close();
@@ -229,6 +236,9 @@ namespace
             EXPECT_EQ(Outcome.DrainFailure.Code, Expected.Code);
             EXPECT_EQ(Outcome.DrainFailure.Native, Expected.Native);
             EXPECT_TRUE(Outcome.ActivityRetired);
+            EXPECT_EQ(Outcome.TrafficCompleted, 1U);
+            EXPECT_EQ(Outcome.TrafficFailure.Code, Expected.Code);
+            EXPECT_EQ(Outcome.TrafficFailure.Native, Expected.Native);
             EXPECT_TRUE(Outcome.ClientDatagramsClosed);
             EXPECT_TRUE(Outcome.ClientControlClosed);
         }

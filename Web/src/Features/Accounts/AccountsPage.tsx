@@ -6,10 +6,10 @@ import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/Components/ui/dialog';
-import { Input } from '@/Components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/Components/ui/table';
 import { Switch } from '@/Components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/Components/ui/tabs';
+import { SearchField } from '../../Components/ResourceControls';
 import { Badge, EmptyState, FormatBytes, FormatCount, FormatRate, MobileMasterBack, PageHeader, QueryState, StatusBadge, useMobileMasterFocus } from '../../Components/Ui';
 import type { AccountRecord, SessionRecord } from '../../Services/AdminDataSource';
 import { WithTime } from '../TimeRange';
@@ -64,16 +64,19 @@ export default function AccountsPage(): ReactNode {
             <dl className="access-summary-values">
                 <AccountSummaryItem Label="有效账户" Value={FormatCount(Active)} />
                 <AccountSummaryItem Label="当前已载入账户" Value={`${FormatCount(Accounts.length)}${AccountsQuery.hasNextPage ? '+' : ''}`} />
-                <AccountSummaryItem Label="当前已载入范围" Value={FormatCount(Filtered.length)} />
+                <AccountSummaryItem Label="匹配账户" Value={FormatCount(Filtered.length)} />
                 <AccountSummaryItem Label="用户组" Value={GroupsQuery.data ? FormatCount(Groups.length) : '—'} />
             </dl>
-            <p className="access-summary-scope">仅当前已载入记录 · 有效数不含已撤销账户 · 使用中 {FormatCount(InUse)} · 已撤销 {FormatCount(Revoked)}{Search || Filter !== 'all' ? ' · 已应用目录筛选' : ''}</p>
+            <p className="access-summary-scope">统计覆盖当前已载入范围 · 有效数不含已撤销账户 · 使用中 {FormatCount(InUse)} · 已撤销 {FormatCount(Revoked)}{Search || Filter !== 'all' ? ' · 已应用目录筛选' : ''}</p>
         </section>
         <div className="access-workspace">
-            <section role="region" aria-label="账户目录" className={`${MobileView === 'detail' ? 'hidden md:block' : ''} access-directory`} data-mobile-master-list tabIndex={-1}><header className="access-directory-header"><div className="flex items-start justify-between gap-3"><div><h2 className="text-sm font-semibold">账户目录</h2></div><Badge Tone="neutral">{Accounts.length}{AccountsQuery.hasNextPage ? '+' : ''}</Badge></div>
-                <div className="flex flex-col gap-3"><Input type="search" value={Search} onChange={Event => Update('q', Event.target.value)} aria-label="搜索账户" placeholder="搜索账户 ID、名称或用户组" />
-                    <div className="flex shrink-0 flex-wrap gap-2" role="group" aria-label="账户状态筛选">{(['all', 'active', 'revoked'] as const).map(Value => <Button key={Value} type="button" size="sm" variant={Filter === Value ? 'default' : 'outline'} onClick={() => Update('state', Value)}>{AccountFilterLabel(Value)}</Button>)}</div>
-                </div></header>
+            <section role="region" aria-label="账户目录" className={`${MobileView === 'detail' ? 'hidden md:block' : ''} access-directory`} data-mobile-master-list tabIndex={-1}>
+                <header className="access-directory-header"><h2 className="font-semibold">账户目录</h2><Badge Tone="neutral">{Accounts.length}{AccountsQuery.hasNextPage ? '+' : ''}</Badge></header>
+                <div className="mb-3 grid min-w-0 gap-2">
+                    <SearchField Label="搜索账户" Value={Search} OnValueChange={Value => Update('q', Value)} Placeholder="账户 ID、名称或用户组" ClassName="access-directory-search" />
+                    <div className="flex flex-wrap gap-1" role="group" aria-label="账户状态筛选">{(['all', 'active', 'revoked'] as const).map(Value => <Button key={Value} type="button" size="sm" variant="ghost"
+                        aria-pressed={Filter === Value} className="aria-pressed:bg-accent aria-pressed:text-primary" onClick={() => Update('state', Value)}>{AccountFilterLabel(Value)}</Button>)}</div>
+                </div>
                 <QueryState Pending={AccountsQuery.isPending} Error={AccountsQuery.error} Label="账户目录" HasData={AccountsQuery.data !== undefined} Retry={() => void AccountsQuery.refetch()} Retrying={AccountsQuery.isFetching}
                     Children={Filtered.length === 0 ? <EmptyState Title="没有匹配账户" Detail="调整搜索词或状态筛选，或者载入更多账户。" /> : <><AccountTable Rows={Filtered} Selected={Selected} Groups={Groups} OnSelect={Select} />
 
@@ -116,8 +119,9 @@ function AccountInspector(Input: Readonly<{
         <Tabs defaultValue="overview"><TabsList variant="line" className="access-tabs"><TabsTrigger className="min-w-max flex-none" value="overview">身份与流量</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="usage">周期额度</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="sessions">关联 Session</TabsTrigger><TabsTrigger className="min-w-max flex-none" value="policy">策略来源</TabsTrigger></TabsList>
             <TabsContent value="overview" className="access-overview">
                 <dl aria-label="账户维度流量计数" className="access-account-facts">
-                    <div className="access-identity-row">
-                    <Fact Label="用户组" Value={Account.GroupId === null ? '未分组' : Input.GroupName ?? Account.GroupId ?? '未提供'} />
+                    <div className="access-fact access-identity-row">
+                        <dt>用户组</dt>
+                        <dd>{Account.GroupId === null ? '未分组' : Input.GroupName ?? Account.GroupId ?? '未提供'}</dd>
                     </div>
                     <div className="access-stat-section"><dt className="access-section-title">当前活动</dt><dd><dl className="access-current-values">
                     <Fact Label="根连接" Value={FormatCount(Account.ActiveSessions)} />
@@ -131,9 +135,8 @@ function AccountInspector(Input: Readonly<{
                     <Fact Label="累计下行" Value={FormatBytes(Account.Traffic?.Down)} />
                     {Account.Traffic?.Events != null && <Fact Label="完成传输事件" Value={FormatCount(Account.Traffic.Events)} />}
                     {Account.Traffic?.Errors != null && <Fact Label="失败传输事件" Value={FormatCount(Account.Traffic.Errors)} />}
-                    </dl></dd></div>
+                    </dl><p className="mt-2 text-xs text-muted-foreground">周期账本中的已结算量分开计算。</p></dd></div>
                 </dl>
-                <p className="text-xs text-muted-foreground">周期账本中的已结算量分开计算。</p>
                 <section role="region" aria-label="账户当前关联 Session"><div className="flex items-center justify-between gap-2"><h3 className="text-sm font-semibold">关联 Session</h3><NavLink className="inline-flex items-center gap-1 text-sm font-medium hover:underline" to={WithTime(`/sessions?account=${encodeURIComponent(Account.Id)}`, Input.Params)}>查看会话<ArrowRight className="size-3" aria-hidden="true" /></NavLink></div>
                     <p className="mt-1 text-xs text-muted-foreground">{Input.SessionsPending ? '正在读取会话' : Input.SessionsError ? `会话读取失败：${Input.SessionsError.message}` : `已载入 ${AccountSessions.length} 条关联会话${Input.SessionsHasMore ? '，列表仍有更多分页' : ''}`}</p>
                     {!Input.SessionsPending && !Input.SessionsError && AccountSessions.length > 0 && <Table aria-label="账户关联 Session 摘要" ScrollLabel="账户关联 Session 摘要，可横向滚动" className="min-w-[760px]"><TableHeader><TableRow><TableHead>Session / 协议</TableHead><TableHead>Worker / 任务</TableHead><TableHead>来源 / 目标</TableHead><TableHead>累计流量</TableHead><TableHead>状态</TableHead></TableRow></TableHeader><TableBody>{AccountSessions.slice(0, 3).map(Session => <TableRow key={`${Session.ProcessId}-${Session.Id}`}><TableCell className="whitespace-normal"><span className="block font-mono">{Session.Id}</span><span className="text-xs text-muted-foreground">{Session.Transport.toUpperCase()} / {Session.Protocol}</span></TableCell><TableCell className="whitespace-normal"><span className="block font-mono">{Session.WorkerId}</span><span className="text-xs text-muted-foreground">活动任务 {FormatCount(Session.ActiveTasks)}</span></TableCell><TableCell className="max-w-56 whitespace-normal"><span className="block font-mono">{Session.SourceAddress || '来源未提供'}</span><span className="block truncate font-mono" title={Session.Target}>→ {Session.Target || '目标未提供'}</span></TableCell><TableCell className="whitespace-normal"><span className="block">↑ {FormatBytes(Session.Traffic?.Up)}</span><span className="block">↓ {FormatBytes(Session.Traffic?.Down)}</span></TableCell><TableCell><StatusBadge Label={Session.Draining ? '排空中' : Session.Active ? '活动中' : '已结束'} /></TableCell></TableRow>)}</TableBody></Table>}

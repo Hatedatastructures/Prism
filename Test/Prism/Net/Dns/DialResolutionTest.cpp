@@ -22,6 +22,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -99,7 +100,7 @@ namespace
             Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         auto Resolver = std::make_shared<Network::Dns::Resolver>(IoContext.get_executor());
         Network::DatagramEgress Egress(Resolver);
-        std::vector<std::byte> Payload(PayloadSize, std::byte{0x41});
+        std::vector<std::uint8_t> Payload(PayloadSize, 0x41U);
         Prism::Contract::DatagramExchangeRequest Request;
         Request.Target = {*Network::ParseHost("127.0.0.1"),
                           Receiver.local_endpoint().port()};
@@ -148,7 +149,7 @@ namespace
         Prism::Contract::DatagramExchangeRequest Request;
         Request.Target = {*Network::ParseHost("127.0.0.1"),
                           Receiver.local_endpoint().port()};
-        Request.Payload = {std::byte{0x41}, std::byte{0x42}, std::byte{0x43}};
+        Request.Payload = {0x41U, 0x42U, 0x43U};
         Request.Timeout = std::chrono::seconds(2);
         Net::co_spawn(
             IoContext, Egress.Exchange(std::move(Request)),
@@ -202,7 +203,7 @@ namespace
         Network::DatagramEgress Egress(Resolver);
         Prism::Contract::DatagramExchangeRequest Request;
         Request.Target = {*Network::ParseHost("nx.local"), 53U};
-        Request.Payload = {std::byte{0x41}};
+        Request.Payload = {0x41U};
         Request.Timeout = std::chrono::seconds(4);
         const auto Result = co_await Egress.Exchange(std::move(Request));
         EXPECT_EQ(Result.Failure.Code, Prism::Fault::Code::DnsFailed);
@@ -211,6 +212,63 @@ namespace
         const auto Shutdown = co_await Resolver->Shutdown();
         EXPECT_TRUE(Shutdown.has_value());
         Server->Close();
+    }
+
+    auto ReceiveRequestThenReply(Net::ip::udp::socket& Receiver,
+        std::vector<std::uint8_t> ExpectedRequest,
+        std::vector<std::uint8_t> Reply) -> Net::awaitable<void>
+    {
+        std::vector<std::uint8_t> ReceivedRequest(ExpectedRequest.size());
+        Net::ip::udp::endpoint Source;
+        Net::steady_timer ReceiveDeadline(Receiver.get_executor());
+        ReceiveDeadline.expires_after(std::chrono::seconds(2));
+        using Net::experimental::awaitable_operators::operator||;
+        const auto ReceivedOutcome =
+            co_await (Receiver.async_receive_from(Net::buffer(ReceivedRequest), Source, Net::use_awaitable) ||
+                ReceiveDeadline.async_wait(Net::use_awaitable));
+        if (ReceivedOutcome.index() != 0U)
+        {
+            ADD_FAILURE() << "loopback server did not receive the request";
+            co_return;
+        }
+        const auto ReceivedBytes = std::get<0>(ReceivedOutcome);
+        EXPECT_EQ(ReceivedBytes, ExpectedRequest.size());
+        EXPECT_EQ(ReceivedRequest, ExpectedRequest);
+        if (ReceivedBytes != ExpectedRequest.size())
+            co_return;
+
+        const auto Sent = co_await Receiver.async_send_to(Net::buffer(Reply), Source, Net::use_awaitable);
+        EXPECT_EQ(Sent, Reply.size());
+    }
+
+    auto RunEgressLoopbackExchange(Net::io_context& IoContext, const std::size_t ReplySize)
+        -> Net::awaitable<void>
+    {
+        using Udp = Net::ip::udp;
+        Udp::socket Receiver(IoContext.get_executor(), Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        auto Resolver = std::make_shared<Network::Dns::Resolver>(IoContext.get_executor());
+        Network::DatagramEgress Egress(Resolver);
+
+        std::vector<std::uint8_t> RequestPayload{0x10U, 0x20U, 0x30U, 0x40U, 0x50U};
+        std::vector<std::uint8_t> ReplyPayload(ReplySize);
+        for (std::size_t Index = 0; Index < ReplyPayload.size(); ++Index)
+        {
+            ReplyPayload[Index] = static_cast<std::uint8_t>((Index * 37U + 11U) % 256U);
+        }
+
+        Prism::Contract::DatagramExchangeRequest Request;
+        Request.Target = {*Network::ParseHost("127.0.0.1"), Receiver.local_endpoint().port()};
+        Request.Payload = RequestPayload;
+        Request.Timeout = std::chrono::seconds(2);
+
+        using Net::experimental::awaitable_operators::operator&&;
+        const auto Result = co_await (Egress.Exchange(std::move(Request)) &&
+            ReceiveRequestThenReply(Receiver, RequestPayload, ReplyPayload));
+        EXPECT_TRUE(Result.Failure.Succeeded());
+        EXPECT_EQ(Result.Source, Receiver.local_endpoint());
+        EXPECT_EQ(Result.Uploaded, RequestPayload.size());
+        EXPECT_EQ(Result.Payload, ReplyPayload);
+        EXPECT_LE(Result.Payload.capacity(), ReplySize * 2U);
     }
 
     auto ReplyWithEmptyDatagram(boost::asio::ip::udp::socket &Receiver)
@@ -236,7 +294,7 @@ namespace
         Prism::Contract::DatagramExchangeRequest Request;
         Request.Target = {*Network::ParseHost("127.0.0.1"),
                           Receiver.local_endpoint().port()};
-        Request.Payload = {std::byte{0x41}};
+        Request.Payload = {0x41U};
         const auto Result = co_await Egress.Exchange(std::move(Request));
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_TRUE(Result.Payload.empty());
@@ -277,6 +335,18 @@ namespace
     {
         Net::io_context IoContext;
         Prism::Testing::RunCoro(IoContext, RunEgressResolverFailure(IoContext));
+    }
+
+    TEST(DnsDialSuite, EgressCompletesLoopbackDatagramExchange)
+    {
+        Net::io_context IoContext;
+        Prism::Testing::RunCoro(IoContext, RunEgressLoopbackExchange(IoContext, 4096U));
+    }
+
+    TEST(DnsDialSuite, EgressPreservesMaximumIpv4Datagram)
+    {
+        Net::io_context IoContext;
+        Prism::Testing::RunCoro(IoContext, RunEgressLoopbackExchange(IoContext, 65507U));
     }
 
     TEST(DnsDialSuite, ResolverFailurePreservesHostNotFoundNativeCause)

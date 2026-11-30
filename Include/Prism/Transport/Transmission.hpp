@@ -31,12 +31,15 @@ namespace Prism::Transport::Detail
 
 namespace Prism::Transport
 {
+    class IByteStream;
     class ReplayTransmission;
-}
+    class RelaySession;
+} // namespace Prism::Transport
 
 namespace Prism
 {
     namespace Net = boost::asio;
+
     /**
      * @brief 每次原生操作只经 StartRead/StartWrite 启动，callback 与 coroutine 共用同一预约。
      * @details Buffer 借用至 completion 返回；调用方串行发起每个方向。完成可在用户关联
@@ -64,10 +67,29 @@ namespace Prism
      */
     class Transmission : public std::enable_shared_from_this<Transmission>
     {
+        friend class Transport::RelaySession;
+
     public:
         using ExecutorType = Net::any_io_executor;
         using executor_type = ExecutorType;
         using Completion = Transport::Detail::IoCompletion;
+        /** @brief 临时冷移交中终态与本层最后一段预读的交付顺序。 */
+        enum class TransferTerminalDelivery : std::uint8_t
+        {
+            WithLastPrefix,
+            AfterPrefix
+        };
+        /**
+         * @brief 原域独占预约期间对本层未消费读取状态的借用快照。
+         * @details Prefix 只借用到当前同步检查或复制结束，不得跨 co_await；Terminal 保留领域码与 Native。
+         *          该能力随共享传输体系移除，不拥有 I/O、取消、半关闭或最终关闭权。
+         */
+        struct TransferReadState final
+        {
+            std::span<const std::byte> Prefix{};
+            Fault::Failure Terminal{};
+            TransferTerminalDelivery Delivery{TransferTerminalDelivery::WithLastPrefix};
+        };
         using ControlResult = std::expected<void, Prism::Fault::Failure>;
         /**
          * @brief 异步交付一次 typed I/O 结果并保留 handler 的 Asio 关联属性。
@@ -151,6 +173,12 @@ namespace Prism
         [[nodiscard]] virtual auto NextLayer() noexcept -> Transmission*;
         [[nodiscard]] virtual auto NextLayer() const noexcept -> const Transmission*;
         [[nodiscard]] virtual auto Release() -> std::shared_ptr<Transmission>;
+        /**
+         * @brief 为混合 relay 返回借用本载体的直接字节流适配器。
+         * @details 默认不支持；返回对象只在 carrier 存活期间有效，且与 carrier 共用同一串行执行域。
+         *          relay 在持有 carrier 和唯一 ConnectionLifetime 时调用，每方向仍只有一个实际 I/O。
+         */
+        [[nodiscard]] virtual auto AcquireRelayStream() -> std::unique_ptr<Transport::IByteStream>;
         template <class T>
         [[nodiscard]] auto lowest_layer() noexcept -> T*
         {
@@ -169,8 +197,35 @@ namespace Prism
         }
 
     protected:
+        /** @brief 跨一段顺序 I/O 保活当前载体，实际操作全部返回后归还预约。
+         * @details 预约持有载体，不能替代下层 I/O 的完成或 Drain；调用者须等待所有借用缓冲
+         *          的操作真实返回后销毁本对象。本对象不取消、半关闭或关闭载体，释放在原 executor。
+         */
+        class IoSequence final
+        {
+        public:
+            explicit IoSequence(Transport::Detail::IoActivity::Operation Operation) noexcept;
+            IoSequence(const IoSequence&) = delete;
+            auto operator=(const IoSequence&) -> IoSequence& = delete;
+            IoSequence(IoSequence&&) noexcept = default;
+            ~IoSequence();
+
+        private:
+            Transport::Detail::IoActivity::Operation Operation_;
+        };
+
+        /** @brief 在原 executor 上为顺序操作预约本层；封止或容量耗尽时返回原始失败。 */
+        [[nodiscard]] auto AcquireIoSequence() -> std::expected<IoSequence, Fault::Failure>;
         /** @brief 原域排他冷移交前检查真实操作及控制预约；调用方同时停止所有发起者。 */
         [[nodiscard]] auto IoIdle() const noexcept -> bool;
+        /** @brief 在原域独占预约内消费预读字节；空缓冲不消费。 */
+        [[nodiscard]] virtual auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t;
+        /** @brief 原域独占中继及唯一流冷移交使用的唯一透传入口，不消费预读或终态。 */
+        [[nodiscard]] virtual auto AcquireTransferNext() noexcept -> std::shared_ptr<Transmission>;
+        /** @brief 在原域借用本层完整读取状态；默认拒绝，确认纯透传的层也必须显式声明。 */
+        [[nodiscard]] virtual auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState>;
+        /** @brief 快照经全链校验且提交后，无失败地释放本层已移交的读取状态。 */
+        virtual auto CommitTransferRead() noexcept -> void;
         /** @brief 派生载体的握手/数据报等实际操作沿同一预约启动；Work只接受一次Completion。 */
         template <class Work>
         auto StartOwned(Work Operation, Completion Handler) -> void
@@ -178,15 +233,13 @@ namespace Prism
             auto Self = weak_from_this().lock();
             if (!Self)
             {
-                PostResult(Activity_->Executor(), std::move(Handler),
-                    {0, {Fault::Code::InvalidArgument}});
+                PostResult(Activity_->Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
                 return;
             }
             auto Reservation = Activity_->TryAcquire(Self);
             if (!Reservation)
             {
-                PostResult(Activity_->Executor(), std::move(Handler),
-                    {0, Reservation.error()});
+                PostResult(Activity_->Executor(), std::move(Handler), {0, Reservation.error()});
                 return;
             }
             Completion Tracked(
@@ -237,8 +290,7 @@ namespace Prism
             {
                 if (!!Cancellation.cancelled())
                 {
-                    PostResult(Domain, std::move(this->Handler_),
-                        {0, {Fault::Code::Canceled}});
+                    PostResult(Domain, std::move(this->Handler_), {0, {Fault::Code::Canceled}});
                     return;
                 }
                 Operation(std::move(this->Handler_));
@@ -278,6 +330,11 @@ namespace Prism
                 IoResult Result;
                 while (Result.Bytes < Input.Buffer.size())
                 {
+                    if (!!Operation.cancelled())
+                    {
+                        Result.Failure = {Fault::Code::Canceled};
+                        co_return std::tuple{Result};
+                    }
                     auto Part = co_await Input.Carrier->Step(
                         ReadRequest{Input.Buffer.subspan(Result.Bytes), false}, Net::deferred);
                     if (Part.Bytes > Input.Buffer.size() - Result.Bytes)
@@ -307,6 +364,11 @@ namespace Prism
                 IoResult Result;
                 while (Result.Bytes < Input.Buffer.size())
                 {
+                    if (!!Operation.cancelled())
+                    {
+                        Result.Failure = {Fault::Code::Canceled};
+                        co_return std::tuple{Result};
+                    }
                     auto Part = co_await Input.Carrier->Step(
                         WriteRequest{Input.Buffer.subspan(Result.Bytes), false}, Net::deferred);
                     if (Part.Bytes > Input.Buffer.size() - Result.Bytes)
@@ -354,8 +416,7 @@ namespace Prism
                 Completion Bound(Net::bind_executor(Executor, std::forward<Handler>(Callback)));
                 if (!Carrier)
                 {
-                    PostResult(Fallback, std::move(Bound),
-                        {0, {Fault::Code::InvalidArgument}});
+                    PostResult(Fallback, std::move(Bound), {0, {Fault::Code::InvalidArgument}});
                     return;
                 }
                 if (IsStep)

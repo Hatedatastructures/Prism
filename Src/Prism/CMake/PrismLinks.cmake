@@ -21,26 +21,28 @@ LinkPrismTargets(PrismIngressModel INTERFACE PrismFoundation PrismLifecycle)
 LinkPrismTargets(PrismNetworkModel PUBLIC PrismFoundation)
 LinkPrismTargets(PrismDatagramContract PUBLIC PrismFoundation PrismNetworkModel)
 LinkPrismTargets(PrismStreamContract INTERFACE
-    PrismNetworkModel PrismFoundation PrismAccount PrismTransport PrismIngressModel)
+    PrismNetworkModel PrismFoundation PrismAccount PrismTransport PrismIngressModel PrismIoContracts)
 LinkPrismTargets(PrismIngressContract PUBLIC
     PrismFoundation PrismAccount PrismTransport PrismIngressModel PrismDatagramContract
     PrismStreamContract PrismIoContracts PrismNetworkModel)
 
-LinkPrismTargets(PrismTransport PUBLIC PrismFoundation PrismLifecycle PrismIoContracts)
+LinkPrismTargets(PrismByteStream PUBLIC PrismFoundation PrismIoContracts)
+LinkPrismTargets(PrismTransport PUBLIC PrismFoundation PrismLifecycle PrismIoContracts PrismByteStream)
 if(WIN32)
+    target_link_libraries(PrismByteStream PUBLIC ws2_32 mswsock)
     target_link_libraries(PrismTransport PUBLIC ws2_32 mswsock crypt32)
 endif()
 target_link_libraries(PrismTransport PUBLIC OpenSSL::SSL)
 
 LinkPrismTargets(PrismNet PUBLIC
-    PrismTransport PrismFoundation PrismDatagramContract PrismNetworkModel PrismStreamContract
+    PrismTransport PrismFoundation PrismDatagramContract PrismNetworkModel PrismStreamContract PrismByteStream
     OpenSSL::SSL)
 
 LinkPrismTargets(PrismBoundary PUBLIC
     PrismDatagramContract PrismIngressContract PrismFoundation)
 LinkPrismTargets(PrismRuntime PUBLIC
     PrismIngressModel PrismIngressContract PrismStatistics PrismNet PrismTransport PrismFoundation PrismLifecycle
-    PrismAccount PrismResource PrismNetworkModel PrismIoContracts PrismStreamContract)
+    PrismAccount PrismResource PrismNetworkModel PrismIoContracts PrismStreamContract PrismByteStream)
 
 LinkPrismTargets(PrismProtocolsCommon PUBLIC
     PrismTransport PrismFoundation PrismIngressModel PrismIngressContract PrismLifecycle PrismNetworkModel PrismIoContracts

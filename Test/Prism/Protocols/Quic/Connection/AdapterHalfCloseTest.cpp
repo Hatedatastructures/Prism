@@ -395,7 +395,6 @@ TEST(QuicStreamAdapterHalfClose, NativeFinMapsToEofAfterBufferedBytes)
     EXPECT_TRUE(Outcome.Closed);
     EXPECT_TRUE(Outcome.Retired);
 }
-
 TEST(QuicStreamAdapterHalfClose, InitialEofIsStickyAndBypassesProviderRead)
 {
     Net::io_context Io;

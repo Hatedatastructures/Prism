@@ -362,6 +362,121 @@ namespace
         EXPECT_EQ(Actual.Native, Expected.Native);
         EXPECT_EQ(Actual.Bytes, Expected.Bytes);
     }
+
+    struct ProtectedReadOutcome final
+    {
+        bool HandshakeSucceeded{false};
+        bool ProtectionSucceeded{false};
+        std::array<ReadObservation, 6> Reads;
+        bool CloseSucceeded{false};
+        bool ConnDrainSucceeded{false};
+        bool InnerDrainSucceeded{false};
+    };
+
+    struct ProtectedReadRequest final
+    {
+        std::shared_ptr<ScriptedReadTransmission> Inner;
+        std::shared_ptr<Detail::Conn<>> Connection;
+        ProtectedReadOutcome *Outcome;
+    };
+
+    auto RunProtectedReads(ProtectedReadRequest Request) -> Net::awaitable<void>
+    {
+        const auto Handshake = co_await Request.Connection->ReadStandardHandshake();
+        Request.Outcome->HandshakeSucceeded = static_cast<bool>(Handshake);
+        if (Handshake)
+        {
+            const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x42};
+            const auto Enabled = Request.Connection->EnableRecordProtection(
+                ServerRandom, {Shadowtls::TagServer, Shadowtls::TagClient});
+            Request.Outcome->ProtectionSucceeded = static_cast<bool>(Enabled);
+            if (Enabled)
+            {
+                std::array<std::byte, 3> Buffer{};
+                for (auto &Observation : Request.Outcome->Reads)
+                {
+                    const auto Result = co_await Request.Connection->ReadSome(Buffer);
+                    CaptureRead(Observation, Result, Buffer);
+                }
+            }
+        }
+        const auto Closed = Request.Connection->Close();
+        Request.Outcome->CloseSucceeded = static_cast<bool>(Closed);
+        const auto ConnDrain = co_await Request.Connection->Activity()->Drain();
+        Request.Outcome->ConnDrainSucceeded = static_cast<bool>(ConnDrain);
+        const auto InnerDrain = co_await Request.Inner->Activity()->Drain();
+        Request.Outcome->InnerDrainSucceeded = static_cast<bool>(InnerDrain);
+    }
+}
+
+TEST(ShadowtlsRecordTerminal, BatchedRecordsPrecedeSameReadEofWithSmallBuffers)
+{
+    Net::io_context Context;
+    auto Wire = MakeClientHelloRecord();
+    const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x42};
+    Detail::RecordProtector Encoder({"pw", ServerRandom, Shadowtls::TagClient});
+    ASSERT_TRUE(Encoder.IsValid());
+    const std::array<std::array<std::uint8_t, 5>, 2> Payloads{{
+        {'h', 'e', 'l', 'l', 'o'}, {'w', 'o', 'r', 'l', 'd'}}};
+    for (const auto &Payload : Payloads)
+    {
+        std::vector<std::uint8_t> Record;
+        ASSERT_EQ(Encoder.Encode(Payload, Record), Prism::Error::None);
+        Wire.insert(Wire.end(), Record.begin(), Record.end());
+    }
+    const Prism::Fault::Failure Eof{Prism::Fault::Code::Eof};
+    auto Inner = std::make_shared<ScriptedReadTransmission>(Context.get_executor(), ToBytes(Wire), Eof);
+    auto Connection = std::make_shared<Detail::Conn<>>(Inner, "pw");
+    ProtectedReadOutcome Outcome;
+    RunTerminalScenario(Context, RunProtectedReads({Inner, Connection, &Outcome}));
+
+    ASSERT_TRUE(Outcome.HandshakeSucceeded);
+    ASSERT_TRUE(Outcome.ProtectionSucceeded);
+    const std::array<std::string, 4> Expected{"hel", "lo", "wor", "ld"};
+    for (std::size_t Index = 0; Index < Expected.size(); ++Index)
+    {
+        EXPECT_EQ(Outcome.Reads[Index].Data, Expected[Index]);
+        EXPECT_TRUE(Outcome.Reads[Index].Failure.Succeeded());
+    }
+    ExpectFault(Outcome.Reads[4].Failure, Eof);
+    ExpectFault(Outcome.Reads[5].Failure, Eof);
+    EXPECT_EQ(Inner->ReadCount(), 3U);
+    EXPECT_TRUE(Outcome.CloseSucceeded);
+    EXPECT_TRUE(Outcome.ConnDrainSucceeded);
+    EXPECT_TRUE(Outcome.InnerDrainSucceeded);
+}
+
+TEST(ShadowtlsRecordTerminal, PartialApplicationRecordPreservesResetWithoutReread)
+{
+    Net::io_context Context;
+    auto Wire = MakeClientHelloRecord();
+    const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x42};
+    Detail::RecordProtector Encoder({"pw", ServerRandom, Shadowtls::TagClient});
+    ASSERT_TRUE(Encoder.IsValid());
+    const std::array<std::uint8_t, 5> Payload{'h', 'e', 'l', 'l', 'o'};
+    std::vector<std::uint8_t> Record;
+    ASSERT_EQ(Encoder.Encode(Payload, Record), Prism::Error::None);
+    ASSERT_GT(Record.size(), 1U);
+    Record.pop_back();
+    Wire.insert(Wire.end(), Record.begin(), Record.end());
+    const Prism::Fault::Failure Reset{
+        Prism::Fault::Code::IoError, std::make_error_code(std::errc::connection_reset)};
+    auto Inner = std::make_shared<ScriptedReadTransmission>(Context.get_executor(), ToBytes(Wire), Reset);
+    auto Connection = std::make_shared<Detail::Conn<>>(Inner, "pw");
+    ProtectedReadOutcome Outcome;
+    RunTerminalScenario(Context, RunProtectedReads({Inner, Connection, &Outcome}));
+
+    ASSERT_TRUE(Outcome.HandshakeSucceeded);
+    ASSERT_TRUE(Outcome.ProtectionSucceeded);
+    for (const auto &Observation : Outcome.Reads)
+    {
+        EXPECT_EQ(Observation.Bytes, 0U);
+        ExpectFault(Observation.Failure, Reset);
+    }
+    EXPECT_EQ(Inner->ReadCount(), 3U);
+    EXPECT_TRUE(Outcome.CloseSucceeded);
+    EXPECT_TRUE(Outcome.ConnDrainSucceeded);
+    EXPECT_TRUE(Outcome.InnerDrainSucceeded);
 }
 
 TEST(ShadowtlsRecordTerminal, ClientHelloRecordPrecedesSameReadEof)

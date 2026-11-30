@@ -6,6 +6,7 @@
 #pragma once
 
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -35,10 +36,37 @@
 #include <utility>
 #include <vector>
 
+namespace Prism::Http2
+{
+    class Session;
+    namespace Detail { class WirePump; }
+}
+
 namespace Prism::Trusttunnel::Detail
 {
 
     namespace Net = boost::asio;
+
+    /** @brief 把实际消费的字节归还给同一 H2 会话并提交窗口更新。 */
+    struct Http2ReceiveCredit final
+    {
+        std::weak_ptr<Prism::Http2::Session> Session;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
+
+        [[nodiscard]] auto operator()(std::int32_t StreamId, std::size_t Bytes) const
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
+    private:
+        struct Request final
+        {
+            std::weak_ptr<Prism::Http2::Session> Session;
+            std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
+            std::int32_t StreamId;
+            std::size_t Bytes;
+        };
+        [[nodiscard]] static auto Return(Request Value)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+    };
 
     /**
      * @brief 将 HTTP/2 DATA 映射为 Prism::Transmission 的双向流 owner。
@@ -53,6 +81,8 @@ namespace Prism::Trusttunnel::Detail
         using FinishCb = std::function<Net::awaitable<std::expected<void, Prism::Fault::Failure>>(
             std::int32_t)>;
         using CloseCb = std::function<std::expected<void, Prism::Fault::Failure>()>;
+        using ConsumeCb = std::function<Net::awaitable<std::expected<void, Prism::Fault::Failure>>(
+            std::int32_t, std::size_t)>;
 
         struct Options final
         {
@@ -60,12 +90,14 @@ namespace Prism::Trusttunnel::Detail
             WriteCb Write;
             FinishCb Finish;
             CloseCb Close;
+            ConsumeCb Consume;
         };
 
         explicit Http2Transport(Options Value)
             : Prism::Transmission(Value.Executor),
               Executor_(std::move(Value.Executor)), WriteFunction_(std::move(Value.Write)),
               FinishFunction_(std::move(Value.Finish)), CloseFunction_(std::move(Value.Close)),
+              ConsumeFunction_(std::move(Value.Consume)),
               Notify_(Executor_, 64)
         {
         }
@@ -121,6 +153,9 @@ namespace Prism::Trusttunnel::Detail
         /** @brief 锁存底层读取终态；既有 DATA 排空前保持读取入口可用。 */
         auto NotifyReadTerminal(Prism::Fault::Failure Failure) -> void;
 
+        /** @brief 复位关闭写侧，并先交付已接收数据再交付读终态。 */
+        auto NotifyReset(Prism::Fault::Failure Failure) -> void;
+
         [[nodiscard]] auto DrainTerminalPending() const noexcept -> bool
         {
             return DrainTerminal_;
@@ -151,6 +186,13 @@ namespace Prism::Trusttunnel::Detail
             return Authority_;
         }
 
+        /**
+         * @brief 稳态 relay 直通借用：读写绕过 Transmission 前门逐次预约直接驱动读写协程体。
+         * @details 借用期不超过本传输与 relay owner 的生存期，relay 在 drain 前先行归还；
+         *          语义与 Transmission 前门一致：部分读、短写、终态与 END_STREAM 半关闭。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;
+
         std::int32_t StreamId_{-1};
         std::string Authority_;
 
@@ -170,9 +212,13 @@ namespace Prism::Trusttunnel::Detail
         /** @brief 本地封止并唤醒写请求；读终态排空期间保留接收通知。 */
         auto CloseLocal() -> void;
 
+        /** @brief 丢弃不再交付的接收块；H2 reset 已负责归还其连接信用。 */
+        auto DiscardReceive() -> void;
+
         auto CloseCarrier() -> void;
 
-        /** @brief 原协程体：读取通知块，保留 EOF、取消与短读语义。 */
+    public:
+        /** @brief 原协程体：读取通知块，保留 EOF、取消与短读语义；relay 直通流与前门共用。 */
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &Error)
             -> Net::awaitable<std::size_t>;
 
@@ -184,6 +230,7 @@ namespace Prism::Trusttunnel::Detail
         [[nodiscard]] auto ShutdownPartial()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
+    private:
         struct ReadInput final { std::shared_ptr<Http2Transport> Owner; std::span<std::byte> Buffer; };
         struct WriteInput final { std::shared_ptr<Http2Transport> Owner; std::span<const std::byte> Buffer; };
         struct ShutdownInput final { std::shared_ptr<Http2Transport> Owner; };
@@ -278,11 +325,15 @@ namespace Prism::Trusttunnel::Detail
         WriteCb WriteFunction_;
         FinishCb FinishFunction_;
         CloseCb CloseFunction_;
+        ConsumeCb ConsumeFunction_;
         using Channel = Net::experimental::concurrent_channel<void(boost::system::error_code,
                                                                     std::vector<std::byte>)>;
         Channel Notify_;
         std::vector<std::byte> ReadCurrent_;
+        std::vector<std::byte> ReadOverflow_;
         std::size_t ReadOffset_{0};
+        std::size_t BufferedBytes_{0};
+        static constexpr std::size_t ReceiveLimit = 1024U * 1024U;
         std::vector<std::byte> PendingWrite_;
         std::deque<std::shared_ptr<WriteRequest>> WriteQueue_;
         bool WriterRunning_{false};

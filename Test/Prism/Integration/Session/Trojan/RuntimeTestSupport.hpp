@@ -29,6 +29,7 @@
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Prism/Runtime/Session.hpp>
+#include <Prism/Transport/BufferPool.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
@@ -196,6 +197,7 @@ namespace Prism::Testing::TrojanE2E
         std::chrono::milliseconds RelayIdleTimeout{0};
         std::shared_ptr<TrafficRecorder> Traffic;
         bool RejectDial{false};
+        bool EnableNativeRelayBuffers{true};
         std::shared_ptr<Prism::Memory::BytePool> Bytes{
             std::make_shared<Prism::Memory::BytePool>(
                 Prism::Memory::BytePoolOptions{.BlockCount = 8})};
@@ -210,6 +212,12 @@ namespace Prism::Testing::TrojanE2E
             }
             Runtime::SessionOptions Options;
             Options.Services->Bytes = Bytes;
+            if (EnableNativeRelayBuffers)
+            {
+                Options.Services->RelayBuffers =
+                    std::make_shared<Prism::Transport::BufferPool>(
+                        Bytes, Admission.Inbound->Executor());
+            }
             auto UseState = Accounts->GenerationUseState;
             Options.Services->GenerationUseState = UseState;
             Options.Services->AcceptProtocol = Prism::Testing::MakeTrojanIngress(
@@ -220,15 +228,21 @@ namespace Prism::Testing::TrojanE2E
             if (RejectDial)
             {
                 Options.Services->Dial = [](const Network::Target &)
-                    -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+                    -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                        Fault::Failure>>
                 { co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused, {}}); };
             }
             else
             {
                 const auto ChainValue = Chain;
                 Options.Services->Dial = [ChainValue](const Network::Target &Target)
-                    -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
-                { co_return co_await DialTrojanUpstream(ChainValue, Target); };
+                    -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                        Fault::Failure>>
+                {
+                    auto Dialed = co_await DialTrojanUpstream(ChainValue, Target);
+                    if (!Dialed) co_return std::unexpected(Dialed.error());
+                    co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+                };
             }
             if (RelayIdleTimeout.count() != 0) Options.Services->RelayIdleTimeout = RelayIdleTimeout;
             Options.Services->Traffic = Traffic;

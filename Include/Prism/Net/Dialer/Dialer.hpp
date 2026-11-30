@@ -6,8 +6,6 @@
 #include <Prism/Net/Dns/Resolver.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
 #include <Prism/Net/Target.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/Transmission.hpp>
 
 #include <boost/system/error_code.hpp>
 #include <boost/asio/any_io_executor.hpp>
@@ -107,15 +105,15 @@ namespace Prism::Network::Dialer
         }
 
         /**
-         * @brief 拨号并返回首个成功传输；失败返回唯一领域失败值。
+         * @brief 拨号并移交首个成功的 socket；失败返回唯一领域失败值。
          * @param Target 按值接管 typed 主机与数值端口；域名需要已注入的 Resolver。
-         * @return 成功返回 Reliable 传输 owner；失败返回 `Failure{Code, Native}` 且不携带传输，
+         * @return 成功返回独占连接的 socket；失败返回 `Failure{Code, Native}` 且不携带 socket，
          *         Native 保留引擎实际观察到的原生 cause，所有失败者 socket 在返回前已关闭。
-         * @details 在构造时的 executor 上执行；调用者取消传播为 Canceled。成功传输的半关闭与
-         *          最终关闭由返回的 owner 负责，本 engine 不保留任何候选资源。
+         * @details 在构造时的 executor 上执行；调用者取消传播为 Canceled。成功 socket 的数据 I/O、
+         *          半关闭和最终关闭均由接收者负责，本 engine 不保留任何候选资源。
          */
         [[nodiscard]] auto Connect(Prism::Network::Target Target)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>;
+            -> Net::awaitable<std::expected<Tcp::socket, Prism::Fault::Failure>>;
 
         /** @brief 冷装配阶段调用，必须先于任何 Connect；不拥有 sink 的最终关闭权。 */
         auto AttachObservations(ObservationOwner Owner) -> void { Options_.Observation = std::move(Owner); }

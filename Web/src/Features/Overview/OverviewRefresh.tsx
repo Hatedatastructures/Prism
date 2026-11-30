@@ -33,7 +33,7 @@ export function OverviewRefresh(Input: Readonly<{
     const StatusMessage = State === 'success' ? '刷新成功'
         : State === 'error' ? '刷新失败，请重试。' : '';
     return <>
-        <Button type="button" variant="outline" className="overview-refresh-button"
+        <Button type="button" className="overview-refresh-button"
             data-refresh-state={State} disabled={Input.Busy || State === 'pending'}
             onClick={() => { void HandleRefresh(); }}>
             <Icon size={15} className={State === 'pending' ? 'animate-spin' : ''} aria-hidden="true" />{Label}

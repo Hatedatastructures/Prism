@@ -22,7 +22,6 @@ namespace
 {
     namespace Net = boost::asio;
     namespace Trusttunnel = Prism::Trusttunnel;
-    using Prism::Error;
     using Prism::MakeMemoryPair;
     using Prism::MemoryStream;
     using Prism::Tests::Integration::Layering::CarrierMemorySupport::CompletionChannel;
@@ -43,15 +42,16 @@ namespace
 
     auto RunTrustTunnelServer(TrustTunnelServerRequest Request) -> Net::awaitable<void>
     {
-        auto [ErrorCode, AcceptedTarget, Connection] = co_await Trusttunnel::Accept(
+        auto Accepted = co_await Trusttunnel::Accept(
             std::make_shared<MemoryStream>(std::move(Request.ServerMemory)),
             Trusttunnel::ServerConfig{"tu_user", "tu_pass"});
-        if (ErrorCode != Error::None)
+        if (!Accepted)
         {
-            EXPECT_TRUE(false) << "Accept err=" << static_cast<int>(ErrorCode);
+            EXPECT_TRUE(false) << "Accept err=" << static_cast<int>(Accepted.error().Code);
             co_return;
         }
-        *Request.State->Target = std::move(AcceptedTarget);
+        *Request.State->Target = std::move(Accepted->Target);
+        auto Connection = std::move(Accepted->Connection);
         const auto CloseResult = Connection->Close();
         EXPECT_TRUE(CloseResult);
         if (CloseResult)
@@ -88,12 +88,12 @@ namespace
                 std::move(Request.ServerMemory), State}),
             [State](std::exception_ptr Exception)
             { CompleteTrustTunnelServer(State, std::move(Exception)); });
-        auto [ErrorCode, Connection] = co_await Trusttunnel::Connect(
+        auto Connected = co_await Trusttunnel::Connect(
             {std::make_shared<MemoryStream>(std::move(Request.ClientMemory)),
              Trusttunnel::ClientConfig{"tu_user", "tu_pass"}, "example.com", 443});
-        if (ErrorCode != Error::None)
+        if (!Connected)
         {
-            EXPECT_TRUE(false) << "Connect err=" << static_cast<int>(ErrorCode);
+            EXPECT_TRUE(false) << "Connect err=" << static_cast<int>(Connected.error().Code);
             co_await WaitForCompletion(State->ServerCompletion);
             if (*State->ServerException)
             {
@@ -101,6 +101,7 @@ namespace
             }
             co_return;
         }
+        auto Connection = std::move(*Connected);
         co_await WaitForCompletion(State->ServerCompletion);
         if (*State->ServerException)
         {

@@ -6,8 +6,10 @@
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Transport/Preview.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/Replay.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
@@ -337,7 +339,6 @@ namespace
         EXPECT_TRUE(TransportDrain.has_value());
         EXPECT_TRUE(LocalDrain.has_value());
     }
-
     auto RunCaptureRewindReplay(Net::io_context &IoContext) -> Net::awaitable<void>
     {
         auto MemoryPair33 = Prism::Testing::MakeOwnedTransportPair(IoContext.get_executor());
@@ -368,7 +369,6 @@ namespace
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Snapshot));
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Source));
     }
-
     auto RunCaptureDataWithError(Net::io_context &IoContext) -> Net::awaitable<void>
     {
         auto Inner = std::make_shared<PartialErrorMock>(IoContext.get_executor());
@@ -387,7 +387,6 @@ namespace
         EXPECT_EQ(Replay, First);
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Snapshot));
     }
-
     auto RunRejectsCaptureBeyondConfiguredLimit(Net::io_context &IoContext)
         -> Net::awaitable<void>
     {
@@ -411,7 +410,6 @@ namespace
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(TransportOwner31));
         Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Source));
     }
-
     auto RunContinueAfterRewind(Net::io_context &IoContext) -> Net::awaitable<void>
     {
         auto MemoryPair30 = Prism::Testing::MakeOwnedTransportPair(IoContext.get_executor());
@@ -622,54 +620,79 @@ namespace
         const auto Drain = co_await Snapshot->Activity()->Drain();
         EXPECT_TRUE(Drain.has_value());
     }
+    auto RunReplayReleaseAndRelayGuards(Net::io_context& IoContext) -> Net::awaitable<void>
+    {
+        Net::ip::tcp::acceptor Acceptor(IoContext.get_executor(), {Net::ip::address_v4::loopback(), 0});
+        Net::ip::tcp::socket Peer(IoContext.get_executor());
+        Peer.connect(Acceptor.local_endpoint());
+        auto Carrier = std::make_shared<Prism::Transport::Reliable>(Acceptor.accept());
+        const auto Options = Prism::Transport::ReplayOptions{64U * 1024U,
+            Prism::Transport::ReplayMode::Candidate, Prism::Testing::MakeTransportBytes()};
+        const auto Uncommitted = Prism::Transport::ReplayTransmission::Create(Carrier, Options).value();
+        EXPECT_FALSE(Uncommitted->Release());
+        EXPECT_FALSE(Uncommitted->AcquireRelayStream());
+        Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Uncommitted));
+        const auto Committed = Prism::Transport::ReplayTransmission::Create(Carrier, Options).value();
+        Committed->Commit();
+        const auto Released = Committed->Release();
+        if (!Released)
+        {
+            ADD_FAILURE() << "committed idle Replay did not release its original Inner";
+            co_return;
+        }
+        EXPECT_EQ(Released.get(), Carrier.get());
+        Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Committed));
+        const auto Borrowed = Prism::Transport::ReplayTransmission::Create(Carrier, Options).value();
+        Borrowed->Commit();
+        auto Relay = Borrowed->AcquireRelayStream();
+        if (!Relay)
+        {
+            ADD_FAILURE() << "committed idle Replay did not acquire a relay stream";
+            co_return;
+        }
+        const auto Write = co_await Borrowed->WriteSome(SvBytes("x"));
+        EXPECT_EQ(Write.Failure.Code, Prism::Fault::Code::WouldBlock);
+        Relay.reset();
+        Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Borrowed));
+        Prism::Testing::ExpectFixtureCloseReceipt(co_await Prism::Testing::CloseFixture(Carrier));
+        Peer.close();
+    }
 } // namespace
-
 TEST(PreviewTransport, PrereadReturnedFirst)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunPrereadReturnedFirst(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunPrereadReturnedFirst(Ioc));
+}
 TEST(PreviewTransport, ExhaustedDelegatesToInner)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunExhaustedDelegatesToInner(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunExhaustedDelegatesToInner(Ioc));
+}
 TEST(PreviewTransport, EofAfterPreread)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunEofAfterPreread(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunEofAfterPreread(Ioc));
+}
 TEST(PreviewTransport, PrefixBytesDeliverEofAndKeepItSticky)
 {
     Net::io_context Io;
     RunCoro(Io, RunPrefixBytesWithStickyEof(Io));
 }
-
 TEST(PreviewTransport, TerminalOnlyFailureIsStickyAndPreservesWrites)
 {
     Net::io_context Io;
     RunCoro(Io, RunTerminalOnlyFailureKeepsWriteHalf(Io));
 }
-
 TEST(PreviewTransport, EmptyReadDoesNotConsumeTerminalOnlyFailure)
 {
     Net::io_context Io;
     RunCoro(Io, RunEmptyReadPreservesTerminal(Io));
 }
-
 TEST(PreviewTransport, CloseDiscardsUnconsumedPreread)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunCloseDiscardsUnconsumedPreread(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunCloseDiscardsUnconsumedPreread(Ioc));
+}
 TEST(PreviewTransport, WrapWithPreviewBehavior)
     {
         Net::io_context Loop;
@@ -678,18 +701,15 @@ TEST(PreviewTransport, WrapWithPreviewBehavior)
         auto& RightEnd = *MemoryPair26.SecondOwner;
         auto LeftOwner = std::make_shared<Prism::MemoryStream>(std::move(LeftEnd));
         auto RightOwner = std::make_shared<Prism::MemoryStream>(std::move(RightEnd));
-
         // 空预读 → 不包装
         auto NotWrapped = Prism::Transport::PreviewTransport::Create(LeftOwner, {{}, Prism::Testing::MakeTransportBytes(), {}}).value();
         EXPECT_EQ(NotWrapped.get(), LeftOwner.get());
-
         // 非空预读 → 包装为 PreviewTransport
         auto Wrapped = Prism::Transport::PreviewTransport::Create(RightOwner, {SvBytes("hello"), Prism::Testing::MakeTransportBytes(), {}}).value();
         auto *PrereadCarrier = dynamic_cast<Prism::Transport::PreviewTransport *>(Wrapped.get());
         ASSERT_NE(PrereadCarrier, nullptr);
         EXPECT_EQ(PrereadCarrier->NextLayer(), RightOwner.get());
         EXPECT_EQ(Wrapped->TransportType(), Prism::Transmission::Type::Tcp);
-
         // completion-handler 风格预读路径
         std::promise<Prism::IoResult> Done;
         auto CompletedFuture = Done.get_future();
@@ -706,61 +726,46 @@ TEST(PreviewTransport, WrapWithPreviewBehavior)
         Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, TransportOwner25));
         Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, LeftOwner));
     }
-
 TEST(Snapshot, CaptureRewindReplay)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunCaptureRewindReplay(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunCaptureRewindReplay(Ioc));
+}
 TEST(Snapshot, CapturesDataReturnedWithError)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunCaptureDataWithError(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunCaptureDataWithError(Ioc));
+}
 TEST(Snapshot, RejectsCaptureBeyondConfiguredLimit)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunRejectsCaptureBeyondConfiguredLimit(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunRejectsCaptureBeyondConfiguredLimit(Ioc));
+}
 TEST(Snapshot, ContinueAfterRewind)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunContinueAfterRewind(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunContinueAfterRewind(Ioc));
+}
 TEST(Snapshot, WriteDisablesRewind)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunWriteDisablesRewind(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunWriteDisablesRewind(Ioc));
+}
 TEST(Snapshot, RejectsRewindAfterWrite)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, [IocPtr = &Ioc]() -> Net::awaitable<void>
-                 { return RunRejectsRewindAfterWrite(*IocPtr); });
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunRejectsRewindAfterWrite(Ioc));
+}
 TEST(Snapshot, CandidateCloseEscalationClosesUnderlyingOnceAndDrains)
 {
     Net::io_context Io;
     RunCoro(Io, RunCandidateCloseEscalation(Io));
 }
-
 TEST(Snapshot, CloseUnderlyingStartsWithoutPriorClose)
 {
     Net::io_context Io;
     RunCoro(Io, RunCloseUnderlyingWithoutPriorClose(Io));
 }
-
 TEST(Snapshot, CompletedCandidateCloseEscalatesAndDrains)
 {
     Net::io_context Io;
@@ -773,21 +778,23 @@ TEST(Snapshot, CompletedCandidateCloseEscalatesAndDrains)
     EXPECT_EQ(Inner->CloseCalls(), 0U);
     RunCoro(Io, RunCloseUnderlyingAndDrain(std::move(Snapshot), std::move(Inner)));
 }
-
 TEST(Snapshot, CloseUnderlyingHonorsOwnedAndCommittedModes)
 {
     Net::io_context Io;
     RunCoro(Io, RunOwnedAndCommittedCloseUnderlying(Io));
 }
-
 TEST(Snapshot, RejectedInnerClosePreservesFailureWithoutChildDrain)
 {
     Net::io_context Io;
     RunCoro(Io, RunInnerCloseRejection(Io));
 }
-
 TEST(Snapshot, OverlappingCloseUnderlyingReturnsWouldBlock)
 {
     Net::io_context Io;
     RunCoro(Io, RunOverlappingCloseUnderlying(Io));
+}
+TEST(Snapshot, ReleaseAndRelayRequireCommittedIdleState)
+{
+    Net::io_context Io;
+    RunCoro(Io, RunReplayReleaseAndRelayGuards(Io));
 }

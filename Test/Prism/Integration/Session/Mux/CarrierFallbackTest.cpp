@@ -96,19 +96,24 @@ namespace
             Generation->Configuration(), *Generation, Accounts,
             std::move(NativeTls), {}, &Bound, {},
             {.Egress = Prism::Testing::UnavailableEgress()}};
-        const auto Profile = Application::ProtocolProfile::MakeTcpProfile(Context);
-        if (!Profile)
+        const auto Profiles = Application::ProtocolProfile::MakeTcpProfiles(Context);
+        if (!Profiles)
         {
-            SetFailure(Outcome, Profile.error().Path + ": " + Profile.error().Message);
+            SetFailure(Outcome, Profiles.error().Path + ": " + Profiles.error().Message);
             return Outcome;
         }
-        Outcome.CandidateCount = Profile->Profile &&
-            Profile->Profile->CandidateCount() == 1U;
-        if (!Profile->Profile || !Outcome.CandidateCount) return Outcome;
+        if ((*Profiles)->Entries.size() != 1U)
+        {
+            SetFailure(Outcome, "configured listener did not publish exactly one profile");
+            return Outcome;
+        }
+        const auto& Profile = (*Profiles)->Entries.begin()->second;
+        Outcome.CandidateCount = Profile.Profile && Profile.Profile->CandidateCount() == 1U;
+        if (!Profile.Profile || !Outcome.CandidateCount) return Outcome;
 
-        const auto CandidateId = Profile->Profile->CandidateIdAt(0);
-        Outcome.Fallback = Profile->Profile->FallbackCandidates().Test(CandidateId);
-        const auto Candidate = Profile->Profile->FindCandidate(CandidateId);
+        const auto CandidateId = Profile.Profile->CandidateIdAt(0);
+        Outcome.Fallback = Profile.Profile->FallbackCandidates().Test(CandidateId);
+        const auto Candidate = Profile.Profile->FindCandidate(CandidateId);
         Outcome.CandidateValid = Candidate.IsValid();
         Outcome.HasCommit = Candidate.HasCommit();
         if (!Outcome.CandidateValid) return Outcome;

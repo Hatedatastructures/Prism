@@ -196,6 +196,7 @@ TEST(PrismApplication, RelaysAuthenticatedLoopbackEcho)
 
     Socket.close();
     Application.Stop();
+    EXPECT_EQ(Application.ExitCode(), 0);
 }
 
 

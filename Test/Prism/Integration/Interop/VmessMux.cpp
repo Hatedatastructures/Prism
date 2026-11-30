@@ -5,6 +5,7 @@
  *          I/O 和 close/drain owner 由 MuxInterop.hpp 与 Trojan mux client 共享。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -24,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Vmess/Vmess.hpp>
 #include "../Application/MuxInterop.hpp"
 
@@ -126,7 +126,7 @@ namespace
             std::fprintf(stderr, "FAIL: VMess application-mux requires -addr -target -uuid and -mux\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         const Prism::Network::Target DialTarget{
             Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}),
             Server->Port};

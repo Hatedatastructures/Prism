@@ -328,7 +328,7 @@ function MakeAvailability(
 function DecideObservation(Input: OverviewDecisionInput): OverviewDecision['Observation'] {
     const Reasons: string[] = [];
     if (Input.Queries.Events === 'success' && Input.Events?.Lost) {
-        Reasons.push('事件缓冲报告了记录覆盖');
+        Reasons.push('事件缓冲报告记录覆盖');
     }
 
     const HasCurrentObservationSnapshot =
@@ -342,14 +342,14 @@ function DecideObservation(Input: OverviewDecisionInput): OverviewDecision['Obse
         }
     }
     if (Reasons.length > 0) {
-        return { State: 'gaps', Detail: Reasons.join('；') + '；这限制诊断证据，不改变接入 readiness。' };
+        return { State: 'gaps', Detail: Reasons.join('；') + '。' };
     }
 
     if (Input.Queries.Events === 'pending') {
-        return { State: 'pending', Detail: '事件窗口正在载入；接入 readiness 独立判定。' };
+        return { State: 'pending', Detail: '事件窗口正在载入。' };
     }
     if (Input.Queries.Events === 'error' || Input.Events === null || !HasCurrentObservationSnapshot) {
-        return { State: 'unavailable', Detail: '事件或观测摘要暂不可用；接入 readiness 独立判定。' };
+        return { State: 'unavailable', Detail: '事件或观测摘要暂不可用。' };
     }
     return {
         State: 'reported',

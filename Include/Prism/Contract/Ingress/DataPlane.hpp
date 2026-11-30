@@ -9,6 +9,7 @@
 
 #include <boost/asio/awaitable.hpp>
 
+#include <cstddef>
 #include <expected>
 #include <functional>
 #include <Prism/Contract/Ingress/Datagram/Session.hpp>
@@ -17,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include <Prism/Account/Lease.hpp>
@@ -65,12 +67,21 @@ namespace Prism::Contract
     struct StreamDataPlane final
     {
         /// 拨号成功后一次性包装出站流；输入共享所有权，空结果表示装饰失败。
-        using OutboundDecoratorFn = std::function<Prism::SharedTransmission(
-            Prism::SharedTransmission)>;
+        using OutboundDecoratorFn = std::function<Prism::SharedTransmission(Prism::SharedTransmission)>;
 
         Prism::SharedTransmission Transport{};
         /// 冷路径装饰器；Session 在 Active outbound 发布前调用，Relay 负责最终关闭。
         OutboundDecoratorFn OutboundDecorator{};
+        /// 协议建议的单次 relay 读取上限；空值表示无额外限制。
+        std::optional<std::size_t> RelayReadLimit{};
+        /// native 成功路径可直接写入的协议响应；视图必须指向进程生命周期常量。
+        std::optional<std::string_view> NativeSuccessReply{};
+
+        /** @brief 检查 relay 无法使用的非空读取上限。 */
+        [[nodiscard]] auto HasInvalidRelayReadLimit() const noexcept -> bool
+        {
+            return RelayReadLimit && *RelayReadLimit < 2U;
+        }
     };
 
     /**
@@ -124,12 +135,14 @@ namespace Prism::Contract
         Prism::AccountId AccountId{};
         Prism::Account::AccountLease AccountLease{};
         bool ProtocolAuthenticated{false};
-        /// 上游拨号完成后的协议应答回调；输入会话状态，返回应答写入状态。
-        /** @brief 拨号后只调用一次的协议回复；按值借用失败事实，完整返回回复 I/O 失败。
-         * @details 输入保留拨号 Code/Native，Runtime 仍拥有其首因；输出只表示回复操作结果。
-         *          callback 持有自身传输 owner 至 await 完成，沿传输 executor 取消、半关闭和最终关闭。
+        /// 接入流的延迟协议应答回调；输入入站传输和会话状态，返回应答写入状态。
+        /** @brief 至多调用一次的协议回复；按值接收共享传输与失败事实，返回完整回复 I/O 失败。
+         * @details 输入为 Pad 装饰前的入站传输，并保留失败的 Code/Native；Runtime 仍拥有首因。
+         *          回复期间持有传输并沿其 executor 处理 I/O 和取消；不改变半关闭约定。
+         *          Session 负责最终关闭，协议失败处理可按既有约定提前关闭。
          */
-        std::function<Net::awaitable<Prism::Fault::Failure>(Prism::Fault::Failure)> PostDial{};
+        std::function<Net::awaitable<Prism::Fault::Failure>(
+            Prism::SharedTransmission, Prism::Fault::Failure)> PostDial{};
 
         [[nodiscard]] auto IsStream() const noexcept -> bool
         {
@@ -228,6 +241,11 @@ namespace Prism::Contract
             return {Prism::Fault::Code::AuthFailed};
         else if (Plane.AccountLease && Plane.AccountLease.AccountId() != Plane.AccountId)
             return {Prism::Fault::Code::AuthFailed};
+        else if (Plane.IsStream())
+        {
+            if (Plane.Stream()->HasInvalidRelayReadLimit())
+                return {Prism::Fault::Code::InvalidArgument};
+        }
         else if (const auto* Datagram = Plane.Datagram(); Datagram && !Datagram->Session)
             return {Prism::Fault::Code::NotSupported};
         else if (const auto* Mux = Plane.Mux(); Mux && !Mux->Session)
@@ -240,8 +258,7 @@ namespace Prism::Contract
      * @param Error 协议状态机产生的 code；不携带也不伪造 Native cause。
      * @return 领域码保持 Fault 映射，Native 为空。
      */
-    [[nodiscard]] inline auto FailureFromProtocolError(Prism::Error Error) noexcept
-        -> Prism::Fault::Failure
+    [[nodiscard]] inline auto FailureFromProtocolError(Prism::Error Error) noexcept -> Prism::Fault::Failure
     {
         return {Prism::Fault::ToCode(Prism::make_error_code(Error))};
     }

@@ -38,7 +38,8 @@ TEST(Task9Contract, TuicPacketGoldenVectorRemainsStable)
 {
     const Prism::Tuic::Message Packet{
         Prism::Tuic::CmdPacket, 7, 9, 1, 0, 2,
-        Prism::Tuic::Address{Prism::Tuic::AddressType::Domain, "example.com", 443}, "ok"};
+        Prism::Tuic::Address{Prism::Tuic::AddressType::Domain, "example.com", 443},
+        Prism::Tuic::DatagramPayload{'o', 'k'}};
 
     const std::vector<std::uint8_t> Expected{
         0x05, 0x02, 0x00, 0x07, 0x00, 0x09, 0x01, 0x00, 0x00, 0x02,

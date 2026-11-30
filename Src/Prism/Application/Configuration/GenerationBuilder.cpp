@@ -1,6 +1,7 @@
 /** @file GenerationBuilder.cpp @brief Prism 配置 generation 构造实现。 */
 #include <Prism/Application/Configuration/GenerationBuilder.hpp>
 #include <Prism/Application/Configuration/Detail/Secrets.hpp>
+#include <Prism/Foundation/Utility/WorkerCount.hpp>
 
 #include <memory>
 #include <utility>
@@ -83,6 +84,8 @@ namespace Prism::Application::Configuration
         auto UniqueSecrets = std::move(Request.Prepared).TakeResolvedSecrets();
         std::shared_ptr<const ResolvedSecrets> SecretStore{std::move(UniqueSecrets)};
         auto Configuration = std::move(Request.Prepared).TakeConfiguration();
+        Configuration.Runtime.WorkerCount = static_cast<std::uint32_t>(
+            Prism::Foundation::ResolveWorkerCount(Configuration.Runtime.WorkerCount));
         return SharedConfigurationGeneration(new ConfigurationGeneration(
             ConfigurationGenerationData{
                 Request.Generation,

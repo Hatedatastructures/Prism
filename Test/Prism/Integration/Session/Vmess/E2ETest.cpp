@@ -16,6 +16,7 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <array>
@@ -28,6 +29,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
+#include <vector>
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -331,6 +334,225 @@ namespace
         co_await FinishVmessTcpFlow(Flow.Echo, Flow.Listener, FirstFailure);
     }
 
+    inline constexpr std::size_t VmessLargePayloadSize{65537};
+    auto MakeVmessLargePayload() -> std::vector<std::byte>
+    {
+        std::vector<std::byte> Payload(VmessLargePayloadSize);
+        for (std::size_t Index = 0; Index < Payload.size(); ++Index)
+        {
+            Payload[Index] = static_cast<std::byte>((Index % 251U) + 1U);
+        }
+        return Payload;
+    }
+    struct VmessLargeIoOutcome final
+    {
+        Fault::Failure Failure{};
+        std::size_t Bytes{0};
+        bool ShutdownDelivered{false};
+    };
+
+    auto WriteVmessLargePayload(
+        const std::shared_ptr<Vmess::Conn<>> &Proxy,
+        const std::span<const std::byte> Payload) -> Net::awaitable<VmessLargeIoOutcome>
+    {
+        const auto Write = co_await Proxy->WriteExact(Payload);
+        if (Write.Bytes > Payload.size())
+        {
+            (void)Proxy->Close();
+            co_return VmessLargeIoOutcome{Fault::Failure{Fault::Code::InvalidArgument, Write.Failure.Native},
+                Write.Bytes, false};
+        }
+        if (Write.Failure.Failed())
+        {
+            (void)Proxy->Close();
+            co_return VmessLargeIoOutcome{Write.Failure, Write.Bytes, false};
+        }
+        if (Write.Bytes != Payload.size())
+        {
+            (void)Proxy->Close();
+            co_return VmessLargeIoOutcome{Fault::Failure{Fault::Code::IoError}, Write.Bytes, false};
+        }
+        const auto Shutdown = co_await Proxy->WriteShutdown();
+        if (!Shutdown)
+        {
+            (void)Proxy->Close();
+            co_return VmessLargeIoOutcome{Shutdown.error(), Write.Bytes, false};
+        }
+        co_return VmessLargeIoOutcome{Fault::Failure{}, Write.Bytes, true};
+    }
+
+    auto ReadVmessLargePayload(
+        const std::shared_ptr<Vmess::Conn<>> &Proxy,
+        const std::span<std::byte> Output) -> Net::awaitable<VmessLargeIoOutcome>
+    {
+        std::size_t Received = 0;
+        while (Received < Output.size())
+        {
+            const auto Read = co_await Proxy->ReadSome(Output.subspan(Received));
+            const auto Remaining = Output.size() - Received;
+            if (Read.Bytes > Remaining)
+            {
+                (void)Proxy->Close();
+                co_return VmessLargeIoOutcome{Fault::Failure{Fault::Code::InvalidArgument, Read.Failure.Native},
+                    Received, false};
+            }
+            Received += Read.Bytes;
+            if (Read.Failure.Failed())
+            {
+                if (Received == Output.size() && Read.Failure.Code == Fault::Code::Eof)
+                {
+                    co_return VmessLargeIoOutcome{Fault::Failure{}, Received, false};
+                }
+                (void)Proxy->Close();
+                co_return VmessLargeIoOutcome{Read.Failure, Received, false};
+            }
+            if (Read.Bytes == 0U)
+            {
+                (void)Proxy->Close();
+                co_return VmessLargeIoOutcome{Fault::Failure{Fault::Code::Eof}, Received, false};
+            }
+        }
+        co_return VmessLargeIoOutcome{Fault::Failure{}, Received, false};
+    }
+
+    struct VmessLargePayloadResult final
+    {
+        Fault::Failure Failure{};
+        std::vector<std::byte> Sent;
+        std::vector<std::byte> Received;
+        bool SameExecutor{}, ShutdownDelivered{}, CleanEof{}, Closed{}, Drained{};
+    };
+
+    struct VmessLargePayloadFlow final
+    {
+        Net::io_context &Ioc;
+        Runtime::TcpListener &Listener;
+        VmessTcpEchoOwner &Echo;
+        VmessLargePayloadResult &Result;
+    };
+
+    auto CloseAndDrainVmessLargePayload(const std::shared_ptr<Vmess::Conn<>> &Proxy,
+        VmessLargePayloadResult &Result, std::exception_ptr &FirstFailure)
+        -> Net::awaitable<void>
+    {
+        try
+        {
+            if (!Proxy)
+            {
+                co_return;
+            }
+            const auto Closed = Proxy->Close();
+            Result.Closed = static_cast<bool>(Closed);
+            if (!Closed && Result.Failure.Succeeded())
+            {
+                Result.Failure = Closed.error();
+            }
+            if (Closed)
+            {
+                const auto Dispatched = co_await Proxy->AwaitCloseDispatch();
+                if (!Dispatched && Result.Failure.Succeeded())
+                    Result.Failure = Dispatched.error();
+            }
+            const auto Activity = Proxy->Activity();
+            if (!Activity)
+            {
+                co_return;
+            }
+            const auto Drained = co_await Activity->Drain();
+            Result.Drained = static_cast<bool>(Drained);
+            if (!Drained && Result.Failure.Succeeded())
+            {
+                Result.Failure = Drained.error();
+            }
+        }
+        catch (...)
+        {
+            if (!FirstFailure)
+            {
+                FirstFailure = std::current_exception();
+            }
+        }
+    }
+
+    /** @brief 在同一 executor 上并发收发 65537 字节，并验证半关闭、关闭和 drain。 */
+    auto RunVmessLargePayloadFlow(VmessLargePayloadFlow Flow) -> Net::awaitable<void>
+    {
+        std::exception_ptr FirstFailure;
+        std::shared_ptr<Vmess::Conn<>> Proxy;
+        try
+        {
+            if (co_await StartVmessListener(Flow.Listener))
+            {
+                auto Raw = co_await DialVmessListener(Flow.Ioc, Flow.Listener);
+                if (Raw)
+                {
+                    const auto Target = Vmess::Address{
+                        Vmess::AddressType::Domain, "example.com", 80};
+                    auto ProtocolConnect = co_await Vmess::Connect(
+                        Vmess::ConnectParameters{
+                            std::move(*Raw), Vmess::ClientConfig{TestUuid()}, Target,
+                            Vmess::Command::Tcp});
+                    if (!ProtocolConnect)
+                    {
+                        Flow.Result.Failure = ProtocolConnect.error();
+                    }
+                    else if (!*ProtocolConnect)
+                    {
+                        Flow.Result.Failure = {Fault::Code::InvalidArgument};
+                    }
+                    else
+                    {
+                        Proxy = std::move(*ProtocolConnect);
+                    }
+                    if (Proxy)
+                    {
+                        Flow.Result.Received.resize(Flow.Result.Sent.size());
+                        const auto CurrentExecutor = co_await Net::this_coro::executor;
+                        Flow.Result.SameExecutor =
+                            CurrentExecutor == Proxy->Executor();
+                        using Net::experimental::awaitable_operators::operator&&;
+                        auto [Write, Read] = co_await (
+                            WriteVmessLargePayload(Proxy, Flow.Result.Sent) &&
+                            ReadVmessLargePayload(Proxy, Flow.Result.Received));
+                        Flow.Result.ShutdownDelivered = Write.ShutdownDelivered;
+                        if (Write.Failure.Failed())
+                        {
+                            Flow.Result.Failure = Write.Failure;
+                        }
+                        else if (Read.Failure.Failed())
+                        {
+                            Flow.Result.Failure = Read.Failure;
+                        }
+                        else if (Read.Bytes != Flow.Result.Received.size())
+                        {
+                            Flow.Result.Failure = {Fault::Code::Eof};
+                        }
+                        else
+                        {
+                            std::array<std::byte, 8> Tail{};
+                            std::error_code TailError;
+                            const auto TailCount =
+                                co_await Prism::Testing::TailReadGuarded(Proxy, Tail, TailError);
+                            Flow.Result.CleanEof =
+                                TailCount == 0 &&
+                                Prism::Fault::ToCode(TailError) == Fault::Code::Eof;
+                        }
+                    }
+                }
+                else
+                {
+                    Flow.Result.Failure = Raw.error();
+                }
+            }
+        }
+        catch (...)
+        {
+            FirstFailure = std::current_exception();
+        }
+        co_await CloseAndDrainVmessLargePayload(Proxy, Flow.Result, FirstFailure);
+        co_await FinishVmessTcpFlow(Flow.Echo, Flow.Listener, FirstFailure);
+    }
+
     struct VmessIdleFlow final
     {
         Net::io_context &Ioc;
@@ -514,6 +736,41 @@ namespace
         RunCoro(ioc, RunVmessHalfCloseFlow(
             VmessHalfCloseFlow{ioc, listen, Echo, clean_eof}));
         EXPECT_TRUE(clean_eof);
+        EXPECT_FALSE(*Echo.Failure);
+    }
+
+    TEST(TcpListener, VmessTcpLargePayloadHalfCloseDrain)
+    {
+        Net::io_context ioc;
+        auto Echo = StartVmessTcpEcho(ioc);
+        const auto EchoPort = Echo.Acceptor->local_endpoint().port();
+        auto StateObj = std::make_shared<vmess_chain_state>(
+            vmess_chain_state{ioc.get_executor(), EchoPort});
+
+        Runtime::TcpListener Listen(
+            Runtime::TcpListener::Options{
+            .Executor = ioc.get_executor(),
+            .Factory = VmessSessionFactory{
+                StateObj, Vmess::ServerConfig{TestUuid()}},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
+                Prism::GenerationId{5})});
+
+        VmessLargePayloadResult Result;
+        const auto Expected = MakeVmessLargePayload();
+        Result.Sent = Expected;
+        RunCoro(ioc, RunVmessLargePayloadFlow(
+            VmessLargePayloadFlow{ioc, Listen, Echo, Result}));
+
+        EXPECT_TRUE(Result.Failure.Succeeded())
+            << Prism::Fault::Describe(Result.Failure.Code);
+        EXPECT_TRUE(Result.SameExecutor);
+        EXPECT_TRUE(Result.ShutdownDelivered);
+        EXPECT_TRUE(Result.CleanEof);
+        EXPECT_TRUE(Result.Closed);
+        EXPECT_TRUE(Result.Drained);
+        EXPECT_EQ(Result.Sent.size(), VmessLargePayloadSize);
+        EXPECT_EQ(Result.Received.size(), VmessLargePayloadSize);
+        EXPECT_TRUE(Result.Received == Expected);
         EXPECT_FALSE(*Echo.Failure);
     }
 

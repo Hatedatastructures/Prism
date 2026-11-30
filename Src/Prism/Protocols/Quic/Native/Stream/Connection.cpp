@@ -5,6 +5,13 @@
  *          callback；QUIC socket pump 由 transport owner 管理。
  */
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
+#include <Prism/Protocols/Quic/Native/Stream/Detail/Admission.hpp>
+
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <boost/system/system_error.hpp>
+
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -12,6 +19,7 @@
 #include <exception>
 #include <expected>
 #include <memory>
+#include <new>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -19,19 +27,46 @@
 
 namespace Prism::Quic::Detail
 {
+    constexpr std::size_t ReceiveBatchBytes = 64U * 1024U;
+
+    /** @brief 判断新 packet 是否不能继续追加到当前接收批次。 */
+    [[nodiscard]] static auto ShouldStartReceiveBatch(const StreamState& State, const std::size_t PacketBytes)
+        -> bool
+    {
+        if (State.Received.empty())
+            return true;
+        const auto CurrentBytes = State.Received.back().size();
+        return CurrentBytes >= ReceiveBatchBytes || PacketBytes > ReceiveBatchBytes - CurrentBytes;
+    }
+
+    /** @brief 优先返回对端发送的写入失败原因。 */
+    [[nodiscard]] static auto StreamClosedWriteFailure(const StreamState& State) -> std::error_code
+    {
+        if (State.PeerWriteFailure)
+            return State.PeerWriteFailure;
+        return ToStdError(Prism::Error::BrokenPipe);
+    }
+
+    /** @brief 判断当前 stream 写入是否同时受连接或 stream credit 限制。 */
+    [[nodiscard]] static auto HasExhaustedStreamFlowCredit(ngtcp2_conn* Connection,
+        const std::int64_t StreamId) noexcept -> bool
+    {
+        return ngtcp2_conn_get_max_data_left2(Connection) == 0U ||
+            ngtcp2_conn_get_max_stream_data_left2(Connection, StreamId) == 0U;
+    }
+
     /** @brief 写预约退栈时保留未确认字节，仅在 ACK 或真实流关闭后释放。 */
     class StreamDataSubmission final
     {
     public:
-        StreamDataSubmission(
-            std::shared_ptr<StreamState> StateValue,
+        StreamDataSubmission(std::shared_ptr<StreamState> StateValue,
             std::shared_ptr<SentStreamData> DataValue)
             : State_(std::move(StateValue)), Data_(std::move(DataValue))
         {
         }
 
-        StreamDataSubmission(const StreamDataSubmission &) = delete;
-        auto operator=(const StreamDataSubmission &) -> StreamDataSubmission & = delete;
+        StreamDataSubmission(const StreamDataSubmission&) = delete;
+        auto operator=(const StreamDataSubmission&) -> StreamDataSubmission& = delete;
 
         ~StreamDataSubmission() noexcept
         {
@@ -47,13 +82,90 @@ namespace Prism::Quic::Detail
         std::shared_ptr<SentStreamData> Data_;
     };
 
-    auto NativeConnection::WriteStream(
-        const std::int64_t StreamId,
-        std::vector<std::byte> Data,
-        std::error_code &ErrorCode) -> Net::awaitable<std::size_t>
+    /** @brief 将单次 stream 提交拆成有界重试循环和可独立审查的等待/编码步骤。 */
+    struct StreamWriteOperation final
+    {
+    public:
+        static auto Run(NativeConnection& Owner, std::shared_ptr<StreamState> State,
+            std::vector<std::byte> Data) -> Net::awaitable<StreamWriteResult>;
+
+    private:
+        struct Context final
+        {
+            NativeConnection& Owner;
+            std::shared_ptr<StreamState> State;
+            std::shared_ptr<SentStreamData> Data;
+        };
+
+        struct Attempt final
+        {
+            std::size_t Accepted{0};
+            bool WriteMore{false};
+            bool QueuedPacket{false};
+            bool CreditBlocked{false};
+            bool RetryAfterDelay{false};
+            std::error_code Error;
+        };
+
+        [[nodiscard]] static auto WaitForAdmission(Context& Write, Net::cancellation_state Cancellation)
+            -> Net::awaitable<std::error_code>;
+        [[nodiscard]] static auto WaitForCredit(Context& Write, Net::cancellation_state Cancellation)
+            -> Net::awaitable<std::error_code>;
+        [[nodiscard]] static auto WaitForRetry(Context& Write, Net::cancellation_state Cancellation)
+            -> Net::awaitable<std::error_code>;
+        [[nodiscard]] static auto TryWrite(Context& Write, Net::cancellation_state Cancellation,
+            std::size_t Offset) -> Attempt;
+        [[nodiscard]] static auto Finish(Context& Write, StreamWriteResult Result)
+            -> Net::awaitable<StreamWriteResult>;
+    };
+
+    auto NativeConnection::WriteStream(const std::int64_t StreamId, std::vector<std::byte> Data,
+        std::error_code& ErrorCode) -> Net::awaitable<std::size_t>
     {
         const auto Self = shared_from_this();
-        (void)Self;
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        OperationReservation Activity{Self};
+        if (!Activity)
+        {
+            ErrorCode = ToStdError(Prism::Error::BrokenPipe);
+            co_return 0;
+        }
+        const auto Current = co_await Net::this_coro::executor;
+        if (Current != Executor_)
+        {
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+            {
+                ErrorCode = ToStdError(Prism::Error::Canceled);
+                co_return 0;
+            }
+            try
+            {
+                co_return co_await Net::co_spawn(Executor_,
+                    Self->WriteStream(StreamId, std::move(Data), ErrorCode), Net::use_awaitable);
+            }
+            catch (const boost::system::system_error& Error)
+            {
+                ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
+                    ? ToStdError(Prism::Error::Canceled)
+                    : static_cast<std::error_code>(Error.code());
+            }
+            catch (const std::system_error& Error)
+            {
+                ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
+                    ? ToStdError(Prism::Error::Canceled)
+                    : Error.code();
+            }
+            catch (const std::bad_alloc&)
+            {
+                ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+            }
+            catch (...)
+            {
+                ErrorCode = ToStdError(Prism::Error::IoError);
+            }
+            co_return 0;
+        }
         ErrorCode.clear();
         const auto StreamIterator = Streams_.find(StreamId);
         if (StreamIterator == Streams_.end() || !StreamIterator->second)
@@ -77,160 +189,257 @@ namespace Prism::Quic::Detail
             co_return 0;
         }
 
-        boost::system::error_code PermitError;
-        co_await WritePermit_.async_receive(Net::redirect_error(Net::use_awaitable, PermitError));
-        if (PermitError)
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
         {
-            ErrorCode = ToStdError(PermitError);
+            ErrorCode = ToStdError(Prism::Error::Canceled);
             co_return 0;
         }
-        WritePermitRelease Permit{WritePermit_};
-        if (Closed_ || !Conn_ || State->Closed || State->PeerStopSending || State->LocalWriteClosed)
-        {
-            if (State->PeerWriteFailure)
-            {
-                ErrorCode = State->PeerWriteFailure;
-            }
-            else
-            {
-                ErrorCode = ToStdError(Prism::Error::BrokenPipe);
-            }
-            co_return 0;
-        }
-
-        const auto Result = co_await WriteStreamPackets(State, std::move(Data));
+        const auto Result = co_await StreamWriteOperation::Run(*this, State, std::move(Data));
         ErrorCode = Result.Error;
         co_return Result.Bytes;
     }
 
-    auto NativeConnection::WriteStreamPackets(
-        std::shared_ptr<StreamState> State,
+    /** @brief 持有尚未确认的 stream 字节，直到提交完成并收到 ACK。 */
+    [[nodiscard]] static auto RetainStreamData(const std::shared_ptr<StreamState>& State,
+        std::vector<std::byte> Data) -> std::shared_ptr<SentStreamData>
+    {
+        auto Retained = std::make_shared<SentStreamData>();
+        Retained->Bytes = std::move(Data);
+        Retained->BeginOffset = State->SentOffset;
+        Retained->EndOffset = State->SentOffset;
+        State->SentBuffers.push_back(Retained);
+        return Retained;
+    }
+
+    auto StreamWriteOperation::WaitForAdmission(Context& Write, const Net::cancellation_state Cancellation)
+        -> Net::awaitable<std::error_code>
+    {
+        const auto SpaceError = co_await Write.Owner.WaitForOutboundSpace(Write.State, Cancellation.slot());
+        if (SpaceError || Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
+            Write.State->PeerStopSending)
+        {
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+                co_return ToStdError(Prism::Error::Canceled);
+            if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
+                Write.State->PeerStopSending)
+                co_return StreamClosedWriteFailure(*Write.State);
+            co_return static_cast<std::error_code>(SpaceError);
+        }
+        const auto PermitError = co_await Write.Owner.WaitForWritePermit(Cancellation.slot());
+        if (!PermitError)
+            co_return std::error_code{};
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            co_return ToStdError(Prism::Error::Canceled);
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed || Write.State->PeerStopSending)
+            co_return StreamClosedWriteFailure(*Write.State);
+        co_return static_cast<std::error_code>(PermitError);
+    }
+
+    auto StreamWriteOperation::WaitForCredit(Context& Write, const Net::cancellation_state Cancellation)
+        -> Net::awaitable<std::error_code>
+    {
+        boost::system::error_code FlowError;
+        if (ngtcp2_conn_get_max_data_left2(Write.Owner.Conn_) == 0U)
+        {
+            NativeConnection::WaiterReservation FlowWaiter{Write.Owner.PendingFlowWaiters_};
+            co_await Write.Owner.FlowNotify_.async_receive(Net::bind_cancellation_slot(Cancellation.slot(),
+                Net::redirect_error(Net::use_awaitable, FlowError)));
+        }
+        else
+        {
+            NativeConnection::WaiterReservation FlowWaiter{Write.State->PendingFlowWaiters};
+            co_await Write.State->FlowNotify.async_receive(Net::bind_cancellation_slot(Cancellation.slot(),
+                Net::redirect_error(Net::use_awaitable, FlowError)));
+        }
+        if (Cancellation.cancelled() != Net::cancellation_type::none ||
+            FlowError == Net::error::operation_aborted)
+            co_return ToStdError(Prism::Error::Canceled);
+        if (FlowError || Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
+            Write.State->PeerStopSending)
+            co_return StreamClosedWriteFailure(*Write.State);
+        co_return std::error_code{};
+    }
+
+    auto StreamWriteOperation::WaitForRetry(Context& Write, const Net::cancellation_state Cancellation)
+        -> Net::awaitable<std::error_code>
+    {
+        NativeConnection::WaiterReservation ProgressWaiter{Write.Owner.PendingWriteProgressWaiters_};
+        boost::system::error_code ProgressError;
+        co_await Write.Owner.WriteProgressNotify_.async_receive(Net::bind_cancellation_slot(
+            Cancellation.slot(), Net::redirect_error(Net::use_awaitable, ProgressError)));
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            co_return ToStdError(Prism::Error::Canceled);
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed || Write.State->PeerStopSending)
+            co_return StreamClosedWriteFailure(*Write.State);
+        co_return static_cast<std::error_code>(ProgressError);
+    }
+
+    auto StreamWriteOperation::TryWrite(Context& Write, const Net::cancellation_state Cancellation,
+        const std::size_t Offset) -> Attempt
+    {
+        Attempt Result;
+        NativeConnection::WritePermitRelease Permit{Write.Owner.WritePermit_};
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+        {
+            Result.Error = ToStdError(Prism::Error::Canceled);
+            return Result;
+        }
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
+            Write.State->PeerStopSending || Write.State->LocalWriteClosed)
+        {
+            Result.Error = StreamClosedWriteFailure(*Write.State);
+            return Result;
+        }
+        NativeConnection::OutboundReservation Reservation{Write.Owner, false};
+        auto& Packet = Reservation.Packet();
+        ngtcp2_path_storage PathStorage{};
+        const auto Local = Write.Owner.LocalEndpoint();
+        auto* Path = NativeConnection::MakePath(PathStorage, Local, Write.Owner.Peer_);
+        ngtcp2_pkt_info PacketInfo{};
+        ngtcp2_ssize Accepted = -1;
+        ngtcp2_vec Vector{reinterpret_cast<std::uint8_t*>(Write.Data->Bytes.data() + Offset),
+            Write.Data->Bytes.size() - Offset};
+        const auto PacketLength = ngtcp2_conn_writev_stream(Write.Owner.Conn_, Path, &PacketInfo,
+            reinterpret_cast<std::uint8_t*>(Packet.Data.data()), Packet.Data.size(), &Accepted,
+            NGTCP2_STREAM_DATA_FLAG_NONE, Write.State->Id, &Vector, 1, Now());
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_)
+        {
+            Write.Owner.CloseOnExecutor();
+            Result.Error = StreamClosedWriteFailure(*Write.State);
+            return Result;
+        }
+        if (Write.Owner.RandomFailed_)
+        {
+            Result.Error = ToStdError(Prism::Error::IoError);
+            Write.Owner.FailOutbound(Result.Error);
+            return Result;
+        }
+        if (PacketLength == NGTCP2_ERR_WRITE_MORE)
+        {
+            if (Accepted <= 0 || static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - Offset)
+            {
+                Result.Error = ToStdError(Prism::Error::IoError);
+                return Result;
+            }
+            Result.Accepted = static_cast<std::size_t>(Accepted);
+            Result.WriteMore = true;
+            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
+            Write.Data->EndOffset = Write.State->SentOffset;
+            return Result;
+        }
+        if (PacketLength == NGTCP2_ERR_STREAM_DATA_BLOCKED)
+        {
+            Result.CreditBlocked = true;
+            return Result;
+        }
+        if (PacketLength < 0)
+        {
+            Result.Error =
+                std::error_code{static_cast<int>(PacketLength), Prism::Quic::Detail::NgTcp2ErrorCategory()};
+            if (ngtcp2_err_is_fatal(static_cast<int>(PacketLength)))
+                Write.Owner.FailOutbound(Result.Error);
+            return Result;
+        }
+        if (Accepted > 0)
+        {
+            if (static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - Offset)
+            {
+                Result.Error = ToStdError(Prism::Error::IoError);
+                return Result;
+            }
+            Result.Accepted = static_cast<std::size_t>(Accepted);
+            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
+            Write.Data->EndOffset = Write.State->SentOffset;
+        }
+        if (PacketLength > 0)
+        {
+            if (const auto Queued = Reservation.Queue(static_cast<std::size_t>(PacketLength), *Path); !Queued)
+            {
+                Write.Owner.RecordBoundedFailure(Queued.error());
+                Result.Error = ToStdError(Prism::Error::IoError);
+                Write.Owner.FailOutbound(Result.Error);
+                return Result;
+            }
+            Result.QueuedPacket = true;
+            if (Write.Owner.Closed_ || !Write.Owner.Conn_)
+            {
+                Result.Error = ToStdError(Prism::Error::BrokenPipe);
+                return Result;
+            }
+        }
+        const bool NoStreamProgress = Accepted <= 0;
+        Result.CreditBlocked =
+            NoStreamProgress && HasExhaustedStreamFlowCredit(Write.Owner.Conn_, Write.State->Id);
+        Result.RetryAfterDelay = !Result.CreditBlocked && (PacketLength == 0 || Accepted <= 0);
+        return Result;
+    }
+
+    auto StreamWriteOperation::Finish(Context& Write, const StreamWriteResult Result)
+        -> Net::awaitable<StreamWriteResult>
+    {
+        if (Write.Owner.Conn_)
+        {
+            ngtcp2_conn_update_pkt_tx_time(Write.Owner.Conn_, Now());
+            Write.Owner.RefreshPumpTimer();
+        }
+        // ngtcp2 已接管保留数据，后续 UDP completion 由连接级 send loop 推进。
+        // Write 等待内核排空会把每个 stream 写入变成一次串行往返；最终失败由连接关闭、
+        // 后续写和 close drain 交付。
+        co_return Result;
+    }
+
+    auto StreamWriteOperation::Run(NativeConnection& Owner, std::shared_ptr<StreamState> State,
         std::vector<std::byte> Data) -> Net::awaitable<StreamWriteResult>
     {
-        auto RetainedData = std::make_shared<SentStreamData>();
-        RetainedData->Bytes = std::move(Data);
-        RetainedData->BeginOffset = State->SentOffset;
-        RetainedData->EndOffset = State->SentOffset;
-        State->SentBuffers.push_back(RetainedData);
-        StreamDataSubmission Submission{State, RetainedData};
-
-        std::size_t Offset = 0;
-        std::size_t RetryCount = 0;
-        Net::steady_timer RetryTimer(Executor_);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        Context Write{Owner, State, RetainStreamData(State, std::move(Data))};
+        StreamDataSubmission Submission{Write.State, Write.Data};
+        std::size_t Offset = 0, RetryCount = 0;
         std::error_code ErrorCode;
-        while (Offset < RetainedData->Bytes.size() && !Closed_ && Conn_ && !State->Closed &&
-               !State->PeerStopSending)
+        while (Offset < Write.Data->Bytes.size() && !Owner.Closed_ && Owner.Conn_ && !Write.State->Closed &&
+            !Write.State->PeerStopSending)
         {
-            std::array<std::byte, MaxTxPacketBytes> Packet{};
-            ngtcp2_path_storage PathStorage{};
-            auto Local = Socket_->local_endpoint();
-            auto *Path = MakePath(PathStorage, Local, Peer_);
-            ngtcp2_pkt_info PacketInfo{};
-            ngtcp2_ssize Accepted = -1;
-            ngtcp2_vec Vector{
-                reinterpret_cast<std::uint8_t *>(RetainedData->Bytes.data() + Offset),
-                RetainedData->Bytes.size() - Offset};
-            const auto PacketLength = ngtcp2_conn_writev_stream(
-                Conn_, Path, &PacketInfo, reinterpret_cast<std::uint8_t *>(Packet.data()), Packet.size(),
-                &Accepted, NGTCP2_STREAM_DATA_FLAG_NONE, State->Id, &Vector, 1, Now());
-            if (RandomFailed_)
-            {
-                ErrorCode = ToStdError(Prism::Error::IoError);
+            ErrorCode = co_await WaitForAdmission(Write, Cancellation);
+            if (ErrorCode)
                 break;
-            }
-            if (PacketLength == NGTCP2_ERR_WRITE_MORE)
+            const auto AttemptResult = TryWrite(Write, Cancellation, Offset);
+            if (AttemptResult.WriteMore)
             {
-                if (Accepted <= 0 ||
-                    static_cast<std::size_t>(Accepted) > RetainedData->Bytes.size() - Offset)
-                {
-                    ErrorCode = ToStdError(Prism::Error::IoError);
-                    break;
-                }
-                Offset += static_cast<std::size_t>(Accepted);
-                State->SentOffset += static_cast<std::uint64_t>(Accepted);
-                RetainedData->EndOffset = State->SentOffset;
+                Offset += AttemptResult.Accepted;
                 continue;
             }
-            if (PacketLength == NGTCP2_ERR_STREAM_DATA_BLOCKED)
+            if (AttemptResult.Error)
             {
-                boost::system::error_code FlowError;
-                co_await FlowNotify_.async_receive(Net::redirect_error(Net::use_awaitable, FlowError));
-                if (FlowError || Closed_ || !Conn_ || State->Closed ||
-                    State->PeerStopSending)
-                {
-                    if (State->PeerWriteFailure)
-                    {
-                        ErrorCode = State->PeerWriteFailure;
-                    }
-                    else
-                    {
-                        ErrorCode = ToStdError(Prism::Error::BrokenPipe);
-                    }
-                    break;
-                }
-                continue;
-            }
-            if (PacketLength < 0)
-            {
-                ErrorCode = ToStdError(Prism::Error::IoError);
+                ErrorCode = AttemptResult.Error;
                 break;
             }
-            if (Accepted > 0)
-            {
-                if (static_cast<std::size_t>(Accepted) > RetainedData->Bytes.size() - Offset)
-                {
-                    ErrorCode = ToStdError(Prism::Error::IoError);
-                    break;
-                }
-                Offset += static_cast<std::size_t>(Accepted);
-                State->SentOffset += static_cast<std::uint64_t>(Accepted);
-                RetainedData->EndOffset = State->SentOffset;
-            }
-            if (PacketLength > 0)
-            {
+            Owner.RefreshPumpTimer();
+            Offset += AttemptResult.Accepted;
+            if (AttemptResult.QueuedPacket)
                 RetryCount = 0;
-                QueuePacket(Packet.data(), static_cast<std::size_t>(PacketLength), Peer_);
+            if (AttemptResult.CreditBlocked)
+            {
+                ErrorCode = co_await WaitForCredit(Write, Cancellation);
+                if (ErrorCode)
+                    break;
+                continue;
             }
-            if (PacketLength == 0 || Accepted == 0)
+            if (AttemptResult.RetryAfterDelay)
             {
                 if (++RetryCount > 1000)
                 {
                     ErrorCode = ToStdError(Prism::Error::IoError);
                     break;
                 }
-                RetryTimer.expires_after(std::chrono::milliseconds(1));
-                boost::system::error_code TimerError;
-                co_await RetryTimer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
-                if (TimerError || Closed_ || !Conn_ || State->Closed ||
-                    State->PeerStopSending)
-                {
-                    if (State->PeerWriteFailure)
-                    {
-                        ErrorCode = State->PeerWriteFailure;
-                    }
-                    else
-                    {
-                        ErrorCode = ToStdError(Prism::Error::BrokenPipe);
-                    }
+                ErrorCode = co_await WaitForRetry(Write, Cancellation);
+                if (ErrorCode)
                     break;
-                }
             }
         }
-        if (Conn_)
-        {
-            ngtcp2_conn_update_pkt_tx_time(Conn_, Now());
-        }
-        if (!ErrorCode && !co_await WaitForSendDrain())
-        {
-            ErrorCode = ToStdError(Prism::Error::BrokenPipe);
-        }
-        co_return StreamWriteResult{Offset, ErrorCode};
+        co_return co_await Finish(Write, StreamWriteResult{Offset, ErrorCode});
     }
 
-
-    auto NativeConnection::OnStreamReadConsumed(
-        const std::int64_t StreamId,
-        const std::size_t Bytes) -> void
+    auto NativeConnection::OnStreamReadConsumed(const std::int64_t StreamId, const std::size_t Bytes) -> void
     {
         if (Closed_ || !Conn_ || Bytes == 0)
         {
@@ -247,8 +456,7 @@ namespace Prism::Quic::Detail
         QueueFlush();
     }
 
-    auto NativeConnection::OnTerminalStreamReadConsumed(
-        const std::size_t Bytes) -> void
+    auto NativeConnection::OnTerminalStreamReadConsumed(const std::size_t Bytes) -> void
     {
         if (Closed_ || !Conn_ || Bytes == 0)
         {
@@ -258,12 +466,8 @@ namespace Prism::Quic::Detail
         QueueFlush();
     }
 
-
-
-
     auto NativeConnection::MakeStream(const std::int64_t StreamId, const bool Incoming,
-                                      const bool Unidirectional)
-        -> std::expected<SharedStreamProvider, Prism::Fault::Failure>
+        const bool Unidirectional) -> std::expected<SharedStreamProvider, Prism::Fault::Failure>
     {
         auto State = std::make_shared<StreamState>(Executor_, StreamId);
         State->PeerInitiated = Incoming;
@@ -292,7 +496,8 @@ namespace Prism::Quic::Detail
             if (OnUnidirectional_)
             {
                 const auto Accepted = OnUnidirectional_(Provider);
-                if (!Accepted) return std::unexpected(Accepted.error());
+                if (!Accepted)
+                    return std::unexpected(Accepted.error());
             }
             else
             {
@@ -305,7 +510,8 @@ namespace Prism::Quic::Detail
             if (OnStream_)
             {
                 const auto Accepted = OnStream_(Provider);
-                if (!Accepted) return std::unexpected(Accepted.error());
+                if (!Accepted)
+                    return std::unexpected(Accepted.error());
             }
             else
             {
@@ -350,38 +556,34 @@ namespace Prism::Quic::Detail
         return 0;
     }
 
-    auto NativeConnection::OnStreamData(
-        const std::int64_t StreamId,
-        const std::uint32_t Flags,
+    auto NativeConnection::OnStreamData(const std::int64_t StreamId, const std::uint32_t Flags,
         const std::span<const std::byte> Data) -> int
     {
         try
         {
-        if (!Streams_.contains(StreamId))
-        {
-            const auto Opened = OnStreamOpen(StreamId);
-            if (Opened != 0) return Opened;
-        }
-        const auto StreamIterator = Streams_.find(StreamId);
-        if (StreamIterator == Streams_.end() || !StreamIterator->second)
-        {
+            if (!Streams_.contains(StreamId))
+            {
+                const auto Opened = OnStreamOpen(StreamId);
+                if (Opened != 0)
+                    return Opened;
+            }
+            const auto StreamIterator = Streams_.find(StreamId);
+            if (StreamIterator == Streams_.end() || !StreamIterator->second)
+            {
+                return 0;
+            }
+            auto& State = StreamIterator->second;
+            if (State->PeerReset)
+            {
+                return 0;
+            }
+            AppendStreamReceiveData(*State, Data);
+            if ((Flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0)
+            {
+                State->PeerFin = true;
+            }
+            (void)State->Notify.try_send(boost::system::error_code{});
             return 0;
-        }
-        auto &State = StreamIterator->second;
-        if (State->PeerReset)
-        {
-            return 0;
-        }
-        if (!Data.empty())
-        {
-            State->Received.emplace_back(Data.begin(), Data.end());
-        }
-        if ((Flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0)
-        {
-            State->PeerFin = true;
-        }
-        (void)State->Notify.try_send(boost::system::error_code{});
-        return 0;
         }
         catch (...)
         {
@@ -391,9 +593,19 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::OnStreamClose(
-        const std::int64_t StreamId,
-        const std::uint32_t Flags,
+    auto AppendStreamReceiveData(StreamState& State, const std::span<const std::byte> Data) -> void
+    {
+        if (Data.empty())
+            return;
+        if (ShouldStartReceiveBatch(State, Data.size()))
+        {
+            State.Received.emplace_back();
+            State.Received.back().reserve((std::max)(ReceiveBatchBytes, Data.size()));
+        }
+        State.Received.back().insert(State.Received.back().end(), Data.begin(), Data.end());
+    }
+
+    auto NativeConnection::OnStreamClose(const std::int64_t StreamId, const std::uint32_t Flags,
         const std::uint64_t ApplicationErrorCode) -> void
     {
         const auto StreamIterator = Streams_.find(StreamId);
@@ -426,11 +638,13 @@ namespace Prism::Quic::Detail
                 ngtcp2_conn_extend_max_streams_bidi(Conn_, 1);
             }
             State->StreamCreditReturned = true;
-            QueueFlush();
+            FlushPending_ = true;
         }
         (void)State->Notify.try_send(boost::system::error_code{});
+        (void)WakeStreamFlowWaiter(*State);
+        (void)WakeFlowWaiters();
         (void)State->FinAcknowledgedNotify.try_send(boost::system::error_code{});
-        (void)FlowNotify_.try_send(boost::system::error_code{});
+        WakeOutboundWriter();
         Streams_.erase(StreamIterator);
         State->NativeTerminal.store(true, std::memory_order_release);
         if (const auto Activity = State->Activity.lock())
@@ -438,6 +652,5 @@ namespace Prism::Quic::Detail
             Activity->MarkNativeTerminal(State->StreamCloseFailure);
         }
     }
-
 
 } // namespace Prism::Quic::Detail

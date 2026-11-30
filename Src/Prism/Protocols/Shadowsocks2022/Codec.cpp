@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <utility>
 
 namespace Prism::Shadowsocks2022
@@ -149,6 +150,46 @@ namespace Prism::Shadowsocks2022
             return Output;
         }
 
+        [[nodiscard]] auto MakeSeparateAesKey(
+            std::span<const std::uint8_t> Key, bool Encrypt) -> SeparateAesKey
+        {
+            SeparateAesKey Result;
+            if (Key.size() != AeadKeyLen)
+            {
+                return Result;
+            }
+            const auto Ok = Encrypt
+                ? AES_set_encrypt_key(Key.data(), 128, &Result.Rounds)
+                : AES_set_decrypt_key(Key.data(), 128, &Result.Rounds);
+            if (Ok != 0)
+            {
+                return Result;
+            }
+            Result.Valid = true;
+            return Result;
+        }
+
+        [[nodiscard]] auto CryptSeparateCached(
+            const SeparateAesKey& Cached,
+            std::span<const std::uint8_t, SeparateHdrLen> Input, bool Encrypt)
+            -> std::optional<std::array<std::uint8_t, SeparateHdrLen>>
+        {
+            if (!Cached.Valid)
+            {
+                return std::nullopt;
+            }
+            std::array<std::uint8_t, SeparateHdrLen> Output{};
+            if (Encrypt)
+            {
+                AES_encrypt(Input.data(), Output.data(), &Cached.Rounds);
+            }
+            else
+            {
+                AES_decrypt(Input.data(), Output.data(), &Cached.Rounds);
+            }
+            return Output;
+        }
+
         [[nodiscard]] auto UdpSeal(const UdpSealInput& Input) -> std::vector<std::uint8_t>
         {
             constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
@@ -267,11 +308,54 @@ namespace Prism::Shadowsocks2022
             return Error::None;
         }
 
-        [[nodiscard]] auto OpenUdpBody(std::span<const std::uint8_t> SessionKey,
+        [[nodiscard]] auto DecodeSeparateHeaderCached(
+            std::span<const std::uint8_t> SessionKey,
+            const SeparateAesKey* CachedKey,
             std::span<const std::uint8_t> Packet, UdpParseState& State) -> Error
         {
-            const auto Subkey = Prism::Shadowsocks2022::SessionKey(SessionKey,
+            if (CachedKey == nullptr || !CachedKey->Valid)
+            {
+                return DecodeSeparateHeader(SessionKey, Packet, State);
+            }
+            if (SessionKey.size() != AeadKeyLen ||
+                Packet.size() < SeparateHdrLen + 1 + UdpTsLen + 1 + 2 + AeadTagLen)
+                return Error::BadLength;
+            const auto Separate = Packet.first(SeparateHdrLen);
+            const auto SeparatePlain = detail::CryptSeparateCached(*CachedKey,
+                std::span<const std::uint8_t, SeparateHdrLen>(Separate), false);
+            if (!SeparatePlain)
+                return Error::BadAuth;
+            std::memcpy(State.SessionId.data(), SeparatePlain->data(), SessionIdLen);
+            for (std::size_t I = 0; I < PacketIdLen; ++I)
+                State.PacketId = (State.PacketId << 8) | SeparatePlain->at(SessionIdLen + I);
+            std::memcpy(State.Nonce.data(), SeparatePlain->data() + SessionIdLen / 2, SessionIdLen / 2);
+            std::memcpy(State.Nonce.data() + SessionIdLen / 2, SeparatePlain->data() + SessionIdLen,
+                PacketIdLen);
+            return Error::None;
+        }
+
+        [[nodiscard]] auto OpenUdpBody(const UdpParseInput& Input,
+            std::span<const std::uint8_t> Packet, UdpParseState& State) -> Error
+        {
+            // 按会话复用 AEAD 时跳过逐包 BLAKE3 派生与 EVP key schedule；
+            // 密钥身份由调用方的会话缓存一致性保证，nonce 仍逐包显式传入。
+            if (Input.SessionAead)
+            {
+                State.Body.resize(Packet.size() - SeparateHdrLen - AeadTagLen);
+                const auto Opened = Input.SessionAead->Open(Prism::Crypto::OpenInput{
+                    std::span<std::uint8_t>(State.Body),
+                    Packet.subspan(SeparateHdrLen),
+                    std::span<const std::uint8_t>(State.Nonce), {}});
+                if (Opened != Prism::Fault::Code::Success)
+                    return Error::BadAuth;
+                return Error::None;
+            }
+            const auto Subkey = Prism::Shadowsocks2022::SessionKey(Input.SessionKey,
                 std::span<const std::uint8_t>(State.SessionId), AeadKeyLen);
+            if (Input.DerivedSubkey)
+            {
+                *Input.DerivedSubkey = Subkey;
+            }
             auto Body = detail::UdpOpen(
                 detail::UdpOpenInput{Subkey, State.Nonce, Packet.subspan(SeparateHdrLen), {}});
             if (!Body)
@@ -347,6 +431,38 @@ namespace Prism::Shadowsocks2022
         }
     }
 
+    auto ChunkCodec::Context() -> Prism::Crypto::AeadContext*
+    {
+        if (Key_.size() != detail::AesKeyLen)
+        {
+            return nullptr;
+        }
+        if (!Context_)
+        {
+            try
+            {
+                Context_.emplace(Prism::Crypto::AeadCipher::Aes128Gcm, Key_);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return nullptr;
+            }
+        }
+        return &*Context_;
+    }
+
+    auto ChunkCodec::OpenBlock(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out) -> bool
+    {
+        if (Data.size() < AeadTagLen || Out.size() != Data.size() - AeadTagLen ||
+            !detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Data.first(Out.size())}))
+        {
+            return false;
+        }
+        auto* Cipher = Context();
+        return Cipher &&
+            Cipher->Open(Prism::Crypto::OpenInput{Out, Data, Nonce_, {}}) == Prism::Fault::Code::Success;
+    }
+
     [[nodiscard]] auto ChunkCodec::Seal(std::span<const std::uint8_t> Plain) -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Out;
@@ -361,8 +477,8 @@ namespace Prism::Shadowsocks2022
         {
             return std::nullopt;
         }
-        const auto LenPlain = detail::AeadOpen(detail::AeadInput{Key_, Nonce_, Head.first(LenBlockSize)});
-        if (LenPlain.size() != 2)
+        std::array<std::uint8_t, 2> LenPlain{};
+        if (!OpenBlock(Head.first(LenBlockSize), std::span<std::uint8_t>(LenPlain)))
         {
             return std::nullopt;
         }
@@ -395,14 +511,19 @@ namespace Prism::Shadowsocks2022
             Nonce_ = StartNonce;
             return {};
         }
-        if (*Len == 0)
-        {
-            Consumed = LenBlockSize;
-            return {};
-        }
         if (Data.size() < LenBlockSize + *Len + AeadTagLen)
         {
             Nonce_ = StartNonce;
+            return {};
+        }
+        if (*Len == 0)
+        {
+            if (!OpenPayloadTo(Data.subspan(LenBlockSize, AeadTagLen), {}))
+            {
+                Nonce_ = StartNonce;
+                return {};
+            }
+            Consumed = LenBlockSize + AeadTagLen;
             return {};
         }
         auto Body = OpenPayload(Data.subspan(LenBlockSize, *Len + AeadTagLen));
@@ -433,11 +554,6 @@ namespace Prism::Shadowsocks2022
             detail::IncNonce(Nonce_);
         }
         return Out;
-    }
-
-    [[nodiscard]] auto ChunkCodec::Finish() -> std::vector<std::uint8_t>
-    {
-        return Seal({});
     }
 
     [[nodiscard]] auto ParseFixedHeader(std::uint8_t Type, std::uint64_t TimeSec, std::uint16_t VarLen)
@@ -663,10 +779,11 @@ namespace Prism::Shadowsocks2022
             return Error::BadLength;
         }
         detail::UdpParseState State;
-        auto ErrorValue = detail::DecodeSeparateHeader(Input.SessionKey, Input.packet, State);
+        auto ErrorValue = detail::DecodeSeparateHeaderCached(
+            Input.SessionKey, Input.HeaderKey, Input.packet, State);
         if (ErrorValue != Error::None)
             return ErrorValue;
-        ErrorValue = detail::OpenUdpBody(Input.SessionKey, Input.packet, State);
+        ErrorValue = detail::OpenUdpBody(Input, Input.packet, State);
         if (ErrorValue != Error::None)
             return ErrorValue;
         ErrorValue = detail::ValidateUdpBody(Input, State);

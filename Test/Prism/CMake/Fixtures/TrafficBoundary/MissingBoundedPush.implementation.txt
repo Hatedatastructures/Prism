@@ -1,0 +1,4 @@
+auto Push(Prism::Foundation::TrafficEvent Event) -> bool
+{
+    return Queue.Events.push(Event);
+}

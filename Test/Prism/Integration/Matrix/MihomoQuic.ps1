@@ -21,6 +21,7 @@ if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'MihomoTestSupport.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\InvokeInterop.ps1') -LibraryOnly
 
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
@@ -84,38 +85,14 @@ function Resolve-QuicMihomoTemplatePath {
 function Get-FreeLoopbackPort {
     param([int[]]$AvoidPorts = @())
 
-    for ($Attempt = 0; $Attempt -lt 64; $Attempt++) {
-        $Listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback, 0)
-        $Udp = $null
-        try {
-            $Listener.Start()
-            $Port = ([System.Net.IPEndPoint]$Listener.LocalEndpoint).Port
-            if ($Port -in $AvoidPorts) {
-                continue
-            }
-            $UdpEndpoint = [System.Net.IPEndPoint]::new(
-                [System.Net.IPAddress]::Loopback, $Port)
-            $Udp = [System.Net.Sockets.UdpClient]::new($UdpEndpoint)
-            $UdpPort = ([System.Net.IPEndPoint]$Udp.Client.LocalEndPoint).Port
-            if ($UdpPort -ne $Port) {
-                throw 'UDP port probe bound an unexpected local port'
-            }
-            return $UdpPort
+    for ($Attempt = 0; $Attempt -lt 2048; $Attempt++) {
+        $Port = Get-FreeInteropPort
+        if ($Port -notin $AvoidPorts) {
+            return $Port
         }
-        catch {
-            if ($Attempt -eq 63) {
-                throw
-            }
-        }
-        finally {
-            if ($null -ne $Udp) {
-                $Udp.Dispose()
-            }
-            $Listener.Stop()
-        }
+        Release-InteropPortLease -Port $Port
     }
-    throw 'Unable to reserve a loopback TCP/UDP port'
+    throw 'Unable to reserve a leased loopback TCP/UDP port'
 }
 
 function Read-QuicLogDiagnostics {
@@ -278,36 +255,10 @@ if (@($RequiredPorts | Where-Object { $_ -lt 1 }).Count -gt 0 -or
     @($RequiredPorts | Select-Object -Unique).Count -ne $RequiredPorts.Count) {
     throw 'QUIC test listener, proxy, and target ports must be positive and distinct'
 }
-$NextAutoPort = 65535
 function Get-NextLoopbackPort {
     param([int[]]$AvoidPorts = @())
 
-    while ($script:NextAutoPort -ge 1) {
-        $Candidate = $script:NextAutoPort
-        $script:NextAutoPort--
-        if ($Candidate -in $AvoidPorts) {
-            continue
-        }
-        $Listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback, $Candidate)
-        $Udp = $null
-        try {
-            $Listener.Start()
-            $Udp = [System.Net.Sockets.UdpClient]::new(
-                [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, $Candidate))
-            return $Candidate
-        }
-        catch {
-            continue
-        }
-        finally {
-            if ($null -ne $Udp) {
-                $Udp.Dispose()
-            }
-            $Listener.Stop()
-        }
-    }
-    throw 'Unable to reserve a distinct loopback TCP/UDP port for this QUIC case'
+    return Get-FreeLoopbackPort @($AvoidPorts)
 }
 $CaseDirectory = New-UniqueMihomoCaseDirectory $CaseDirectory
 $TargetRoot = Join-Path $CaseDirectory 'target-root'
@@ -1078,6 +1029,15 @@ finally {
                 })) {
             $AllProcessesExited = $false
         }
+    }
+    $LeasedPorts = @($script:InteropPortLeases.Keys)
+    if ($LeasedPorts.Count -gt 0) {
+        [void](Invoke-MihomoCleanupAction $CleanupFailures 'port lease release' {
+            Complete-InteropPortCleanup -Ports $LeasedPorts -TimeoutSeconds 10
+        })
+    }
+    else {
+        Release-InteropPortLeases
     }
     $PrismExited = $null -eq $PrismProcessOwner -or $PrismProcessOwner.Stopped
     $TargetExited = $null -eq $TargetProcessOwner -or $TargetProcessOwner.Stopped

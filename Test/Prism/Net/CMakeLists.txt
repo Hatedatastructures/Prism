@@ -7,6 +7,15 @@ target_sources(DnsDialResolutionTest PRIVATE Dns/ResolverTestSupport.hpp)
 AddPrismTest(Dialer/DialerTest.cpp DialerNgxTest)
 target_include_directories(DialerNgxTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(DialerNgxTest PRIVATE PrismFoundation PrismTransport PrismNet PrismNetworkModel PrismTestSupport)
+AddPrismTest(Dialer/StreamEgressTransferTest.cpp StreamEgressTransferTest)
+target_include_directories(StreamEgressTransferTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(StreamEgressTransferTest PRIVATE PrismFoundation PrismTransport PrismNet PrismNetworkModel PrismTestSupport)
+AddPrismTest(Dialer/SingleCandidateLatencyPerf.cpp DialerLatencyPerf 60 RUN_SERIAL)
+target_link_libraries(DialerLatencyPerf PRIVATE
+    PrismFoundation PrismTransport PrismNet PrismNetworkModel)
+if (WIN32)
+    target_link_libraries(DialerLatencyPerf PRIVATE psapi)
+endif()
 AddPrismTest(Dns/ResolverCacheTest.cpp DnsResolverCacheTest)
 AddPrismTest(Dns/SingleFlightTest.cpp DnsSingleFlightTest)
 target_link_libraries(DnsResolverCacheTest PRIVATE PrismFoundation PrismNet PrismTestSupport)
@@ -66,3 +75,26 @@ AddPrismTest(Relay/HalfCloseTest.cpp StreamRelayHalfCloseTest)
 target_link_libraries(StreamRelayHalfCloseTest PRIVATE PrismFoundation PrismTransport PrismNet PrismTestSupport)
 AddPrismTest(Relay/IdleActivityTest.cpp StreamRelayIdleActivityTest)
 target_link_libraries(StreamRelayIdleActivityTest PRIVATE PrismFoundation PrismTransport PrismNet PrismTestSupport)
+AddPrismTest(Relay/CancellationTest.cpp StreamRelayCancellationTest)
+target_sources(StreamRelayCancellationTest PRIVATE
+    Relay/BufferPressureTest.cpp Relay/DirectSessionTest.cpp Relay/TransferSessionTest.cpp
+    Relay/PrecommitFallbackTest.cpp Relay/TransferSessionTestSupport.hpp Relay/TlsMixedTest.cpp
+    Relay/FastPathTransferTest.cpp
+    Relay/TlsPendingWriteCancellationTest.cpp Relay/TlsCloseNotifyConcurrencyTest.cpp
+    Relay/TlsPeerCloseProductionTest.cpp)
+target_link_libraries(StreamRelayCancellationTest PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolsCommon PrismTestSupport)
+AddPrismTest(Datagram/AssociationTest.cpp DatagramAssociationTest)
+target_link_libraries(DatagramAssociationTest PRIVATE
+    PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
+AddPrismTest(Datagram/EgressTest.cpp DatagramEgressTest)
+target_sources(DatagramEgressTest PRIVATE Datagram/DirectReceiveCancellationTest.cpp)
+target_link_libraries(DatagramEgressTest PRIVATE
+    PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(Datagram/SendReceiveOverlapProbe.cpp DatagramSendReceiveOverlapProbe)
+    target_link_libraries(DatagramSendReceiveOverlapProbe PRIVATE
+        PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
+    AddPrismTest(Datagram/NonBlockingSendProbe.cpp DatagramNonBlockingSendProbe)
+    target_link_libraries(DatagramNonBlockingSendProbe PRIVATE
+        PrismFoundation PrismNet PrismNetworkModel PrismDatagramContract)
+endif()

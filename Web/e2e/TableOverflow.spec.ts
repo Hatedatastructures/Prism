@@ -20,13 +20,13 @@ test('账户 Session 摘要只有一个横向滚动区域，Tab 与方向键实�
         .getByRole('link', { name: '查看会话', exact: true }).focus();
     await page.keyboard.press('Tab');
     await expect(Scroller).toBeFocused();
-    await page.keyboard.press('ArrowRight');
+    await PressScrollKey(Scroller, 'ArrowRight');
     await expect.poll(() => Scroller.evaluate(Element => Element.scrollLeft)).toBeGreaterThan(1);
     await expect(Scroller).toBeFocused();
     await ExpectEdges(Shell, true, true);
 
     const BeforeLeft = await Scroller.evaluate(Element => Element.scrollLeft);
-    await page.keyboard.press('ArrowLeft');
+    await PressScrollKey(Scroller, 'ArrowLeft');
     await expect.poll(() => Scroller.evaluate(Element => Element.scrollLeft)).toBeLessThan(BeforeLeft);
     await expect(Scroller).toBeFocused();
     await Scroller.evaluate(Element => { Element.scrollLeft = (Element.scrollWidth - Element.clientWidth) / 2; });
@@ -123,6 +123,15 @@ test('390px 提示独立于表格阴影，320px 实际换行后仍不扩大阴�
     await page.screenshot({ path: TestInfo.outputPath('account-table-hint-wrapped-320.png'), fullPage: true });
     await ExpectNoPageOverflow(page);
 });
+
+async function PressScrollKey(Scroller: Locator, Key: 'ArrowLeft' | 'ArrowRight'): Promise<void> {
+    await Promise.all([
+        Scroller.evaluate(Element => new Promise<void>(Resolve => {
+            Element.addEventListener('scrollend', () => Resolve(), { once: true });
+        })),
+        Scroller.press(Key),
+    ]);
+}
 
 async function ExpectOverflowOwner(Table: Locator, Scroller: Locator): Promise<void> {
     await expect(Table).toBeVisible();

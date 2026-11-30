@@ -43,15 +43,21 @@ namespace Prism::Lifecycle
         auto Publish(std::shared_ptr<TaskState> Task) -> void;
         /** @brief 登记原 executor 上的 submission quarantine 入口，不保存反向强引用。 */
         auto SetQuarantine(std::function<void()> Callback) -> void;
-        [[nodiscard]] auto Owner() const noexcept -> const std::shared_ptr<State>& { return Owner_; }
+        [[nodiscard]] auto Owner() const noexcept -> const std::shared_ptr<State>&
+        {
+            return Owner_;
+        }
+
     private:
-        TaskReservation(std::shared_ptr<State> Owner, Detail::TaskSlotPool::Slot *Slot) noexcept;
+        TaskReservation(std::shared_ptr<State> Owner, Detail::TaskSlotPool::Segment* Segment,
+            std::size_t SlotIndex) noexcept;
         std::shared_ptr<State> Owner_;
-        Detail::TaskSlotPool::Slot *Slot_{};
+        Detail::TaskSlotPool::Segment* Segment_{};
+        std::size_t SlotIndex_{0};
         std::shared_ptr<CancellationDomain> Domain_;
         bool Published_{false};
     };
-}
+} // namespace Prism::Lifecycle
 namespace Prism::Lifecycle::Detail
 {
     namespace Net = boost::asio;
@@ -84,8 +90,10 @@ namespace Prism::Lifecycle::Detail
         {
             TaskSubmission& Owner;
             bool Released{false};
+            bool Deferred{false};
             ~CleanupAttempt()
             {
+                if (Deferred) return;
                 if (Released) Owner.FinishCleanup();
                 else Owner.BlockWithoutCompletion();
             }
@@ -130,7 +138,7 @@ namespace Prism::Lifecycle::Detail
         TaskSubmission(TaskReservation Reservation, Coro Operation)
             : Scope_(Reservation.Owner()), Reservation_(std::move(Reservation)), Operation_(std::move(Operation)),
               Context_(Prism::Executor::ContextOwner::Find(Scope_->CommandExecutor)),
-              Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Scope_->CommandExecutor)) {}
+              Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Scope_->CommandExecutor)) {}
         auto Retain() noexcept -> void { Scope_->ClosingStorage->Retain(this->shared_from_this()); }
         /** @brief TaskState 建立后立即接管清理责任；随后 Install 不分配且不能先发布执行。 */
         auto Attach(std::shared_ptr<TaskState> Task) noexcept -> void
@@ -292,7 +300,11 @@ namespace Prism::Lifecycle::Detail
                         return;
                     }
                     const auto Cancelled = Task_->CancelBeforeRetirement();
-                    if (!Cancelled) { BlockWithoutCompletion(); return; }
+                    if (!Cancelled)
+                    {
+                        BlockWithoutCompletion();
+                        return;
+                    }
                     (void)Task_->Quarantine();
                 }
                 Operation_.reset();
@@ -300,7 +312,10 @@ namespace Prism::Lifecycle::Detail
                 PublishCompletion(false);
                 FinishCleanup();
             }
-            catch (...) { BlockWithoutCompletion(); }
+            catch (...)
+            {
+                BlockWithoutCompletion(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            }
         }
         /** @brief runner 进入才允许移动用户 awaitable；此前所有分配/observer 失败都留完整输入。 */
         static auto Run(std::shared_ptr<TaskSubmission> Self) -> Net::awaitable<void>
@@ -362,7 +377,10 @@ namespace Prism::Lifecycle::Detail
             {
                 auto Cancelled = Task_->CancelBeforeRetirement();
                 if (!Cancelled)
-                { BlockWithoutCompletion(); return; }
+                {
+                    BlockWithoutCompletion();
+                    return;
+                }
             }
             Operation_.reset();
             ReadyToRetire_.store(true);
@@ -380,7 +398,11 @@ namespace Prism::Lifecycle::Detail
                     return;
                 }
                 auto Cancelled = Task_->CancelBeforeRetirement();
-                if (!Cancelled) { BlockWithoutCompletion(); return; }
+                if (!Cancelled)
+                {
+                    BlockWithoutCompletion();
+                    return;
+                }
             }
             if (Task_ && !Task_->IsCompleted() && !Task_->IsStarted())
             {
@@ -392,9 +414,15 @@ namespace Prism::Lifecycle::Detail
                 return;
             }
             if (CompletionArmed_.load() && !CompletionReleased_.load())
-            { BlockWithoutCompletion(); return; }
+            {
+                Attempt.Deferred = true;
+                return;
+            }
             if (BodyEntered_.load() && !BodyExited_.load())
-            { BlockWithoutCompletion(); return; }
+            {
+                Attempt.Deferred = true;
+                return;
+            }
             Operation_.reset();
             Attempt.Released = true;
             PublishCompletion();
@@ -428,8 +456,7 @@ namespace Prism::Lifecycle::Detail
             catch (...)
             {
                 Owner->FinalizationQueued_.store(false, std::memory_order_release);
-                Owner->BlockWithoutCompletion(
-                    FailureFromException(std::current_exception()));
+                Owner->BlockWithoutCompletion(FailureFromException(std::current_exception()));
             }
         }
 
@@ -458,7 +485,7 @@ namespace Prism::Lifecycle::Detail
             catch (...)
             {
                 FinalizationQueued_.store(false, std::memory_order_release);
-                BlockWithoutCompletion();
+                BlockWithoutCompletion(Prism::Fault::Failure{Prism::Fault::Code::IoError});
             }
         }
         std::shared_ptr<TaskRegistryState> Scope_;

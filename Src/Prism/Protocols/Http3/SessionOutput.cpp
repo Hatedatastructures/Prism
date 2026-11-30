@@ -3,7 +3,6 @@
  * @brief HTTP/3 输出抽取、写偏移确认和响应提交职责。
  */
 
-
 #include <Prism/Protocols/Http3/Detail/SessionContract.hpp>
 
 #include <array>
@@ -31,7 +30,7 @@ namespace Prism::Http3::Detail
         return Event;
     }
 
-    auto Session::PumpOutput(std::vector<OutPacket> &Output) -> bool
+    auto Session::PumpOutput(std::vector<OutPacket>& Output) -> bool
     {
         if (!Conn_ || PendingOutput_)
         {
@@ -41,8 +40,7 @@ namespace Prism::Http3::Detail
         std::array<nghttp3_vec, 16> Vectors{};
         std::int64_t StreamId = -1;
         int Fin = 0;
-        const auto Count = nghttp3_conn_writev_stream(
-            Conn_, &StreamId, &Fin, Vectors.data(), Vectors.size());
+        const auto Count = nghttp3_conn_writev_stream(Conn_, &StreamId, &Fin, Vectors.data(), Vectors.size());
         if (Count < 0 || static_cast<std::size_t>(Count) > Vectors.size())
         {
             return false;
@@ -83,7 +81,7 @@ namespace Prism::Http3::Detail
         Packet.Data.reserve(ByteCount);
         for (std::size_t Index = 0; Index < static_cast<std::size_t>(Count); ++Index)
         {
-            const auto *Begin = reinterpret_cast<const std::byte *>(Vectors[Index].base);
+            const auto* Begin = reinterpret_cast<const std::byte*>(Vectors[Index].base);
             Packet.Data.insert(Packet.Data.end(), Begin, Begin + Vectors[Index].len);
         }
         PendingOutput_ = true;
@@ -94,9 +92,7 @@ namespace Prism::Http3::Detail
         return true;
     }
 
-    auto Session::AddWriteOffset(
-        const std::int64_t StreamId,
-        const std::size_t Written) -> void
+    auto Session::AddWriteOffset(const std::int64_t StreamId, const std::size_t Written) -> void
     {
         if (!Conn_ || !PendingOutput_ || StreamId != PendingStream_ || Written > PendingBytes_)
         {
@@ -131,15 +127,13 @@ namespace Prism::Http3::Detail
         const auto StreamId = Response.StreamId;
         const auto Status = Response.Status;
         const auto Fin = Response.Fin;
-        auto [Iterator, Inserted] = Responses_.try_emplace(
-            StreamId,
-            PendingResponse(std::move(Response.Headers), Fin));
+        auto [Iterator, Inserted] =
+            Responses_.try_emplace(StreamId, PendingResponse(std::move(Response.Headers), Fin));
         if (!Inserted)
         {
             return Fault::Code::InvalidArgument;
         }
-        const auto Result = SubmitResponseHeaders(
-            StreamId, Status, Iterator->second);
+        const auto Result = SubmitResponseHeaders(StreamId, Status, Iterator->second);
         if (Result != Fault::Code::Success)
         {
             Responses_.erase(Iterator);
@@ -147,45 +141,37 @@ namespace Prism::Http3::Detail
         return Result;
     }
 
-    auto Session::SubmitResponseHeaders(
-        const std::int64_t StreamId,
-        const std::uint16_t Status,
-        const PendingResponse &Response) -> Fault::Code
+    auto Session::SubmitResponseHeaders(const std::int64_t StreamId, const std::uint16_t Status,
+        const PendingResponse& Response) -> Fault::Code
     {
-        const auto &Headers = Response.Headers;
+        const auto& Headers = Response.Headers;
         std::array<char, 4> StatusBuffer{};
-        const auto StatusText = std::to_chars(
-            StatusBuffer.data(), StatusBuffer.data() + StatusBuffer.size(), Status);
+        const auto StatusText =
+            std::to_chars(StatusBuffer.data(), StatusBuffer.data() + StatusBuffer.size(), Status);
         if (StatusText.ec != std::errc{})
         {
             return Fault::Code::InvalidArgument;
         }
         std::vector<nghttp3_nv> Fields;
         Fields.reserve(Headers.Fields.size() + 1);
-        Fields.push_back({
-            reinterpret_cast<const std::uint8_t *>(":status"),
-            reinterpret_cast<const std::uint8_t *>(StatusBuffer.data()),
-            7,
-            static_cast<std::size_t>(StatusText.ptr - StatusBuffer.data()),
-            NGHTTP3_NV_FLAG_NONE});
-        for (const auto &Field : Headers.Fields)
+        Fields.push_back({reinterpret_cast<const std::uint8_t*>(":status"),
+            reinterpret_cast<const std::uint8_t*>(StatusBuffer.data()), 7,
+            static_cast<std::size_t>(StatusText.ptr - StatusBuffer.data()), NGHTTP3_NV_FLAG_NONE});
+        for (const auto& Field : Headers.Fields)
         {
-            Fields.push_back({
-                reinterpret_cast<const std::uint8_t *>(Field.Name.data()),
-                reinterpret_cast<const std::uint8_t *>(Field.value.data()),
-                Field.Name.size(),
-                Field.value.size(),
-                NGHTTP3_NV_FLAG_NONE});
+            Fields.push_back({reinterpret_cast<const std::uint8_t*>(Field.Name.data()),
+                reinterpret_cast<const std::uint8_t*>(Field.value.data()), Field.Name.size(),
+                Field.value.size(), NGHTTP3_NV_FLAG_NONE});
         }
         nghttp3_data_reader Reader{};
         Reader.read_data = ReadResponseBody;
-        nghttp3_data_reader *ReaderValue = nullptr;
+        nghttp3_data_reader* ReaderValue = nullptr;
         if (!Response.Fin)
         {
             ReaderValue = &Reader;
         }
-        const auto Result = nghttp3_conn_submit_response(
-            Conn_, StreamId, Fields.data(), Fields.size(), ReaderValue);
+        const auto Result =
+            nghttp3_conn_submit_response(Conn_, StreamId, Fields.data(), Fields.size(), ReaderValue);
         if (Result == 0)
         {
             return Fault::Code::Success;
@@ -193,14 +179,8 @@ namespace Prism::Http3::Detail
         return Fault::Code::ProtocolError;
     }
 
-    auto Session::ReadResponseBody(
-        nghttp3_conn *,
-        std::int64_t,
-        nghttp3_vec *,
-        std::size_t,
-        std::uint32_t *Flags,
-        void *,
-        void *) -> nghttp3_ssize
+    auto Session::ReadResponseBody(nghttp3_conn*, std::int64_t, nghttp3_vec*, std::size_t,
+        std::uint32_t* Flags, void*, void*) -> nghttp3_ssize
     {
         if (Flags)
         {

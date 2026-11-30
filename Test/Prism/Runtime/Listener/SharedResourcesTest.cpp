@@ -2,6 +2,7 @@
  * @file SharedResourcesTest.cpp
  * @brief 验证多个 TCP listener 共享 Registry、全局 quota 与统一关闭顺序。
  */
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <Prism/Runtime/TcpListenerResources.hpp>
 
 #include <boost/asio/steady_timer.hpp>
@@ -126,7 +127,7 @@ namespace
     auto DialListener(Net::any_io_executor Executor, const std::uint16_t Port)
         -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
     {
-        Prism::Network::Dialer::Dialer Dialer(std::move(Executor));
+        Prism::Network::StreamEgress Dialer({std::move(Executor), {}, std::chrono::seconds(10)});
         const auto Host = Prism::Network::ParseHost("127.0.0.1");
         if (!Host)
         {

@@ -201,11 +201,7 @@ namespace Prism::Recognition
             {
                 Result.NeedMore = true;
                 const auto Minimum = Handle.MinimumBytes();
-                std::size_t Boundary = Snapshot.Size() + 1;
-                if (Snapshot.Size() < Minimum)
-                {
-                    Boundary = Minimum;
-                }
+                const auto Boundary = Snapshot.Size() < Minimum ? Minimum : Handle.NextBoundary(Snapshot);
                 Result.Required = Result.Required == 0 ? Boundary : (std::min)(Result.Required, Boundary);
             }
         }
@@ -306,7 +302,7 @@ namespace Prism::Recognition
             co_return false;
         }
         detail::NormalizeCandidateStatus(Fill);
-        if (Fill.Status != RecognitionStatus::Accepted)
+        if (Fill.Status != RecognitionStatus::Accepted && !detail::HasBufferedEof(Fill, *State.Buffer))
         {
             detail::SetResultStatus(ResultStatusRequest{
                 &State.Result, Fill.Status, Fill.Error,

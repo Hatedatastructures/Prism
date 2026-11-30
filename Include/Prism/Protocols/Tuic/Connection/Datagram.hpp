@@ -17,6 +17,7 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Tuic/Codec.hpp>
 #include <Prism/Protocols/Tuic/Connection/Io.hpp>
+#include <Prism/Protocols/Tuic/Datagram/Packets.hpp>
 
 namespace Prism::Tuic::detail
 {
@@ -40,28 +41,25 @@ namespace Prism::Tuic::detail
         ConnDatagram(const ConnDatagram &) = delete;
         auto operator=(const ConnDatagram &) -> ConnDatagram & = delete;
 
-        /** @brief 发送一个 TUIC packet frame。 */
-        [[nodiscard]] auto AsyncSendDatagram(
-            const Address &Target,
-            std::span<const std::uint8_t> Payload) -> Net::awaitable<Error>
+        /** @brief 按值接管 association、地址和载荷并发送一个 TUIC packet frame。 */
+        [[nodiscard]] auto AsyncSendDatagram(DatagramSendRequest Request) -> Net::awaitable<Error>
         {
             co_await Io_.DispatchToExecutor();
             if (!Session_.IsHandshaken() || !Session_.Underlying())
             {
                 co_return Error::NotOpen;
             }
-            if (Payload.size() > 0xFFFF)
+            if (Request.Payload.size() > 0xFFFF)
             {
                 co_return Error::BadLength;
             }
             Message MessageValue;
             MessageValue.Cmd = CmdPacket;
-            MessageValue.AssocId = Session_.AssocId();
+            MessageValue.AssocId = Request.AssocId;
             MessageValue.PktId = Session_.PacketId();
-            MessageValue.dst = Target;
-            MessageValue.payload.assign(
-                reinterpret_cast<const char *>(Payload.data()), Payload.size());
-            const auto Wire = Build(MessageValue);
+            MessageValue.dst = std::move(Request.Destination);
+            std::vector<std::uint8_t> Wire;
+            BuildInto(MessageValue, Request.Payload, Wire);
             if (Wire.empty())
             {
                 co_return Error::BadAddress;
@@ -75,34 +73,45 @@ namespace Prism::Tuic::detail
             co_return Error::None;
         }
 
-        /** @brief 接收并解析一个 TUIC packet frame。 */
-        [[nodiscard]] auto AsyncReceiveDatagram(
-            Address &Target,
-            std::vector<std::uint8_t> &Payload) -> Net::awaitable<Error>
+        /** @brief 接收一个拥有型 packet；失败时不修改调用方结果。 */
+        [[nodiscard]] auto AsyncReceiveDatagram(ReceivedDatagram &Output) -> Net::awaitable<Error>
         {
             co_await Io_.DispatchToExecutor();
             if (!Session_.IsHandshaken() || !Session_.Underlying())
             {
                 co_return Error::NotOpen;
             }
-            Message MessageValue;
-            const auto FrameError = co_await Io_.ReadFrame(MessageValue);
-            if (FrameError != Error::None)
+            for (;;)
             {
-                co_return FrameError;
+                Message MessageValue;
+                const auto FrameError = co_await Io_.ReadFrame(MessageValue);
+                if (FrameError != Error::None)
+                {
+                    co_return FrameError;
+                }
+                auto Complete = Reassembler_.Accept(std::move(MessageValue));
+                if (!Complete)
+                {
+                    co_return Complete.error();
+                }
+                if (!Complete->has_value())
+                {
+                    continue;
+                }
+                auto Packet = std::move(**Complete);
+                ReceivedDatagram Received;
+                Received.AssocId = Packet.AssocId;
+                Received.Target = std::move(Packet.dst);
+                Received.Payload.assign(Packet.payload.begin(), Packet.payload.end());
+                Output = std::move(Received);
+                co_return Error::None;
             }
-            if (MessageValue.Cmd != CmdPacket)
-            {
-                co_return Error::BadMessage;
-            }
-            Target = MessageValue.dst;
-            Payload.assign(MessageValue.payload.begin(), MessageValue.payload.end());
-            co_return Error::None;
         }
 
     private:
         ConnSession<Memory> &Session_;
         ConnIo<Memory> &Io_;
+        Detail::DatagramReassembler Reassembler_;
     };
 
 } // namespace Prism::Tuic::detail

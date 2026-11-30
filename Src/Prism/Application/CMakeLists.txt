@@ -39,6 +39,7 @@ set(PrismApplicationPrivateHeaders
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Startup/Detail/Startup.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Task/Detail/Task.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Acceptors.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/ThreadAffinity.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Detail/Profile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Transaction/Detail/Generation.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Transaction/Detail/Publication.hpp"

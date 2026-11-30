@@ -11,13 +11,16 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <memory_resource>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Account/Failure.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
@@ -662,4 +665,55 @@ namespace
                                          std::move(ClientStream),
                                          std::move(ServerStream)}));
     }
-}
+
+    TEST(Socks5ConnSession, ReducedDefaultArenaHandlesWorstCaseWireAndFallback)
+    {
+        static_assert(Socks5::Conn<>::MemoryType::GetArenaSize() == 1024U);
+        static_assert(Socks5::Conn<Prism::Memory::SessionResource<2048>>::MemoryType::GetArenaSize() == 2048U);
+
+        Socks5::Conn<>::MemoryType Memory;
+        std::pmr::vector<std::uint8_t> TxWire{Memory.Arena()};
+        Socks5::Greeting GreetingValue;
+        GreetingValue.Methods = {static_cast<std::uint8_t>(Socks5::AuthMethod::UserPass)};
+        Socks5::BuildGreeting(GreetingValue, TxWire);
+        ASSERT_EQ(TxWire.size(), 3U);
+
+        const std::string Username(0xFFU, 'u');
+        const std::string Password(0xFFU, 'p');
+        Socks5::BuildUserpass(Username, Password, TxWire);
+        ASSERT_EQ(TxWire.size(), 513U);
+        EXPECT_EQ(TxWire[1], 0xFFU);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(TxWire.data() + 2), 0xFFU), Username);
+        EXPECT_EQ(TxWire[257], 0xFFU);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(TxWire.data() + 258), 0xFFU), Password);
+        const auto AuthCapacity = TxWire.capacity();
+
+        Socks5::Request Request;
+        Request.Target.Type = Socks5::AddressType::Domain;
+        Request.Target.Host.assign(0xFFU, 'd');
+        Request.Target.Port = 0xFFFFU;
+        Socks5::BuildRequest(Request, TxWire);
+        ASSERT_EQ(TxWire.size(), 262U);
+        EXPECT_EQ(TxWire[3], static_cast<std::uint8_t>(Socks5::AddressType::Domain));
+        EXPECT_EQ(TxWire[4], 0xFFU);
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(TxWire.data() + 5), 0xFFU),
+            Request.Target.Host);
+        EXPECT_EQ(TxWire[260], 0xFFU);
+        EXPECT_EQ(TxWire[261], 0xFFU);
+        EXPECT_EQ(TxWire.capacity(), AuthCapacity);
+
+        Socks5::Reply Reply;
+        Reply.Bind = Request.Target;
+        Socks5::BuildReply(Reply, TxWire);
+        ASSERT_EQ(TxWire.size(), 262U);
+        EXPECT_EQ(TxWire.capacity(), AuthCapacity);
+
+        std::pmr::vector<std::uint8_t> Overflow{Memory.Arena()};
+        Overflow.resize(4096U);
+        Overflow.front() = 0xA5;
+        Overflow.back() = 0x5A;
+        EXPECT_EQ(Overflow.size(), 4096U);
+        EXPECT_EQ(Overflow.front(), 0xA5U);
+        EXPECT_EQ(Overflow.back(), 0x5AU);
+    }
+} // namespace

@@ -5,24 +5,10 @@
     gap: 16px;
 }
 
-.configuration-page-heading {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-}
-
-.configuration-page-description {
-    margin-top: 6px;
-    color: var(--muted);
-    font-size: 14px;
-    line-height: 1.6;
-}
-
 .configuration-status-rail {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    border-block: 1px solid var(--line);
+    border-block-end: 1px solid var(--line);
 }
 
 .configuration-status-fact {
@@ -34,19 +20,20 @@
     padding: 12px 16px;
 }
 
-.configuration-status-fact:first-child { padding-left: 0; }
 .configuration-status-fact + .configuration-status-fact { border-left: 1px solid var(--line); }
+.configuration-status-fact:first-child { padding-inline-start: 0; }
 .configuration-status-fact > span { color: var(--muted); font-size: 13px; }
-.configuration-status-fact > strong { color: var(--ink); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.configuration-status-fact > strong { color: var(--ink); font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .configuration-status-fact > p { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .configuration-mobile-navigation { display: none; }
 
 .configuration-workspace {
     overflow: hidden;
     min-width: 0;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xl);
     background: var(--surface);
+    box-shadow: var(--shadow-card);
 }
 
 .configuration-file-toolbar {
@@ -68,7 +55,7 @@
 .configuration-workflow > h2 { margin-bottom: 10px; color: var(--muted); font-size: 12px; font-weight: 500; }
 .configuration-workflow > ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .configuration-workflow li { display: flex; min-width: 0; gap: 9px; }
-.configuration-step-number { display: flex; width: 23px; height: 23px; flex: none; align-items: center; justify-content: center; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--muted); background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.configuration-step-number { display: flex; width: 23px; height: 23px; flex: none; align-items: center; justify-content: center; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--muted); background: var(--surface); font-size: 12px; font-variant-numeric: tabular-nums; transition: background-color var(--motion-quick), border-color var(--motion-quick), color var(--motion-quick); }
 .configuration-step-number > svg { width: 14px; height: 14px; }
 .configuration-workflow strong { color: var(--ink); font-size: 13px; font-weight: 600; line-height: 23px; }
 .configuration-workflow li p { margin-top: 3px; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -125,8 +112,6 @@
 
 @media (max-width: 767px) {
     .configuration-page { gap: 12px; }
-    .configuration-page-heading { flex-direction: column; gap: 9px; }
-    .configuration-page-description { font-size: 13px; }
     .configuration-status-fact { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 10px; }
     .configuration-status-fact > span { font-size: 11px; }
     .configuration-status-fact > strong { font-size: 14px; }

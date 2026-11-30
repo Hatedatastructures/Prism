@@ -40,6 +40,7 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/BytePool/State.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Storage/Sqlite.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/TrafficSink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/WorkerCount.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Aead.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Base64.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Blake3.hpp"
@@ -133,6 +134,7 @@ PrismAddStaticTarget(PrismFoundation
         Utility/Rate/TokenBucket.cpp
     HEADERS
         ${PrismFoundationHeaders}
+    PRIVATE_HEADERS
 )
 
 set(PrismDiagnoseBackendHeaders

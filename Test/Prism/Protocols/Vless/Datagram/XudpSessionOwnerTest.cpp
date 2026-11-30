@@ -10,6 +10,7 @@
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
 #include <array>
 #include <optional>
@@ -32,8 +33,8 @@ namespace
         return {std::move(Inbound), {}, std::make_shared<Prism::Memory::BytePool>(
             Prism::Memory::BytePoolOptions{.BlockCount = 8})};
     }
-    enum class Lifecycle { Ordinary, DnsDeadline, DnsCancel, DnsEnd, Quota, FamilySwitch, UnknownKeep };
-    struct Options { bool HeadOfLine{false},MultipleReplies{false}; Lifecycle Action{Lifecycle::Ordinary}; };
+    enum class Lifecycle { Ordinary, DnsDeadline, DnsCancel, DnsEnd, Quota, FamilySwitch, UnknownKeep, Reset, HalfClose };
+    struct Options { bool HeadOfLine{false},MultipleReplies{false},Burst{false},RealSocket{false},WithTimeout{false}; Lifecycle Action{Lifecycle::Ordinary}; };
     struct Result
     {
         bool Authenticated{false}, First{false}, Second{false}, SurvivedEnd{false};
@@ -42,9 +43,12 @@ namespace
         bool OwnerWasActiveDuringTraffic{false}, OwnerWasActiveDuringDns{false};
         bool OwnerRetiredDuringTraffic{false}, OwnerRetiredDuringDns{false};
         bool OwnerRetiredAfterRun{false}, FactoryRetiredAfterRun{false}, RunFailed{false};
+        bool BorrowedDuringTraffic{false};
+        bool HalfCloseSawEof{false};
         std::size_t GenerationUsesDuringRun{0}, GenerationUsesDuringDns{0}, GenerationUsesAfterRun{0};
         std::size_t ResolveCalls{0}, AfterDrainStreams{0};
         std::size_t EchoReceived{0}, Echo6Received{0}, StreamsAfterFirst{0}, Reports{0}, Up{0}, Down{0};
+        std::size_t BurstReceived{0};
         bool UnknownKeepRejected{false};
         std::shared_ptr<const Prism::Account::AccountBinding> Record;
         std::weak_ptr<Prism::Contract::MuxSession> WeakOwner;
@@ -95,7 +99,7 @@ namespace
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUse;
         std::array<std::uint8_t, 16> Uuid{};
         std::shared_ptr<Prism::Testing::ProviderAccounts> Directory;
-        bool HeadOfLine{false}, MultipleReplies{false};
+        bool HeadOfLine{false}, MultipleReplies{false}, Burst{false}, WithTimeout{false}; std::size_t BurstCount{64U};
         Lifecycle Action{Lifecycle::Ordinary};
     };
     class Traffic final : public Prism::Foundation::TrafficSink
@@ -110,6 +114,8 @@ namespace
                 if (Uses > S->GenerationUsesDuringRun) S->GenerationUsesDuringRun = Uses;
                 if (S->Owner)
                 {
+                    const auto XudpOwner = std::dynamic_pointer_cast<Prism::Vless::Xudp::RootSession>(S->Owner);
+                    if (XudpOwner && XudpOwner->UsesBorrowedCarrier()) S->BorrowedDuringTraffic = true;
                     const bool Retired = S->Owner->IsRetired();
                     S->OwnerRetiredDuringTraffic = S->OwnerRetiredDuringTraffic || Retired;
                     if (!Retired) S->OwnerWasActiveDuringTraffic = true;
@@ -347,6 +353,8 @@ namespace
         S->GenerationUsesDuringDns = S->GenerationUse->Outstanding();
         S->OwnerWasActiveDuringDns = S->Owner && !S->Owner->IsRetired();
         S->OwnerRetiredDuringDns = S->Owner && S->Owner->IsRetired();
+        const auto XudpOwner = std::dynamic_pointer_cast<Prism::Vless::Xudp::RootSession>(S->Owner);
+        if (XudpOwner && XudpOwner->UsesBorrowedCarrier()) S->BorrowedDuringTraffic = true;
         if(S->Action==Lifecycle::DnsCancel)S->Owner->Cancel();
         else
         {
@@ -386,6 +394,27 @@ namespace
         const auto ResponseRead = co_await ReadExact(State->Client, Response);
         EXPECT_TRUE(ResponseRead);
         if (!ResponseRead) { State->Close(); co_return; }
+        if (State->Burst)
+        {
+            auto Wire = NewFrame(7, State->Echo.local_endpoint().port());
+            for (std::size_t Index = 1U; Index < State->BurstCount; ++Index)
+            {
+                const std::array<std::byte, 8> Header{std::byte{0}, std::byte{4}, std::byte{0},
+                    std::byte{7}, std::byte{2}, std::byte{1}, std::byte{0},
+                    std::byte{static_cast<std::uint8_t>(Payload.size())}};
+                Wire.insert(Wire.end(), Header.begin(), Header.end());
+                Wire.insert(Wire.end(), Bytes(Payload).begin(), Bytes(Payload).end());
+            }
+            EXPECT_TRUE(co_await Write(State->Client, Wire));
+            for (std::size_t Index = 0U; Index < State->BurstCount; ++Index)
+            {
+                if (!(co_await ReadResponse(State, 7)))
+                    break;
+                ++State->BurstReceived;
+            }
+            State->Close();
+            co_return;
+        }
         if(State->Action==Lifecycle::Quota){co_await QuotaClient(State);co_return;}
         if(State->Action==Lifecycle::FamilySwitch)
         {
@@ -423,12 +452,34 @@ namespace
             State->Close();
             co_return;
         }
-        if(State->Action!=Lifecycle::Ordinary){co_await DnsClient(State);co_return;}
+        if(State->Action==Lifecycle::DnsDeadline || State->Action==Lifecycle::DnsCancel ||
+            State->Action==Lifecycle::DnsEnd){co_await DnsClient(State);co_return;}
         const auto Port = State->HeadOfLine ? State->Silent.local_endpoint().port() :
                                             State->Echo.local_endpoint().port();
         const auto First = NewFrame(7, Port);
         EXPECT_TRUE(co_await Write(State->Client, First));
         if (!State->HeadOfLine) State->First = co_await ReadResponse(State, 7);
+        if (State->Action == Lifecycle::Reset)
+        {
+            auto Client = std::dynamic_pointer_cast<Prism::Transport::Reliable>(State->Client);
+            boost::system::error_code Error;
+            Client->NativeSocket().set_option(Net::socket_base::linger(true, 0), Error);
+            EXPECT_FALSE(Error);
+            EXPECT_TRUE(State->Client->Close());
+            co_await State->Finished.async_receive(Net::use_awaitable);
+            State->Close();
+            co_return;
+        }
+        if (State->Action == Lifecycle::HalfClose)
+        {
+            EXPECT_TRUE(co_await State->Client->WriteShutdown());
+            co_await State->Finished.async_receive(Net::use_awaitable);
+            std::array<std::byte, 1> Last{};
+            const auto Closed = co_await State->Client->ReadSome(Last);
+            State->HalfCloseSawEof = Closed.Bytes == 0U && Closed.Failure.Code == Prism::Fault::Code::Eof;
+            State->Close();
+            co_return;
+        }
         State->StreamsAfterFirst = State->Record->Runtime()->ActiveStreams();
         if(State->MultipleReplies){State->Second=co_await ReadResponse(State,7);State->Close();co_return;}
         const auto Second = NewFrame(9, State->Echo.local_endpoint().port());
@@ -455,22 +506,52 @@ namespace
         co_await State->Deadline.async_wait(Net::redirect_error(Net::use_awaitable, Error));
         if (!Error) { State->TimedOut = true; State->Close(); }
     }
+    auto StartNativeScenario(std::shared_ptr<Fixture> State, Net::any_io_executor Executor)
+        -> Net::awaitable<void>
+    {
+        using Tcp = Net::ip::tcp;
+        Tcp::acceptor Acceptor(Executor, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
+        Tcp::socket Client(Executor);
+        co_await Client.async_connect(Acceptor.local_endpoint(), Net::use_awaitable);
+        auto Server = co_await Acceptor.async_accept(Net::use_awaitable);
+        (void)State->Client->Close();
+        (void)State->Server->Close();
+        State->Client = std::make_shared<Prism::Transport::Reliable>(std::move(Client));
+        State->Server = std::make_shared<Prism::Transport::Reliable>(std::move(Server));
+        if (State->WithTimeout) State->Server->SetTimeout(std::chrono::seconds(2));
+        const auto Complete = [State](std::exception_ptr Failure)
+        { if (Failure) { State->Failure = Failure; State->Close(); } };
+        Net::co_spawn(Executor, RunRoot(State), Net::bind_cancellation_slot(State->RootCancel.slot(), Complete));
+        Net::co_spawn(Executor, RunEcho(State), Complete);
+        Net::co_spawn(Executor, RunEcho6(State), Complete);
+        Net::co_spawn(Executor, RunClient(State), Complete);
+        Net::co_spawn(Executor, Watchdog(State), Complete);
+    }
     auto Scenario(Options Configuration) -> Result
     {
         Net::io_context Io;
-        auto State = std::make_shared<Fixture>(Io.get_executor(),Configuration.Action==Lifecycle::Quota,
+        const Net::any_io_executor Executor = Configuration.RealSocket ?
+            Net::any_io_executor(Net::make_strand(Net::any_io_executor(Io.get_executor()))) :
+            Net::any_io_executor(Io.get_executor());
+        auto State = std::make_shared<Fixture>(Executor,Configuration.Action==Lifecycle::Quota,
             Configuration.Action==Lifecycle::FamilySwitch);
-        State->HeadOfLine=Configuration.HeadOfLine;State->MultipleReplies=Configuration.MultipleReplies;State->Action=Configuration.Action;
+        State->HeadOfLine=Configuration.HeadOfLine;State->MultipleReplies=Configuration.MultipleReplies;
+        State->Burst=Configuration.Burst;State->WithTimeout=Configuration.WithTimeout;State->Action=Configuration.Action;State->BurstCount=Configuration.RealSocket?256U:64U;
         Prism::Network::Dns::Config DnsConfig;DnsConfig.DisableIpv6=true;DnsConfig.TimeoutMs=30000;DnsConfig.CacheEnabled=false;
         Prism::Network::Dns::Server Upstream;Upstream.Address="127.0.0.1";Upstream.Port=State->DnsSocket.local_endpoint().port();
         DnsConfig.Servers.push_back(Upstream);State->Resolver=std::make_shared<Prism::Network::Dns::Resolver>(Io.get_executor(),DnsConfig);
         const auto Complete = [State](std::exception_ptr Failure)
         { if (Failure) { State->Failure = Failure; State->Close(); } };
-        Net::co_spawn(Io, RunRoot(State), Net::bind_cancellation_slot(State->RootCancel.slot(), Complete));
-        Net::co_spawn(Io, RunEcho(State), Complete);
-        Net::co_spawn(Io, RunEcho6(State), Complete);
-        Net::co_spawn(Io, RunClient(State), Complete);
-        Net::co_spawn(Io, Watchdog(State), Complete);
+        if (Configuration.RealSocket)
+            Net::co_spawn(Executor, StartNativeScenario(State, Executor), Complete);
+        else
+        {
+            Net::co_spawn(Io, RunRoot(State), Net::bind_cancellation_slot(State->RootCancel.slot(), Complete));
+            Net::co_spawn(Io, RunEcho(State), Complete);
+            Net::co_spawn(Io, RunEcho6(State), Complete);
+            Net::co_spawn(Io, RunClient(State), Complete);
+            Net::co_spawn(Io, Watchdog(State), Complete);
+        }
         Io.run();
         State->Close();
         return static_cast<const Result&>(*State);
@@ -504,6 +585,108 @@ TEST(XudpSessionOwner, SilentAssociationDoesNotDelaySiblingLiteralResponse)
     EXPECT_EQ(Actual.EchoReceived, Payload.size());
     EXPECT_TRUE(Actual.RootCompleted);
     EXPECT_FALSE(Actual.Failure);
+}
+
+TEST(XudpSessionOwner, BufferedBurstDeliversAllReplies)
+{
+    const auto Actual = Scenario({.Burst=true});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_EQ(Actual.BurstReceived, 64U);
+    EXPECT_EQ(Actual.EchoReceived, Payload.size() * 64U);
+    EXPECT_FALSE(Actual.TimedOut);
+    EXPECT_TRUE(Actual.RootCompleted);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedBurstDrains)
+{
+    const auto Actual = Scenario({.Burst=true, .RealSocket=true});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_EQ(Actual.BurstReceived, 256U);
+    EXPECT_EQ(Actual.EchoReceived, Payload.size() * 256U);
+    EXPECT_FALSE(Actual.TimedOut);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedCancelDrainsPendingDns)
+{
+    const auto Actual = Scenario({.RealSocket=true, .Action=Lifecycle::DnsCancel});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.DnsWasPending);
+    EXPECT_TRUE(Actual.DnsExited);
+    EXPECT_TRUE(Actual.RunFailed);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_EQ(Actual.GenerationUsesAfterRun, 0U);
+    EXPECT_EQ(Actual.Record->Runtime()->ActiveStreams(), 0U);
+    EXPECT_FALSE(Actual.TimedOut);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedDnsDeadlineKeepsSiblingResponsive)
+{
+    const auto Actual = Scenario({.RealSocket=true, .Action=Lifecycle::DnsDeadline});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.DnsWasPending);
+    EXPECT_TRUE(Actual.DnsExited);
+    EXPECT_TRUE(Actual.Second);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_FALSE(Actual.TimedOut);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedSilentAssociationKeepsSiblingResponsive)
+{
+    const auto Actual = Scenario({.HeadOfLine=true, .RealSocket=true});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.Authenticated);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.Second);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_FALSE(Actual.TimedOut);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedPeerResetDrains)
+{
+    const auto Actual = Scenario({.RealSocket=true, .Action=Lifecycle::Reset});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.First);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_EQ(Actual.GenerationUsesAfterRun, 0U);
+    EXPECT_FALSE(Actual.TimedOut);
+}
+
+TEST(XudpSessionOwner, NativeBorrowedHalfCloseDrains)
+{
+    const auto Actual = Scenario({.RealSocket=true, .Action=Lifecycle::HalfClose});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.First);
+    EXPECT_TRUE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.HalfCloseSawEof);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_FALSE(Actual.TimedOut);
+}
+
+TEST(XudpSessionOwner, NativeReadTimeoutFallsBackToCarrier)
+{
+    const auto Actual = Scenario({.RealSocket=true, .WithTimeout=true});
+    ASSERT_FALSE(Actual.Failure);
+    ASSERT_TRUE(Actual.First);
+    EXPECT_TRUE(Actual.Second);
+    EXPECT_TRUE(Actual.SurvivedEnd);
+    EXPECT_FALSE(Actual.BorrowedDuringTraffic);
+    EXPECT_TRUE(Actual.RootCompleted);
+    EXPECT_TRUE(Actual.OwnerRetiredAfterRun);
+    EXPECT_FALSE(Actual.TimedOut);
 }
 
 TEST(XudpSessionOwner, OneUpstreamDatagramCanProduceTwoIndependentLiteralReplies)

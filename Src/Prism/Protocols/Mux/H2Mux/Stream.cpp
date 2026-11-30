@@ -1,10 +1,12 @@
 /** @file Stream.cpp @brief H2Mux 子流状态与 I/O 实现。 */
 #include <Prism/Protocols/Mux/H2Mux/Stream.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
-#include <boost/asio/dispatch.hpp>
-#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
@@ -17,33 +19,117 @@ namespace Prism::Mux::H2Mux
 {
     namespace
     {
-        /** @brief 本地 reset/close 导致的后续写失败属于本端取消，不冒充连接级中止。 */
-        [[nodiscard]] auto LocalWriteFailure(
-            const Prism::Fault::Failure Failure,
-            const bool LocalTermination) -> Prism::Fault::Failure
+        [[nodiscard]] auto IsStreamWorker(const Net::any_io_executor& Executor) noexcept -> bool
         {
-            if (LocalTermination &&
-                Failure.Code == Prism::Fault::Code::ConnectionAborted)
+            if (const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>())
+                return Strand->running_in_this_thread();
+            if (const auto* Strand = Executor.target<Net::strand<Net::io_context::executor_type>>())
+                return Strand->running_in_this_thread();
+            if (const auto* Io = Executor.target<Net::io_context::executor_type>())
+                return Io->running_in_this_thread();
+            return false;
+        }
+
+        /** @brief 本地 reset/close 导致的后续写失败属于本端取消，不冒充连接级中止。 */
+        [[nodiscard]] auto LocalWriteFailure(const Prism::Fault::Failure Failure, const bool LocalTermination)
+            -> Prism::Fault::Failure
+        {
+            if (LocalTermination && Failure.Code == Prism::Fault::Code::ConnectionAborted)
                 return {Prism::Fault::Code::Canceled};
             return Failure;
         }
-    }
+
+    } // namespace
+
+    class Http2Stream::RelayStream final : public Prism::Transport::IByteStream
+    {
+    public:
+        RelayStream(std::shared_ptr<Http2Stream> Owner, IoSequence Lease)
+            : Owner_(std::move(Owner)), Lease_(std::move(Lease))
+        {
+        }
+
+        ~RelayStream() override
+        {
+            Owner_->RelayBorrowed_ = false;
+        }
+
+        [[nodiscard]] auto ReadSome(const std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            std::error_code ErrorCode;
+            const auto Count = co_await Owner_->ReadPartial(Buffer, ErrorCode);
+            co_return Prism::IoResult{Count, Prism::Fault::FromNative(ErrorCode)};
+        }
+
+        [[nodiscard]] auto WriteSome(const std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            std::error_code ErrorCode;
+            const auto Count = co_await Owner_->WritePartial(Buffer, ErrorCode);
+            co_return Prism::IoResult{Count, Prism::Fault::FromNative(ErrorCode)};
+        }
+
+        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            struct ShutdownAwait final
+            {
+                explicit ShutdownAwait(Net::any_io_executor Executor) : Done(std::move(Executor), 1U)
+                {
+                }
+
+                Net::experimental::channel<void(boost::system::error_code)> Done;
+                std::optional<Prism::IoResult> Result;
+            };
+            auto Await = std::make_shared<ShutdownAwait>(Owner_->Executor());
+            Owner_->StartWriteShutdownCore(Prism::Transmission::Completion(
+                [Await](Prism::IoResult Result)
+                {
+                    Await->Result = std::move(Result);
+                    (void)Await->Done.try_send(boost::system::error_code{});
+                }));
+            co_await Await->Done.async_receive(Net::use_awaitable);
+            if (!Await->Result)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            if (Await->Result->Failure.Failed())
+                co_return std::unexpected(Await->Result->Failure);
+            co_return ControlResult{};
+        }
+
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        {
+            return Owner_->Executor();
+        }
+
+    private:
+        std::shared_ptr<Http2Stream> Owner_;
+        IoSequence Lease_;
+    };
 
     [[nodiscard]] auto Http2Stream::CanAttemptRetirement() const noexcept -> bool
     {
-        return LocalTerminal_ && RemoteClosed_ && !LocalEndPending_ && !ResetPending_ &&
-            !IncomingPending_ && Rx_.empty() &&
-            (!StreamTerminalPending_ || TerminalCloseFinalized_);
+        return LocalTerminal_ && RemoteClosed_ && !LocalEndPending_ && !ResetPending_ && !IncomingPending_ &&
+            Rx_.empty() && (!StreamTerminalPending_ || TerminalCloseFinalized_);
     }
 
-    Http2Stream::Http2Stream(
-        std::shared_ptr<Http2State> StateValue,
-        const std::int32_t StreamIdValue)
+    Http2Stream::Http2Stream(std::shared_ptr<Http2State> StateValue, const std::int32_t StreamIdValue)
         : Prism::Transmission(StateValue ? StateValue->Strand : Net::any_io_executor{}),
-          Executor_(StateValue ? StateValue->Strand : Net::any_io_executor{}),
-          State_(std::move(StateValue)), StreamId_(StreamIdValue),
-          Notify_(std::make_unique<Net::experimental::channel<void(
-              boost::system::error_code)>>(State_->Strand)),
+          Executor_(StateValue ? StateValue->Strand : Net::any_io_executor{}), State_(std::move(StateValue)),
+          StreamId_(StreamIdValue),
+          Notify_(
+              std::make_unique<Net::experimental::channel<void(boost::system::error_code)>>(State_->Strand)),
           Terminations_(std::make_shared<Prism::Lifecycle::DrainBarrier>(State_->Tasks->Reclaimer()))
     {
     }
@@ -51,7 +137,8 @@ namespace Prism::Mux::H2Mux
     auto Http2Stream::OnClose() -> Prism::Transmission::ControlResult
     {
         CloseReceiptAvailable_ = true;
-        if (!State_) return {};
+        if (!State_)
+            return {};
         // Close 是 root/child 对当前流的最终接收决定；即使流此前已被本端
         // RST 标记为 Closed，也必须解除 accept 前遗留的 IncomingPending。
         MarkIncomingPending(false);
@@ -61,7 +148,8 @@ namespace Prism::Mux::H2Mux
             FinalizeTerminalClose();
             return {};
         }
-        if (Closed_) return {};
+        if (Closed_)
+            return {};
         if (State_->CloseRequested.load(std::memory_order_acquire))
         {
             SetConnectionClosed(State_->ConnectionCloseFailure());
@@ -86,26 +174,34 @@ namespace Prism::Mux::H2Mux
 
     auto Http2Stream::StartWriteShutdown(Prism::Transmission::Completion Handler) -> void
     {
+        if (RelayBorrowed_)
+        {
+            Prism::Transmission::PostResult(Executor(), std::move(Handler),
+                Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}});
+            return;
+        }
+        StartWriteShutdownCore(std::move(Handler));
+    }
+
+    auto Http2Stream::StartWriteShutdownCore(Prism::Transmission::Completion Handler) -> void
+    {
         if (LocalEndFlushed_)
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{});
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{});
             return;
         }
         if (LocalEndFailure_)
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {0, *LocalEndFailure_});
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, *LocalEndFailure_});
             return;
         }
-        if (!State_ || State_->Closed ||
-            State_->CloseRequested.load(std::memory_order_acquire))
+        if (!State_ || State_->Closed || State_->CloseRequested.load(std::memory_order_acquire))
         {
-            auto Failure = State_ ? State_->ConnectionTerminal.Load() :
-                Prism::Fault::Failure{Prism::Fault::Code::Canceled};
-            if (!Failure.Failed()) Failure = {Prism::Fault::Code::Canceled};
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {0, Failure});
+            auto Failure = State_ ? State_->ConnectionTerminal.Load()
+                                  : Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            if (!Failure.Failed())
+                Failure = {Prism::Fault::Code::Canceled};
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, Failure});
             return;
         }
         if (FinSent_ && LocalEndPending_)
@@ -115,11 +211,9 @@ namespace Prism::Mux::H2Mux
         }
         if (Closed_ || FinSent_)
         {
-            const auto Failure = ResetByPeer_
-                ? PeerResetFailure()
-                : Prism::Fault::Failure{Prism::Fault::Code::Canceled};
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {0, Failure});
+            const auto Failure =
+                ResetByPeer_ ? PeerResetFailure() : Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, Failure});
             return;
         }
         FinSent_ = true;
@@ -130,37 +224,42 @@ namespace Prism::Mux::H2Mux
         if (!Scheduled)
         {
             LocalEndPending_ = false;
-            if (!LocalEndFailure_) LocalEndFailure_ = Scheduled.error();
+            if (!LocalEndFailure_)
+                LocalEndFailure_ = Scheduled.error();
             CompletePendingWriteShutdowns(*LocalEndFailure_);
         }
     }
 
-    auto Http2Stream::StartReset(const std::uint32_t ErrorCode)
-        -> Prism::Transmission::ControlResult
+    auto Http2Stream::StartReset(const std::uint32_t ErrorCode) -> Prism::Transmission::ControlResult
     {
-        if (!State_) return {};
+        if (!State_)
+            return {};
         if (State_->CloseRequested.load(std::memory_order_acquire))
         {
             SetConnectionClosed(State_->ConnectionCloseFailure());
             FinalizeTerminalClose();
             return {};
         }
-        if (State_->Closed) return {};
+        if (State_->Closed)
+            return {};
         if (ResetByPeer_)
         {
             Closed_ = true;
             LocalTerminal_ = true;
             const auto BaseClosed = CloseBase();
-            if (BaseClosed) TryQueueRetirement();
+            if (BaseClosed)
+                TryQueueRetirement();
             return BaseClosed;
         }
         if (LocalTerminal_ && RemoteClosed_)
         {
             const auto BaseClosed = CloseBase();
-            if (BaseClosed) TryQueueRetirement();
+            if (BaseClosed)
+                TryQueueRetirement();
             return BaseClosed;
         }
-        if (ResetPending_) return {};
+        if (ResetPending_)
+            return {};
         Closed_ = true;
         LocalReset_ = ErrorCode == Prism::Http2::ErrorCancel;
         DiscardReceived();
@@ -202,13 +301,15 @@ namespace Prism::Mux::H2Mux
 
     auto Http2Stream::Push(const std::span<const std::byte> Data) -> bool
     {
-        if (Closed_ || RemoteClosed_ || Data.empty()) return false;
+        if (Closed_ || RemoteClosed_ || Data.empty())
+            return false;
         constexpr std::size_t ChunkLimit = 16U * 1024U;
         std::size_t Offset = 0;
         while (Offset < Data.size())
         {
-            if (Rx_.empty() || Rx_.back().size() == ChunkLimit) Rx_.emplace_back();
-            auto &Chunk = Rx_.back();
+            if (Rx_.empty() || Rx_.back().size() == ChunkLimit)
+                Rx_.emplace_back();
+            auto& Chunk = Rx_.back();
             const auto Count = (std::min)(ChunkLimit - Chunk.size(), Data.size() - Offset);
             const auto Part = Data.subspan(Offset, Count);
             Chunk.insert(Chunk.end(), Part.begin(), Part.end());
@@ -220,27 +321,33 @@ namespace Prism::Mux::H2Mux
 
     auto Http2Stream::ConsumeReceived(const std::size_t Bytes) -> void
     {
-        if (!State_ || State_->Closed || !State_->Session) return;
-        if (State_->Session->CreditPolicy() != Prism::Http2::ReceiveCreditPolicy::Deferred) return;
-        if (State_->Session->ConsumeData(StreamId_, Bytes)) State_->QueueReceiveFlush();
+        if (!State_ || State_->Closed || !State_->Session)
+            return;
+        if (State_->Session->CreditPolicy() != Prism::Http2::ReceiveCreditPolicy::Deferred)
+            return;
+        if (State_->Session->ConsumeData(StreamId_, Bytes))
+            State_->QueueReceiveFlush();
     }
 
     auto Http2Stream::DiscardReceived() -> void
     {
         std::size_t Bytes = 0;
-        for (const auto &Chunk : Rx_) Bytes += Chunk.size();
+        for (const auto& Chunk : Rx_)
+            Bytes += Chunk.size();
+        Bytes -= RxOffset_;
         Rx_.clear();
+        RxOffset_ = 0;
         ConsumeReceived(Bytes);
     }
 
     auto Http2Stream::MarkIncomingPending(const bool Pending) -> void
     {
         IncomingPending_ = Pending;
-        if (!Pending) TryQueueRetirement();
+        if (!Pending)
+            TryQueueRetirement();
     }
 
-    auto Http2Stream::AcceptRequest()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto Http2Stream::AcceptRequest() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         if (!State_)
@@ -259,8 +366,8 @@ namespace Prism::Mux::H2Mux
             MarkIncomingPending(false);
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
-        const auto Headers = State_->Session->SubmitHeaders(
-            StreamId_, Prism::Http2::HeaderList{{":status", "200"}}, false);
+        const auto Headers =
+            State_->Session->SubmitHeaders(StreamId_, Prism::Http2::HeaderList{{":status", "200"}}, false);
         if (!Headers)
         {
             State_->RecordFailure(Headers.error());
@@ -287,6 +394,26 @@ namespace Prism::Mux::H2Mux
         TryQueueRetirement();
     }
 
+    auto Http2Stream::AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream>
+    {
+        if (!IsStreamWorker(Executor()) || RelayBorrowed_ || !IsOpen() || !IoIdle())
+            return {};
+        try
+        {
+            auto Owner = std::static_pointer_cast<Http2Stream>(Prism::Transmission::shared_from_this());
+            auto Lease = AcquireIoSequence();
+            if (!Lease)
+                return {};
+            auto Stream = std::make_unique<RelayStream>(std::move(Owner), std::move(*Lease));
+            RelayBorrowed_ = true;
+            return Stream;
+        }
+        catch (...)
+        {
+            return {};
+        }
+    }
+
     auto Http2Stream::SetRemoteReset(const std::uint32_t ErrorCode) -> void
     {
         const auto Unaccepted = IncomingPending_;
@@ -307,21 +434,23 @@ namespace Prism::Mux::H2Mux
         else
         {
             TryQueueRetirement();
-            if (State_) State_->NotifyStreamDrain();
+            if (State_)
+                State_->NotifyStreamDrain();
         }
     }
 
     auto Http2Stream::SetConnectionClosed(const Prism::Fault::Failure Terminal) -> void
     {
-        if (ConnectionClosed_) return;
+        if (ConnectionClosed_)
+            return;
         const auto Unaccepted = IncomingPending_;
         ConnectionClosed_ = true;
         Closed_ = true;
         if (!RemoteClosed_)
         {
             RemoteClosed_ = true;
-            ConnectionTerminal_ = Terminal.Failed()
-                ? Terminal : Prism::Fault::Failure{Prism::Fault::Code::Eof};
+            ConnectionTerminal_ =
+                Terminal.Failed() ? Terminal : Prism::Fault::Failure{Prism::Fault::Code::Eof};
         }
         LocalEndPending_ = ResetPending_ = false;
         FinSent_ = true;
@@ -335,13 +464,15 @@ namespace Prism::Mux::H2Mux
         else
         {
             TryQueueRetirement();
-            if (State_) State_->NotifyStreamDrain();
+            if (State_)
+                State_->NotifyStreamDrain();
         }
     }
 
     auto Http2Stream::FinalizeTerminalClose() -> void
     {
-        if (TerminalCloseFinalized_) return;
+        if (TerminalCloseFinalized_)
+            return;
         TerminalCloseFinalized_ = true;
         Closed_ = true;
         RemoteClosed_ = LocalTerminal_ = FinSent_ = true;
@@ -351,17 +482,23 @@ namespace Prism::Mux::H2Mux
         if (!CloseReceiptAvailable_)
         {
             const auto CloseResult = CloseBase();
-            if (!CloseResult && State_) State_->RecordFailure(CloseResult.error());
+            if (!CloseResult && State_)
+                State_->RecordFailure(CloseResult.error());
         }
         Activity()->Seal();
         TryQueueRetirement();
-        if (State_) State_->NotifyStreamDrain();
+        if (State_)
+            State_->NotifyStreamDrain();
     }
 
     auto Http2Stream::CloseBase() -> Prism::Transmission::ControlResult
     {
         const auto Result = Prism::Transmission::Close();
-        if (!Result) { Activity()->Seal(); MarkRetirementFailed(Result.error()); }
+        if (!Result)
+        {
+            Activity()->Seal();
+            MarkRetirementFailed(Result.error());
+        }
         return Result;
     }
 
@@ -369,7 +506,8 @@ namespace Prism::Mux::H2Mux
     {
         RetirementFailed_ = true;
         RetirementQueued_ = false;
-        if (State_) State_->RecordFailure(Failure);
+        if (State_)
+            State_->RecordFailure(Failure);
     }
 
     auto Http2Stream::MarkRetired() noexcept -> void
@@ -386,8 +524,7 @@ namespace Prism::Mux::H2Mux
         Terminations_.reset();
     }
 
-    auto Http2Stream::DrainTerminations()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto Http2Stream::DrainTerminations() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         // 先回到流所属 strand，确保此前排队的 Cancel/Close 已进入正式控制队列。
         co_await Net::dispatch(Executor_, Net::use_awaitable);
@@ -429,33 +566,31 @@ namespace Prism::Mux::H2Mux
         // IoActivity 同时覆盖 OnClose/OnCancel 控制预约和真实 I/O；在 Seal
         // Terminations 之前等待它可以避免后续 RESET/END_STREAM 被提前封止。
         const auto ActivityDrained = co_await Activity()->Drain();
-        const bool ExpectedCancellation = LocalReset_ || LocalClose_ ||
-            ResetByPeer_ || ConnectionClosed_;
+        const bool ExpectedCancellation = LocalReset_ || LocalClose_ || ResetByPeer_ || ConnectionClosed_;
         if (!ActivityDrained && !FirstFailure.Failed() &&
-            !(ExpectedCancellation &&
-              ActivityDrained.error().Code == Prism::Fault::Code::Canceled))
+            !(ExpectedCancellation && ActivityDrained.error().Code == Prism::Fault::Code::Canceled))
             FirstFailure = ActivityDrained.error();
         // close dispatch 已在原 executor 返回；回到当前 strand 后再 Seal，
         // 保证 OnClose/OnCancel 提交的终态控制已经登记到 Terminations。
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         if (!Terminations_)
         {
-            if (FirstFailure.Failed()) co_return std::unexpected(FirstFailure);
+            if (FirstFailure.Failed())
+                co_return std::unexpected(FirstFailure);
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
         Terminations_->Seal();
         const auto Drained = co_await Terminations_->Drain();
         if (!Drained && !FirstFailure.Failed() &&
-            !(ExpectedCancellation &&
-              Drained.error().Code == Prism::Fault::Code::Canceled))
+            !(ExpectedCancellation && Drained.error().Code == Prism::Fault::Code::Canceled))
             FirstFailure = Drained.error();
-        if (FirstFailure.Failed()) co_return std::unexpected(FirstFailure);
+        if (FirstFailure.Failed())
+            co_return std::unexpected(FirstFailure);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto Http2Stream::ReadPartial(
-        const std::span<std::byte> Buffer,
-        std::error_code &ErrorCode) -> Net::awaitable<std::size_t>
+    auto Http2Stream::ReadPartial(const std::span<std::byte> Buffer, std::error_code& ErrorCode)
+        -> Net::awaitable<std::size_t>
     {
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         if (Buffer.empty())
@@ -470,16 +605,23 @@ namespace Prism::Mux::H2Mux
                 std::size_t Count = 0;
                 while (!Rx_.empty() && Count < Buffer.size())
                 {
-                    auto &Front = Rx_.front();
-                    const auto Part = (std::min)(Buffer.size() - Count, Front.size());
-                    std::copy_n(Front.begin(), Part, Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
+                    auto& Front = Rx_.front();
+                    const auto Remaining = Front.size() - RxOffset_;
+                    const auto Part = (std::min)(Buffer.size() - Count, Remaining);
+                    std::copy_n(Front.begin() + static_cast<std::ptrdiff_t>(RxOffset_), Part,
+                        Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
                     Count += Part;
-                    if (Part == Front.size()) Rx_.pop_front();
-                    else Front.erase(Front.begin(), Front.begin() + static_cast<std::ptrdiff_t>(Part));
+                    RxOffset_ += Part;
+                    if (RxOffset_ == Front.size())
+                    {
+                        Rx_.pop_front();
+                        RxOffset_ = 0;
+                    }
                 }
                 ErrorCode.clear();
                 ConsumeReceived(Count);
-                if (Rx_.empty()) TryQueueRetirement();
+                if (Rx_.empty())
+                    TryQueueRetirement();
                 co_return Count;
             }
             // peer RST 是流级粘滞终态；之后的根 EOF/reset 不能覆盖它。
@@ -496,15 +638,13 @@ namespace Prism::Mux::H2Mux
             }
             if (LocalReset_)
             {
-                ErrorCode = Prism::Fault::ToNative(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                ErrorCode = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
                 TryQueueRetirement();
                 co_return 0;
             }
             if (LocalClose_)
             {
-                ErrorCode = Prism::Fault::ToNative(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                ErrorCode = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
                 TryQueueRetirement();
                 co_return 0;
             }
@@ -525,8 +665,7 @@ namespace Prism::Mux::H2Mux
             if (Notified)
             {
                 ErrorCode = LocalReset_
-                    ? Prism::Fault::ToNative(
-                        Prism::Fault::Failure{Prism::Fault::Code::Canceled})
+                    ? Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled})
                     : Prism::Fault::Code::Eof;
                 co_return 0;
             }
@@ -534,16 +673,14 @@ namespace Prism::Mux::H2Mux
         }
     }
 
-    auto Http2Stream::WritePartial(
-        const std::span<const std::byte> Buffer,
-        std::error_code &ErrorCode) -> Net::awaitable<std::size_t>
+    auto Http2Stream::WritePartial(const std::span<const std::byte> Buffer, std::error_code& ErrorCode)
+        -> Net::awaitable<std::size_t>
     {
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         if (Closed_ || FinSent_ || !State_ || State_->Closed || !State_->Session)
         {
             if (LocalReset_ || LocalClose_)
-                ErrorCode = Prism::Fault::ToNative(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                ErrorCode = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             else
                 ErrorCode = std::make_error_code(std::errc::broken_pipe);
             co_return 0;
@@ -559,8 +696,7 @@ namespace Prism::Mux::H2Mux
                 if (!PendingFrames)
                 {
                     ErrorCode = Prism::Fault::ToNative(
-                        LocalWriteFailure(
-                            PendingFrames.Error, LocalReset_ || LocalClose_));
+                        LocalWriteFailure(PendingFrames.Error, LocalReset_ || LocalClose_));
                     if (PendingFrames.CloseCanceled)
                         State_->RecordCloseCancellation(PendingFrames.Error);
                     else
@@ -575,7 +711,8 @@ namespace Prism::Mux::H2Mux
                     co_return Offset;
                 }
                 const auto Available = State_->Session->WritableBytes(StreamId_);
-                if (Available == 0) continue;
+                if (Available == 0)
+                    continue;
                 Count = (std::min)(Count, Available);
                 Submitted = State_->Session->SubmitData(StreamId_, Buffer.subspan(Offset, Count), false);
             }
@@ -586,15 +723,14 @@ namespace Prism::Mux::H2Mux
                 {
                     Failure = {Prism::Fault::Code::ConnectionAborted};
                 }
-                ErrorCode = Prism::Fault::ToNative(
-                    LocalWriteFailure(Failure, LocalReset_ || LocalClose_));
+                ErrorCode = Prism::Fault::ToNative(LocalWriteFailure(Failure, LocalReset_ || LocalClose_));
                 co_return Offset;
             }
             const auto Flushed = co_await State_->Flush();
             if (!Flushed)
             {
-                ErrorCode = Prism::Fault::ToNative(
-                    LocalWriteFailure(Flushed.Error, LocalReset_ || LocalClose_));
+                ErrorCode =
+                    Prism::Fault::ToNative(LocalWriteFailure(Flushed.Error, LocalReset_ || LocalClose_));
                 if (Flushed.CloseCanceled)
                     State_->RecordCloseCancellation(Flushed.Error);
                 else

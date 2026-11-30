@@ -9,9 +9,13 @@
 
 #include <utility>
 
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
+
 #include <Prism/Transport/Transmission.hpp>
 
 #include <Prism/Protocols/Ws/Detail/Connection/Session.hpp>
+#include <Prism/Protocols/Ws/Detail/Connection/Transport.hpp>
 
 namespace Prism::Ws::Detail
 {
@@ -27,8 +31,9 @@ namespace Prism::Ws::Detail
     public:
         explicit ConnClose(
             ConnSession<Memory> &Session,
+            ConnTransport<Memory> &Transport,
             Prism::Transmission &Owner)
-            : Session_(Session), Owner_(Owner)
+            : Session_(Session), Transport_(Transport), Owner_(Owner)
         {
         }
 
@@ -95,6 +100,42 @@ namespace Prism::Ws::Detail
         /** @brief 真实写半关闭转交底层载体；读取方向保持可用。 */
         auto WriteShutdown(Prism::Transmission::Completion Handler) -> void
         {
+            if (Session_.Plane())
+            {
+                // 数据面接管后旧 TLS 写路径已封止：半关闭必须经数据面发送 close_notify。
+                // Owner 以共享所有权保活到协程退栈，连接与租约成员随 owner 存活。
+                auto OwnerShared = Owner_.shared_from_this();
+                boost::asio::co_spawn(
+                    Session_.Executor(),
+                    [this, OwnerShared = std::move(OwnerShared)]() mutable
+                        -> boost::asio::awaitable<Prism::IoResult>
+                    {
+                        try
+                        {
+                            const auto Result = co_await Transport_.ShutdownWrite();
+                            if (!Result)
+                            {
+                                co_return Prism::IoResult{0, Result.error()};
+                            }
+                            co_return Prism::IoResult{};
+                        }
+                        catch (...)
+                        {
+                            co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+                        }
+                    }(),
+                    [Handler = std::move(Handler)](std::exception_ptr Exception,
+                        Prism::IoResult Result) mutable
+                    {
+                        if (Exception)
+                        {
+                            std::move(Handler)(Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                            return;
+                        }
+                        std::move(Handler)(std::move(Result));
+                    });
+                return;
+            }
             if (auto Upstream = Session_.Underlying())
             {
                 Upstream->WriteShutdown(std::move(Handler));
@@ -126,6 +167,7 @@ namespace Prism::Ws::Detail
 
     private:
         ConnSession<Memory> &Session_;
+        ConnTransport<Memory> &Transport_;
         Prism::Transmission &Owner_;
         bool CloseSent_{false};
     };

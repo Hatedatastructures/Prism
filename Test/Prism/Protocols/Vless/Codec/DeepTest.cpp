@@ -5,6 +5,7 @@
 
 #include <boost/asio/buffer.hpp>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -38,7 +39,87 @@ auto MakeBytes(std::initializer_list<std::uint8_t> List) -> std::vector<std::uin
     {
         return std::vector<std::uint8_t>(List);
     }
+
+    auto ExpectRequestBoundaries(const std::vector<std::uint8_t>& Wire) -> void
+    {
+        for (std::size_t Size = 0; Size < Wire.size(); ++Size)
+        {
+            Vless::RequestHeader Parsed;
+            std::size_t Consumed = 0;
+            const auto Prefix = std::span<const std::uint8_t>(Wire).first(Size);
+            ASSERT_EQ(Vless::ParseRequest(Prefix, Parsed, Consumed), Error::NeedMore);
+            const auto Required = Vless::NextRequestBoundary(Prefix);
+            ASSERT_GT(Required, Size);
+            ASSERT_LE(Required, Wire.size());
+            for (auto Next = Size + 1; Next < Required; ++Next)
+            {
+                Vless::RequestHeader Partial;
+                std::size_t PartialConsumed = 0;
+                EXPECT_EQ(Vless::ParseRequest(std::span<const std::uint8_t>(Wire).first(Next),
+                    Partial, PartialConsumed), Error::NeedMore);
+            }
+        }
+        EXPECT_EQ(Vless::NextRequestBoundary(Wire), 0U);
+    }
+
+    auto ExpectMalformedBoundaries(const std::vector<std::uint8_t>& Wire) -> void
+    {
+        for (std::size_t Size = 0; Size <= Wire.size(); ++Size)
+        {
+            Vless::RequestHeader Parsed;
+            std::size_t Consumed = 0;
+            const auto Prefix = std::span<const std::uint8_t>(Wire).first(Size);
+            const auto ErrorValue = Vless::ParseRequest(Prefix, Parsed, Consumed);
+            const auto Required = Vless::NextRequestBoundary(Prefix);
+            if (ErrorValue != Error::NeedMore)
+            {
+                EXPECT_EQ(Required, 0U);
+                continue;
+            }
+            ASSERT_GT(Required, Size);
+            for (auto Next = Size + 1; Next < (std::min)(Required, Wire.size() + 1U); ++Next)
+            {
+                Vless::RequestHeader Partial;
+                std::size_t PartialConsumed = 0;
+                EXPECT_EQ(Vless::ParseRequest(std::span<const std::uint8_t>(Wire).first(Next),
+                    Partial, PartialConsumed), Error::NeedMore);
+            }
+        }
+    }
 } // namespace
+
+TEST(VlessCodecDeep, RequestBoundaryNeverSkipsAParseDecision)
+{
+    Vless::RequestHeader Header{};
+    Header.Uuid.fill(0x11);
+    Header.Target.Port = 443;
+    Header.Target.Type = Vless::AddressType::Ipv4;
+    Header.Target.Host = "127.0.0.1";
+    ExpectRequestBoundaries(Vless::BuildRequest(Header));
+    Header.Target.Type = Vless::AddressType::Ipv6;
+    Header.Target.Host = "::1";
+    Header.Addons = {1U, 2U, 3U};
+    ExpectRequestBoundaries(Vless::BuildRequest(Header));
+    Header.Target.Type = Vless::AddressType::Domain;
+    Header.Target.Host = "example.com";
+    ExpectRequestBoundaries(Vless::BuildRequest(Header));
+    Header.Cmd = Vless::Command::Mux;
+    ExpectRequestBoundaries(Vless::BuildRequest(Header));
+    Header.Cmd = Vless::Command::Tcp;
+    Header.Addons.clear();
+    auto Invalid = Vless::BuildRequest(Header);
+    Invalid[0] = 0xFFU;
+    ExpectMalformedBoundaries(Invalid);
+    Invalid = Vless::BuildRequest(Header);
+    Invalid[18] = 0xFFU;
+    ExpectMalformedBoundaries(Invalid);
+    Invalid = Vless::BuildRequest(Header);
+    Invalid[21] = 0xFFU;
+    ExpectMalformedBoundaries(Invalid);
+    Invalid = Vless::BuildRequest(Header);
+    Invalid[22] = 0U;
+    ExpectMalformedBoundaries(Invalid);
+}
 
 TEST(VlessCodecDeep, EncodeAddressBranches)
     {

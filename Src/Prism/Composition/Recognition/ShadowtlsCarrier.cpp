@@ -3,6 +3,7 @@
 #include <Prism/Composition/Recognition/ShadowtlsCarrier.hpp>
 
 #include <Prism/Composition/Recognition/Detail/CarrierRunners.hpp>
+#include <Prism/Transport/Reliable.hpp>
 
 #include <charconv>
 #include <cstdint>
@@ -57,12 +58,16 @@ namespace Prism::Composition::Recognition
             {
                 co_return std::unexpected(Prism::Shadowtls::FailureFromFault(Dialed.error()));
             }
-            if (!*Dialed)
+            if (auto* Carrier = std::get_if<Prism::SharedTransmission>(&*Dialed))
             {
-                co_return std::unexpected(
-                    Prism::Shadowtls::FailureFromError(Prism::Error::NotOpen));
+                if (!*Carrier)
+                    co_return std::unexpected(
+                        Prism::Shadowtls::FailureFromError(Prism::Error::NotOpen));
+                co_return std::move(*Carrier);
             }
-            co_return std::move(*Dialed);
+            auto& Socket = std::get<boost::asio::ip::tcp::socket>(*Dialed);
+            co_return Prism::SharedTransmission{
+                std::make_shared<Prism::Transport::Reliable>(std::move(Socket))};
         }
 
         auto ShadowtlsDialTarget::operator()(const std::span<const std::uint8_t>) const

@@ -112,6 +112,7 @@ namespace Prism::Testing::MuxRoot
     {
         explicit State(Net::any_io_executor Ex) : Executor(Ex), Acceptor(Ex, Tcp::endpoint(Tcp::v4(),0)),
             Deadline(Ex), Tasks(std::make_shared<Prism::Lifecycle::TaskRegistry>(Ex)), Reported(Ex,32),
+            DialStarted(Ex,1),
             Bytes(std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount=64}))
         {
             Accounts=Prism::Testing::ProviderAccount(
@@ -127,8 +128,8 @@ namespace Prism::Testing::MuxRoot
             for(const auto& P:Peers)
             {
                 if(P->Root) P->Root->Close();
-                P->Client->Close();
-                P->Server->Close();
+                if(P->Client) (void)P->Client->Close();
+                if(P->Server) (void)P->Server->Close();
             }
             boost::system::error_code Error; Acceptor.close(Error); Deadline.cancel();
             for(const auto& S:Sockets) S->close(Error);
@@ -138,6 +139,7 @@ namespace Prism::Testing::MuxRoot
         Net::steady_timer Deadline;
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks;
         Signal Reported;
+        Signal DialStarted;
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState{
             std::make_shared<Prism::Foundation::GenerationUseState>()};
@@ -151,6 +153,8 @@ namespace Prism::Testing::MuxRoot
         std::vector<std::shared_ptr<Tcp::socket>> Sockets;
         std::vector<Prism::Mux::ChildReport> Reports;
         std::size_t Dials{0};
+        bool HoldDial{false};
+        bool DialCanceled{false};
         std::exception_ptr Failure;
         bool TimedOut{false};
     };
@@ -161,7 +165,20 @@ namespace Prism::Testing::MuxRoot
         auto Connect(Prism::Network::Target Target)
             -> Net::awaitable<std::expected<Prism::SharedTransmission,Prism::Fault::Failure>> override
         {
-            if(const auto S=Owner_.lock()) ++S->Dials;
+            if(const auto S=Owner_.lock())
+            {
+                ++S->Dials;
+                if(S->HoldDial)
+                {
+                    (void)S->DialStarted.try_send(boost::system::error_code{});
+                    Net::steady_timer Timer(co_await Net::this_coro::executor);
+                    Timer.expires_after(std::chrono::milliseconds(500));
+                    boost::system::error_code Error;
+                    co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable,Error));
+                    S->DialCanceled = Error == Net::error::operation_aborted;
+                    co_return std::unexpected(Prism::Fault::Failure{Code::Canceled});
+                }
+            }
             Tcp::socket Socket(co_await Net::this_coro::executor);
             boost::system::error_code Error;
             co_await Socket.async_connect(Tcp::endpoint(*Prism::Network::IpAddress(Target.Host),

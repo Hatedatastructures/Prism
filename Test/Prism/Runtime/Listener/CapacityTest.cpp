@@ -4,6 +4,7 @@
  * @details 覆盖上限内会话持续持有配额、超额连接在进入会话工厂前被拒绝的语义。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 
 #include <TestSupport/Fixtures/StreamFactory.hpp>
@@ -113,7 +114,7 @@ namespace
         Held.reserve(static_cast<std::size_t>(Request.Limit));
         for (int Index = 0; Index < Request.Limit; ++Index)
         {
-            Prism::Network::Dialer::Dialer Dialer(Request.IoContext.get_executor());
+            Prism::Network::StreamEgress Dialer({Request.IoContext.get_executor(), {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Port});
             if (Dialed)
             {
@@ -130,7 +131,7 @@ namespace
 
         for (int Index = 0; Index < Request.Overflow; ++Index)
         {
-            Prism::Network::Dialer::Dialer Dialer(Request.IoContext.get_executor());
+            Prism::Network::StreamEgress Dialer({Request.IoContext.get_executor(), {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Port});
             if (Dialed)
             {

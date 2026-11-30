@@ -53,6 +53,7 @@ namespace Prism::Composition::Recognition
         [[nodiscard]] auto InspectSocks5(const Core::ProbeSnapshot &Snapshot) -> Core::MatchState;
 
         [[nodiscard]] auto InspectVless(const Core::ProbeSnapshot &Snapshot) -> Core::MatchState;
+        [[nodiscard]] auto VlessNextBoundary(const Core::ProbeSnapshot &Snapshot) -> std::size_t;
 
         [[nodiscard]] auto InspectTrojan(const Core::ProbeSnapshot &Snapshot) -> Core::MatchState;
 
@@ -101,6 +102,7 @@ namespace Prism::Composition::Recognition
         {
             Core::MatchState State{Core::MatchState::Rejected};
             std::optional<Prism::Vmess::Command> Command;
+            std::optional<std::size_t> RequiredBytes;
         };
 
         [[nodiscard]] auto InspectVmessUuid(

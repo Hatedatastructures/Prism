@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include "../../Runtime/Recognition/ModeSupport.hpp"
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -32,7 +34,6 @@
 namespace
 {
 
-    namespace Net = boost::asio;
     namespace Core = Prism::Recognition;
     namespace Composition = Prism::Composition::Recognition;
 
@@ -232,6 +233,204 @@ namespace
             }
             EXPECT_EQ(Replayed, Wire);
             ++CaseIndex;
+        }
+    }
+
+    auto RetireBoundaryReplay(Prism::SharedTransmission Replay) -> Net::awaitable<void>
+    {
+        const auto Closed = Replay->Close();
+        EXPECT_TRUE(Closed);
+        if (!Closed)
+            co_return;
+        EXPECT_TRUE(co_await Replay->AwaitCloseDispatch());
+        EXPECT_TRUE(co_await Replay->Activity()->Drain());
+    }
+
+    TEST(ConfiguredRecognition, VmessPrepareBoundaryReadsExactlyAndReplaysPreread)
+    {
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(31);
+        const auto Wire = Prism::Testing::RecognitionWire::MakeVmess(Uuid);
+        ASSERT_GT(Wire.size(), 60U);
+
+        Prism::Vmess::Parser Parser(Uuid);
+        EXPECT_FALSE(Parser.Required());
+        std::error_code Error;
+        (void)Parser.Put(Net::const_buffer(Wire.data(), 59U), Error);
+        EXPECT_EQ(Error, Prism::make_error_code(Prism::Error::NeedMore));
+        ASSERT_TRUE(Parser.Required());
+        EXPECT_EQ(*Parser.Required(), 60U);
+        (void)Parser.Put(Net::const_buffer(Wire.data() + 59U, 1U), Error);
+        EXPECT_EQ(Error, Prism::make_error_code(Prism::Error::NeedMore));
+        ASSERT_TRUE(Parser.Required());
+        EXPECT_EQ(*Parser.Required(), Wire.size());
+        (void)Parser.Put(Net::const_buffer(Wire.data() + 60U, Wire.size() - 60U), Error);
+        EXPECT_FALSE(Error);
+        EXPECT_TRUE(Parser.IsDone());
+        EXPECT_FALSE(Parser.Required());
+        Parser.Reset();
+        EXPECT_FALSE(Parser.Required());
+
+        auto Binding = Prism::Testing::MakeVmessCandidate(
+            Composition::CandidateOptions{31}, Prism::Vmess::ServerConfig{Uuid});
+        ASSERT_TRUE(Binding.Spec.Inspect);
+        ASSERT_TRUE(Binding.Spec.SyncPrepare);
+        auto Prefix59 = std::make_shared<const std::vector<std::byte>>(Wire.begin(), Wire.begin() + 59);
+        auto Prefix60 = std::make_shared<const std::vector<std::byte>>(Wire.begin(), Wire.begin() + 60);
+        EXPECT_EQ(Binding.Spec.Inspect(Core::ProbeSnapshot{Prefix59}), Core::MatchState::NeedMore);
+        EXPECT_EQ(Binding.Spec.Inspect(Core::ProbeSnapshot{Prefix60}), Core::MatchState::Structural);
+        Core::PrepareContext Context;
+        Context.Candidate = Binding.Spec.Id;
+        Context.Snapshot = Core::ProbeSnapshot{Prefix60};
+        const auto Partial = Binding.Spec.SyncPrepare(Context);
+        ASSERT_TRUE(Partial.NeedMore);
+        ASSERT_TRUE(Partial.RequiredBytes);
+        EXPECT_EQ(*Partial.RequiredBytes, Wire.size());
+
+        auto PrepareSizes = std::make_shared<std::vector<std::size_t>>();
+        const auto Prepare = Binding.Spec.SyncPrepare;
+        Binding.Spec.SyncPrepare = [Prepare, PrepareSizes](const Core::PrepareContext& Input)
+        {
+            PrepareSizes->push_back(Input.Snapshot.Size());
+            return Prepare(Input);
+        };
+        const auto Profile = BuildConfigured(std::move(Binding));
+        ASSERT_NE(Profile, nullptr);
+
+        const auto Tail = Bytes({0xF1, 0xF2, 0xF3});
+        auto Input = Wire;
+        Input.insert(Input.end(), Tail.begin(), Tail.end());
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        Transport->Push(Input);
+        Core::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, MakeConfiguredProbeBytePool());
+        Core::ConfiguredMode Mode(Profile);
+        Core::RecognizeResult Result;
+        RunCoro(Io, [&]() -> Net::awaitable<void> { Result = co_await Mode.Recognize(Transport, Buffer); });
+
+        ASSERT_TRUE(Result.success);
+        EXPECT_EQ(Result.Status, Core::RecognitionStatus::Accepted);
+        EXPECT_EQ(Result.CryptoTrials, 1U);
+        EXPECT_EQ(Result.preread, Wire);
+        EXPECT_EQ(*PrepareSizes, (std::vector<std::size_t>{60U, Wire.size()}));
+        EXPECT_EQ(Transport->ReadRequests(), (std::vector<std::size_t>{60U, Wire.size() - 60U}));
+        ASSERT_NE(Result.transport, nullptr);
+
+        std::vector<std::byte> Replayed(Input.size());
+        Prism::IoResult Read;
+        Io.restart();
+        RunCoro(Io, [&]() -> Net::awaitable<void> { Read = co_await Result.transport->ReadExact(Replayed); });
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Read.Bytes, Input.size());
+        EXPECT_EQ(Replayed, Input);
+
+        Io.restart();
+        RunNaturalCoro(Io, RetireBoundaryReplay(Result.transport));
+        EXPECT_EQ(Transport->Closes(), 1U);
+    }
+
+    TEST(ConfiguredRecognition, VmessPrepareBoundaryIsClampedToProbeBudget)
+    {
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(32);
+        const auto Wire = Prism::Testing::RecognitionWire::MakeVmess(Uuid);
+        constexpr std::size_t Budget = 64U;
+        ASSERT_GT(Wire.size(), Budget);
+        auto Binding = Prism::Testing::MakeVmessCandidate(
+            Composition::CandidateOptions{32}, Prism::Vmess::ServerConfig{Uuid});
+        Composition::ProfileBuilderOptions Options;
+        Options.Mode = Core::RecognitionMode::Configured;
+        Options.Budget.MaxProbeBytes = Budget;
+        auto Built = Composition::ProfileBuilder::Build(std::move(Binding), std::move(Options));
+        ASSERT_TRUE(Built);
+
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        Transport->Push(Wire);
+        Core::ProbeBuffer Buffer(Budget, MakeConfiguredProbeBytePool());
+        Core::ConfiguredMode Mode(Built->Profile);
+        Core::RecognizeResult Result;
+        RunCoro(Io, [&]() -> Net::awaitable<void> { Result = co_await Mode.Recognize(Transport, Buffer); });
+
+        EXPECT_FALSE(Result.success);
+        EXPECT_EQ(Result.Status, Core::RecognitionStatus::BudgetExceeded);
+        EXPECT_EQ(Result.preread, (std::vector<std::byte>(Wire.begin(), Wire.begin() + Budget)));
+        EXPECT_EQ(Transport->ReadRequests(), (std::vector<std::size_t>{60U, Budget - 60U}));
+        ASSERT_NE(Result.transport, nullptr);
+
+        std::vector<std::byte> Replayed(Wire.size());
+        Prism::IoResult Read;
+        Io.restart();
+        RunCoro(Io, [&]() -> Net::awaitable<void> { Read = co_await Result.transport->ReadExact(Replayed); });
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Read.Bytes, Wire.size());
+        EXPECT_EQ(Replayed, Wire);
+
+        Io.restart();
+        RunNaturalCoro(Io, RetireBoundaryReplay(Result.transport));
+        EXPECT_EQ(Transport->Closes(), 1U);
+    }
+
+
+    TEST(ConfiguredRecognition, MissingOrStalePrepareBoundaryKeepsOriginalProgress)
+    {
+        const std::array<std::optional<std::size_t>, 2> Hints{std::nullopt, 3U};
+        for (const auto Hint : Hints)
+        {
+            SCOPED_TRACE(Hint ? "stale" : "missing");
+            auto Sizes = std::make_shared<std::vector<std::size_t>>();
+            auto CallsState = std::make_shared<Calls>();
+            Core::ProfileSpec Spec;
+            Spec.Mode = Core::RecognitionMode::Configured;
+            Spec.ConfiguredCandidate = 7;
+            Spec.Budget.MaxProbeBytes = 32;
+            Core::CandidateSpec Candidate;
+            Candidate.Id = 7;
+            Candidate.Name = "prepare-boundary-fallback";
+            Candidate.Protocol = Prism::Contract::ProtocolType::Vmess;
+            Candidate.Kind = Core::CandidateKind::Opaque;
+            Candidate.RequiresAuthentication = true;
+            Candidate.FirstBytes = {0xA1};
+            Candidate.MinimumBytes = 3;
+            Candidate.Inspect = [](const Core::ProbeSnapshot&) { return Core::MatchState::Structural; };
+            Candidate.SyncPrepare = [Sizes, Hint](const Core::PrepareContext& Context)
+            {
+                Sizes->push_back(Context.Snapshot.Size());
+                Core::PrepareResult Result;
+                Result.Candidate = Context.Candidate;
+                if (Context.Snapshot.Size() < 5U)
+                {
+                    Result.NeedMore = true;
+                    Result.RequiredBytes = Hint;
+                }
+                else
+                {
+                    Result.Status = Core::RecognitionStatus::Accepted;
+                }
+                return Result;
+            };
+            Candidate.Prepare = [](Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
+            { co_return AcceptedPrepare(Context.Candidate); };
+            Candidate.Commit = ConfiguredCommitOperation{CallsState, AcceptedCommit(7)};
+            Spec.Candidates.push_back(std::move(Candidate));
+            const auto Profile = Core::Profile::Compile(std::move(Spec));
+            ASSERT_TRUE(Profile);
+
+            Net::io_context Io;
+            auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+            Transport->Push(Bytes({0xA1, 0x02, 0x03, 0x04, 0x05, 0x06}));
+            Core::ProbeBuffer Buffer(32, MakeConfiguredProbeBytePool());
+            Core::ConfiguredMode Mode(*Profile);
+            Core::RecognizeResult Result;
+            RunCoro(Io, [&]() -> Net::awaitable<void>
+            { Result = co_await Mode.Recognize(Transport, Buffer); });
+            EXPECT_TRUE(Result.success);
+            EXPECT_EQ(Result.CryptoTrials, 1U);
+            EXPECT_EQ(*Sizes, (std::vector<std::size_t>{3U, 4U, 5U}));
+            EXPECT_EQ(Transport->ReadRequests(), (std::vector<std::size_t>{3U, 1U, 1U}));
+            EXPECT_EQ(Result.preread, Bytes({0xA1, 0x02, 0x03, 0x04, 0x05}));
+            ASSERT_NE(Result.transport, nullptr);
+            Io.restart();
+            RunNaturalCoro(Io, RetireBoundaryReplay(Result.transport));
+            EXPECT_EQ(Transport->Closes(), 1U);
         }
     }
 

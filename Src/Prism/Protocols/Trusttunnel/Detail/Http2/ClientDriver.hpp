@@ -11,7 +11,7 @@
 #include <Prism/Protocols/Trusttunnel/Detail/AcceptedClientTransport.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/CarrierOwner.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Trusttunnel/Http2/Client/Types.hpp>
 #include <Prism/Protocols/Trusttunnel/Types.hpp>
 #include <Prism/Transport/Encrypted.hpp>
@@ -80,7 +80,7 @@ namespace Prism::Trusttunnel::Detail
         Net::any_io_executor Domain;
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::shared_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::shared_ptr<Http2Transport> Transport;
         std::shared_ptr<Http2ResponseChannel> Response;
         std::shared_ptr<CarrierLifecycle> Lifecycle;
@@ -92,12 +92,12 @@ namespace Prism::Trusttunnel::Detail
     struct Http2ClientDataWriter final
     {
         std::weak_ptr<H2::Session> Session;
-        std::weak_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
 
         struct Request final
         {
             std::weak_ptr<H2::Session> Session;
-            std::weak_ptr<Http2WireWriter> Wire;
+            std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
             std::int32_t StreamId{0};
             std::span<const std::byte> Data;
         };
@@ -112,13 +112,13 @@ namespace Prism::Trusttunnel::Detail
     struct Http2ClientFinisher final
     {
         std::weak_ptr<H2::Session> Session;
-        std::weak_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
 
         [[nodiscard]] auto operator()(const std::int32_t StreamId) const
             -> Net::awaitable<Http2ClientResult>;
 
         [[nodiscard]] static auto Run(const std::weak_ptr<H2::Session> &SessionReference,
-                                      const std::weak_ptr<Http2WireWriter> &WireReference,
+                                      const std::weak_ptr<Prism::Http2::Detail::WirePump> &WireReference,
                                       const std::int32_t StreamId) -> Net::awaitable<Http2ClientResult>;
     };
 
@@ -155,7 +155,7 @@ namespace Prism::Trusttunnel::Detail
 
     [[nodiscard]] auto CloseHttp2ClientCarrier(
         const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
-        const std::shared_ptr<Http2WireWriter> &Wire)
+        const std::shared_ptr<Prism::Http2::Detail::WirePump> &Wire)
         -> Http2ClientResult;
 
     [[nodiscard]] auto MakeHttp2ClientState(

@@ -5,6 +5,7 @@
  *          VmessMux.cpp 负责，server accept/echo 由 VmessServer.cpp 负责。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -112,7 +113,7 @@ namespace
 
     struct VmessClientRequest final
     {
-        Prism::Network::Dialer::Dialer &Dialer;
+        Prism::Network::StreamEgress &Dialer;
         Prism::Network::Target DialTarget;
         Prism::Vmess::ClientConfig Config;
         Prism::Vmess::Address Target;
@@ -246,7 +247,7 @@ namespace
             co_return 2;
         }
         const auto Executor = co_await Net::this_coro::executor;
-        Prism::Network::Dialer::Dialer Dialer(Executor);
+        Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
         const Prism::Network::Target DialTarget{
             Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}),
             Server->Port};

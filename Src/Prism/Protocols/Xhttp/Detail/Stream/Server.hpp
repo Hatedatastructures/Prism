@@ -10,10 +10,12 @@
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Stream/Transport.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Wire.hpp>
 #include <Prism/Protocols/Xhttp/Detail/AcceptedTransport.hpp>
 #include <Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp>
 #include <Prism/Transport/Encrypted.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -51,8 +53,9 @@ namespace Prism::Xhttp::Detail
     struct ServerState final
     {
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
+
         SharedH2Session Session;
-        std::shared_ptr<WireWriter> Wire;
+        std::shared_ptr<h2detail::WirePump> Wire;
         std::shared_ptr<XhttpTransport> Transport;
         std::shared_ptr<DriverCompletionChannel> DriverDone;
         bool DriverStarted{false};
@@ -80,9 +83,8 @@ namespace Prism::Xhttp::Detail
             -> Net::awaitable<FactoryRetirementReceipt>;
     };
 
-    [[nodiscard]] auto FlushServerFrames(
-        const SharedH2Session &Session,
-        const std::shared_ptr<WireWriter> &Wire)
+    [[nodiscard]] auto FlushServerWireControl(
+        const std::shared_ptr<h2detail::WirePump> &Wire)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
     struct ServerHeadersEvent final
     {
@@ -104,12 +106,6 @@ namespace Prism::Xhttp::Detail
 
     [[nodiscard]] auto WriteServerWire(
         const std::shared_ptr<Prism::Transport::Encrypted> &Encrypted,
-        std::span<const std::byte> Data)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-
-    auto SubmitServerData(
-        const std::weak_ptr<ServerState> &WeakState,
-        const std::int32_t StreamId,
         std::span<const std::byte> Data)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 

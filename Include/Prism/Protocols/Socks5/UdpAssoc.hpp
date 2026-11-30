@@ -187,13 +187,13 @@ namespace Prism::Socks5
 
         struct ReplyWorkspace final
         {
-            std::vector<std::byte> Payload = std::vector<std::byte>(65535);
+            std::span<std::byte> Payload;
             std::vector<std::uint8_t> Wire;
         };
 
         [[nodiscard]] auto FrameLoop() -> Net::awaitable<Prism::Fault::Code>;
 
-        /** @brief 接收窗口和应答工作区借用到返回；解析、双向发送与接收共享期限。 */
+        /** @brief UDP 发送完成后复用输入窗口接收回包；所有借用持续到返回。 */
         auto Exchange(const AcceptedDatagram& Packet, ReplyWorkspace& Reply)
             -> Net::awaitable<Prism::Fault::Code>;
 

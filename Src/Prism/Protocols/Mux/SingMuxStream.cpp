@@ -1,58 +1,204 @@
 /** @file SingMuxStream.cpp @brief sing-mux 子流 I/O 实现。 */
 #include <Prism/Protocols/Mux/SingMux/Stream.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Mux::SingMux
 {
-
-    auto ServerStream::StartWrite(
-        const std::span<const std::byte> Buffer,
-        Completion Handler) -> void
+    class ServerStream::RelayStream final : public Prism::Transport::IByteStream
     {
-        Initiate<WriteWork>(StreamWrite{
-                                std::static_pointer_cast<ServerStream>(
-                                    Transmission::shared_from_this()),
-                                Buffer},
-                            std::move(Handler));
+    public:
+        RelayStream(std::shared_ptr<ServerStream> Owner, IoSequence Lease,
+            std::unique_ptr<Prism::Transport::IByteStream> Inner)
+            : Owner_(std::move(Owner)), Lease_(std::move(Lease)), Inner_(std::move(Inner))
+        {
+        }
+
+        ~RelayStream() override
+        {
+            Owner_->RelayBorrowed_ = false;
+        }
+
+        [[nodiscard]] auto ReadSome(const std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            if (Buffer.empty())
+                co_return Prism::IoResult{};
+            if (Owner_->PendingReadTerminal_ &&
+                !Owner_->PendingReadTerminalConsumed_.exchange(true, std::memory_order_acq_rel))
+            {
+                co_return Prism::IoResult{0, *Owner_->PendingReadTerminal_};
+            }
+            co_return co_await Inner_->ReadSome(Buffer);
+        }
+
+        [[nodiscard]] auto WriteSome(const std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+            const auto Response = co_await EnsureResponse();
+            if (Response.Failed())
+                co_return Prism::IoResult{0, Response};
+            if (Buffer.empty())
+                co_return Prism::IoResult{};
+            co_return co_await WriteAll(Buffer);
+        }
+
+        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            co_return co_await Inner_->ShutdownWrite();
+        }
+
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        {
+            return Owner_->Executor();
+        }
+
+    private:
+        [[nodiscard]] static auto BrokenPipe() -> Prism::Fault::Failure
+        {
+            return Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe));
+        }
+
+        [[nodiscard]] auto EnsureResponse() -> Net::awaitable<Prism::Fault::Failure>
+        {
+            if (Owner_->ResponseWritten_)
+                co_return Prism::Fault::Failure{};
+            const std::array<std::byte, 1> Status{std::byte{0x00}};
+            std::size_t Offset = 0;
+            while (Offset < Status.size())
+            {
+                const auto Remaining = Status.size() - Offset;
+                const auto Part =
+                    co_await Inner_->WriteSome(std::span<const std::byte>(Status).subspan(Offset));
+                if (Part.Bytes > Remaining)
+                    co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+                Offset += Part.Bytes;
+                if (Part.Failure.Failed())
+                    co_return Part.Failure;
+                if (Part.Bytes == 0)
+                    co_return BrokenPipe();
+            }
+            Owner_->ResponseWritten_ = true;
+            co_return Prism::Fault::Failure{};
+        }
+
+        [[nodiscard]] auto WriteAll(const std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
+        {
+            std::size_t Offset = 0;
+            while (Offset < Buffer.size())
+            {
+                const auto Remaining = Buffer.size() - Offset;
+                const auto Part = co_await Inner_->WriteSome(Buffer.subspan(Offset));
+                if (Part.Bytes > Remaining)
+                {
+                    const auto Failure = Part.Failure.Failed()
+                        ? Part.Failure
+                        : Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+                    co_return Prism::IoResult{Offset, Failure};
+                }
+                Offset += Part.Bytes;
+                if (Part.Failure.Failed())
+                    co_return Prism::IoResult{Offset, Part.Failure};
+                if (Part.Bytes == 0)
+                    co_return Prism::IoResult{Offset, BrokenPipe()};
+            }
+            co_return Prism::IoResult{Offset, {}};
+        }
+
+        std::shared_ptr<ServerStream> Owner_;
+        IoSequence Lease_;
+        std::unique_ptr<Prism::Transport::IByteStream> Inner_;
+    };
+
+    auto ServerStream::StartWrite(const std::span<const std::byte> Buffer, Completion Handler) -> void
+    {
+        if (RelayBorrowed_)
+        {
+            Prism::Transmission::PostResult(Executor(), std::move(Handler),
+                Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}});
+            return;
+        }
+        Initiate<WriteWork>(
+            StreamWrite{std::static_pointer_cast<ServerStream>(Transmission::shared_from_this()), Buffer},
+            std::move(Handler));
     }
 
     auto ServerStream::StartRead(std::span<std::byte> Buffer, Completion Handler) -> void
     {
-        if (Buffer.empty())
+        if (RelayBorrowed_)
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{0, {}});
+            Prism::Transmission::PostResult(Executor(), std::move(Handler),
+                Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        if (PendingReadTerminal_ && !PendingReadTerminalConsumed_.exchange(
-                true, std::memory_order_acq_rel))
+        if (Buffer.empty())
+        {
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
+            return;
+        }
+        if (PendingReadTerminal_ && !PendingReadTerminalConsumed_.exchange(true, std::memory_order_acq_rel))
         {
             const auto Terminal = *PendingReadTerminal_;
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{0, Terminal});
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, Terminal});
             return;
         }
         if (!Next_)
         {
-            Prism::Transmission::PostResult(
-                Executor(),
-                std::move(Handler), Prism::IoResult{0, Missing()});
+            Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, Missing()});
             return;
         }
         Next_->ReadSome(Buffer, std::move(Handler));
     }
 
-    [[nodiscard]] auto ServerStream::WritePartial(
-        std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto ServerStream::AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream>
+    {
+        if (RelayBorrowed_ || !Next_ || !IoIdle())
+            return {};
+        auto Lease = AcquireIoSequence();
+        if (!Lease)
+            return {};
+        auto Inner = Next_->AcquireRelayStream();
+        if (!Inner || Inner->Executor() != Executor())
+            return {};
+        try
+        {
+            auto Owner = std::static_pointer_cast<ServerStream>(Transmission::shared_from_this());
+            auto Stream =
+                std::make_unique<RelayStream>(std::move(Owner), std::move(*Lease), std::move(Inner));
+            RelayBorrowed_ = true;
+            return Stream;
+        }
+        catch (...)
+        {
+            return {};
+        }
+    }
+
+    [[nodiscard]] auto ServerStream::WritePartial(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         if (!Next_)
         {
-            co_return Prism::IoResult{
-                0, Prism::Fault::FromNative(std::make_error_code(std::errc::not_connected))};
+            co_return Prism::IoResult{0,
+                Prism::Fault::FromNative(std::make_error_code(std::errc::not_connected))};
         }
         if (!ResponseWritten_)
         {
@@ -62,11 +208,12 @@ namespace Prism::Mux::SingMux
             {
                 ResponseWritten_ = true;
             }
-            if (StatusResult.Failure.Failed()) co_return Prism::IoResult{0, StatusResult.Failure};
+            if (StatusResult.Failure.Failed())
+                co_return Prism::IoResult{0, StatusResult.Failure};
             if (StatusResult.Bytes != Status.size())
             {
-                co_return Prism::IoResult{
-                    0, Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
+                co_return Prism::IoResult{0,
+                    Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
             }
         }
         if (Buffer.empty())
@@ -76,8 +223,8 @@ namespace Prism::Mux::SingMux
         co_return co_await WriteAll(Buffer);
     }
 
-    [[nodiscard]] auto ServerStream::WriteAll(
-        std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    [[nodiscard]] auto ServerStream::WriteAll(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         std::size_t Offset = 0;
         while (Offset < Buffer.size())
@@ -92,14 +239,15 @@ namespace Prism::Mux::SingMux
                 co_return Prism::IoResult{Offset, Failure};
             }
             Offset += Part.Bytes;
-            if (Part.Failure.Failed()) co_return Prism::IoResult{Offset, Part.Failure};
+            if (Part.Failure.Failed())
+                co_return Prism::IoResult{Offset, Part.Failure};
             if (Part.Bytes == 0)
             {
-                co_return Prism::IoResult{
-                    Offset, Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
+                co_return Prism::IoResult{Offset,
+                    Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
             }
         }
         co_return Prism::IoResult{Offset, {}};
     }
 
-}
+} // namespace Prism::Mux::SingMux

@@ -3,8 +3,9 @@
  * @brief Hysteria2 配置准备与 QUIC provider 生命周期。
  */
 #include <Prism/Protocols/Hysteria2/Binding.hpp>
-
 #include <Prism/Protocols/Hysteria2/Detail/Session.hpp>
+
+#include <boost/asio/strand.hpp>
 
 #include <string>
 #include <utility>
@@ -12,9 +13,7 @@
 namespace Prism::Hysteria2
 {
 
-    [[nodiscard]] auto Prepare(
-        Prism::Protocols::QuicPreparation Input,
-        BindingServices Services)
+    [[nodiscard]] auto Prepare(Prism::Protocols::QuicPreparation Input, BindingServices Services)
         -> std::expected<Prepared, Prism::Contract::ProviderFailure>
     {
         auto Valid = Prism::Protocols::ValidateQuic(Input, Services.Network);
@@ -25,12 +24,9 @@ namespace Prism::Hysteria2
         if (!Services.Http3)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::MissingHttp3,
-                Input.Instance,
-                "Quic.Http3"});
+                Prism::Contract::ProviderError::MissingHttp3, Input.Instance, "Quic.Http3"});
         }
-        auto Record = Prism::Protocols::ValidateQuicAuthentication(
-            Input, Services.Authentication);
+        auto Record = Prism::Protocols::ValidateQuicAuthentication(Input, Services.Authentication);
         if (!Record)
         {
             return std::unexpected(Record.error());
@@ -52,42 +48,54 @@ namespace Prism::Hysteria2
     }
 
     [[nodiscard]] auto Binding::Create(Prism::Contract::QuicAcceptRequest Request)
-        -> std::expected<Prism::Contract::QuicConnectionLease,
-            Prism::Contract::ProviderFailure>
+        -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure>
     {
         auto Value = Prepared_.load();
-        if (!Value || Lifetime_->Closed() || !Lifetime_->CanAdmit())
+        if (!Value)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable,
-                Value ? Value->Input.Instance : std::string{},
-                "Quic.Accept"});
+                Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
+        }
+        if (Lifetime_->Closed())
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Accept"});
+        }
+        if (!Lifetime_->CanAdmit())
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Accept"});
         }
         if (!Request.GenerationUse || !Value->Input.Generation ||
             Request.GenerationUse.Generation() != Value->Input.Generation->Id() ||
             Request.GenerationUse.BindingId() != Value->Input.Instance ||
             Request.Metadata.TaskIdentity.Generation != Value->Input.Generation->Id())
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::GenerationMismatch,
-                Value->Input.Instance,
-                "Quic.Generation"});
+            return std::unexpected(
+                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::GenerationMismatch,
+                    Value->Input.Instance, "Quic.Generation"});
         }
-        auto Owner = std::make_shared<NativeSession>(
-            Value,
-            Prism::Protocols::QuicConnectionPreparation{
-                Value->Services.Network.Listener,
-                std::move(Request),
-                Lifetime_,
-                Value->Input.Generation,
-                Value->Services.Network.Traffic});
+        auto Listener = Value->Services.Network.Listener;
+        auto Placement = Prism::Protocols::PlaceQuicExecutor(Value->Services.Network.AssociationExecutors,
+            Request.Metadata.TaskIdentity.SessionId,
+            Listener.ProtocolExecutor ? Listener.ProtocolExecutor : Listener.Executor);
+        if (!Placement)
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Executor"});
+        }
+        Request.Metadata.TaskIdentity.WorkerId = Placement->WorkerId;
+        Listener.ProtocolExecutor = boost::asio::make_strand(Placement->Executor);
+        auto Generation =
+            Prism::Quic::AttachServerConnectionId(Value->Input.Generation, Request.ServerConnectionId);
+        auto Owner = std::make_shared<NativeSession>(Value,
+            Prism::Protocols::QuicConnectionPreparation{std::move(Listener), std::move(Request), Lifetime_,
+                std::move(Generation), Value->Services.Network.Traffic});
         Owner->Build();
         if (!Lifetime_->Track(Owner))
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::Cancelled,
-                Value->Input.Instance,
-                "Quic.Accept"});
+            return std::unexpected(Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled,
+                Value->Input.Instance, "Quic.Accept"});
         }
         return Prism::Contract::QuicConnectionLease(std::move(Owner));
     }
@@ -102,8 +110,7 @@ namespace Prism::Hysteria2
         return Lifetime_->IsRetired() && !Prepared_.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] auto Binding::Drain()
-        -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto Binding::Drain() -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         Close();
         const auto Drained = co_await Lifetime_->Drain();
@@ -123,8 +130,8 @@ namespace Prism::Hysteria2
     {
         if (Stop.stop_requested())
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::Cancelled, Value.Input.Instance, "Bind"});
+            return std::unexpected(Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled,
+                Value.Input.Instance, "Bind"});
         }
         auto Verified = Prepare(std::move(Value.Input), std::move(Value.Services));
         if (!Verified)
@@ -135,8 +142,8 @@ namespace Prism::Hysteria2
         if (Stop.stop_requested())
         {
             Result->Close();
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::Cancelled, {}, "Bind"});
+            return std::unexpected(
+                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled, {}, "Bind"});
         }
         return Result;
     }

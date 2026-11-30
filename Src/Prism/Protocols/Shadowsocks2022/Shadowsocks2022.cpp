@@ -1,6 +1,8 @@
 /** @file Shadowsocks2022.cpp @brief SS2022 协议工厂实现。 */
 #include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
 
+#include "Detail/Accept.hpp"
+
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Utility/Crypto/Base64.hpp>
 #include <Prism/Transport/Unreliable.hpp>
@@ -136,48 +138,64 @@ namespace Prism::Shadowsocks2022
         co_return Datagram;
     }
 
+    namespace Detail
+    {
+        [[nodiscard]] auto Accept(
+            SharedTransmission Upstream,
+            const ServerConfig &Config,
+            AcceptFailurePolicy FailurePolicy)
+            -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
+        {
+            if (!Upstream)
+            {
+                co_return std::unexpected(
+                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            }
+            std::shared_ptr<Conn<>> Connection;
+            try
+            {
+                Connection = std::make_shared<Conn<>>(ConnOptions{
+                    .Executor = Upstream->Executor(), .Psk = Config.Psk,
+                    .TimeWindow = Config.TimeWindow,
+                    .AuthenticatorOwner = Config.Authenticator});
+            }
+            catch (...)
+            {
+                co_return std::unexpected(
+                    Prism::Contract::InboundAdmission::ExceptionFailure(
+                        std::current_exception()));
+            }
+            std::expected<Message, Prism::Fault::Failure> Handshake{
+                std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError})};
+            try
+            {
+                Handshake = co_await Connection->ReadHandshake(std::move(Upstream));
+            }
+            catch (...)
+            {
+                Handshake = std::unexpected(
+                    Prism::Contract::InboundAdmission::ExceptionFailure(
+                        std::current_exception()));
+            }
+            if (!Handshake)
+            {
+                if (FailurePolicy == AcceptFailurePolicy::CloseUpstream)
+                {
+                    (void)Connection->Close();
+                }
+                co_return std::unexpected(Handshake.error());
+            }
+            co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(Connection))};
+        }
+    } // namespace Detail
+
     [[nodiscard]] auto Accept(
         SharedTransmission Upstream,
         const ServerConfig &Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
     {
-        if (!Upstream)
-        {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-        }
-        std::shared_ptr<Conn<>> Connection;
-        try
-        {
-            Connection = std::make_shared<Conn<>>(ConnOptions{
-                .Executor = Upstream->Executor(), .Psk = Config.Psk,
-                .TimeWindow = Config.TimeWindow,
-                .AuthenticatorOwner = Config.Authenticator});
-        }
-        catch (...)
-        {
-            co_return std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception()));
-        }
-        std::expected<Message, Prism::Fault::Failure> Handshake{
-            std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError})};
-        try
-        {
-            Handshake = co_await Connection->ReadHandshake(std::move(Upstream));
-        }
-        catch (...)
-        {
-            Handshake = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception()));
-        }
-        if (!Handshake)
-        {
-            (void)Connection->Close();
-            co_return std::unexpected(Handshake.error());
-        }
-        co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(Connection))};
+        co_return co_await Detail::Accept(
+            std::move(Upstream), Config, Detail::AcceptFailurePolicy::CloseUpstream);
     }
 
     [[nodiscard]] auto AcceptPacket(AcceptPacketParameters Params)

@@ -88,6 +88,12 @@ namespace
             const auto Read = co_await Transport->ReadSome(Buffer);
             ReadError = Prism::Fault::ToNative(Read.Failure);
             const auto BytesRead = Read.Bytes;
+            if (BytesRead == 0 && Read.Failure.Code == Prism::Fault::Code::Eof)
+            {
+                ResponseEnded = true;
+                if (Request.Trace) Request.Trace->ClientStage = "read:end-stream";
+                break;
+            }
             if (ReadError)
             {
                 if (Request.Trace)
@@ -100,11 +106,7 @@ namespace
                 co_return;
             }
             if (BytesRead == 0)
-            {
-                ResponseEnded = true;
-                if (Request.Trace) Request.Trace->ClientStage = "read:end-stream";
-                break;
-            }
+                co_return;
             const auto ReceivedSpan = std::span<const std::byte>(Buffer.data(), BytesRead);
             Received.insert(Received.end(), ReceivedSpan.begin(), ReceivedSpan.end());
             if (Request.Trace) Request.Trace->ClientBytes += BytesRead;

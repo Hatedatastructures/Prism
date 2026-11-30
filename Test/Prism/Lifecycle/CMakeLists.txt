@@ -1,4 +1,6 @@
 AddPrismTest(Task/RegistryTest.cpp TaskRegistryTest)
+AddPrismTest(DrainBarrierTest.cpp LifecycleDrainBarrierTest)
+target_link_libraries(LifecycleDrainBarrierTest PRIVATE PrismFoundation PrismLifecycle)
 AddPrismTest(Task/IdSetTest.cpp TaskIdSetTest)
 target_link_libraries(TaskIdSetTest PRIVATE PrismLifecycle)
 target_link_libraries(TaskRegistryTest PRIVATE PrismLifecycle PrismTestSupport)

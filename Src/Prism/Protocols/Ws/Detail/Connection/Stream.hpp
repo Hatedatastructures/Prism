@@ -10,6 +10,7 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -136,7 +137,7 @@ namespace Prism::Ws::Detail
                 ErrorCode = make_error_code(Error::NotOpen);
                 co_return 0;
             }
-            if (!Session_.IsHandshaken() || Session_.IsClosed() ||
+            if (!Session_.IsHandshaken() || Session_.WriteClosed() ||
                 !Session_.HasUpstream())
             {
                 ErrorCode = make_error_code(Error::NotOpen);

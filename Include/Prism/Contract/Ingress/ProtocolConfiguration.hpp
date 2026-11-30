@@ -15,6 +15,7 @@ namespace Prism::Contract
             std::string Alpn{"h3"},ServerName,CredentialSecretRef;
             std::uint32_t MaxStreams{64},MaxDatagrams{64};
             std::string Uuid;
+            std::uint32_t HandshakeTimeoutMs{5000},IdleTimeoutMs{30000};
         };
         std::optional<QuicOptions> Quic;
     };

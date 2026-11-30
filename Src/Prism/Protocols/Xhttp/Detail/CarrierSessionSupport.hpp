@@ -28,6 +28,7 @@ namespace Prism::Xhttp::Detail
 
     namespace Net = boost::asio;
     namespace h2 = Prism::Http2;
+    namespace h2detail = Prism::Http2::Detail;
 
     /// h2 会话共享指针。
     using SharedH2Session = std::shared_ptr<h2::Session>;

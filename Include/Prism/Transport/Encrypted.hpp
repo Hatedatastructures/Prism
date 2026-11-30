@@ -1,8 +1,12 @@
 /** @file Encrypted.hpp @brief TLS读和有界完整writer，共享唯一engine与真实完成源。 */
 #pragma once
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/TlsStream.hpp>
+#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/Writer.hpp>
+
+#include <boost/asio/ssl/context.hpp>
+#include <boost/system/error_code.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -12,16 +16,13 @@
 #include <span>
 #include <string>
 
-#include <boost/asio/ssl/context.hpp>
-#include <boost/system/error_code.hpp>
-
 namespace Prism::Transport
 {
     /**
      * @brief 拥有 TLS engine 视图与有界完整 writer 的传输装饰层，读直连 engine、写经唯一 writer 串行。
      * @details 输入所有权：构造移交 SharedStream 的共享所有权并把 BytePool 移交给内部 Writer；
-     *          读 span 借用到 completion 由 engine 直接消费，写 span 借用到 Writer 的 completion（其间
-     *          Writer 只额外拥有自己的 64KiB 块）。ReleaseStream() 成功后本层不再拥有任何实物。
+     *          读 span 借用到 completion 由 engine 直接消费，写 span 借用到 Writer 的 completion，Writer
+     *          不再复制小写入或取得数据池块。ReleaseStream() 成功后本层不再拥有任何实物。
      *          HandshakeRequest 中 Inbound 与 Bytes 为移交所有权，Context 只是引用包装——调用方必须
      *          保活 ssl::context 到握手返回，engine 不拥有 SSL_CTX；Deadline 是绝对期限而非新的完整超时。
      *          输出与错误：SslHandshake 返回 HandshakeResult，成功只填 Stream 与 Bytes，失败填 Failure 并
@@ -71,37 +72,42 @@ namespace Prism::Transport
         {
             SharedTransmission Inbound;
             std::reference_wrapper<Net::ssl::context> Context;
-            std::chrono::steady_clock::time_point Deadline{std::chrono::steady_clock::now() + DefaultHandshakeTimeout};
+            std::chrono::steady_clock::time_point Deadline{
+                std::chrono::steady_clock::now() + DefaultHandshakeTimeout};
             std::shared_ptr<Memory::BytePool> Bytes;
             HandshakeRole Role{HandshakeRole::Server};
             std::string ServerName;
         };
         /** @brief 冷构造显式使用worker真实池；不建每连接4MiB池或隐式全局回退。 */
         Encrypted(SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes);
+        ~Encrypted() override;
         [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override;
         [[nodiscard]] auto NextLayer() noexcept -> Transmission* override;
         [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override;
         [[nodiscard]] auto Stream() noexcept -> StreamType&;
         [[nodiscard]] auto Stream() const noexcept -> const StreamType&;
+        /** @brief 借用当前 TLS facade owner；调用者不得跨原执行域保留底层状态。 */
+        [[nodiscard]] auto StreamOwner() const noexcept -> SharedStream;
         /** @brief 原域停止全部发起者后的排他冷移交；任何真实预约未退出时拒绝且保留实物。 */
         [[nodiscard]] auto ReleaseStream() -> std::expected<SharedStream, Fault::Failure>;
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
         [[nodiscard]] static auto SslHandshake(HandshakeRequest Request) -> Net::awaitable<HandshakeResult>;
+
     protected:
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override;
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override;
         auto StartWriteShutdown(Completion Handler) -> void override;
         [[nodiscard]] auto OnClose() -> ControlResult override;
         [[nodiscard]] auto OnCancel() -> ControlResult override;
+
     private:
-        [[nodiscard]] static auto HandshakeFailure(
-            const SharedStream &Stream, boost::system::error_code Error) -> Fault::Failure;
-        [[nodiscard]] static auto ReadNegotiatedTlsInfo(const SharedStream &Stream)
-            -> NegotiatedTlsInfo;
+        [[nodiscard]] static auto HandshakeFailure(const SharedStream& Stream,
+            boost::system::error_code Error) -> Fault::Failure;
+        [[nodiscard]] static auto ReadNegotiatedTlsInfo(const SharedStream& Stream) -> NegotiatedTlsInfo;
         SharedStream Stream_;
         std::shared_ptr<Writer> Writer_;
         std::shared_ptr<Contract::CarrierActivity> Activity_;
     };
-    [[nodiscard]] auto MakeEncrypted(Encrypted::SharedStream Stream,
-                                     std::shared_ptr<Memory::BytePool> Bytes)
+    [[nodiscard]] auto MakeEncrypted(Encrypted::SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes)
         -> SharedTransmission;
-}
+} // namespace Prism::Transport

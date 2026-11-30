@@ -199,11 +199,6 @@ namespace Prism::Tuic::detail
             Target_ = Value;
         }
 
-        [[nodiscard]] auto AssocId() const noexcept -> std::uint32_t
-        {
-            return AssocId_;
-        }
-
         [[nodiscard]] auto PacketId() const noexcept -> std::uint16_t
         {
             return PacketId_;
@@ -232,7 +227,6 @@ namespace Prism::Tuic::detail
         std::string Identity_{};
         Address Target_{};
         Message Parsed_{};
-        std::uint32_t AssocId_{0};
         std::uint16_t PacketId_{0};
         bool Handshaken_{false};
         bool Authenticated_{false};

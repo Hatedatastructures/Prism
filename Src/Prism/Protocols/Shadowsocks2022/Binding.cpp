@@ -33,12 +33,14 @@ namespace Prism::Shadowsocks2022
         auto Fail = [&Input](Error Code, std::string Path)
         { return std::unexpected(Prism::Contract::ProviderFailure{Code, Input.Instance, std::move(Path)}); };
         if (Input.Instance.empty() || !Services.Executor || (!Input.Config.EnableTcp && !Input.Config.RawUdp)
-            || Input.Config.TimeWindow == 0 || Input.Config.MaxPeers == 0 || Input.Config.RelayTimeout.count() <= 0)
+            || Input.Config.TimeWindow == 0 || Input.Config.MaxPeers == 0 || Input.Config.RelayTimeout.count() <= 0
+            || Input.Config.PeerIdleTimeout.count() <= 0)
             return Fail(Error::InvalidConfiguration, "Options");
         if (!Services.Authentication.Matches(Input.Generation)) return Fail(Error::GenerationMismatch, "Generation");
         if (!Services.Authentication.Credentials || !Services.Authentication.Authenticator)
             return Fail(Error::MissingAuthentication, "Authentication");
-        if (Input.Config.RawUdp && !Services.Egress) return Fail(Error::MissingResolver, "Datagrams.Egress");
+        if (Input.Config.RawUdp && !Services.Associations)
+            return Fail(Error::MissingResolver, "Datagrams.Associations");
         if (Input.Config.RawUdp && !Services.Sender) return Fail(Error::MissingSender, "Datagrams.Sender");
         Prepared Result(std::move(Input), std::move(Services));
         std::optional<Error> Invalid;

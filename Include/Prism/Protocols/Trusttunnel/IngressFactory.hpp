@@ -89,6 +89,9 @@ namespace Prism::Trusttunnel
         /** @brief 真实写半关闭：只提交 END_STREAM，保留反向读取能力。 */
         auto StartWriteShutdown(Completion Handler) -> void override;
 
+        /** @brief 稳态 relay 直通借用：转发到底层 HTTP/2 stream 传输；carrier 退休后拒绝。 */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;
+
         /** @brief 交付 carrier 关闭；实际退出由 carrier driver 生命周期另行等待。 */
         [[nodiscard]] auto OnClose() -> ControlResult override;
 

@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <Prism/Account/Lease.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
@@ -31,6 +32,12 @@ namespace Prism::Executor
 namespace Prism::Contract::Ingress
 {
     class SessionRetirementOwner;
+}
+
+namespace Prism::Transport
+{
+    class NativeStreamRetirement;
+    class RelaySessionRetirement;
 }
 
 namespace Prism::Runtime
@@ -115,16 +122,20 @@ namespace Prism::Runtime
             const std::shared_ptr<SessionSupport::SessionLogState>& LogState)
             -> Net::awaitable<Prism::Fault::Failure>;
         [[nodiscard]] auto DrainAdmissionOwner() -> Net::awaitable<AdmissionDrainResult>;
+        [[nodiscard]] auto DrainNativeStream() -> Net::awaitable<AdmissionDrainResult>;
         auto RecordClosed(const Prism::Fault::Failure& Failure) noexcept -> void;
 
         SessionOptions Opts_;
         SharedSessionServices Services_;
         SessionRegistry::Registration Registration_;
         Prism::Foundation::GenerationUseLease GenerationUse_;
+        Prism::Account::AccountLease AccountLease_;
         std::shared_ptr<SessionControl> Control_;
         std::shared_ptr<SessionTraceWriter> TraceWriter_;
         std::shared_ptr<ActiveTransports> Active_;
         std::shared_ptr<Prism::Contract::Ingress::SessionRetirementOwner> AdmissionOwner_;
+        std::shared_ptr<Prism::Transport::NativeStreamRetirement> NativeRetirement_;
+        std::shared_ptr<Prism::Transport::RelaySessionRetirement> InboundRetirement_;
         std::atomic<bool> Drained_{false};
         std::shared_ptr<Prism::Executor::ClosingResource> DeferredCleanup_;
     };

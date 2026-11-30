@@ -24,6 +24,7 @@ target_link_libraries(Socks5ConnTerminalReadTest PRIVATE
     PrismIoContracts
     PrismTransport
     PrismProtocolSocks5)
+target_sources(Socks5ConnTerminalReadTest PRIVATE Connection/DirectRelayTest.cpp)
 AddPrismTest(Connection/Session.cpp Socks5ConnSession)
 target_link_libraries(Socks5ConnSession PRIVATE
     PrismAccount
@@ -66,6 +67,8 @@ target_link_libraries(Socks5CodecDeepTest PRIVATE PrismFoundation PrismIoContrac
 target_compile_options(Socks5CodecDeepTest PRIVATE -O0 -fno-inline)
 AddPrismTest(Codec/GoldenVectorTest.cpp Socks5GoldenVectorTest)
 target_link_libraries(Socks5GoldenVectorTest PRIVATE PrismFoundation PrismProtocolSocks5)
+AddPrismTest(Core/UdpScatterResponseTest.cpp Socks5UdpScatterResponseTest)
+target_link_libraries(Socks5UdpScatterResponseTest PRIVATE PrismFoundation PrismProtocolSocks5)
 AddPrismTest(Core/DeferredReplyTest.cpp Socks5DeferredReplyTest)
 target_link_libraries(Socks5DeferredReplyTest PRIVATE
     PrismDiagnoseBackend

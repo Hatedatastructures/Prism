@@ -189,7 +189,7 @@ namespace Prism::Socks5
         : Executor_(std::move(Executor)),
           Context_(Prism::Executor::ContextOwner::Find(Executor_)),
           Storage_(Prism::Executor::ContextOwner::Storage(Executor_)),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor_)),
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Executor_)),
           Operations_(Executor_),
           Changes_(Executor_, 1),
           Ingress_(Executor_),
@@ -423,13 +423,13 @@ namespace Prism::Socks5
 
         TcpActivities_.clear();
         Tcp_.reset();
+        Retired_.store(true, std::memory_order_release);
         if (const auto Callback = Callback_.load(std::memory_order_acquire))
         {
             try { (*Callback)(); }
             catch (...) { RecordFailure({Prism::Fault::Code::IoError}); }
         }
         OwnerPin_.store({}, std::memory_order_release);
-        Retired_.store(true, std::memory_order_release);
         Notify();
         Storage_->Collect();
         co_return Result{};

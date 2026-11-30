@@ -4,42 +4,50 @@
  */
 .access-page {
     display: grid;
-    gap: 1.25rem;
+    gap: 1rem;
     min-width: 0;
 }
 
 .access-summary {
     display: grid;
-    gap: 0.45rem;
-    border-block: 1px solid var(--line);
-    padding-block: 0.7rem;
+    min-width: 0;
+    border-block-end: 1px solid var(--line);
 }
 
 .access-summary-values {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 0.75rem 1.25rem;
     min-width: 0;
 }
 
 .access-summary-reading {
     display: grid;
     min-width: 0;
-    gap: 0.1rem;
+    gap: 0.15rem;
+    padding: 0.55rem 1rem;
+}
+
+.access-summary-reading + .access-summary-reading {
+    border-inline-start: 1px solid var(--line);
+}
+
+.access-summary-reading:first-child {
+    padding-inline-start: 0;
 }
 
 .access-summary-reading dt,
-.access-summary-reading small {
+.access-summary-hint {
     color: var(--muted-light);
     font-size: 0.75rem;
 }
 
-.access-summary-reading dd {
+.access-summary-reading dd:first-of-type {
     color: var(--ink);
-    font-size: 1.25rem;
+    font-size: 1.375rem;
     font-variant-numeric: tabular-nums;
     font-weight: 650;
     line-height: 1.2;
+    overflow-wrap: anywhere;
 }
 
 .access-summary-scope,
@@ -50,13 +58,18 @@
     line-height: 1.45;
 }
 
+.access-summary-scope {
+    padding-block: 0.35rem 0.55rem;
+}
+
 .access-workspace {
     display: grid;
     min-width: 0;
     overflow: hidden;
     border: 1px solid var(--line);
-    border-radius: var(--radius);
+    border-radius: var(--radius-xl);
     background: var(--surface);
+    box-shadow: var(--shadow-card);
 }
 
 .access-directory,
@@ -67,6 +80,7 @@
 
 .access-directory {
     border-block-end: 1px solid var(--line);
+    background: var(--canvas-deep);
 }
 
 .access-directory-header,
@@ -79,7 +93,14 @@
 }
 
 .access-directory-header {
-    margin-block-end: 0.85rem;
+    align-items: center;
+    margin-block-end: 0.75rem;
+}
+
+.access-directory-search {
+    min-height: 2.25rem;
+    padding-block: 3px;
+    color: var(--muted);
 }
 
 .access-directory-list {
@@ -96,16 +117,16 @@
     min-width: 0;
     border: 0;
     border-inline-start: 2px solid transparent;
-    border-radius: 0 var(--radius-small) var(--radius-small) 0;
+    border-radius: var(--radius);
     padding: 0.62rem 0.7rem;
     background: transparent;
     color: var(--ink);
     text-align: start;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    transition: background-color var(--motion-quick), border-color var(--motion-quick);
 }
 
 .access-directory-entry:hover {
-    background: var(--surface-hover);
+    background: var(--surface-subtle);
 }
 
 .access-directory-entry[aria-pressed='true'],
@@ -141,12 +162,14 @@
 
 .access-inspector {
     display: grid;
-    gap: 1.25rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
     min-width: 0;
 }
 
 .access-inspector-header {
-    padding-block-end: 1rem;
+    flex-wrap: wrap;
+    padding-block-end: 0.75rem;
     border-block-end: 1px solid var(--line);
 }
 
@@ -170,6 +193,7 @@
 
 .access-tabs {
     display: flex;
+    width: 100%;
     max-width: 100%;
     gap: 1.2rem;
     overflow-x: auto;
@@ -182,13 +206,14 @@
 
 .access-overview {
     display: grid;
-    gap: 1.25rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem;
     min-width: 0;
 }
 
 .access-account-facts {
     display: grid;
-    gap: 1rem;
+    gap: 0.7rem;
     min-width: 0;
     margin: 0;
 }
@@ -197,7 +222,7 @@
 .access-stat-section {
     min-width: 0;
     border-block-end: 1px solid var(--line);
-    padding-block-end: 0.85rem;
+    padding-block-end: 0.7rem;
 }
 
 .access-current-values,
@@ -212,7 +237,7 @@
 
 .access-fact {
     min-width: 0;
-    padding-block: 0.15rem;
+    padding-block-start: 0.15rem;
 }
 
 .access-fact dt {
@@ -243,6 +268,14 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.15rem;
     }
+
+    .access-current-values {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .access-traffic-values {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
 }
 
 @media (min-width: 1280px) {
@@ -264,6 +297,15 @@
 @media (max-width: 767px) {
     .access-summary-values {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .access-summary-reading:nth-child(n + 3) {
+        border-block-start: 1px solid var(--line);
+    }
+
+    .access-summary-reading:nth-child(odd) {
+        border-inline-start: 0;
+        padding-inline-start: 0;
     }
 
     .access-directory,

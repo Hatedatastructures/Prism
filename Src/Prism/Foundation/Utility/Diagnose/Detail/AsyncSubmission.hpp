@@ -115,32 +115,38 @@ namespace Prism::Diagnose::Detail
                 State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
-            auto& Record = State.Queue_[Write % State.Settings_.Logging.QueueCapacity];
-            Record.Message.Reset();
-            Record.Epoch.reset();
-            const auto Captured = CaptureMessageValue(
-                Record.Message, Request, Request.Epoch->Value().Settings.Logging.Formatting);
-            if (Captured.Failed())
+            auto Acquired = State.Snapshots_.Acquire();
+            if (!Acquired)
             {
-                Record.Message.Reset();
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
-                return {SubmissionStatus::Failed, 0U, Captured};
-            }
-            if (!Request.Context || !Record.Context.Capture(*Request.Context))
-            {
-                Record.Message.Reset();
+                if (Acquired.error() == SnapshotAcquireFailure::Capacity) return QueueFailure(State, Request);
                 State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
-            Record.Epoch = Request.Epoch;
-            Record.Level = Request.Level;
-            Record.Kind = Request.Kind;
-            Record.Command = QueueCommand::Message;
-            Record.Sequence = Sequence;
-            Record.TimestampMilliseconds = static_cast<std::uint64_t>(
+            auto Record = std::move(*Acquired);
+            const auto Captured = CaptureMessageValue(
+                Record->Message, Request, Request.Epoch->Value().Settings.Logging.Formatting);
+            if (Captured.Failed())
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
+                return {SubmissionStatus::Failed, 0U, Captured};
+            }
+            if (!Request.Context || !Record->Context.Capture(*Request.Context))
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
+                return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
+            }
+            Record->Epoch = Request.Epoch;
+            Record->Level = Request.Level;
+            Record->Kind = Request.Kind;
+            Record->Command = QueueCommand::Message;
+            Record->Sequence = Sequence;
+            Record->TimestampMilliseconds = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count());
             State.NextSequence_.store(Sequence + 1U, std::memory_order_relaxed);
+            State.Queue_[Write % State.Settings_.Logging.QueueCapacity] = std::move(Record);
             Publish(State, Write);
             return {SubmissionStatus::Accepted, Sequence};
         }
@@ -169,7 +175,12 @@ namespace Prism::Diagnose::Detail
             for (;;)
             {
                 if (std::chrono::steady_clock::now() >= Deadline) { return {SubmissionStatus::TimedOut, 0U, {Prism::Fault::Code::Timeout}}; }
-                if (TryControl(State, QueueCommand::Barrier, Id)) { break; }
+                const auto Attempt = TryControl(State, QueueCommand::Barrier, Id);
+                if (Attempt == ControlAttempt::Published) { break; }
+                if (Attempt == ControlAttempt::AllocationFailed)
+                {
+                    return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
+                }
                 if (State.WorkerFailed_.load(std::memory_order_acquire))
                 {
                     return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::IoError}};
@@ -202,6 +213,7 @@ namespace Prism::Diagnose::Detail
                 State.BarrierWrittenSequence_.load(std::memory_order_acquire)};
         }
     private:
+        enum class ControlAttempt : std::uint8_t { Published, Retry, AllocationFailed };
         [[nodiscard]] static auto CaptureMessageValue(DeferredMessage& Message,
             const SubmissionRequest& Request, const FormattingLimits& Limits) noexcept -> Prism::Fault::Failure
         {
@@ -215,21 +227,26 @@ namespace Prism::Diagnose::Detail
             BackendWorker::Wake(State);
         }
         [[nodiscard]] static auto TryControl(AsyncBackendState& State, const QueueCommand Command,
-            const std::uint64_t Id) noexcept -> bool
+            const std::uint64_t Id) noexcept -> ControlAttempt
         {
             SubmissionGate Gate(State.EnqueueGate_);
             if (!Gate.Acquired() || State.WorkerFailed_.load(std::memory_order_acquire) ||
-                State.Stopping_.load(std::memory_order_acquire)) { return false; }
+                State.Stopping_.load(std::memory_order_acquire)) { return ControlAttempt::Retry; }
             const auto Write = State.Write_.load(std::memory_order_relaxed);
             if (Write == UINT64_MAX || Write - State.Read_.load(std::memory_order_acquire) >=
-                State.Settings_.Logging.QueueCapacity) { return false; }
-            auto& Record = State.Queue_[Write % State.Settings_.Logging.QueueCapacity];
-            Record.Command = Command;
-            Record.BarrierId = Id;
-            Record.Epoch.reset();
-            Record.Message.Reset();
+                State.Settings_.Logging.QueueCapacity) { return ControlAttempt::Retry; }
+            auto Acquired = State.Snapshots_.Acquire();
+            if (!Acquired)
+            {
+                return Acquired.error() == SnapshotAcquireFailure::Allocation ?
+                    ControlAttempt::AllocationFailed : ControlAttempt::Retry;
+            }
+            auto Record = std::move(*Acquired);
+            Record->Command = Command;
+            Record->BarrierId = Id;
+            State.Queue_[Write % State.Settings_.Logging.QueueCapacity] = std::move(Record);
             Publish(State, Write);
-            return true;
+            return ControlAttempt::Published;
         }
         [[nodiscard]] static auto QueueFailure(AsyncBackendState& State,
             const SubmissionRequest& Request) noexcept -> SubmissionReceipt

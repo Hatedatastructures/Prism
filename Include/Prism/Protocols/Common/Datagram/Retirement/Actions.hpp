@@ -57,7 +57,7 @@ namespace Prism::Protocols
                 {
                     return;
                 }
-                Owner->Record({Prism::Fault::Code::Blocked});
+                Owner->RecordRetirementFailure({Prism::Fault::Code::Blocked});
             }
             auto OnQuarantine() noexcept -> void
             {
@@ -65,7 +65,7 @@ namespace Prism::Protocols
                 {
                     return;
                 }
-                Owner->Record({Prism::Fault::Code::Blocked});
+                Owner->RecordRetirementFailure({Prism::Fault::Code::Blocked});
                 FailureRecorded = true;
             }
             auto operator()() -> void
@@ -126,11 +126,11 @@ namespace Prism::Protocols
                 Owner->RetirementRunning_ = false;
                 if (Exception)
                 {
-                    Owner->Record(DatagramFailure::FromException(Exception));
+                    Owner->RecordRetirementFailure(DatagramFailure::FromException(Exception));
                 }
                 else if (!Value && !Owner->Retired_.load(std::memory_order_acquire))
                 {
-                    Owner->Record(Value.error());
+                    Owner->RecordRetirementFailure(Value.error());
                 }
                 else if (Value)
                 {

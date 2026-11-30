@@ -192,7 +192,7 @@ namespace Prism::Anytls::Detail
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         try
         {
-            Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(
+            Reclaimer = Prism::Executor::ExecutorReclaimer::Create(
                 boost::asio::make_strand(Transport->Executor()));
             return {};
         }

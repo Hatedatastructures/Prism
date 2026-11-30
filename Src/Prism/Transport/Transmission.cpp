@@ -1,7 +1,9 @@
 /** @file Transmission.cpp @brief typed传输前门的非模板生命周期与操作实现。 */
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Io/Completion.hpp>
 #include <Prism/Transport/Detail/TransmissionControl.hpp>
+#include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
 
 namespace Prism
@@ -13,6 +15,25 @@ namespace Prism
     }
 
     Transmission::~Transmission() noexcept = default;
+
+    Transmission::IoSequence::IoSequence(Transport::Detail::IoActivity::Operation Operation) noexcept
+        : Operation_(std::move(Operation))
+    {
+    }
+
+    Transmission::IoSequence::~IoSequence()
+    {
+        Operation_.Returned();
+    }
+
+    auto Transmission::AcquireIoSequence() -> std::expected<IoSequence, Fault::Failure>
+    {
+        auto Self = weak_from_this().lock();
+        if (!Self) return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        auto Reservation = Activity_->TryAcquire(std::move(Self));
+        if (!Reservation) return std::unexpected(Reservation.error());
+        return IoSequence(std::move(*Reservation));
+    }
 
     auto Transmission::PostResult(ExecutorType QueueExecutor, Completion Handler, IoResult Result) -> void
     {
@@ -83,9 +104,33 @@ namespace Prism
         return {};
     }
 
+    auto Transmission::AcquireRelayStream() -> std::unique_ptr<Transport::IByteStream>
+    {
+        return {};
+    }
+
     auto Transmission::IoIdle() const noexcept -> bool
     {
         return Activity_->IsIdle();
+    }
+
+    auto Transmission::ReadForwardingPrefix(std::span<std::byte>) noexcept -> std::size_t
+    {
+        return 0;
+    }
+
+    auto Transmission::AcquireTransferNext() noexcept -> std::shared_ptr<Transmission>
+    {
+        return {};
+    }
+
+    auto Transmission::SnapshotTransferRead() const noexcept -> std::optional<TransferReadState>
+    {
+        return std::nullopt;
+    }
+
+    auto Transmission::CommitTransferRead() noexcept -> void
+    {
     }
 
     auto Transmission::OwnsClose() const noexcept -> bool

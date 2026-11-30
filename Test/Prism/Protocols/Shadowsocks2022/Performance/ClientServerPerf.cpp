@@ -107,9 +107,9 @@ namespace
 
     struct ClientResult final
     {
-        Error ErrorCode{Error::IoError};
         SharedTransmission Connection;
-        std::exception_ptr Failure;
+        Prism::Fault::Failure Failure{};
+        std::exception_ptr Exception;
     };
 
     auto ConnectClient(
@@ -122,8 +122,11 @@ namespace
         {
             auto Result = co_await Shadowsocks::Connect(
                 std::move(Transport), std::move(Config), std::move(Target));
-            co_return ClientResult{
-                std::get<0>(Result), std::get<1>(std::move(Result)), nullptr};
+            if (!Result)
+            {
+                co_return ClientResult{nullptr, Result.error(), nullptr};
+            }
+            co_return ClientResult{*std::move(Result), {}, nullptr};
         }
         catch (...)
         {
@@ -132,7 +135,7 @@ namespace
                 (void)KeepAlive->Close();
             }
             co_return ClientResult{
-                Error::IoError, nullptr, std::current_exception()};
+                nullptr, {}, std::current_exception()};
         }
     }
 
@@ -217,13 +220,17 @@ namespace
     {
         try
         {
-        const auto AcceptResult = co_await Shadowsocks::Accept(
+        auto AcceptResult = co_await Shadowsocks::Accept(
             Session.Transport, Session.Config);
-        const auto HandshakeError = std::get<0>(AcceptResult);
-        const auto &Request = std::get<1>(AcceptResult);
-        const auto &Connection = std::get<2>(AcceptResult);
+        if (!AcceptResult)
+        {
+            CompleteServer(Session.Completion, false, nullptr);
+            co_return;
+        }
+        const auto &Request = AcceptResult->Request;
+        auto Connection = std::move(AcceptResult->Connection);
         (void)Request;
-        if (HandshakeError != Error::None || !Connection)
+        if (!Connection)
         {
             CompleteServer(Session.Completion, false, nullptr);
             co_return;
@@ -335,18 +342,18 @@ namespace
             TransferSpec{Request.Total, false});
         auto ClientResult = co_await ConnectClient(
             ClientTransport, MakeClientConfig(), MakeDestination());
-        const auto HandshakeError = ClientResult.ErrorCode;
+        const auto HandshakeFailure = ClientResult.Failure;
         auto Client = std::move(ClientResult.Connection);
-        EXPECT_EQ(HandshakeError, Error::None);
+        EXPECT_TRUE(HandshakeFailure.Succeeded());
         EXPECT_NE(Client, nullptr);
-        std::exception_ptr Failure = std::move(ClientResult.Failure);
+        std::exception_ptr Exception = std::move(ClientResult.Exception);
         TransferResult Written;
-        if (!Failure && HandshakeError == Error::None && Client)
+        if (!Exception && HandshakeFailure.Succeeded() && Client)
         {
             Written = co_await WriteTransfer(Client, Request.Total);
             if (Written.Failure)
             {
-                Failure = std::move(Written.Failure);
+                Exception = std::move(Written.Failure);
             }
         }
         EXPECT_EQ(Written.Sent, Request.Total);
@@ -354,20 +361,20 @@ namespace
         {
             (void)Client->Close();
         }
-        if (Failure || HandshakeError != Error::None || !Client)
+        if (Exception || HandshakeFailure.Failed() || !Client)
         {
             (void)ClientTransport->Close();
             (void)ServerTransport->Close();
         }
         const auto ServerResult = co_await AwaitServer(Completion);
-        if (!Failure && ServerResult.Failure)
+        if (!Exception && ServerResult.Failure)
         {
-            Failure = std::move(ServerResult.Failure);
+            Exception = std::move(ServerResult.Failure);
         }
         EXPECT_TRUE(ServerResult.Completed);
-        if (Failure)
+        if (Exception)
         {
-            std::rethrow_exception(Failure);
+            std::rethrow_exception(Exception);
         }
     }
 
@@ -394,8 +401,14 @@ namespace
             BenchOptions Options;
             Options.Total = Spec.Total;
             Options.Block = Spec.Block;
-            Report = co_await Prism::BenchThroughputTx(
+            const auto Result = co_await Prism::BenchPrismThroughput(
                 *Client, *Client, Options);
+            Report = Result.Report;
+            if (Result.Failure.Failed())
+            {
+                throw std::system_error(
+                    Prism::Fault::ToNative(Result.Failure));
+            }
         }
         catch (...)
         {
@@ -426,32 +439,32 @@ namespace
         auto Result = co_await ConnectClient(
             ClientTransport, MakeClientConfig(), MakeDestination());
         auto Client = std::move(Result.Connection);
-        EXPECT_EQ(Result.ErrorCode, Error::None);
+        EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_NE(Client, nullptr);
-        std::exception_ptr Failure = std::move(Result.Failure);
-        if (!Failure && Result.ErrorCode == Error::None && Client)
+        std::exception_ptr Exception = std::move(Result.Exception);
+        if (!Exception && Result.Failure.Succeeded() && Client)
         {
-            Failure = co_await RunBenchMeasurement(Client, Spec, Report);
+            Exception = co_await RunBenchMeasurement(Client, Spec, Report);
         }
         if (Client)
         {
             (void)Client->Close();
         }
-        if (Failure || Result.ErrorCode != Error::None || !Client)
+        if (Exception || Result.Failure.Failed() || !Client)
         {
             (void)ClientTransport->Close();
             (void)ServerTransport->Close();
         }
         const auto ServerResult = co_await AwaitServer(Completion);
-        if (!Failure && ServerResult.Failure)
+        if (!Exception && ServerResult.Failure)
         {
-            Failure = std::move(ServerResult.Failure);
+            Exception = std::move(ServerResult.Failure);
         }
         EXPECT_TRUE(ServerResult.Completed);
         EXPECT_EQ(Report.Bytes, Spec.Total);
-        if (Failure)
+        if (Exception)
         {
-            std::rethrow_exception(Failure);
+            std::rethrow_exception(Exception);
         }
     }
 

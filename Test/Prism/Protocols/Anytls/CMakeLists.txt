@@ -38,6 +38,8 @@ target_link_libraries(AnytlsSessionOwnerTest PRIVATE
 target_sources(AnytlsSessionOwnerTest PRIVATE
     Connection/HandshakeFailureTest.cpp
     Connection/CancelClassTest.cpp
+    Connection/BackpressureTest.cpp
+    Connection/WriterViewTest.cpp
 )
 target_include_directories(AnytlsSessionOwnerTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 

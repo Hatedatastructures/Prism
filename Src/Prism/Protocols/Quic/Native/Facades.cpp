@@ -15,7 +15,23 @@
 
 namespace Prism::Quic
 {
-    Client::Client(const ClientOptions &Options)
+    namespace
+    {
+        /** @brief 冷构造线程补齐 external listener 地址，native executor 不读取共享 socket。 */
+        [[nodiscard]] auto WithExternalLocalEndpoint(const ServerOptions& Options) -> ServerOptions
+        {
+            auto Value = Options;
+            if (!Value.ExternalReceive || Value.LocalEndpoint.port() != 0U || !Value.Socket)
+                return Value;
+            boost::system::error_code Error;
+            const auto Local = Value.Socket->local_endpoint(Error);
+            if (!Error && Local.port() != 0U)
+                Value.LocalEndpoint = Local;
+            return Value;
+        }
+    } // namespace
+
+    Client::Client(const ClientOptions& Options)
         : Connection_(std::make_shared<Detail::NativeConnection>(Options))
     {
     }
@@ -89,9 +105,7 @@ namespace Prism::Quic
         co_return co_await Connection->AcceptUnidirectionalStream();
     }
 
-    auto Client::ExportKeyingMaterial(
-        std::span<std::uint8_t> Output,
-        std::span<const std::uint8_t> Label,
+    auto Client::ExportKeyingMaterial(std::span<std::uint8_t> Output, std::span<const std::uint8_t> Label,
         std::string_view Context) const -> bool
     {
         return Connection_ && Connection_->ExportKeyingMaterial(Output, Label, Context);
@@ -121,10 +135,10 @@ namespace Prism::Quic
         co_return co_await Connection->Drain();
     }
 
-    Server::Server(const ServerOptions &Options)
-        : Context_(Prism::Executor::ContextOwner::Find(Options.Executor)),
-          Generation_(Options.Generation),TlsContext_(Options.TlsContext),
-          Connection_(std::make_shared<Detail::NativeConnection>(Options)),
+    Server::Server(const ServerOptions& Options)
+        : Context_(Prism::Executor::ContextOwner::Find(Options.Executor)), Generation_(Options.Generation),
+          TlsContext_(Options.TlsContext),
+          Connection_(std::make_shared<Detail::NativeConnection>(WithExternalLocalEndpoint(Options))),
           OnStarted_(Options.OnStarted)
     {
     }
@@ -137,15 +151,13 @@ namespace Prism::Quic
         }
     }
 
-    auto Server::Drain()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto Server::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         return DrainOwned(shared_from_this());
     }
 
-    auto Server::ReceivePacket(
-        const std::span<const std::byte> Data,
-        const Net::ip::udp::endpoint &Peer) -> bool
+    auto Server::ReceivePacket(const std::span<const std::byte> Data, const Net::ip::udp::endpoint& Peer)
+        -> bool
     {
         return Connection_ && Connection_->ReceivePacket(Peer, Data);
     }
@@ -203,9 +215,7 @@ namespace Prism::Quic
         co_return co_await Connection->AcceptUnidirectionalStream();
     }
 
-    auto Server::ExportKeyingMaterial(
-        std::span<std::uint8_t> Output,
-        std::span<const std::uint8_t> Label,
+    auto Server::ExportKeyingMaterial(std::span<std::uint8_t> Output, std::span<const std::uint8_t> Label,
         std::string_view Context) const -> bool
     {
         return Connection_ && Connection_->ExportKeyingMaterial(Output, Label, Context);
@@ -284,9 +294,7 @@ namespace Prism::Quic
         co_return co_await Server->AcceptUnidirectionalStream();
     }
 
-    auto Gateway::ExportKeyingMaterial(
-        std::span<std::uint8_t> Output,
-        std::span<const std::uint8_t> Label,
+    auto Gateway::ExportKeyingMaterial(std::span<std::uint8_t> Output, std::span<const std::uint8_t> Label,
         std::string_view Context) const -> bool
     {
         return Server_ && Server_->ExportKeyingMaterial(Output, Label, Context);
@@ -328,6 +336,10 @@ namespace Prism::Quic
     auto Server::DrainOwned(std::shared_ptr<Server> Owner)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
+        if (Owner->RetiredDrainFailure_.Failed())
+        {
+            co_return std::unexpected(Owner->RetiredDrainFailure_);
+        }
         const auto Connection = Owner->Connection_;
         if (!Connection)
         {
@@ -340,6 +352,10 @@ namespace Prism::Quic
         const auto NativeRetired = Connection->IsRetired();
         if (NativeRetired)
         {
+            if (!Drained)
+            {
+                Owner->RetiredDrainFailure_ = Drained.error();
+            }
             Owner->Connection_.reset();
             Owner->Generation_ = {};
             Owner->TlsContext_.reset();
@@ -351,8 +367,7 @@ namespace Prism::Quic
         }
         if (!NativeRetired)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }

@@ -72,3 +72,27 @@ TEST(CandidateHeaderContract, TlsSelectionRequiresConfiguredSniAndAlpn)
     Features.AlpnProtocols = {"http/1.1"};
     EXPECT_EQ(Binding.Inspect(Features), Core::MatchState::Rejected);
 }
+
+TEST(CandidateHeaderContract, VmessCredentialBoundariesKeepEarliestSafeProgress)
+{
+    Composition::detail::VmessRequestInspection State;
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, 140U});
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, 90U});
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, 110U});
+    Composition::detail::UpdateVmessTrial(State, {});
+    ASSERT_EQ(State.State, Core::MatchState::NeedMore);
+    ASSERT_TRUE(State.RequiredBytes);
+    EXPECT_EQ(*State.RequiredBytes, 90U);
+
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, std::nullopt});
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, 80U});
+    EXPECT_FALSE(State.RequiredBytes);
+
+    Composition::detail::UpdateVmessTrial(
+        State, {Core::MatchState::Authenticated, Prism::Vmess::Command::Tcp, std::nullopt});
+    Composition::detail::UpdateVmessTrial(State, {Core::MatchState::NeedMore, std::nullopt, 70U});
+    EXPECT_EQ(State.State, Core::MatchState::Authenticated);
+    ASSERT_TRUE(State.Command);
+    EXPECT_EQ(*State.Command, Prism::Vmess::Command::Tcp);
+    EXPECT_FALSE(State.RequiredBytes);
+}

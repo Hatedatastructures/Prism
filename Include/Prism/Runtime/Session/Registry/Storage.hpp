@@ -8,6 +8,12 @@
 
 #pragma once
 
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Runtime/Session/Control.hpp>
+#include <Prism/Runtime/Session/Registry/Model.hpp>
+#include <Prism/Runtime/Session/Registry/RecordMap.hpp>
+#include <Prism/Runtime/Session/Registry/Retirement.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -17,12 +23,6 @@
 #include <memory>
 #include <set>
 
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Runtime/Session/Registry/Retirement.hpp>
-#include <Prism/Runtime/Session/Registry/RecordMap.hpp>
-#include <Prism/Runtime/Session/Control.hpp>
-#include <Prism/Runtime/Session/Registry/Model.hpp>
-
 namespace Prism::Runtime::Detail
 {
 
@@ -31,8 +31,7 @@ namespace Prism::Runtime::Detail
         std::uint64_t Account{0};
         Prism::Account::AccountRuntimeIdentity Runtime{};
 
-        friend auto operator<(const AccountRuntimeKey &Left,
-                             const AccountRuntimeKey &Right) noexcept -> bool
+        friend auto operator<(const AccountRuntimeKey& Left, const AccountRuntimeKey& Right) noexcept -> bool
         {
             if (Left.Account != Right.Account)
             {
@@ -54,7 +53,7 @@ namespace Prism::Runtime::Detail
         std::atomic<std::size_t> FailNextRemovalCompaction{0};
         std::atomic<std::size_t> FailNextMetricsHookInstallation{0};
         std::function<void(std::uint64_t, Prism::Fault::Failure)> OnError;
-        std::function<void(std::uint64_t, const SessionMetrics &)> OnMetrics;
+        std::function<void(std::uint64_t, const SessionMetrics&)> OnMetrics;
     };
 
     struct SessionRegistryHookContext final
@@ -74,41 +73,43 @@ namespace Prism::Runtime::Detail
             SessionInfo Info;
         };
 
-        [[nodiscard]] static auto CopyActive(const SessionRegistryRecordMap &Records)
+        /** @brief 只浅复制 shard handle；普通 Register/Update 不扫描或压实其他 shard。 */
+        [[nodiscard]] static auto CopyMutable(const SessionRegistryRecordMap& Records)
             -> std::shared_ptr<SessionRegistryRecordMap>;
 
-        [[nodiscard]] static auto GetActiveControl(
-            const std::shared_ptr<SessionRegistryEntry> &Entry)
+        /** @brief 复制并压实已收到真实 retirement 回执的 tombstone，仅供显式维护路径使用。 */
+        [[nodiscard]] static auto CopyActive(const SessionRegistryRecordMap& Records)
+            -> std::shared_ptr<SessionRegistryRecordMap>;
+
+        /** @brief 唯一公开可见条件：registration 已 commit 且尚未逻辑退休。 */
+        [[nodiscard]] static auto IsPublished(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+            -> bool;
+
+        [[nodiscard]] static auto GetActiveControl(const std::shared_ptr<SessionRegistryEntry>& Entry)
             -> std::shared_ptr<SessionControl>;
 
         [[nodiscard]] static auto IsAccountRuntimeDenied(
-            const std::shared_ptr<SessionRegistryState> &StateValue,
-            const std::uint64_t Account,
-            const Prism::Account::AccountRuntimeIdentity &Runtime) -> bool;
+            const std::shared_ptr<SessionRegistryState>& StateValue, const std::uint64_t Account,
+            const Prism::Account::AccountRuntimeIdentity& Runtime) -> bool;
 
-        [[nodiscard]] static auto DenyAccountRuntime(
-            const std::shared_ptr<SessionRegistryState> &StateValue,
-            const std::uint64_t Account,
-            const Prism::Account::AccountRuntimeIdentity &Runtime)
+        [[nodiscard]] static auto DenyAccountRuntime(const std::shared_ptr<SessionRegistryState>& StateValue,
+            const std::uint64_t Account, const Prism::Account::AccountRuntimeIdentity& Runtime)
             -> std::expected<void, Prism::Fault::Failure>;
         [[nodiscard]] static auto RemoveAccountRuntimeDenial(
-            const std::shared_ptr<SessionRegistryState> &StateValue,
-            const std::uint64_t Account,
-            const Prism::Account::AccountRuntimeIdentity &Runtime)
+            const std::shared_ptr<SessionRegistryState>& StateValue, const std::uint64_t Account,
+            const Prism::Account::AccountRuntimeIdentity& Runtime)
             -> std::expected<void, Prism::Fault::Failure>;
-        static auto RetireRecord(const std::shared_ptr<SessionRegistryEntry> &Entry) noexcept
-            -> bool;
+        static auto RetireRecord(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> bool;
         /** @brief 退休回执后尝试移除同一 entry；分配失败保留逻辑删除事实。 */
-        static auto EraseRetired(const std::shared_ptr<SessionRegistryState> &StateValue,
-            std::uint64_t Id, const std::shared_ptr<SessionRegistryEntry> &Entry) noexcept -> void;
+        static auto EraseRetired(const std::shared_ptr<SessionRegistryState>& StateValue, std::uint64_t Id,
+            const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void;
 
         [[nodiscard]] static auto AccountRegistrationDenied(
-            const std::shared_ptr<SessionRegistryState> &StateValue,
-            const SessionInfo &Info) -> bool;
+            const std::shared_ptr<SessionRegistryState>& StateValue, const SessionInfo& Info) -> bool;
         /** @brief 非析构边界压实快照；普通注入拒绝保持已移除记录的逻辑事实。 */
-        static auto TryCompact(const std::shared_ptr<SessionRegistryState> &StateValue) -> void;
+        static auto TryCompact(const std::shared_ptr<SessionRegistryState>& StateValue) -> void;
 
-        static auto ClearRecords(const std::shared_ptr<SessionRegistryState> &StateValue) -> void;
+        static auto ClearRecords(const std::shared_ptr<SessionRegistryState>& StateValue) -> void;
 
         /**
          * @brief 使用同一 registration entry 原子发布 admission 后的完整值更新。
@@ -116,25 +117,21 @@ namespace Prism::Runtime::Detail
          *          次序，拒绝在门前发布的竞态更新会逻辑退休并由 admission 返回取消；
          *          accountless session 必须同时没有 AccountId 和 Runtime identity。
          */
-        [[nodiscard]] static auto Update(
-            const std::shared_ptr<SessionRegistryState> &StateValue,
+        [[nodiscard]] static auto Update(const std::shared_ptr<SessionRegistryState>& StateValue,
             UpdateRequest Request) -> bool;
-        static auto InstallHooks(const std::shared_ptr<SessionRegistryState> &StateValue,
-                                 std::uint64_t Id,
-                                 const std::shared_ptr<SessionRegistryEntry> &Entry)
-            -> std::expected<void, Prism::Fault::Failure>;
+        static auto InstallHooks(const std::shared_ptr<SessionRegistryState>& StateValue, std::uint64_t Id,
+            const std::shared_ptr<SessionRegistryEntry>& Entry) -> std::expected<void, Prism::Fault::Failure>;
 
-        static auto DispatchError(const SessionRegistryHookContext &Context,
-                                   Prism::Fault::Failure Failure) -> void;
+        static auto DispatchError(const SessionRegistryHookContext& Context, Prism::Fault::Failure Failure)
+            -> void;
 
-        static auto DispatchMetrics(const SessionRegistryHookContext &Context,
-                                    const SessionMetrics &Metrics) -> void;
+        static auto DispatchMetrics(const SessionRegistryHookContext& Context, const SessionMetrics& Metrics)
+            -> void;
 
     private:
-        static auto ConsumeCompactionFailure(
-            const std::shared_ptr<SessionRegistryState> &StateValue) -> bool;
+        static auto ConsumeCompactionFailure(const std::shared_ptr<SessionRegistryState>& StateValue) -> bool;
 
-        static auto CompactRemoved(const std::shared_ptr<SessionRegistryState> &StateValue) -> void;
+        static auto CompactRemoved(const std::shared_ptr<SessionRegistryState>& StateValue) -> void;
     };
 
 } // namespace Prism::Runtime::Detail

@@ -7,10 +7,13 @@
 
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,8 +21,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include <chrono>
-#include <string>
 namespace Prism::Shadowsocks2022
 {
     /** @brief 接入前构造的关闭槽位；不引用 binding/gateway，L1 只保存本实物。 */
@@ -104,39 +105,36 @@ namespace Prism::Shadowsocks2022
             Prism::Contract::DatagramPacket Packet_;
         };
 
-        struct PeerRoute final
+        struct SessionKey final
         {
-            boost::asio::ip::udp::endpoint Peer;
-            std::uintptr_t CredentialBinding{0};
-            std::uintptr_t CredentialMaterial{0};
-            Prism::AccountId Account;
-            Prism::GenerationId Generation;
-            std::array<std::uint8_t, SessionIdLen> ClientSession{};
-            bool HasAccountLease{false};
-            bool HasGenerationUse{false};
+            const Prism::Account::CredentialMaterial* Material;
+            std::array<std::uint8_t, SessionIdLen> Client;
+
+            [[nodiscard]] auto operator==(const SessionKey&) const noexcept -> bool = default;
+            [[nodiscard]] auto operator<=>(const SessionKey& Other) const noexcept -> std::strong_ordering;
         };
 
-        using PeerRouteTable = std::vector<PeerRoute>;
+        struct SessionHash final
+        {
+            [[nodiscard]] auto operator()(const SessionKey& Key) const noexcept -> std::size_t;
+        };
+
+        using PeerRouteTable = std::vector<SessionKey>;
+        using Clock = std::chrono::steady_clock;
+        struct Session;
+        struct RelayRequest;
+
+        struct ReplayWindow final
+        {
+            std::uint64_t Highest{0};
+            std::uint64_t Bits{0};
+        };
 
         struct PeerState final
         {
-            Prism::Protocols::ScopedMaterial Credential;
-            Prism::Account::AccountLease Lease;
-            Prism::Foundation::GenerationUseLease GenerationUse;
-            boost::asio::ip::udp::endpoint Peer;
-            std::array<std::uint8_t, SessionIdLen> ClientSession{}, ServerSession{};
-            std::uint64_t Highest{0}, ReplayBits{0}, NextPacket{0};
-            std::chrono::steady_clock::time_point LastSeen;
-        };
-        struct Operation final
-        {
-            /** @brief 接管 owning 数据报与完整准入票据至任务 completion。 */
-            explicit Operation(PacketAdmission AdmissionValue)
-                : Admission(std::move(AdmissionValue))
-            {
-            }
-            PacketAdmission Admission;
-            Net::cancellation_signal Cancellation;
+            ReplayWindow Replay;
+            Clock::time_point ReplayUntil{};
+            std::shared_ptr<Session> Relay;
         };
         explicit GatewayState(std::shared_ptr<const Prepared> PreparedValue);
         /** @brief 任意线程先预约 finalizer 再封止；关闭与 peer lease 释放只能在原 strand。 */
@@ -154,8 +152,30 @@ namespace Prism::Shadowsocks2022
             Prism::Contract::DatagramPacket Packet) -> std::optional<PacketAdmission>;
 
     private:
+        friend class Ss2022Gateway;
+
         /** @brief 仅由准入票据申请；成功后由同一票据持有直到真实退栈。 */
         [[nodiscard]] auto ReservePacket() noexcept -> std::optional<PacketBudget>;
+
+        /** @brief 仅在 gateway strand 入队，接管已认证包预算至发送或丢弃。 */
+        auto Enqueue(const std::shared_ptr<Session>& Peer, RelayRequest Request) -> void;
+        [[nodiscard]] auto TrySendLiteral(const std::shared_ptr<Session>& Peer, const RelayRequest& Request)
+            -> bool;
+        auto TouchSession(Session& Peer, Clock::time_point Now, std::chrono::milliseconds Timeout) -> void;
+        auto StartWriter(const std::shared_ptr<Session>& Peer) -> void;
+        auto StartReader(const std::shared_ptr<Session>& Peer, Prism::Contract::DatagramAddressFamily Family)
+            -> void;
+        auto StopSession(const std::shared_ptr<Session>& Peer) noexcept -> void;
+        auto TryDrainSession(const std::shared_ptr<Session>& Peer) noexcept -> void;
+        auto CompleteSession(const std::shared_ptr<Session>& Peer) noexcept -> void;
+        static auto WriteSession(std::shared_ptr<GatewayState> State, std::shared_ptr<Session> Peer)
+            -> Net::awaitable<void>;
+        static auto ReadSession(std::shared_ptr<GatewayState> State, std::shared_ptr<Session> Peer,
+            Prism::Contract::DatagramAddressFamily Family) -> Net::awaitable<void>;
+        [[nodiscard]] auto ReceiveScratch() -> std::span<std::uint8_t>;
+        auto ArmExpiry(Clock::time_point Due) -> void;
+        auto OnExpiry(std::uint64_t Sequence, const boost::system::error_code& Error) noexcept -> void;
+        auto ReapExpired() -> void;
 
     public:
 
@@ -172,19 +192,16 @@ namespace Prism::Shadowsocks2022
         std::shared_ptr<Prism::Executor::ContextOwner> Context;
         std::weak_ptr<Prism::Executor::ClosingStorage> Storage;
         std::atomic<std::shared_ptr<const Prepared>> Value;
-        std::atomic<std::shared_ptr<const PeerRouteTable>> PeerRoutes{
-            std::make_shared<const PeerRouteTable>()};
+        std::atomic<std::shared_ptr<const PeerRouteTable>> PeerRoutes;
         Net::strand<Net::any_io_executor> Strand;
         std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer;
         Prism::Lifecycle::DrainBarrier Barrier;
         std::atomic<bool> Closed{false};
         std::atomic<std::size_t> PendingPackets{0};
-        std::unordered_map<std::string, PeerState> Peers;
-        std::unordered_map<std::uint64_t, std::shared_ptr<Operation>> Active;
-        std::uint64_t NextOperation{0};
+        std::unordered_map<SessionKey, PeerState, SessionHash> Peers;
 
     private:
-        /** @brief 先 move 保存全部 operation，取消重入不会销毁正在 emit 的 signal；最后完成预约。 */
+        /** @brief 同 strand 封止会话并取消 I/O；会话在回调退栈后归还预约。 */
         auto CloseOnStrand() noexcept -> void;
         /** @brief 真实 I/O 和 finalizer 全退栈后，在原 executor 释放材料与 DNS 等服务。 */
         auto ReleasePrepared() noexcept -> void;
@@ -198,6 +215,11 @@ namespace Prism::Shadowsocks2022
             auto OnQuarantine() const noexcept -> void;
         };
         std::shared_ptr<CloseTicket> Ticket_{std::make_shared<CloseTicket>()};
+        std::optional<Net::steady_timer> Expiry_;
+        std::unique_ptr<std::uint8_t[]> Scratch_;
+        std::size_t Readers_{0};
+        std::uint64_t ExpirySequence_{0};
+        bool ExpiryPending_{false};
         std::atomic<bool> Scheduled_{false}, Finalized_{false};
         std::atomic<bool> DispatchFailed_{false}, PeerRouteSnapshotUnavailable_{false};
         std::atomic<bool> ResourcesReleased_{false};

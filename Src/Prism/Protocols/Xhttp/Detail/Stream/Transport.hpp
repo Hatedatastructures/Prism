@@ -12,6 +12,7 @@
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Stream/WriteQueue.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -22,6 +23,7 @@
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,6 +38,12 @@
 
 namespace Prism::Xhttp::Detail
 {
+    inline constexpr std::uint32_t WideDataFrameBytes = 65'536U;
+    /// 接收侧大窗口广告：对齐 mihomo（连接级 1 GiB）避免小窗口把稳态写序列化成逐帧往返。
+    inline constexpr std::uint32_t WideReceiveStreamWindow = 4U * 1024U * 1024U;
+    inline constexpr std::array<h2::SettingsEntry, 2> WideDataSettings{
+        h2::SettingsEntry{h2::SettingsMaxFrameSize, WideDataFrameBytes},
+        h2::SettingsEntry{h2::SettingsInitialWindowSize, WideReceiveStreamWindow}};
 
     /**
      * @class XhttpTransport
@@ -49,16 +57,17 @@ namespace Prism::Xhttp::Detail
     {
     public:
         using WriteResult = std::expected<void, Prism::Fault::Failure>;
-        using WriteCb = std::function<Net::awaitable<WriteResult>(
-            std::int32_t StreamId, std::span<const std::byte>)>;
+        using WriteCb = Detail::StreamWriteQueue::WriteCallback;
         using FinishCb = std::function<Net::awaitable<WriteResult>(std::int32_t StreamId)>;
         using CloseCb = std::function<Prism::Fault::Failure()>;
+        using ConsumeCb = std::function<Net::awaitable<WriteResult>(std::size_t)>;
         struct Options final
         {
             Net::any_io_executor Executor;
             WriteCb Write;
             FinishCb Finish;
             CloseCb CloseOwner;
+            ConsumeCb Consume;
         };
 
         explicit XhttpTransport(Options Value);
@@ -89,17 +98,16 @@ namespace Prism::Xhttp::Detail
         [[nodiscard]] auto Finish() -> Net::awaitable<WriteResult>;
 
         /** @brief 等待 Stream-one frame writer 与其 completion 退栈。 */
-        [[nodiscard]] auto DrainWriter()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto DrainWriter() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /** @brief 读取 Stream-one writer 的物理退休事实。 */
         [[nodiscard]] auto WriterIsRetired() const noexcept -> bool;
 
-        [[nodiscard]] auto NextLayer() noexcept -> Transmission * override;
+        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override;
 
-        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission * override;
+        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override;
 
-        /** @brief 投递收到的 DATA 载荷；队列满时关闭传输。 */
+        /** @brief 投递收到的 DATA 载荷；总未消费字节超过接收信用上限时关闭传输。 */
         void Push(std::span<const std::byte> Data);
 
         /** @brief 记录对端 END_STREAM。 */
@@ -116,9 +124,7 @@ namespace Prism::Xhttp::Detail
 
         /** @brief 先锁存 wire 写失败，再交由实际 owner 关闭资源。 */
         template <typename CloseOwner>
-        void HandleOutputFailure(
-            Prism::Fault::Failure Failure,
-            CloseOwner &&CloseOwnerFunction)
+        void HandleOutputFailure(Prism::Fault::Failure Failure, CloseOwner&& CloseOwnerFunction)
         {
             NotifyOutputFailure(Failure);
             CloseOwnerFunction();
@@ -132,8 +138,34 @@ namespace Prism::Xhttp::Detail
         /** @brief 绑定 h2 流并刷新匹配前的写缓冲。 */
         void BindStream(std::int32_t StreamId);
 
+        /**
+         * @brief 稳态 relay 直通借用：读写绕过 Transmission 前门逐次预约直接驱动读写协程体。
+         * @details 借用期不超过本传输与 relay owner 的生存期，relay 在 drain 前先行归还；
+         *          语义与 Transmission 前门一致：部分读、短写、终态与 END_STREAM 半关闭。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;
+
         /// 当前匹配流 ID（-1 = 未匹配）。
         std::int32_t StreamId_{-1};
+
+        /**
+         * @brief 内部协程体：relay 直通流与前门共用；除前门与借用流外不应直接调用。
+         * @details H2 reset 与背压终止立即优先；底层读终态只在 RxCurrent_ 和已接收队列排空后交付。
+         */
+    public:
+        /**
+         * @brief 读取通知块，保留终止错误、EOF 与短读语义。
+         * @details H2 reset 与背压终止立即优先；底层读终态只在 RxCurrent_ 和已接收队列排空后交付。
+         */
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t>;
+
+        /** @brief 原协程体：经写队列提交数据，保留绑定前缓冲与失败语义。 */
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer, Prism::Fault::Failure& Failure)
+            -> Net::awaitable<std::size_t>;
+
+        /** @brief 原半关闭路径：刷新 END_STREAM；不具备半关闭条件时交付确定失败。 */
+        [[nodiscard]] auto ShutdownPartial() -> Net::awaitable<Prism::Fault::Failure>;
 
     private:
         /** @brief 完成交付前的真实 owner 借用；存活由本次传输预约保证。 */
@@ -142,70 +174,65 @@ namespace Prism::Xhttp::Detail
         /** @brief 本地封止：置位 Closed、取消通知并唤醒全部挂起写请求。 */
         auto CloseLocal() -> ControlResult;
 
-        /**
-         * @brief 读取通知块，保留终止错误、EOF 与短读语义。
-         * @details H2 reset 与背压终止立即优先；底层读终态只在 RxCurrent_ 和已接收队列排空后交付。
-         */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &ErrorCode)
-            -> Net::awaitable<std::size_t>;
+        /** @brief 不等待地合并已接收片段，终态留给下一次读。 */
+        [[nodiscard]] auto CopyReady(std::span<std::byte> Buffer) -> std::size_t;
 
-        /** @brief 原协程体：经写队列提交数据，保留绑定前缓冲与失败语义。 */
-        [[nodiscard]] auto WritePartial(
-            std::span<const std::byte> Buffer,
-            Prism::Fault::Failure &Failure)
-            -> Net::awaitable<std::size_t>;
-
-        /** @brief 原半关闭路径：刷新 END_STREAM；不具备半关闭条件时交付确定失败。 */
-        [[nodiscard]] auto ShutdownPartial() -> Net::awaitable<Prism::Fault::Failure>;
-
-        struct ReadInput final { std::shared_ptr<XhttpTransport> Owner; std::span<std::byte> Buffer; };
-        struct WriteInput final { std::shared_ptr<XhttpTransport> Owner; std::span<const std::byte> Buffer; };
-        struct ShutdownInput final { std::shared_ptr<XhttpTransport> Owner; };
+        struct ReadInput final
+        {
+            std::shared_ptr<XhttpTransport> Owner;
+            std::span<std::byte> Buffer;
+        };
+        struct WriteInput final
+        {
+            std::shared_ptr<XhttpTransport> Owner;
+            std::span<const std::byte> Buffer;
+        };
+        struct ShutdownInput final
+        {
+            std::shared_ptr<XhttpTransport> Owner;
+        };
         struct ReadWork final
         {
-            template<class State>
+            template <class State>
             auto operator()(State Operation, ReadInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 std::error_code Error;
-                const auto Count = co_await Net::co_spawn(
-                    Input.Owner->Executor(),
-                    Input.Owner->ReadPartial(Input.Buffer, Error),
-                    Net::deferred);
+                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->ReadPartial(Input.Buffer, Error), Net::deferred);
                 co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
             }
         };
         struct WriteWork final
         {
-            template<class State>
+            template <class State>
             auto operator()(State Operation, WriteInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 Prism::Fault::Failure Failure;
-                const auto Count = co_await Net::co_spawn(
-                    Input.Owner->Executor(),
-                    Input.Owner->WritePartial(Input.Buffer, Failure),
-                    Net::deferred);
+                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->WritePartial(Input.Buffer, Failure), Net::deferred);
                 co_return std::tuple{Prism::IoResult{Count, Failure}};
             }
         };
         struct ShutdownWork final
         {
-            template<class State>
+            template <class State>
             auto operator()(State Operation, ShutdownInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                const auto Failure = co_await Net::co_spawn(
-                    Input.Owner->Executor(),
-                    Input.Owner->ShutdownPartial(),
-                    Net::deferred);
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                const auto Failure = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->ShutdownPartial(), Net::deferred);
                 co_return std::tuple{Prism::IoResult{0, Failure}};
             }
         };
-        template<class Work, class Input>
+        template <class Work, class Input>
         auto Initiate(Input Value, Completion Handler) -> void
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
@@ -220,7 +247,11 @@ namespace Prism::Xhttp::Detail
         CloseCb CloseOwner_;
         ChannelType Notify_;
         std::vector<std::byte> RxCurrent_;
+        std::vector<std::byte> RxOverflow_;
         std::size_t RxOffset_{0};
+        std::size_t BufferedBytes_{0};
+        ConsumeCb ConsumeCredit_;
+        static constexpr std::size_t ReceiveLimit = 1024U * 1024U;
         bool Closed_{false};
         bool Eof_{false};
         bool EofPending_{false};

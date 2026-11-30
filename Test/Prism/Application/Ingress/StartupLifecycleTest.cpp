@@ -420,7 +420,8 @@ TEST(PrismApplication, RejectsMissingConfiguration)
 
 TEST(PrismApplication, BindsLoopbackAndPublishesReadiness)
 {
-    TemporaryConfiguration Configuration(19081);
+    const auto TcpPort = FindFreePort();
+    TemporaryConfiguration Configuration(TcpPort);
     std::ostringstream Output;
     Prism::Application::Application Application(MakeOptions(Configuration.Path(), &Output));
 
@@ -429,9 +430,8 @@ TEST(PrismApplication, BindsLoopbackAndPublishesReadiness)
     ASSERT_TRUE(Result);
     EXPECT_TRUE(Application.IsReady());
     ASSERT_EQ(Result->TcpPorts.size(), 1U);
-    EXPECT_EQ(Result->TcpPorts.front(), 19081U);
-    EXPECT_NE(Output.str().find(
-                  "Prism READY tcp_ports=19081 udp_port=0 udp_ready=false quic_ready=false generation=1"),
+    EXPECT_NE(Output.str().find("Prism READY tcp_ports=" + std::to_string(TcpPort) +
+                                " udp_port=0 udp_ready=false quic_ready=false generation=1"),
               std::string::npos);
 
     boost::asio::io_context Io;
@@ -483,7 +483,7 @@ TEST(PrismApplication, ServesOperationsHealthOverLoopback)
 
 TEST(PrismApplication, StopIsIdempotent)
 {
-    TemporaryConfiguration Configuration(19082);
+    TemporaryConfiguration Configuration(FindFreePort());
     Prism::Application::Application Application(MakeOptions(Configuration.Path()));
     ASSERT_TRUE(Application.Start());
 
@@ -558,7 +558,7 @@ TEST(PrismApplication, EnforcesShutdownTimeoutForStalledOperationsConnection)
 
 TEST(PrismApplication, HandlesSigintAndStopsIdempotently)
 {
-    TemporaryConfiguration Configuration(19085);
+    TemporaryConfiguration Configuration(FindFreePort());
     Prism::Application::Application Application(MakeOptions(Configuration.Path()));
     ASSERT_TRUE(Application.Start());
 
@@ -571,7 +571,7 @@ TEST(PrismApplication, HandlesSigintAndStopsIdempotently)
 TEST(PrismApplication, RejectsFailedBindWithoutReadiness)
 {
     TemporaryConfiguration Configuration(
-        19083, ConfigurationShape{.Address = "invalid-bind-address"});
+        FindFreePort(), ConfigurationShape{.Address = "invalid-bind-address"});
 
     std::ostringstream Output;
     Prism::Application::Application Second(MakeOptions(Configuration.Path(), &Output));

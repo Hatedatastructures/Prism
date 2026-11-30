@@ -7,6 +7,7 @@
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Protocols/Common/Datagram/Binding.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/RelaySession.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -51,6 +52,8 @@ namespace Prism::Vless::Xudp
         std::optional<Net::ip::udp::endpoint> ExpectedSource;
         std::uint64_t SocketEpoch{0};
         std::chrono::steady_clock::time_point Activity{std::chrono::steady_clock::now()};
+        std::optional<std::chrono::steady_clock::time_point> SendDeadline;
+        bool SendTimedOut{false};
         std::atomic_bool Closed{false};
         bool CompletionReported{false};
         std::uint64_t Up{0}, Down{0}, Datagrams{0};
@@ -78,6 +81,9 @@ namespace Prism::Vless::Xudp
         Prism::Lifecycle::DrainBarrier Lifetime;
         std::shared_ptr<Prism::Foundation::GenerationUseState> RequiredGenerationUseState;
         std::shared_ptr<Writer> Output;
+        /** @brief 可选独占借用；reader 与 writer 退栈后归还。 */
+        std::unique_ptr<Prism::Transport::RelaySession> Borrowed;
+        const std::shared_ptr<Prism::Lifecycle::DrainBarrier> DirectWrites;
         std::unordered_map<std::uint16_t, std::shared_ptr<Association>> Associations;
         std::shared_ptr<Association> RetiringAssociations;
         Prism::Account::AccountLease Lease;

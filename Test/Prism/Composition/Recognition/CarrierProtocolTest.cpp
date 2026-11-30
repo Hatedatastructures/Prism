@@ -469,7 +469,8 @@ TEST(RecognitionCarrier, ShadowtlsConfiguredCarrierRequiresDialContextAndDestina
         EXPECT_FALSE(Composition::MakeConfiguredShadowtlsServerAccept(Options).has_value());
 
         Options.Dial = [](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported});
         };
@@ -510,7 +511,7 @@ TEST(RecognitionCarrier, TlsCallbackOwnerRequiresDrainForPhysicalRetirement)
         return "test-password";
     };
     Services.Dial = [](const Prism::Network::Target &)
-        -> Net::awaitable<std::expected<Prism::SharedTransmission, Failure>>
+        -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Failure>>
     {
         co_return std::unexpected(Failure{Prism::Fault::Code::NotSupported});
     };

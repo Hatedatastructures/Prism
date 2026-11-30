@@ -64,7 +64,7 @@ namespace Prism::Http11
         : Factory(std::make_shared<IngressFactory>(IngressOptions{
               .RequireAuth = Value.RequireAuth, .Authenticator = std::move(Value.Authenticator)})),
           Barrier(std::make_shared<Prism::Lifecycle::DrainBarrier>(
-              std::make_shared<Prism::Executor::ExecutorReclaimer>(
+              Prism::Executor::ExecutorReclaimer::Create(
                   std::move(Value.Executor))))
     {
     }
@@ -328,11 +328,15 @@ namespace Prism::Http11
     auto IngressFactory::ConfigureResponse(Prism::Contract::ProtocolDataPlane &Plane,
                                   const ResponsePlan Plan) -> void
     {
-        Plane.PostDial = [Client = Plane.Transport(), Plan](
-                             Prism::Fault::Failure Failure)
+        Plane.PostDial = [Plan](
+                             Prism::SharedTransmission Client, Prism::Fault::Failure Failure)
             -> Net::awaitable<Prism::Fault::Failure>
-        { return SendDeferredReply(Client, Plan.Tunnel, std::move(Failure)); };
-        if (!Plan.Tunnel)
+        { return SendDeferredReply(std::move(Client), Plan.Tunnel, std::move(Failure)); };
+        if (Plan.Tunnel)
+        {
+            Plane.Stream()->NativeSuccessReply = Prism::Http11::Status::Ok;
+        }
+        else
         {
             Plane.Stream()->OutboundDecorator = [Plan](Prism::SharedTransmission Outbound)
                 -> Prism::SharedTransmission

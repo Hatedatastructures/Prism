@@ -145,7 +145,7 @@ namespace
             Upstream, Prism::Tests::WsFactorySupport::WebSocketTestBytes(), false);
         Session.MarkHandshaken({});
         Prism::Ws::Detail::ConnTransport<WsFrameMemory> Transport(Session);
-        Prism::Ws::Detail::ConnClose<WsFrameMemory> Close(Session, *Upstream);
+        Prism::Ws::Detail::ConnClose<WsFrameMemory> Close(Session, Transport, *Upstream);
         Prism::Ws::Detail::ConnFrame<WsFrameMemory> Frame(Session, Transport, Close);
         WsFrameReadOutcome Outcome;
         RunCoro(IoContext, [&]() -> Net::awaitable<void>
@@ -608,6 +608,20 @@ namespace
                                std::make_shared<bool>(false)}));
     }
 
+    TEST(WsConnSession, ClientWritesMaskedBinaryFrameWideAndTail)
+    {
+        Net::io_context IoContext;
+        auto [Client, Server] = MakeMemoryPair(IoContext.get_executor());
+        std::string Payload(523U, '\0');
+        for (std::size_t Index = 0; Index < Payload.size(); ++Index)
+        {
+            Payload[Index] = static_cast<char>((Index * 31U + 7U) & 0xFFU);
+        }
+        RunCoro(IoContext,
+            RunClientWritesMaskedBinaryFrame(MaskedFrameRequest{{std::move(Client), std::move(Server)},
+                std::move(Payload), std::make_shared<bool>(false)}));
+    }
+
     TEST(WsConnSession, ServerRejectsUnmaskedClientFrame)
     {
         Net::io_context IoContext;
@@ -651,7 +665,8 @@ namespace
         Prism::Ws::Detail::ConnSession<WsFrameMemory> Session(
             Upstream, Prism::Tests::WsFactorySupport::WebSocketTestBytes(), false);
         Session.MarkHandshaken({});
-        Prism::Ws::Detail::ConnClose<WsFrameMemory> Close(Session, *Upstream);
+        Prism::Ws::Detail::ConnTransport<WsFrameMemory> Transport(Session);
+        Prism::Ws::Detail::ConnClose<WsFrameMemory> Close(Session, Transport, *Upstream);
 
         const auto Closed = Close.Terminate();
 

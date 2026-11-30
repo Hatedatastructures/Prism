@@ -11,7 +11,9 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
 namespace Prism::Diagnose::Detail
 {
@@ -49,9 +51,9 @@ namespace Prism::Diagnose::Detail
                 for (auto Index = Read; Index < Written; ++Index)
                 {
                     auto& Record = State.Queue_[Index % State.Settings_.Logging.QueueCapacity];
-                    Record.Message.Reset();
-                    Record.Epoch.reset();
+                    State.Snapshots_.Recycle(std::move(Record));
                 }
+                State.Snapshots_.Trim(0U);
                 State.EnqueueGate_.clear(std::memory_order_release);
                 State.EnqueueGate_.notify_all();
                 State.ControlChanged_.notify_all();
@@ -66,6 +68,12 @@ namespace Prism::Diagnose::Detail
         }
 
     private:
+        struct BarrierCompletion final
+        {
+            std::uint64_t Id{0U};
+            bool Flushed{false};
+        };
+
         static auto Run(AsyncBackendState& State) -> void
         {
             for (;;)
@@ -74,13 +82,25 @@ namespace Prism::Diagnose::Detail
                 while (Read < State.Write_.load(std::memory_order_acquire))
                 {
                     auto& Snapshot = State.Queue_[Read % State.Settings_.Logging.QueueCapacity];
-                    Consume(State, Snapshot);
-                    Snapshot.Message.Reset();
-                    Snapshot.Epoch.reset();
+                    const auto Completion = Consume(State, *Snapshot);
+                    State.Snapshots_.Recycle(std::move(Snapshot));
                     ++Read;
                     State.Read_.store(Read, std::memory_order_release);
                     {
                         std::lock_guard Lock(State.ControlMutex_);
+                        if (Completion)
+                        {
+                            State.BarrierStatus_.store(Completion->Flushed ? SubmissionStatus::Flushed
+                                                                           : SubmissionStatus::Failed,
+                                std::memory_order_relaxed);
+                            State.BarrierWrittenSequence_.store(
+                                State.LastWrittenSequence_.load(std::memory_order_acquire),
+                                std::memory_order_relaxed);
+                            State.CompletedBarrierTicks_.store(
+                                std::chrono::steady_clock::now().time_since_epoch().count(),
+                                std::memory_order_relaxed);
+                            State.CompletedBarrier_.store(Completion->Id, std::memory_order_release);
+                        }
                         State.ControlChanged_.notify_all();
                     }
                     State.CleanupRetiredResources();
@@ -93,9 +113,11 @@ namespace Prism::Diagnose::Detail
                 State.CleanupRetiredResources();
                 if (State.QueueSize() == 0U)
                 {
+                    State.Snapshots_.Trim(2U);
                     State.Wake_->Value.wait(Wake, std::memory_order_acquire);
                 }
             }
+            State.Snapshots_.Trim(0U);
             const auto Flushed = State.FlushOutputs();
             if (!Flushed)
             {
@@ -105,7 +127,8 @@ namespace Prism::Diagnose::Detail
             State.FinalFlushSucceeded_.store(Flushed, std::memory_order_release);
         }
 
-        static auto Consume(AsyncBackendState& State, const SubmissionSnapshot& Snapshot) -> void
+        static auto Consume(AsyncBackendState& State, const SubmissionSnapshot& Snapshot)
+            -> std::optional<BarrierCompletion>
         {
             if (Snapshot.Command != QueueCommand::Message)
             {
@@ -117,26 +140,15 @@ namespace Prism::Diagnose::Detail
                 }
                 if (Snapshot.Command == QueueCommand::Barrier)
                 {
-                    std::lock_guard Lock(State.ControlMutex_);
-                    State.BarrierStatus_.store(
-                        Flushed ? SubmissionStatus::Flushed : SubmissionStatus::Failed,
-                        std::memory_order_relaxed);
-                    State.BarrierWrittenSequence_.store(
-                        State.LastWrittenSequence_.load(std::memory_order_acquire),
-                        std::memory_order_relaxed);
-                    State.CompletedBarrierTicks_.store(
-                        std::chrono::steady_clock::now().time_since_epoch().count(),
-                        std::memory_order_relaxed);
-                    State.CompletedBarrier_.store(Snapshot.BarrierId, std::memory_order_release);
-                    State.ControlChanged_.notify_all();
+                    return BarrierCompletion{Snapshot.BarrierId, Flushed};
                 }
-                return;
+                return std::nullopt;
             }
             if (!Snapshot.Epoch)
             {
                 State.RenderFailures_.fetch_add(1U, std::memory_order_relaxed);
                 State.LastProcessedSequence_.store(Snapshot.Sequence, std::memory_order_release);
-                return;
+                return std::nullopt;
             }
             const auto& Epoch = Snapshot.Epoch->Value();
             const auto Sinks = Epoch.Sinks.load(std::memory_order_acquire);
@@ -144,7 +156,7 @@ namespace Prism::Diagnose::Detail
             {
                 State.RenderFailures_.fetch_add(1U, std::memory_order_relaxed);
                 State.LastProcessedSequence_.store(Snapshot.Sequence, std::memory_order_release);
-                return;
+                return std::nullopt;
             }
             SubmissionRecord Record;
             Record.Level = Snapshot.Level;
@@ -156,13 +168,10 @@ namespace Prism::Diagnose::Detail
             const auto Safe = StoreFieldText(Message.Text, SafeMessage, true);
             Record.Message.assign(SafeMessage.data(), Safe.first);
             Record.MessageTruncated = Message.Truncated || Safe.second;
-            Record.Context = Snapshot.Context.Decode(
-                Epoch.Settings.Mode, Epoch.Settings.TraceSelection);
+            Record.Context = Snapshot.Context.Decode(Epoch.Settings.Mode, Epoch.Settings.TraceSelection);
             const auto Payload = BuildPayload(Record);
             State.ConsoleOutputSeen_ = State.ConsoleOutputSeen_ || Sinks->ConsoleEnabled();
-            const PathWritePolicy Policy{
-                Epoch.Settings.Mode,
-                Epoch.Settings.Logging.RotateBytes,
+            const PathWritePolicy Policy{Epoch.Settings.Mode, Epoch.Settings.Logging.RotateBytes,
                 Epoch.Settings.Logging.RotateFiles};
             if (Sinks->Write(Record.Level, Payload, Policy))
             {
@@ -175,6 +184,7 @@ namespace Prism::Diagnose::Detail
                 State.SinkFailures_.fetch_add(1U, std::memory_order_relaxed);
             }
             State.LastProcessedSequence_.store(Record.Sequence, std::memory_order_release);
+            return std::nullopt;
         }
     };
-}
+} // namespace Prism::Diagnose::Detail

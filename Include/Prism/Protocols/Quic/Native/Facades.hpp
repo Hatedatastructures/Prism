@@ -63,6 +63,15 @@ namespace Prism::Quic
         return Connection_->Health();
     }
 
+    inline auto Server::State() const noexcept -> NativeConnectionState
+    {
+        if (!Connection_)
+        {
+            return NativeConnectionState{.Closed = true};
+        }
+        return Connection_->State();
+    }
+
     inline auto Gateway::Datagram() const -> SharedDatagramProvider
     {
         if (Server_)

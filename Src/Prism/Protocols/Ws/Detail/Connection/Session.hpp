@@ -16,7 +16,9 @@
 
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
+#include <Prism/Protocols/Ws/Detail/Connection/DataPlaneLease.hpp>
 #include <Prism/Protocols/Ws/Detail/FrameWriteGate.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 namespace Prism::Ws::Detail
@@ -128,6 +130,27 @@ namespace Prism::Ws::Detail
             return Client_;
         }
 
+        /**
+         * @brief 在连接 executor 串行域内惰性接管 TLS 同步数据面；失败或已尝试后保持空租约。
+         * @details 只在稳态借用入口调用一次；接管判定（engine strand、握手完成、链透明、
+         *          executor 一致）由 TryAcquireTlsDataPlane 集中完成，失败静默回退异步路径。
+         */
+        auto TryAttachDataPlane() noexcept -> void
+        {
+            if (PlaneTried_ || !NextLayer_)
+            {
+                return;
+            }
+            PlaneTried_ = true;
+            PlaneLease_ = TryAcquireTlsDataPlane(*NextLayer_);
+        }
+
+        /** @brief 返回已接管的数据面；未接管时为空。 */
+        [[nodiscard]] auto Plane() const noexcept -> Prism::Transport::IByteStream *
+        {
+            return PlaneLease_.Plane();
+        }
+
         [[nodiscard]] auto IsHandshaken() const noexcept -> bool
         {
             return Handshaken_;
@@ -136,6 +159,17 @@ namespace Prism::Ws::Detail
         [[nodiscard]] auto IsClosed() const noexcept -> bool
         {
             return Closed_;
+        }
+
+        /**
+         * @brief 写方向是否已封止。
+         * @details 读方向 EOF/读错（MarkClosed(false)）只结束读取语义，符合 TCP 半关闭
+         *          时序：对端 FIN 之后本端仍应能继续回写数据（例如目标 ACK）；
+         *          只有全量关闭路径（Terminate/Close/Release，ResetHandshake=true）才封止写。
+         */
+        [[nodiscard]] auto WriteClosed() const noexcept -> bool
+        {
+            return WriteClosed_;
         }
 
         [[nodiscard]] auto Accept() const noexcept -> const std::string &
@@ -147,6 +181,7 @@ namespace Prism::Ws::Detail
         {
             Handshaken_ = false;
             Closed_ = false;
+            WriteClosed_ = false;
             Accept_.clear();
         }
 
@@ -155,6 +190,7 @@ namespace Prism::Ws::Detail
             Accept_ = std::move(Accept);
             Handshaken_ = true;
             Closed_ = false;
+            WriteClosed_ = false;
         }
 
         auto MarkClosed(bool ResetHandshake) noexcept -> void
@@ -163,16 +199,20 @@ namespace Prism::Ws::Detail
             if (ResetHandshake)
             {
                 Handshaken_ = false;
+                WriteClosed_ = true;
             }
         }
 
     private:
         SharedTransmission NextLayer_;
+        TlsDataPlaneLease PlaneLease_;
+        bool PlaneTried_{false};
         std::shared_ptr<Prism::Memory::BytePool> Bytes_;
         std::string Accept_;
         bool Client_{false};
         bool Handshaken_{false};
         bool Closed_{false};
+        bool WriteClosed_{false};
         std::shared_ptr<FrameWriteGate> FrameWriter_;
     };
 

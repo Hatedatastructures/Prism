@@ -229,12 +229,6 @@ namespace Prism::Mux
             {
                 return;
             }
-            const auto Delta = (std::min)(
-                Bytes, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()));
-            if (Delta == 0)
-            {
-                return;
-            }
             if constexpr (UsesFlowControl())
             {
                 if (!Flow_.contains(StreamId))
@@ -244,13 +238,41 @@ namespace Prism::Mux
             }
             try
             {
-                ProtocolEc ErrorCode;
-                const auto Request = EnqueueWrite(
-                    C::BuildWindowUpdate(StreamId, static_cast<std::uint32_t>(Delta)), ErrorCode);
-                if (!Request) return;
+                std::uint64_t Batch = 1U;
+                if constexpr (requires { C::ReceiveCreditBatch; })
+                {
+                    Batch = C::ReceiveCreditBatch;
+                }
+                Batch = (std::max)(Batch, std::uint64_t{1U});
+
                 if constexpr (UsesFlowControl())
                 {
-                    IncreaseReceiveWindow(StreamId, static_cast<std::uint32_t>(Delta));
+                    auto& State = Flow_.at(StreamId);
+                    const auto Limit = (std::numeric_limits<std::uint64_t>::max)();
+                    State.PendingReceiveCredit = Bytes > Limit - State.PendingReceiveCredit
+                        ? Limit
+                        : State.PendingReceiveCredit + static_cast<std::uint64_t>(Bytes);
+                    while (State.PendingReceiveCredit >= Batch)
+                    {
+                        const auto Delta = static_cast<std::uint32_t>((std::min)(State.PendingReceiveCredit,
+                            static_cast<std::uint64_t>((std::numeric_limits<std::uint32_t>::max)())));
+                        ProtocolEc ErrorCode;
+                        const auto Request = EnqueueWrite(C::BuildWindowUpdate(StreamId, Delta), ErrorCode);
+                        if (!Request)
+                            return;
+                        State.PendingReceiveCredit -= Delta;
+                        IncreaseReceiveWindow(StreamId, Delta);
+                    }
+                }
+                else
+                {
+                    const auto Delta = static_cast<std::uint32_t>((std::min)(Bytes,
+                        static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)())));
+                    if (Delta == 0)
+                        return;
+                    ProtocolEc ErrorCode;
+                    if (!EnqueueWrite(C::BuildWindowUpdate(StreamId, Delta), ErrorCode))
+                        return;
                 }
             }
             catch (...)
@@ -304,6 +326,59 @@ namespace Prism::Mux
             return false;
         }
         SessionRxBytes_ += Payload.size();
+        return true;
+    }
+
+    /**
+     * @brief 以所有权移交交付数据帧；预算与窗口校验语义与 DeliverRx 完全一致，
+     *         唯一区别是 payload vector 直接入流队列，消除逐帧全量拷贝。
+     */
+    template <typename C, Prism::Memory::Restrict Memory>
+    [[nodiscard]] inline auto Session<C, Memory>::DeliverRxOwned(
+        const std::shared_ptr<StreamHandle<Memory>> &Handle,
+        std::vector<std::uint8_t> &&Payload) -> bool
+    {
+        if (Payload.empty())
+        {
+            return true;
+        }
+        if (!Handle || Handle->IsClosed())
+        {
+            return true;
+        }
+        const auto Used = (std::min)(SessionRxBytes_, Opt_.MaxSessionRxBytes);
+        if (Opt_.MaxSessionRxBytes != 0 &&
+            Payload.size() > Opt_.MaxSessionRxBytes - Used)
+        {
+            (void)Diagnose::Warn(Opt_.Trace,
+                "MuxReceiveRejected Reason=SessionBudget Bytes={} Queued={} Limit={}",
+                Payload.size(), SessionRxBytes_, Opt_.MaxSessionRxBytes);
+            return false;
+        }
+        if constexpr (UsesFlowControl())
+        {
+            const auto It = Flow_.find(Handle->Id());
+            if (It == Flow_.end())
+            {
+                (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveRejected Reason=UnknownFlow");
+                return false;
+            }
+            if (Payload.size() > It->second.ReceiveWindow)
+            {
+                (void)Diagnose::Warn(Opt_.Trace,
+                    "MuxReceiveRejected Reason=FlowWindow Bytes={} Available={}",
+                    Payload.size(), It->second.ReceiveWindow);
+                return false;
+            }
+            It->second.ReceiveWindow -= Payload.size();
+        }
+        const auto PayloadBytes = Payload.size();
+        if (!Handle->PushRxOwned(std::move(Payload)))
+        {
+            (void)Diagnose::Warn(Opt_.Trace, "MuxReceiveRejected Reason=StreamRejected");
+            return false;
+        }
+        SessionRxBytes_ += PayloadBytes;
         return true;
     }
 

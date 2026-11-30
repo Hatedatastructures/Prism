@@ -122,16 +122,17 @@ namespace Prism::Ws::Detail
                 case Opcode::Pong:
                     continue;
                 case Opcode::Close:
-                    if (!Close_.CloseSent())
+                    // 对端 close 帧只语义化为读方向 EOF，绝不在此回应 close 或 Terminate：
+                    // 隧道代理的对端（mihomo 等）把 close 帧当半关闭信号，发出后仍期望收到
+                    // 在途数据；在读路径立刻回 close 会让对端按 RFC 丢弃随后到达的数据帧，
+                    // Terminate 更会直接拆毁底层连接的写方向，反向 ACK/数据永久丢失。
+                    // 回应 close 帧由写半关闭传播（WsRelayByteStream::ShutdownWrite）在
+                    // 上游 EOF、全部数据交付之后发出，天然满足 RFC 6455 的次序要求；
+                    // 双向车道完成后由 relay/retirement 统一拆除底层连接，无需在此提前关闭。
+                    if (!ErrorCode)
                     {
-                        Close_.MarkCloseSent();
-                        if (co_await SendFrame(Opcode::Close, Payload, ErrorCode))
-                        {
-                            Terminate(ErrorCode);
-                            co_return false;
-                        }
+                        ErrorCode = make_error_code(Error::UnexpectedEof);
                     }
-                    Terminate(ErrorCode);
                     co_return false;
                 case Opcode::Text:
                 case Opcode::Binary:
@@ -278,6 +279,27 @@ namespace Prism::Ws::Detail
             }
             if (!Masked)
             {
+                // 单帧单写：帧头与载荷拼进同一块池化缓冲一次完整写出，
+                // 每帧少一轮下层写完成往返；池不可用时退化为两次独立写。
+                const auto &Bytes = Session_.Bytes();
+                if (Bytes)
+                {
+                    auto LeaseResult = Bytes->TryAcquire(HeaderLength + Payload.size());
+                    if (LeaseResult)
+                    {
+                        auto Lease = std::move(*LeaseResult);
+                        const auto Resized = Lease.Resize(HeaderLength + Payload.size());
+                        if (Resized)
+                        {
+                            auto Chunk = Lease.WritableBytes();
+                            std::memcpy(Chunk.data(), Header.data(), HeaderLength);
+                            std::memcpy(Chunk.data() + HeaderLength, Payload.data(), Payload.size());
+                            const auto ChunkBytes = std::span<const std::byte>(Chunk.data(), Chunk.size());
+                            const auto Sent = co_await Transport_.SendBytes(AsU8Span(ChunkBytes));
+                            co_return SendFailed(Sent, ErrorCode);
+                        }
+                    }
+                }
                 const auto HeaderBytes = std::span<const std::byte>(
                     Header.data(), HeaderLength);
                 const auto HeaderResult = co_await Transport_.SendBytes(
@@ -357,15 +379,7 @@ namespace Prism::Ws::Detail
                     co_return true;
                 }
                 auto Chunk = Frame.Scratch.WritableBytes();
-                std::memcpy(
-                    Chunk.data(), Frame.Payload.data() + Offset, Size);
-                for (std::size_t Index = 0; Index < Size; ++Index)
-                {
-                    const auto MaskIndex = (Offset + Index) % MaskLen;
-                    Chunk[Index] = static_cast<std::byte>(
-                        static_cast<std::uint8_t>(Chunk[Index]) ^
-                        Frame.Mask[MaskIndex]);
-                }
+                ApplyMaskCopy(MaskCopyInput{Chunk, Frame.Payload.subspan(Offset, Size), Frame.Mask, Offset});
                 const auto Sent = co_await Transport_.SendBytes(
                     AsU8Span(Chunk));
                 if (SendFailed(Sent, ErrorCode))

@@ -147,6 +147,7 @@ namespace Prism::Anytls::Detail
             Transport_ = std::move(Transport);
             ChildLease_ = std::move(ChildLease);
             Attached_ = true;
+            RetryArmed_.store(false, std::memory_order_release);
             try
             {
                 Storage_ = Prism::Executor::ContextOwner::Storage(Transport_->Executor());
@@ -251,7 +252,6 @@ namespace Prism::Anytls::Detail
         {
             if (Transport_) Storage_->Retain(shared_from_this());
         }
-
         /** @brief 在传输原 executor 关闭整条链并等待真实 Activity 退栈。 */
         [[nodiscard]] auto RetireAndDrain()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
@@ -259,6 +259,13 @@ namespace Prism::Anytls::Detail
             if (!Transport_)
                 co_return std::unexpected(
                     Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            bool FirstAttempt = false;
+            if (!DirectAttemptStarted_.compare_exchange_strong(
+                    FirstAttempt, true, std::memory_order_acq_rel, std::memory_order_acquire) &&
+                !RetryArmed_.load(std::memory_order_acquire))
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            }
 
             const auto Owner = shared_from_this();
             RetainForRetry();
@@ -382,6 +389,10 @@ namespace Prism::Anytls::Detail
         {
             return Reclaimer_ && !Reclaimer_->CanDispatch();
         }
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept -> bool override
+        {
+            return RetryArmed_.load(std::memory_order_acquire);
+        }
 
     private:
         TransportRetirement() : Storage_(Prism::Executor::ClosingStorage::ProcessStorage()) {}
@@ -473,14 +484,11 @@ namespace Prism::Anytls::Detail
 
             if (FirstException)
                 PublishRetirementFatal(Reclaimer_->Executor(), FirstException);
-            if (AllDrained)
-            {
-                AttemptPhysicallyComplete_ = true;
-                if (!FirstFailure) co_return std::unexpected(FirstFailure.error());
-                co_return std::expected<void, Prism::Fault::Failure>{};
-            }
             if (!FirstFailure) co_return std::unexpected(FirstFailure.error());
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            if (!AllDrained)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            AttemptPhysicallyComplete_ = true;
+            co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
         /** @brief 原 executor 上启动失败资源的异步重试，并让完成通知持有本 owner。 */
@@ -549,6 +557,8 @@ namespace Prism::Anytls::Detail
         bool AttemptPhysicallyComplete_{false};
         bool Attached_{false};
         std::atomic<bool> MuxRootClaimed_{false};
+        std::atomic<bool> DirectAttemptStarted_{false};
+        std::atomic<bool> RetryArmed_{true};
         std::atomic<bool> Scheduled_{false};
         std::atomic<bool> Retired_{false};
     };

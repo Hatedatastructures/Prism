@@ -7,6 +7,7 @@
 #include <Prism/Net/Dns/Format.hpp>
 #include <Prism/Net/Dns/Upstream.hpp>
 #include "ServerTestSupport.hpp"
+#include <TestSupport/Fixtures/PortReservation.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -233,21 +234,74 @@ namespace
         FakeDnsServer(Net::io_context &Ioc, const Behavior BehaviorValue,
                       std::chrono::milliseconds Delay = std::chrono::milliseconds(0))
             : Ex_(Ioc.get_executor()), Tasks_(Ex_), QueryNotify_(Ex_, 1),
-              Behavior_(BehaviorValue), Delay_(Delay),
-              Udp_(Ioc, udp::endpoint(Net::ip::make_address("127.0.0.1"), 0))
+              Behavior_(BehaviorValue), Delay_(Delay), Udp_(Ioc)
         {
         }
 
         /** @brief 绑定端口并启动 UDP 循环；Truncate 行为同时启动 TCP accept 循环。 */
         auto Start() -> void
         {
+            boost::system::error_code ErrorCode;
+            boost::system::error_code LastError;
+            const auto Loopback = Net::ip::make_address("127.0.0.1");
+            bool Bound = false;
+            constexpr std::uint16_t FirstPort = 20000U;
+            constexpr std::size_t Attempts = 10000U;
+            for (std::size_t Attempt = 0; Attempt < Attempts && !Bound; ++Attempt)
+            {
+                const auto CandidatePort = static_cast<std::uint16_t>(FirstPort + Attempt);
+                if (!Prism::Testing::PortReservation::Instance().TryAcquire(CandidatePort))
+                {
+                    continue;
+                }
+                Udp_.close();
+                ErrorCode.clear();
+                Udp_.open(udp::v4(), ErrorCode);
+                if (!ErrorCode)
+                {
+                    Udp_.bind(udp::endpoint(Loopback, CandidatePort), ErrorCode);
+                }
+                if (ErrorCode)
+                {
+                    LastError = ErrorCode;
+                    continue;
+                }
+                if (Behavior_ != Behavior::Truncate)
+                {
+                    Bound = true;
+                    break;
+                }
+
+                tcp::acceptor Candidate(Ex_);
+                ErrorCode.clear();
+                Candidate.open(tcp::v4(), ErrorCode);
+                if (!ErrorCode)
+                {
+                    Candidate.bind(tcp::endpoint(Loopback, CandidatePort), ErrorCode);
+                }
+                if (!ErrorCode)
+                {
+                    Candidate.listen(Net::socket_base::max_listen_connections, ErrorCode);
+                }
+                if (ErrorCode)
+                {
+                    LastError = ErrorCode;
+                    continue;
+                }
+                Acceptor_.emplace(std::move(Candidate));
+                Bound = true;
+            }
+            if (!Bound)
+            {
+                throw boost::system::system_error(
+                    LastError, "bind DNS UDP and optional TCP endpoint");
+            }
             Port_ = Udp_.local_endpoint().port();
             Addr_ = Udp_.local_endpoint().address().to_string();
             auto Self = shared_from_this();
             Tasks_.Spawn(Self, Self->UdpLoop());
             if (Behavior_ == Behavior::Truncate)
             {
-                Acceptor_.emplace(Ex_, tcp::endpoint(Udp_.local_endpoint().address(), Port_));
                 Tasks_.Spawn(Self, Self->AcceptLoop());
             }
         }

@@ -271,6 +271,7 @@ namespace
         Prism::Contract::ProtocolType Protocol{Prism::Contract::ProtocolType::Vless};
         rec::CandidateKind Kind{rec::CandidateKind::Opaque};
         rec::RecognitionMode Mode{rec::RecognitionMode::Configured};
+        bool UseAvailableWindow{false};
     };
 
     /** @brief 持有配置化提交脚本和结果；每次调用接管本次 replay 与 prepared state。 */
@@ -373,6 +374,7 @@ namespace
         }
         Candidate.RequiresAuthentication = true;
         Candidate.FirstBytes = {0xA1};
+        Candidate.UseAvailableWindow = Request.UseAvailableWindow;
         Candidate.MinimumBytes = MinimumBytes;
         Candidate.Inspect = [State, MinimumBytes](const rec::ProbeSnapshot &Snapshot)
         {

@@ -19,8 +19,9 @@
 
 namespace Prism::Executor
 {
+    class ClosingStorage;
     class ContextOwner;
-}
+} // namespace Prism::Executor
 
 namespace Prism::Resource
 {
@@ -33,8 +34,10 @@ namespace Prism::Resource
             Prism::ProcessId Process{};
             Prism::WorkerId Id{};
             Prism::GenerationId Generation{};
-            Prism::Memory::BytePoolOptions Bytes{}; ///< 冷路径创建的有界可增长字节池。
+            Prism::Memory::BytePoolOptions Bytes{};               ///< 冷路径创建的有界可增长字节池。
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes; ///< Process 唯一运行时池的共享句柄。
+            std::shared_ptr<Prism::Executor::ClosingStorage>
+                Storage; ///< 进程终态 owner；空时使用唯一进程存储。
         };
 
         WorkerResources();
@@ -52,6 +55,12 @@ namespace Prism::Resource
         Prism::ProcessId Process{};
         Prism::WorkerId Id{};
         Prism::GenerationId Generation{};
+
+    private:
+        /** @brief 强持有注入或进程终态 storage；context service 仅保存 weak 关联。 */
+        std::shared_ptr<Prism::Executor::ClosingStorage> Storage_;
+
+    public:
         std::shared_ptr<Prism::Executor::ContextOwner> Execution;
 
     private:

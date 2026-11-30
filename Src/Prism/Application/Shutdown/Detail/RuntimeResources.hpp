@@ -65,6 +65,11 @@ namespace Prism::Application::Shutdown::Detail
         {
             return std::unexpected(StatisticsCanceled.error());
         }
+        const auto StatisticsDrainCanceled = CancelApplicationTimer(Runtime, Runtime->StatisticsDrainTimer);
+        if (!StatisticsDrainCanceled)
+        {
+            return std::unexpected(StatisticsDrainCanceled.error());
+        }
         const auto MemoryCanceled = CancelApplicationTimer(Runtime, Runtime->MemoryMaintenanceTimer);
         if (!MemoryCanceled)
         {

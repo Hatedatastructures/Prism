@@ -457,7 +457,7 @@ namespace
             std::array<std::byte, 1> EndStreamBuffer{};
             const auto EndStream = co_await State->Transport->ReadSome(EndStreamBuffer);
             Observation.ClientResponseEndStream =
-                EndStream.Bytes == 0U && EndStream.Failure.Succeeded();
+                EndStream.Bytes == 0U && EndStream.Failure.Code == Prism::Fault::Code::Eof;
             const auto TlsCloseNotify = co_await ClientEncrypted->WriteShutdown();
             Observation.ClientTlsCloseNotify = static_cast<bool>(TlsCloseNotify);
             if (!TlsCloseNotify && Observation.ClientFailure.Succeeded())
@@ -546,9 +546,9 @@ TEST(TrusttunnelHttp2RawHalfClose, ServerWritesResponseBeforeFinalClose)
     EXPECT_TRUE(Fixture.Observation.PayloadEqual);
     EXPECT_TRUE(Fixture.Observation.PeerWriteShutdown);
     EXPECT_EQ(Fixture.Observation.ServerReadTerminalBytes, 0U);
-    EXPECT_TRUE(Fixture.Observation.ServerReadTerminal.Succeeded());
+    EXPECT_EQ(Fixture.Observation.ServerReadTerminal.Code, Prism::Fault::Code::Eof);
     EXPECT_EQ(Fixture.Observation.ServerReadTerminalAgainBytes, 0U);
-    EXPECT_TRUE(Fixture.Observation.ServerReadTerminalAgain.Succeeded());
+    EXPECT_EQ(Fixture.Observation.ServerReadTerminalAgain.Code, Prism::Fault::Code::Eof);
     EXPECT_TRUE(Fixture.Observation.ServerDriverCompleted);
     EXPECT_TRUE(Fixture.Observation.ServerDriverReleased);
     EXPECT_TRUE(Fixture.Observation.ServerResponseWritten);

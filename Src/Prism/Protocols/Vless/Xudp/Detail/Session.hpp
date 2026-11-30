@@ -107,6 +107,9 @@ namespace Prism::Vless::Xudp
         /** @brief 独立回报 XUDP 全部实体活动与底层载体均已退栈。 */
         [[nodiscard]] auto IsRetired() const noexcept -> bool override;
 
+        /** @brief 原执行域内观察是否启用独占借用，用于生命周期测试。 */
+        [[nodiscard]] auto UsesBorrowedCarrier() const noexcept -> bool;
+
         auto Cancel() noexcept -> void override;
 
         auto Close() noexcept -> void override;

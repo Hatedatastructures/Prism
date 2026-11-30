@@ -45,11 +45,20 @@ namespace Prism::Ws::Detail
         std::span<const std::byte> payload;
     };
 
+    struct MaskCopyInput final
+    {
+        std::span<std::byte> Destination;
+        std::span<const std::byte> Source;
+        std::span<const std::uint8_t, MaskLen> Key;
+        std::size_t MaskOffset{0};
+    };
+
     [[nodiscard]] auto ComputeAccept(std::string_view Key) -> std::string;
     [[nodiscard]] auto ParseFrameHeader(
         std::span<const std::byte> Input,
         FrameHeader &Header) -> bool;
     auto ApplyMask(std::span<std::byte> Data, std::span<const std::uint8_t, MaskLen> Key) -> void;
+    auto ApplyMaskCopy(MaskCopyInput Input) -> void;
     [[nodiscard]] auto EncodeFrame(
         const FrameInput &FrameValue,
         std::span<std::byte> Output) -> std::size_t;

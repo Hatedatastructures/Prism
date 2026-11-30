@@ -30,7 +30,7 @@ namespace Prism::Application
     [[nodiscard]] auto ConnectWorkerDial(
         std::shared_ptr<Prism::Network::Services::WorkerDialService> Dial,
         const Prism::Network::Target &Target)
-        -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>;
+        -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>;
 
     [[nodiscard]] auto MakeWorkerSessionServices(WorkerSessionServicesPreparation Request)
         -> std::expected<std::vector<Prism::Runtime::SessionServices>, Prism::Fault::Failure>;

@@ -9,6 +9,8 @@
 #include <Prism/Protocols/Shadowsocks2022/RequestState.hpp>
 #include <Prism/Protocols/Shadowsocks2022/RequestWire.hpp>
 
+#include <openssl/mem.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -108,6 +110,21 @@ namespace Prism::Shadowsocks2022
     {
     }
 
+    Parser::~Parser()
+    {
+        OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
+        OPENSSL_cleanse(Psk_.data(), Psk_.size());
+    }
+
+    [[nodiscard]] auto Parser::NextInputSize() const noexcept -> std::size_t
+    {
+        if (Done_ || Failure_ || Buf_.size() >= ExpectedSize_)
+        {
+            return 0;
+        }
+        return ExpectedSize_ - Buf_.size();
+    }
+
     auto Parser::Put(boost::asio::const_buffer Buffer, std::error_code& ErrorCode) -> std::size_t
     {
         ErrorCode.clear();
@@ -115,44 +132,68 @@ namespace Prism::Shadowsocks2022
         {
             return 0;
         }
+        if (Failure_)
+        {
+            ErrorCode = Failure_;
+            return 0;
+        }
         const auto Data =
             std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(Buffer.data()), Buffer.size());
         Buf_.insert(Buf_.end(), Data.begin(), Data.end());
-        if (Buf_.size() < 16 + FixedHdrPlain + AeadTagLen)
+        if (Buf_.size() < ExpectedSize_)
         {
             ErrorCode = make_error_code(Error::NeedMore);
             return 0;
         }
+        if (!HasFixedHeader_ && !ParseFixed(ErrorCode))
+        {
+            return 0;
+        }
+        if (Buf_.size() < ExpectedSize_)
+        {
+            ErrorCode = make_error_code(Error::NeedMore);
+            return 0;
+        }
+        if (!ParseVariable(ErrorCode))
+        {
+            return 0;
+        }
+        Done_ = true;
+        OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
+        return Buf_.size();
+    }
 
+    auto Parser::ParseFixed(std::error_code& ErrorCode) -> bool
+    {
         const auto Salt = std::span<const std::uint8_t>(Buf_).first(16);
-        const auto SessionKeyValue = SessionKey(Psk_, Salt, 16);
-        ChunkCodec Codec(SessionKeyValue);
+        SessionKey(Psk_, Salt, std::span<std::uint8_t>(SessionKey_));
+        ChunkCodec Codec(SessionKey_);
         auto FixedPlain =
             Codec.OpenRaw(std::span<const std::uint8_t>(Buf_).subspan(16, FixedHdrPlain + AeadTagLen));
         if (FixedPlain.size() != FixedHdrPlain || FixedPlain[0] != HeaderTypeClient)
         {
-            ErrorCode = make_error_code(Error::BadAuth);
-            return 0;
+            return Fail(ErrorCode, make_error_code(Error::BadAuth));
         }
         FixedHeader FixedHeaderValue;
         if (ParseFixedHeader(FixedPlain, FixedHeaderValue) != Error::None)
         {
-            ErrorCode = make_error_code(Error::BadMessage);
-            return 0;
+            return Fail(ErrorCode, make_error_code(Error::BadMessage));
         }
         TimeSec_ = FixedHeaderValue.TimeSec;
-        const auto VariableLength = static_cast<std::size_t>(FixedHeaderValue.VarLen);
-        if (Buf_.size() < 16 + FixedHdrPlain + AeadTagLen + VariableLength + AeadTagLen)
+        ExpectedSize_ = 16U + FixedHdrSize + static_cast<std::size_t>(FixedHeaderValue.VarLen) + AeadTagLen;
+        HasFixedHeader_ = true;
+        return true;
+    }
+
+    auto Parser::ParseVariable(std::error_code& ErrorCode) -> bool
+    {
+        constexpr auto FixedSize = 16U + FixedHdrSize;
+        ChunkCodec Codec(SessionKey_, 1);
+        std::vector<std::uint8_t> VariablePlain;
+        if (!Codec.OpenRaw(std::span<const std::uint8_t>(Buf_).subspan(FixedSize, ExpectedSize_ - FixedSize),
+                VariablePlain))
         {
-            ErrorCode = make_error_code(Error::NeedMore);
-            return 0;
-        }
-        auto VariablePlain = Codec.OpenRaw(std::span<const std::uint8_t>(Buf_).subspan(
-            16 + FixedHdrPlain + AeadTagLen, VariableLength + AeadTagLen));
-        if (VariablePlain.empty())
-        {
-            ErrorCode = make_error_code(Error::BadAuth);
-            return 0;
+            return Fail(ErrorCode, make_error_code(Error::BadAuth));
         }
 
         std::size_t Offset = 0;
@@ -160,27 +201,32 @@ namespace Prism::Shadowsocks2022
             ParseAddress(std::span<const std::uint8_t>(VariablePlain).subspan(Offset), Msg_.dst, Offset);
         if (AddressError != Error::None)
         {
-            ErrorCode = make_error_code(AddressError);
-            return 0;
+            return Fail(ErrorCode,
+                make_error_code(AddressError == Error::NeedMore ? Error::BadMessage : AddressError));
         }
         if (VariablePlain.size() - Offset < 2)
         {
-            ErrorCode = make_error_code(Error::BadMessage);
-            return 0;
+            return Fail(ErrorCode, make_error_code(Error::BadMessage));
         }
         const auto PaddingLength =
             static_cast<std::size_t>(VariablePlain[Offset]) << 8 | VariablePlain[Offset + 1];
         Offset += 2;
         if (VariablePlain.size() - Offset < PaddingLength)
         {
-            ErrorCode = make_error_code(Error::BadMessage);
-            return 0;
+            return Fail(ErrorCode, make_error_code(Error::BadMessage));
         }
         Offset += PaddingLength;
         Msg_.InitialPayload.assign(reinterpret_cast<const char*>(VariablePlain.data() + Offset),
             VariablePlain.size() - Offset);
-        Done_ = true;
-        return Buf_.size();
+        return true;
+    }
+
+    auto Parser::Fail(std::error_code& ErrorCode, const std::error_code Cause) noexcept -> bool
+    {
+        ErrorCode = Cause;
+        Failure_ = Cause;
+        OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
+        return false;
     }
 
     [[nodiscard]] auto Parser::IsTimestampFresh(std::uint64_t TimeWindow) const noexcept -> bool
@@ -202,9 +248,13 @@ namespace Prism::Shadowsocks2022
 
     auto Parser::Reset() -> void
     {
+        OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
         Buf_.clear();
         Msg_ = Message{};
+        Failure_.clear();
+        ExpectedSize_ = 16U + FixedHdrSize;
         TimeSec_ = 0;
+        HasFixedHeader_ = false;
         Done_ = false;
     }
 

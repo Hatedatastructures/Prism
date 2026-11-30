@@ -20,14 +20,12 @@ namespace
 
     using Cid = std::array<std::byte, 4>;
 
-    [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U)
+    [[nodiscard]] auto MakeGatewayOptions(const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections});
-        return {std::move(Budget), {}, {}};
+            Prism::Boundary::QuicAdmissionBudgetLimits{MaxConnections});
+        return Prism::Boundary::QuicPacketGatewayOptions{.AdmissionBudget = std::move(Budget)};
     }
 
     [[nodiscard]] auto MakeCid(const std::uint8_t Last) -> Cid
@@ -35,12 +33,12 @@ namespace
         return {std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{Last}};
     }
 
-    auto SetCid(Prism::Boundary::BoundaryPacket &Packet, const Cid &Value,
-                const Prism::Boundary::DatagramRoute Route) -> void
+    auto SetCid(Prism::Boundary::BoundaryPacket& Packet, const Cid& Value,
+        const Prism::Boundary::DatagramRoute Route) -> void
     {
         Packet.Classification.Kind = Prism::Boundary::DatagramKind::Quic;
         Packet.Classification.Route = Route;
-        Packet.Classification.ConnectionIdBytes.assign(Value.begin(), Value.end());
+        (void)Packet.Classification.ConnectionIdBytes.assign(Value.begin(), Value.end());
     }
 
     TEST(QuicPacketGatewayLifecycle, SocketAndReceiveReadyDoNotImplyProtocolHealth)
@@ -60,19 +58,18 @@ namespace
     {
         std::size_t CallbackCount = 0;
         auto Options = MakeGatewayOptions(4U);
-        Options.OnPacket = [&CallbackCount](const Prism::Boundary::BoundaryPacket &) { ++CallbackCount; };
+        Options.OnPacket = [&CallbackCount](const Prism::Boundary::BoundaryPacketView&) { ++CallbackCount; };
         Prism::Boundary::QuicPacketGateway Gateway(std::move(Options));
         Gateway.MarkSocketReady();
         Gateway.MarkReceiveLoopReady();
         const auto RegisteredCid = MakeCid(7);
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            std::span<const std::byte>(RegisteredCid),
-            [&RegisteredCid](const Prism::Boundary::BoundaryPacket &Packet)
+        ASSERT_TRUE(Gateway.RegisterConnection(std::span<const std::byte>(RegisteredCid),
+            [&RegisteredCid](const Prism::Boundary::BoundaryPacketView& Packet)
             {
                 return Packet.Payload.size() == 8U &&
-                       Packet.Classification.ConnectionIdBytes.size() == RegisteredCid.size() &&
-                       std::equal(RegisteredCid.begin(), RegisteredCid.end(),
-                                  Packet.Classification.ConnectionIdBytes.begin());
+                    Packet.Classification.ConnectionIdBytes.size() == RegisteredCid.size() &&
+                    std::equal(RegisteredCid.begin(), RegisteredCid.end(),
+                        Packet.Classification.ConnectionIdBytes.begin());
             }));
 
         Prism::Boundary::BoundaryPacket Packet;
@@ -101,15 +98,14 @@ namespace
         EXPECT_EQ(UnknownPacket.Classification.Route, Prism::Boundary::DatagramRoute::UnknownCid);
         EXPECT_EQ(UnknownPacket.Classification.ConnectionIdBytes.size(), UnknownCid.size());
         EXPECT_TRUE(std::equal(UnknownCid.begin(), UnknownCid.end(),
-                               UnknownPacket.Classification.ConnectionIdBytes.begin()));
+            UnknownPacket.Classification.ConnectionIdBytes.begin()));
 
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            std::span<const std::byte>(UnknownCid),
-            [&UnknownCid](const Prism::Boundary::BoundaryPacket &Packet)
+        ASSERT_TRUE(Gateway.RegisterConnection(std::span<const std::byte>(UnknownCid),
+            [&UnknownCid](const Prism::Boundary::BoundaryPacketView& Packet)
             {
                 return Packet.Classification.ConnectionIdBytes.size() == UnknownCid.size() &&
-                       std::equal(UnknownCid.begin(), UnknownCid.end(),
-                                  Packet.Classification.ConnectionIdBytes.begin());
+                    std::equal(UnknownCid.begin(), UnknownCid.end(),
+                        Packet.Classification.ConnectionIdBytes.begin());
             }));
         EXPECT_EQ(Gateway.ConnectionCount(), 1U);
 
@@ -138,14 +134,13 @@ namespace
         EXPECT_TRUE(Gateway.Health().Healthy());
     }
 
-    TEST(QuicPacketGatewayLifecycle, RegisteredCidRoutesToItsConnectionHandler)
+    TEST(QuicPacketGatewayLifecycle, ExplicitDirectRegistrationRoutesToHandler)
     {
         Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions());
         std::size_t Handled = 0;
         const auto RegisteredCid = MakeCid(41);
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            std::span<const std::byte>(RegisteredCid),
-            [&Handled](const Prism::Boundary::BoundaryPacket &Packet)
+        ASSERT_TRUE(Gateway.RegisterConnection(std::span<const std::byte>(RegisteredCid),
+            [&Handled](const Prism::Boundary::BoundaryPacketView& Packet)
             {
                 ++Handled;
                 return !Packet.Classification.ConnectionIdBytes.empty();
@@ -158,6 +153,23 @@ namespace
 
         EXPECT_TRUE(Gateway.OnConnectionClosed(std::span<const std::byte>(RegisteredCid)));
         EXPECT_FALSE(Gateway.OnConnectionClosed(std::span<const std::byte>(RegisteredCid)));
+    }
+
+    TEST(QuicPacketGatewayLifecycle, CloseReleasesDirectRegistrationProbe)
+    {
+        auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
+            Prism::Boundary::QuicAdmissionBudgetLimits{1U});
+        Prism::Boundary::QuicPacketGateway Gateway(
+            Prism::Boundary::QuicPacketGatewayOptions{.AdmissionBudget = Budget});
+        const auto Cid = MakeCid(43);
+        ASSERT_TRUE(
+            Gateway.RegisterConnection(Cid, [](const Prism::Boundary::BoundaryPacketView&) { return true; }));
+        EXPECT_EQ(Budget->ActiveConnections(), 1U);
+
+        Gateway.Close();
+
+        EXPECT_EQ(Budget->ActiveConnections(), 0U);
+        EXPECT_EQ(Gateway.ConnectionCount(), 0U);
     }
 
 } // namespace

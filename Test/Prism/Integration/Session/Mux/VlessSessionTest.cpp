@@ -487,8 +487,14 @@ namespace
         const Application::ProtocolProfile::ProtocolFactoryContext Context{
             Phase.Generation->Configuration(), *Phase.Generation,
             Phase.Accounts, {}, {}, Setup.Catalog.get(), Datagrams, Streams};
-        const auto Profile = Application::ProtocolProfile::MakeTcpProfile(Context);
-        if (!Profile || Profile->Profile->CandidateCount() != 2U)
+        const auto Profiles = Application::ProtocolProfile::MakeTcpProfiles(Context);
+        if (!Profiles || (*Profiles)->Entries.size() != 1U)
+        {
+            (void)DrainVlessCatalog(*Setup.ProviderIo, Setup.Catalog);
+            return std::unexpected("VLESS binding candidates were not published independently");
+        }
+        const auto& Profile = (*Profiles)->Entries.begin()->second;
+        if (!Profile.Profile || Profile.Profile->CandidateCount() != 2U)
         {
             (void)DrainVlessCatalog(*Setup.ProviderIo, Setup.Catalog);
             return std::unexpected("VLESS binding candidates were not published independently");
@@ -496,15 +502,15 @@ namespace
 
         Prism::Recognition::CandidateId DisabledId = Prism::Recognition::InvalidCandidate;
         Prism::Recognition::CandidateId EnabledId = Prism::Recognition::InvalidCandidate;
-        for (std::size_t Index = 0; Index < Profile->Profile->CandidateCount(); ++Index)
+        for (std::size_t Index = 0; Index < Profile.Profile->CandidateCount(); ++Index)
         {
-            const auto Id = Profile->Profile->CandidateIdAt(Index);
-            const auto Name = Profile->Profile->CandidateName(Id);
+            const auto Id = Profile.Profile->CandidateIdAt(Index);
+            const auto Name = Profile.Profile->CandidateName(Id);
             if (Name.ends_with("+binding-vless-disabled")) DisabledId = Id;
             if (Name.ends_with("+binding-vless-enabled")) EnabledId = Id;
         }
-        Setup.DisabledFactory = Profile->Resolve(DisabledId);
-        Setup.EnabledFactory = Profile->Resolve(EnabledId);
+        Setup.DisabledFactory = Profile.ResolveCandidate(DisabledId);
+        Setup.EnabledFactory = Profile.ResolveCandidate(EnabledId);
         if (DisabledId == Prism::Recognition::InvalidCandidate ||
             EnabledId == Prism::Recognition::InvalidCandidate ||
             !Setup.DisabledFactory || !Setup.EnabledFactory)

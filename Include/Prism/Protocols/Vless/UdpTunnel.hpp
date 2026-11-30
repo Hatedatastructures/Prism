@@ -10,9 +10,9 @@
 #include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
 #include <Prism/Lifecycle/Task/State.hpp>
+#include <Prism/Protocols/Common/Datagram/Binding.hpp>
 #include <Prism/Protocols/Common/Datagram/Observation.hpp>
 #include <Prism/Protocols/Common/ProtocolActivity.hpp>
-#include <Prism/Protocols/Common/Datagram/Binding.hpp>
 #include <Prism/Protocols/Vless/Conn.hpp>
 #include <Prism/Protocols/Vless/Types.hpp>
 #include <Prism/Protocols/Vless/UdpTunnelFrames.hpp>
@@ -67,19 +67,19 @@ namespace Prism::Vless
     public:
         explicit UdpTunnel(std::shared_ptr<Conn<>> Stream, UdpTunnelOptions Options);
 
-        [[nodiscard]] auto Run()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
+        [[nodiscard]] auto Run() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
 
-        [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override;
+        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override;
 
         auto Seal() noexcept -> void override;
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override { return Executor_; }
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        {
+            return Executor_;
+        }
 
         [[nodiscard]] auto IsRetired() const noexcept -> bool override;
 
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
 
         auto Cancel() noexcept -> void override;
 
@@ -111,6 +111,7 @@ namespace Prism::Vless
         auto RecordFailure(const Failure Value) noexcept -> void;
 
         auto Report() noexcept -> void;
+        auto CompleteTraffic(const Failure Value) noexcept -> void;
 
         auto CloseResources() noexcept -> void;
 
@@ -128,6 +129,7 @@ namespace Prism::Vless
         std::atomic<bool> CloseResourcesCompleted_{false};
         std::uint64_t DatagramCount_{0};
         std::uint64_t SentBytes_{0}, RecvBytes_{0};
-        bool Started_{false}, Drained_{false}, Closed_{false}, Cancelled_{false}, Reported_{false};
+        bool Started_{false}, Drained_{false}, Closed_{false}, Cancelled_{false}, Reported_{false},
+            TrafficCompleted_{false};
     };
 } // namespace Prism::Vless

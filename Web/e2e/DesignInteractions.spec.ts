@@ -8,7 +8,8 @@ async function OpenDemoPage(PageValue: Page, Path: string): Promise<void> {
     await expect(PageValue.getByRole('button', { name: '数据源：演示模式', exact: true })).toBeVisible();
 }
 
-async function FulfillLiveOverviewRoute(RouteValue: Route, Now: number): Promise<void> {
+async function FulfillLiveOverviewRoute(RouteValue: Route, Now: number,
+    Uploads: readonly [number, number, number] = [10000, 20000, 35000]): Promise<void> {
     const Path = new URL(RouteValue.request().url()).pathname;
     if (Path.endsWith('/Bootstrap')) {
         await RouteValue.fulfill({ json: { api_version: '2', instance_key: 'live-fixture', process_id: '17',
@@ -31,7 +32,7 @@ async function FulfillLiveOverviewRoute(RouteValue: Route, Now: number): Promise
             latency: { recognition_admission: { name: 'recognition_admission', available: false, sample_count: '0' }, stages: [] },
             memory: { process_available: false, byte_pool: { available: false },
                 allocations: { available: false, coverage: '' }, worker_allocations: [] },
-            history: [Sample(-10000, 10000, 50000), Sample(-5000, 20000, 110000), Sample(0, 35000, 200000)],
+            history: [Sample(-10000, Uploads[0], 50000), Sample(-5000, Uploads[1], 110000), Sample(0, Uploads[2], 200000)],
             observations: { accepted: '0', consumed: '0', dropped: '0', aggregation_failures: '0' },
             protocols: [
                 { id: 'socks5', name: 'SOCKS5', configured_bindings: '2', active_sessions: '0',
@@ -146,6 +147,19 @@ test('资源采样范围以具名分组保留采样时间间隔与实例身份',
     await expect(SnapshotMeta).toContainText('采样于');
     await expect(SnapshotMeta).toContainText('采样间隔');
     await expect(SnapshotMeta).toContainText('PRISM-DEMO-01');
+});
+
+test('缺测方向的图例不可高亮，另一条曲线保留', async ({ page }) => {
+    const Now = Date.now();
+    await page.route('**/Operations/**', Route => FulfillLiveOverviewRoute(Route, Now, [30000, 20000, 10000]));
+    await page.goto('/?source=live');
+    const Plot = page.getByRole('group', { name: /^历史流量速率趋势/ });
+    await expect(Plot).toBeVisible();
+    const Down = page.getByRole('button', { name: '高亮下行曲线', exact: true });
+    await expect(page.getByRole('button', { name: '高亮上行曲线', exact: true })).toBeDisabled();
+    await Down.click();
+    await expect(Down).toHaveAttribute('aria-pressed', 'true');
+    await expect(Plot.locator('.is-focused path[stroke]').first()).toBeVisible();
 });
 
 test('搜索框清除后恢复焦点并清空列表筛选', async ({ page }) => {

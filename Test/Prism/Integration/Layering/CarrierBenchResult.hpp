@@ -7,6 +7,7 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Restls/Restls.hpp>
+#include <Prism/Protocols/Shadowtls/Types.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <expected>
@@ -34,35 +35,6 @@ namespace Prism::Tests::Integration::Layering
         return Prism::SharedTransmission(std::move(ConnectionValue));
     }
 
-    /** @brief 协议 factory 只做 owning 转换并完整透传首个 typed Failure。 */
-    template <class ConnectionType>
-    [[nodiscard]] inline auto ToTransportResult(
-        std::expected<ConnectionType, Prism::Fault::Failure> Result)
-        -> TransportResult
-    {
-        if (!Result)
-            return std::unexpected(Result.error());
-        if (!*Result)
-            return std::unexpected(Prism::Fault::Failure{
-                Prism::Fault::Code::InvalidArgument});
-        return Prism::SharedTransmission(std::move(*Result));
-    }
-
-    /** @brief 校验并提取 Accept 结果内的正式连接 owner。 */
-    template <class Accepted>
-        requires requires(Accepted Value) { Value.Connection; }
-    [[nodiscard]] inline auto ToTransportResult(
-        std::expected<Accepted, Prism::Fault::Failure> Result)
-        -> TransportResult
-    {
-        if (!Result)
-            return std::unexpected(Result.error());
-        if (!Result->Connection)
-            return std::unexpected(Prism::Fault::Failure{
-                Prism::Fault::Code::InvalidArgument});
-        return Prism::SharedTransmission{std::move(Result->Connection)};
-    }
-
     /** @brief Restls 调用链直接保留其 typed Native cause。 */
     [[nodiscard]] inline auto ToTransportResult(
         Prism::Restls::Result<Prism::Restls::SharedConn> Result)
@@ -70,6 +42,19 @@ namespace Prism::Tests::Integration::Layering
     {
         if (!Result)
             return std::unexpected(Prism::Restls::ToFaultFailure(Result.error()));
+        return Prism::SharedTransmission(std::move(*Result));
+    }
+
+    /** @brief ShadowTLS 边界把协议 Failure 无损映射后提取连接 owner。 */
+    [[nodiscard]] inline auto ToTransportResult(
+        Prism::Shadowtls::Result<Prism::Shadowtls::SharedConn> Result)
+        -> TransportResult
+    {
+        if (!Result)
+            return std::unexpected(Prism::Shadowtls::ToFaultFailure(Result.error()));
+        if (!*Result)
+            return std::unexpected(Prism::Fault::Failure{
+                Prism::Fault::Code::InvalidArgument});
         return Prism::SharedTransmission(std::move(*Result));
     }
 

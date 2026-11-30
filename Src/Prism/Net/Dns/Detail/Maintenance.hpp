@@ -209,7 +209,7 @@ namespace Prism::Network::Dns::Detail
                 : ContextPin(Prism::Executor::ContextOwner::Find(ExecutorValue)),
                   Fatal(Prism::Executor::FatalState::For(ExecutorValue)),
                   Storage(Prism::Executor::ContextOwner::Storage(ExecutorValue)),
-                  Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(ExecutorValue)),
+                  Reclaimer(Prism::Executor::ExecutorReclaimer::Create(ExecutorValue)),
                   Executor(std::move(ExecutorValue)), StateObject(std::move(StateValue)),
                   Completion(Executor)
             {

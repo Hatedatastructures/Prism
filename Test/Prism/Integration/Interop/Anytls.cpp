@@ -3,6 +3,7 @@
  * @brief Prism AnyTLS 与独立 Go reference 的双向 TCP 互操作端点
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -33,7 +34,6 @@
 #include <system_error>
 #include <vector>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Anytls/Anytls.hpp>
 #include <Prism/Protocols/Anytls/Frame.hpp>
 #include <Prism/Transport/Connector.hpp>
@@ -534,7 +534,7 @@ namespace
             std::fprintf(stderr, "FAIL: application mode requires -addr and -target host:port\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -574,7 +574,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed AnyTLS server address\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -640,7 +640,9 @@ namespace
             Protocol = Tcp::v6();
         }
         Acceptor.open(Protocol, Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)

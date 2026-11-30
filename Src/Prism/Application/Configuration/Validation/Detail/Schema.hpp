@@ -7,6 +7,7 @@
 #include <Prism/Application/Configuration/PublicSettingsValidator.hpp>
 #include <Prism/Application/Configuration/Validation/Detail/Common.hpp>
 #include <Prism/Application/Configuration/Validation/Detail/Secret.hpp>
+#include <Prism/Foundation/Utility/WorkerCount.hpp>
 
 #include <cstdint>
 #include <string>
@@ -17,7 +18,8 @@
 namespace Prism::Application::Configuration::Validation
 {
 
-    inline constexpr std::uint32_t MaxWorkerCount = 4096U;
+    inline constexpr std::uint32_t MaxWorkerCount = static_cast<std::uint32_t>(
+        Prism::Foundation::MaxWorkerCount);
     /** @brief 进程级活动会话上限的配置上界；0 表示不限制。 */
     inline constexpr std::uint32_t MaxConnectionsLimit = 1024U * 1024U;
 
@@ -29,12 +31,11 @@ namespace Prism::Application::Configuration::Validation
                            "SchemaVersion",
                            "only schema version 1 is supported");
         }
-        if (Configuration.Runtime.WorkerCount == 0U ||
-            Configuration.Runtime.WorkerCount > MaxWorkerCount)
+        if (Configuration.Runtime.WorkerCount > MaxWorkerCount)
         {
             return Failure(ConfigurationErrorCode::InvalidValue,
                            "Runtime.WorkerCount",
-                           "WorkerCount must be between 1 and 4096");
+                           "WorkerCount must be 0 (auto) or between 1 and 4096");
         }
         if (const auto ResultValue = PublicSettingsValidator::ValidateTimeout(
                 Configuration.Runtime.SessionTimeout, "Runtime.SessionTimeout");

@@ -219,6 +219,37 @@ namespace
         }
     }
 
+    struct BatchReadOutcome final
+    {
+        std::array<ReadObservation, 8> Reads;
+        bool CloseSucceeded{false};
+        bool StreamDrainSucceeded{false};
+        bool InnerDrainSucceeded{false};
+    };
+
+    struct BatchReadRequest final
+    {
+        std::shared_ptr<ScriptedRecordTransmission> Inner;
+        std::shared_ptr<Detail::TlsRecordStream> Stream;
+        BatchReadOutcome *Outcome;
+    };
+
+    auto RunBatchReads(BatchReadRequest Request) -> Net::awaitable<void>
+    {
+        std::array<std::byte, 3> Buffer{};
+        for (auto &Observation : Request.Outcome->Reads)
+        {
+            const auto Result = co_await Request.Stream->ReadSome(Buffer);
+            CaptureRead(Observation, Result, Buffer);
+        }
+        const auto Closed = Request.Stream->Close();
+        Request.Outcome->CloseSucceeded = static_cast<bool>(Closed);
+        const auto StreamDrain = co_await Request.Stream->Activity()->Drain();
+        Request.Outcome->StreamDrainSucceeded = static_cast<bool>(StreamDrain);
+        const auto InnerDrain = co_await Request.Inner->Activity()->Drain();
+        Request.Outcome->InnerDrainSucceeded = static_cast<bool>(InnerDrain);
+    }
+
     [[nodiscard]] auto MakeRecord(Detail::Tls13Keys &Keys) -> std::vector<std::uint8_t>
     {
         constexpr std::array<std::uint8_t, 5> Payload{'h', 'e', 'l', 'l', 'o'};
@@ -327,8 +358,46 @@ TEST(RealityRecordTerminal, CompleteRecordPrecedesEof)
     EXPECT_TRUE(Outcome.First.Failure.Succeeded());
     ExpectTerminal(Outcome.Second, Eof);
     ExpectTerminal(Outcome.Third, Eof);
-    EXPECT_EQ(Inner->ReadCount(), 2U);
+    EXPECT_EQ(Inner->ReadCount(), 1U);
     EXPECT_EQ(Inner->CloseCount(), 1U);
+    EXPECT_TRUE(Outcome.CloseSucceeded);
+    EXPECT_TRUE(Outcome.StreamDrainSucceeded);
+    EXPECT_TRUE(Outcome.InnerDrainSucceeded);
+}
+
+TEST(RealityRecordTerminal, BatchedRecordsPrecedeSameReadEofWithSmallBuffers)
+{
+    Net::io_context Context;
+    const auto Keys = MakeKeys();
+    const std::array<std::array<std::uint8_t, 5>, 3> Payloads{{
+        {'h', 'e', 'l', 'l', 'o'}, {'w', 'o', 'r', 'l', 'd'}, {'t', 'h', 'i', 'r', 'd'}}};
+    std::vector<std::uint8_t> Wire;
+    for (std::size_t Index = 0; Index < Payloads.size(); ++Index)
+    {
+        auto [Error, Record] = Detail::EncryptTlsRecord({Keys.ClientApplicationKey,
+            std::span<const std::uint8_t, 12>(Keys.ClientApplicationIv), Index, 0x17, Payloads[Index]});
+        ASSERT_EQ(Error, Prism::Error::None);
+        Wire.insert(Wire.end(), Record.begin(), Record.end());
+    }
+    const Prism::Fault::Failure Eof{Prism::Fault::Code::Eof};
+    auto Inner = std::make_shared<ScriptedRecordTransmission>(Context.get_executor(), ToBytes(Wire), Eof);
+    auto Stream = std::make_shared<Detail::TlsRecordStream>(Inner, Keys);
+    BatchReadOutcome Outcome;
+    std::exception_ptr Exception;
+    Net::co_spawn(Context, RunBatchReads({Inner, Stream, &Outcome}),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Context.run();
+
+    ASSERT_FALSE(Exception);
+    const std::array<std::string, 6> Expected{"hel", "lo", "wor", "ld", "thi", "rd"};
+    for (std::size_t Index = 0; Index < Expected.size(); ++Index)
+    {
+        EXPECT_EQ(Outcome.Reads[Index].Data, Expected[Index]);
+        EXPECT_TRUE(Outcome.Reads[Index].Failure.Succeeded());
+    }
+    ExpectTerminal(Outcome.Reads[6], Eof);
+    ExpectTerminal(Outcome.Reads[7], Eof);
+    EXPECT_EQ(Inner->ReadCount(), 1U);
     EXPECT_TRUE(Outcome.CloseSucceeded);
     EXPECT_TRUE(Outcome.StreamDrainSucceeded);
     EXPECT_TRUE(Outcome.InnerDrainSucceeded);
@@ -353,7 +422,7 @@ TEST(RealityRecordTerminal, CompleteRecordPrecedesNativeReset)
     EXPECT_TRUE(Outcome.First.Failure.Succeeded());
     ExpectTerminal(Outcome.Second, Reset);
     ExpectTerminal(Outcome.Third, Reset);
-    EXPECT_EQ(Inner->ReadCount(), 2U);
+    EXPECT_EQ(Inner->ReadCount(), 1U);
     EXPECT_EQ(Inner->CloseCount(), 1U);
     EXPECT_TRUE(Outcome.CloseSucceeded);
     EXPECT_TRUE(Outcome.StreamDrainSucceeded);
@@ -379,7 +448,7 @@ TEST(RealityRecordTerminal, PartialRecordPreservesNativeFailureWithoutReread)
     ExpectTerminal(Outcome.First, Reset);
     ExpectTerminal(Outcome.Second, Reset);
     ExpectTerminal(Outcome.Third, Reset);
-    EXPECT_EQ(Inner->ReadCount(), 2U);
+    EXPECT_EQ(Inner->ReadCount(), 1U);
     EXPECT_EQ(Inner->CloseCount(), 1U);
     EXPECT_TRUE(Outcome.CloseSucceeded);
     EXPECT_TRUE(Outcome.StreamDrainSucceeded);

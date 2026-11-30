@@ -2,6 +2,7 @@
  * @file ShutdownTest.cpp
  * @brief 验证活动 Session 在 Listener 停止时真实退栈并关闭传输。
  */
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 #include "../Session/LifecycleSupport.hpp"
 
@@ -158,7 +159,7 @@ namespace
         {
             co_return;
         }
-        Prism::Network::Dialer::Dialer Dialer(IoContext.get_executor());
+        Prism::Network::StreamEgress Dialer({IoContext.get_executor(), {}, std::chrono::seconds(10)});
         Net::steady_timer ConnectWatchdog(IoContext);
         ConnectWatchdog.expires_after(std::chrono::seconds(3));
         const auto ConnectWait = co_await (
@@ -352,7 +353,7 @@ namespace
         EXPECT_EQ(co_await Request.Listener->Start(
                       Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0)),
                   Prism::Fault::Code::Success);
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({
             *Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         EXPECT_TRUE(Dialed);

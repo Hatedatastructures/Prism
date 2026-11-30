@@ -1,11 +1,11 @@
 /** @file ListenerAdmissionOwner.cpp @brief 已接受套接字的监听准入事务实现。 */
 #include <Prism/Runtime/ListenerAdmissionOwner.hpp>
-#include <Prism/Foundation/Utility/Text/FixedText.hpp>
 
 #include <boost/system/error_code.hpp>
 
 #include <memory>
 #include <optional>
+#include <system_error>
 #include <utility>
 
 namespace Prism::Runtime::Detail
@@ -77,6 +77,16 @@ namespace Prism::Runtime::Detail
                 return {};
             }
 
+            boost::system::error_code NoDelayError;
+            Transferred->set_option(Net::ip::tcp::no_delay(true), NoDelayError);
+            if (NoDelayError)
+            {
+                CloseSocket(*Transferred);
+                NotifyFailure(Input.OnFailure, Prism::Fault::FromNative(
+                    static_cast<std::error_code>(NoDelayError)).Code);
+                return {};
+            }
+
             Transport = Prism::Transport::MakeReliable(std::move(*Transferred));
             if (!Transport)
             {
@@ -126,15 +136,8 @@ namespace Prism::Runtime::Detail
         boost::system::error_code EndpointError;
         const auto Remote = Socket.remote_endpoint(EndpointError);
         if (!EndpointError)
-        {
             Selection.Peer = Remote.address().to_string();
-        }
-        // 同一来源地址可能承载大量独立 TCP 连接；端口参与分发但不改变来源身份。
-        Prism::Text::FixedText<128U> Affinity;
-        Affinity.Append(Selection.Peer);
-        Affinity.PushBack(':');
-        Affinity.AppendNumber(EndpointError ? 0U : Remote.port());
-        const auto Index = Input.Balancer.Select(Affinity.View());
+        const auto Index = Input.Balancer.Select();
         Selection.Worker = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
         Selection.Executor = Input.ListenerExecutor;
         if (!Input.Publication)

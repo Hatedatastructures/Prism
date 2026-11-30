@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 #include <system_error>
 
 namespace Net = boost::asio;
@@ -20,6 +21,17 @@ namespace
     using TuicMessage = Prism::Tuic::Message;
     using TuicParser = Prism::Tuic::Parser;
     using TuicSerializer = Prism::Tuic::Serializer;
+
+    [[nodiscard]] auto MakePayload(const std::string_view Text) -> Prism::Tuic::DatagramPayload
+    {
+        const auto* Data = reinterpret_cast<const std::uint8_t*>(Text.data());
+        return {Data, Data + Text.size()};
+    }
+
+    [[nodiscard]] auto PayloadText(const Prism::Tuic::DatagramPayload& Payload) -> std::string_view
+    {
+        return {reinterpret_cast<const char*>(Payload.data()), Payload.size()};
+    }
 
     TEST(TuicBeast, ConnectRoundtrip)
     {
@@ -59,7 +71,7 @@ namespace
         Message.dst.Type = TuicAddressType::Ipv4;
         Message.dst.Host = "8.8.8.8";
         Message.dst.Port = 53;
-        Message.payload = "dns payload";
+        Message.payload = MakePayload("dns payload");
 
         TuicSerializer Serializer;
         Serializer.Reset(Message);
@@ -81,7 +93,7 @@ namespace
         EXPECT_EQ(Result.AssocId, 3);
         EXPECT_EQ(Result.PktId, 9);
         EXPECT_EQ(Result.dst.Host, "8.8.8.8");
-        EXPECT_EQ(Result.payload, "dns payload");
+        EXPECT_EQ(PayloadText(Result.payload), "dns payload");
     }
 
     TEST(TuicBeast, Heartbeat)

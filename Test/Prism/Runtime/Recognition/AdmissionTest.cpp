@@ -22,6 +22,107 @@ namespace
         co_return Result;
     }
 
+    struct TerminalPrefixOutcome final
+    {
+        rec::RecognizeResult Recognition;
+        Prism::IoResult ReplayRead{};
+        std::vector<std::byte> ReplayBytes;
+        bool HasTransport{false};
+        bool ReplayCompleted{false};
+        bool CloseSubmitted{false};
+        bool CloseDispatched{false};
+        bool Drained{false};
+        std::size_t Inspect{0};
+        std::size_t Prepare{0};
+        std::size_t Commit{0};
+    };
+
+    /** @brief 在窗口读取路径中脚本化一次 Prefix+terminal completion。 */
+    [[nodiscard]] auto RunTerminalPrefixScenario(
+        std::vector<std::byte> Prefix,
+        const std::size_t MinimumBytes,
+        const std::error_code Terminal) -> TerminalPrefixOutcome
+    {
+        Net::io_context Io;
+        auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+        const auto Expected = Prefix;
+        Transport->Push(std::move(Prefix), Terminal);
+        auto CallsState = std::make_shared<Calls>();
+        ConfiguredProfileRequest Request;
+        Request.State = CallsState;
+        Request.Prepare = AcceptedPrepare(7);
+        Request.Commit = AcceptedCommit(7);
+        Request.MinimumBytes = MinimumBytes;
+        Request.UseAvailableWindow = true;
+        const auto Profile = MakeConfiguredProfile(std::move(Request));
+        rec::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, MakeConfiguredProbeBytePool());
+        rec::ConfiguredMode Mode(Profile);
+        TerminalPrefixOutcome Outcome;
+        Outcome.ReplayBytes.resize(Expected.size());
+
+        RunCoro(Io, [&]() -> Net::awaitable<void>
+                {
+                    Outcome.Recognition = co_await Mode.Recognize(Transport, Buffer);
+                    if (Outcome.Recognition.transport)
+                    {
+                        Outcome.HasTransport = true;
+                        Outcome.ReplayRead =
+                            co_await Outcome.Recognition.transport->ReadSome(Outcome.ReplayBytes);
+                        Outcome.ReplayCompleted = true;
+                        const auto Closed = Outcome.Recognition.transport->Close();
+                        Outcome.CloseSubmitted = static_cast<bool>(Closed);
+                        if (Closed)
+                        {
+                            const auto Dispatched =
+                                co_await Outcome.Recognition.transport->AwaitCloseDispatch();
+                            Outcome.CloseDispatched = static_cast<bool>(Dispatched);
+                        }
+                        Outcome.Drained =
+                            static_cast<bool>(co_await Outcome.Recognition.transport->Activity()->Drain());
+                        Outcome.Recognition.transport.reset();
+                    }
+                });
+
+        Outcome.Inspect = CallsState->Inspect;
+        Outcome.Prepare = CallsState->Prepare;
+        Outcome.Commit = CallsState->Commit;
+        return Outcome;
+    }
+} // namespace
+
+TEST(ConfiguredModeTest, ProcessesCompletePrefixBeforeEofButRejectsIncompletePrefixAndReset)
+{
+    const auto Eof = Prism::Fault::make_error_code(Prism::Fault::Code::Eof);
+    const auto Complete =
+        RunTerminalPrefixScenario(Bytes({0xA1, 0x02, 0x03}), 3U, Eof);
+    EXPECT_TRUE(Complete.Recognition.success);
+    EXPECT_EQ(Complete.Recognition.Status, rec::RecognitionStatus::Accepted);
+    EXPECT_EQ(Complete.Inspect, 1U);
+    EXPECT_EQ(Complete.Prepare, 1U);
+    EXPECT_EQ(Complete.Commit, 1U);
+    EXPECT_TRUE(Complete.HasTransport);
+    EXPECT_TRUE(Complete.ReplayCompleted);
+    EXPECT_TRUE(Complete.CloseSubmitted);
+    EXPECT_TRUE(Complete.CloseDispatched);
+    EXPECT_TRUE(Complete.Drained);
+    EXPECT_EQ(Complete.ReplayBytes,
+        (std::vector<std::byte>{std::byte{0xA1}, std::byte{0x02}, std::byte{0x03}}));
+    EXPECT_EQ(Complete.ReplayRead.Bytes, Complete.ReplayBytes.size());
+    EXPECT_EQ(Complete.ReplayRead.Failure.Code, Prism::Fault::Code::Eof);
+
+    const auto Incomplete =
+        RunTerminalPrefixScenario(Bytes({0xA1, 0x02}), 3U, Eof);
+    EXPECT_FALSE(Incomplete.Recognition.success);
+    EXPECT_EQ(Incomplete.Recognition.Status, rec::RecognitionStatus::EndOfStream);
+    EXPECT_EQ(Incomplete.Inspect, 1U);
+    EXPECT_EQ(Incomplete.Prepare, 0U);
+    EXPECT_EQ(Incomplete.Commit, 0U);
+
+    const auto Reset = RunTerminalPrefixScenario(
+        Bytes({0xA1, 0x02, 0x03}), 3U, std::make_error_code(std::errc::connection_reset));
+    EXPECT_FALSE(Reset.Recognition.success);
+    EXPECT_EQ(Reset.Recognition.Status, rec::RecognitionStatus::IoError);
+    EXPECT_EQ(Reset.Commit, 0U);
 }
 
 TEST(ConfiguredModeTest, InspectsPreparesAndCommitsOnlyConfiguredCandidate)
@@ -67,6 +168,61 @@ TEST(ConfiguredModeTest, InspectsPreparesAndCommitsOnlyConfiguredCandidate)
                 });
         EXPECT_EQ(Tail.front(), std::byte{0x04});
     }
+
+TEST(ConfiguredModeTest, UsesCandidateBoundaryWithoutConsumingPayload)
+{
+    Net::io_context Io;
+    auto Transport = std::make_shared<ScriptedTransport>(Io.get_executor());
+    Transport->Push(Bytes({0xA1, 0x02, 0x03, 0x04, 0x05}));
+    auto CallsState = std::make_shared<Calls>();
+    rec::ProfileSpec Spec;
+    Spec.Mode = rec::RecognitionMode::Configured;
+    Spec.ConfiguredCandidate = 7;
+    Spec.Budget.MaxProbeBytes = 32;
+    rec::CandidateSpec Candidate;
+    Candidate.Id = 7;
+    Candidate.Name = "bounded-next-read";
+    Candidate.Protocol = Prism::Contract::ProtocolType::Vless;
+    Candidate.Kind = rec::CandidateKind::Cleartext;
+    Candidate.RequiresAuthentication = true;
+    Candidate.FirstBytes = {0xA1};
+    Candidate.MinimumBytes = 1;
+    Candidate.Inspect = [](const rec::ProbeSnapshot &Snapshot)
+    { return Snapshot.Size() < 4U ? rec::MatchState::NeedMore : rec::MatchState::Structural; };
+    Candidate.NextBoundary = [](const rec::ProbeSnapshot &) { return 4U; };
+    Candidate.Prepare = [](rec::PrepareContext Context) -> Net::awaitable<rec::PrepareResult>
+    { co_return AcceptedPrepare(Context.Candidate); };
+    Candidate.Commit = ConfiguredCommitOperation{CallsState, AcceptedCommit(7)};
+    Spec.Candidates.push_back(std::move(Candidate));
+    const auto Compiled = rec::Profile::Compile(std::move(Spec));
+    ASSERT_TRUE(Compiled.has_value());
+    rec::ProbeBuffer Buffer(32, MakeConfiguredProbeBytePool());
+    rec::ConfiguredMode Mode(Compiled.value());
+    rec::RecognizeResult Result;
+    RunCoro(Io, [&]() -> Net::awaitable<void> { Result = co_await Mode.Recognize(Transport, Buffer); });
+    ASSERT_TRUE(Result.success);
+    EXPECT_EQ(Transport->ReadRequests(), (std::vector<std::size_t>{1U, 3U}));
+    ASSERT_NE(Result.transport, nullptr);
+    std::array<std::byte, 4> Prefix{};
+    Io.restart();
+    RunCoro(Io, [&]() -> Net::awaitable<void>
+    {
+        const auto Read = co_await Result.transport->ReadSome(Prefix);
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Read.Bytes, Prefix.size());
+    });
+    EXPECT_EQ(Prefix, (std::array<std::byte, 4>{std::byte{0xA1}, std::byte{0x02},
+        std::byte{0x03}, std::byte{0x04}}));
+    std::array<std::byte, 1> Tail{};
+    Io.restart();
+    RunCoro(Io, [&]() -> Net::awaitable<void>
+    {
+        const auto Read = co_await Result.transport->ReadSome(Tail);
+        EXPECT_FALSE(Read.Failure.Failed());
+        EXPECT_EQ(Read.Bytes, Tail.size());
+    });
+    EXPECT_EQ(Tail[0], std::byte{0x05});
+}
 
 TEST(ConfiguredModeTest, RejectsProfileWithDifferentMode)
     {

@@ -3,13 +3,33 @@
 #include <Prism/Transport/Activity/Io.hpp>
 #include <Prism/Transport/Activity/TrackedCompletion.hpp>
 
+#include <boost/asio/execution/outstanding_work.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/prefer.hpp>
+
 #include <atomic>
+#include <cassert>
 #include <new>
+#include <optional>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Transport::Detail
 {
+    struct IoActivity::SlotData final
+    {
+        SlotData(const boost::asio::any_io_executor& Executor, bool Control)
+        {
+            if (Control) Returned.emplace(Executor, 1);
+        }
+
+        std::atomic<std::shared_ptr<void>> Carrier;
+        std::optional<Signal> Returned;
+        std::optional<boost::asio::any_io_executor> Work;
+        IoCompletion Abandoned;
+    };
+
     TrackedCompletion::TrackedCompletion(
         IoActivity::Operation Operation, IoCompletion Handler)
         : Operation_(std::move(Operation)), Handler_(std::move(Handler))
@@ -64,20 +84,64 @@ namespace Prism::Transport::Detail
         }
     }
 
-    IoActivity::SlotData::SlotData(const boost::asio::any_io_executor& Executor)
-        : Returned(Executor, 1)
-    {
-    }
-
     IoActivity::State::State(boost::asio::any_io_executor Executor, RetirementPolicy Policy)
         : RequiresCloseReceipt(Policy != RetirementPolicy::OperationsDrained),
           Context(Prism::Executor::ContextOwner::Find(Executor)),
           Storage(Prism::Executor::ContextOwner::Storage(Executor)),
-          Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(std::move(Executor))),
+          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(std::move(Executor))),
           Barrier(Reclaimer), DrainChanges(Reclaimer->Executor(), 1),
           DrainNotificationAvailable(Prism::Lifecycle::BindDrainNotification(Reclaimer->Executor()))
     {
-        SlotDetails[CloseIndex] = std::make_unique<SlotData>(Reclaimer->Executor());
+        HotSlots[4] = std::make_unique<SlotData>(Reclaimer->Executor(), true);
+    }
+
+    IoActivity::State::~State()
+    {
+        delete AdditionalSlots.load(std::memory_order_acquire);
+    }
+
+    auto IoActivity::State::HotSlot(const std::size_t Index) noexcept -> std::unique_ptr<SlotData>*
+    {
+        if (Index < 2U) return &HotSlots[Index];
+        if (Index == Capacity) return &HotSlots[2];
+        if (Index == Capacity + 1U) return &HotSlots[3];
+        if (Index == CloseIndex) return &HotSlots[4];
+        return nullptr;
+    }
+
+    auto IoActivity::State::EnsureSlot(const std::size_t Index) -> SlotData&
+    {
+        auto* Value = HotSlot(Index);
+        if (!Value)
+        {
+            auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
+            if (!Additional)
+            {
+                auto Candidate = std::make_unique<ColdSlots>();
+                auto* Expected = static_cast<ColdSlots*>(nullptr);
+                if (AdditionalSlots.compare_exchange_strong(Expected, Candidate.get(),
+                        std::memory_order_acq_rel, std::memory_order_acquire))
+                    Additional = Candidate.release();
+                else
+                    Additional = Expected;
+            }
+            Value = &Additional->Values[Index];
+        }
+        if (!*Value) *Value = std::make_unique<SlotData>(Reclaimer->Executor(), Index >= Capacity);
+        return **Value;
+    }
+
+    auto IoActivity::State::Slot(const std::size_t Index) noexcept -> SlotData&
+    {
+        auto* Value = HotSlot(Index);
+        if (!Value)
+        {
+            auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
+            assert(Additional);
+            Value = &Additional->Values[Index];
+        }
+        assert(*Value);
+        return **Value;
     }
 
     auto IoActivity::State::ClosePending() const noexcept -> bool
@@ -183,7 +247,7 @@ namespace Prism::Transport::Detail
         return (!RequiresCloseReceipt || CloseDelivered.load(std::memory_order_acquire)) &&
             !ClosePending() && !Unrecoverable.load(std::memory_order_acquire) &&
             ControlRetriesInFlight.load(std::memory_order_acquire) == 0 &&
-            Barrier.Active() == 0 && HasNoUsedSlots();
+            !HasReportableControlFailure() && Barrier.Active() == 0 && HasNoUsedSlots();
     }
 
     auto IoActivity::State::IsDispatchUnavailable() const noexcept -> bool
@@ -224,8 +288,9 @@ namespace Prism::Transport::Detail
             Executed = true;
             return;
         }
-        Owner->SlotDetails[Index]->Carrier.store({});
+        Owner->Slot(Index).Carrier.store({});
         Owner->SlotUsed[Index].store(false, std::memory_order_release);
+        Owner->ReturnedOperations.fetch_sub(1, std::memory_order_release);
         Owner->Barrier.Leave();
         Owner->NotifyDrainState();
         Executed = true;
@@ -245,18 +310,52 @@ namespace Prism::Transport::Detail
     IoActivity::Operation::~Operation()
     {
         if (!Owner_) return;
+        auto& Data = Owner_->Slot(Index_);
         if (!Returned_) { Owner_->Fail(); return; }
-        if (!Owner_->SlotDetails[Index_]->Returned.try_send(boost::system::error_code{})) Owner_->Fail();
+        auto Work = std::move(Data.Work);
+        Data.Work.reset();
+        if (Index_ >= Capacity)
+        {
+            if (!Data.Returned->try_send(boost::system::error_code{})) Owner_->Fail();
+            return;
+        }
+        try
+        {
+            boost::asio::dispatch(Owner_->Reclaimer->Executor(),
+                boost::asio::bind_allocator(Owner_->CleanupMemory,
+                    [Task = Retirement(Owner_, Index_)]() mutable { Task(boost::system::error_code{}); }));
+        }
+        catch (...)
+        {
+            if (Work) Data.Work.emplace(std::move(*Work));
+            Owner_->Fail();
+        }
     }
 
     auto IoActivity::Operation::Returned() noexcept -> void
     {
+        if (Owner_ && !Returned_) Owner_->ReturnedOperations.fetch_add(1, std::memory_order_release);
         Returned_ = true;
     }
 
     auto IoActivity::Operation::RetainHandler(IoCompletion Handler) noexcept -> void
     {
-        if (Owner_) Owner_->SlotDetails[Index_]->Abandoned = std::move(Handler);
+        if (Owner_) Owner_->Slot(Index_).Abandoned = std::move(Handler);
+    }
+
+    auto IoActivity::Operation::AttachChildPin(std::shared_ptr<void> Child) noexcept -> void
+    {
+        if (!Owner_ || !Child)
+            return;
+        struct CarrierWithChild final
+        {
+            std::shared_ptr<void> Carrier;
+            std::shared_ptr<void> Child;
+        };
+        auto& Data = Owner_->Slot(Index_);
+        auto Carrier = Data.Carrier.load(std::memory_order_acquire);
+        Data.Carrier.store(std::make_shared<CarrierWithChild>(std::move(Carrier), std::move(Child)),
+            std::memory_order_release);
     }
 
     IoActivity::IoActivity(boost::asio::any_io_executor Executor, RetirementPolicy Policy)
@@ -337,6 +436,46 @@ namespace Prism::Transport::Detail
     auto IoActivity::Executor() const -> boost::asio::any_io_executor
     {
         return State_->Reclaimer->Executor();
+    }
+
+    auto IoActivity::WaitReturned() -> boost::asio::awaitable<bool>
+    {
+        return WaitReturnedState(State_);
+    }
+
+    auto IoActivity::WaitReturnedState(std::shared_ptr<State> Owner) -> boost::asio::awaitable<bool>
+    {
+        co_await boost::asio::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await boost::asio::this_coro::cancellation_state;
+        struct Waiter final
+        {
+            explicit Waiter(std::shared_ptr<State> Value) : Owner(std::move(Value))
+            { Owner->DrainWaiters.fetch_add(1, std::memory_order_acq_rel); }
+            ~Waiter() { Owner->DrainWaiters.fetch_sub(1, std::memory_order_acq_rel); }
+            std::shared_ptr<State> Owner;
+        };
+        Waiter Registration(Owner);
+        bool Ready = false;
+        for (;;)
+        {
+            if (!!Cancellation.cancelled()) break;
+            const auto Active = Owner->Barrier.Active();
+            if (Owner->Blocked.load(std::memory_order_acquire) || Owner->Barrier.IsBlocked()) break;
+            if (Active == 0)
+            {
+                Ready = true;
+                break;
+            }
+            if (Owner->ReturnedOperations.load(std::memory_order_acquire) != Active ||
+                !Owner->Reclaimer->CanDispatch() ||
+                !Owner->DrainNotificationAvailable->load(std::memory_order_acquire)) break;
+            boost::system::error_code Error;
+            co_await Owner->DrainChanges.async_receive(
+                boost::asio::redirect_error(boost::asio::use_awaitable, Error));
+            if (Error) break;
+        }
+        Owner->NotifyDrainState();
+        co_return Ready;
     }
 
     auto IoActivity::Drain() -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
@@ -427,10 +566,13 @@ namespace Prism::Transport::Detail
         {
             if (State_->SlotUsed[Index].exchange(true, std::memory_order_acq_rel)) continue;
             Prism::Fault::Failure AllocationFailure;
+            SlotData* Data = nullptr;
             try
             {
-                if (!State_->SlotDetails[Index])
-                    State_->SlotDetails[Index] = std::make_unique<SlotData>(State_->Reclaimer->Executor());
+                Data = &State_->EnsureSlot(Index);
+                if (Index < Capacity)
+                    Data->Work.emplace(boost::asio::prefer(State_->Reclaimer->Executor(),
+                        boost::asio::execution::outstanding_work.tracked));
             }
             catch (const std::bad_alloc &)
             {
@@ -447,11 +589,11 @@ namespace Prism::Transport::Detail
                 State_->NotifyDrainState();
                 return std::unexpected(AllocationFailure);
             }
-            auto& Data = *State_->SlotDetails[Index];
-            Data.Carrier.store(std::move(Carrier));
+            Data->Carrier.store(std::move(Carrier));
             Operation Result(State_, Index);
-            Data.Returned.async_receive(boost::asio::bind_allocator(State_->CleanupMemory,
-                boost::asio::bind_executor(State_->Reclaimer->Executor(), Retirement(State_, Index))));
+            if (Index >= Capacity)
+                Data->Returned->async_receive(boost::asio::bind_allocator(State_->CleanupMemory,
+                    boost::asio::bind_executor(State_->Reclaimer->Executor(), Retirement(State_, Index))));
             return Result;
         }
         State_->Barrier.Leave();

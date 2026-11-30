@@ -7,6 +7,8 @@
 #include <Prism/Lifecycle/DrainBarrier.hpp>
 #include <charconv>
 #include <system_error>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
 
 namespace Prism::Anytls::Detail
@@ -49,6 +51,13 @@ namespace Prism::Anytls::Detail
         if (Sent.Failure.Failed()) Root->RecordTerminalFailure(Sent.Failure);
         Root->Stop();
     }
+    /** @brief 活跃流的发送错误必须传播；已关闭的流和根停机可正常退出。 */
+    [[nodiscard]] inline auto IsUnexpectedPushFailure(const boost::system::error_code Error,
+        const std::shared_ptr<StreamState>& Stream, const std::shared_ptr<State>& Root) noexcept -> bool
+    {
+        return Error && Stream->Data->is_open() && !Root->Stopping.load(std::memory_order_acquire);
+    }
+
     inline auto Dispatch(std::shared_ptr<State> Root, Frame Value) -> Net::awaitable<void>
     {
         switch (Value.Kind)
@@ -78,10 +87,22 @@ namespace Prism::Anytls::Detail
         case Command::Push:
             if (const auto Found = Root->Streams.find(Value.StreamId); Found != Root->Streams.end())
             {
-                if (!Value.Payload.empty() && !Found->second->Data->try_send(boost::system::error_code{}, std::move(Value.Payload)))
+                const auto Stream = Found->second;
+                if (!Value.Payload.empty())
                 {
-                    Found->second->MarkInputTermination(StreamState::InputTermination::QueueOverflow);
-                    Found->second->Cancel();
+                    // 当前 channel 在满或关闭时不移动参数；满队列回退到有界异步等待。
+                    if (!Stream->Data->try_send(boost::system::error_code{}, std::move(Value.Payload)))
+                    {
+                        boost::system::error_code Error;
+                        co_await Stream->Data->async_send(boost::system::error_code{}, std::move(Value.Payload),
+                            Net::redirect_error(Net::use_awaitable, Error));
+                        if (IsUnexpectedPushFailure(Error, Stream, Root))
+                        {
+                            Root->RecordTerminalFailure(
+                                Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                            Root->Stop();
+                        }
+                    }
                 }
             }
             else if (Value.StreamId == 0 || Value.StreamId > Root->LastStreamId)
@@ -91,7 +112,8 @@ namespace Prism::Anytls::Detail
             if (const auto Found = Root->Streams.find(Value.StreamId); Found != Root->Streams.end())
             {
                 Found->second->MarkInputTermination(StreamState::InputTermination::PeerFin);
-                Found->second->Cancel();
+                // FIN 排在已接收的 PUSH 之后；关闭发送端让消费者先排空，再观察 EOF。
+                Found->second->Data->close();
             }
             break;
         case Command::HeartRequest:
@@ -124,7 +146,9 @@ namespace Prism::Anytls::Detail
 
     inline auto RunFrames(std::shared_ptr<State> Root) -> Net::awaitable<void>
     {
-        FrameReader Reader(Root->Connection);
+        // 数据面接管激活时读路径必须经 plane 同步读：旧 ReadRelay 在接管后已封止。
+        FrameReader Reader(Root->Connection, Root->Connection->AcquireRelayStream(),
+            Root->Writer ? Root->Writer->Plane() : nullptr);
         try
         {
             while (!Root->Stopping.load())
@@ -132,6 +156,11 @@ namespace Prism::Anytls::Detail
                 auto Value = co_await Reader.Read();
                 if (!Value) break;
                 co_await Dispatch(Root, std::move(*Value));
+                // 接管后读路径内联完成不挂起：让出 executor 避免读循环独霸串行域。
+                if (Reader.UsingPlane())
+                {
+                    co_await Net::post(Root->Executor, Net::use_awaitable);
+                }
             }
         }
         catch (const boost::system::system_error &Error)
@@ -201,6 +230,12 @@ namespace Prism::Anytls::Detail
         catch (...) { Lifetime = std::unexpected(FailureFromException(std::current_exception())); }
         if (!Lifetime) Root->RecordTerminalFailure(Lifetime.error());
         const bool LifetimeRetired = Root->Lifetime.Active() == 0U && !Root->Lifetime.IsBlocked();
+        // 直连 token 阻塞叶 socket 最终关闭：帧与写 task tree 已排空，此时归还数据面
+        // 驱动权释放 token，carrier drain 才能完成加密载体的物理退休（T455 TrustTunnel 教训）。
+        if (Root->Writer)
+        {
+            Root->Writer->ReleasePlane();
+        }
         const auto Carrier = Root->Connection->Activity();
         if (!Carrier)
         {
@@ -252,16 +287,24 @@ namespace Prism::Anytls::Detail
         Root->Writer->BindIdentity(Root->Metadata.TaskIdentity);
         if (!Root->Stopping.load())
         {
-            Prism::Lifecycle::TaskRequest FrameTask{
-                .Context = Prism::Lifecycle::FromParent(Root->Metadata.TaskIdentity),
-                .StartOnSubmit = true};
-            const auto Weak = std::weak_ptr<State>(Root);
-            FrameTask.Cancel = [Weak] { if (const auto Owner = Weak.lock()) Owner->Stop(); };
-            const auto Frame = Root->Loops->SpawnTracked(std::move(FrameTask), RunFrames(Root));
-            if (!Frame)
+            // 帧循环启动前完成接管尝试：Plane() 必须在 reader 首读前可见，
+            // 否则接管激活后旧 ReadRelay 被封死而 reader 仍走旧路径立即 EOF。
+            co_await Net::dispatch(Root->Executor, Net::use_awaitable);
+            const auto Ready = co_await Prism::Transport::Detail::AwaitTlsDataPlaneIdle(Root->Connection);
+            if (Ready && !Root->Stopping.load()) Root->Writer->EnsurePlane();
+            if (!Root->Stopping.load())
             {
-                Root->RecordTerminalFailure(Frame.error());
-                Root->Stop();
+                Prism::Lifecycle::TaskRequest FrameTask{
+                    .Context = Prism::Lifecycle::FromParent(Root->Metadata.TaskIdentity),
+                    .StartOnSubmit = true};
+                const auto Weak = std::weak_ptr<State>(Root);
+                FrameTask.Cancel = [Weak] { if (const auto Owner = Weak.lock()) Owner->Stop(); };
+                const auto Frame = Root->Loops->SpawnTracked(std::move(FrameTask), RunFrames(Root));
+                if (!Frame)
+                {
+                    Root->RecordTerminalFailure(Frame.error());
+                    Root->Stop();
+                }
             }
         }
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());

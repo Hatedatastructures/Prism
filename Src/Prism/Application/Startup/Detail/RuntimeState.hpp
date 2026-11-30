@@ -11,6 +11,7 @@
 #include <Prism/Application/Configuration/Configuration.hpp>
 #include <Prism/Application/RuntimeGenerationSnapshot.hpp>
 #include <Prism/Application/Startup/Detail/Diagnose.hpp>
+#include <Prism/Application/Startup/Detail/ThreadAffinity.hpp>
 #include <Prism/Application/Storage/StorageRuntime.hpp>
 #include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
 #include <Prism/Boundary/Datagram/Classifier.hpp>
@@ -19,6 +20,7 @@
 #include <Prism/Boundary/Quic/QuicPacketGateway.hpp>
 #include <Prism/Composition/Provider/ProviderCatalog.hpp>
 #include <Prism/Foundation/Utility/Diagnose/ContextState.hpp>
+#include <Prism/Foundation/Utility/WorkerCount.hpp>
 #include <Prism/Foundation/Executor/ContextOwner.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -45,6 +47,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <exception>
 #include <filesystem>
@@ -199,8 +202,10 @@ namespace Prism::Application
         };
 
         explicit RuntimeState(Options Value)
-            : FailedOwner(std::make_shared<FailedShutdownOwner>(Value.WorkerCount)),
-              Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io), MemoryMaintenanceTimer(Io),
+            : FailedOwner(std::make_shared<FailedShutdownOwner>(
+                  Prism::Foundation::ResolveWorkerCount(Value.WorkerCount))),
+              Signals(Io), DiagnoseFlushTimer(Io), StatisticsFlushTimer(Io), StatisticsDrainTimer(Io),
+              MemoryMaintenanceTimer(Io),
               GenerationReaperSignal(Io),
               ShutdownCoordinator(Net::make_strand(Io.get_executor())),
               ShutdownResultTimer(ShutdownCoordinator),
@@ -211,8 +216,9 @@ namespace Prism::Application
             ShutdownObserversRetiredTimer.expires_at(Net::steady_timer::time_point::max());
             GenerationReaperSignal.expires_at(Net::steady_timer::time_point::max());
             Process = std::make_unique<Prism::Runtime::Process>(Prism::Runtime::Process::Options{
-                Prism::ProcessId{1}, Value.Generation, Value.WorkerCount, 64, std::move(Value.Dns),
-                GenerationPublisher, Value.BytePool});
+                Prism::ProcessId{1}, Value.Generation,
+                Prism::Foundation::ResolveWorkerCount(Value.WorkerCount), 64, std::move(Value.Dns),
+                GenerationPublisher, Value.BytePool, ClosingResources});
             Events = std::make_shared<Prism::Statistics::EventRing>();
         }
 
@@ -223,23 +229,32 @@ namespace Prism::Application
 
         auto StartWorkers(const std::size_t WorkerCount) -> void
         {
-            if (!Process || WorkerCount != Process->Workers().Size() ||
-                WorkerThreads.size() > WorkerCount)
+            const auto ResolvedWorkerCount = Prism::Foundation::ResolveWorkerCount(WorkerCount);
+            const std::size_t DriversPerWorker = 1U;
+            const auto ExpectedDriverCount = ResolvedWorkerCount * DriversPerWorker;
+            if (!Process || ResolvedWorkerCount != Process->Workers().Size() ||
+                WorkerThreads.size() > ExpectedDriverCount)
             {
                 throw std::runtime_error("Prism worker thread count is inconsistent");
             }
-            WorkerThreads.reserve(WorkerCount);
-            for (std::size_t Index = WorkerThreads.size(); Index < WorkerCount; ++Index)
+            WorkerThreads.reserve(ExpectedDriverCount);
+            for (std::size_t Index = WorkerThreads.size(); Index < ExpectedDriverCount; ++Index)
             {
-                auto* WorkerValue =
-                    Process->Workers().Find(Prism::WorkerId{static_cast<std::uint64_t>(Index + 1)});
+                const auto WorkerIndex = Index / DriversPerWorker;
+                auto* WorkerValue = Process->Workers().Find(
+                    Prism::WorkerId{static_cast<std::uint64_t>(WorkerIndex + 1)});
                 if (!WorkerValue)
                 {
                     throw std::runtime_error("Prism worker is missing");
                 }
-                WorkerThreads.emplace_back([this, WorkerValue] { RunWorkerEntry(*WorkerValue); });
+                WorkerThreads.emplace_back([this, WorkerValue, WorkerIndex, ResolvedWorkerCount]
+                {
+                    if (std::getenv("PRISM_DISABLE_WORKER_PINNING") == nullptr)
+                        (void)Detail::PinCurrentThread(WorkerIndex, ResolvedWorkerCount);
+                    RunWorkerEntry(*WorkerValue);
+                });
             }
-            WorkersStarted = Process && WorkerThreads.size() == Process->Workers().Size();
+            WorkersStarted = Process && WorkerThreads.size() == ExpectedDriverCount;
         }
 
         /** @brief 线程入口唯一致命异常边界；不把第三方运行时失败变为业务成功。
@@ -423,11 +438,13 @@ namespace Prism::Application
         Net::steady_timer DiagnoseFlushTimer;
         std::chrono::milliseconds DiagnoseFlushInterval{250};
         Net::steady_timer StatisticsFlushTimer;
+        Net::steady_timer StatisticsDrainTimer;
         Net::steady_timer MemoryMaintenanceTimer;
         Net::steady_timer GenerationReaperSignal;
         /** @brief 当前真实已 arm timer 的周期回执；未 arm 或已完成时为零。 */
         std::atomic<std::int64_t> StatisticsFlushArmedIntervalMilliseconds{0};
         std::chrono::milliseconds StatisticsFlushInterval{1000};
+        std::chrono::milliseconds StatisticsDrainInterval{25};
         Net::strand<Net::any_io_executor> ShutdownCoordinator;
         Net::steady_timer ShutdownResultTimer;
         Net::steady_timer ShutdownObserversRetiredTimer;

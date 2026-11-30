@@ -248,9 +248,9 @@ namespace
             Prism::Memory::BytePoolOptions{Context->BufferSize, 2U});
         auto Dial = std::make_shared<Middleware::Builtin::DialMiddleware>(
             [Outbound](const Network::Target &) -> Net::awaitable<
-                std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+                std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
             {
-                co_return Outbound;
+                co_return Prism::Middleware::Context::DialStream{Prism::SharedTransmission{Outbound}};
             });
 
         auto Pipeline = std::make_shared<Middleware::Pipeline>();

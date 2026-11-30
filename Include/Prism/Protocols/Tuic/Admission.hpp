@@ -6,50 +6,51 @@
  */
 #pragma once
 
-#include <boost/asio/any_io_executor.hpp>
-#include <boost/asio/awaitable.hpp>
-#include <boost/asio/cancellation_signal.hpp>
-#include <boost/asio/strand.hpp>
-#include <boost/asio/bind_cancellation_slot.hpp>
-#include <boost/asio/co_spawn.hpp>
-#include <boost/asio/dispatch.hpp>
-#include <boost/asio/use_awaitable.hpp>
-
-#include <array>
-#include <atomic>
-#include <cstddef>
-#include <cstdint>
-#include <expected>
-#include <exception>
-#include <cassert>
-#include <system_error>
-#include <utility>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <string>
-#include <unordered_map>
-#include <vector>
-
+#include <Prism/Account/Authenticator.hpp>
 #include <Prism/Account/Credential.hpp>
 #include <Prism/Account/Lease.hpp>
-#include <Prism/Lifecycle/DrainBarrier.hpp>
-#include <Prism/Lifecycle/DrainBarrier.hpp>
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Fault/FailureState.hpp>
-#include <Prism/Foundation/Executor/FatalState.hpp>
+#include <Prism/Contract/Ingress/RequestMetadata.hpp>
+#include <Prism/Contract/Services/Datagram/Association.hpp>
+#include <Prism/Contract/Services/Quic.hpp>
+#include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Executor/ClosingStorage.hpp>
 #include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
+#include <Prism/Foundation/Executor/FatalState.hpp>
+#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
-#include <Prism/Foundation/Error.hpp>
+#include <Prism/Lifecycle/DrainBarrier.hpp>
 #include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
 #include <Prism/Protocols/Quic/StreamAdapter.hpp>
 #include <Prism/Protocols/Tuic/Connection/Connection.hpp>
 #include <Prism/Protocols/Tuic/Dgram.hpp>
 #include <Prism/Protocols/Tuic/Types.hpp>
 #include <Prism/Transport/Transmission.hpp>
-#include <Prism/Contract/Ingress/RequestMetadata.hpp>
+
+#include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/awaitable.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/asio/use_awaitable.hpp>
+
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace Prism::Tuic
 {
@@ -77,17 +78,6 @@ namespace Prism::Tuic
         Address Target;
     };
 
-    struct ResolveRequest final
-    {
-        Address Target;
-    };
-
-    struct ResolveResult final
-    {
-        Error Status{Error::None};
-        std::vector<Address> Endpoints{};
-    };
-
     /**
      * @brief TCP 转发请求；Lease 由 admission 在 bidi 接入时获取并贯穿握手、拨号与 relay。
      * @details Composition adapter 应转交该租约，不要再次获取 stream quota。
@@ -103,64 +93,44 @@ namespace Prism::Tuic
         Prism::Contract::RequestMetadata Metadata{};
     };
 
-/** @brief 已完成 stream 业务操作的 typed 失败观察，不表示连接清理失败。 */
-struct StreamFailureReport final
-{
-    std::uint64_t ConnectionStreamId{0};
-    Prism::Lifecycle::TaskIdentity TaskIdentity{};
-    Prism::Fault::Failure Failure{};
-};
-
-    /** @brief 单个已解析 UDP 目标、请求负载与已认证账户。 */
-    struct DatagramRequest final
+    /** @brief 已完成 stream 业务操作的 typed 失败观察，不表示连接清理失败。 */
+    struct StreamFailureReport final
     {
-        Address Target;
-        std::vector<std::uint8_t> Payload{};
-        /** @brief 从 connection admission 认证结果传递，不需要出站服务回查目录。 */
-        Prism::AccountId AccountId{};
+        std::uint64_t ConnectionStreamId{0};
+        Prism::Lifecycle::TaskIdentity TaskIdentity{};
+        Prism::Fault::Failure Failure{};
     };
 
-    /** @brief 一次 UDP egress 结果；字节数只在对应网络阶段成功后报告。 */
-    struct DatagramResult final
-    {
-        Error Status{Error::None};
-        Address Source{};
-        std::vector<std::uint8_t> Payload{};
-        /** @brief 已成功发送到目标 UDP socket 的请求字节数，即使后续收包失败也保留。 */
-        std::uint64_t UploadedBytes{0};
-        /** @brief 目标返回的响应字节数；仅在 Admission 成功回送 TUIC provider 后计入会话。 */
-        std::uint64_t DownloadedBytes{0};
-    };
-
-    /** @brief 一个 TUIC datagram association 结束时的账户级汇总。 */
+    /** @brief 一个 TUIC 连接的数据报会话汇总，包含该连接的全部 association。 */
     struct DatagramSessionReport final
     {
         Prism::AccountId AccountId{};
         std::uint64_t DatagramCount{0};
         std::uint64_t UploadedBytes{0};
         std::uint64_t DownloadedBytes{0};
+        std::uint64_t DroppedDatagrams{0}; ///< 解析、容量、出站或回复投递失败的包数。
+        Prism::Fault::Failure Failure{};   ///< 首个观察到的失败，保留原生身份。
         Prism::Contract::RequestMetadata Metadata{};
-        Prism::Foundation::TrafficEventKind Kind{
-            Prism::Foundation::TrafficEventKind::Completed};
+        Prism::Foundation::TrafficEventKind Kind{Prism::Foundation::TrafficEventKind::Completed};
     };
 
     /**
      * @brief TUIC 的协议到外部网络能力端口；每个操作仅接收一个 typed request。
-     * @details Admission 直接 await 每个返回值；child coroutine 的 cancellation state 会
-     *          传播到这些 awaitable。若适配器再用 co_spawn，必须显式转发当前 cancellation
-     *          slot；不得把请求分离到未追踪的 detached 工作。session report 在 datagram child
-     *          正常结束、I/O 错误或取消退栈时同步调用一次。
+     * @details Datagram association 由协议会话创建、取消、关闭并等待真实排空；工厂不拥有会话。
+     *          session report 在 datagram child 真实结束后同步交付。
      */
     struct AdmissionServices final
     {
-        std::function<Net::awaitable<std::expected<Prism::SharedTransmission,
-            Prism::Fault::Failure>>(DialRequest)> Dial{};
-        std::function<Net::awaitable<ResolveResult>(ResolveRequest)> Resolve{};
-        std::function<Net::awaitable<std::expected<void, Prism::Fault::Failure>>(StreamRelayRequest)> RelayStream{};
+        std::function<Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>(
+            DialRequest)>
+            Dial{};
+        std::function<Net::awaitable<std::expected<void, Prism::Fault::Failure>>(StreamRelayRequest)>
+            RelayStream{};
         /** @brief 观察已完成的拨号/relay 失败；观察异常进入 FatalState，不改变原失败值。 */
         std::function<void(StreamFailureReport)> ReportStreamFailure{};
-        std::function<Net::awaitable<DatagramResult>(DatagramRequest)> ExchangeDatagram{};
+        std::shared_ptr<Prism::Contract::DatagramAssociationFactory> Associations{};
         std::function<void(DatagramSessionReport)> ReportDatagramSession{};
+        Prism::Contract::SharedQuicExecutorPool AssociationExecutors{};
     };
 
     /**
@@ -171,6 +141,8 @@ struct StreamFailureReport final
      *          最后一个 shared owner 可从任意线程释放；创建时安装的 deleter 会将析构投递到
      *          connection strand，因此 executor 必须运行到该析构回调完成。
      */
+    class DatagramSession;
+
     class ConnectionAdmission final : public std::enable_shared_from_this<ConnectionAdmission>
     {
     public:
@@ -185,8 +157,8 @@ struct StreamFailureReport final
 
         ~ConnectionAdmission() noexcept;
 
-        ConnectionAdmission(const ConnectionAdmission &) = delete;
-        auto operator=(const ConnectionAdmission &) -> ConnectionAdmission & = delete;
+        ConnectionAdmission(const ConnectionAdmission&) = delete;
+        auto operator=(const ConnectionAdmission&) -> ConnectionAdmission& = delete;
 
         /** @brief 接收原生单向认证流；成功只确认有界预约，失败时 provider 仍由 Native stream registry 保有。
          * @param AuthStream 原生共享 provider，适配器只在预约交付到 admission executor 后创建。
@@ -208,27 +180,33 @@ struct StreamFailureReport final
         /** @brief 记录 Native close cause 并保留关闭事件；停域期间仍可由同一 owner 重试。 */
         void OnClosed();
         /** @brief 原 executor 等待 auth/relay/datagram completion；最后才释放账户租约与服务材料。 */
-        [[nodiscard]] auto Drain()
-            ->Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
     private:
         /** @brief 未完成输入交付或拒绝排空的预约上限；独立于 QUIC stream 总量与重用代次。 */
         static constexpr std::size_t MaxPendingInputs = 64U;
         /** @brief 复投索引沿用现有输入预算，并为去重关闭事件各留一槽。 */
         static constexpr std::size_t MaxRetryableInputDeliveries = MaxPendingInputs + 2U;
-        enum class InputKind : std::uint8_t { Authentication, Exporter, Stream, Datagram, Close, NativeClosed };
+        enum class InputKind : std::uint8_t
+        {
+            Authentication,
+            Exporter,
+            Stream,
+            Datagram,
+            Close,
+            NativeClosed
+        };
         struct InputReservation final
         {
-            InputReservation(Prism::Lifecycle::DrainBarrier &Barrier,
-                std::atomic<std::size_t> *Count);
-            InputReservation(InputReservation &&Other) noexcept;
-            auto operator=(InputReservation &&Other) noexcept -> InputReservation &;
-            InputReservation(const InputReservation &) = delete;
+            InputReservation(Prism::Lifecycle::DrainBarrier& Barrier, std::atomic<std::size_t>* Count);
+            InputReservation(InputReservation&& Other) noexcept;
+            auto operator=(InputReservation&& Other) noexcept -> InputReservation&;
+            InputReservation(const InputReservation&) = delete;
             ~InputReservation() noexcept;
             auto Reset() noexcept -> void;
 
             std::optional<Prism::Lifecycle::DrainReservation> Barrier_{};
-            std::atomic<std::size_t> *Count_{};
+            std::atomic<std::size_t>* Count_{};
         };
         struct InputEvent final
         {
@@ -250,8 +228,7 @@ struct StreamFailureReport final
         /** @brief 首次真实 Post 拒收时懒分配；弱槽只索引 Storage 已拥有的输入实物。 */
         struct RetryableInputIndex final
         {
-            std::array<std::atomic<std::weak_ptr<InputDelivery>>,
-                MaxRetryableInputDeliveries> Slots{};
+            std::array<std::atomic<std::weak_ptr<InputDelivery>>, MaxRetryableInputDeliveries> Slots{};
         };
         struct ActiveStream final
         {
@@ -259,6 +236,12 @@ struct StreamFailureReport final
             Prism::SharedTransmission Outbound{};
             std::shared_ptr<Net::cancellation_signal> Cancellation{};
             std::optional<Prism::Account::StreamLease> RetainedLease{};
+        };
+        struct ActiveControl final
+        {
+            Prism::SharedTransmission Carrier;
+            bool Finished{false};
+            bool Retired{false};
         };
         struct StreamTaskResult final
         {
@@ -273,40 +256,32 @@ struct StreamFailureReport final
         /** @brief 记录认证子协程终结并按原 executor 关闭其 connection owner。 */
         void FinishAuthentication(std::exception_ptr Error) noexcept;
         /** @brief 关闭并排空认证 Conn 与其底层 stream，保留首个 typed Failure。 */
-        [[nodiscard]] auto CloseAndDrainAuthenticationConnection(
-            std::shared_ptr<Conn<>> Connection)
+        [[nodiscard]] auto CloseAndDrainAuthenticationConnection(std::shared_ptr<Conn<>> Connection)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-        void AdmitAuthentication(Prism::SharedTransmission AuthStream,
-            InputReservation Input);
-        void AdmitStream(Prism::SharedTransmission Stream,
-            InputReservation Input);
-        void AdmitDatagram(Prism::Quic::SharedDatagramProvider Provider,
-            Prism::SharedTransmission Transport,
+        void AdmitAuthentication(Prism::SharedTransmission AuthStream, InputReservation Input);
+        void AdmitStream(Prism::SharedTransmission Stream, InputReservation Input);
+        void AdmitDatagram(Prism::Quic::SharedDatagramProvider Provider, Prism::SharedTransmission Transport,
             InputReservation Input);
         [[nodiscard]] auto ReserveInput() noexcept -> std::optional<InputReservation>;
-        [[nodiscard]] auto DispatchInput(InputEvent Event)
-            -> std::expected<void, Prism::Fault::Failure>;
+        [[nodiscard]] auto DispatchInput(InputEvent Event) -> std::expected<void, Prism::Fault::Failure>;
         /** @brief 只登记已被原 executor 明确拒收的交付；索引不拥有事件或预约。 */
         [[nodiscard]] auto TrackRetryableInputDelivery(
-            const std::shared_ptr<InputDelivery> &Delivery) noexcept -> bool;
+            const std::shared_ptr<InputDelivery>& Delivery) noexcept -> bool;
         /** @brief 输入真实完成后清除索引；失败或未知交付继续占有 reservation 与槽。 */
-        auto RemoveRetryableInputDelivery(InputDelivery &Delivery) noexcept -> void;
+        auto RemoveRetryableInputDelivery(InputDelivery& Delivery) noexcept -> void;
         /** @brief 在原 admission strand 重投真实拒收事件，保留首个 typed 失败。 */
         [[nodiscard]] auto RetryRejectedInputDeliveries() noexcept
             -> std::expected<void, Prism::Fault::Failure>;
-        void StartStream(Prism::SharedTransmission Stream,
-            std::optional<InputReservation> Input);
-        void StartDatagram(Prism::Quic::SharedDatagramProvider Provider,
-            Prism::SharedTransmission Transport);
-        void FinishStream(std::uint64_t Id, std::exception_ptr Exception,
-            StreamTaskResult Result) noexcept;
-        void FinishDatagram(
-            const Prism::Quic::SharedDatagramProvider &Provider,
-            std::exception_ptr Exception,
-            std::expected<void,Prism::Fault::Failure> Result) noexcept;
+        void StartStream(Prism::SharedTransmission Stream, std::optional<InputReservation> Input);
+        void StartDatagram(Prism::Quic::SharedDatagramProvider Provider, Prism::SharedTransmission Transport);
+        void StartControl(Prism::SharedTransmission Carrier, InputReservation Input);
+        void FinishControl(std::uint64_t Id, std::exception_ptr Exception,
+            std::expected<void, Prism::Fault::Failure> Result) noexcept;
+        void FinishStream(std::uint64_t Id, std::exception_ptr Exception, StreamTaskResult Result) noexcept;
+        void FinishDatagram(const Prism::Quic::SharedDatagramProvider& Provider, std::exception_ptr Exception,
+            std::expected<void, Prism::Fault::Failure> Result) noexcept;
         /** @brief 数据报协程完成边界；持有 provider 并将异常与正式结果交还协议 owner。 */
-        auto CompleteDatagram(Prism::Quic::SharedDatagramProvider Provider,
-            std::exception_ptr Error,
+        auto CompleteDatagram(Prism::Quic::SharedDatagramProvider Provider, std::exception_ptr Error,
             std::expected<void, Prism::Fault::Failure> Result) noexcept -> void;
         /** @brief 将 stream 业务失败交给既有观察端；观察抛错发布到 FatalState。 */
         void ObserveStreamFailure(StreamFailureReport Report) noexcept;
@@ -315,49 +290,51 @@ struct StreamFailureReport final
         /** @brief 一次性释放账户租约及连接级服务材料；只由最终退休路径调用。 */
         void ReleaseRetirement() noexcept;
         /** @brief 关闭并释放无法再交付的输入实物，使 Drain 不因历史拒收永久 Blocked。 */
-        [[nodiscard]] auto DrainStoredInputs()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto DrainStoredInputs() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         /** @brief 为关闭时仍待认证/待准入的 carrier 建立独立退休任务。 */
         void RetirePendingCarriers() noexcept;
         void RetireCarrier(Prism::SharedTransmission Carrier) noexcept;
-        void FinishRetiringCarrier(std::exception_ptr Error,
+        void FinishRetiringCarrier(Prism::SharedTransmission Carrier, std::exception_ptr Error,
             std::expected<void, Prism::Fault::Failure> Result) noexcept;
         void RecordFailure(Prism::Fault::Failure Failure) noexcept;
         void RecordFatal(std::exception_ptr Error) noexcept;
+        [[nodiscard]] static auto IsRetryableLifecycleFailure(Prism::Fault::Failure Failure) noexcept -> bool;
+        static auto PreserveLifecycleFailure(std::expected<void, Prism::Fault::Failure>& Primary,
+            Prism::Fault::Failure Secondary) noexcept -> void;
         void StoreFailedInput(InputEvent Event) noexcept;
         void RetainFailedInput(InputEvent Event) noexcept;
         void RetainFailedCarrier(Prism::SharedTransmission Carrier) noexcept;
-        [[nodiscard]] auto RequestOwnerClose() noexcept
-            -> std::expected<void, Prism::Fault::Failure>;
-        void QueueRejectedTransmission(Prism::SharedTransmission Carrier,
-            InputReservation Input);
+        [[nodiscard]] auto RequestOwnerClose() noexcept -> std::expected<void, Prism::Fault::Failure>;
+        void QueueRejectedTransmission(Prism::SharedTransmission Carrier, InputReservation Input);
         void QueueRejectedTransmission(Prism::SharedTransmission Carrier);
         void FinishRejectedTransmission(RejectedDrainCompletion Completion) noexcept;
-        [[nodiscard]] auto CloseTransmission(const Prism::SharedTransmission &Carrier) noexcept
-            ->std::expected<void,Prism::Fault::Failure>;
+        [[nodiscard]] auto CloseTransmission(const Prism::SharedTransmission& Carrier) noexcept
+            -> std::expected<void, Prism::Fault::Failure>;
         [[nodiscard]] auto DrainTransmission(Prism::SharedTransmission Carrier)
-            ->Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         [[nodiscard]] auto DrainStream(std::uint64_t Id)
-            ->Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         [[nodiscard]] auto DrainPendingCarriers()
-            ->Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto DrainDatagramSession()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto DrainControls() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         [[nodiscard]] auto Authenticate() -> Net::awaitable<void>;
-        [[nodiscard]] auto ServeStream(
-            std::uint64_t Id,
-            SharedConn Connection,
-            Prism::Account::StreamLease StreamLease)
-            -> Net::awaitable<StreamTaskResult>;
+        [[nodiscard]] auto ServeStream(std::uint64_t Id, SharedConn Connection,
+            Prism::Account::StreamLease StreamLease) -> Net::awaitable<StreamTaskResult>;
         /** @brief 借用父协程租约执行握手、拨号与 relay；relay 移交后由真实 relay owner 释放。 */
-        [[nodiscard]] auto RunStream(std::uint64_t Id,SharedConn Connection,
-            Prism::Account::StreamLease &StreamLease)
-            -> Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
+        [[nodiscard]] auto RunStream(std::uint64_t Id, SharedConn Connection,
+            Prism::Account::StreamLease& StreamLease)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         [[nodiscard]] auto ServeDatagrams(Prism::Quic::SharedDatagramProvider Provider,
-            Prism::SharedTransmission Transport,
-            std::shared_ptr<Net::cancellation_signal> Cancellation)
-            -> Net::awaitable<std::expected<void,Prism::Fault::Failure>>;
-        [[nodiscard]] auto RunDatagrams(Prism::SharedTransmission Transport)
-            ->Net::awaitable<void>;
+            Prism::SharedTransmission Transport, std::shared_ptr<Net::cancellation_signal> Cancellation)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto RunDatagrams(Prism::Quic::SharedDatagramProvider Provider,
+            Prism::SharedTransmission Transport)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto ServeControl(Prism::SharedTransmission Carrier)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         Net::strand<Net::any_io_executor> Executor_;
         AdmissionOptions Options_;
@@ -369,7 +346,9 @@ struct StreamFailureReport final
         Prism::SharedTransmission PendingDatagramTransport_{};
         Prism::Quic::SharedDatagramProvider ActiveDatagram_{};
         Prism::SharedTransmission ActiveDatagramTransport_{};
+        std::shared_ptr<DatagramSession> DatagramSession_{};
         std::unordered_map<std::uint64_t, ActiveStream> ActiveStreams_{};
+        std::unordered_map<std::uint64_t, ActiveControl> ActiveControls_{};
         std::shared_ptr<Net::cancellation_signal> DatagramCancellation_{};
         Prism::Account::AccountLease AccountLease_{};
         Prism::AccountId AccountId_{};
@@ -392,9 +371,12 @@ struct StreamFailureReport final
         std::shared_ptr<Prism::Executor::ClosingStorage> Storage_;
         std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer_;
         std::uint64_t NextStreamId_{1};
+        std::uint64_t NextControlId_{1};
         bool ExporterReady_{false};
         bool AuthenticationStarted_{false};
         bool Authenticated_{false};
+        bool DatagramTaskFinished_{false};
+        bool ControlsClosing_{false};
         bool Closed_{false};
         /** @brief 最后 owner 析构时允许无 native close 回执完成本地最终化。 */
         bool Finalizing_{false};

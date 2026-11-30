@@ -76,6 +76,11 @@ namespace Prism
         bool EofOnDrain{false};
         /// 已执行读取次数
         std::size_t ReadsDone{0};
+        /** @brief 已从注入流实际交付给上层的字节数。 */
+        [[nodiscard]] auto BytesRead() const noexcept -> std::size_t
+        {
+            return ReadPos_;
+        }
         /// 进入读取时允许测试协调取消或输入交付。
         std::function<void()> OnReadStarted;
         /// 已执行写入次数

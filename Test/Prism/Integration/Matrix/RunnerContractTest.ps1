@@ -124,6 +124,13 @@ function Assert-CurrentMihomoRunnerStaticContract {
             Test-CurrentRunnerContains $Source '--noproxy=' $Entry.Key
         }
         Test-CurrentRunnerContains $Source 'Get-MihomoSelectedProxyChainSnapshot' $Entry.Key
+        Test-CurrentRunnerContains $Source "InvokeInterop.ps1" $Entry.Key
+        Test-CurrentRunnerContains $Source 'Get-FreeInteropPort' $Entry.Key
+        Test-CurrentRunnerContains $Source 'Complete-InteropPortCleanup' $Entry.Key
+        if ($Source -match 'Get-Random' -or
+            $Source -match '(?i)TcpListener\]::new\s*\([^\r\n]*,\s*0') {
+            throw "Current Mihomo runner bypasses the shared cross-process port lease: $($Entry.Key)"
+        }
         if ($Entry.Key -ne 'MihomoQuic.ps1') {
             if ($Source -notmatch '(?i)controllerProxiesApiResponded') {
                 throw "Current Mihomo runner is missing required controller result evidence: $($Entry.Key)"
@@ -191,8 +198,10 @@ function Assert-CurrentMixedRunnerFixtureContract {
         throw 'Mixed runner must slow an exact 64 KiB target response while sampling controller routes.'
     }
     if ($Source -match 'Test-MihomoOwnedUdpPort\s+\$MihomoOwner\s+\$ProxyPort' -or
-        $Source -notmatch 'ConvertFrom-MihomoExcludedPortRanges') {
-        throw 'Mixed runner readiness must match its TCP request path and avoid Windows excluded ports.'
+        $Source -notmatch 'Get-FreeInteropPort' -or
+        $Source -notmatch 'Complete-InteropPortCleanup' -or
+        $Source -match 'Get-Random') {
+        throw 'Mixed runner readiness must match its TCP request path and every port must use the shared cross-process lease.'
     }
     if ($Source -notmatch '(?s)\$BodyBytes\s*=\s*\[byte\[\]\]::new\(0\)\s*if\s*\(Test-Path -LiteralPath \$Entry\.Body\)\s*\{\s*\$BodyBytes\s*=\s*\[System\.IO\.File\]::ReadAllBytes\(\$Entry\.Body\)') {
         throw 'Mixed runner must preserve empty response bodies as an empty byte array so failed cases remain reportable.'
@@ -336,7 +345,7 @@ if ($RunnerKind -eq 'udp') {
         if (-not [bool]$Result.prismNaturalExit -or
             [int]$Result.prismExitCode -ne 0 -or
             -not [bool]$Result.prismDrainRequested -or
-            $Result.prismDrainUri -notmatch '/Operations/Drain\?worker=0&stop_accepting=true&force=false' -or
+            $Result.prismDrainUri -notmatch '/Operations/Drain\?worker=0&force=false' -or
             ($Result.prismDrainStatus -ne 'accepted' -and
              $Result.prismDrainStatus -ne 'completed')) {
             throw "Attempt $($Result.attempt) did not drain and exit naturally."
@@ -486,7 +495,7 @@ foreach ($Result in $Results) {
         $null -eq $Result.prismExitCode -or
         [int]$Result.prismExitCode -ne 0 -or
         -not [bool]$Result.prismDrainRequested -or
-        $Result.prismDrainUri -notmatch '/Operations/Drain\?worker=0&stop_accepting=true&force=false' -or
+        $Result.prismDrainUri -notmatch '/Operations/Drain\?worker=0&force=false' -or
         ($Result.prismDrainStatus -ne 'accepted' -and
          $Result.prismDrainStatus -ne 'completed')) {
         throw "Attempt $($Result.attempt) Prism did not drain and exit naturally with code 0."

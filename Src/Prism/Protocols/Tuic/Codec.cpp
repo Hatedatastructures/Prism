@@ -4,8 +4,11 @@
  */
 #include <Prism/Protocols/Tuic/Codec.hpp>
 
+#include <boost/asio/ip/address_v6.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <span>
@@ -24,10 +27,12 @@ namespace Prism::Tuic
         return {};
     }
 
-    auto Build(const Message &MessageValue) -> std::vector<std::uint8_t>
+    auto Build(const Message& MessageValue) -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
-        Build(MessageValue, Output);
+        const auto Payload = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(MessageValue.payload.data()), MessageValue.payload.size());
+        BuildInto(MessageValue, Payload, Output);
         return Output;
     }
 
@@ -68,7 +73,9 @@ namespace Prism::Tuic
             {
                 return Error::NeedMore;
             }
-            Output.Host.assign(reinterpret_cast<const char *>(Data.data() + Off), 16);
+            boost::asio::ip::address_v6::bytes_type Bytes{};
+            std::copy_n(Data.begin() + static_cast<std::ptrdiff_t>(Off), Bytes.size(), Bytes.begin());
+            Output.Host = boost::asio::ip::address_v6(Bytes).to_string();
             Off += 16;
             break;
         }
@@ -198,7 +205,8 @@ namespace Prism::Tuic
             {
                 return Error::NeedMore;
             }
-            Output.payload.assign(reinterpret_cast<const char *>(Data.data() + Off), Output.Size);
+            const auto* First = Data.data() + Off;
+            Output.payload.assign(First, First + Output.Size);
             Consumed = Off + Output.Size;
             return Error::None;
         }

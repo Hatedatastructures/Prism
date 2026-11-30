@@ -21,6 +21,7 @@
 #include <Prism/Protocols/Shadowtls/Detail/RecordProtector.hpp>
 #include <Prism/Protocols/Shadowtls/Detail/CarrierWire.hpp>
 #include <Prism/Protocols/Shadowtls/Types.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -354,7 +355,8 @@ namespace Prism::Shadowtls::Detail
 
     private:
         /** @brief 按 ShadowTLS 明文语义读取；原生传输结果不经 error_code 重建。 */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer,
+                                       Prism::Transport::IByteStream *Fast = nullptr)
             -> Net::awaitable<Prism::IoResult>
         {
             if (!NextLayer_ || !Handshaken_)
@@ -383,42 +385,165 @@ namespace Prism::Shadowtls::Detail
                     }
                     co_return Prism::IoResult{Count, {}};
                 }
-                if (PendingReadFailure_)
+                // 批量 record 读：一次 ReadSome 吃尽内核积累的密文直接追加进 carry，
+                // 按序逐条解码直交调用方缓冲；残卷以偏移标记留在 carry，仅在需要
+                // 新容量时压实一次。链推进严格按 record 序，多 record 一轮消化。
+                // 与原逐条 erase(begin) 相比消除每条 record 一次的整体 memmove。
+                while (true)
                 {
-                    co_return Prism::IoResult{0, ToFaultFailure(*PendingReadFailure_)};
-                }
+                    const auto CarryData = [&]() -> const std::uint8_t *
+                    { return ReadCarry_.data() + ReadCarryOffset_; };
+                    const auto CarryAvail = [&]() -> std::size_t
+                    { return ReadCarry_.size() - ReadCarryOffset_; };
+                    const auto ConsumeCarry = [&](std::size_t Count)
+                    {
+                        ReadCarryOffset_ += Count;
+                        if (ReadCarryOffset_ == ReadCarry_.size())
+                        {
+                            ReadCarry_.clear();
+                            ReadCarryOffset_ = 0;
+                        }
+                    };
 
-                std::array<std::uint8_t, TlsHdrsize> Header{};
-                auto HeaderResult = co_await Io::ReadExact(
-                    NextLayer_, Header, PendingReadFailure_);
-                if (!HeaderResult)
-                    co_return Prism::IoResult{0, ToFaultFailure(HeaderResult.error())};
-                if (Header[0] == 0x15)
-                    co_return Prism::IoResult{0, {Prism::Fault::Code::Eof}};
-                const auto Length = (static_cast<std::size_t>(Header[3]) << 8) | Header[4];
-                if (Length != 0U && PendingReadFailure_)
-                {
-                    co_return Prism::IoResult{0, ToFaultFailure(*PendingReadFailure_)};
+                    // 先吃 carry 里的完整 record。
+                    while (CarryAvail() >= TlsHdrsize + HmacSize)
+                    {
+                        const auto *WireBytes = CarryData();
+                        if (WireBytes[0] == 0x15)
+                            co_return Prism::IoResult{0, {Prism::Fault::Code::Eof}};
+                        const auto Length =
+                            (static_cast<std::size_t>(WireBytes[3]) << 8) | WireBytes[4];
+                        if (Length < HmacSize || Length > HmacSize + MaxTlsPlaintext)
+                            co_return Prism::IoResult{0,
+                                ToFaultFailure(FailureFromError(Error::BadLength, TlsHdrsize))};
+                        const auto Total = TlsHdrsize + Length;
+                        if (CarryAvail() < Total)
+                            break;
+                        const auto RecordView = std::span<const std::uint8_t>(WireBytes, Total);
+                        const auto PayloadBytes = Length - HmacSize;
+                        if (PayloadBytes <= Buffer.size())
+                        {
+                            const auto Decoded = ReadProtector_->DecodeInto(RecordView,
+                                std::span<std::uint8_t>(
+                                    reinterpret_cast<std::uint8_t *>(Buffer.data()), Buffer.size()));
+                            if (Decoded.first != Error::None)
+                                co_return Prism::IoResult{0,
+                                    ToFaultFailure(FailureFromError(Decoded.first, Total))};
+                            ConsumeCarry(Total);
+                            // 多 record 摊薄：调用方缓冲还有余量且 carry 还有完整 record 时
+                            // 继续解码填充，单次 ReadPartial 调用级开销按 record 摊薄。
+                            std::size_t Filled = Decoded.second;
+                            while (Filled < Buffer.size() &&
+                                   CarryAvail() >= TlsHdrsize + HmacSize)
+                            {
+                                const auto *More = CarryData();
+                                if (More[0] == 0x15)
+                                {
+                                    // EOF 记录不并入：交给下一轮处理保持终态语义。
+                                    break;
+                                }
+                                const auto MoreLength =
+                                    (static_cast<std::size_t>(More[3]) << 8) | More[4];
+                                if (MoreLength < HmacSize || MoreLength > HmacSize + MaxTlsPlaintext)
+                                    break;
+                                const auto MoreTotal = TlsHdrsize + MoreLength;
+                                const auto MorePayload = MoreLength - HmacSize;
+                                if (CarryAvail() < MoreTotal ||
+                                    MorePayload > Buffer.size() - Filled)
+                                    break;
+                                const auto MoreDecoded = ReadProtector_->DecodeInto(
+                                    std::span<const std::uint8_t>(More, MoreTotal),
+                                    std::span<std::uint8_t>(
+                                        reinterpret_cast<std::uint8_t *>(Buffer.data()) + Filled,
+                                        Buffer.size() - Filled));
+                                if (MoreDecoded.first != Error::None)
+                                    co_return Prism::IoResult{Filled,
+                                        ToFaultFailure(FailureFromError(MoreDecoded.first, MoreTotal))};
+                                ConsumeCarry(MoreTotal);
+                                Filled += MoreDecoded.second;
+                            }
+                            if (Filled == 0U)
+                                continue;
+                            co_return Prism::IoResult{Filled, {}};
+                        }
+                        // 调用方缓冲放不下整条 record：解码进分段暂存，本轮按段交付。
+                        ReadScratchPayload_.resize(PayloadBytes);
+                        const auto Decoded = ReadProtector_->DecodeInto(RecordView,
+                            std::span<std::uint8_t>(ReadScratchPayload_));
+                        if (Decoded.first != Error::None)
+                            co_return Prism::IoResult{0,
+                                ToFaultFailure(FailureFromError(Decoded.first, Total))};
+                        ConsumeCarry(Total);
+                        PendingReadPayload_ = std::move(ReadScratchPayload_);
+                        break;
+                    }
+                    if (PendingReadOffset_ < PendingReadPayload_.size())
+                        break;
+                    if (PendingReadFailure_)
+                        co_return Prism::IoResult{0, ToFaultFailure(*PendingReadFailure_)};
+                    if (CarryAvail() != 0U && CarryAvail() < TlsHdrsize + HmacSize &&
+                        CarryData()[0] == 0x15)
+                        co_return Prism::IoResult{0, {Prism::Fault::Code::Eof}};
+
+                    // carry 不足以解出完整 record：压实后追加读取，容量按四张最大 record。
+                    constexpr std::size_t BatchCapacity = 4U * (TlsHdrsize + HmacSize + MaxTlsPlaintext);
+                    if (ReadCarryOffset_ != 0U)
+                    {
+                        const auto Remaining = CarryAvail();
+                        std::memmove(ReadCarry_.data(), CarryData(), Remaining);
+                        ReadCarry_.resize(Remaining);
+                        ReadCarryOffset_ = 0;
+                    }
+                    const auto Room = BatchCapacity - ReadCarry_.size();
+                    if (Room == 0U)
+                    {
+                        // 极端畸形输入防护：carry 满仍无完整帧，按协议错误终止。
+                        co_return Prism::IoResult{0,
+                            ToFaultFailure(FailureFromError(Error::BadLength, ReadCarry_.size()))};
+                    }
+                    const auto WriteBase = ReadCarry_.size();
+                    ReadCarry_.resize(WriteBase + Room);
+                    const auto SocketView =
+                        std::span<std::byte>(reinterpret_cast<std::byte *>(ReadCarry_.data() + WriteBase), Room);
+                    // 借用期内的叶子读与 Transmission 前门结果同构；awaitable 拥有型临时量
+                    // 若用条件运算符跨悬挂点生命周期不清晰，这里显式分路。
+                    IoResult Chunk;
+                    if (Fast)
+                    {
+                        Chunk = co_await Fast->ReadSome(SocketView);
+                    }
+                    else
+                    {
+                        Chunk = co_await NextLayer_->ReadSome(SocketView);
+                    }
+                    if (Chunk.Bytes > Room)
+                    {
+                        ReadCarry_.resize(WriteBase);
+                        PendingReadFailure_ = FailureFromFault({Prism::Fault::Code::InvalidArgument});
+                        co_return Prism::IoResult{0, ToFaultFailure(*PendingReadFailure_)};
+                    }
+                    if (Chunk.Bytes != Room)
+                    {
+                        ReadCarry_.resize(WriteBase + Chunk.Bytes);
+                    }
+                    if (Chunk.Failure.Failed())
+                    {
+                        PendingReadFailure_ = FailureFromFault(Chunk.Failure);
+                        continue;
+                    }
+                    if (Chunk.Bytes == 0)
+                    {
+                        if (ReadCarry_.empty())
+                            co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
+                        continue;
+                    }
                 }
-                if (Length < HmacSize || Length > HmacSize + MaxTlsPlaintext)
-                    co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(Error::BadLength, TlsHdrsize))};
-                std::vector<std::uint8_t> Record(TlsHdrsize + Length);
-                std::copy(Header.begin(), Header.end(), Record.begin());
-                auto PayloadRead = co_await Io::ReadExact(
-                    NextLayer_, std::span<std::uint8_t>(Record).subspan(TlsHdrsize),
-                    PendingReadFailure_);
-                if (!PayloadRead)
-                    co_return Prism::IoResult{0, ToFaultFailure(PayloadRead.error())};
-                std::vector<std::uint8_t> Payload;
-                const auto Err = ReadProtector_->Decode(Record, Payload);
-                if (Err != Error::None)
-                    co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(Err, Record.size()))};
-                PendingReadPayload_ = std::move(Payload);
             }
         }
 
         /** @brief 按 ShadowTLS 明文语义写入；原生传输结果不经 error_code 重建。 */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer,
+                                        Prism::Transport::IByteStream *Fast = nullptr)
             -> Net::awaitable<Prism::IoResult>
         {
             if (!NextLayer_ || !Handshaken_)
@@ -427,14 +552,48 @@ namespace Prism::Shadowtls::Detail
             if (!WriteProtector_)
                 co_return co_await NextLayer_->WriteSome(Buffer);
             const auto Count = (std::min)(Buffer.size(), MaxTlsPlaintext);
-            std::vector<std::uint8_t> Payload(Count);
-            std::memcpy(Payload.data(), Buffer.data(), Count);
-            std::vector<std::uint8_t> Record;
-            const auto EncodeError = WriteProtector_->Encode(Payload, Record);
-            if (EncodeError != Error::None)
-                co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(EncodeError))};
-            auto Sent = co_await Io::SendBytes(NextLayer_, Record);
-            if (!Sent) co_return Prism::IoResult{0, ToFaultFailure(Sent.error())};
+            // 编码直接进复用 scratch：消除 payload 复制与 record vector 逐帧分配；
+            // HMAC 链推进与 XOR 语义由 EncodeInto 保持与原路径一致。
+            if (WriteScratch_.size() < TlsHdrsize + HmacSize + Count)
+                WriteScratch_.resize(TlsHdrsize + HmacSize + Count);
+            const auto Encoded = WriteProtector_->EncodeInto(
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(Buffer.data()), Count),
+                WriteScratch_);
+            if (Encoded.first != Error::None)
+                co_return Prism::IoResult{0, ToFaultFailure(FailureFromError(Encoded.first))};
+            if (!Fast)
+            {
+                auto Sent = co_await Io::SendBytes(NextLayer_,
+                    std::span<const std::uint8_t>(WriteScratch_.data(), Encoded.second));
+                if (!Sent) co_return Prism::IoResult{0, ToFaultFailure(Sent.error())};
+                co_return Prism::IoResult{Count, {}};
+            }
+            // 叶子借用路径：write-all 语义与前门 WriteAllIo 一致，
+            // WouldBlock/EOF 收敛为 IoError、其余失败保留原生 cause。
+            std::size_t Written = 0;
+            while (Written < Encoded.second)
+            {
+                const auto Piece = co_await Fast->WriteSome(
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte *>(WriteScratch_.data()) + Written,
+                        Encoded.second - Written));
+                Written += Piece.Bytes;
+                if (Piece.Failure.Failed())
+                {
+                    Failure Cause;
+                    if (Piece.Failure.Code == Prism::Fault::Code::WouldBlock)
+                        Cause = {Prism::Fault::Code::IoError, {}, Written};
+                    else
+                        Cause = FailureFromFault(Piece.Failure, Written);
+                    co_return Prism::IoResult{0, ToFaultFailure(Cause)};
+                }
+                if (Piece.Bytes == 0)
+                {
+                    co_return Prism::IoResult{0,
+                        ToFaultFailure(Failure{Prism::Fault::Code::IoError, {}, Written})};
+                }
+            }
             co_return Prism::IoResult{Count, {}};
         }
 
@@ -520,6 +679,77 @@ namespace Prism::Shadowtls::Detail
         }
 
         /**
+         * @brief 稳态 relay 直通流；读写绕过 Transmission 前门直接调用编解码协程。
+         * @details 与 WS 快车道同构：前门 Begin/Invocation/Ready/TrackedCompletion 的
+         *          post+预约+跟踪对每 16 KiB 操作重复付费，是 ShadowTLS 相对明文 relay
+         *          的主要边际成本。所有权：流持有 Conn 共享指针；relay 在两方向泵与
+         *          实际 I/O drain 后销毁流，语义与 IByteStream 契约一致。
+         *          取消仍由协程 cancellation slot 沿原路径交付，record 认证、链推进、
+         *          半关闭与终态语义与 StartRead/StartWrite 完全相同。
+         */
+        class ShadowRelayByteStream final : public Prism::Transport::IByteStream
+        {
+        public:
+            explicit ShadowRelayByteStream(std::shared_ptr<Conn> Owner) noexcept
+                : Owner_(std::move(Owner))
+            {
+            }
+
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_return co_await Owner_->ReadPartial(Buffer, Owner_->RelayInner());
+            }
+
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_return co_await Owner_->WritePartial(Buffer, Owner_->RelayInner());
+            }
+
+            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+            {
+                co_return co_await Owner_->WriteShutdown();
+            }
+
+            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            {
+                return Owner_->Executor();
+            }
+
+        private:
+            std::shared_ptr<Conn> Owner_;
+        };
+
+        /** @brief 仅在稳态（握手完成且双向 record 保护已启用）提供 relay 直通流。 */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
+        {
+            try
+            {
+                if (!Handshaken_ || !WriteProtector_ || !ReadProtector_)
+                {
+                    return {};
+                }
+                // 递归借用叶子 socket 级数据面（唯一借用，缓存于 Conn 供双向流共享）；
+                // 借不到或执行域不一致时保留空值，读写自动回退 Transmission 前门。
+                if (!RelayInner_)
+                {
+                    RelayInner_ = NextLayer_->AcquireRelayStream();
+                    if (RelayInner_ && RelayInner_->Executor() != Executor())
+                    {
+                        RelayInner_.reset();
+                    }
+                }
+                auto Owner = std::static_pointer_cast<Conn>(Transmission::shared_from_this());
+                return std::make_unique<ShadowRelayByteStream>(std::move(Owner));
+            }
+            catch (...)
+            {
+                return {};
+            }
+        }
+
+        /**
          * @brief 获取底层传输（装饰器链导航）
          */
         [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
@@ -552,8 +782,15 @@ namespace Prism::Shadowtls::Detail
             return Upstream->Executor();
         }
 
+        /** @brief 已缓存的叶子 relay 数据面借用；无借用时返回 nullptr 走前门。 */
+        [[nodiscard]] auto RelayInner() noexcept -> Prism::Transport::IByteStream *
+        {
+            return RelayInner_.get();
+        }
+
         SharedTransmission NextLayer_;      ///< 底层传输（独占所有权）
         std::string Password_;                ///< 认证密码
+        std::unique_ptr<Prism::Transport::IByteStream> RelayInner_; ///< relay 借用的叶子 socket 数据面（唯一借用）
         Memory Mem_;                          ///< 会话内存策略（Arena，热路径零释放分配）
         /// 服务端随机数（握手后，Arena 分配）
         typename Memory::template Buffer<std::uint8_t> ServerRandom_{Mem_.Arena()};
@@ -562,6 +799,11 @@ namespace Prism::Shadowtls::Detail
         std::optional<RecordProtector> WriteProtector_;
         std::optional<RecordProtector> ReadProtector_;
         std::vector<std::uint8_t> PendingReadPayload_;
+        /// 复用的 record 收/发 scratch：避免逐帧分配；容量按首个最大帧建立后保持。
+        std::vector<std::uint8_t> ReadCarry_;
+        std::size_t ReadCarryOffset_{0};
+        std::vector<std::uint8_t> ReadScratchPayload_;
+        std::vector<std::uint8_t> WriteScratch_;
         std::size_t PendingReadOffset_{0};
         std::optional<Failure> PendingReadFailure_;
     };

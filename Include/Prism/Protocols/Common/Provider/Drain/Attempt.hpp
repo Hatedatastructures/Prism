@@ -30,23 +30,69 @@ namespace Prism::Protocols::Detail
         Prism::Fault::Failure Error{};
     };
 
+    /** @brief 一次 provider drain attempt 的可发布结果。 */
+    enum class ProviderDrainState : std::uint8_t
+    {
+        Retired,
+        Retryable,
+        Failed,
+    };
+
+    /** @brief 把物理退休、可重试未完成与持久失败分开交付给所有 waiter。 */
+    struct ProviderDrainOutcome final
+    {
+        ProviderDrainState State{ProviderDrainState::Retryable};
+        Prism::Fault::Failure Cause{};
+
+        [[nodiscard]] static auto Retired() noexcept -> ProviderDrainOutcome
+        {
+            return {ProviderDrainState::Retired, {}};
+        }
+
+        [[nodiscard]] static auto Retryable(Prism::Fault::Failure Value) noexcept -> ProviderDrainOutcome
+        {
+            return {ProviderDrainState::Retryable, Value};
+        }
+
+        [[nodiscard]] static auto Failed(Prism::Fault::Failure Value) noexcept -> ProviderDrainOutcome
+        {
+            return {ProviderDrainState::Failed, Value};
+        }
+    };
+
+    /** @brief 判断 lifecycle attempt 结果是否只能重试，不能写入持久首因。 */
+    [[nodiscard]] auto IsRetryableProviderDrainFailure(Prism::Fault::Failure Failure) noexcept -> bool;
+
+    /**
+     * @brief 把一次 attempt 错误与独立物理回执归一成 owner/joiner 共用的结果。
+     * @details 已物理退休时，Canceled 与 WouldBlock 只表示本轮未完成，不得覆盖退休事实；
+     *          Blocked 在提交通道可用时同样可重试，在提交通道失去后才是持久失败。
+     *          其他错误始终保留为首因。
+     */
+    [[nodiscard]] auto ClassifyProviderDrainAttempt(Prism::Fault::Failure AttemptFailure,
+        bool PhysicallyRetired, bool DispatchUnavailable) noexcept -> ProviderDrainOutcome;
+
+    /** @brief 将内部三分结果转换为现有 provider retirement 的公开 expected 合同。 */
+    [[nodiscard]] auto ProviderRetirementResultOf(const ProviderDrainOutcome& Outcome) noexcept
+        -> std::expected<void, Prism::Fault::Failure>;
+
     /** @brief 可重试取消不能遮蔽同轮出现的真实 drain 故障。 */
-    auto PreserveProviderDrainFailure(
-        Prism::Fault::Failure& Primary,
+    auto PreserveProviderDrainFailure(Prism::Fault::Failure& Primary,
         const Prism::Fault::Failure& Secondary) noexcept -> void;
 
-    [[nodiscard]] auto ProviderDrainAwaitFailure(
-        const std::exception_ptr& Exception) noexcept -> Prism::Fault::Failure;
+    [[nodiscard]] auto ProviderDrainAwaitFailure(const std::exception_ptr& Exception) noexcept
+        -> Prism::Fault::Failure;
 
     /** @brief 单个 ticket drain attempt 的一次性多 waiter 完成信号。 */
-    class ProviderSessionDrainAttempt final
-        : public std::enable_shared_from_this<ProviderSessionDrainAttempt>
+    class ProviderSessionDrainAttempt final : public std::enable_shared_from_this<ProviderSessionDrainAttempt>
     {
         using Signal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
 
         struct Waiter final
         {
-            explicit Waiter(Net::any_io_executor Executor) : Events(std::move(Executor), 1U) {}
+            explicit Waiter(Net::any_io_executor Executor) : Events(std::move(Executor), 1U)
+            {
+            }
             Signal Events;
         };
 
@@ -57,7 +103,7 @@ namespace Prism::Protocols::Detail
         };
 
     public:
-        using Result = std::expected<void, Prism::Fault::Failure>;
+        using Result = ProviderDrainOutcome;
 
         ProviderSessionDrainAttempt();
 
@@ -82,15 +128,14 @@ namespace Prism::Protocols::Detail
         auto RegisterWaiter(const std::shared_ptr<Waiter>& Value) -> bool;
 
         /** @brief waiter 先登记，再观察同一原子 registry 的封口状态。 */
-        [[nodiscard]] static auto WaitPinned(
-            std::shared_ptr<ProviderSessionDrainAttempt> Self) -> Net::awaitable<Result>;
+        [[nodiscard]] static auto WaitPinned(std::shared_ptr<ProviderSessionDrainAttempt> Self)
+            -> Net::awaitable<Result>;
 
         static auto Notify(const std::shared_ptr<Waiter>& Value) noexcept -> void;
 
         std::shared_ptr<WaiterNode> ClosedSentinel_;
         std::atomic<std::shared_ptr<WaiterNode>> Waiters_;
-        Result Result_{std::unexpected(
-            Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
+        Result Result_{Result::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
         std::atomic<bool> Publishing_{false};
     };
 
@@ -101,24 +146,29 @@ namespace Prism::Protocols::Detail
         class DrainTurn final
         {
         public:
-            DrainTurn(std::shared_ptr<ProviderSessionDrainAttempt> Value,
-                const bool Owner, ProviderSessionDrainAttempt::Result ResultValue) noexcept;
+            DrainTurn(std::shared_ptr<ProviderSessionDrainAttempt> Value, const bool Owner,
+                ProviderSessionDrainAttempt::Result ResultValue) noexcept;
             DrainTurn(const DrainTurn&) = delete;
             auto operator=(const DrainTurn&) -> DrainTurn& = delete;
             DrainTurn(DrainTurn&& Other) noexcept;
             auto operator=(DrainTurn&&) noexcept -> DrainTurn& = delete;
             ~DrainTurn() noexcept;
 
-            [[nodiscard]] auto IsOwner() const noexcept -> bool { return Owner_; }
+            [[nodiscard]] auto IsOwner() const noexcept -> bool
+            {
+                return Owner_;
+            }
             [[nodiscard]] auto Outcome() const -> ProviderSessionDrainAttempt::Result
-            { return Result_; }
+            {
+                return Result_;
+            }
             auto SetResult(ProviderSessionDrainAttempt::Result Value) noexcept -> void;
 
         private:
             auto Publish() noexcept -> void;
 
             std::shared_ptr<ProviderSessionDrainAttempt> Value_;
-            ProviderSessionDrainAttempt::Result Result_{std::unexpected(
+            ProviderSessionDrainAttempt::Result Result_{ProviderSessionDrainAttempt::Result::Retryable(
                 Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
             bool Owner_{false};
         };
@@ -132,8 +182,7 @@ namespace Prism::Protocols::Detail
         auto SignalMuxRootRetirement() noexcept -> bool;
 
         /** @brief drain 单飞；竞争者等待当前回执后再由调用者检查票据结果。 */
-        [[nodiscard]] auto Acquire() -> Net::awaitable<
-            std::expected<DrainTurn, Prism::Fault::Failure>>;
+        [[nodiscard]] auto Acquire() -> Net::awaitable<std::expected<DrainTurn, Prism::Fault::Failure>>;
 
     private:
         inline static constexpr std::uint8_t OwnerCloseBit{0x01U};
@@ -145,4 +194,4 @@ namespace Prism::Protocols::Detail
         std::atomic<std::uint8_t> RetirementSignals_{0U};
         std::atomic<std::shared_ptr<ProviderSessionDrainAttempt>> Current_;
     };
-}
+} // namespace Prism::Protocols::Detail

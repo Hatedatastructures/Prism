@@ -4,14 +4,22 @@
 #include <Prism/Composition/Recognition/CandidateFactory.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <Prism/Protocols/Vmess/ChunkCodec.hpp>
 #include <Prism/Protocols/Vless/IngressFactory.hpp>
 #include <Prism/Protocols/Vmess/IngressFactory.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Transport/ActivityGroupFactory.hpp>
+#include <Prism/Transport/Replay.hpp>
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <TestSupport/Fixtures/RecognitionWire.hpp>
 
+#include <array>
+#include <chrono>
+#include <cstdint>
 #include <expected>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -76,7 +84,7 @@ namespace
             std::error_code Error;
             if (Mode_ == Reject::Ambiguous || Mode_ == Reject::Success || Mode_ == Reject::DelegateFailure)
             {
-                const std::string Wire = "CONNECT guard.test:443 HTTP/1.1\r\n\r\n";
+                const std::string Wire = "CONNECT guard.test:443 HTTP/1.1\r\nHost: guard.test:443\r\n\r\n";
                 const auto Write = co_await Client_->WriteExact(std::as_bytes(std::span(Wire)));
                 Error = Prism::Fault::ToNative(Write.Failure);
             }
@@ -100,7 +108,12 @@ namespace
                 Prism::Contract::StreamAcceptInput{Observer_, {}, std::move(Bytes)});
             if (Mode_ == Reject::Success)
             {
-                if (!Result) { ADD_FAILURE() << "HTTP delegate rejected the literal request"; co_return; }
+                if (!Result)
+                {
+                    ADD_FAILURE() << "HTTP delegate rejected the literal request with Fault code "
+                                  << static_cast<int>(Result.error().Code);
+                    co_return;
+                }
                 EXPECT_EQ(Result->Target.Host, *Prism::Network::ParseHost("guard.test"));
                 EXPECT_TRUE(Observer_->IsOpen());
                 EXPECT_EQ(Observer_->Closes, 0);
@@ -198,6 +211,206 @@ namespace
         co_return std::move(Accepted);
     }
 
+    /** @brief 检查成功 transport 的可见装饰链是否包含候选 Replay 层。 */
+    [[nodiscard]] auto ContainsReplayLayer(Prism::SharedTransmission Transport) noexcept -> bool
+    {
+        for (auto* Layer = Transport.get(); Layer; Layer = Layer->NextLayer())
+        {
+            if (dynamic_cast<Prism::Transport::ReplayTransmission*>(Layer))
+                return true;
+        }
+        return false;
+    }
+
+    /** @brief 用真实 MemoryStream 请求把一个单 UUID VMess 请求发布到 provider 数据面。 */
+    auto AcceptVmessOnce(const std::shared_ptr<Prism::Vmess::IngressFactory>& Factory, Net::io_context& Io,
+        const std::array<std::uint8_t, 16>& Uuid) -> Net::awaitable<Prism::Contract::AcceptOutcome>
+    {
+        auto [ClientValue, ServerValue] = Prism::MakeMemoryPair(Io.get_executor());
+        auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientValue));
+        auto Inbound = std::make_shared<Prism::MemoryStream>(std::move(ServerValue));
+        const auto Wire = Prism::Testing::RecognitionWire::MakeVmess(Uuid);
+        const auto Written = co_await Client->WriteExact(std::as_bytes(std::span(Wire)));
+        EXPECT_TRUE(Written.Failure.Succeeded());
+        EXPECT_EQ(Written.Bytes, Wire.size());
+        (void)co_await Client->WriteShutdown();
+        auto Bytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{64U * 1024U, 64U});
+        auto Accepted = co_await Factory->Accept(
+            Prism::Contract::StreamAcceptInput{Inbound, {}, std::move(Bytes), Factory->GenerationUseState()});
+        if (!Accepted)
+        {
+            (void)Client->Close();
+            co_return std::move(Accepted);
+        }
+        auto Transport = Accepted->Transport();
+        EXPECT_TRUE(Transport);
+        EXPECT_EQ(Accepted->Target.Host, *Prism::Network::ParseHost("example.com"));
+        if (Transport)
+        {
+            const auto Activity = Transport->Activity();
+            EXPECT_TRUE(Transport->Close());
+            EXPECT_TRUE(co_await Activity->Drain());
+        }
+        (void)Client->Close();
+        co_return std::move(Accepted);
+    }
+
+    struct VmessAccountStore final
+    {
+        std::shared_ptr<Prism::Account::AccountStore> Store;
+        std::vector<Prism::AccountId> Ids;
+    };
+
+    auto AddVmessAccount(VmessAccountStore& Value, Prism::AccountId Id,
+        const std::array<std::uint8_t, 16>& Uuid) -> void
+    {
+        Prism::Account::UuidBytes Bytes{};
+        for (std::size_t Index = 0; Index < Bytes.size(); ++Index)
+            Bytes[Index] = static_cast<std::byte>(Uuid[Index]);
+        std::vector<Prism::Account::CredentialMaterial> Materials;
+        const auto Suffix = std::to_string(Id.Value());
+        Materials.push_back({Prism::Account::CredentialScope{1U}, "vmess-" + Suffix,
+            Prism::Account::Credential::Uuid(Bytes)});
+        auto Owned = std::make_shared<const Prism::Account::AccountMaterials>(
+            Prism::Account::AccountMaterials::CreateRequest{Id, "VMess " + Suffix, std::move(Materials)});
+        auto Prepared = Value.Store->PrepareUpsert(
+            Prism::Account::AccountDefinition{std::move(Owned), {.Quota = {.MaxConnections = 1}}});
+        if (!Prepared || !Value.Store->Commit(*Prepared))
+            throw std::runtime_error("VMess multi-account fixture commit failed");
+        Value.Ids.push_back(Id);
+    }
+
+    auto MakeMultiVmessAccounts(std::initializer_list<std::array<std::uint8_t, 16>> Uuids)
+        -> std::shared_ptr<Prism::Testing::ProtocolIngressAccounts>
+    {
+        auto Accounts = std::make_shared<Prism::Testing::ProtocolIngressAccounts>();
+        Accounts->Store = std::make_shared<Prism::Account::AccountStore>();
+        Accounts->Generation = Prism::Testing::ProviderPin();
+        Accounts->GenerationUseState = Prism::Testing::MakeProtocolIngressUseState();
+        Accounts->Publication = std::make_shared<Prism::Runtime::GenerationPublication>();
+        VmessAccountStore Store{Accounts->Store, {}};
+        std::uint64_t NextId = 801U;
+        for (const auto& Uuid : Uuids)
+        {
+            AddVmessAccount(Store, Prism::AccountId{NextId++}, Uuid);
+        }
+        auto View = Accounts->Store->CompileScope(Prism::Account::CredentialScope{1U});
+        if (!View)
+            throw std::runtime_error("VMess multi-account scope failed");
+        Accounts->Credentials = std::move(*View);
+        auto Prepared = Accounts->Publication->Prepare({}, Accounts->Generation, Store.Ids);
+        if (!Prepared || !Accounts->Publication->Publish(*Prepared))
+            throw std::runtime_error("VMess multi-account publication failed");
+        if (!Accounts->Store->RuntimeRegistry()->AttachAdmissionAuthority(Accounts->Publication))
+            throw std::runtime_error("VMess multi-account authority failed");
+        Accounts->Authenticator = std::make_shared<Prism::Testing::ProviderAuthenticator>(Accounts->Store,
+            Accounts->Credentials, Accounts->Publication);
+        return Accounts;
+    }
+
+    /** @brief 生成一个认证头后紧接单个数据块的 VMess 输入，验证底层预读不会丢失。 */
+    auto MakeCoalescedVmessWire(const std::array<std::uint8_t, 16>& Uuid, std::string_view Payload)
+        -> std::vector<std::byte>
+    {
+        Prism::Vmess::Message Message;
+        Message.Cmd = Prism::Vmess::CmdTcp;
+        Message.Option = static_cast<std::uint8_t>(Prism::Vmess::Option::AuthenticatedLength);
+        Message.dst.Type = Prism::Vmess::AddressType::Domain;
+        Message.dst.Host = "example.com";
+        Message.dst.Port = 443;
+        for (std::size_t Index = 0; Index < Message.RequestNonce.size(); ++Index)
+        {
+            Message.RequestNonce[Index] = static_cast<std::uint8_t>(Index + 1);
+            Message.RequestKey[Index] = static_cast<std::uint8_t>(0xA0 + Index);
+        }
+        Message.RespHeader = 0x42;
+        Prism::Vmess::Serializer Serializer(Uuid);
+        Serializer.Reset(Message,
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                    .count()));
+        std::array<std::uint8_t, 1024> Header{};
+        std::error_code Error;
+        const auto HeaderSize = Serializer.Get(Net::buffer(Header.data(), Header.size()), Error);
+        if (Error || HeaderSize == 0)
+            throw std::runtime_error("VMess coalesced header serialization failed");
+        auto Wire = Prism::Testing::RecognitionWire::Bytes(
+            std::vector<std::uint8_t>(Header.begin(), Header.begin() + HeaderSize));
+        std::vector<std::uint8_t> Plain(Payload.begin(), Payload.end());
+        std::vector<std::uint8_t> Sealed(Plain.size() + Prism::Vmess::ChunkEncryptor::Overhead);
+        Prism::Vmess::ChunkEncryptor Encryptor(Message.RequestKey, Message.RequestNonce, Message.Option);
+        const auto SealedSize = Encryptor.Seal(Plain, Sealed);
+        if (SealedSize == 0)
+            throw std::runtime_error("VMess coalesced chunk encryption failed");
+        Wire.insert(Wire.end(), reinterpret_cast<const std::byte*>(Sealed.data()),
+            reinterpret_cast<const std::byte*>(Sealed.data() + SealedSize));
+        return Wire;
+    }
+
+    struct VmessCoalescedRequest final
+    {
+        std::array<std::uint8_t, 16> Uuid;
+        std::string_view Payload;
+    };
+
+    /** @brief 认证头和 payload 同批到达时仍必须交付完整 payload。 */
+    auto AcceptVmessCoalescedOnce(const std::shared_ptr<Prism::Vmess::IngressFactory>& Factory,
+        Net::io_context& Io, VmessCoalescedRequest Request) -> Net::awaitable<bool>
+    {
+        auto [ClientValue, ServerValue] = Prism::MakeMemoryPair(Io.get_executor());
+        auto Client = std::make_shared<Prism::MemoryStream>(std::move(ClientValue));
+        auto Inbound = std::make_shared<Prism::MemoryStream>(std::move(ServerValue));
+        const auto Wire = MakeCoalescedVmessWire(Request.Uuid, Request.Payload);
+        const auto Written = co_await Client->WriteExact(Wire);
+        EXPECT_TRUE(Written.Failure.Succeeded());
+        EXPECT_EQ(Written.Bytes, Wire.size());
+        auto Bytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{64U * 1024U, 64U});
+        auto Accepted = co_await Factory->Accept(
+            Prism::Contract::StreamAcceptInput{Inbound, {}, std::move(Bytes), Factory->GenerationUseState()});
+        EXPECT_TRUE(Accepted);
+        if (!Accepted)
+        {
+            (void)Client->Close();
+            co_return false;
+        }
+        auto Transport = Accepted->Transport();
+        std::array<std::byte, 4096> Buffer{};
+        std::size_t Offset = 0;
+        while (Transport && Offset < Request.Payload.size())
+        {
+            const auto Read = co_await Transport->ReadSome(
+                std::span<std::byte>(Buffer).subspan(Offset, Request.Payload.size() - Offset));
+            if (Read.Failure.Failed() || Read.Bytes == 0)
+                break;
+            Offset += Read.Bytes;
+        }
+        EXPECT_EQ(Offset, Request.Payload.size());
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(Buffer.data()), Offset), Request.Payload);
+        if (Transport)
+        {
+            const auto Activity = Transport->Activity();
+            EXPECT_TRUE(Transport->Close());
+            EXPECT_TRUE(co_await Activity->Drain());
+        }
+        (void)Client->Close();
+        co_return Offset == Request.Payload.size();
+    }
+
+    auto RejectVmessOnce(const std::shared_ptr<Prism::Vmess::IngressFactory>& Factory, Net::io_context& Io,
+        std::array<std::uint8_t, 16> Uuid) -> Net::awaitable<void>
+    {
+        Uuid[0] ^= 0xFFU;
+        auto Rejected = co_await AcceptVmessOnce(Factory, Io, Uuid);
+        EXPECT_FALSE(Rejected);
+        if (!Rejected)
+            EXPECT_EQ(Rejected.error().Code, Prism::Fault::Code::AuthFailed);
+        Factory->Close();
+        EXPECT_TRUE(co_await Factory->Drain());
+        EXPECT_TRUE(Factory->IsRetired());
+    }
+
     /** @brief 错误 UUID 不污染后续成功接入或 binding 的真实物理退休。 */
     class VlessAuthenticationLifecycleScenario final
     {
@@ -254,4 +467,59 @@ namespace
         VlessAuthenticationLifecycleScenario Scenario;
         Prism::Testing::RunCoro(Scenario.Io, [&Scenario]() { return Scenario.Run(); });
     }
-}
+
+    TEST(CanonicalFactory, SingleCredentialVmessRejectsWrongUuid)
+    {
+        Net::io_context Io;
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(82);
+        const auto UseState = Prism::Testing::MakeProtocolIngressUseState();
+        auto Factory = Prism::Testing::MakeVmessIngress(Prism::Vmess::ServerConfig{Uuid},
+            Prism::Testing::VmessIngressResources{{}, {}, {}, UseState, Io.get_executor()},
+            Prism::Vmess::IngressRoute{});
+        Prism::Testing::RunCoro(Io,
+            [&]() -> Net::awaitable<void> { return RejectVmessOnce(Factory, Io, Uuid); });
+    }
+
+    TEST(CanonicalFactory, MultiCredentialVmessRetainsReplayAndSelectsSecond)
+    {
+        Net::io_context Io;
+        const auto First = Prism::Testing::RecognitionWire::MakeUuid(91);
+        const auto Second = Prism::Testing::RecognitionWire::MakeUuid(101);
+        auto Accounts = MakeMultiVmessAccounts({First, Second});
+        auto Factory = Prism::Testing::MakeVmessIngress(Prism::Vmess::ServerConfig{Second},
+            Prism::Testing::VmessIngressResources{{}, Accounts->Credentials, {}, Accounts->GenerationUseState,
+                Io.get_executor(), Accounts},
+            Prism::Vmess::IngressRoute{});
+        Prism::Testing::RunCoro(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                auto Accepted = co_await AcceptVmessOnce(Factory, Io, Second);
+                EXPECT_TRUE(Accepted);
+                if (Accepted)
+                    EXPECT_TRUE(ContainsReplayLayer(Accepted->Transport()));
+                Factory->Close();
+                EXPECT_TRUE(co_await Factory->Drain());
+                EXPECT_TRUE(Factory->IsRetired());
+            });
+    }
+
+    TEST(CanonicalFactory, SingleCredentialVmessPreservesCoalescedPayload)
+    {
+        Net::io_context Io;
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(111);
+        const auto UseState = Prism::Testing::MakeProtocolIngressUseState();
+        auto Factory = Prism::Testing::MakeVmessIngress(Prism::Vmess::ServerConfig{Uuid},
+            Prism::Testing::VmessIngressResources{{}, {}, {}, UseState, Io.get_executor()},
+            Prism::Vmess::IngressRoute{});
+        constexpr std::string_view Payload = "coalesced vmess payload";
+        Prism::Testing::RunCoro(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                EXPECT_TRUE(
+                    co_await AcceptVmessCoalescedOnce(Factory, Io, VmessCoalescedRequest{Uuid, Payload}));
+                Factory->Close();
+                EXPECT_TRUE(co_await Factory->Drain());
+                EXPECT_TRUE(Factory->IsRetired());
+            });
+    }
+} // namespace

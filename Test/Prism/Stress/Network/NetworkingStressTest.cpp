@@ -8,6 +8,7 @@
  * @note smoke 参数（短时）；完整长跑在 CI/手动扩展轮次
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <gtest/gtest.h>
 
 #include <boost/asio/co_spawn.hpp>
@@ -34,7 +35,6 @@
 #include <string_view>
 #include <system_error>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Net/UdpRelay.hpp>
 #include <Prism/Transport/Reliable.hpp>
@@ -231,7 +231,7 @@ namespace
         std::exception_ptr Failure;
         try
         {
-            Prism::Network::Dialer::Dialer Dialer(State->Executor);
+            Prism::Network::StreamEgress Dialer({State->Executor, {}, std::chrono::seconds(10)});
             auto Connected = co_await Dialer.Connect({
                 *Prism::Network::ParseHost("127.0.0.1"), State->Acceptor->local_endpoint().port()});
             if (Connected)

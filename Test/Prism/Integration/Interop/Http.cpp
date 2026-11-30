@@ -3,6 +3,7 @@
  * @brief Prism HTTP/1.1 CONNECT 与独立 Go reference 的双向 TCP 端点
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -28,7 +29,6 @@
 
 #include <Prism/Contract/Io/CarrierActivity.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Http1/Conn.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
@@ -196,7 +196,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed server address\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -268,7 +268,9 @@ namespace
         boost::system::error_code Error;
         Tcp::acceptor Acceptor(co_await Net::this_coro::executor);
         Acceptor.open(Address.is_v4() ? Tcp::v4() : Tcp::v6(), Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)
@@ -365,7 +367,9 @@ namespace
         {
             Acceptor.open(Tcp::v6(), Error);
         }
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)

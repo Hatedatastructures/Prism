@@ -1,49 +1,60 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Activity } from 'lucide-react';
 import { TimeSeriesChart } from '../../Components/TimeSeriesChart';
 import { FormatRate, FormatTime } from '../../Components/Ui';
 import { HistoryChartPoints } from '../../Api/Analysis';
-import type { TrafficSample } from '../../Services/AdminDataSource';
+import type { OverviewSnapshot, TrafficSample } from '../../Services/AdminDataSource';
 import { BuildTrafficSeries } from './TrafficChart';
+import { OverviewReadingsPanel } from './OverviewReadingsPanel';
 import { useHistory, useTimeRange } from '../TimeRange';
 import { useAdminServices, useBootstrapIdentity } from '../UseOperations';
 
 type TrafficPoint = Readonly<{ Time: number; Up: number | null; Down: number | null }>;
+type TrafficSeries = 'Down' | 'Up';
 
 /** @brief 优先读取受能力控制的窗口历史；未开放时只用概览随附的真实采样。 */
-export function OverviewChart(Input: Readonly<{ History: readonly TrafficSample[]; ClassName?: string }>): ReactNode {
+export function OverviewChart(Input: Readonly<{ Snapshot: OverviewSnapshot }>): ReactNode {
     const Services = useAdminServices();
     const Bootstrap = useBootstrapIdentity();
     const Range = useTimeRange();
     const HasHistory = Services.Mode === 'demo' || Bootstrap.data?.Capabilities.includes('history.read') === true;
     const CanReadHistory = HasHistory && !Bootstrap.error;
     const Window = useHistory('process', '', 'traffic', CanReadHistory);
-    const SnapshotPoints = useMemo(() => SnapshotTrafficPoints(Input.History, Range.From, Range.To, Range.Valid),
-        [Input.History, Range.From, Range.To, Range.Valid]);
+    const [Emphasis, SetEmphasis] = useState<TrafficSeries | null>(null);
+    const SnapshotPoints = useMemo(() => SnapshotTrafficPoints(Input.Snapshot.History, Range.From, Range.To, Range.Valid),
+        [Input.Snapshot.History, Range.From, Range.To, Range.Valid]);
     const WindowPoints = useMemo(() => Window.data
         ? HistoryChartPoints(Window.data.Items, Window.data.ResolutionMs, Window.data.Gaps) : [],
     [Window.data]);
     const Points = CanReadHistory ? WindowPoints : SnapshotPoints;
-    const HasValues = Points.some(Point => Point.Up !== null || Point.Down !== null);
     const Loading = CanReadHistory && Window.isPending;
     const Failed = CanReadHistory && Window.isError;
     const Description = CanReadHistory
-        ? '有效载荷 · 当前时间窗口的采样范围'
-        : '有效载荷 · 仅使用概览随附的真实采样，不请求窗口历史';
+        ? '所选时间范围内的有效载荷速率'
+        : '概览快照内的有效载荷速率';
     const Series = [
-        { Key: 'Down', Label: '下行', Color: 'var(--chart-down)', Value: (Point: TrafficPoint) => Point.Down, Format: FormatRate },
+        { Key: 'Down', Label: '下行', Color: 'var(--chart-down)', Area: true, Value: (Point: TrafficPoint) => Point.Down, Format: FormatRate },
         { Key: 'Up', Label: '上行', Color: 'var(--chart-up)', Dash: '6 4', Value: (Point: TrafficPoint) => Point.Up, Format: FormatRate },
-    ];
-    return <section className={`overview-traffic-v2 overview-traffic ${Input.ClassName ?? ''}`} aria-label="流量趋势分析">
-        <header className="overview-chart-header"><div className="overview-chart-heading"><Activity aria-hidden="true" /><div><h2>流量趋势</h2><p>{Description}</p></div></div>
-            <div className="overview-chart-legend" role="group" aria-label="图例"><span><i className="overview-legend-down" />下行</span><span><i className="overview-legend-up" />上行</span></div>
+    ] as const;
+    const Available = new Set(Series.filter(Line => Points.some(Point => Line.Value(Point) !== null)).map(Line => Line.Key));
+    const ActiveSeries = Emphasis !== null && Available.has(Emphasis) ? Emphasis : null;
+    return <section className="overview-traffic" aria-label="流量趋势分析">
+        <header className="overview-chart-header">
+            <div className="overview-chart-heading"><h2>流量趋势</h2><p>{Description}</p></div>
+            <div className="overview-chart-legend" role="group" aria-label="图例">
+                {Series.map(Line => <button key={Line.Key} type="button" className="overview-chart-key" aria-pressed={ActiveSeries === Line.Key}
+                    aria-label={`高亮${Line.Label}曲线`} disabled={!Available.has(Line.Key) || Loading || Failed}
+                    onClick={() => SetEmphasis(Previous => Previous === Line.Key ? null : Line.Key)}>
+                    <i className={Line.Key === 'Down' ? 'overview-legend-down' : 'overview-legend-up'} aria-hidden="true" />{Line.Label}
+                </button>)}
+            </div>
         </header>
+        <OverviewReadingsPanel Snapshot={Input.Snapshot} />
         <div className="overview-traffic-content">
             <div className="overview-traffic-plot">
                 {Loading ? <div className="flex h-full items-center justify-center text-sm text-muted-foreground">正在读取窗口流量样本…</div>
                     : Failed ? <div role="status" className="flex h-full items-center justify-center text-sm text-muted-foreground">窗口流量样本读取失败；请重试刷新。</div>
-                        : HasValues ? <TimeSeriesChart Points={Points} Series={Series} AriaLabel="历史流量速率趋势，显示下行与上行采样"
+                        : Available.size > 0 ? <TimeSeriesChart Points={Points} Series={Series} ActiveSeries={ActiveSeries} AriaLabel="历史流量速率趋势，显示下行与上行采样"
                             FormatTime={Value => FormatTime(new Date(Value).toISOString())} FormatAxis={FormatRate} />
                             : <div className="flex h-full items-center justify-center text-center text-sm text-muted-foreground">
                                 {Range.InvalidReason ?? (CanReadHistory ? '当前区间没有有效流量样本。' : '概览快照没有足够的流量样本。')}

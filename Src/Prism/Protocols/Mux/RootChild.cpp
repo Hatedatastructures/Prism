@@ -171,7 +171,9 @@ namespace Prism::Mux::Detail
             (void)Prism::Diagnose::Trace(Child->Root->Metadata.Trace, "H2MuxChildDialStarted Stream={}",
                 Child->Identity.StreamId.Value());
         }
-        auto Dialed = co_await Child->Root->Options.Services.Egress->Connect(Child->Target);
+        const auto Egress = Child->Root->Options.Services.Egress;
+        auto Dialed = co_await Net::co_spawn(
+            Child->Inbound->Executor(), Egress->Connect(Child->Target), Net::use_awaitable);
         if (!Dialed)
         {
             co_await RejectChild(Child);

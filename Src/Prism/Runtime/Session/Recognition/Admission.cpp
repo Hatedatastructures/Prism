@@ -17,6 +17,7 @@
 
 #include <boost/asio/use_awaitable.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <string_view>
@@ -456,6 +457,8 @@ namespace Prism::Runtime
             co_return Stored.error();
         Context.Traffic = Run.Traffic;
         Context.Bytes = Run.Services->Bytes;
+        if (Context.Bytes)
+            Context.BufferSize = (std::min)(std::size_t{64U * 1024U}, Context.Bytes->BlockSize());
         Context.Dial = Run.Dial;
         Context.Pad = Run.Pad;
         if (Acceptor)
@@ -479,14 +482,19 @@ namespace Prism::Runtime
                 {
                     Run.TraceWriter->Record(SessionTraceStage::ProtocolAcceptCompleted, Error);
                 }
-                Run.Logger.WriteRecognition(SessionSupport::RecognitionLogRequest{
-                    Prism::Diagnose::LogLevel::Warn, "accept", Run.Recognition, Error,
-                    Context.ProtocolNameForLog, Accepted.error().Native});
+                Run.Logger.WriteRecognition(
+                    SessionSupport::RecognitionLogRequest{Prism::Diagnose::LogLevel::Warn, "accept",
+                        Run.Recognition, Error, Context.ProtocolNameForLog, Accepted.error().Native});
                 co_return Accepted.error();
             }
             Context.SetDataPlane(std::move(*Accepted));
-            const auto Installed = SessionCarrierInstallation::AcceptedDataPlane(
-                *Run.Active, Context.DataPlane);
+            if (const auto* Stream = Context.DataPlane.Stream())
+            {
+                if (Stream->RelayReadLimit)
+                    Context.BufferSize = (std::min)(Context.BufferSize, *Stream->RelayReadLimit);
+            }
+            const auto Installed =
+                SessionCarrierInstallation::AcceptedDataPlane(*Run.Active, Context.DataPlane);
             if (!Installed)
             {
                 if (Run.TraceWriter)

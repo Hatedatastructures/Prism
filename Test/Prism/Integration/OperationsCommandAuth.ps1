@@ -11,7 +11,7 @@ function Get-OperationsCommandHeaders {
     $Token = [string]$Bootstrap.command_token
     $Incarnation = [string]$Bootstrap.process_incarnation
     $Capabilities = @($Bootstrap.capabilities)
-    if ([string]$Bootstrap.api_version -ne '1' -or
+    if ([string]$Bootstrap.api_version -ne '2' -or
         [string]::IsNullOrWhiteSpace([string]$Bootstrap.process_id) -or
         $Incarnation -notmatch '^[0-9a-fA-F]{32}$' -or
         $Token -notmatch '^[0-9a-fA-F]{64}$' -or

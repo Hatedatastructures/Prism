@@ -1,6 +1,7 @@
 /** @file FragmentTest.cpp @brief Hysteria2 QUIC UDP fragment 编码、乱序重组和边界。 */
-#include <gtest/gtest.h>
 #include <Prism/Protocols/Hysteria2/Datagram/Fragments.hpp>
+
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -33,9 +34,11 @@ namespace
         -> std::vector<std::vector<std::uint8_t>>
     {
         const auto Maximum = Hysteria::Detail::MaxReferenceUdpFragmentPayload(Target.size());
-        if (!Maximum || Payload.empty()) return {};
+        if (!Maximum || Payload.empty())
+            return {};
         const auto Count = (Payload.size() + *Maximum - 1U) / *Maximum;
-        if (Count == 0U || Count > 255U) return {};
+        if (Count == 0U || Count > 255U)
+            return {};
         std::vector<std::vector<std::uint8_t>> Result(Count);
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
@@ -47,17 +50,24 @@ namespace
                 .FragmentCount = static_cast<std::uint8_t>(Count),
                 .Address = Target,
                 .Payload = Payload.subspan(Offset, PartSize)};
-            if (!Hysteria::Detail::BuildReferenceUdpFragment(Input, Result[Index])) return {};
+            if (!Hysteria::Detail::BuildReferenceUdpFragment(Input, Result[Index]))
+                return {};
         }
         return Result;
     }
 
-    auto ParseFragment(const std::vector<std::uint8_t> &Frame)
-        -> std::expected<FragmentView, Error>
+    auto ParseFragment(const std::vector<std::uint8_t>& Frame) -> std::expected<FragmentView, Error>
     {
         return Hysteria::Detail::ParseReferenceUdpFragment(Frame);
     }
-}
+
+    template <class Container>
+    auto ExpectPayload(const Container& Actual, const std::span<const std::uint8_t> Expected) -> void
+    {
+        ASSERT_EQ(Actual.size(), Expected.size());
+        EXPECT_TRUE(std::equal(Actual.begin(), Actual.end(), Expected.begin()));
+    }
+} // namespace
 
 TEST(Hysteria2DatagramFragments, Payload1200BytesFitsAndReassemblesOutOfOrder)
 {
@@ -67,7 +77,8 @@ TEST(Hysteria2DatagramFragments, Payload1200BytesFitsAndReassemblesOutOfOrder)
     const auto Maximum = Hysteria::Detail::MaxReferenceUdpFragmentPayload(Address.size());
     ASSERT_TRUE(Maximum);
     EXPECT_EQ(*Maximum, 1176U);
-    for (const auto &Frame : Frames) EXPECT_LE(Frame.size(), 1200U);
+    for (const auto& Frame : Frames)
+        EXPECT_LE(Frame.size(), 1200U);
 
     Hysteria::Detail::ReferenceUdpFragmentReassembler Reassembler;
     const auto Last = ParseFragment(Frames[1]);
@@ -86,7 +97,7 @@ TEST(Hysteria2DatagramFragments, Payload1200BytesFitsAndReassemblesOutOfOrder)
     EXPECT_EQ((*Complete)->SessionId, 0x12345678U);
     EXPECT_EQ((*Complete)->PacketId, 0xBEEFU);
     EXPECT_EQ((*Complete)->Address, Address);
-    EXPECT_EQ((*Complete)->Payload, Payload);
+    ExpectPayload((*Complete)->Payload, Payload);
 }
 
 TEST(Hysteria2DatagramFragments, SmallPayloadUsesOneCompleteDatagram)
@@ -104,15 +115,18 @@ TEST(Hysteria2DatagramFragments, SmallPayloadUsesOneCompleteDatagram)
     const auto Complete = Reassembler.Accept(*Parsed);
     ASSERT_TRUE(Complete);
     ASSERT_TRUE(Complete->has_value());
-    EXPECT_EQ((*Complete)->Payload, Payload);
+    ExpectPayload((*Complete)->Payload, Payload);
 }
 
 TEST(Hysteria2DatagramFragments, EmptyPayloadRemainsAValidUdpDatagram)
 {
     std::vector<std::uint8_t> Frame;
-    const BuildInput Input{.SessionId = 7U, .PacketId = 9U,
-        .FragmentId = 0U, .FragmentCount = 1U,
-        .Address = Address, .Payload = std::span<const std::uint8_t>{}};
+    const BuildInput Input{.SessionId = 7U,
+        .PacketId = 9U,
+        .FragmentId = 0U,
+        .FragmentCount = 1U,
+        .Address = Address,
+        .Payload = std::span<const std::uint8_t>{}};
     ASSERT_TRUE(Hysteria::Detail::BuildReferenceUdpFragment(Input, Frame));
 
     const auto Fragment = ParseFragment(Frame);
@@ -128,6 +142,41 @@ TEST(Hysteria2DatagramFragments, EmptyPayloadRemainsAValidUdpDatagram)
     EXPECT_EQ((*Complete)->PacketId, 9U);
 }
 
+TEST(Hysteria2DatagramFragments, StandalonePacketKeepsPendingFragments)
+{
+    const auto FragmentedPayload = MakePayload(1200U);
+    const auto FragmentedFrames = BuildFrames(Address, FragmentedPayload);
+    ASSERT_EQ(FragmentedFrames.size(), 2U);
+    const auto StandalonePayload = MakePayload(64U);
+    const auto StandaloneFrames = BuildFrames(Address, StandalonePayload);
+    ASSERT_EQ(StandaloneFrames.size(), 1U);
+
+    Hysteria::Detail::ReferenceUdpFragmentReassembler Reassembler;
+    EXPECT_FALSE(Reassembler.HasPending());
+    const auto First = ParseFragment(FragmentedFrames[0]);
+    ASSERT_TRUE(First);
+    const auto Partial = Reassembler.Accept(*First);
+    ASSERT_TRUE(Partial);
+    EXPECT_FALSE(Partial->has_value());
+    EXPECT_TRUE(Reassembler.HasPending());
+
+    const auto Standalone = ParseFragment(StandaloneFrames[0]);
+    ASSERT_TRUE(Standalone);
+    const auto CompleteStandalone = Reassembler.Accept(*Standalone);
+    ASSERT_TRUE(CompleteStandalone);
+    ASSERT_TRUE(CompleteStandalone->has_value());
+    ExpectPayload((*CompleteStandalone)->Payload, StandalonePayload);
+    EXPECT_TRUE(Reassembler.HasPending());
+
+    const auto Last = ParseFragment(FragmentedFrames[1]);
+    ASSERT_TRUE(Last);
+    const auto CompleteFragmented = Reassembler.Accept(*Last);
+    ASSERT_TRUE(CompleteFragmented);
+    ASSERT_TRUE(CompleteFragmented->has_value());
+    ExpectPayload((*CompleteFragmented)->Payload, FragmentedPayload);
+    EXPECT_FALSE(Reassembler.HasPending());
+}
+
 TEST(Hysteria2DatagramFragments, Payload4096BytesReassemblesAcrossFourOutOfOrderFrames)
 {
     const auto Payload = MakePayload(4096U);
@@ -141,17 +190,17 @@ TEST(Hysteria2DatagramFragments, Payload4096BytesReassemblesAcrossFourOutOfOrder
         ASSERT_TRUE(Fragment);
         auto Result = Reassembler.Accept(*Fragment);
         ASSERT_TRUE(Result);
-        if (Result->has_value()) Complete = std::move(**Result);
+        if (Result->has_value())
+            Complete = std::move(**Result);
     }
     ASSERT_TRUE(Complete);
     EXPECT_EQ(Complete->Address, Address);
-    EXPECT_EQ(Complete->Payload, Payload);
+    ExpectPayload(Complete->Payload, Payload);
 }
 
 TEST(Hysteria2DatagramFragments, AddressVarintBoundaryPreservesDatagramBudget)
 {
-    for (const auto &[HostSize, ExpectedBudget] :
-        {std::pair{60U, 1128U}, std::pair{61U, 1126U}})
+    for (const auto& [HostSize, ExpectedBudget] : {std::pair{60U, 1128U}, std::pair{61U, 1126U}})
     {
         std::string Target(HostSize, 'a');
         Target += ":53";
@@ -160,7 +209,8 @@ TEST(Hysteria2DatagramFragments, AddressVarintBoundaryPreservesDatagramBudget)
         EXPECT_EQ(*Maximum, ExpectedBudget);
         const auto Frames = BuildFrames(Target, MakePayload(1200U));
         ASSERT_EQ(Frames.size(), 2U);
-        for (const auto &Frame : Frames) EXPECT_LE(Frame.size(), 1200U);
+        for (const auto& Frame : Frames)
+            EXPECT_LE(Frame.size(), 1200U);
         const auto Parsed = ParseFragment(Frames[0]);
         ASSERT_TRUE(Parsed);
         EXPECT_EQ(Parsed->Address, Target);
@@ -213,12 +263,12 @@ TEST(Hysteria2DatagramFragments, FragmentsFromDifferentSessionsRemainIsolated)
     ASSERT_TRUE(First);
     ASSERT_TRUE(First->has_value());
     EXPECT_EQ((*First)->SessionId, 10U);
-    EXPECT_EQ((*First)->Payload, Payload);
+    ExpectPayload((*First)->Payload, Payload);
     auto Second = Reassembler.Accept(*SecondSessionLast);
     ASSERT_TRUE(Second);
     ASSERT_TRUE(Second->has_value());
     EXPECT_EQ((*Second)->SessionId, 11U);
-    EXPECT_EQ((*Second)->Payload, Payload);
+    ExpectPayload((*Second)->Payload, Payload);
 }
 
 TEST(Hysteria2DatagramFragments, InconsistentAddressDropsPendingPacket)
@@ -240,4 +290,75 @@ TEST(Hysteria2DatagramFragments, InconsistentAddressDropsPendingPacket)
     const auto Rejected = Reassembler.Accept(Conflicting);
     ASSERT_FALSE(Rejected);
     EXPECT_EQ(Rejected.error(), Error::BadMessage);
+    EXPECT_FALSE(Reassembler.HasPending());
+}
+
+TEST(Hysteria2DatagramFragments, IdenticalDuplicateKeepsPendingFragment)
+{
+    const auto Payload = MakePayload(1200U);
+    const auto Frames = BuildFrames(Address, Payload);
+    ASSERT_EQ(Frames.size(), 2U);
+    const auto First = ParseFragment(Frames[0]);
+    const auto Last = ParseFragment(Frames[1]);
+    ASSERT_TRUE(First);
+    ASSERT_TRUE(Last);
+
+    Hysteria::Detail::ReferenceUdpFragmentReassembler Reassembler;
+    const auto Initial = Reassembler.Accept(*First);
+    ASSERT_TRUE(Initial);
+    EXPECT_FALSE(Initial->has_value());
+    const auto Duplicate = Reassembler.Accept(*First);
+    ASSERT_TRUE(Duplicate);
+    EXPECT_FALSE(Duplicate->has_value());
+    EXPECT_TRUE(Reassembler.HasPending());
+
+    const auto Complete = Reassembler.Accept(*Last);
+    ASSERT_TRUE(Complete);
+    ASSERT_TRUE(Complete->has_value());
+    ExpectPayload((*Complete)->Payload, Payload);
+    EXPECT_FALSE(Reassembler.HasPending());
+}
+
+TEST(Hysteria2DatagramFragments, ConflictingDuplicateDropsPendingPacket)
+{
+    const auto Payload = MakePayload(1200U);
+    const auto Frames = BuildFrames(Address, Payload);
+    ASSERT_EQ(Frames.size(), 2U);
+    const auto First = ParseFragment(Frames[0]);
+    ASSERT_TRUE(First);
+
+    Hysteria::Detail::ReferenceUdpFragmentReassembler Reassembler;
+    const auto Initial = Reassembler.Accept(*First);
+    ASSERT_TRUE(Initial);
+    EXPECT_FALSE(Initial->has_value());
+
+    auto ConflictingFrame = Frames[0];
+    ConflictingFrame.back() ^= 0xFFU;
+    const auto Conflicting = ParseFragment(ConflictingFrame);
+    ASSERT_TRUE(Conflicting);
+    const auto Rejected = Reassembler.Accept(*Conflicting);
+    ASSERT_FALSE(Rejected);
+    EXPECT_EQ(Rejected.error(), Error::BadMessage);
+    EXPECT_FALSE(Reassembler.HasPending());
+}
+
+TEST(Hysteria2DatagramFragments, InconsistentFragmentCountDropsPendingPacket)
+{
+    const auto Payload = MakePayload(1200U);
+    const auto Frames = BuildFrames(Address, Payload);
+    ASSERT_EQ(Frames.size(), 2U);
+    const auto First = ParseFragment(Frames[0]);
+    ASSERT_TRUE(First);
+
+    Hysteria::Detail::ReferenceUdpFragmentReassembler Reassembler;
+    const auto Initial = Reassembler.Accept(*First);
+    ASSERT_TRUE(Initial);
+    EXPECT_FALSE(Initial->has_value());
+
+    auto Conflicting = *First;
+    Conflicting.FragmentCount = 3U;
+    const auto Rejected = Reassembler.Accept(Conflicting);
+    ASSERT_FALSE(Rejected);
+    EXPECT_EQ(Rejected.error(), Error::BadMessage);
+    EXPECT_FALSE(Reassembler.HasPending());
 }

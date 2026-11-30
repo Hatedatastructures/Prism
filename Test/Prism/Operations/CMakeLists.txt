@@ -18,6 +18,7 @@ target_sources(OperationsDrainTest PRIVATE Http/AuthSupport.hpp)
 target_sources(OperationsHttpTest PRIVATE
     Http/ConnectionEndTest.cpp
     Http/DeadlineDrainTest.cpp
+    Http/PortOwnershipTest.cpp
     Http/ConfigOutcomeHttpTest.cpp
     Configuration/RestartFieldsTest.cpp
     Management/MetadataTest.cpp

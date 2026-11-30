@@ -110,7 +110,9 @@ namespace Prism::Http3
         /** @brief 请求在所属 executor 上关闭全部流与连接；成功仅表示关闭命令已接管。 */
         [[nodiscard]] auto Close() -> Prism::Transmission::ControlResult;
 
-        /** @brief 等待 Run、stream 活动和底层 QUIC 实际退栈；保留首个完整失败。 */
+        /** @brief 等待 Run、stream 活动和底层 QUIC 实际退栈；保留首个完整失败。
+         * @note 并发调用会串行收口；不能由本 session 自己的 Run 或事件回调调用。
+         */
         [[nodiscard]] auto Drain()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         [[nodiscard]] auto ProtocolReady() const noexcept -> bool;

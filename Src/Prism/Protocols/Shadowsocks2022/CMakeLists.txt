@@ -6,6 +6,7 @@ PrismAddStaticTarget(PrismProtocolShadowsocks2022
         Detail/Target.cpp
         Binding.cpp
         GatewayProcess.cpp
+        GatewaySession.cpp
         Shadowsocks2022.cpp
         TcpAdmission.cpp
     HEADERS
@@ -16,6 +17,7 @@ PrismAddStaticTarget(PrismProtocolShadowsocks2022
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Handshake.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Options.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Record.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/RecordReadWindow.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Session.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Dgram.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/GatewayState.hpp
@@ -29,5 +31,7 @@ PrismAddStaticTarget(PrismProtocolShadowsocks2022
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/TcpAdmission.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Types.hpp
     PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Accept.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/GatewaySession.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Target.hpp
 )

@@ -5,6 +5,7 @@
  *          owner 由 MuxInterop.hpp 与 VMess mux client 共享。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -22,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 #include "../Application/MuxInterop.hpp"
 
@@ -105,7 +105,7 @@ namespace
             std::fprintf(stderr, "FAIL: Trojan mux requires -addr -target and -mux Smux|Yamux|H2Mux\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!Dialed)
         {

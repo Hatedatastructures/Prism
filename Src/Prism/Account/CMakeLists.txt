@@ -1,5 +1,6 @@
 set(PrismAccountHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Account.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AuthenticationRetry.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Authenticator.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Binding.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Credential.hpp"

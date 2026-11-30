@@ -13,8 +13,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include <Prism/Transport/MemoryStream.hpp>
@@ -37,6 +42,17 @@ namespace
     using SharedDgram = std::shared_ptr<Tuic::Dgram<>>;
     using MockTransportPtr = std::shared_ptr<Prism::PrismMockTransport>;
     constexpr std::array<std::uint16_t, 2> UdpAssociationIds{0x1234U, 0xBEEFU};
+
+    [[nodiscard]] auto MakePayload(const std::string_view Text) -> Tuic::DatagramPayload
+    {
+        const auto* Data = reinterpret_cast<const std::uint8_t*>(Text.data());
+        return {Data, Data + Text.size()};
+    }
+
+    [[nodiscard]] auto PayloadText(const Tuic::DatagramPayload& Payload) -> std::string
+    {
+        return {reinterpret_cast<const char*>(Payload.data()), Payload.size()};
+    }
 
     /**
      * @brief 驱动协程运行
@@ -72,6 +88,13 @@ namespace
         return Destination;
     }
 
+    auto MakeSendRequest(const std::uint16_t AssocId, Tuic::Address Destination,
+        std::span<const std::uint8_t> Payload) -> Tuic::DatagramSendRequest
+    {
+        return {AssocId, std::move(Destination),
+            Tuic::DatagramPayload(Payload.begin(), Payload.end())};
+    }
+
     auto WriteAllBytes(
         Transmission &Stream,
         std::span<const std::uint8_t> Buffer) -> Net::awaitable<Prism::Fault::Failure>
@@ -98,13 +121,12 @@ namespace
     struct RawUdpAssociationReplyScenario final
     {
         Tuic::Message Request{
-            Tuic::CmdPacket, 0, 0, 1, 0, 0, MakeDestination(), "request"};
+            Tuic::CmdPacket, 0, 0, 1, 0, 0, MakeDestination(), MakePayload("request")};
         Tuic::Address ReplySource{
             Tuic::AddressType::Ipv4, "192.0.2.9", 5353};
-        std::array<Error, UdpAssociationIds.size()> ReceiveStatuses{};
-        std::array<Error, UdpAssociationIds.size()> SendStatuses{};
-        std::array<Tuic::Address, UdpAssociationIds.size()> ReceivedTargets{};
-        std::array<std::vector<std::uint8_t>, UdpAssociationIds.size()> ReceivedPayloads{};
+        std::array<Prism::Fault::Failure, UdpAssociationIds.size()> ReceiveStatuses{};
+        std::array<Prism::Fault::Failure, UdpAssociationIds.size()> SendStatuses{};
+        std::array<Tuic::ReceivedDatagram, UdpAssociationIds.size()> Received{};
     };
 
     auto RunDecoratorReadWrite(SharedDgram Dgram, std::shared_ptr<MemoryStream> Peer)
@@ -136,8 +158,9 @@ namespace
         std::string payload(4096, '\0');
         for (std::size_t Index = 0; Index < payload.size(); ++Index)
             payload[Index] = static_cast<char>((Index * 37U) & 0xFFU);
-        const auto serr = co_await Dgram->AsyncSendTo(MakeDestination(), AsU8Span(payload));
-        EXPECT_EQ(serr, Error::None);
+        const auto serr = co_await Dgram->AsyncSendTo(
+            MakeSendRequest(0U, MakeDestination(), AsU8Span(payload)));
+        EXPECT_TRUE(serr.Succeeded());
 
         // 对端用 Codec 解析帧
         std::array<std::uint8_t, 8192> raw{};
@@ -156,7 +179,7 @@ namespace
         EXPECT_EQ(msg.PktId, 0u);
         EXPECT_EQ(msg.dst.Host, "93.184.216.34");
         EXPECT_EQ(msg.dst.Port, 443u);
-        EXPECT_EQ(msg.payload, payload);
+        EXPECT_EQ(PayloadText(msg.payload), payload);
 
         // 回传一帧 packet（ipv4 地址）→ Dgram 接收
         // 回传帧保持完整数据报边界，接收端一次解析整个 packet。
@@ -165,30 +188,29 @@ namespace
         Reply.AssocId = 7;
         Reply.PktId = 1;
         Reply.dst = MakeDestination();
-        Reply.payload = "pong";
+        Reply.payload = MakePayload("pong");
         const auto wire = Tuic::Build(Reply);
         const auto WriteError = co_await WriteAllBytes(*Peer, wire);
         EXPECT_FALSE(WriteError.Failed());
 
-        Tuic::Address src{};
-        std::vector<std::uint8_t> out;
-        const auto rerr = co_await Dgram->AsyncReceiveFrom(src, out);
-        EXPECT_EQ(rerr, Error::None);
-        EXPECT_EQ(src.Type, Tuic::AddressType::Ipv4);
+        Tuic::ReceivedDatagram Received;
+        const auto rerr = co_await Dgram->AsyncReceiveFrom(Received);
+        EXPECT_TRUE(rerr.Succeeded());
+        EXPECT_EQ(Received.AssocId, 7U);
+        EXPECT_EQ(Received.Target.Type, Tuic::AddressType::Ipv4);
     }
 
     auto RunRawUdpFrameBoundary(SharedDgram Client, SharedDgram Server,
         const std::string &Payload) -> Net::awaitable<void>
     {
         const auto Sent = co_await Client->AsyncSendTo(
-            MakeDestination(), AsU8Span(std::string_view(Payload)));
-        EXPECT_EQ(Sent, Error::None);
-        Tuic::Address Target;
-        std::vector<std::uint8_t> Received;
-        const auto Err = co_await Server->AsyncReceiveFrom(Target, Received);
-        EXPECT_EQ(Err, Error::None);
-        EXPECT_EQ(Target.Host, "93.184.216.34");
-        EXPECT_EQ(std::string(Received.begin(), Received.end()), Payload);
+            MakeSendRequest(0U, MakeDestination(), AsU8Span(std::string_view(Payload))));
+        EXPECT_TRUE(Sent.Succeeded());
+        Tuic::ReceivedDatagram Received;
+        const auto Err = co_await Server->AsyncReceiveFrom(Received);
+        EXPECT_TRUE(Err.Succeeded());
+        EXPECT_EQ(Received.Target.Host, "93.184.216.34");
+        EXPECT_EQ(std::string(Received.Payload.begin(), Received.Payload.end()), Payload);
         (void)Server->Close();
         (void)Client->Close();
     }
@@ -201,10 +223,9 @@ namespace
             Scenario.Request.AssocId = UdpAssociationIds[Index];
             Scenario.Request.PktId = static_cast<std::uint16_t>(Index + 40U);
             Raw->InjectRead(Tuic::Build(Scenario.Request));
-            Scenario.ReceiveStatuses[Index] = co_await Dgram->AsyncReceiveFrom(
-                Scenario.ReceivedTargets[Index], Scenario.ReceivedPayloads[Index]);
-            Scenario.SendStatuses[Index] = co_await Dgram->AsyncSendTo(
-                Scenario.ReplySource, AsU8Span(std::string_view{"reply"}));
+            Scenario.ReceiveStatuses[Index] = co_await Dgram->AsyncReceiveFrom(Scenario.Received[Index]);
+            Scenario.SendStatuses[Index] = co_await Dgram->AsyncSendTo(MakeSendRequest(
+                Scenario.Received[Index].AssocId, Scenario.ReplySource, AsU8Span(std::string_view{"reply"})));
         }
     }
 
@@ -218,14 +239,16 @@ namespace
         m6.dst.Type = Tuic::AddressType::Ipv6;
         m6.dst.Host.assign(16, 'x');
         m6.dst.Port = 8080;
-        m6.payload = "v6";
+        m6.payload = MakePayload("v6");
         const auto w6 = co_await WriteAllBytes(*Peer, Tuic::Build(m6));
         EXPECT_FALSE(w6.Failed());
 
-        Tuic::Address src{};
-        std::vector<std::uint8_t> out;
-        EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(src, out), Error::None);
-        EXPECT_EQ(src.Type, Tuic::AddressType::Ipv6);
+        Tuic::ReceivedDatagram Received;
+        const auto Ipv6Status = co_await Dgram->AsyncReceiveFrom(Received);
+        EXPECT_TRUE(Ipv6Status.Succeeded());
+        EXPECT_EQ(Received.Target.Type, Tuic::AddressType::Ipv6);
+        EXPECT_EQ(Received.Target.Host, "7878:7878:7878:7878:7878:7878:7878:7878");
+        EXPECT_EQ(Received.Target.Port, 8080U);
 
         // 域名地址
         Tuic::Message md;
@@ -234,12 +257,13 @@ namespace
         md.dst.Type = Tuic::AddressType::Domain;
         md.dst.Host = "example.com";
         md.dst.Port = 80;
-        md.payload = "dom";
+        md.payload = MakePayload("dom");
         const auto wd = co_await WriteAllBytes(*Peer, Tuic::Build(md));
         EXPECT_FALSE(wd.Failed());
 
-        EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(src, out), Error::None);
-        EXPECT_EQ(src.Type, Tuic::AddressType::Domain);
+        const auto DomainStatus = co_await Dgram->AsyncReceiveFrom(Received);
+        EXPECT_TRUE(DomainStatus.Succeeded());
+        EXPECT_EQ(Received.Target.Type, Tuic::AddressType::Domain);
     }
 
     auto RunReceiveErrorBranches(Net::io_context &IoContext) -> Net::awaitable<void>
@@ -251,11 +275,11 @@ namespace
             auto Peer = std::make_shared<MemoryStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
                 std::make_shared<MemoryStream>(std::move(a)));
-            Tuic::Address Source{};
-            std::vector<std::uint8_t> Output;
+            Tuic::ReceivedDatagram Output;
             const auto PeerClose = Peer->Close();
             EXPECT_TRUE(PeerClose);
-            EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(Source, Output), Error::UnexpectedEof);
+            const auto Status = co_await Dgram->AsyncReceiveFrom(Output);
+            EXPECT_EQ(Status.Code, Prism::Fault::Code::Eof);
         }
 
         {
@@ -263,13 +287,13 @@ namespace
             auto Peer = std::make_shared<MemoryStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
                 std::make_shared<MemoryStream>(std::move(a)));
-            Tuic::Address Source{};
-            std::vector<std::uint8_t> Output;
+            Tuic::ReceivedDatagram Output;
             const std::array<std::uint8_t, 11> BadAtypWire{
                 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x7F};
             const auto WriteError = co_await WriteAllBytes(*Peer, BadAtypWire);
             EXPECT_FALSE(WriteError.Failed());
-            EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(Source, Output), Error::BadMessage);
+            const auto Status = co_await Dgram->AsyncReceiveFrom(Output);
+            EXPECT_EQ(Status.Native, static_cast<std::error_code>(Prism::make_error_code(Error::BadMessage)));
         }
 
         {
@@ -277,14 +301,14 @@ namespace
             auto Peer = std::make_shared<MemoryStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
                 std::make_shared<MemoryStream>(std::move(a)));
-            Tuic::Address Source{};
-            std::vector<std::uint8_t> Output;
+            Tuic::ReceivedDatagram Output;
             const std::array<std::uint8_t, 5> ShortHead{0x05, 0x02, 0, 0, 0};
             const auto WriteError = co_await WriteAllBytes(*Peer, ShortHead);
             EXPECT_FALSE(WriteError.Failed());
             const auto PeerClose = Peer->Close();
             EXPECT_TRUE(PeerClose);
-            EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(Source, Output), Error::UnexpectedEof);
+            const auto Status = co_await Dgram->AsyncReceiveFrom(Output);
+            EXPECT_EQ(Status.Code, Prism::Fault::Code::Eof);
         }
     }
 
@@ -300,6 +324,20 @@ namespace
         EXPECT_EQ(static_cast<std::uint8_t>(Tuic::AddressType::Ipv4), 0x01);
         EXPECT_EQ(static_cast<std::uint8_t>(Tuic::AddressType::Ipv6), 0x02);
         EXPECT_EQ(static_cast<std::uint8_t>(Tuic::AddressType::None), 0xFF);
+    }
+
+    TEST(TuicWireContract, BorrowedPacketPayloadPreservesExactWireBytes)
+    {
+        const std::array<std::uint8_t, 3> Payload{0x00, 0x80, 0xFF};
+        const Tuic::Message Packet{Tuic::CmdPacket, 0x1234, 0x5678, 2, 1,
+            static_cast<std::uint16_t>(Payload.size()), {}, {}};
+        std::vector<std::uint8_t> Wire;
+        Tuic::BuildInto(Packet, std::span<const std::uint8_t>(Payload), Wire);
+
+        const std::vector<std::uint8_t> Expected{Tuic::ProtocolVersion, Tuic::CmdPacket, 0x12, 0x34, 0x56,
+            0x78, 0x02, 0x01, 0x00, 0x03, static_cast<std::uint8_t>(Tuic::AddressType::None), 0x00, 0x80,
+            0xFF};
+        EXPECT_EQ(Wire, Expected);
     }
 
     TEST(TuicWireContract, AuthenticateFrameCarriesExactCredentials)
@@ -338,9 +376,10 @@ namespace
         RunCoroutine(ioc,
                  [&]() -> Net::awaitable<void>
                  {
-                     Tuic::Address Source;
-                     std::vector<std::uint8_t> Payload;
-                     EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(Source, Payload), Error::BadLength);
+                     Tuic::ReceivedDatagram Received;
+                     const auto Status = co_await Dgram->AsyncReceiveFrom(Received);
+                     EXPECT_EQ(Status.Native,
+                         static_cast<std::error_code>(Prism::make_error_code(Error::BadLength)));
                  });
     }
 
@@ -354,9 +393,9 @@ namespace
         RunCoroutine(ioc,
                  [&]() -> Net::awaitable<void>
                  {
-                     Tuic::Address Source;
-                     std::vector<std::uint8_t> Payload;
-                     EXPECT_EQ(co_await Dgram->AsyncReceiveFrom(Source, Payload), Error::IoError);
+                     Tuic::ReceivedDatagram Received;
+                     const auto Status = co_await Dgram->AsyncReceiveFrom(Received);
+                     EXPECT_EQ(Status.Code, Prism::Fault::Code::IoError);
                  });
     }
 
@@ -370,9 +409,10 @@ namespace
         RunCoroutine(ioc,
                  [&]() -> Net::awaitable<void>
                  {
-                     EXPECT_EQ(co_await Dgram->AsyncSendTo(
-                                   MakeDestination(), AsU8Span(std::string_view{"overreport"})),
-                               Error::BadLength);
+                     const auto Status = co_await Dgram->AsyncSendTo(MakeSendRequest(
+                         0U, MakeDestination(), AsU8Span(std::string_view{"overreport"})));
+                     EXPECT_EQ(Status.Native,
+                         static_cast<std::error_code>(Prism::make_error_code(Error::BadLength)));
                  });
     }
 
@@ -429,7 +469,7 @@ namespace
         Message.FragTotal = 2;
         Message.FragId = 0;
         Message.dst = MakeDestination();
-        Message.payload = "payload";
+        Message.payload = MakePayload("payload");
         const auto Wire = Tuic::Build(Message);
         ASSERT_GE(Wire.size(), 10u);
         EXPECT_EQ(Wire[2], 0x12);
@@ -482,12 +522,13 @@ namespace
         std::size_t Offset = 0;
         for (std::size_t Index = 0; Index < UdpAssociationIds.size(); ++Index)
         {
-            EXPECT_EQ(Scenario.ReceiveStatuses[Index], Error::None);
-            EXPECT_EQ(Scenario.SendStatuses[Index], Error::None);
-            EXPECT_EQ(Scenario.ReceivedTargets[Index].Host, Scenario.Request.dst.Host);
-            EXPECT_EQ(Scenario.ReceivedTargets[Index].Port, Scenario.Request.dst.Port);
-            EXPECT_EQ(std::string(Scenario.ReceivedPayloads[Index].begin(),
-                Scenario.ReceivedPayloads[Index].end()),
+            EXPECT_TRUE(Scenario.ReceiveStatuses[Index].Succeeded());
+            EXPECT_TRUE(Scenario.SendStatuses[Index].Succeeded());
+            EXPECT_EQ(Scenario.Received[Index].AssocId, UdpAssociationIds[Index]);
+            EXPECT_EQ(Scenario.Received[Index].Target.Host, Scenario.Request.dst.Host);
+            EXPECT_EQ(Scenario.Received[Index].Target.Port, Scenario.Request.dst.Port);
+            EXPECT_EQ(std::string(Scenario.Received[Index].Payload.begin(),
+                Scenario.Received[Index].Payload.end()),
                       "request");
             ASSERT_LT(Offset, Raw->Written.size());
             Tuic::Message Reply;
@@ -502,7 +543,7 @@ namespace
             EXPECT_EQ(Reply.AssocId, UdpAssociationIds[Index]);
             EXPECT_EQ(Reply.dst.Host, Scenario.ReplySource.Host);
             EXPECT_EQ(Reply.dst.Port, Scenario.ReplySource.Port);
-            EXPECT_EQ(Reply.payload, "reply");
+            EXPECT_EQ(PayloadText(Reply.payload), "reply");
             Offset += Consumed;
         }
         EXPECT_EQ(Offset, Raw->Written.size());
@@ -528,33 +569,33 @@ namespace
             Fragment.FragId = FragId;
             Fragment.dst = MakeDestination();
             if (FragId != 0U) Fragment.dst.Type = Tuic::AddressType::None;
-            Fragment.payload = Fragments[FragId];
+            Fragment.payload = MakePayload(Fragments[FragId]);
             Raw->InjectRead(Tuic::Build(Fragment));
         }
 
-        Error ReceiveStatus = Error::IoError;
-        Error SendStatus = Error::IoError;
-        Tuic::Address Source{};
-        std::vector<std::uint8_t> Payload;
+        Prism::Fault::Failure ReceiveStatus{Prism::Fault::Code::IoError};
+        Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
+        Tuic::ReceivedDatagram Received;
         RunCoroutine(ioc,
                      [&]() -> Net::awaitable<void>
                      {
-                         ReceiveStatus = co_await Dgram->AsyncReceiveFrom(Source, Payload);
-                         if (ReceiveStatus == Error::None)
-                             SendStatus = co_await Dgram->AsyncSendTo(
-                                 MakeDestination(), AsU8Span(std::string_view{"reply"}));
+                         ReceiveStatus = co_await Dgram->AsyncReceiveFrom(Received);
+                         if (ReceiveStatus.Succeeded())
+                             SendStatus = co_await Dgram->AsyncSendTo(MakeSendRequest(
+                                 Received.AssocId, MakeDestination(), AsU8Span(std::string_view{"reply"})));
                      });
 
-        EXPECT_EQ(ReceiveStatus, Error::None);
-        EXPECT_EQ(SendStatus, Error::None);
-        EXPECT_EQ(std::string(Payload.begin(), Payload.end()), "abcdefghi");
+        EXPECT_TRUE(ReceiveStatus.Succeeded());
+        EXPECT_TRUE(SendStatus.Succeeded());
+        EXPECT_EQ(Received.AssocId, AssociationId);
+        EXPECT_EQ(std::string(Received.Payload.begin(), Received.Payload.end()), "abcdefghi");
         Tuic::Message Reply;
         std::size_t Consumed = 0;
         ASSERT_FALSE(Raw->Written.empty());
         EXPECT_EQ(Tuic::Parse(Raw->Written, Reply, Consumed), Error::None);
         EXPECT_EQ(Consumed, Raw->Written.size());
         EXPECT_EQ(Reply.AssocId, AssociationId);
-        EXPECT_EQ(Reply.payload, "reply");
+        EXPECT_EQ(PayloadText(Reply.payload), "reply");
         (void)Dgram->Close();
     }
 
@@ -568,7 +609,7 @@ namespace
         OldFragment.FragTotal = 2;
         OldFragment.FragId = 0;
         OldFragment.dst = MakeDestination();
-        OldFragment.payload = "stale";
+        OldFragment.payload = MakePayload("stale");
         const auto OldResult = Reassembler.Accept(OldFragment);
         ASSERT_TRUE(OldResult);
         ASSERT_FALSE(OldResult->has_value());
@@ -580,7 +621,7 @@ namespace
             Single.AssocId = OldFragment.AssocId;
             Single.PktId = static_cast<std::uint16_t>(OldFragment.PktId + Offset);
             Single.dst = MakeDestination();
-            Single.payload = "advance";
+            Single.payload = MakePayload("advance");
             const auto Seen = Reassembler.Accept(std::move(Single));
             if (!Seen || !Seen->has_value())
             {
@@ -590,18 +631,18 @@ namespace
         }
 
         auto NewFirst = OldFragment;
-        NewFirst.payload = "new0";
+        NewFirst.payload = MakePayload("new0");
         const auto First = Reassembler.Accept(std::move(NewFirst));
         ASSERT_TRUE(First);
         ASSERT_FALSE(First->has_value());
         auto NewSecond = OldFragment;
         NewSecond.FragId = 1;
         NewSecond.dst.Type = Tuic::AddressType::None;
-        NewSecond.payload = "new1";
+        NewSecond.payload = MakePayload("new1");
         const auto Second = Reassembler.Accept(std::move(NewSecond));
         ASSERT_TRUE(Second);
         ASSERT_TRUE(Second->has_value());
-        EXPECT_EQ((**Second).payload, "new0new1");
+        EXPECT_EQ(PayloadText((**Second).payload), "new0new1");
     }
 
     TEST(TuicDgram, NativeUdpLargePacketUsesBoundedFramesAndRoundtrips)
@@ -621,22 +662,22 @@ namespace
         for (std::size_t Index = 0; Index < Expected.size(); ++Index)
             Expected[Index] = static_cast<std::uint8_t>((Index * 37U) & 0xFFU);
 
-        Error SendStatus = Error::IoError;
-        Error ReceiveStatus = Error::IoError;
-        Tuic::Address Target{};
-        std::vector<std::uint8_t> Received;
+        Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
+        Prism::Fault::Failure ReceiveStatus{Prism::Fault::Code::IoError};
+        Tuic::ReceivedDatagram Received;
         RunCoroutine(ioc,
                      [&]() -> Net::awaitable<void>
                      {
-                         SendStatus = co_await Client->AsyncSendTo(MakeDestination(), Expected);
-                         if (SendStatus == Error::None)
-                             ReceiveStatus = co_await Server->AsyncReceiveFrom(Target, Received);
+                         SendStatus = co_await Client->AsyncSendTo(
+                             MakeSendRequest(0U, MakeDestination(), Expected));
+                         if (SendStatus.Succeeded())
+                             ReceiveStatus = co_await Server->AsyncReceiveFrom(Received);
                      });
 
-        EXPECT_EQ(SendStatus, Error::None);
-        EXPECT_EQ(ReceiveStatus, Error::None);
-        EXPECT_EQ(Target.Host, "93.184.216.34");
-        EXPECT_EQ(Received, Expected);
+        EXPECT_TRUE(SendStatus.Succeeded());
+        EXPECT_TRUE(ReceiveStatus.Succeeded());
+        EXPECT_EQ(Received.Target.Host, "93.184.216.34");
+        EXPECT_TRUE(std::equal(Received.Payload.begin(), Received.Payload.end(), Expected.begin(), Expected.end()));
         (void)Server->Close();
         (void)Client->Close();
     }
@@ -650,14 +691,15 @@ namespace
         std::vector<std::uint8_t> Expected(4096);
         for (std::size_t Index = 0; Index < Expected.size(); ++Index)
             Expected[Index] = static_cast<std::uint8_t>((Index * 37U) & 0xFFU);
-        Error SendStatus = Error::IoError;
+        Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
         RunCoroutine(ioc,
                      [&]() -> Net::awaitable<void>
                      {
-                         SendStatus = co_await Dgram->AsyncSendTo(MakeDestination(), Expected);
+                         SendStatus = co_await Dgram->AsyncSendTo(
+                             MakeSendRequest(0U, MakeDestination(), Expected));
                      });
 
-        EXPECT_EQ(SendStatus, Error::None);
+        EXPECT_TRUE(SendStatus.Succeeded());
         Tuic::Detail::DatagramReassembler Reassembler;
         std::optional<Tuic::Message> Complete;
         std::size_t Offset = 0;
@@ -736,8 +778,9 @@ namespace
                      const auto PeerClose = peer->Close();
                      EXPECT_TRUE(PeerClose);
                      const std::string_view one{"x"};
-                     const auto err = co_await Dgram->AsyncSendTo(MakeDestination(), AsU8Span(one));
-                     EXPECT_EQ(err, Error::IoError);
+                     const auto err = co_await Dgram->AsyncSendTo(
+                         MakeSendRequest(0U, MakeDestination(), AsU8Span(one)));
+                     EXPECT_EQ(err.Code, Prism::Fault::Code::ConnectionAborted);
                  });
     }
 

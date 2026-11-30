@@ -3,18 +3,18 @@
 #include <Prism/Runtime/Recognition/Detail/RecognitionConfig.hpp>
 
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Recognition
 {
-    auto ConfiguredMode::Recognize(
-        SharedTransmission Inbound,
-        ProbeBuffer& Buffer,
+    auto ConfiguredMode::Recognize(SharedTransmission Inbound, ProbeBuffer& Buffer,
         RecognitionControl Control) -> Net::awaitable<RecognizeResult>
     {
         RecognizeResult Result;
@@ -29,7 +29,12 @@ namespace Prism::Recognition
             co_return Result;
         }
 
-        co_await Net::dispatch(Inbound->Executor(), Net::use_awaitable);
+        const auto Executor = Inbound->Executor();
+        const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>();
+        if (!Strand || !Strand->running_in_this_thread())
+        {
+            co_await Net::dispatch(Executor, Net::use_awaitable);
+        }
 
         auto Handle = Profile_->FindCandidate(Profile_->ConfiguredCandidate());
         InitializeResult(Result, Handle);
@@ -42,43 +47,49 @@ namespace Prism::Recognition
         }
 
         const auto Required = Handle.MinimumBytes();
-        co_return co_await RunProbe(ConfiguredProbeState{
-            std::move(Result), std::move(Handle), std::move(Inbound), &Buffer,
-            std::move(Control), Deadline, Required});
+        co_return co_await RunProbe(ConfiguredProbeState{std::move(Result), std::move(Handle),
+            std::move(Inbound), &Buffer, std::move(Control), Deadline, Required});
     }
 
     auto ConfiguredMode::RunProbe(ConfiguredProbeState State) -> Net::awaitable<RecognizeResult>
     {
         while (true)
         {
-            if (SetControlTerminal(TerminalRequest{
-                    &State.Result, &State.Control, State.Deadline, State.Buffer, &State.Inbound}))
+            if (SetControlTerminal(TerminalRequest{&State.Result, &State.Control, State.Deadline,
+                    State.Buffer, &State.Inbound}))
             {
                 co_return std::move(State.Result);
             }
-            const auto FillRace = co_await detail::AwaitWithControl(
-                State.Buffer->Ensure(*State.Inbound, State.Required),
+            // 不透明候选可能反复认证；有界窗口合并输入，避免预分配完整探测预算。
+            constexpr std::size_t OpaqueWindow = 1024U;
+            const auto Budget = Profile_->Budget().MaxProbeBytes;
+            const auto Window =
+                State.Handle.Kind() == CandidateKind::Opaque ? (std::min)(Budget, OpaqueWindow) : Budget;
+            const auto UseWindow = State.Handle.UseAvailableWindow() && !State.HasPrepareBoundary;
+            State.HasPrepareBoundary = false;
+            auto FillOperation = UseWindow
+                ? State.Buffer->ReadSome(*State.Inbound, Window)
+                : State.Buffer->Ensure(*State.Inbound, State.Required);
+            const auto FillRace = co_await detail::AwaitWithControl(std::move(FillOperation),
                 ControlRaceRequest{State.Control, State.Deadline});
             if (FillRace.Controlled)
             {
                 detail::SetControlStatus(State.Result, FillRace.Event);
-                co_return CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                    State.Inbound);
+                co_return CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             }
             auto Fill = std::move(FillRace.Value);
             State.Result.ProbeBytes = State.Buffer->Size();
-            if (SetControlTerminal(TerminalRequest{
-                    &State.Result, &State.Control, State.Deadline, State.Buffer, &State.Inbound}))
+            if (SetControlTerminal(TerminalRequest{&State.Result, &State.Control, State.Deadline,
+                    State.Buffer, &State.Inbound}))
             {
                 co_return std::move(State.Result);
             }
             detail::NormalizeCandidateStatus(Fill);
-            if (Fill.Status != RecognitionStatus::Accepted)
+            if (Fill.Status != RecognitionStatus::Accepted && !detail::HasBufferedEof(Fill, *State.Buffer))
             {
                 SetStatus(ResultStatusRequest{&State.Result, Fill.Status, Fill.Error,
                     Fill.Status == RecognitionStatus::Polluted});
-                co_return CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                    State.Inbound);
+                co_return CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             }
 
             const auto Snapshot = State.Buffer->Snapshot();
@@ -100,36 +111,32 @@ namespace Prism::Recognition
                 }
                 co_return std::move(State.Result);
             }
-            co_return co_await CommitPrepared(CommitRequest{
-                std::move(State.Result), std::move(*Prepared.Candidate), State.Handle,
-                std::move(State.Inbound), State.Buffer, std::move(State.Control), State.Deadline});
+            co_return co_await CommitPrepared(
+                CommitRequest{std::move(State.Result), std::move(*Prepared.Candidate), State.Handle,
+                    std::move(State.Inbound), State.Buffer, std::move(State.Control), State.Deadline});
         }
     }
 
-    auto ConfiguredMode::InspectProbe(
-        ConfiguredProbeState& State,
-        const ProbeSnapshot& Snapshot) -> ProbeProgress
+    auto ConfiguredMode::InspectProbe(ConfiguredProbeState& State, const ProbeSnapshot& Snapshot)
+        -> ProbeProgress
     {
         const auto Match = State.Handle.Inspect(Snapshot);
         if (Match == MatchState::NeedMore)
         {
             if (State.Buffer->Size() >= Profile_->Budget().MaxProbeBytes)
             {
-                SetStatus(ResultStatusRequest{
-                    &State.Result, RecognitionStatus::BudgetExceeded, {}});
-                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                    State.Inbound);
+                SetStatus(ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
+                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
                 return ProbeProgress::Complete;
             }
             State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
-                (std::max)(State.Buffer->Size() + 1, detail::TlsProbeRequired(Snapshot)));
+                (std::max)(State.Handle.NextBoundary(Snapshot), detail::TlsProbeRequired(Snapshot)));
             return ProbeProgress::NeedMore;
         }
         if (Match == MatchState::Rejected)
         {
             SetStatus(ResultStatusRequest{&State.Result, RecognitionStatus::NoMatch, {}});
-            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                State.Inbound);
+            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             return ProbeProgress::Complete;
         }
         if (!detail::IsTlsRouteCandidate(State.Handle))
@@ -142,10 +149,8 @@ namespace Prism::Recognition
         {
             if (State.Buffer->Size() >= Profile_->Budget().MaxProbeBytes)
             {
-                SetStatus(ResultStatusRequest{
-                    &State.Result, RecognitionStatus::BudgetExceeded, {}});
-                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                    State.Inbound);
+                SetStatus(ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
+                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
                 return ProbeProgress::Complete;
             }
             State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
@@ -155,28 +160,25 @@ namespace Prism::Recognition
         if (Route.Applicable && (!Route.Candidate || *Route.Candidate != State.Handle.Id()))
         {
             SetStatus(ResultStatusRequest{&State.Result, RecognitionStatus::NoMatch, {}});
-            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                State.Inbound);
+            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             return ProbeProgress::Complete;
         }
         return ProbeProgress::Ready;
     }
 
-    auto ConfiguredMode::PrepareCandidate(
-        ConfiguredProbeState& State,
-        const ProbeSnapshot& Snapshot) -> Net::awaitable<PreparedProbeResult>
+    auto ConfiguredMode::PrepareCandidate(ConfiguredProbeState& State, const ProbeSnapshot& Snapshot)
+        -> Net::awaitable<PreparedProbeResult>
     {
-        auto PreparedRace = co_await Prepare(PrepareRequest{
-            State.Handle, Snapshot, &State.Control, State.Deadline, &State.Result});
+        auto PreparedRace = co_await Prepare(
+            PrepareRequest{State.Handle, Snapshot, &State.Control, State.Deadline, &State.Result});
         if (PreparedRace.Controlled)
         {
             detail::SetControlStatus(State.Result, PreparedRace.Event);
-            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                State.Inbound);
+            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             co_return PreparedProbeResult{};
         }
-        if (SetControlTerminal(TerminalRequest{
-                &State.Result, &State.Control, State.Deadline, State.Buffer, &State.Inbound}))
+        if (SetControlTerminal(
+                TerminalRequest{&State.Result, &State.Control, State.Deadline, State.Buffer, &State.Inbound}))
         {
             co_return PreparedProbeResult{};
         }
@@ -186,35 +188,32 @@ namespace Prism::Recognition
         PreparedResult.Candidate = State.Handle.Id();
         if (PreparedResult.NeedMore && !PreparedResult.Polluted)
         {
-            if (State.Handle.Kind() == CandidateKind::Opaque &&
-                State.Result.CryptoTrials > 0)
+            if (State.Handle.Kind() == CandidateKind::Opaque && State.Result.CryptoTrials > 0)
             {
                 --State.Result.CryptoTrials;
             }
             if (State.Buffer->Size() >= Profile_->Budget().MaxProbeBytes)
             {
-                SetStatus(ResultStatusRequest{
-                    &State.Result, RecognitionStatus::BudgetExceeded, {}});
-                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                    State.Inbound);
+                SetStatus(ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
+                State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
                 co_return PreparedProbeResult{};
             }
-            State.Required = (std::min)(Profile_->Budget().MaxProbeBytes, State.Buffer->Size() + 1);
+            const auto Next = PreparedResult.RequiredBytes.value_or(State.Buffer->Size() + 1);
+            State.HasPrepareBoundary = PreparedResult.RequiredBytes && Next > State.Buffer->Size();
+            State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
+                (std::max)(State.Buffer->Size() + 1, Next));
             co_return PreparedProbeResult{std::nullopt, true};
         }
         if (PreparedResult.Status != RecognitionStatus::Accepted || PreparedResult.Polluted)
         {
-            const auto Status = PreparedResult.Polluted
-                ? RecognitionStatus::Polluted : PreparedResult.Status;
+            const auto Status = PreparedResult.Polluted ? RecognitionStatus::Polluted : PreparedResult.Status;
             SetStatus(ResultStatusRequest{&State.Result, Status, PreparedResult.Error,
                 PreparedResult.Polluted || Status == RecognitionStatus::Polluted});
-            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer,
-                State.Inbound);
+            State.Result = CompleteBufferResult(std::move(State.Result), *State.Buffer, State.Inbound);
             co_return PreparedProbeResult{};
         }
         co_return PreparedProbeResult{
-            std::optional<PreparedCandidate>{std::in_place, State.Handle,
-                std::move(PreparedResult)}, false};
+            std::optional<PreparedCandidate>{std::in_place, State.Handle, std::move(PreparedResult)}, false};
     }
 
     auto ConfiguredMode::EffectiveDeadline(const RecognitionControl& Control) const
@@ -233,9 +232,7 @@ namespace Prism::Recognition
         return (std::min)(Control.Deadline, BudgetDeadline);
     }
 
-    auto ConfiguredMode::InitializeResult(
-        RecognizeResult& Result,
-        const CandidateHandle& Handle) -> void
+    auto ConfiguredMode::InitializeResult(RecognizeResult& Result, const CandidateHandle& Handle) -> void
     {
         Result.Candidate = Handle.Id();
         Result.CandidateName = Handle.Name();
@@ -252,9 +249,7 @@ namespace Prism::Recognition
         detail::SetResultStatus(std::move(Request));
     }
 
-    auto ConfiguredMode::CompleteBufferResult(
-        RecognizeResult Result,
-        ProbeBuffer& Buffer,
+    auto ConfiguredMode::CompleteBufferResult(RecognizeResult Result, ProbeBuffer& Buffer,
         const SharedTransmission& Inbound) -> RecognizeResult
     {
         Result.ProbeBytes = Buffer.Size();
@@ -263,9 +258,8 @@ namespace Prism::Recognition
         return Result;
     }
 
-    auto ConfiguredMode::CompleteNoTransportResult(
-        RecognizeResult Result,
-        ProbeBuffer& Buffer) -> RecognizeResult
+    auto ConfiguredMode::CompleteNoTransportResult(RecognizeResult Result, ProbeBuffer& Buffer)
+        -> RecognizeResult
     {
         Result.ProbeBytes = Buffer.Size();
         Result.preread.assign(Buffer.Data().begin(), Buffer.Data().end());
@@ -301,8 +295,7 @@ namespace Prism::Recognition
         return false;
     }
 
-    auto ConfiguredMode::RemainingBudget(
-        const RecognitionBudget& Budget,
+    auto ConfiguredMode::RemainingBudget(const RecognitionBudget& Budget,
         const RecognitionControl::Clock::time_point Deadline) -> RecognitionBudget
     {
         auto Result = Budget;
@@ -346,8 +339,8 @@ namespace Prism::Recognition
         auto Committed = std::move(CommittedRace.Value);
         if (CommittedRace.Controlled)
         {
-            const auto CleanupFailure = co_await detail::CleanupTransports(
-                {std::move(Committed.Transport), Inbound});
+            const auto CleanupFailure =
+                co_await detail::CleanupTransports({std::move(Committed.Transport), Inbound});
             detail::SetControlStatus(Result, CommittedRace.Event);
             detail::RethrowCleanupFailure(CleanupFailure);
             co_return CompleteNoTransportResult(std::move(Result), *Buffer);
@@ -355,8 +348,8 @@ namespace Prism::Recognition
 
         if (SetControlTerminal(TerminalRequest{&Result, &Control, Deadline, Buffer, &Inbound, false}))
         {
-            const auto CleanupFailure = co_await detail::CleanupTransports(
-                {std::move(Committed.Transport), Inbound});
+            const auto CleanupFailure =
+                co_await detail::CleanupTransports({std::move(Committed.Transport), Inbound});
             Result.transport.reset();
             detail::RethrowCleanupFailure(CleanupFailure);
             co_return Result;
@@ -380,8 +373,8 @@ namespace Prism::Recognition
         }
         else
         {
-            const auto CleanupFailure = co_await detail::CleanupTransports(
-                {std::move(Committed.Transport), Inbound});
+            const auto CleanupFailure =
+                co_await detail::CleanupTransports({std::move(Committed.Transport), Inbound});
             Result.transport.reset();
             detail::RethrowCleanupFailure(CleanupFailure);
         }
@@ -434,18 +427,33 @@ namespace Prism::Recognition
             co_return Outcome;
         }
         // 结构解析与 opaque 认证试探分开计数，不能因提供 prepare 就消耗 crypto 预算。
-        if (CryptoTrial) ++Result.CryptoTrials;
+        if (CryptoTrial)
+            ++Result.CryptoTrials;
+        if (Handle.InspectSatisfiesPrepare())
+        {
+            // 候选工厂已证明结构检查覆盖 Prepare，认证由 ingress 在提交后执行。
+            PrepareResult Accepted;
+            Accepted.Candidate = Handle.Id();
+            Accepted.Status = RecognitionStatus::Accepted;
+            Outcome.Value = std::move(Accepted);
+            co_return Outcome;
+        }
         PrepareContext Context;
         Context.Candidate = Handle.Id();
         Context.Snapshot = Snapshot;
         Context.Budget = RemainingBudget(Profile_->Budget(), Deadline);
+        // 同步声明的候选在已有快照上直接完成认证准备,跳过协程、双 channel 与控制竞速。
+        // 短路的语义与原路径一致:取消与截止时间已在上方检查,认证失败与 NeedMore 按同一结果出口。
+        if (auto Synced = Handle.TrySyncPrepare(Context))
+        {
+            Outcome.Value = std::move(*Synced);
+            co_return Outcome;
+        }
         co_return co_await detail::AwaitWithControl(Handle.Prepare(std::move(Context)),
             ControlRaceRequest{Control, Deadline});
     }
 
-    auto ConfiguredMode::NormalizeCommit(
-        RecognizeResult& Result,
-        CommitResult& Committed,
+    auto ConfiguredMode::NormalizeCommit(RecognizeResult& Result, CommitResult& Committed,
         const CandidateHandle& Handle) -> void
     {
         detail::NormalizeCandidateStatus(Committed);
@@ -463,4 +471,4 @@ namespace Prism::Recognition
         Result.NativeError = Committed.NativeError;
         Result.Carrier = Committed.Metadata;
     }
-}
+} // namespace Prism::Recognition

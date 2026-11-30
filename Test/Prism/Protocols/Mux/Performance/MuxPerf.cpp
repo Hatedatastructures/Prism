@@ -60,8 +60,8 @@ namespace
     namespace Smux = Prism::Mux::Smux;
     namespace Yamux = Prism::Mux::Yamux;
     using Prism::BenchOptions;
+    using Prism::BenchPrismThroughput;
     using Prism::BenchReport;
-    using Prism::BenchThroughputTx;
     using Prism::MakeMemoryPair;
     using Prism::MemoryStream;
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
@@ -168,10 +168,19 @@ namespace
             }
         }
         EXPECT_EQ(Sent, TotalBytes);
+        if (Sent == TotalBytes)
+        {
+            co_await ServerDone.async_receive(Net::use_awaitable);
+        }
         (void)Stream->Close();
-        Client.Close();
-        Server.Close();
-        co_await ServerDone.async_receive(Net::use_awaitable);
+        if (const auto Session = Client.Session())
+        {
+            co_await Session->Close();
+        }
+        if (const auto Session = Server.Session())
+        {
+            co_await Session->Close();
+        }
     }
 
     /// 100MB 传输完整性（Client 写 Server 读，摘要比对）
@@ -240,7 +249,11 @@ namespace
         BenchOptions Options;
         Options.Total = 64 * 1024 * 1024;
         Options.Block = 64 * 1024;
-        Report = co_await BenchThroughputTx(*Stream, *Stream, Options);
+        const auto Measured = co_await BenchPrismThroughput(*Stream, *Stream, Options);
+        Report = Measured.Report;
+        EXPECT_FALSE(Measured.Failure.Failed());
+        EXPECT_EQ(Measured.BytesWritten, Options.Total);
+        EXPECT_EQ(Measured.BytesRead, Options.Total);
         (void)Stream->Close();
         Request.Client.Close();
         if (Request.Server.Session())

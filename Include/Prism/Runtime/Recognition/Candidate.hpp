@@ -6,23 +6,24 @@
 
 #pragma once
 
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
+#include <Prism/Runtime/Recognition/Protocol.hpp>
+#include <Prism/Runtime/Recognition/Types.hpp>
+#include <Prism/Transport/Transmission.hpp>
+
 #include <boost/asio/awaitable.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Runtime/Recognition/Protocol.hpp>
-#include <Prism/Runtime/Recognition/Types.hpp>
-#include <Prism/Transport/Transmission.hpp>
 
 namespace Prism::Recognition
 {
@@ -37,7 +38,6 @@ namespace Prism::Recognition
         EarlyResponse,
         TlsCarrier,
         QuicCarrier,
-
     };
 
     /**
@@ -61,6 +61,8 @@ namespace Prism::Recognition
         bool Polluted{false};
         bool NeedMore{false};
         std::shared_ptr<const void> PreparedState{};
+        /** @brief NeedMore 时下一次可能改变认证结果所需的总字节数；未知时为空。 */
+        std::optional<std::size_t> RequiredBytes{};
     };
 
     /**
@@ -142,9 +144,15 @@ namespace Prism::Recognition
     };
 
     /// 纯结构检查回调；不得执行 I/O 或修改连接状态
-    using InspectFn = std::function<MatchState(const ProbeSnapshot &)>;
+    using InspectFn = std::function<MatchState(const ProbeSnapshot&)>;
+    /** @brief NeedMore 时返回下一处可能改变检查结论的最小字节边界；0 表示未知。
+     * @details 回调只能借用快照至返回，禁止 I/O 和状态变更。不能跳过可能出现成功或拒绝的前缀；
+     *          返回值超过快照长度，协调器仍按 MaxProbeBytes 截断。 */
+    using NextBoundaryFn = std::function<std::size_t(const ProbeSnapshot&)>;
     /// 认证准备回调；仅在需要认证的候选上必须提供
     using PrepareFn = std::function<Net::awaitable<PrepareResult>(PrepareContext)>;
+    /// 同步认证准备回调;声明后协调器在无需额外读取时跳过协程与控制竞速
+    using SyncPrepareFn = std::function<PrepareResult(const PrepareContext&)>;
     /// 一次性提交回调；Profile 只校验其完整性，提交时机由识别协调器负责
     using CommitFn = std::function<Net::awaitable<CommitResult>(CommitContext)>;
 
@@ -166,9 +174,13 @@ namespace Prism::Recognition
         std::vector<std::uint8_t> FirstBytes;
         bool Fallback{false};
         bool RequiresAuthentication{false};
+        bool InspectSatisfiesPrepare{false};
+        bool UseAvailableWindow{false};
         std::size_t MinimumBytes{1};
         InspectFn Inspect;
+        NextBoundaryFn NextBoundary;
         PrepareFn Prepare;
+        SyncPrepareFn SyncPrepare;
         CommitFn Commit;
     };
 
@@ -180,12 +192,11 @@ namespace Prism::Recognition
     class CandidateStore final
     {
     public:
-        explicit CandidateStore(std::vector<CandidateSpec> Candidates)
-            : Candidates_(std::move(Candidates))
+        explicit CandidateStore(std::vector<CandidateSpec> Candidates) : Candidates_(std::move(Candidates))
         {
         }
 
-        [[nodiscard]] auto Values() const noexcept -> const std::vector<CandidateSpec> &
+        [[nodiscard]] auto Values() const noexcept -> const std::vector<CandidateSpec>&
         {
             return Candidates_;
         }
@@ -195,7 +206,7 @@ namespace Prism::Recognition
             return Candidates_.size();
         }
 
-        [[nodiscard]] auto Find(CandidateId Id) const noexcept -> const CandidateSpec *;
+        [[nodiscard]] auto Find(CandidateId Id) const noexcept -> const CandidateSpec*;
 
     private:
         std::vector<CandidateSpec> Candidates_;

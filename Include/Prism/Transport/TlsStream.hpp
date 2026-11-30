@@ -10,16 +10,15 @@
 #include <Prism/Transport/Connector.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
-#include <boost/asio/async_result.hpp>
 #include <boost/asio/any_io_executor.hpp>
-#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/associated_allocator.hpp>
 #include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_executor.hpp>
+#include <boost/asio/async_result.hpp>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ssl/stream_base.hpp>
 #include <boost/system/error_code.hpp>
-
 #include <openssl/base.h>
 
 #include <cstddef>
@@ -40,6 +39,9 @@ namespace Prism::Transport::Detail
 
 namespace Prism::Transport
 {
+    class IByteStream;
+    class Reliable;
+
     /**
      * @brief TLS engine 的公开 owning facade；不暴露 Boost.Asio SSL detail 类型。
      * @details 输入所有权：构造按值接管 Connector；ssl::context 只借用到本类销毁，调用方负责保活。
@@ -51,8 +53,8 @@ namespace Prism::Transport
      *          半关闭：WriteShutdown/AsyncWriteShutdown 只发本端 close_notify，读方向继续可用；
      *          async_shutdown 执行完整双向 TLS shutdown。
      *          最终关闭者：本类只拥有 TLS engine，不关闭底层 socket；描述符最终由 lowest_layer 的
-     *          Transmission 关闭。executor：engine 使用 Connector 的 executor 建立 strand，结果按 handler
-     *          的关联 executor 交付。
+     *          Transmission 关闭。executor：engine 复用 Connector 已有的 strand，普通 executor 才建立
+     *          strand；结果按 handler 的关联 executor 交付。
      */
     class TlsStream final : public std::enable_shared_from_this<TlsStream>
     {
@@ -67,8 +69,7 @@ namespace Prism::Transport
         TlsStream(TlsStream&&) = delete;
         auto operator=(TlsStream&&) -> TlsStream& = delete;
 
-        [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrierActivity>;
+        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
         [[nodiscard]] auto IsIdle() const noexcept -> bool;
         [[nodiscard]] auto get_executor() const noexcept -> executor_type;
         [[nodiscard]] auto next_layer() noexcept -> Connector&;
@@ -81,81 +82,98 @@ namespace Prism::Transport
         auto WriteSome(std::span<const std::byte> Input, Prism::Transmission::Completion Handler) -> void;
         auto WriteShutdown(Prism::Transmission::Completion Handler) -> void;
 
-        template<class Buffers, class Token>
+        /**
+         * @brief relay 独占期使用：持久 pump 直接推进已完成握手的 TLS engine。
+         * @details 调用者必须已转移底层 I/O 所有权并由 ConnectionLifetime 保活；每方向仍只允许一个
+         *          操作。操作越过每块 IoActivity 预约、类型擦除 completion 和重复 dispatch，但真实
+         *          SSL/socket completion 返回前，持久的 shared_ptr 与 IoGuard 必须继续存活。
+         */
+        [[nodiscard]] auto ReadRelay(std::span<std::byte> Input) -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteRelay(std::span<const std::byte> Input) -> Net::awaitable<Prism::IoResult>;
+        [[nodiscard]] auto WriteShutdownRelay() -> Net::awaitable<Prism::Transmission::ControlResult>;
+
+        /**
+         * @brief relay 独占接管点：构造同步驱动稳态密文 I/O 的数据面字节流；不满足条件返回空。
+         * @details 前置条件：在 engine 串行域线程内调用、握手已完成、尚无数据面 owner；
+         *          任一不满足返回空且无副作用，调用方回退通用 relay 路径。
+         *          成功后旧 ReadRelay/WriteRelay/WriteShutdownRelay 封止为 Canceled 防止双驱动；
+         *          返回流借用 engine 与叶 socket，不拥有关闭权；调用方必须在释放本 facade 的
+         *          shared_ptr 之前先销毁返回流，并在流销毁后调用 ReleaseDataPlane 解除封止。
+         *          Leaf 仅借用其 NativeSocket 做同步/边界异步密文 I/O，executor 必须与叶 socket
+         *          串行域一致（RelaySession 借用链检查已保证）。
+         */
+        [[nodiscard]] auto AcquireDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
+            -> std::unique_ptr<IByteStream>;
+        /** @brief 数据面流销毁后解除 relay 封止；在原 executor 上调用，重复调用幂等。 */
+        auto ReleaseDataPlane() noexcept -> void;
+
+        template <class Buffers, class Token>
         auto async_read_some(const Buffers& Input, Token&& Handler)
         {
             const auto Buffer = FirstMutableBuffer(Input);
             return InitiateAsio<true>(std::forward<Token>(Handler),
                 [Buffer](std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Completion)
-                {
-                    Owner->StartReadSome(std::move(Owner), Buffer, std::move(Completion));
-                });
+                { Owner->StartReadSome(std::move(Owner), Buffer, std::move(Completion)); });
         }
 
-        template<class Buffers, class Token>
+        template <class Buffers, class Token>
         auto async_write_some(const Buffers& Input, Token&& Handler)
         {
             const auto Buffer = FirstConstBuffer(Input);
             return InitiateAsio<true>(std::forward<Token>(Handler),
                 [Buffer](std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Completion)
-                {
-                    Owner->StartWriteSome(std::move(Owner), Buffer, std::move(Completion));
-                });
+                { Owner->StartWriteSome(std::move(Owner), Buffer, std::move(Completion)); });
         }
 
-        template<class Token>
+        template <class Token>
         auto async_handshake(Net::ssl::stream_base::handshake_type Side, Token&& Handler)
         {
             return InitiateAsio<false>(std::forward<Token>(Handler),
                 [Side](std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Completion)
-                {
-                    Owner->StartHandshake(std::move(Owner), Side, std::move(Completion));
-                });
+                { Owner->StartHandshake(std::move(Owner), Side, std::move(Completion)); });
         }
 
         /** @brief 完整 TLS 双向关闭，仅显式要求 async_shutdown 的调用方使用。 */
-        template<class Token>
+        template <class Token>
         auto async_shutdown(Token&& Handler)
         {
             return InitiateAsio<false>(std::forward<Token>(Handler),
                 [](std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Completion)
-                {
-                    Owner->StartShutdown(std::move(Owner), std::move(Completion));
-                });
+                { Owner->StartShutdown(std::move(Owner), std::move(Completion)); });
         }
 
-        /**
-         * @brief 只发送本端 close_notify；成功后反向读仍可继续。
-         * @details Asio signature 仍声明单个 error_code；为保留既有 adapter 行为，
-         *          同时可接收单参和双参的泛型 handler 仍优先收到 (error_code, 0)。
-         */
-        template<class Token>
+        /** @brief 只发送本端 close_notify；成功后反向读仍可继续。 */
+        template <class Token>
         auto AsyncWriteShutdown(Token&& Handler)
         {
-            return InitiateAsio<false, true>(std::forward<Token>(Handler),
+            return InitiateAsio<false>(std::forward<Token>(Handler),
                 [](std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Completion)
-                {
-                    Owner->StartWriteShutdown(std::move(Owner), std::move(Completion));
-                });
+                { Owner->StartWriteShutdown(std::move(Owner), std::move(Completion)); });
         }
 
     private:
+        friend class RelaySession;
+        /** @brief 预备接管但不消费 core 预读；提交前销毁可无损回退。 */
+        [[nodiscard]] auto AcquirePreparedDataPlane(std::shared_ptr<Reliable> Leaf, executor_type Executor)
+            -> std::unique_ptr<IByteStream>;
+        [[nodiscard]] auto AcquireDataPlaneImpl(
+            std::shared_ptr<Reliable> Leaf, executor_type Executor, bool Commit)
+            -> std::unique_ptr<IByteStream>;
+        /** @brief RelaySession 完成所有快照校验后一次性提交预读移交。 */
+        auto CommitPreparedDataPlane() noexcept -> void;
         [[nodiscard]] static auto ToAsioError(const Prism::Fault::Failure& Failure)
             -> boost::system::error_code;
-        static auto PostAsioResult(
-            executor_type QueueExecutor,
-            Prism::Transmission::Completion Handler,
+        static auto PostAsioResult(executor_type QueueExecutor, Prism::Transmission::Completion Handler,
             Prism::IoResult Result) -> void;
 
-        template<class Handler, bool IncludeBytes>
+        template <class Handler, bool IncludeBytes>
         class AbiCompletion final
         {
         public:
             using executor_type = Net::associated_executor_t<Handler>;
             using allocator_type = Net::associated_allocator_t<Handler>;
             using cancellation_slot_type = Net::associated_cancellation_slot_t<Handler>;
-            explicit AbiCompletion(Handler Callback)
-                : Handler_(std::move(Callback))
+            explicit AbiCompletion(Handler Callback) : Handler_(std::move(Callback))
             {
             }
 
@@ -179,8 +197,7 @@ namespace Prism::Transport
                 const auto Error = TlsStream::ToAsioError(Result.Failure);
                 if constexpr (IncludeBytes)
                 {
-                    if constexpr (std::is_invocable_v<
-                                      Handler, boost::system::error_code, std::size_t>)
+                    if constexpr (std::is_invocable_v<Handler, boost::system::error_code, std::size_t>)
                     {
                         std::move(Handler_)(Error, Result.Bytes);
                     }
@@ -194,11 +211,12 @@ namespace Prism::Transport
                     std::move(Handler_)(Error);
                 }
             }
+
         private:
             Handler Handler_;
         };
 
-        template<bool SignatureIncludesBytes, bool AdapterIncludesBytes, class Start>
+        template <bool SignatureIncludesBytes, bool AdapterIncludesBytes, class Start>
         struct Initiation
         {
             std::shared_ptr<TlsStream> Owner;
@@ -211,7 +229,7 @@ namespace Prism::Transport
                 return Fallback;
             }
 
-            template<class Handler>
+            template <class Handler>
             auto operator()(Handler&& Callback) -> void
             {
                 const auto UserExecutor = Net::get_associated_executor(Callback, Fallback);
@@ -220,8 +238,7 @@ namespace Prism::Transport
                     AbiCompletion<decltype(Bound), AdapterIncludesBytes>(std::move(Bound)));
                 if (!Owner)
                 {
-                    TlsStream::PostAsioResult(
-                        Fallback, std::move(Completion),
+                    TlsStream::PostAsioResult(Fallback, std::move(Completion),
                         {0, {Prism::Fault::Code::InvalidArgument}});
                     return;
                 }
@@ -229,60 +246,54 @@ namespace Prism::Transport
             }
         };
 
-        template<bool SignatureIncludesBytes,
-                 bool AdapterIncludesBytes = SignatureIncludesBytes,
-                 class Token, class Start>
+        template <bool SignatureIncludesBytes, bool AdapterIncludesBytes = SignatureIncludesBytes,
+            class Token, class Start>
         auto InitiateAsio(Token&& Handler, Start Operation)
         {
-            auto InitiationValue = Initiation<
-                SignatureIncludesBytes, AdapterIncludesBytes, Start>{
+            auto InitiationValue = Initiation<SignatureIncludesBytes, AdapterIncludesBytes, Start>{
                 weak_from_this().lock(), get_executor(), std::move(Operation)};
             if constexpr (SignatureIncludesBytes)
             {
-                return Net::async_initiate<Token,
-                    void(boost::system::error_code, std::size_t)>(
-                        std::move(InitiationValue), Handler);
+                return Net::async_initiate<Token, void(boost::system::error_code, std::size_t)>(
+                    std::move(InitiationValue), Handler);
             }
             else
             {
-                return Net::async_initiate<Token, void(boost::system::error_code)>(
-                    std::move(InitiationValue), Handler);
+                return Net::async_initiate<Token, void(boost::system::error_code)>(std::move(InitiationValue),
+                    Handler);
             }
         }
 
-        template<class Buffers>
-        [[nodiscard]] static auto FirstMutableBuffer(const Buffers& Input) noexcept
-            -> std::span<std::byte>
+        template <class Buffers>
+        [[nodiscard]] static auto FirstMutableBuffer(const Buffers& Input) noexcept -> std::span<std::byte>
         {
             const auto Begin = Net::buffer_sequence_begin(Input);
-            if (Begin == Net::buffer_sequence_end(Input)) return {};
+            if (Begin == Net::buffer_sequence_end(Input))
+                return {};
             const auto Buffer = *Begin;
             return {static_cast<std::byte*>(Buffer.data()), Buffer.size()};
         }
 
-        template<class Buffers>
+        template <class Buffers>
         [[nodiscard]] static auto FirstConstBuffer(const Buffers& Input) noexcept
             -> std::span<const std::byte>
         {
             const auto Begin = Net::buffer_sequence_begin(Input);
-            if (Begin == Net::buffer_sequence_end(Input)) return {};
+            if (Begin == Net::buffer_sequence_end(Input))
+                return {};
             const auto Buffer = *Begin;
             return {static_cast<const std::byte*>(Buffer.data()), Buffer.size()};
         }
 
-        auto StartReadSome(std::shared_ptr<TlsStream> Owner,
-                           std::span<std::byte> Input,
-                           Prism::Transmission::Completion Handler) -> void;
-        auto StartWriteSome(std::shared_ptr<TlsStream> Owner,
-                            std::span<const std::byte> Input,
-                            Prism::Transmission::Completion Handler) -> void;
-        auto StartWriteShutdown(std::shared_ptr<TlsStream> Owner,
-                                Prism::Transmission::Completion Handler) -> void;
-        auto StartHandshake(std::shared_ptr<TlsStream> Owner,
-                            Net::ssl::stream_base::handshake_type Side,
-                            Prism::Transmission::Completion Handler) -> void;
-        auto StartShutdown(std::shared_ptr<TlsStream> Owner,
-                           Prism::Transmission::Completion Handler) -> void;
+        auto StartReadSome(std::shared_ptr<TlsStream> Owner, std::span<std::byte> Input,
+            Prism::Transmission::Completion Handler) -> void;
+        auto StartWriteSome(std::shared_ptr<TlsStream> Owner, std::span<const std::byte> Input,
+            Prism::Transmission::Completion Handler) -> void;
+        auto StartWriteShutdown(std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Handler)
+            -> void;
+        auto StartHandshake(std::shared_ptr<TlsStream> Owner, Net::ssl::stream_base::handshake_type Side,
+            Prism::Transmission::Completion Handler) -> void;
+        auto StartShutdown(std::shared_ptr<TlsStream> Owner, Prism::Transmission::Completion Handler) -> void;
 
         std::unique_ptr<Detail::TlsEngine> Engine_;
     };

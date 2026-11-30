@@ -1,8 +1,7 @@
 /**
  * @file QuicPacketGateway.hpp
- * @brief Prism UDP 入口中的 QUIC CID 生命周期与包接收边界。
- * @details Gateway 不解析应用协议；协议 descriptor/QUIC engine 通过
- *          PacketHandler 接入，Gateway 只拥有 CID 表、预算和 shutdown 状态。
+ * @brief Prism UDP 入口中的 QUIC readiness、预算与 shutdown 边界。
+ * @details 生产包路由唯一由 QuicConnectionRegistry 持有；本类不保存连接路由表。
  */
 #pragma once
 
@@ -13,9 +12,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
-#include <string>
-#include <unordered_map>
 
 namespace Prism::Boundary
 {
@@ -51,8 +49,8 @@ namespace Prism::Boundary
     {
         /** @brief 必填；由入口 owner 创建，并复用于对应的 connection registry。 */
         std::shared_ptr<QuicAdmissionBudget> AdmissionBudget;
-        std::function<void(const BoundaryPacket &)> OnPacket;
-        std::function<bool(const BoundaryPacket &)> Dispatch;
+        std::function<void(const BoundaryPacketView&)> OnPacket;
+        std::function<bool(const BoundaryPacketView&)> Dispatch;
     };
 
     class QuicPacketGateway final
@@ -68,9 +66,12 @@ namespace Prism::Boundary
 
         auto MarkProtocolReady() noexcept -> void;
 
-        [[nodiscard]] auto RegisterConnection(
-            std::span<const std::byte> ConnectionId,
-            std::function<bool(const BoundaryPacket &)> Handler) -> bool;
+        /**
+         * @brief 为一对一显式接入注册唯一回调探针。
+         * @note 生产 listener 不调用本方法；包路由唯一由 QuicConnectionRegistry 持有。
+         */
+        [[nodiscard]] auto RegisterConnection(std::span<const std::byte> ConnectionId,
+            std::function<bool(const BoundaryPacketView&)> Handler) -> bool;
 
         /** @brief 接受 owner 的真实关闭回执并返还唯一 admission 槽。 */
         auto OnConnectionClosed(std::span<const std::byte> ConnectionId) -> bool;
@@ -81,7 +82,7 @@ namespace Prism::Boundary
          * @note 回调仅在调用期间借用数据包，不得保存其引用；拒绝后调用者仍可完整回落。
          *       在网关所属 executor 串行调用，无挂起、取消或半关闭；最终关闭由 Close 负责。
          */
-        [[nodiscard]] auto Handle(const BoundaryPacket &Packet) -> bool;
+        [[nodiscard]] auto Handle(const BoundaryPacketView& Packet) -> bool;
 
         auto Drain() noexcept -> void;
 
@@ -92,26 +93,30 @@ namespace Prism::Boundary
         [[nodiscard]] auto ConnectionCount() const noexcept -> std::size_t;
 
         /** @brief 返回应用创建的同一 typed 预算，供 Registry 注入唯一容量事实。 */
-        [[nodiscard]] auto AdmissionBudget() const noexcept
-            -> std::shared_ptr<QuicAdmissionBudget>;
+        [[nodiscard]] auto AdmissionBudget() const noexcept -> std::shared_ptr<QuicAdmissionBudget>;
 
         [[nodiscard]] auto Readiness() const noexcept -> QuicReadiness;
 
     private:
         static constexpr std::size_t MaxConnectionIdLength = 20U;
 
-        struct ConnectionState final
+        /**
+         * @brief 显式直接接入的单条回调探针。
+         * @details 生产 listener 不调用 RegisterConnection；QUIC 路由唯一由 Registry 持有。
+         */
+        struct DirectRoute final
         {
-            std::function<bool(const BoundaryPacket &)> Handler;
+            QuicConnectionId ConnectionId;
+            std::function<bool(const BoundaryPacketView&)> Handler;
             std::shared_ptr<QuicAdmissionBudget::Reservation> Admission;
         };
 
-        [[nodiscard]] static auto MakeCidKey(std::span<const std::byte> ConnectionId) -> std::string;
+        [[nodiscard]] static auto MakeCidKey(std::span<const std::byte> ConnectionId) -> QuicConnectionId;
 
         auto MarkBoundedFailure() noexcept -> void;
 
         QuicPacketGatewayOptions Options_;
-        std::unordered_map<std::string, ConnectionState> Connections_;
+        std::optional<DirectRoute> DirectRoute_;
         bool SocketReady_{false};
         bool ReceiveLoopReady_{false};
         bool HandshakeReady_{false};

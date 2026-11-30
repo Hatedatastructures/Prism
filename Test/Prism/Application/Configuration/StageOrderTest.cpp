@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <TestSupport/Fixtures/PortReservation.hpp>
 #include <utility>
 
 namespace
@@ -168,9 +169,7 @@ namespace
 
     auto FindFreePort() -> std::uint16_t
     {
-        Net::io_context Io;
-        Tcp::acceptor Acceptor(Io, Tcp::endpoint(Tcp::v4(), 0));
-        return Acceptor.local_endpoint().port();
+        return Prism::Testing::PortReservation::ReserveTcpPort();
     }
 
     class TemporaryConfiguration final

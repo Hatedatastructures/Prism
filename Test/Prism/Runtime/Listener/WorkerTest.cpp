@@ -3,6 +3,7 @@
  * @brief 验证 listener admission 在 worker executor 上创建 session 并保留身份。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 
 namespace
@@ -104,7 +105,7 @@ namespace
         }
 
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         Prism::SharedTransmission Client;
         if (Dialed)

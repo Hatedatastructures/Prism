@@ -62,8 +62,13 @@ namespace Prism::Recognition
             return Storage_->empty();
         }
 
-        [[nodiscard]] auto Bytes() const noexcept
-            -> const std::shared_ptr<Prism::Memory::BytePool>&
+        /** @brief 返回已捕获的读取终态；只在连接 executor 上读取。 */
+        [[nodiscard]] auto Terminal() const noexcept -> Prism::Fault::Failure
+        {
+            return Terminal_;
+        }
+
+        [[nodiscard]] auto Bytes() const noexcept -> const std::shared_ptr<Prism::Memory::BytePool>&
         {
             return Bytes_;
         }

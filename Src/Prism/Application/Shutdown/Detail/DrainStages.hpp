@@ -5,20 +5,20 @@
  */
 #pragma once
 
+#include <Prism/Application/Shutdown/Detail/BoundedOperation.hpp>
+#include <Prism/Application/Shutdown/Detail/Failure.hpp>
+#include <Prism/Application/Shutdown/Detail/GenerationRetirement.hpp>
+#include <Prism/Application/Shutdown/Detail/ProcessDns.hpp>
+#include <Prism/Application/Shutdown/Detail/RuntimeResources.hpp>
+#include <Prism/Application/Shutdown/Detail/Types.hpp>
 #include <Prism/Application/Startup/Detail/RuntimeState.hpp>
+#include <Prism/Application/Storage/Detail/Lifecycle.hpp>
 #include <Prism/Boundary/Datagram/Listener.hpp>
 #include <Prism/Composition/Provider/ProviderCatalog.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Operations/Controller.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Prism/Runtime/Session/Registry.hpp>
-#include <Prism/Application/Shutdown/Detail/BoundedOperation.hpp>
-#include <Prism/Application/Shutdown/Detail/GenerationRetirement.hpp>
-#include <Prism/Application/Shutdown/Detail/Failure.hpp>
-#include <Prism/Application/Shutdown/Detail/ProcessDns.hpp>
-#include <Prism/Application/Shutdown/Detail/RuntimeResources.hpp>
-#include <Prism/Application/Shutdown/Detail/Types.hpp>
-#include <Prism/Application/Storage/Detail/Lifecycle.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/post.hpp>
@@ -43,8 +43,7 @@ namespace Prism::Application::Shutdown
     namespace Net = boost::asio;
 
     /** @brief 借用独立管理 controller 并保留其 typed graceful drain 结果。 */
-    [[nodiscard]] inline auto DrainManagementController(
-        Prism::Operations::Controller &Owner,
+    [[nodiscard]] inline auto DrainManagementController(Prism::Operations::Controller& Owner,
         const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
         const auto Result = co_await Owner.Drain(Deadline);
@@ -58,8 +57,7 @@ namespace Prism::Application::Shutdown
     /** @brief 依次关闭所有 accept loop，再排空共享 TCP Registry、quota 与 task root。 */
     [[nodiscard]] inline auto DrainTcpListeners(
         std::vector<std::unique_ptr<Prism::Runtime::TcpListener>> Owners,
-        std::shared_ptr<Prism::Runtime::TcpListenerResources> Resources)
-        -> Net::awaitable<ShutdownOutcome>
+        std::shared_ptr<Prism::Runtime::TcpListenerResources> Resources) -> Net::awaitable<ShutdownOutcome>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -96,8 +94,8 @@ namespace Prism::Application::Shutdown
     }
 
     /** @brief 按值保留 provider catalog 并屏蔽 shutdown timeout 取消，直至真实 drain 完成。 */
-    [[nodiscard]] inline auto DrainProviderBindings(
-        Prism::Composition::Provider::BoundCatalog Owner) -> Net::awaitable<ShutdownOutcome>
+    [[nodiscard]] inline auto DrainProviderBindings(Prism::Composition::Provider::BoundCatalog Owner)
+        -> Net::awaitable<ShutdownOutcome>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -105,40 +103,38 @@ namespace Prism::Application::Shutdown
     }
 
     /** @brief 按值保留 datagram listener 并确认 receive loop 已真实完成。 */
-    [[nodiscard]] inline auto DrainDatagramListener(
-        std::unique_ptr<Prism::Boundary::DatagramListener> Owner) -> Net::awaitable<ShutdownOutcome>
+    [[nodiscard]] inline auto DrainDatagramListener(std::unique_ptr<Prism::Boundary::DatagramListener> Owner)
+        -> Net::awaitable<ShutdownOutcome>
     {
         const auto Result = co_await Owner->Drain();
         if (!Result.Completed)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         co_return ShutdownOutcome{};
     }
 
     /** @brief 按值保留 TaskRegistry 并返回其原始 typed drain failure。 */
-    [[nodiscard]] inline auto DrainTasks(
-        std::shared_ptr<Prism::Lifecycle::TaskRegistry> Owner) -> Net::awaitable<ShutdownOutcome>
+    [[nodiscard]] inline auto DrainTasks(std::shared_ptr<Prism::Lifecycle::TaskRegistry> Owner)
+        -> Net::awaitable<ShutdownOutcome>
     {
         co_return co_await Owner->Drain();
     }
 
     /** @brief 保持 worker Process owner 并返回真实 root-scope drain result。 */
-    [[nodiscard]] inline auto DrainWorkers(
-        std::shared_ptr<Application::RuntimeState> State) -> Net::awaitable<ShutdownOutcome>
+    [[nodiscard]] inline auto DrainWorkers(std::shared_ptr<Application::RuntimeState> State,
+        const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
         if (!State || !State->Process)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        co_return co_await State->Process->ShutdownWorkers();
+        co_return co_await State->Process->ShutdownWorkers(Deadline);
     }
 
     /** @brief 取回有界操作的原始 typed failure；缺少 cause 时返回 Blocked。 */
-    [[nodiscard]] inline auto BoundedDrainFailure(
-        const ShutdownOperation::WaitResult &Result) noexcept -> Prism::Fault::Failure
+    [[nodiscard]] inline auto BoundedDrainFailure(const ShutdownOperation::WaitResult& Result) noexcept
+        -> Prism::Fault::Failure
     {
         if (!Result.Outcome)
         {
@@ -154,12 +150,11 @@ namespace Prism::Application::Shutdown
      * @return 全部 owner 真实完成返回 success；首个失败原样返回。
      * @details 不触碰 Operations 管理入口；超时不将取消请求冒充完成。
      */
-    [[nodiscard]] inline auto DrainApplicationOwners(
-        std::shared_ptr<Application::RuntimeState> State,
+    [[nodiscard]] inline auto DrainApplicationOwners(std::shared_ptr<Application::RuntimeState> State,
         const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
-        auto FirstFailure=std::optional<Prism::Fault::Failure>{};
-        auto DatagramDrainSucceeded=!State->DatagramListener;
+        auto FirstFailure = std::optional<Prism::Fault::Failure>{};
+        auto DatagramDrainSucceeded = !State->DatagramListener;
         if (State->QuicConnectionRegistry)
         {
             State->QuicConnectionRegistry->StopAdmission();
@@ -199,7 +194,8 @@ namespace Prism::Application::Shutdown
             if (!Result.Completed || !Result.Outcome)
             {
                 const auto Cause = BoundedDrainFailure(Result);
-                if (!FirstFailure) FirstFailure = Cause;
+                if (!FirstFailure)
+                    FirstFailure = Cause;
             }
         }
         if (State->DatagramListener)
@@ -216,15 +212,12 @@ namespace Prism::Application::Shutdown
             if (!Result.Completed || !Result.Outcome)
             {
                 const auto Cause = BoundedDrainFailure(Result);
-                if (!FirstFailure) FirstFailure = Cause;
+                if (!FirstFailure)
+                    FirstFailure = Cause;
             }
             else
             {
-                DatagramDrainSucceeded=true;
-            }
-            if (State->QuicConnectionRegistry)
-            {
-                (void)State->QuicConnectionRegistry->Close();
+                DatagramDrainSucceeded = true;
             }
             if (State->QuicPacketGateway)
             {
@@ -241,7 +234,8 @@ namespace Prism::Application::Shutdown
             if (!Result.Completed || !Result.Outcome)
             {
                 const auto Cause = BoundedDrainFailure(Result);
-                if (!FirstFailure) FirstFailure = Cause;
+                if (!FirstFailure)
+                    FirstFailure = Cause;
             }
         }
         /** @brief 无活动 generation 时移交唯一 provider slot；超时后子协程继续保留目录直至真实 drain 完成。 */
@@ -254,33 +248,37 @@ namespace Prism::Application::Shutdown
             if (!Result.Completed || !Result.Outcome)
             {
                 const auto Cause = BoundedDrainFailure(Result);
-                if (!FirstFailure) FirstFailure = Cause;
+                if (!FirstFailure)
+                    FirstFailure = Cause;
             }
         }
-        if(State->QuicConnectionRegistry && DatagramDrainSucceeded)
+        if (State->QuicConnectionRegistry && DatagramDrainSucceeded)
         {
-            const auto CloseResult=State->QuicConnectionRegistry->Close();
-            if(!CloseResult)
+            const auto CloseResult = State->QuicConnectionRegistry->Close();
+            if (!CloseResult)
             {
-                if(!FirstFailure)FirstFailure=CloseResult.error();
+                if (!FirstFailure)
+                    FirstFailure = CloseResult.error();
             }
-        }
-        if(FirstFailure)
-        {
-            co_return std::unexpected(*FirstFailure);
         }
         const auto Generations = co_await GenerationRetirement::DrainGenerationSnapshots(State, Deadline);
         if (!Generations)
         {
             State->ProtocolDrainFailed.store(true, std::memory_order_release);
-            co_return std::unexpected(Generations.error());
+            if (!FirstFailure)
+            {
+                FirstFailure = Generations.error();
+            }
+        }
+        if (FirstFailure)
+        {
+            co_return std::unexpected(*FirstFailure);
         }
         co_return ShutdownOutcome{};
     }
 
     /** @brief 记下数据面 stage 首因并发布失败进度。 */
-    inline auto FailDataPlaneShutdown(
-        const std::shared_ptr<Application::RuntimeState> &State,
+    inline auto FailDataPlaneShutdown(const std::shared_ptr<Application::RuntimeState>& State,
         const Prism::Fault::Failure Cause) noexcept -> ShutdownOutcome
     {
         const auto StoredCause = MarkShutdownDrainFailed(State, Cause);
@@ -295,8 +293,7 @@ namespace Prism::Application::Shutdown
      * @return 全部数据面与 worker 真实退栈返回 success。
      * @details 不关闭 Operations；Running 的竞争者只拿到 Blocked，不启动重复 drain。
      */
-    [[nodiscard]] inline auto DrainApplicationDataPlane(
-        std::shared_ptr<Application::RuntimeState> State,
+    [[nodiscard]] inline auto DrainApplicationDataPlane(std::shared_ptr<Application::RuntimeState> State,
         const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
         if (!State)
@@ -304,8 +301,8 @@ namespace Prism::Application::Shutdown
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         auto Expected = ShutdownStage::NotStarted;
-        if (!State->DataPlaneShutdown.compare_exchange_strong(
-            Expected, ShutdownStage::Running, std::memory_order_acq_rel))
+        if (!State->DataPlaneShutdown.compare_exchange_strong(Expected, ShutdownStage::Running,
+                std::memory_order_acq_rel))
         {
             if (Expected == ShutdownStage::Completed)
             {
@@ -313,17 +310,16 @@ namespace Prism::Application::Shutdown
             }
             if (Expected == ShutdownStage::Failed)
             {
-                if(State->QuicConnectionRegistry &&
-                    State->QuicConnectionRegistry->CanRetryClose())
+                if (State->QuicConnectionRegistry && State->QuicConnectionRegistry->CanRetryClose())
                 {
-                    const auto Retry=State->QuicConnectionRegistry->Close();
-                    if(!Retry)
+                    const auto Retry = State->QuicConnectionRegistry->Close();
+                    if (!Retry)
                     {
                         co_return std::unexpected(Retry.error());
                     }
                 }
-                co_return std::unexpected(State->ShutdownFailure.value_or(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked}));
+                co_return std::unexpected(
+                    State->ShutdownFailure.value_or(Prism::Fault::Failure{Prism::Fault::Code::Blocked}));
             }
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
@@ -333,27 +329,47 @@ namespace Prism::Application::Shutdown
         }
         try
         {
+            auto FirstFailure = std::optional<Prism::Fault::Failure>{};
+            const auto RecordFirst = [&FirstFailure](const Prism::Fault::Failure Cause)
+            {
+                if (Cause.Failed() && !FirstFailure)
+                    FirstFailure = Cause;
+            };
             const auto OwnersDrained = co_await DrainApplicationOwners(State, Deadline);
             if (!OwnersDrained)
             {
-                co_return FailDataPlaneShutdown(State, OwnersDrained.error());
+                RecordFirst(OwnersDrained.error());
             }
-            State->ClosingResources->Retry();
+            try
+            {
+                State->ClosingResources->Retry();
+            }
+            catch (...)
+            {
+                RecordFirst(ShutdownOperation::FailureFromException(std::current_exception()));
+            }
             co_await Net::post(State->Io.get_executor(), Net::use_awaitable);
             if (State->Process && !State->WorkersStarted)
             {
-                co_return FailDataPlaneShutdown(State,
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                RecordFirst(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
+            auto WorkersDrained = false;
             if (State->Process && State->WorkersStarted)
             {
-                auto Operation = DrainWorkers(State);
+                auto Operation = DrainWorkers(State, Deadline);
                 const auto Result = co_await ShutdownOperation::Await(
                     ShutdownOperation::Request{State, Deadline, std::move(Operation)});
                 if (!Result.Completed || !Result.Outcome)
                 {
-                    co_return FailDataPlaneShutdown(State, BoundedDrainFailure(Result));
+                    RecordFirst(BoundedDrainFailure(Result));
                 }
+                else
+                {
+                    WorkersDrained = true;
+                }
+            }
+            if (WorkersDrained)
+            {
                 State->WorkerShutdownSucceeded.store(true, std::memory_order_release);
             }
             co_await Net::post(State->Io.get_executor(), Net::use_awaitable);
@@ -361,12 +377,12 @@ namespace Prism::Application::Shutdown
             const auto DnsDrained = co_await Detail::DrainProcessDnsResolver(State, Deadline);
             if (!DnsDrained)
             {
-                co_return FailDataPlaneShutdown(State, DnsDrained.error());
+                RecordFirst(DnsDrained.error());
             }
             const auto Released = Detail::ReleaseRuntimeResources(State);
             if (!Released)
             {
-                co_return FailDataPlaneShutdown(State, Released.error());
+                RecordFirst(Released.error());
             }
             State->ClosingResources->Collect();
             auto StorageOperation = StorageLifecycle::Finalize(State);
@@ -374,14 +390,18 @@ namespace Prism::Application::Shutdown
                 ShutdownOperation::Request{State, Deadline, std::move(StorageOperation)});
             if (!Storage.Completed || !Storage.Outcome)
             {
-                co_return FailDataPlaneShutdown(State, BoundedDrainFailure(Storage));
+                RecordFirst(BoundedDrainFailure(Storage));
+            }
+            if (FirstFailure)
+            {
+                co_return FailDataPlaneShutdown(State, *FirstFailure);
             }
         }
         catch (...)
         {
             const auto ExceptionValue = std::current_exception();
-            const auto Cause = MarkShutdownDrainFailed(State,
-                ShutdownOperation::FailureFromException(ExceptionValue));
+            const auto Cause =
+                MarkShutdownDrainFailed(State, ShutdownOperation::FailureFromException(ExceptionValue));
             State->DataPlaneShutdown.store(ShutdownStage::Failed, std::memory_order_release);
             State->ControlContext->Fatal->Publish(ExceptionValue);
             co_return std::unexpected(Cause);
@@ -396,8 +416,7 @@ namespace Prism::Application::Shutdown
      * @param Deadline 与数据面 drain 共用的绝对截止时间。
      * @return 管理入口真实 drain 后返回 success；未完成时保留首因和完整 owner。
      */
-    [[nodiscard]] inline auto DrainOperationsServer(
-        std::shared_ptr<Application::RuntimeState> State,
+    [[nodiscard]] inline auto DrainOperationsServer(std::shared_ptr<Application::RuntimeState> State,
         const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
         if (!State)
@@ -410,8 +429,8 @@ namespace Prism::Application::Shutdown
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         auto Expected = ShutdownStage::NotStarted;
-        if (!State->OperationsShutdown.compare_exchange_strong(
-            Expected, ShutdownStage::Running, std::memory_order_acq_rel))
+        if (!State->OperationsShutdown.compare_exchange_strong(Expected, ShutdownStage::Running,
+                std::memory_order_acq_rel))
         {
             if (Expected == ShutdownStage::Completed)
             {
@@ -419,8 +438,8 @@ namespace Prism::Application::Shutdown
             }
             if (Expected == ShutdownStage::Failed)
             {
-                co_return std::unexpected(State->ShutdownFailure.value_or(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked}));
+                co_return std::unexpected(
+                    State->ShutdownFailure.value_or(Prism::Fault::Failure{Prism::Fault::Code::Blocked}));
             }
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
@@ -440,8 +459,7 @@ namespace Prism::Application::Shutdown
                 ShutdownOperation::Request{State, Deadline, std::move(Operation)});
             if (!Result.Completed || !Result.Outcome)
             {
-                const auto Cause = MarkShutdownDrainFailed(
-                    State, BoundedDrainFailure(Result));
+                const auto Cause = MarkShutdownDrainFailed(State, BoundedDrainFailure(Result));
                 State->OperationsShutdown.store(ShutdownStage::Failed, std::memory_order_release);
                 co_return std::unexpected(Cause);
             }
@@ -449,8 +467,8 @@ namespace Prism::Application::Shutdown
         catch (...)
         {
             const auto ExceptionValue = std::current_exception();
-            const auto Cause = MarkShutdownDrainFailed(State,
-                ShutdownOperation::FailureFromException(ExceptionValue));
+            const auto Cause =
+                MarkShutdownDrainFailed(State, ShutdownOperation::FailureFromException(ExceptionValue));
             State->OperationsShutdown.store(ShutdownStage::Failed, std::memory_order_release);
             State->ControlContext->Fatal->Publish(ExceptionValue);
             co_return std::unexpected(Cause);

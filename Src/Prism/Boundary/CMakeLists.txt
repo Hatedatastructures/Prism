@@ -4,6 +4,7 @@ set(PrismBoundaryPublicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Datagram/Classifier.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Datagram/Listener.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/QuicAdmissionBudget.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/ConnectionId.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/Connection/Registry.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/Connection/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/QuicPacketGateway.hpp"

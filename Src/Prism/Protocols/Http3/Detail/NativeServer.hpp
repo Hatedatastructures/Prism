@@ -123,6 +123,7 @@ namespace Prism::Http3::Detail
         };
 
         using EventQueue = BoundedEventQueue<Event>;
+        using DrainChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
         auto OnTrackedTaskComplete(std::exception_ptr Exception) noexcept -> void;
 
@@ -131,7 +132,7 @@ namespace Prism::Http3::Detail
         auto CloseOnExecutor() -> void;
         auto RecordFailure(Prism::Fault::Failure Failure) noexcept -> void;
         [[nodiscard]] auto DrainProvider(
-            const Prism::Quic::SharedStreamProvider &Provider)
+            Prism::Quic::SharedStreamProvider Provider)
             -> Net::awaitable<bool>;
 
         [[nodiscard]] auto OpenHttp3Streams()
@@ -144,6 +145,10 @@ namespace Prism::Http3::Detail
         [[nodiscard]] auto SpawnReadLoop(
             Prism::Quic::SharedStreamProvider Provider,
             const bool Unidirectional) -> bool;
+
+        /** @brief 拒绝的 provider 独立退栈，完成前由 session 保活。 */
+        [[nodiscard]] auto SpawnRejectedRetirement(Prism::Quic::SharedStreamProvider Provider) -> bool;
+        [[nodiscard]] auto RetireRejected(Prism::Quic::SharedStreamProvider Provider) -> Net::awaitable<void>;
 
         [[nodiscard]] auto AcceptLoop(const bool Unidirectional) -> Net::awaitable<void>;
 
@@ -158,7 +163,8 @@ namespace Prism::Http3::Detail
 
         auto PruneClosedStreams() -> void;
 
-        [[nodiscard]] auto HasStreamCapacity() const noexcept -> bool;
+        /** @brief 客户端单向控制流与双向业务流分别计入有界额度。 */
+        [[nodiscard]] auto HasStreamCapacity(bool Unidirectional) const noexcept -> bool;
 
         [[nodiscard]] auto HandleNewStream(const Event &Event)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
@@ -169,9 +175,11 @@ namespace Prism::Http3::Detail
         std::shared_ptr<Server> Server_;
         std::unique_ptr<EventQueue> Events_;
         TrackedSessionTasks<NativeServerSessionOwner> Tasks_;
+        std::shared_ptr<DrainChannel> DrainGate_;
         std::array<Prism::Quic::SharedStreamProvider, 3> Http3Streams_{};
         std::unordered_map<std::int64_t, Prism::Quic::SharedStreamProvider> Streams_;
         std::vector<Prism::Quic::SharedStreamProvider> PendingProviders_;
+        std::vector<Prism::Quic::SharedStreamProvider> RejectedProviders_;
         std::unordered_map<std::int64_t, StreamMode> Modes_;
         bool Closed_{false};
         std::atomic<bool> ClosedAtomic_{false};

@@ -1,22 +1,24 @@
 /** @file QuicFactory.hpp @brief QUIC registry 测试的 Native owner 与 UDP 发送端口。 */
 #pragma once
-#include <Prism/Contract/Ingress/QuicConnection.hpp>
 #include <Prism/Contract/Ingress/Datagram/Selection.hpp>
+#include <Prism/Contract/Ingress/QuicConnection.hpp>
 #include <Prism/Contract/Services/Quic.hpp>
 #include <Prism/Foundation/Identifier/SessionIdAllocator.hpp>
 #include <Prism/Protocols/Quic/Native.hpp>
+
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
+
 #include <cstddef>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-#include <stdexcept>
 namespace Prism::Testing::Quic
 {
     namespace Net = boost::asio;
@@ -26,29 +28,23 @@ namespace Prism::Testing::Quic
     class SocketDatagramSender final : public Prism::Contract::QuicDatagramSender
     {
     public:
-        explicit SocketDatagramSender(std::shared_ptr<Udp::socket> Socket)
-            : Socket_(std::move(Socket))
+        explicit SocketDatagramSender(std::shared_ptr<Udp::socket> Socket) : Socket_(std::move(Socket))
         {
         }
 
-        [[nodiscard]] auto SendTo(
-            const std::span<const std::byte> Payload,
-            const Udp::endpoint& Peer)
+        [[nodiscard]] auto SendTo(const std::span<const std::byte> Payload, const Udp::endpoint& Peer)
             -> Net::awaitable<boost::system::error_code> override
         {
             if (!Socket_ || !Socket_->is_open())
             {
-                co_return boost::system::errc::make_error_code(
-                    boost::system::errc::operation_canceled);
+                co_return boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
             }
             boost::system::error_code Error;
-            const auto Length = co_await Socket_->async_send_to(
-                Net::buffer(Payload.data(), Payload.size()), Peer,
-                Net::redirect_error(Net::use_awaitable, Error));
+            const auto Length = co_await Socket_->async_send_to(Net::buffer(Payload.data(), Payload.size()),
+                Peer, Net::redirect_error(Net::use_awaitable, Error));
             if (!Error && Length != Payload.size())
             {
-                co_return boost::system::errc::make_error_code(
-                    boost::system::errc::message_size);
+                co_return boost::system::errc::make_error_code(boost::system::errc::message_size);
             }
             co_return Error;
         }
@@ -72,36 +68,34 @@ namespace Prism::Testing::Quic
         {
         }
 
-        auto Start() -> void override { Server_->Start(); }
+        auto Start() -> void override
+        {
+            Server_->Start();
+        }
 
-        [[nodiscard]] auto ReceivePacket(
-            const std::span<const std::byte> Payload,
-            const Udp::endpoint& Peer) -> bool override
+        [[nodiscard]] auto ReceivePacket(const std::span<const std::byte> Payload, const Udp::endpoint& Peer)
+            -> bool override
         {
             return Server_->ReceivePacket(Payload, Peer);
         }
 
-        [[nodiscard]] auto State() const noexcept
-            -> Prism::Contract::QuicConnectionState override
+        [[nodiscard]] auto State() const noexcept -> Prism::Contract::QuicConnectionState override
         {
             const auto Health = Server_->Health();
             return {Health.HandshakeReady, Health.Closed};
         }
 
-        [[nodiscard]] auto RequestClose() noexcept
-            -> std::expected<void, Prism::Fault::Failure> override
+        [[nodiscard]] auto RequestClose() noexcept -> std::expected<void, Prism::Fault::Failure> override
         {
             if (!Server_)
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             Server_->Close();
             return {};
         }
 
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
             const auto Result = co_await Server_->Drain();
             if (Result)
@@ -119,11 +113,33 @@ namespace Prism::Testing::Quic
     class Generation final : public Prism::Foundation::GenerationLifetime
     {
     public:
-        explicit Generation(Prism::GenerationId Value) : Value_(Value) {}
-        [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override { return Value_; }
+        explicit Generation(Prism::GenerationId Value) : Value_(Value)
+        {
+        }
+        [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override
+        {
+            return Value_;
+        }
 
     private:
         Prism::GenerationId Value_;
+    };
+
+    /** @brief 只提供可验证 admission binding，生命周期夹具不会调用实际 factory。 */
+    class GenerationOnlyFactory final : public Prism::Contract::QuicConnectionFactory
+    {
+    public:
+        [[nodiscard]] auto Create(Prism::Contract::QuicAcceptRequest)
+            -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure> override
+        {
+            return std::unexpected(Prism::Contract::ProviderFailure{
+                Prism::Contract::ProviderError::InvalidConfiguration, {}, "Test.GenerationOnly"});
+        }
+
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return true;
+        }
     };
 
     [[nodiscard]] inline auto MakeIngress(
@@ -139,12 +155,20 @@ namespace Prism::Testing::Quic
         std::optional<Prism::Contract::QuicIngressBindingSnapshot::Binding> Listener;
         if (Factory)
         {
-            Listener.emplace(Prism::Contract::QuicIngressBindingSnapshot::Binding{
-                std::move(BindingId), std::move(Factory)});
+            Listener.emplace(Prism::Contract::QuicIngressBindingSnapshot::Binding{std::move(BindingId),
+                std::move(Factory)});
         }
         return std::make_shared<const Prism::Contract::QuicIngressBindingSnapshot>(
-            Prism::Contract::QuicIngressBindingSnapshot::Options{
-                GenerationOwner, UseState, std::move(Metadata), std::move(Listener)});
+            Prism::Contract::QuicIngressBindingSnapshot::Options{GenerationOwner, UseState,
+                std::move(Metadata), std::move(Listener)});
+    }
+
+    /** @brief 创建带有效 listener binding 的代次快照，供不需要 admission 的生命周期测试使用。 */
+    [[nodiscard]] inline auto MakeGenerationIngress(Prism::GenerationId GenerationIdValue,
+        std::string BindingId) -> std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>
+    {
+        return MakeIngress(std::make_shared<GenerationOnlyFactory>(), GenerationIdValue,
+            std::move(BindingId));
     }
 
     [[nodiscard]] inline auto MakeSelection(
@@ -154,11 +178,10 @@ namespace Prism::Testing::Quic
         const auto GenerationOwner = Quic->GenerationOwner();
         const auto UseState = Quic->UseState();
         auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
-            Prism::Contract::RawDatagramIngressSnapshot::Options{
-                GenerationOwner->Id(), UseState, {}, {}});
+            Prism::Contract::RawDatagramIngressSnapshot::Options{GenerationOwner->Id(), UseState, {}, {}});
         return std::make_shared<const Prism::Contract::DatagramIngressSelection>(
-            Prism::Contract::DatagramIngressSelection::Options{
-                GenerationOwner, UseState, std::move(Raw), std::move(Quic)});
+            Prism::Contract::DatagramIngressSelection::Options{GenerationOwner, UseState, std::move(Raw),
+                std::move(Quic)});
     }
 
     struct QuicFactoryRequest final
@@ -172,11 +195,9 @@ namespace Prism::Testing::Quic
         std::shared_ptr<Prism::Foundation::GenerationUseState>* UseState{nullptr};
     };
 
-    [[nodiscard]] inline auto MakeRequest(QuicFactoryRequest Value)
-        -> Prism::Contract::QuicAcceptRequest
+    [[nodiscard]] inline auto MakeRequest(QuicFactoryRequest Value) -> Prism::Contract::QuicAcceptRequest
     {
-        const auto Ingress = MakeIngress(
-            std::move(Value.Factory), Value.Generation, Value.BindingId);
+        const auto Ingress = MakeIngress(std::move(Value.Factory), Value.Generation, Value.BindingId);
         auto GenerationUse = Ingress->AcquireUse();
         if (!GenerationUse)
         {
@@ -195,11 +216,12 @@ namespace Prism::Testing::Quic
     inline auto MakeLease(std::shared_ptr<Prism::Quic::Server> Server)
         -> std::shared_ptr<Prism::Contract::QuicConnectionLease>
     {
-        static std::unordered_map<Prism::Quic::Server*,
-            std::weak_ptr<Prism::Contract::QuicConnectionLease>> Leases;
-        if (auto Lease = Leases[Server.get()].lock()) return Lease;
-        auto Lease = std::make_shared<Prism::Contract::QuicConnectionLease>(
-            std::make_shared<NativeOwner>(Server));
+        static std::unordered_map<Prism::Quic::Server*, std::weak_ptr<Prism::Contract::QuicConnectionLease>>
+            Leases;
+        if (auto Lease = Leases[Server.get()].lock())
+            return Lease;
+        auto Lease =
+            std::make_shared<Prism::Contract::QuicConnectionLease>(std::make_shared<NativeOwner>(Server));
         Leases[Server.get()] = Lease;
         return Lease;
     }
@@ -207,30 +229,31 @@ namespace Prism::Testing::Quic
     class RecordingFactory final : public Prism::Contract::QuicConnectionFactory
     {
     public:
-        using CreateFn = std::function<std::shared_ptr<Prism::Quic::Server>(
-            Prism::Contract::QuicAcceptRequest)>;
+        using CreateFn =
+            std::function<std::shared_ptr<Prism::Quic::Server>(Prism::Contract::QuicAcceptRequest)>;
 
         explicit RecordingFactory(CreateFn Create) : Create_(std::move(Create))
         {
         }
 
         auto Create(Prism::Contract::QuicAcceptRequest Request)
-            -> std::expected<Prism::Contract::QuicConnectionLease,
-                Prism::Contract::ProviderFailure> override
+            -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure> override
         {
             auto GenerationUse = std::move(Request.GenerationUse);
             auto Server = Create_(std::move(Request));
             if (!Server)
             {
                 return std::unexpected(Prism::Contract::ProviderFailure{
-                    Prism::Contract::ProviderError::InvalidConfiguration,
-                    {}, "Test.Native"});
+                    Prism::Contract::ProviderError::InvalidConfiguration, {}, "Test.Native"});
             }
             return Prism::Contract::QuicConnectionLease(
                 std::make_shared<NativeOwner>(std::move(Server), std::move(GenerationUse)));
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return false; }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return false;
+        }
 
     private:
         CreateFn Create_;
@@ -241,4 +264,4 @@ namespace Prism::Testing::Quic
     {
         return std::make_shared<RecordingFactory>(std::move(Create));
     }
-}
+} // namespace Prism::Testing::Quic

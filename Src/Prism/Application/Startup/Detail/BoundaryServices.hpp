@@ -452,7 +452,7 @@ namespace Prism::Application::BoundaryStartup
         std::weak_ptr<Application::RuntimeState> State;
         std::shared_ptr<Prism::Boundary::BoundaryDispatcher> Dispatcher;
 
-        auto operator()(Prism::Boundary::BoundaryPacket Packet) const -> void
+        auto operator()(const Prism::Boundary::BoundaryPacketView& Packet) const -> void
         {
             const auto StateValue = State.lock();
             if (!StateValue)
@@ -462,7 +462,7 @@ namespace Prism::Application::BoundaryStartup
             const auto Generation = StateValue->ActiveGenerationSnapshot();
             const auto Selection = Generation ? Generation->Services.DatagramSelection
                 : std::shared_ptr<const Prism::Contract::DatagramIngressSelection>{};
-            Dispatcher->Dispatch(std::move(Packet), Selection);
+            Dispatcher->Dispatch(Packet, Selection);
         }
     };
 

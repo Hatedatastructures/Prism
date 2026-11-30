@@ -6,6 +6,10 @@
 #include "ModeSupport.hpp"
 
 #include <Prism/Runtime/Recognition/Detail/RecognitionConfig.hpp>
+#include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <atomic>
+#include <thread>
 
 namespace
 {
@@ -458,3 +462,109 @@ TEST(ConfiguredModeTest, WaitCancellationSafetyFlagIsRequired)
         EXPECT_EQ(CallsState->Prepare, 0U);
         EXPECT_EQ(CallsState->Commit, 0U);
     }
+
+namespace
+{
+    struct RaceLifetimeProbe final
+    {
+        explicit RaceLifetimeProbe(Net::any_io_executor Executor)
+            : Started(Executor, 1), Timer(std::move(Executor)) {}
+        Net::experimental::channel<void(boost::system::error_code)> Started;
+        Net::steady_timer Timer;
+        bool WaitRetired{false};
+        std::size_t CancelCalls{0};
+    };
+
+    auto ObserveLosingWait(std::shared_ptr<RaceLifetimeProbe> Probe)
+        -> Net::awaitable<rec::RecognitionControlEvent>
+    {
+        Probe->Timer.expires_at((Net::steady_timer::time_point::max)());
+        (void)Probe->Started.try_send(boost::system::error_code{});
+        boost::system::error_code Error;
+        co_await Probe->Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+        Probe->WaitRetired = true;
+        if (Error) throw boost::system::system_error(Error);
+        co_return rec::RecognitionControlEvent::Cancelled;
+    }
+
+    auto FinishAfterWaitStarts(std::shared_ptr<RaceLifetimeProbe> Probe) -> Net::awaitable<int>
+    {
+        co_await Probe->Started.async_receive(Net::use_awaitable);
+        co_return 71;
+    }
+
+    auto VerifySuccessfulRaceJoinsControl(std::shared_ptr<RaceLifetimeProbe> Probe)
+        -> Net::awaitable<void>
+    {
+        rec::RecognitionControl Control;
+        Control.Wait = [Probe] { return ObserveLosingWait(Probe); };
+        Control.CancelTransport = [Probe] { ++Probe->CancelCalls; };
+        const auto Deadline = rec::RecognitionControl::Clock::now() + std::chrono::hours(1);
+        const auto Result = co_await rec::detail::AwaitWithControl(
+            FinishAfterWaitStarts(Probe), rec::ControlRaceRequest{std::move(Control), Deadline});
+        EXPECT_FALSE(Result.Controlled);
+        EXPECT_EQ(Result.Value, 71);
+        EXPECT_TRUE(Probe->WaitRetired);
+        EXPECT_EQ(Probe->CancelCalls, 0U);
+    }
+}
+
+TEST(ConfiguredModeTest, SuccessfulRaceWaitsForLosingControlToRetire)
+{
+    Net::io_context Io;
+    const auto Probe = std::make_shared<RaceLifetimeProbe>(Io.get_executor());
+    RunCoro(Io, [Probe] { return VerifySuccessfulRaceJoinsControl(Probe); });
+}
+
+namespace
+{
+    struct SimultaneousControlProbe final
+    {
+        explicit SimultaneousControlProbe(Net::any_io_executor Executor) : Gate(std::move(Executor), 1) {}
+        Net::experimental::concurrent_channel<void(boost::system::error_code)> Gate;
+        std::atomic_uint CancelCalls{0};
+        std::atomic_bool OperationRetired{false};
+    };
+
+    auto WaitForCancellationRelease(std::shared_ptr<SimultaneousControlProbe> Probe) -> Net::awaitable<int>
+    {
+        co_await Probe->Gate.async_receive(Net::use_awaitable);
+        Probe->OperationRetired.store(true);
+        co_return 19;
+    }
+
+    auto ImmediateControlEvent() -> Net::awaitable<rec::RecognitionControlEvent>
+    {
+        co_return rec::RecognitionControlEvent::Cancelled;
+    }
+
+    auto VerifySimultaneousControl(std::shared_ptr<SimultaneousControlProbe> Probe) -> Net::awaitable<void>
+    {
+        rec::RecognitionControl Control;
+        Control.Wait = [] { return ImmediateControlEvent(); };
+        Control.CancelTransport = [Probe]
+        {
+            ++Probe->CancelCalls;
+            (void)Probe->Gate.try_send(boost::system::error_code{});
+        };
+        const auto Deadline = rec::RecognitionControl::Clock::now();
+        const auto Result = co_await rec::detail::AwaitWithControl(
+            WaitForCancellationRelease(Probe), rec::ControlRaceRequest{std::move(Control), Deadline});
+        EXPECT_TRUE(Result.Controlled);
+        EXPECT_TRUE(Probe->OperationRetired.load());
+        EXPECT_EQ(Probe->CancelCalls.load(), 1U);
+    }
+}
+
+TEST(ConfiguredModeTest, SimultaneousControlSourcesCancelOnlyOnceAndJoinOperation)
+{
+    Net::io_context Io;
+    const auto Probe = std::make_shared<SimultaneousControlProbe>(Io.get_executor());
+    std::exception_ptr Failure;
+    Net::co_spawn(Io, VerifySimultaneousControl(Probe), [&Failure](std::exception_ptr Value)
+    { Failure = std::move(Value); });
+    std::thread Worker([&Io] { Io.run(); });
+    Io.run();
+    Worker.join();
+    EXPECT_EQ(Failure, nullptr);
+}

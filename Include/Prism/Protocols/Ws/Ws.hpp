@@ -8,6 +8,7 @@
 #include <Prism/Contract/Io/CarrierActivity.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -73,6 +74,9 @@ namespace Prism::Ws
     class StreamTransport final : public Prism::Transmission
     {
     public:
+        /** @brief 不透明实现类型；定义仅在编译单元内，公开名称仅供数据面借用适配。 */
+        struct Impl;
+
         /** @brief 销毁已退役的 WebSocket facade 和其私有协议 owner。 */
         ~StreamTransport() override;
 
@@ -94,9 +98,6 @@ namespace Prism::Ws
         [[nodiscard]] auto Release() -> SharedTransmission override;
 
     private:
-        /** @brief 只在编译单元内持有 WebSocket 状态机与模板组件。 */
-        struct Impl;
-
         /** @brief 接管底层传输与 byte pool，初始化本连接的 WebSocket owner。 */
         explicit StreamTransport(
             SharedTransmission Transport,
@@ -125,6 +126,14 @@ namespace Prism::Ws
 
         /** @brief 将半关闭操作交给本连接的写 owner。 */
         auto StartWriteShutdown(Completion Handler) -> void override;
+
+        /**
+         * @brief 稳态 relay 直通借用：绕过 Transmission 前门逐次预约，读写直接驱动帧层与数据面。
+         * @details 借用期间 TLS 数据面惰性接管（接管失败静默回退通用异步路径）；
+         *          返回流的借用期不得超出本连接与 relay owner 的生存期，relay 在 drain 前先行归还。
+         *          握手未完成或连接已关闭时返回空。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;
 
         /** @brief 将最终关闭交给本连接的底层 owner。 */
         [[nodiscard]] auto OnClose() -> ControlResult override;

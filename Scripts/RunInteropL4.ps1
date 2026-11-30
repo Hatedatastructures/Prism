@@ -13,7 +13,8 @@
 .PARAMETER Config
     Prism 配置文件路径。
 .PARAMETER Addr
-    Prism 入站地址（须与 configuration.json 一致）。
+    可选的手工入站地址。省略时生成仅绑定 loopback 的唯一租赁端口配置；
+    指定时沿用调用者提供的配置和地址，供单机手工诊断使用。
 .PARAMETER WaitSecs
     等待 Prism 监听就绪的秒数。
 .EXAMPLE
@@ -25,41 +26,86 @@ param(
     [string]$PrismExe = "build/src/Prism.exe",
     [string]$InteropExe = "build/Test/Prism/Integration/InteropPrismL4.exe",
     [string]$Config = "PrismConfigurationMatrix.json",
-    [string]$Addr = "127.0.0.1:18081",
+    [string]$Addr = "",
     [int]$WaitSecs = 15
 )
 $ErrorActionPreference = "Stop"
 
 $root = (Resolve-Path "$PSScriptRoot/..").Path
+. (Join-Path $root 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
 $prismPath = Join-Path $root $PrismExe
 $interopPath = Join-Path $root $InteropExe
 $configPath = Join-Path $root $Config
 
-foreach ($f in @($prismPath, $interopPath, $configPath)) {
+$sourceConfigPath = $configPath
+foreach ($f in @($prismPath, $interopPath, $sourceConfigPath)) {
     if (-not (Test-Path $f)) {
         Write-Host "FAIL: 缺少前置文件 $f" -ForegroundColor Red
         exit 1
     }
 }
 
-$listenPort = [int]($Addr.Split(':')[1])
-Write-Host "== 启动 Prism（$configPath，入站 $Addr）"
-$proc = Start-Process -FilePath $prismPath -ArgumentList "`"$configPath`"" -PassThru `
-                      -WorkingDirectory $root -WindowStyle Hidden
+$scratch = Join-Path (Resolve-Path (Join-Path $root 'build')).Path `
+    ('RunInteropL4-' + [guid]::NewGuid().ToString('N'))
+$stdoutPath = Join-Path $scratch 'prism.stdout.log'
+$stderrPath = Join-Path $scratch 'prism.stderr.log'
+$leasedPorts = @()
+$proc = $null
 $failed = 0
+
+function Get-ProcessOutputTail([string]$stdoutPath, [string]$stderrPath) {
+    $lines = @(
+        Get-Content -LiteralPath $stdoutPath -Tail 30 -ErrorAction SilentlyContinue
+        Get-Content -LiteralPath $stderrPath -Tail 30 -ErrorAction SilentlyContinue
+    )
+    return ($lines -join "`n")
+}
+
 try {
+    New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+
+    if ([string]::IsNullOrWhiteSpace($Addr)) {
+        $runtimeConfig = New-LeasedPrismJsonConfiguration `
+            -SourceConfigPath $sourceConfigPath `
+            -DestinationPath (Join-Path $scratch 'configuration.json') `
+            -LoggingDirectory $scratch
+        $leasedPorts = @($runtimeConfig.leased_ports)
+        $listenPort = [int]$runtimeConfig.listener_port
+        $Addr = "127.0.0.1:$listenPort"
+        $configPath = $runtimeConfig.config_path
+    } else {
+        $listenPort = [int]($Addr.Split(':')[-1])
+    }
+
+    Write-Host "== 启动 Prism（$configPath，入站 $Addr）"
+    $proc = Start-Process -FilePath $prismPath -ArgumentList "`"$configPath`"" -PassThru `
+        -WorkingDirectory $root -WindowStyle Hidden `
+        -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
     $ready = $false
     for ($i = 0; $i -lt $WaitSecs * 10; ++$i) {
-        if ($proc.HasExited) { throw "Prism 提前退出（code=$($proc.ExitCode)）" }
+        if ($proc.HasExited) {
+            $tail = Get-ProcessOutputTail $stdoutPath $stderrPath
+            throw "Prism 提前退出（code=$($proc.ExitCode)）`n$tail"
+        }
         Start-Sleep -Milliseconds 100
-        $c = New-Object Net.Sockets.TcpClient
-        try {
-            $c.Connect("127.0.0.1", $listenPort)
-            $ready = $c.Connected
-        } catch {} finally { $c.Dispose() }
+        $output = Get-Content -LiteralPath $stdoutPath -Raw -ErrorAction SilentlyContinue
+        if ($output -match '(?m)^Prism READY tcp_ports=(?<ports>\d+(?:,\d+)*) ') {
+            $readyPorts = @($Matches['ports'].Split(',') | ForEach-Object { [int]$_ })
+            if ($readyPorts -contains $listenPort) {
+                $owned = Test-InteropOwnedTcpPort -ProcessId $proc.Id -Port $listenPort
+                if ($owned -eq $true) {
+                    $ready = $true
+                } elseif ($owned -eq $false) {
+                    throw "Prism READY reports port $listenPort but the launched process does not own it"
+                }
+            }
+        }
         if ($ready) { break }
     }
-    if (-not $ready) { throw "Prism 未在 ${WaitSecs}s 内监听 127.0.0.1:$listenPort" }
+    if (-not $ready) {
+        $tail = Get-ProcessOutputTail $stdoutPath $stderrPath
+        throw "Prism 未在 ${WaitSecs}s 内监听 127.0.0.1:$listenPort`n$tail"
+    }
     Write-Host "== Prism 就绪，开始对拍"
 
     foreach ($proto in @("socks5", "ss2022", "vless", "trojan", "vmess")) {
@@ -86,7 +132,44 @@ try {
 }
 finally {
     if ($proc -and -not $proc.HasExited) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        Stop-InteropProcessTree -Process $proc
+    }
+    if ($proc) {
+        $proc.Dispose()
+    }
+
+    $cleanupFailure = $null
+    try {
+        if ($leasedPorts.Count -gt 0) {
+            Complete-InteropPortCleanup -Ports $leasedPorts -TimeoutSeconds 10
+        } else {
+            Release-InteropPortLeases
+        }
+    } catch {
+        $cleanupFailure = $_
+    }
+
+    if (Test-Path -LiteralPath $scratch) {
+        $cleanup = Join-Path $root '.codex/scripts/CleanupPrismArtifacts.ps1'
+        try {
+            $check = & $cleanup -Path $scratch -AnyBuildPath -DryRun | ConvertFrom-Json
+            if ($check.Status -ne 'DRY_RUN_ELIGIBLE') {
+                throw "Scratch cleanup was not eligible: $($check.Status)"
+            }
+            $removed = & $cleanup -Path $scratch -AnyBuildPath | ConvertFrom-Json
+            if ($removed.Status -ne 'REMOVED') {
+                throw "Scratch cleanup did not complete: $($removed.Status)"
+            }
+        } catch {
+            if ($null -eq $cleanupFailure) {
+                $cleanupFailure = $_
+            } else {
+                Write-Warning "Port cleanup also failed: $($cleanupFailure.Exception.Message)"
+            }
+        }
+    }
+    if ($null -ne $cleanupFailure) {
+        throw $cleanupFailure
     }
 }
 exit ($failed -eq 0 ? 0 : 1)

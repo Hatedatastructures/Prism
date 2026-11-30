@@ -5,7 +5,9 @@
 
 #include "LifecycleTestSupport.hpp"
 
+#include <boost/asio/strand.hpp>
 #include <array>
+#include <stdexcept>
 
 namespace
 {
@@ -66,6 +68,38 @@ namespace
             else Input.Failures->fetch_add(1, std::memory_order_relaxed);
         }
     }
+
+    struct ReclaimerProbeResult final
+    {
+        bool Invoked{false};
+        bool Quarantined{false};
+        bool Destroyed{false};
+        std::size_t PendingAtDestruction{0};
+    };
+
+    struct ReclaimerActionProbe final
+    {
+        ReclaimerActionProbe(std::weak_ptr<Prism::Executor::ExecutorReclaimer> Value,
+            ReclaimerProbeResult &ResultValue)
+            : Owner(std::move(Value)), Result(&ResultValue)
+        {
+        }
+        ReclaimerActionProbe(ReclaimerActionProbe &&) noexcept = default;
+        ReclaimerActionProbe(const ReclaimerActionProbe &) = delete;
+        ~ReclaimerActionProbe()
+        {
+            if (!Token) return;
+            const auto Reclaimer = Owner.lock();
+            Result->Destroyed = true;
+            Result->PendingAtDestruction = Reclaimer ? Reclaimer->Pending() : 0;
+        }
+        auto operator()() noexcept -> void { Result->Invoked = true; }
+        auto OnQuarantine() noexcept -> void { Result->Quarantined = true; }
+
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Owner;
+        ReclaimerProbeResult *Result;
+        std::unique_ptr<bool> Token{std::make_unique<bool>(true)};
+    };
 } // namespace
 
 TEST(TaskLifecycle, ReservationsGrowByDemandAndReuseReleasedCapacity)
@@ -429,7 +463,7 @@ TEST(TaskLifecycle, RegistryTeardownQuarantinesLateCompletion)
 TEST(TaskLifecycle, ReclaimerRunsOnBoundExecutorAndQuarantinesQueuedWork)
     {
         Net::io_context Ioc;
-        auto Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(Ioc.get_executor());
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
         const auto Caller = std::this_thread::get_id();
         std::thread::id ExecutorThread;
         std::atomic<bool> Posted{false};
@@ -461,6 +495,195 @@ TEST(TaskLifecycle, ReclaimerRunsOnBoundExecutorAndQuarantinesQueuedWork)
 
         EXPECT_FALSE(Posted.load(std::memory_order_acquire));
         EXPECT_EQ(Reclaimer->QuarantinedCount(), 1U);
+        EXPECT_EQ(Reclaimer->Pending(), 0U);
+    }
+
+TEST(TaskLifecycle, ReclaimerRemainsAliveUntilPostedHandlerIsDestroyed)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak = Reclaimer;
+        bool Invoked = false;
+        ASSERT_TRUE(Reclaimer->Post([&Weak, &Invoked]
+        {
+            EXPECT_FALSE(Weak.expired());
+            Invoked = true;
+        }));
+        EXPECT_EQ(Reclaimer->Pending(), 1U);
+        Reclaimer.reset();
+        EXPECT_FALSE(Weak.expired());
+        Ioc.run();
+        EXPECT_TRUE(Invoked);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerIsolationDoesNotQuarantineAnotherOwner)
+    {
+        Net::io_context Ioc;
+        auto First = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        auto Second = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        bool Invoked = false;
+        First->Quarantine();
+        EXPECT_FALSE(First->Post([] {}));
+        ASSERT_TRUE(Second->Post([&Invoked] { Invoked = true; }));
+        Ioc.run();
+        EXPECT_TRUE(Invoked);
+        EXPECT_FALSE(Second->IsQuarantined());
+        EXPECT_EQ(Second->Pending(), 0U);
+    }
+
+TEST(TaskLifecycle, ReclaimerReleasesReservationWhenExecutorDropsHandler)
+    {
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak;
+        bool Invoked = false;
+        {
+            Net::io_context Ioc;
+            auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+            Weak = Reclaimer;
+            ASSERT_TRUE(Reclaimer->Post([&Invoked] { Invoked = true; }));
+            Reclaimer.reset();
+            EXPECT_FALSE(Weak.expired());
+        }
+        EXPECT_FALSE(Invoked);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerKeepsReservationDuringActionDestruction)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak = Reclaimer;
+        ReclaimerProbeResult Result;
+        ASSERT_TRUE(Reclaimer->Post(ReclaimerActionProbe(Weak, Result)));
+        Reclaimer.reset();
+        Ioc.run();
+        EXPECT_TRUE(Result.Invoked);
+        EXPECT_FALSE(Result.Quarantined);
+        EXPECT_TRUE(Result.Destroyed);
+        EXPECT_EQ(Result.PendingAtDestruction, 1U);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerKeepsReservationWhenExecutorDropsAction)
+    {
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak;
+        ReclaimerProbeResult Result;
+        {
+            Net::io_context Ioc;
+            auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+            Weak = Reclaimer;
+            ASSERT_TRUE(Reclaimer->Post(ReclaimerActionProbe(Weak, Result)));
+            Reclaimer.reset();
+        }
+        EXPECT_FALSE(Result.Invoked);
+        EXPECT_FALSE(Result.Quarantined);
+        EXPECT_TRUE(Result.Destroyed);
+        EXPECT_EQ(Result.PendingAtDestruction, 1U);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerKeepsReservationWhenActionIsQuarantined)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak = Reclaimer;
+        ReclaimerProbeResult Result;
+        ASSERT_TRUE(Reclaimer->Post(ReclaimerActionProbe(Weak, Result)));
+        Reclaimer->Quarantine();
+        Reclaimer.reset();
+        Ioc.run();
+        EXPECT_FALSE(Result.Invoked);
+        EXPECT_TRUE(Result.Quarantined);
+        EXPECT_TRUE(Result.Destroyed);
+        EXPECT_EQ(Result.PendingAtDestruction, 1U);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerKeepsReservationWhenPostIsRejected)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak = Reclaimer;
+        ReclaimerProbeResult Result;
+        Reclaimer->Quarantine();
+
+        const auto Posted = Reclaimer->Post(ReclaimerActionProbe(Weak, Result));
+
+        EXPECT_FALSE(Posted);
+        EXPECT_TRUE(Result.Destroyed);
+        EXPECT_EQ(Result.PendingAtDestruction, 1U);
+        EXPECT_EQ(Reclaimer->Pending(), 0U);
+    }
+
+    TEST(TaskLifecycle, ReclaimerSupportsConcurrentPostsAndQuarantine)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        constexpr std::size_t ProducerCount = 4;
+        constexpr std::size_t PostsPerProducer = 32;
+        constexpr auto TotalPosts = ProducerCount * PostsPerProducer;
+        std::barrier Start(static_cast<std::ptrdiff_t>(ProducerCount + 1U));
+        std::atomic<std::size_t> Accepted{0};
+        std::atomic<std::size_t> Invoked{0};
+        std::vector<std::thread> Producers;
+        Producers.reserve(ProducerCount);
+        const auto PostOne = [&Reclaimer, &Accepted, &Invoked]
+        {
+            const auto Result =
+                Reclaimer->Post([&Invoked] { Invoked.fetch_add(1U, std::memory_order_relaxed); });
+            if (Result)
+                Accepted.fetch_add(1U, std::memory_order_relaxed);
+        };
+        for (std::size_t Index = 0; Index < ProducerCount; ++Index)
+        {
+            Producers.emplace_back(
+                [&PostOne, &Start]
+                {
+                    PostOne();
+                    Start.arrive_and_wait();
+                    for (std::size_t PostIndex = 1; PostIndex < PostsPerProducer; ++PostIndex)
+                        PostOne();
+                });
+        }
+        Start.arrive_and_wait();
+        Reclaimer->Quarantine();
+        for (auto& Producer : Producers)
+            Producer.join();
+
+        EXPECT_GE(Accepted.load(std::memory_order_relaxed), ProducerCount);
+        EXPECT_LE(Accepted.load(std::memory_order_relaxed), TotalPosts);
+        EXPECT_EQ(Reclaimer->Pending(), Accepted.load(std::memory_order_relaxed));
+        Ioc.run();
+        EXPECT_EQ(Invoked.load(std::memory_order_relaxed), 0U);
+        EXPECT_GE(Reclaimer->QuarantinedCount(), Accepted.load(std::memory_order_relaxed));
+        EXPECT_EQ(Reclaimer->Pending(), 0U);
+    }
+
+TEST(TaskLifecycle, ReclaimerReleasesStrandActionDuringContextDestruction)
+    {
+        std::weak_ptr<Prism::Executor::ExecutorReclaimer> Weak;
+        ReclaimerProbeResult Result;
+        {
+            Net::io_context Ioc;
+            auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Net::make_strand(Ioc));
+            Weak = Reclaimer;
+            ASSERT_TRUE(Reclaimer->Post(ReclaimerActionProbe(Weak, Result)));
+            Reclaimer.reset();
+        }
+        EXPECT_FALSE(Result.Invoked);
+        EXPECT_FALSE(Result.Quarantined);
+        EXPECT_TRUE(Result.Destroyed);
+        EXPECT_EQ(Result.PendingAtDestruction, 1U);
+        EXPECT_TRUE(Weak.expired());
+    }
+
+TEST(TaskLifecycle, ReclaimerRecordsActionFailureAndReleasesReservation)
+    {
+        Net::io_context Ioc;
+        auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Ioc.get_executor());
+        ASSERT_TRUE(Reclaimer->Post([] { throw std::runtime_error("reclaimer action failure"); }));
+        Ioc.run();
+        EXPECT_EQ(Reclaimer->ActionFailures(), 1U);
         EXPECT_EQ(Reclaimer->Pending(), 0U);
     }
 

@@ -2,10 +2,11 @@
  * @file AdmissionRuntime.cpp
  * @brief Hysteria2 admission 认证、stream 与 datagram 子任务运行实现。
  */
+#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Protocols/Common/QuicPreparation.hpp>
 #include <Prism/Protocols/Hysteria2/Admission.hpp>
-
-#include <Prism/Protocols/Hysteria2/Detail/Admission.hpp>
 #include <Prism/Protocols/Hysteria2/Datagram/Session.hpp>
+#include <Prism/Protocols/Hysteria2/Detail/Admission.hpp>
 #include <Prism/Protocols/Hysteria2/StreamSession.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -54,8 +55,7 @@ namespace Prism::Hysteria2
         }
     }
 
-    auto ConnectionAdmission::StartStream(
-        Prism::Quic::SharedStreamProvider Provider) -> void
+    auto ConnectionAdmission::StartStream(Prism::Quic::SharedStreamProvider Provider) -> void
     {
         if (Failure_.Load().Failed())
         {
@@ -65,14 +65,16 @@ namespace Prism::Hysteria2
         if (Closed_ || !Authenticated_ || !Provider)
         {
             const auto Closed = CloseStream(Provider);
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordAttemptFailure(Closed.error());
             return;
         }
         auto Lease = AuthSession_->AcquireStream();
         if (!Lease)
         {
             const auto Closed = CloseStream(Provider);
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordAttemptFailure(Closed.error());
             LastError_ = MapAuthError(Lease.error());
             return;
         }
@@ -88,16 +90,18 @@ namespace Prism::Hysteria2
         std::shared_ptr<StreamSession> Child;
         try
         {
-            Child = StreamSession::Create(StreamSession::Options{
-                Executor_, Id, std::move(Provider), AuthSession_->AccountId(),
-                std::string(AuthSession_->Identity()), std::move(*Lease), Services_,
-                [Weak = std::weak_ptr<ConnectionAdmission>(Self)](
-                    const std::uint64_t ChildId, const Prism::Fault::Code Status)
-                {
-                    if (auto Owner = Weak.lock()) Owner->FinishStream(ChildId, Status);
-                }, Options_.Metadata});
+            Child = StreamSession::Create(
+                StreamSession::Options{Executor_, Id, std::move(Provider), AuthSession_->AccountId(),
+                    std::string(AuthSession_->Identity()), std::move(*Lease), Services_,
+                    [Weak = std::weak_ptr<ConnectionAdmission>(Self)](const std::uint64_t ChildId,
+                        const Prism::Fault::Code Status)
+                    {
+                        if (auto Owner = Weak.lock())
+                            Owner->FinishStream(ChildId, Status);
+                    },
+                    Options_.Metadata});
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             Children_.Leave();
             FailedStreamProvider_ = RetainedProvider;
@@ -123,7 +127,7 @@ namespace Prism::Hysteria2
         {
             ActiveStreams_.emplace(Id, Child);
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             Children_.Leave();
             FailedStreamProvider_ = RetainedProvider;
@@ -151,8 +155,7 @@ namespace Prism::Hysteria2
         }
     }
 
-    auto ConnectionAdmission::StartDatagram(
-        Prism::Quic::SharedDatagramProvider Provider) -> void
+    auto ConnectionAdmission::StartDatagram(Prism::Quic::SharedDatagramProvider Provider) -> void
     {
         if (Failure_.Load().Failed())
         {
@@ -162,18 +165,21 @@ namespace Prism::Hysteria2
         if (Closed_ || !Authenticated_ || !Provider || ActiveDatagram_)
         {
             const auto Closed = CloseDatagram(Provider);
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordAttemptFailure(Closed.error());
             return;
         }
         auto Lease = AuthSession_->AcquireStream();
         if (!Lease)
         {
             const auto Closed = CloseDatagram(Provider);
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordAttemptFailure(Closed.error());
             LastError_ = AdmissionError::DatagramQuota;
             return;
         }
         const auto RetainedProvider = Provider;
+        const auto DatagramExecutor = Provider->Executor();
         if (!Children_.Enter())
         {
             FailedDatagramProvider_ = RetainedProvider;
@@ -184,14 +190,25 @@ namespace Prism::Hysteria2
         std::shared_ptr<DatagramSession> Child;
         try
         {
-            Child = DatagramSession::Create(DatagramSession::Options{
-                Executor_, std::move(Provider), std::move(*Lease), AuthSession_->AccountId(), Services_,
+            const auto Placement = Prism::Protocols::PlaceQuicExecutor(Services_.AssociationExecutors,
+                Options_.Metadata.TaskIdentity.SessionId, Executor_);
+            const auto AssociationOffset = Placement ? Placement->Offset : 0;
+            Child = DatagramSession::Create(DatagramSession::Options{DatagramExecutor, std::move(Provider),
+                std::move(*Lease), AuthSession_->AccountId(), Services_,
                 [Weak = std::weak_ptr<ConnectionAdmission>(Self)](std::exception_ptr Error)
                 {
-                    if (auto Owner = Weak.lock()) Owner->FinishDatagram(Error);
-                }, Options_.Metadata});
+                    if (auto Owner = Weak.lock())
+                        Owner->FinishDatagram(Error);
+                },
+                Options_.Metadata,
+                [Weak = std::weak_ptr<ConnectionAdmission>(Self)](Prism::Fault::Failure Failure)
+                {
+                    if (auto Owner = Weak.lock(); Owner && !IsDatagramPeerClose(Failure))
+                        Owner->RecordAttemptFailure(Failure);
+                },
+                Services_.AssociationExecutors, Executor_, AssociationOffset});
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             Children_.Leave();
             FailedDatagramProvider_ = RetainedProvider;
@@ -203,7 +220,9 @@ namespace Prism::Hysteria2
         {
             Children_.Leave();
             FailedDatagramProvider_ = RetainedProvider;
-            RecordFatal(std::current_exception());
+            auto Error = std::current_exception();
+            RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(Error));
+            RecordFatal(std::move(Error));
             return;
         }
         if (!Child)
@@ -221,7 +240,14 @@ namespace Prism::Hysteria2
         catch (...)
         {
             FailedDatagramOwner_ = Child;
-            RecordFatal(std::current_exception());
+            if (!Child->IsStarted())
+            {
+                ActiveDatagram_.reset();
+                Children_.Leave();
+            }
+            auto Error = std::current_exception();
+            RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(Error));
+            RecordFatal(std::move(Error));
         }
     }
 
@@ -229,10 +255,14 @@ namespace Prism::Hysteria2
     {
         switch (Error)
         {
-        case AuthError::StreamQuota: return AdmissionError::StreamQuota;
-        case AuthError::Closed: return AdmissionError::Closed;
-        case AuthError::InvalidRequest: return AdmissionError::InvalidRequest;
-        default: return AdmissionError::AuthenticationRequired;
+        case AuthError::StreamQuota:
+            return AdmissionError::StreamQuota;
+        case AuthError::Closed:
+            return AdmissionError::Closed;
+        case AuthError::InvalidRequest:
+            return AdmissionError::InvalidRequest;
+        default:
+            return AdmissionError::AuthenticationRequired;
         }
     }
-}
+} // namespace Prism::Hysteria2

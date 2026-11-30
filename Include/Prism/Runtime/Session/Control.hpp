@@ -79,6 +79,7 @@ namespace Prism::Runtime
             std::atomic<std::shared_ptr<IdentityErrorHook>> OnIdentityError;
             std::atomic<std::shared_ptr<MetricsHook>> OnMetrics;
             std::atomic<bool> CancelRequested{false}, Sealed{false}, Closed{false};
+            std::atomic<bool> CloseScheduled{false};
             std::atomic<bool> ExplicitCancelRequested{false}, ShutdownCancelRequested{false};
             std::atomic<bool> SessionRootStarted{false};
             std::atomic<bool> Blocked{false}, CloseDispatchFailed{false};
@@ -109,6 +110,8 @@ namespace Prism::Runtime
             std::pair<Identity, Failure> Error) -> void;
         auto InstallBinding(std::shared_ptr<Registry> Tasks) -> bool;
         [[nodiscard]] auto FailureReporter() -> Registry::FailureHandler;
+        [[nodiscard]] static auto Close(const std::shared_ptr<State>& Value)
+            -> std::expected<void, Failure>;
     public:
         SessionControl();
         explicit SessionControl(Net::any_io_executor Executor);

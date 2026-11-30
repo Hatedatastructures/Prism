@@ -54,6 +54,10 @@ RegisterAbi('Test/Prism/Integration/Interop/Trusttunnel.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
 RegisterAbi('Test/Prism/Integration/Interop/Xhttp.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
+RegisterAbi('Test/Prism/Protocols/Xhttp/Performance/SocketPacketPerf.cpp',
+  [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
+RegisterAbi('Test/Prism/Protocols/Gun/Performance/SocketGrpcPerf.cpp',
+  [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
 RegisterAbi('Test/Prism/Protocols/Trusttunnel/Datagram/TrustTunnelSupport.hpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
 

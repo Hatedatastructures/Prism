@@ -236,6 +236,43 @@ namespace
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
 
+    /** @brief 握手与首个应用载荷同读时，先交付载荷再报告终态。 */
+    auto RunCoalescedPayloadBeforeTerminal() -> Net::awaitable<void>
+    {
+        auto Wire = RequestWire();
+        const std::array<std::byte, 4> Payload{std::byte{0x64}, std::byte{0x61}, std::byte{0x74},
+            std::byte{0x61}};
+        Wire.insert(Wire.end(), Payload.begin(), Payload.end());
+        auto Raw = std::make_shared<TerminalTransmission>(co_await Net::this_coro::executor, std::move(Wire),
+            ResetFailure());
+        auto Connection = std::make_shared<Socks5::Conn<>>(Raw);
+        Socks5::ServerConfig Config;
+        Config.EnableAuth = false;
+
+        const auto Handshake = co_await Connection->ReadHandshake(Config);
+        EXPECT_TRUE(Handshake);
+        if (!Handshake)
+        {
+            EXPECT_TRUE(co_await CloseAndDrain(*Connection));
+            EXPECT_TRUE(co_await DrainActivity(*Raw));
+            co_return;
+        }
+
+        std::array<std::byte, 8> Buffer{};
+        const auto PayloadRead = co_await Connection->ReadSome(Buffer);
+        EXPECT_EQ(PayloadRead.Bytes, Payload.size());
+        EXPECT_FALSE(PayloadRead.Failure.Failed());
+        EXPECT_TRUE(std::equal(Payload.begin(), Payload.end(), Buffer.begin()));
+
+        const auto TerminalRead = co_await Connection->ReadSome(Buffer);
+        EXPECT_EQ(TerminalRead.Bytes, 0U);
+        EXPECT_EQ(TerminalRead.Failure.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(TerminalRead.Failure.Native, ResetFailure().Native);
+        EXPECT_EQ(Raw->ReadsDone(), 1U);
+        EXPECT_TRUE(co_await CloseAndDrain(*Connection));
+        EXPECT_TRUE(co_await DrainActivity(*Raw));
+    }
+
     auto RunCoroutine(Net::awaitable<void> Operation) -> void
     {
         Net::io_context Io;
@@ -272,6 +309,11 @@ namespace
     TEST(Socks5ConnTerminalRead, ZeroByteNativeResetIsSticky)
     {
         RunCoroutine(RunZeroByteNativeReset());
+    }
+
+    TEST(Socks5ConnTerminalRead, CoalescedPayloadPrecedesNativeFailure)
+    {
+        RunCoroutine(RunCoalescedPayloadBeforeTerminal());
     }
 
     TEST(Socks5ConnTerminalRead, CleanBoundaryEofIsStable)

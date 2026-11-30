@@ -23,7 +23,7 @@ namespace Prism::Boundary
         PacketReceived,
         QuicAdmissionAccepted,
         QuicAdmissionRejected,
-        QuicGatewayAccepted,
+        RawAssociationAccepted,
         DatagramFallback,
         Rejected,
     };
@@ -38,8 +38,8 @@ namespace Prism::Boundary
 
     using BoundaryDispatchEventHandler = std::function<void(BoundaryDispatchEvent)>;
 
-    [[nodiscard]] constexpr auto BoundaryDispatchStageName(
-        const BoundaryDispatchStage Stage) noexcept -> std::string_view
+    [[nodiscard]] constexpr auto BoundaryDispatchStageName(const BoundaryDispatchStage Stage) noexcept
+        -> std::string_view
     {
         switch (Stage)
         {
@@ -49,8 +49,8 @@ namespace Prism::Boundary
             return "QuicAdmissionAccepted";
         case BoundaryDispatchStage::QuicAdmissionRejected:
             return "QuicAdmissionRejected";
-        case BoundaryDispatchStage::QuicGatewayAccepted:
-            return "QuicGatewayAccepted";
+        case BoundaryDispatchStage::RawAssociationAccepted:
+            return "RawAssociationAccepted";
         case BoundaryDispatchStage::DatagramFallback:
             return "DatagramFallback";
         case BoundaryDispatchStage::Rejected:
@@ -73,16 +73,22 @@ namespace Prism::Boundary
 
         struct Options final
         {
+            /** @brief QUIC readiness/lifecycle 依赖；不参与包路由。 */
             SharedQuicPacketGateway Quic;
             DatagramHandler Datagram;
-            std::function<QuicAdmissionDisposition(BoundaryPacket,
-                std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>)> QuicAdmission;
+            /** @brief 同步借用包和代次快照至返回；回调不得保留引用。 */
+            std::function<QuicAdmissionDisposition(const BoundaryPacketView&,
+                const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)>
+                QuicAdmission;
             BoundaryDispatchEventHandler OnEvent;
+            /** @brief 只查询既有 QUIC owner；未命中才允许 raw 与 unknown admission。 */
+            std::function<QuicAdmissionDisposition(const BoundaryPacketView&)> QuicKnown;
         };
 
         explicit BoundaryDispatcher(Options OptionsValue);
 
-        auto Dispatch(BoundaryPacket Packet,
+        /** @brief 同步借用入口包；异步普通数据报消费前创建拥有型副本。 */
+        auto Dispatch(const BoundaryPacketView& Packet,
             std::shared_ptr<const Prism::Contract::DatagramIngressSelection> Selection) -> void;
 
         [[nodiscard]] auto Snapshot() const noexcept -> BoundarySnapshot;
@@ -96,14 +102,16 @@ namespace Prism::Boundary
         };
 
         [[nodiscard]] auto DispatchRaw(
-            const std::shared_ptr<const Prism::Contract::RawDatagramIngressSnapshot> &Ingress,
-            BoundaryPacket &Packet) -> RawDispatchResult;
+            const std::shared_ptr<const Prism::Contract::RawDatagramIngressSnapshot>& Ingress,
+            const BoundaryPacketView& Packet) -> RawDispatchResult;
 
-        auto Reject(const BoundaryPacket &Packet) noexcept -> void;
+        [[nodiscard]] auto TryDispatchKnown(const BoundaryPacketView& Packet) -> bool;
+
+        auto Reject(const BoundaryPacketView& Packet) noexcept -> void;
 
         auto Notify(const BoundaryDispatchEvent Event) noexcept -> void;
 
-        auto Notify(const BoundaryDispatchStage Stage, const BoundaryPacket &Packet) noexcept -> void;
+        auto Notify(const BoundaryDispatchStage Stage, const BoundaryPacketView& Packet) noexcept -> void;
 
         Options Options_;
         std::atomic<std::uint64_t> QuicPackets_{0};

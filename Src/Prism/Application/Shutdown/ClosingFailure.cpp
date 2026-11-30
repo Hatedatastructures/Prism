@@ -10,7 +10,8 @@ namespace Prism::Application
 
     ClosingFailure::ClosingFailure(
         const std::shared_ptr<Application::RuntimeState> &State)
-        : State_(State), Reclaimer_(State->Io.get_executor())
+        : State_(State), Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(
+              State->Io.get_executor()))
     {
     }
 
@@ -22,7 +23,7 @@ namespace Prism::Application
             State->Phase.store(RuntimePhase::Failed);
         }
         const auto Weak = State_;
-        (void)Reclaimer_.Post([Weak]
+        (void)Reclaimer_->Post([Weak]
         {
             if (auto State = Weak.lock())
             {

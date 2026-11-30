@@ -2,9 +2,8 @@
  * @file NativeClient.cpp
  * @brief HTTP/3 原生 QUIC 客户端 façade 的实现。
  */
-#include <Prism/Protocols/Http3/NativeClient.hpp>
-
 #include <Prism/Protocols/Http3/Detail/NativeClient.hpp>
+#include <Prism/Protocols/Http3/NativeClient.hpp>
 
 #include <algorithm>
 #include <array>
@@ -45,8 +44,7 @@ namespace Prism::Http3
     }
 
     auto NativeClientSession::OpenBidirectionalStream()
-        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider,
-                                        Prism::Fault::Failure>>
+        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider, Prism::Fault::Failure>>
     {
         const auto Owner = Owner_;
         if (!Owner)
@@ -61,8 +59,7 @@ namespace Prism::Http3
         return Owner_ ? Owner_->Close() : Prism::Transmission::ControlResult{};
     }
 
-    auto NativeClientSession::Drain()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto NativeClientSession::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Owner = Owner_;
         if (!Owner)
@@ -86,13 +83,14 @@ namespace Prism::Http3
     {
         return !Owner_ || Owner_->IsRetired();
     }
-}
+} // namespace Prism::Http3
 
 namespace Prism::Http3::Detail
 {
 
     auto NativeClientSessionOwner::SendRequest(RequestHead Request)
-        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>{
+        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>
+    {
         std::optional<std::expected<ResponseHead, Prism::Fault::Failure>> Result;
         std::exception_ptr Exception;
         try
@@ -105,9 +103,7 @@ namespace Prism::Http3::Detail
         }
         if (Exception)
         {
-            const auto Failure =
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::move(Exception));
+            const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception));
             RecordFailure(Failure);
             CloseOnExecutor();
             co_return std::unexpected(CurrentFailure(Failure.Code));
@@ -116,20 +112,30 @@ namespace Prism::Http3::Detail
     }
 
     auto NativeClientSessionOwner::SendRequestCore(RequestHead Request)
-        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>{
+        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>
+    {
         co_await Net::dispatch(Options_.Executor, Net::use_awaitable);
         if (!Tasks_.Enter())
         {
             co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
         }
         TaskReservation Reservation{Tasks_};
-        if (RequestActive_ || (RequestStream_ && !ResponseDone_))
+        if (RequestActive_)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
         }
         RequestReservation RequestSlot{RequestActive_};
-        ResponseHeaders_.Clear();
+        if (RequestStream_ && !ResponseDone_)
+        {
+            const auto PreviousResponse = co_await AwaitResponseDone();
+            if (!PreviousResponse)
+            {
+                RecordFailure(PreviousResponse.error());
+                CloseOnExecutor();
+                co_return std::unexpected(CurrentFailure(PreviousResponse.error().Code));
+            }
+        }
+        ResponseHeaders_.emplace(std::make_shared<Prism::Memory::SessionResource<>>());
         ResponseStatus_ = 0;
         ResponseHeadersDone_ = false;
         ResponseDone_ = false;
@@ -137,8 +143,7 @@ namespace Prism::Http3::Detail
         ResponseStreamId_ = -1;
         if (!Options_.Connection)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::InvalidArgument});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::InvalidArgument});
         }
         const auto Setup = co_await EnsureReady();
         if (Closed_)
@@ -161,15 +166,15 @@ namespace Prism::Http3::Detail
         if (Closed_)
         {
             const auto Closed = RequestStream_->Close();
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordFailure(Closed.error());
             co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
         }
         if (RequestStream_->StreamId() < 0)
         {
             RecordFailure({Fault::Code::ProtocolError});
             CloseOnExecutor();
-            co_return std::unexpected(
-                CurrentFailure(Fault::Code::ProtocolError));
+            co_return std::unexpected(CurrentFailure(Fault::Code::ProtocolError));
         }
         Streams_[RequestStream_->StreamId()] = RequestStream_;
         ForgetPendingProvider(RequestStream_);
@@ -186,8 +191,7 @@ namespace Prism::Http3::Detail
         {
             RecordFailure({Fault::Code::ResourceUnavailable});
             CloseOnExecutor();
-            co_return std::unexpected(
-                CurrentFailure(Fault::Code::ResourceUnavailable));
+            co_return std::unexpected(CurrentFailure(Fault::Code::ResourceUnavailable));
         }
         const auto Output = co_await DrainOutput();
         if (Closed_)
@@ -203,12 +207,11 @@ namespace Prism::Http3::Detail
         co_return co_await ReceiveResponse();
     }
 
-    auto NativeClientSessionOwner::EnsureReady()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>{
+    auto NativeClientSessionOwner::EnsureReady() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
         if (Closed_ || !Options_.Connection)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::Canceled});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::Canceled});
         }
         if (Ready_)
         {
@@ -217,38 +220,35 @@ namespace Prism::Http3::Detail
         Options_.Connection->Start();
         if (!co_await Options_.Connection->WaitHandshake())
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::TlsHsfail});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::TlsHsfail});
         }
         if (Closed_)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::Canceled});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::Canceled});
         }
         const auto Opened = co_await OpenInitialStreams();
-        if (!Opened) co_return std::unexpected(Opened.error());
+        if (!Opened)
+            co_return std::unexpected(Opened.error());
         if (Closed_)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::Canceled});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::Canceled});
         }
         if (!InitializeHttp3())
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::ProtocolError});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
         }
         if (!SpawnAcceptLoop())
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
         }
         Ready_ = true;
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
     auto NativeClientSessionOwner::OpenInitialStreams()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>{
-        for (auto &Provider : Http3Streams_)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        for (auto& Provider : Http3Streams_)
         {
             auto Opened = co_await Options_.Connection->OpenUnidirectionalStream();
             if (!Opened)
@@ -266,14 +266,12 @@ namespace Prism::Http3::Detail
                     RecordFailure(Closed.error());
                     co_return std::unexpected(Closed.error());
                 }
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Fault::Code::Canceled});
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::Canceled});
             }
             if (Provider->StreamId() < 0)
             {
                 RecordFailure({Fault::Code::ProtocolError});
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Fault::Code::ProtocolError});
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
             }
             Streams_[Provider->StreamId()] = Provider;
             ForgetPendingProvider(Provider);
@@ -282,7 +280,8 @@ namespace Prism::Http3::Detail
     }
 
     auto NativeClientSessionOwner::ReceiveResponse()
-        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>{
+        -> Net::awaitable<std::expected<ResponseHead, Prism::Fault::Failure>>
+    {
         while (!ResponseHeadersDone_)
         {
             auto Event = co_await Events_->Receive();
@@ -290,15 +289,13 @@ namespace Prism::Http3::Detail
             {
                 if (Closed_)
                 {
-                    co_return std::unexpected(
-                        CurrentFailure(Fault::Code::Canceled));
+                    co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
                 }
                 co_return std::unexpected(CurrentFailure(Fault::Code::IoError));
             }
             if (Closed_ && Event->Type != EventType::Error)
             {
-                co_return std::unexpected(
-                    CurrentFailure(Fault::Code::Canceled));
+                co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
             }
             const auto Handled = co_await HandleEvent(*Event);
             if (!Handled)
@@ -308,20 +305,53 @@ namespace Prism::Http3::Detail
                 co_return std::unexpected(CurrentFailure(Handled.error().Code));
             }
         }
-        if (Closed_ || !ResponseHeadersDone_)
+        if (Closed_ || !ResponseHeadersDone_ || !ResponseHeaders_)
+        {
+            const auto Code = Closed_ ? Fault::Code::Canceled : Fault::Code::ProtocolError;
+            co_return std::unexpected(CurrentFailure(Code));
+        }
+        auto Headers = std::move(*ResponseHeaders_);
+        co_return ResponseHead{RequestStreamId_, ResponseStatus_, std::move(Headers), ResponseFin_};
+    }
+
+    auto NativeClientSessionOwner::AwaitResponseDone()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        while (!ResponseDone_)
+        {
+            if (Closed_ || !Events_)
+            {
+                co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
+            }
+            auto Event = co_await Events_->Receive();
+            if (!Event)
+            {
+                auto Code = Fault::Code::IoError;
+                if (Closed_)
+                    Code = Fault::Code::Canceled;
+                co_return std::unexpected(CurrentFailure(Code));
+            }
+            if (Closed_ && Event->Type != EventType::Error)
+            {
+                co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
+            }
+            const auto Handled = co_await HandleEvent(*Event);
+            if (!Handled)
+            {
+                co_return std::unexpected(Handled.error());
+            }
+        }
+        if (Closed_)
         {
             co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
         }
-        auto Headers = std::move(ResponseHeaders_);
-        co_return ResponseHead{
-            RequestStreamId_, ResponseStatus_, std::move(Headers), ResponseFin_};
+        co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
     auto NativeClientSessionOwner::OpenBidirectionalStream()
-        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider,
-                                        Prism::Fault::Failure>>{
-        std::optional<std::expected<Prism::Quic::SharedStreamProvider,
-                                    Prism::Fault::Failure>> Result;
+        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider, Prism::Fault::Failure>>
+    {
+        std::optional<std::expected<Prism::Quic::SharedStreamProvider, Prism::Fault::Failure>> Result;
         std::exception_ptr Exception;
         try
         {
@@ -333,9 +363,7 @@ namespace Prism::Http3::Detail
         }
         if (Exception)
         {
-            const auto Failure =
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::move(Exception));
+            const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception));
             RecordFailure(Failure);
             CloseOnExecutor();
             co_return std::unexpected(CurrentFailure(Failure.Code));
@@ -344,8 +372,8 @@ namespace Prism::Http3::Detail
     }
 
     auto NativeClientSessionOwner::OpenBidirectionalStreamCore()
-        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider,
-                                        Prism::Fault::Failure>>{
+        -> Net::awaitable<std::expected<Prism::Quic::SharedStreamProvider, Prism::Fault::Failure>>
+    {
         co_await Net::dispatch(Options_.Executor, Net::use_awaitable);
         if (!Tasks_.Enter())
         {
@@ -355,7 +383,8 @@ namespace Prism::Http3::Detail
         if (Closed_ || !Ready_ || !Options_.Connection)
         {
             auto Code = Fault::Code::InvalidArgument;
-            if (Closed_) Code = Fault::Code::Canceled;
+            if (Closed_)
+                Code = Fault::Code::Canceled;
             co_return std::unexpected(CurrentFailure(Code));
         }
         auto Opened = co_await Options_.Connection->OpenBidirectionalStream();
@@ -368,15 +397,15 @@ namespace Prism::Http3::Detail
         if (Closed_)
         {
             const auto Closed = Provider->Close();
-            if (!Closed) RecordFailure(Closed.error());
+            if (!Closed)
+                RecordFailure(Closed.error());
             co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
         }
         if (Provider->StreamId() < 0)
         {
             RecordFailure({Fault::Code::ProtocolError});
             CloseOnExecutor();
-            co_return std::unexpected(
-                CurrentFailure(Fault::Code::ProtocolError));
+            co_return std::unexpected(CurrentFailure(Fault::Code::ProtocolError));
         }
         ForgetPendingProvider(Provider);
         co_return Provider;
@@ -388,160 +417,140 @@ namespace Prism::Http3::Detail
 {
 
     NativeClientSessionOwner::NativeClientSessionOwner(Prism::Http3::NativeClientSessionOptions Options)
-            : Options_(std::move(Options)),
-              Events_(std::make_unique<BoundedEventQueue<Event>>(Options_.Executor)),
-              Tasks_(Options_.Executor){
-            PendingProviders_.reserve(HeaderLimits::MaxPendingEvents + 1U);
-        }
+        : Options_(std::move(Options)),
+          Events_(std::make_unique<BoundedEventQueue<Event>>(Options_.Executor)), Tasks_(Options_.Executor)
+    {
+        PendingProviders_.reserve(HeaderLimits::MaxPendingEvents + 1U);
+    }
 
-    [[nodiscard]] auto NativeClientSessionOwner::SpawnAcceptLoop() -> bool{
-            const auto Self = shared_from_this();
-            auto Work = [Self]() -> Net::awaitable<void> { co_await Self->AcceptLoop(); };
-            return Tasks_.Spawn(Options_.Executor, Self, std::move(Work));
-        }
+    [[nodiscard]] auto NativeClientSessionOwner::SpawnAcceptLoop() -> bool
+    {
+        const auto Self = shared_from_this();
+        auto Work = [Self]() -> Net::awaitable<void> { co_await Self->AcceptLoop(); };
+        return Tasks_.Spawn(Options_.Executor, Self, std::move(Work));
+    }
 
-    [[nodiscard]] auto NativeClientSessionOwner::SpawnReadLoop(Prism::Quic::SharedStreamProvider Provider) -> bool{
-            const auto Self = shared_from_this();
-            auto Work = [Self, Provider = std::move(Provider)]() -> Net::awaitable<void>
-            {
-                co_await Self->ReadLoop(Provider);
-            };
-            return Tasks_.Spawn(Options_.Executor, Self, std::move(Work));
-        }
+    [[nodiscard]] auto NativeClientSessionOwner::SpawnReadLoop(Prism::Quic::SharedStreamProvider Provider)
+        -> bool
+    {
+        const auto Self = shared_from_this();
+        auto Work = [Self, Provider = std::move(Provider)]() -> Net::awaitable<void>
+        { co_await Self->ReadLoop(Provider); };
+        return Tasks_.Spawn(Options_.Executor, Self, std::move(Work));
+    }
 
-    auto NativeClientSessionOwner::OnTrackedTaskComplete(std::exception_ptr Exception) noexcept -> void{
-            if (Exception)
-            {
-                TaskFailed_.store(true, std::memory_order_release);
-                RecordFailure(
-                    Prism::Contract::InboundAdmission::ExceptionFailure(
-                        std::move(Exception)));
-                CloseOnExecutor();
-            }
-        }
-
-    auto NativeClientSessionOwner::OnTrackedTaskStartFailure(std::exception_ptr Exception) noexcept -> void{
+    auto NativeClientSessionOwner::OnTrackedTaskComplete(std::exception_ptr Exception) noexcept -> void
+    {
+        if (Exception)
+        {
             TaskFailed_.store(true, std::memory_order_release);
-            RecordFailure(
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::move(Exception)));
+            RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
             CloseOnExecutor();
         }
+    }
 
-    auto NativeClientSessionOwner::RecordFailure(Prism::Fault::Failure Failure) noexcept -> void{
-            if (!FirstFailure_.Failed() && Failure.Failed()) FirstFailure_ = Failure;
+    auto NativeClientSessionOwner::OnTrackedTaskStartFailure(std::exception_ptr Exception) noexcept -> void
+    {
+        TaskFailed_.store(true, std::memory_order_release);
+        RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
+        CloseOnExecutor();
+    }
+
+    auto NativeClientSessionOwner::RecordFailure(Prism::Fault::Failure Failure) noexcept -> void
+    {
+        if (!FirstFailure_.Failed() && Failure.Failed())
+            FirstFailure_ = Failure;
+    }
+
+    auto NativeClientSessionOwner::TrackPendingProvider(const Prism::Quic::SharedStreamProvider& Provider)
+        -> void
+    {
+        if (std::find(PendingProviders_.begin(), PendingProviders_.end(), Provider) !=
+            PendingProviders_.end())
+        {
+            return;
         }
+        PendingProviders_.push_back(Provider);
+    }
 
-    auto NativeClientSessionOwner::TrackPendingProvider(
-            const Prism::Quic::SharedStreamProvider &Provider) -> void{
-            if (std::find(PendingProviders_.begin(),
-                          PendingProviders_.end(), Provider) !=
-                PendingProviders_.end())
+    auto NativeClientSessionOwner::ForgetPendingProvider(const Prism::Quic::SharedStreamProvider& Provider)
+        -> void
+    {
+        const auto Pending = std::find(PendingProviders_.begin(), PendingProviders_.end(), Provider);
+        if (Pending != PendingProviders_.end())
+            PendingProviders_.erase(Pending);
+    }
+
+    [[nodiscard]] auto NativeClientSessionOwner::InitializeHttp3() -> bool
+    {
+        return NativeClientCallbacks::Initialize(*this);
+    }
+
+    [[nodiscard]] auto NativeClientSessionOwner::SubmitRequest() -> bool
+    {
+        return NativeClientCallbacks::Submit(*this);
+    }
+
+    [[nodiscard]] auto NativeClientSessionOwner::AcceptLoop() -> Net::awaitable<void>
+    {
+        while (!Closed_ && Options_.Connection)
+        {
+            auto Accepted = co_await Options_.Connection->AcceptUnidirectionalStream();
+            if (!Accepted)
             {
-                return;
+                if (Closed_ && Accepted.error().Code == Fault::Code::Canceled)
+                    co_return;
+                RecordFailure(Accepted.error());
+                CloseOnExecutor();
+                co_return;
             }
-            PendingProviders_.push_back(Provider);
-        }
-
-    auto NativeClientSessionOwner::ForgetPendingProvider(
-            const Prism::Quic::SharedStreamProvider &Provider) -> void{
-            const auto Pending = std::find(
-                PendingProviders_.begin(), PendingProviders_.end(), Provider);
-            if (Pending != PendingProviders_.end()) PendingProviders_.erase(Pending);
-        }
-
-    [[nodiscard]] auto NativeClientSessionOwner::InitializeHttp3() -> bool{
-            return NativeClientCallbacks::Initialize(*this);
-        }
-
-    [[nodiscard]] auto NativeClientSessionOwner::SubmitRequest() -> bool{
-            return NativeClientCallbacks::Submit(*this);
-        }
-
-    [[nodiscard]] auto NativeClientSessionOwner::AcceptLoop() -> Net::awaitable<void>{
-            while (!Closed_ && Options_.Connection)
+            auto Provider = std::move(*Accepted);
+            TrackPendingProvider(Provider);
+            if (Closed_)
             {
-                auto Accepted = co_await Options_.Connection->AcceptUnidirectionalStream();
-                if (!Accepted)
-                {
-                    if (Closed_ && Accepted.error().Code == Fault::Code::Canceled)
-                        co_return;
-                    RecordFailure(Accepted.error());
-                    CloseOnExecutor();
-                    co_return;
-                }
-                auto Provider = std::move(*Accepted);
-                TrackPendingProvider(Provider);
-                if (Closed_)
-                {
-                    const auto Closed = Provider->Close();
-                    if (!Closed) RecordFailure(Closed.error());
-                    co_return;
-                }
-                auto PendingEvent = std::make_shared<Event>();
-                PendingEvent->Type = EventType::NewStream;
-                PendingEvent->Provider = Provider;
-                if (!Publish(std::move(PendingEvent)))
-                {
-                    CloseOnExecutor();
-                    co_return;
-                }
+                const auto Closed = Provider->Close();
+                if (!Closed)
+                    RecordFailure(Closed.error());
+                co_return;
+            }
+            auto PendingEvent = std::make_shared<Event>();
+            PendingEvent->Type = EventType::NewStream;
+            PendingEvent->Provider = Provider;
+            if (!Publish(std::move(PendingEvent)))
+            {
+                CloseOnExecutor();
+                co_return;
             }
         }
+    }
 
-    [[nodiscard]] auto NativeClientSessionOwner::ReadLoop(
-            const Prism::Quic::SharedStreamProvider &Provider) -> Net::awaitable<void>{
-            std::array<std::byte, 16384> Buffer{};
-            while (!Closed_ && Provider)
+    [[nodiscard]] auto NativeClientSessionOwner::ReadLoop(const Prism::Quic::SharedStreamProvider& Provider)
+        -> Net::awaitable<void>
+    {
+        std::array<std::byte, 16384> Buffer{};
+        while (!Closed_ && Provider)
+        {
+            std::error_code Error;
+            const auto Count = co_await Provider->Read(Buffer, Error);
+            if (Closed_)
             {
-                std::error_code Error;
-                const auto Count = co_await Provider->Read(Buffer, Error);
-                if (Closed_)
+                co_return;
+            }
+            auto PendingEvent = std::make_shared<Event>();
+            PendingEvent->Provider = Provider;
+            if (Count > Buffer.size())
+            {
+                RecordFailure({Fault::Code::ProtocolError});
+                CloseOnExecutor();
+                co_return;
+            }
+            const bool Eof = Prism::Fault::ToCode(Error) == Fault::Code::Eof;
+            const bool Fin = Error ? Eof : Count == 0;
+            if (Error && !Eof)
+            {
+                if (Count == 0)
                 {
-                    co_return;
-                }
-                auto PendingEvent = std::make_shared<Event>();
-                PendingEvent->Provider = Provider;
-                if (Count > Buffer.size())
-                {
-                    RecordFailure({Fault::Code::ProtocolError});
-                    CloseOnExecutor();
-                    co_return;
-                }
-                const bool Eof = Prism::Fault::ToCode(Error) == Fault::Code::Eof;
-                const bool Fin = Error ? Eof : Count == 0;
-                if (Error && !Eof)
-                {
-                    if (Count == 0)
-                    {
-                        PendingEvent->Error = Error;
-                        RecordFailure(Prism::Fault::FromNative(Error));
-                        const auto Published = Publish(std::move(PendingEvent));
-                        if (!Published)
-                        {
-                            RecordFailure({Fault::Code::ResourceUnavailable});
-                            CloseOnExecutor();
-                        }
-                        co_return;
-                    }
-                    PendingEvent->Type = EventType::Error;
                     PendingEvent->Error = Error;
-                    if (!Events_->Reserve(*PendingEvent, Count))
-                    {
-                        RecordFailure({Fault::Code::ResourceUnavailable});
-                        CloseOnExecutor();
-                        co_return;
-                    }
-                    try
-                    {
-                        PendingEvent->Data.assign(
-                            Buffer.begin(), Buffer.begin() + Count);
-                    }
-                    catch (...)
-                    {
-                        Events_->Release(*PendingEvent);
-                        throw;
-                    }
                     RecordFailure(Prism::Fault::FromNative(Error));
                     const auto Published = Publish(std::move(PendingEvent));
                     if (!Published)
@@ -551,8 +560,8 @@ namespace Prism::Http3::Detail
                     }
                     co_return;
                 }
-                PendingEvent->Type = EventType::Data;
-                PendingEvent->Fin = Fin;
+                PendingEvent->Type = EventType::Error;
+                PendingEvent->Error = Error;
                 if (!Events_->Reserve(*PendingEvent, Count))
                 {
                     RecordFailure({Fault::Code::ResourceUnavailable});
@@ -568,219 +577,236 @@ namespace Prism::Http3::Detail
                     Events_->Release(*PendingEvent);
                     throw;
                 }
-                if (!Publish(std::move(PendingEvent)))
+                RecordFailure(Prism::Fault::FromNative(Error));
+                const auto Published = Publish(std::move(PendingEvent));
+                if (!Published)
                 {
                     RecordFailure({Fault::Code::ResourceUnavailable});
                     CloseOnExecutor();
-                    co_return;
                 }
-                if (Fin) co_return;
+                co_return;
             }
-        }
-
-    [[nodiscard]] auto NativeClientSessionOwner::Publish(std::shared_ptr<Event> Event) -> bool{
-            return !Closed_ && Events_ && Events_->Publish(std::move(Event));
-        }
-
-    auto NativeClientSessionOwner::PruneClosedStreams() -> void{
-            auto It = Streams_.begin();
-            while (It != Streams_.end())
+            PendingEvent->Type = EventType::Data;
+            PendingEvent->Fin = Fin;
+            if (!Events_->Reserve(*PendingEvent, Count))
             {
-                if (!It->second)
-                {
-                    It = Streams_.erase(It);
-                    continue;
-                }
-                const auto Activity = It->second->Activity();
-                if (Activity && Activity->IsRetired())
-                {
-                    It = Streams_.erase(It);
-                    continue;
-                }
-                ++It;
+                RecordFailure({Fault::Code::ResourceUnavailable});
+                CloseOnExecutor();
+                co_return;
             }
-        }
-
-    [[nodiscard]] auto NativeClientSessionOwner::HandleEvent(Event &Event)
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>{
-            EventQueue::Reservation Reservation(*Events_, Event);
-            if (Event.Type == EventType::NewStream)
+            try
             {
-                PruneClosedStreams();
-                if (!Event.Provider || Streams_.contains(Event.Provider->StreamId()))
-                {
-                    if (Event.Provider)
-                    {
-                        const auto Closed = Event.Provider->Close();
-                        if (!Closed) RecordFailure(Closed.error());
-                    }
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ProtocolError});
-                }
-                std::size_t LocalStreams = 0;
-                for (const auto &Provider : Http3Streams_)
-                {
-                    if (Provider && Streams_.contains(Provider->StreamId()))
-                        ++LocalStreams;
-                }
-                if (RequestStream_ &&
-                    Streams_.contains(RequestStream_->StreamId()))
-                {
-                    ++LocalStreams;
-                }
-                if (Options_.MaxConcurrentStreams >
-                        (std::numeric_limits<std::size_t>::max)() - LocalStreams ||
-                    Streams_.size() >= Options_.MaxConcurrentStreams + LocalStreams)
+                PendingEvent->Data.assign(Buffer.begin(), Buffer.begin() + Count);
+            }
+            catch (...)
+            {
+                Events_->Release(*PendingEvent);
+                throw;
+            }
+            if (!Publish(std::move(PendingEvent)))
+            {
+                RecordFailure({Fault::Code::ResourceUnavailable});
+                CloseOnExecutor();
+                co_return;
+            }
+            if (Fin)
+                co_return;
+        }
+    }
+
+    [[nodiscard]] auto NativeClientSessionOwner::Publish(std::shared_ptr<Event> Event) -> bool
+    {
+        return !Closed_ && Events_ && Events_->Publish(std::move(Event));
+    }
+
+    auto NativeClientSessionOwner::PruneClosedStreams() -> void
+    {
+        auto It = Streams_.begin();
+        while (It != Streams_.end())
+        {
+            if (!It->second)
+            {
+                It = Streams_.erase(It);
+                continue;
+            }
+            const auto Activity = It->second->Activity();
+            if (Activity && Activity->IsRetired())
+            {
+                It = Streams_.erase(It);
+                continue;
+            }
+            ++It;
+        }
+    }
+
+    [[nodiscard]] auto NativeClientSessionOwner::HandleEvent(Event& Event)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        EventQueue::Reservation Reservation(*Events_, Event);
+        if (Event.Type == EventType::NewStream)
+        {
+            PruneClosedStreams();
+            if (!Event.Provider || Streams_.contains(Event.Provider->StreamId()))
+            {
+                if (Event.Provider)
                 {
                     const auto Closed = Event.Provider->Close();
                     if (!Closed)
-                    {
                         RecordFailure(Closed.error());
-                        co_return std::unexpected(Closed.error());
-                    }
-                    co_return std::expected<void, Prism::Fault::Failure>{};
                 }
-                Streams_[Event.Provider->StreamId()] = Event.Provider;
-                ForgetPendingProvider(Event.Provider);
-                if (!SpawnReadLoop(Event.Provider))
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+            }
+            std::size_t LocalStreams = 0;
+            for (const auto& Provider : Http3Streams_)
+            {
+                if (Provider && Streams_.contains(Provider->StreamId()))
+                    ++LocalStreams;
+            }
+            if (RequestStream_ && Streams_.contains(RequestStream_->StreamId()))
+            {
+                ++LocalStreams;
+            }
+            if (Options_.MaxConcurrentStreams > (std::numeric_limits<std::size_t>::max)() - LocalStreams ||
+                Streams_.size() >= Options_.MaxConcurrentStreams + LocalStreams)
+            {
+                const auto Closed = Event.Provider->Close();
+                if (!Closed)
                 {
-                    const auto Closed = Event.Provider->Close();
-                    if (!Closed) RecordFailure(Closed.error());
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
+                    RecordFailure(Closed.error());
+                    co_return std::unexpected(Closed.error());
                 }
                 co_return std::expected<void, Prism::Fault::Failure>{};
             }
-            if (Event.Type == EventType::Error)
+            Streams_[Event.Provider->StreamId()] = Event.Provider;
+            ForgetPendingProvider(Event.Provider);
+            if (!SpawnReadLoop(Event.Provider))
             {
-                auto Failure = Prism::Fault::Failure{Fault::Code::IoError};
-                if (Event.Error) Failure = Prism::Fault::FromNative(Event.Error);
-                if (!Event.Provider || !Conn_)
-                {
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ProtocolError});
-                }
-                const auto *EventData = Event.Data.empty()
-                    ? nullptr
-                    : reinterpret_cast<const std::uint8_t *>(Event.Data.data());
-                if (!Event.Data.empty())
-                {
-                    const auto Consumed = nghttp3_conn_read_stream2(
-                        Conn_, Event.Provider->StreamId(), EventData,
-                        Event.Data.size(), 0, NativeClientCallbacks::NowTstamp());
-                    if (Consumed < 0)
-                    {
-                        co_return std::unexpected(
-                            Prism::Fault::Failure{Fault::Code::ProtocolError});
-                    }
-                    const auto Output = co_await DrainOutput();
-                    if (!Output && Output.error().Code != Fault::Code::Canceled)
-                    {
-                        co_return std::unexpected(Output.error());
-                    }
-                }
-                co_return std::unexpected(Failure);
+                const auto Closed = Event.Provider->Close();
+                if (!Closed)
+                    RecordFailure(Closed.error());
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ResourceUnavailable});
             }
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+        if (Event.Type == EventType::Error)
+        {
+            auto Failure = Prism::Fault::Failure{Fault::Code::IoError};
+            if (Event.Error)
+                Failure = Prism::Fault::FromNative(Event.Error);
             if (!Event.Provider || !Conn_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Fault::Code::ProtocolError});
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
             }
-            const std::uint8_t *EventData = nullptr;
+            const auto* EventData =
+                Event.Data.empty() ? nullptr : reinterpret_cast<const std::uint8_t*>(Event.Data.data());
             if (!Event.Data.empty())
             {
-                EventData = reinterpret_cast<const std::uint8_t *>(Event.Data.data());
+                const auto Consumed = nghttp3_conn_read_stream2(Conn_, Event.Provider->StreamId(), EventData,
+                    Event.Data.size(), 0, NativeClientCallbacks::NowTstamp());
+                if (Consumed < 0)
+                {
+                    co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+                }
+                const auto Output = co_await DrainOutput();
+                if (!Output && Output.error().Code != Fault::Code::Canceled)
+                {
+                    co_return std::unexpected(Output.error());
+                }
             }
-            const auto FinValue = static_cast<int>(Event.Fin);
-            const auto Result = nghttp3_conn_read_stream2(
-                Conn_, Event.Provider->StreamId(), EventData,
-                Event.Data.size(), FinValue, NativeClientCallbacks::NowTstamp());
-            if (Result < 0)
-            {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Fault::Code::ProtocolError});
-            }
-            co_return co_await DrainOutput();
+            co_return std::unexpected(Failure);
         }
+        if (!Event.Provider || !Conn_)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+        }
+        const std::uint8_t* EventData = nullptr;
+        if (!Event.Data.empty())
+        {
+            EventData = reinterpret_cast<const std::uint8_t*>(Event.Data.data());
+        }
+        const auto FinValue = static_cast<int>(Event.Fin);
+        const auto Result = nghttp3_conn_read_stream2(Conn_, Event.Provider->StreamId(), EventData,
+            Event.Data.size(), FinValue, NativeClientCallbacks::NowTstamp());
+        if (Result < 0)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+        }
+        const auto Output = co_await DrainOutput();
+        co_return Output;
+    }
 
     [[nodiscard]] auto NativeClientSessionOwner::DrainOutput()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>{
-            while (!Closed_ && Conn_)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        while (!Closed_ && Conn_)
+        {
+            std::array<nghttp3_vec, 16> Vectors{};
+            std::int64_t StreamId = -1;
+            int Fin = 0;
+            const auto Count =
+                nghttp3_conn_writev_stream(Conn_, &StreamId, &Fin, Vectors.data(), Vectors.size());
+            if (Count < 0 || static_cast<std::size_t>(Count) > Vectors.size())
             {
-                std::array<nghttp3_vec, 16> Vectors{};
-                std::int64_t StreamId = -1;
-                int Fin = 0;
-                const auto Count = nghttp3_conn_writev_stream(
-                    Conn_, &StreamId, &Fin, Vectors.data(), Vectors.size());
-                if (Count < 0 || static_cast<std::size_t>(Count) > Vectors.size())
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+            }
+            if (Count == 0)
+            {
+                if (StreamId < 0)
                 {
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ProtocolError});
+                    co_return std::expected<void, Prism::Fault::Failure>{};
                 }
-                if (Count == 0)
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+            }
+            const auto It = Streams_.find(StreamId);
+            if (StreamId < 0 || It == Streams_.end() || !It->second)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
+            }
+            std::vector<std::byte> Data;
+            for (std::size_t Index = 0; Index < static_cast<std::size_t>(Count); ++Index)
+            {
+                const auto* Begin = reinterpret_cast<const std::byte*>(Vectors[Index].base);
+                Data.insert(Data.end(), Begin, Begin + Vectors[Index].len);
+            }
+            std::size_t Offset = 0;
+            while (Offset < Data.size())
+            {
+                std::error_code Error;
+                const auto Written =
+                    co_await It->second->Write(std::span<const std::byte>(Data).subspan(Offset), Error);
+                if (Closed_)
                 {
-                    if (StreamId < 0)
-                    {
-                        co_return std::expected<void, Prism::Fault::Failure>{};
-                    }
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ProtocolError});
+                    co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
                 }
-                const auto It = Streams_.find(StreamId);
-                if (StreamId < 0 || It == Streams_.end() || !It->second)
+                if (Error)
                 {
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Fault::Code::ProtocolError});
+                    co_return std::unexpected(Prism::Fault::FromNative(Error));
                 }
-                std::vector<std::byte> Data;
-                for (std::size_t Index = 0; Index < static_cast<std::size_t>(Count); ++Index)
+                if (Written == 0 || Written > Data.size() - Offset)
                 {
-                    const auto *Begin = reinterpret_cast<const std::byte *>(Vectors[Index].base);
-                    Data.insert(Data.end(), Begin, Begin + Vectors[Index].len);
+                    co_return std::unexpected(Prism::Fault::Failure{Fault::Code::IoError});
                 }
-                std::size_t Offset = 0;
-                while (Offset < Data.size())
+                Offset += Written;
+                if (nghttp3_conn_add_write_offset(Conn_, StreamId, Written) != 0)
                 {
-                    std::error_code Error;
-                    const auto Written = co_await It->second->Write(
-                        std::span<const std::byte>(Data).subspan(Offset), Error);
-                    if (Closed_)
-                    {
-                        co_return std::unexpected(
-                            CurrentFailure(Fault::Code::Canceled));
-                    }
-                    if (Error)
-                    {
-                        co_return std::unexpected(Prism::Fault::FromNative(Error));
-                    }
-                    if (Written == 0 || Written > Data.size() - Offset)
-                    {
-                        co_return std::unexpected(
-                            Prism::Fault::Failure{Fault::Code::IoError});
-                    }
-                    Offset += Written;
-                    if (nghttp3_conn_add_write_offset(Conn_, StreamId, Written) != 0)
-                    {
-                        co_return std::unexpected(
-                            Prism::Fault::Failure{Fault::Code::ProtocolError});
-                    }
-                }
-                if (Fin != 0)
-                {
-                    nghttp3_conn_shutdown_stream_write(Conn_, StreamId);
-                    const auto Shutdown = co_await It->second->ShutdownWrite();
-                    if (Closed_)
-                    {
-                        co_return std::unexpected(
-                            CurrentFailure(Fault::Code::Canceled));
-                    }
-                    if (!Shutdown)
-                    {
-                        co_return std::unexpected(Shutdown.error());
-                    }
+                    co_return std::unexpected(Prism::Fault::Failure{Fault::Code::ProtocolError});
                 }
             }
-            co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
+            if (Fin != 0)
+            {
+                nghttp3_conn_shutdown_stream_write(Conn_, StreamId);
+                const auto Shutdown = co_await It->second->ShutdownWrite();
+                if (Closed_)
+                {
+                    co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
+                }
+                if (!Shutdown)
+                {
+                    co_return std::unexpected(Shutdown.error());
+                }
+            }
         }
+        co_return std::unexpected(CurrentFailure(Fault::Code::Canceled));
+    }
 
 } // namespace Prism::Http3::Detail

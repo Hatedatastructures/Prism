@@ -42,6 +42,8 @@ namespace Prism
             static constexpr unsigned CancelFlag = 1;
             static constexpr unsigned CloseFlag = 2;
             static constexpr std::size_t CancelCapacity = 64;
+            using CloseGeneration = std::uint64_t;
+            static constexpr CloseGeneration NoCloseGeneration = 0;
             using ControlResult = std::expected<void, Prism::Fault::Failure>;
             enum class KnownFailurePhase : std::uint8_t
             {
@@ -64,11 +66,22 @@ namespace Prism
                 Accepted,
                 Terminal,
             };
+            enum class CloseAttemptMode : std::uint8_t
+            {
+                Initial,
+                Retry,
+            };
+            enum class RetirementPass : std::uint8_t
+            {
+                Deferred,
+                Progressed,
+            };
 
             struct Command final
             {
                 std::atomic<bool> Used{false};
                 std::atomic<bool> Retryable{false};
+                std::atomic<bool> ActivityRecorded{false};
                 std::atomic<RetryState> Retry{RetryState::Idle};
                 std::atomic<KnownFailurePhase> KnownControlFailure{KnownFailurePhase::None};
                 std::atomic<bool> ReleaseRequested{false};
@@ -96,23 +109,44 @@ namespace Prism
             /** @brief 调用方须已取得或预留对应命令。 */
             [[nodiscard]] auto CommandAt(std::size_t Index) noexcept -> Command&;
 
+            /** @brief 延迟交付所需的命令槽、关闭代次与重试标记。 */
+            struct DeliveryRequest final
+            {
+                std::size_t Index{0};
+                CloseGeneration Generation{NoCloseGeneration};
+                bool IsRetry{false};
+            };
+
             struct Delivery final
             {
                 std::shared_ptr<TransmissionControlOwner> Owner;
                 std::size_t Index;
+                CloseGeneration Generation{NoCloseGeneration};
                 bool Invoked{false};
                 bool HandlerInvoked{false};
                 bool Returned{false};
                 bool Succeeded{false};
                 bool Retry{false};
 
-                Delivery(std::shared_ptr<TransmissionControlOwner> Value,
-                    std::size_t Slot, bool IsRetry = false);
+                Delivery(std::shared_ptr<TransmissionControlOwner> Value, DeliveryRequest Request);
                 Delivery(Delivery&& Other) noexcept;
                 auto FinishRetry() noexcept -> void;
                 ~Delivery();
 
                 auto operator()() -> void;
+                auto OnQuarantine() noexcept -> void;
+            };
+
+            /** @brief 原 strand 上合并所有已请求但尚未结算的退休 epoch。 */
+            struct RetirementSweep final
+            {
+                std::shared_ptr<TransmissionControlOwner> Owner;
+                bool Invoked{false};
+
+                explicit RetirementSweep(std::shared_ptr<TransmissionControlOwner> Value);
+                RetirementSweep(RetirementSweep&& Other) noexcept;
+                ~RetirementSweep();
+                auto operator()() noexcept -> void;
                 auto OnQuarantine() noexcept -> void;
             };
 
@@ -132,6 +166,11 @@ namespace Prism
             [[nodiscard]] auto Submit(
                 std::shared_ptr<Prism::Transmission> Carrier,
                 unsigned Flag) -> ControlResult;
+            /** @brief 命令预约成功后完成投递、失败结算或 close 接受。 */
+            [[nodiscard]] auto CompleteSubmission(std::size_t Index, unsigned Flag,
+                std::optional<CloseGeneration> AttemptGeneration) -> ControlResult;
+            /** @brief 显式 Close 复用已有可重试关闭命令；普通重复 Close 只合并。 */
+            [[nodiscard]] auto RetryExplicitClose() -> ControlResult;
 
             auto ConfirmExternalClose() noexcept -> void override;
 
@@ -142,7 +181,10 @@ namespace Prism
             [[nodiscard]] auto AwaitCloseDispatch()
                 -> boost::asio::awaitable<ControlResult> override;
 
+            [[nodiscard]] auto MarkCloseAttemptAccepted(CloseGeneration Generation) noexcept -> bool;
             auto MarkCloseAttemptAccepted() noexcept -> void;
+            [[nodiscard]] auto CompleteCloseAttempt(CloseGeneration Generation,
+                Prism::Fault::Failure Failure) noexcept -> bool;
             auto CompleteCloseAttempt(Prism::Fault::Failure Failure = {}) noexcept -> void;
             auto NotifyCloseAttemptWaiter() noexcept -> void;
 
@@ -164,7 +206,9 @@ namespace Prism
             /** @brief 最终 close 抢占已投递但尚未执行的 cancel 重试。 */
             auto MarkInFlightCancelRetriesClosePending() noexcept -> void;
 
-            auto Execute(std::size_t Index, bool& HandlerInvoked, bool IsRetry) -> bool;
+            auto Execute(DeliveryRequest Request, bool& HandlerInvoked) -> bool;
+            auto RecordAttemptFailure(CloseGeneration Generation, Prism::Fault::Failure Failure) noexcept
+                -> bool;
 
             auto RecordKnownFailure(
                 std::size_t Index,
@@ -179,12 +223,23 @@ namespace Prism
                     {Prism::Fault::Code::Blocked}) noexcept -> void;
 
             auto RequestRetirement() -> void override;
+            auto EnsureRetirementScheduled() -> void;
+            auto RunRetirementSweep() noexcept -> void;
+            [[nodiscard]] auto RetirePass() noexcept -> RetirementPass;
+            auto WakeRetirementIfPending() -> void;
 
             [[nodiscard]] auto IsRetired() const noexcept -> bool override;
 
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
+            [[nodiscard]] auto SupportsDependentRetry() const noexcept -> bool override;
 
             [[nodiscard]] auto BeginCloseAttempt() noexcept -> bool;
+            [[nodiscard]] auto BeginCloseAttemptWithGeneration(CloseAttemptMode Mode) noexcept
+                -> std::optional<CloseGeneration>;
+            [[nodiscard]] auto CurrentCloseAttemptGeneration() const noexcept
+                -> std::optional<CloseGeneration>;
+            [[nodiscard]] auto ReadCurrentAttemptFailure(CloseGeneration Generation) const noexcept
+                -> Prism::Fault::Failure;
 
             std::shared_ptr<Prism::Executor::ContextOwner> Context;
             std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
@@ -202,12 +257,19 @@ namespace Prism
             std::atomic<bool> AcceptedClose{false};
             std::atomic<CloseAttemptPhase> CloseAttempt{CloseAttemptPhase::Idle};
             std::atomic<std::size_t> CloseAttemptWaiters{0};
-            std::atomic<bool> CloseAttemptCompletionClaimed{false};
-            std::mutex CloseDispatchMutex;
+            mutable std::mutex CloseDispatchMutex;
+            CloseGeneration CloseAttemptGeneration{NoCloseGeneration};
+            Prism::Fault::Failure CurrentCloseAttemptFailure{};
             std::atomic<bool> ExternalReceiptPending{false}, ExternalCloseConfirmed{false};
             std::atomic<bool> ExternalReceiptRetryInFlight{false};
+            std::atomic<bool> CloseHandlerEntered{false};
+            std::atomic<bool> CollapseQueuedCancelRetryOnClose{false};
+            std::atomic<bool> PreserveCancelRetriesAfterClose{false};
+            std::atomic<std::uint64_t> RetirementRequested{0};
+            std::atomic<std::uint64_t> RetirementHandled{0};
+            std::atomic<bool> RetirementScheduled{false};
             Prism::Fault::FailureState Failure;
-            Prism::Fault::FailureState CloseAttemptFailure;
+            Prism::Fault::FailureState StickyCloseFailure;
         };
 
     }

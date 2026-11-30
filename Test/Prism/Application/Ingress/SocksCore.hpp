@@ -28,6 +28,7 @@
 #include <string_view>
 #include <stdexcept>
 #include <system_error>
+#include <TestSupport/Fixtures/PortReservation.hpp>
 #include <thread>
 #include <utility>
 
@@ -182,9 +183,7 @@ namespace Detail
 
         [[nodiscard]] auto FindFreePort() -> std::uint16_t
         {
-            Net::io_context Io;
-            Tcp::acceptor Acceptor(Io, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
-            return Acceptor.local_endpoint().port();
+            return Prism::Testing::PortReservation::ReserveTcpPort();
         }
 
         [[nodiscard]] auto MakeOptions(const std::filesystem::path &Path)
@@ -327,11 +326,11 @@ namespace Detail
             [[nodiscard]] auto Start() -> bool
             {
                 const auto Result = Application_.Start();
-                if (!Result)
+                if (!Result || Result->TcpPorts.size() != 1U)
                 {
                     return false;
                 }
-                Port_ = Result->Port;
+                Port_ = Result->TcpPorts.front();
                 OperationsPort_ = Result->OperationsPort;
                 Thread_ = std::thread([this]
                                       { ExitCode_ = Application_.Run(); });

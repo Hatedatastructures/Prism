@@ -4,23 +4,23 @@
  */
 #pragma once
 
-#include <Prism/Protocols/Common/Provider/Session/Retirement.hpp>
-#include <Prism/Protocols/Common/ProtocolActivity.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
+#include <Prism/Protocols/Common/ProtocolActivity.hpp>
+#include <Prism/Protocols/Common/Provider/Session/Retirement.hpp>
 #include <Prism/Protocols/Mux/RootBinding.hpp>
 
 #include <boost/asio/this_coro.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <exception>
 #include <expected>
 #include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
-#include <exception>
 
 namespace Prism::Protocols
 {
@@ -31,7 +31,7 @@ namespace Prism::Protocols
      *          完成；Binding::Drain 只汇报真实 Drain 错误与尚未完成的退栈，普通接入拒绝
      *          由该次 Accept 返回，不当成绑定关闭错误。
      */
-    template<class BindingMaterial>
+    template <class BindingMaterial>
     class ProviderBindingLifecycle final
     {
     public:
@@ -41,8 +41,7 @@ namespace Prism::Protocols
         {
         public:
             AcceptAttempt(AcceptAttempt&& Other) noexcept
-                : Ticket_(std::exchange(Other.Ticket_, {})),
-                  Reservation_(std::move(Other.Reservation_))
+                : Ticket_(std::exchange(Other.Ticket_, {})), Reservation_(std::move(Other.Reservation_))
             {
                 Other.Reservation_.reset();
             }
@@ -63,7 +62,10 @@ namespace Prism::Protocols
                 Ticket_->CompleteAcceptAttempt();
             }
 
-            [[nodiscard]] auto Owner() const noexcept -> std::shared_ptr<Ticket> { return Ticket_; }
+            [[nodiscard]] auto Owner() const noexcept -> std::shared_ptr<Ticket>
+            {
+                return Ticket_;
+            }
             auto FinishProtocol() noexcept -> void
             {
                 if (Ticket_)
@@ -86,7 +88,9 @@ namespace Prism::Protocols
             friend class ProviderBindingLifecycle;
             AcceptAttempt(std::shared_ptr<Ticket> Value,
                 Prism::Protocols::ProtocolActivity::Reservation Reservation)
-                : Ticket_(std::move(Value)), Reservation_(std::move(Reservation)) {}
+                : Ticket_(std::move(Value)), Reservation_(std::move(Reservation))
+            {
+            }
             std::shared_ptr<Ticket> Ticket_;
             std::optional<Prism::Protocols::ProtocolActivity::Reservation> Reservation_;
         };
@@ -102,15 +106,17 @@ namespace Prism::Protocols
         ProviderBindingLifecycle(const ProviderBindingLifecycle&) = delete;
         auto operator=(const ProviderBindingLifecycle&) -> ProviderBindingLifecycle& = delete;
 
-        ~ProviderBindingLifecycle() noexcept { Close(); }
+        ~ProviderBindingLifecycle() noexcept
+        {
+            Close();
+        }
 
         [[nodiscard]] auto Material() const noexcept -> std::shared_ptr<const BindingMaterial>
         {
             return Material_.load(std::memory_order_acquire);
         }
 
-        [[nodiscard]] auto UseState() const noexcept
-            -> std::shared_ptr<Prism::Foundation::GenerationUseState>
+        [[nodiscard]] auto UseState() const noexcept -> std::shared_ptr<Prism::Foundation::GenerationUseState>
         {
             return UseState_.load(std::memory_order_acquire);
         }
@@ -120,8 +126,7 @@ namespace Prism::Protocols
         {
             if (!Inbound || Closed_.load(std::memory_order_acquire))
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             }
             auto Reservation = Admissions_->TryBegin();
             if (!Reservation)
@@ -133,20 +138,19 @@ namespace Prism::Protocols
             if (!MaterialValue || !UseState)
             {
                 Reservation->Complete();
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             }
             std::shared_ptr<Ticket> Session;
             try
             {
-                Session = std::make_shared<Ticket>(Inbound, MaterialValue,
-                    Prism::Foundation::GenerationUseLease{});
+                Session =
+                    std::make_shared<Ticket>(Inbound, MaterialValue, Prism::Foundation::GenerationUseLease{});
                 Append(Session);
             }
             catch (...)
             {
-                const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception());
+                const auto Failure =
+                    Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
                 if (Session)
                 {
                     Session->RecordFailure(Failure);
@@ -156,7 +160,8 @@ namespace Prism::Protocols
                     Session->RetainAndRetry();
                     Session->CompleteAcceptAttempt();
                 }
-                else Reservation->Complete();
+                else
+                    Reservation->Complete();
                 return std::unexpected(Failure);
             }
             auto UseLease = UseState->Acquire();
@@ -208,14 +213,14 @@ namespace Prism::Protocols
                 }
                 auto Next = std::make_shared<MuxList>(*Current);
                 Next->push_back(Mux);
-                if (!Muxes_.compare_exchange_weak(Current,
-                        std::const_pointer_cast<const MuxList>(Next),
+                if (!Muxes_.compare_exchange_weak(Current, std::const_pointer_cast<const MuxList>(Next),
                         std::memory_order_acq_rel, std::memory_order_acquire))
                 {
                     continue;
                 }
                 const auto IsClosed = Closed_.load(std::memory_order_acquire);
-                if (IsClosed) Mux->Close();
+                if (IsClosed)
+                    Mux->Close();
                 Reservation->Complete();
                 return !IsClosed;
             }
@@ -264,53 +269,35 @@ namespace Prism::Protocols
             if (Historical.Failed())
             {
                 First = std::unexpected(Historical);
-                Persistent = First;
+                PreservePersistentFailure(Persistent, First);
             }
             co_await DrainAdmissionsAndRoutes(First, Persistent);
-            bool RetryableTicketCancellation = false;
-            bool RetryableMuxCancellation = false;
             const auto Tickets = Tickets_.load(std::memory_order_acquire);
             for (const auto& TicketValue : *Tickets)
             {
                 const auto Result = co_await TicketValue->Drain();
-                if (!Result)
+                PreserveAttemptFailure(First, Result);
+                PreservePersistentFailure(Persistent, Result);
+                const auto Durable = TicketValue->DrainFailure();
+                if (Durable.Failed())
                 {
-                    if (Result.error().Code == Prism::Fault::Code::Canceled)
-                    {
-                        // 本轮结果可能先于自动重试的物理回执返回。
-                        RetryableTicketCancellation = true;
-                        const auto Durable = TicketValue->DrainFailure();
-                        if (Durable.Failed())
-                        {
-                            PreserveExpected(Persistent,
-                                ProviderRetirementResult{std::unexpected(Durable)});
-                        }
-                    }
-                    else
-                    {
-                        PreserveExpected(Persistent, Result);
-                    }
+                    const auto DurableResult = ProviderRetirementResult{std::unexpected(Durable)};
+                    PreserveAttemptFailure(First, DurableResult);
+                    PreservePersistentFailure(Persistent, DurableResult);
                 }
-                PreserveExpected(First, Result);
             }
             const auto MuxSnapshot = Muxes_.load(std::memory_order_acquire);
             for (const auto& Mux : *MuxSnapshot)
             {
                 const auto Result = co_await Mux->Drain();
-                PreserveExpected(First, Result);
-                if (!Result && Result.error().Code == Prism::Fault::Code::Canceled)
+                PreserveAttemptFailure(First, Result);
+                PreservePersistentFailure(Persistent, Result);
+                const auto Durable = Mux->DrainFailure();
+                if (Durable.Failed())
                 {
-                    RetryableMuxCancellation = true;
-                    const auto Durable = Mux->DrainFailure();
-                    if (Durable.Failed())
-                    {
-                        PreserveExpected(Persistent,
-                            ProviderRetirementResult{std::unexpected(Durable)});
-                    }
-                }
-                else
-                {
-                    PreserveExpected(Persistent, Result);
+                    const auto DurableResult = ProviderRetirementResult{std::unexpected(Durable)};
+                    PreserveAttemptFailure(First, DurableResult);
+                    PreservePersistentFailure(Persistent, DurableResult);
                 }
             }
             const bool PhysicallyRetired = IsPhysicallyRetired();
@@ -319,8 +306,9 @@ namespace Prism::Protocols
                 const auto Durable = TicketValue->DrainFailure();
                 if (Durable.Failed())
                 {
-                    PreserveExpected(Persistent,
-                        ProviderRetirementResult{std::unexpected(Durable)});
+                    const auto DurableResult = ProviderRetirementResult{std::unexpected(Durable)};
+                    PreserveAttemptFailure(First, DurableResult);
+                    PreservePersistentFailure(Persistent, DurableResult);
                 }
             }
             for (const auto& Mux : *MuxSnapshot)
@@ -328,33 +316,26 @@ namespace Prism::Protocols
                 const auto Durable = Mux->DrainFailure();
                 if (Durable.Failed())
                 {
-                    PreserveExpected(Persistent,
-                        ProviderRetirementResult{std::unexpected(Durable)});
+                    const auto DurableResult = ProviderRetirementResult{std::unexpected(Durable)};
+                    PreserveAttemptFailure(First, DurableResult);
+                    PreservePersistentFailure(Persistent, DurableResult);
                 }
             }
             if (PhysicallyRetired)
             {
-                if ((RetryableTicketCancellation || RetryableMuxCancellation) &&
-                    Persistent && !First &&
-                    First.error().Code == Prism::Fault::Code::Canceled)
-                {
-                    First = ProviderRetirementResult{};
-                }
+                First = Persistent;
                 Material_.store({}, std::memory_order_release);
                 Generation_.reset();
-                UseState_.store(
-                    std::shared_ptr<Prism::Foundation::GenerationUseState>{},
+                UseState_.store(std::shared_ptr<Prism::Foundation::GenerationUseState>{},
                     std::memory_order_release);
                 Muxes_.store(std::make_shared<const MuxList>(), std::memory_order_release);
                 Tickets_.store(std::make_shared<const TicketList>(), std::memory_order_release);
             }
             else
             {
-                if (First)
+                if (!First)
                 {
-                    First = std::unexpected(
-                        Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-                    PreserveExpected(Persistent, First);
+                    First = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
                 }
             }
             if (!Persistent)
@@ -372,8 +353,7 @@ namespace Prism::Protocols
         /** @brief 只由真实 accept/root/carrier 物理回执组成，不检查历史 Drain 结果。 */
         [[nodiscard]] auto IsRetired() const noexcept -> bool
         {
-            return Closed_.load(std::memory_order_acquire) &&
-                !Material_.load(std::memory_order_acquire) &&
+            return Closed_.load(std::memory_order_acquire) && !Material_.load(std::memory_order_acquire) &&
                 IsPhysicallyRetired();
         }
 
@@ -390,7 +370,10 @@ namespace Prism::Protocols
         struct DrainGuard final
         {
             std::atomic<bool>& State;
-            ~DrainGuard() noexcept { State.store(false, std::memory_order_release); }
+            ~DrainGuard() noexcept
+            {
+                State.store(false, std::memory_order_release);
+            }
         };
 
         auto Append(const std::shared_ptr<Ticket>& TicketValue) -> void
@@ -405,13 +388,14 @@ namespace Prism::Protocols
                     if (Existing->IsRetired())
                     {
                         const auto Failure = Existing->DrainFailure();
-                        if (Failure.Failed()) (void)DrainFailure_.TrySet(Failure);
+                        if (Failure.Failed() && !IsRetryableAttemptFailure(Failure))
+                            (void)DrainFailure_.TrySet(Failure);
                     }
-                    else Next->push_back(Existing);
+                    else
+                        Next->push_back(Existing);
                 }
                 Next->push_back(TicketValue);
-                if (Tickets_.compare_exchange_weak(Current,
-                        std::const_pointer_cast<const TicketList>(Next),
+                if (Tickets_.compare_exchange_weak(Current, std::const_pointer_cast<const TicketList>(Next),
                         std::memory_order_acq_rel, std::memory_order_acquire))
                 {
                     return;
@@ -442,27 +426,45 @@ namespace Prism::Protocols
             return true;
         }
 
-        static auto PreserveExpected(ProviderRetirementResult& Primary,
+        [[nodiscard]] static auto IsRetryableAttemptFailure(const Prism::Fault::Failure Failure) noexcept
+            -> bool
+        {
+            return Failure.Failed() &&
+                (Failure.Code == Prism::Fault::Code::Canceled ||
+                    Failure.Code == Prism::Fault::Code::WouldBlock);
+        }
+
+        static auto PreserveAttemptFailure(ProviderRetirementResult& Primary,
             const ProviderRetirementResult& Secondary) noexcept -> void
         {
-            if (Primary && !Secondary)
+            if (Secondary)
+                return;
+            if (Primary || IsRetryableAttemptFailure(Primary.error()))
             {
                 Primary = std::unexpected(Secondary.error());
             }
         }
 
+        static auto PreservePersistentFailure(ProviderRetirementResult& Primary,
+            const ProviderRetirementResult& Secondary) noexcept -> void
+        {
+            if (!Secondary && !IsRetryableAttemptFailure(Secondary.error()))
+            {
+                PreserveAttemptFailure(Primary, Secondary);
+            }
+        }
+
         /** @brief 先排空 Accept 准入，再排空已登记的 route binding。 */
-        auto DrainAdmissionsAndRoutes(
-            ProviderRetirementResult& First,
-            ProviderRetirementResult& Persistent) -> Net::awaitable<void>
+        auto DrainAdmissionsAndRoutes(ProviderRetirementResult& First, ProviderRetirementResult& Persistent)
+            -> Net::awaitable<void>
         {
             co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
             const auto Admissions = co_await Admissions_->Drain();
-            PreserveExpected(First, Admissions);
-            PreserveExpected(Persistent, Admissions);
+            PreserveAttemptFailure(First, Admissions);
+            PreservePersistentFailure(Persistent, Admissions);
             const auto Routes = co_await RouteBindings_->Drain();
-            PreserveExpected(First, Routes);
-            PreserveExpected(Persistent, Routes);
+            PreserveAttemptFailure(First, Routes);
+            PreservePersistentFailure(Persistent, Routes);
         }
 
         std::atomic<std::shared_ptr<const BindingMaterial>> Material_;
@@ -471,32 +473,31 @@ namespace Prism::Protocols
         std::shared_ptr<ProtocolActivity> Admissions_;
         std::shared_ptr<ProtocolActivity> RouteBindings_;
         Prism::Fault::FailureState DrainFailure_;
-        std::atomic<std::shared_ptr<const TicketList>> Tickets_{
-            std::make_shared<const TicketList>()};
-        std::atomic<std::shared_ptr<const MuxList>> Muxes_{
-            std::make_shared<const MuxList>()};
+        std::atomic<std::shared_ptr<const TicketList>> Tickets_{std::make_shared<const TicketList>()};
+        std::atomic<std::shared_ptr<const MuxList>> Muxes_{std::make_shared<const MuxList>()};
         std::atomic<bool> Closed_{false};
         std::atomic<bool> Draining_{false};
     };
 
-    template<class Attempt>
-    [[nodiscard]] auto RejectProviderAccept(
-        Prism::Contract::InboundAdmission& Admission,
-        Attempt& AttemptValue,
-        Prism::Fault::Failure Failure)
+    template <class Attempt>
+    [[nodiscard]] auto RejectProviderAccept(Prism::Contract::InboundAdmission& Admission,
+        Attempt& AttemptValue, Prism::Fault::Failure Failure)
         -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
         const auto Ticket = AttemptValue.Owner();
         Ticket->RecordFailure(Failure);
         auto Rejected = co_await Admission.Reject(Failure);
         auto Primary = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-        if (!Rejected) Primary = Rejected.error();
+        if (!Rejected)
+            Primary = Rejected.error();
         const auto SessionFailure = Ticket->SessionFailure();
-        if (SessionFailure.Failed()) Primary = SessionFailure;
+        if (SessionFailure.Failed())
+            Primary = SessionFailure;
         Ticket->RecordFailure(Primary);
         AttemptValue.FinishProtocol();
         const auto Drain = co_await Ticket->Drain();
-        if (!Drain) Ticket->RecordDrainFailure(Drain.error());
+        if (!Drain)
+            Ticket->RecordDrainFailure(Drain.error());
         AttemptValue.Complete();
         co_return std::unexpected(Primary);
     }
@@ -507,34 +508,32 @@ namespace Prism::Protocols
         Prism::Fault::Failure Failure;
     };
 
-    template<class Attempt>
-    [[nodiscard]] auto RejectProviderPlane(
-        Prism::Contract::InboundAdmission& Admission,
-        Attempt& AttemptValue,
-        RejectedProviderPlane Request)
+    template <class Attempt>
+    [[nodiscard]] auto RejectProviderPlane(Prism::Contract::InboundAdmission& Admission,
+        Attempt& AttemptValue, RejectedProviderPlane Request)
         -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
         const auto Ticket = AttemptValue.Owner();
         Ticket->RecordFailure(Request.Failure);
         auto Rejected = co_await Admission.Reject(std::move(Request.Plane), Request.Failure);
         auto Primary = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-        if (!Rejected) Primary = Rejected.error();
+        if (!Rejected)
+            Primary = Rejected.error();
         const auto SessionFailure = Ticket->SessionFailure();
-        if (SessionFailure.Failed()) Primary = SessionFailure;
+        if (SessionFailure.Failed())
+            Primary = SessionFailure;
         Ticket->RecordFailure(Primary);
         AttemptValue.FinishProtocol();
         const auto Drain = co_await Ticket->Drain();
-        if (!Drain) Ticket->RecordDrainFailure(Drain.error());
+        if (!Drain)
+            Ticket->RecordDrainFailure(Drain.error());
         AttemptValue.Complete();
         co_return std::unexpected(Primary);
     }
 
-    template<class Attempt>
-    [[nodiscard]] auto AdmitProviderPlane(
-        Prism::Contract::InboundAdmission& Admission,
-        Attempt& AttemptValue,
-        Prism::Contract::ProtocolDataPlane Plane)
-        -> Net::awaitable<Prism::Contract::AcceptOutcome>
+    template <class Attempt>
+    [[nodiscard]] auto AdmitProviderPlane(Prism::Contract::InboundAdmission& Admission, Attempt& AttemptValue,
+        Prism::Contract::ProtocolDataPlane Plane) -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
         const auto Ticket = AttemptValue.Owner();
         Plane.AdmissionOwner = Ticket;
@@ -550,11 +549,12 @@ namespace Prism::Protocols
             Ticket->RecordFailure(Outcome.error());
             AttemptValue.FinishProtocol();
             const auto Drain = co_await Ticket->Drain();
-            if (!Drain) Ticket->RecordDrainFailure(Drain.error());
+            if (!Drain)
+                Ticket->RecordDrainFailure(Drain.error());
             AttemptValue.Complete();
             co_return std::unexpected(Outcome.error());
         }
         AttemptValue.Complete();
         co_return std::move(Outcome);
     }
-}
+} // namespace Prism::Protocols

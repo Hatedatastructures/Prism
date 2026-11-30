@@ -55,6 +55,13 @@ namespace Prism::Http2::Detail
             return Connection_.Collect(Output);
         }
 
+        [[nodiscard]] auto CollectReusable(
+            std::vector<std::byte> &Output,
+            const std::size_t MaxRetainedBytes) -> bool
+        {
+            return Connection_.CollectReusable(Output, MaxRetainedBytes);
+        }
+
         [[nodiscard]] auto PendingOutputBytes() const noexcept -> std::size_t
         {
             return Connection_.PendingOutputBytes();
@@ -88,6 +95,23 @@ namespace Prism::Http2::Detail
             return Streams_.SubmitData(StreamId, Data, EndStream);
         }
 
+        [[nodiscard]] auto SubmitDataParts(
+            std::int32_t StreamId,
+            const std::array<std::span<const std::byte>, 2> &Parts,
+            bool EndStream) -> SubmitDataStatus
+        {
+            return Streams_.SubmitDataParts(StreamId, Parts, EndStream);
+        }
+
+        [[nodiscard]] auto AppendData(
+            std::int32_t StreamId,
+            std::span<const std::byte> Data,
+            bool EndStream,
+            std::vector<std::byte> &Output) -> SubmitDataStatus
+        {
+            return Streams_.AppendData(StreamId, Data, EndStream, Output);
+        }
+
         [[nodiscard]] auto AwaitWritable(
             std::int32_t StreamId,
             std::size_t RequiredBytes)
@@ -104,6 +128,11 @@ namespace Prism::Http2::Detail
         [[nodiscard]] auto WritableBytes(const std::int32_t StreamId) const noexcept -> std::size_t
         {
             return Streams_.WritableBytes(StreamId);
+        }
+
+        [[nodiscard]] auto PeerMaxFrameSize() const noexcept -> std::uint32_t
+        {
+            return Streams_.PeerMaxFrameSize();
         }
 
         auto ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool

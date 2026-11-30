@@ -4,6 +4,7 @@
 #include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Transport/Replay.hpp>
 
+#include "Detail/Accept.hpp"
 #include "Detail/Target.hpp"
 
 #include <boost/asio/buffer.hpp>
@@ -77,7 +78,8 @@ namespace Prism::Shadowsocks2022
             Config.Psk = WireKey(Credential);
             Config.TimeWindow = Value.Input.Config.TimeWindow;
             Config.Authenticator = Value.Services.Authentication.Authenticator;
-            auto Accepted = co_await Prism::Shadowsocks2022::Accept(Replay, Config);
+            auto Accepted = co_await Detail::Accept(
+                Replay, Config, Detail::AcceptFailurePolicy::PreserveUpstream);
             if (!Accepted)
             {
                 const auto Failure = Accepted.error();
@@ -147,12 +149,12 @@ namespace Prism::Shadowsocks2022
             }
             else
             {
-                Plane.Root = Prism::Contract::StreamDataPlane{std::move(Connection)};
+                Plane.Root = Prism::Contract::StreamDataPlane{.Transport = std::move(Connection),
+                    .RelayReadLimit = MaxChunkSize};
             }
             co_return co_await Input.Admission.Admit(std::move(Plane));
         }
-        co_return co_await Input.Admission.Reject(
-            Detail::FailureForWireError(Prism::Error::BadAuth));
+        co_return co_await Input.Admission.Reject(Detail::FailureForWireError(Prism::Error::BadAuth));
     }
 
 } // namespace Prism::Shadowsocks2022

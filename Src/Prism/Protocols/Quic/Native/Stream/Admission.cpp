@@ -6,6 +6,8 @@
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
 #include <Prism/Protocols/Quic/Native/Stream/Detail/Admission.hpp>
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <exception>
 #include <optional>
@@ -14,6 +16,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <new>
 #include <ngtcp2/ngtcp2.h>
 #include <utility>
 
@@ -103,13 +106,54 @@ namespace Prism::Quic::Detail
         return {};
     }
 
+    /** @brief 在连接执行器上完成流准入，并保留跨执行器取消与原生错误。 */
+    [[nodiscard]] static auto RunStreamOnExecutor(Net::any_io_executor Executor,
+        Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>> Work)
+        -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            co_return std::unexpected(StreamCanceled());
+        try
+        {
+            co_return co_await Net::co_spawn(Executor, std::move(Work), Net::use_awaitable);
+        }
+        catch (const boost::system::system_error &Error)
+        {
+            const auto Native = static_cast<std::error_code>(Error.code());
+            co_return std::unexpected(Cancellation.cancelled() != Net::cancellation_type::none
+                ? StreamCanceled(Native) : Prism::Fault::FromNative(Native));
+        }
+        catch (const std::system_error &Error)
+        {
+            co_return std::unexpected(Cancellation.cancelled() != Net::cancellation_type::none
+                ? StreamCanceled(Error.code()) : Prism::Fault::FromNative(Error.code()));
+        }
+        catch (const std::bad_alloc &)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        }
+        catch (...)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+        }
+    }
+
     auto NativeConnection::OpenStream(const bool Unidirectional)
         -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>
     {
         const auto Self = shared_from_this();
-        co_await Net::dispatch(Executor_, Net::use_awaitable);
+        co_await Net::this_coro::throw_if_cancelled(false);
         OperationReservation Reservation{Self};
-        if (!Reservation || Closed_ || !Conn_)
+        if (!Reservation) co_return std::unexpected(StreamCanceled());
+        const auto Current = co_await Net::this_coro::executor;
+        if (Current != Executor_)
+        {
+            co_return co_await RunStreamOnExecutor(Executor_, Self->OpenStream(Unidirectional));
+        }
+        if (NativeCallbackDepth_ != 0) co_await Net::post(Executor_, Net::use_awaitable);
+        if (Closed_ || !Conn_)
         {
             co_return std::unexpected(StreamCanceled());
         }
@@ -128,8 +172,10 @@ namespace Prism::Quic::Detail
                 Prism::Fault::Code::TlsHsfail});
         }
 
-        boost::system::error_code PermitError;
-        co_await WritePermit_.async_receive(Net::redirect_error(Net::use_awaitable, PermitError));
+        const auto Cancellation = co_await Net::this_coro::cancellation_state;
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            co_return std::unexpected(StreamCanceled());
+        const auto PermitError = co_await WaitForWritePermit(Cancellation.slot());
         if (PermitError)
         {
             const auto Native = static_cast<std::error_code>(PermitError);
@@ -140,6 +186,8 @@ namespace Prism::Quic::Detail
             co_return std::unexpected(Prism::Fault::FromNative(Native));
         }
         WritePermitRelease PermitRelease{WritePermit_};
+        if (Cancellation.cancelled() != Net::cancellation_type::none)
+            co_return std::unexpected(StreamCanceled());
         if (Closed_ || !Conn_)
         {
             co_return std::unexpected(StreamCanceled());
@@ -213,12 +261,15 @@ namespace Prism::Quic::Detail
         -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>
     {
         const auto Self = shared_from_this();
-        co_await Net::dispatch(Executor_, Net::use_awaitable);
+        co_await Net::this_coro::throw_if_cancelled(false);
         OperationReservation Reservation{Self};
-        if (!Reservation)
+        if (!Reservation) co_return std::unexpected(StreamCanceled());
+        const auto Current = co_await Net::this_coro::executor;
+        if (Current != Executor_)
         {
-            co_return std::unexpected(StreamCanceled());
+            co_return co_await RunStreamOnExecutor(Executor_, Self->AcceptBidirectionalStream());
         }
+        if (NativeCallbackDepth_ != 0) co_await Net::post(Executor_, Net::use_awaitable);
         if (Role_ != Role::Server)
         {
             co_return std::unexpected(Prism::Fault::Failure{
@@ -270,12 +321,15 @@ namespace Prism::Quic::Detail
         -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>
     {
         const auto Self = shared_from_this();
-        co_await Net::dispatch(Executor_, Net::use_awaitable);
+        co_await Net::this_coro::throw_if_cancelled(false);
         OperationReservation Reservation{Self};
-        if (!Reservation)
+        if (!Reservation) co_return std::unexpected(StreamCanceled());
+        const auto Current = co_await Net::this_coro::executor;
+        if (Current != Executor_)
         {
-            co_return std::unexpected(StreamCanceled());
+            co_return co_await RunStreamOnExecutor(Executor_, Self->AcceptUnidirectionalStream());
         }
+        if (NativeCallbackDepth_ != 0) co_await Net::post(Executor_, Net::use_awaitable);
         while (true)
         {
             if (Closed_)

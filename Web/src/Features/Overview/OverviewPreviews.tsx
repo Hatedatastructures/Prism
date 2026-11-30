@@ -51,11 +51,11 @@ function PreviewPanel(Input: Readonly<{
     const [Expanded, SetExpanded] = useState(false);
     const ContentId = `overview-preview-${Input.Path.slice(1)}`;
     const IsPreviewVisible = Expanded || Input.Count === 0 && !Input.Error;
-    return <Panel ClassName="overview-preview-panel" Title={Input.Title} Subtitle={Input.Scope} Action={<NavLink className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline" to={WithTime(Input.Path, Input.Params)}>{Input.LinkLabel}<ArrowRight className="size-3.5" aria-hidden="true" /></NavLink>}>
+    return <Panel ClassName="overview-preview-panel" HeadingLevel={3} Title={Input.Title} Subtitle={Input.Scope} Action={<NavLink className="overview-link" to={WithTime(Input.Path, Input.Params)}>{Input.LinkLabel}<ArrowRight aria-hidden="true" /></NavLink>}>
         {Input.Pending ? <p role="status" className="text-sm text-muted-foreground">正在读取{Input.Title}…</p> : <>
             {Input.Error && <p role="status" className="mb-2 text-sm text-destructive">读取失败：{Input.Error.message}{Input.Count > 0 ? '；下方保留上次成功读取的记录。' : '；当前范围无法核对。'}</p>}
-            {Input.Count > 0 && <button type="button" aria-label={`${Expanded ? '收起' : '展开'}${Input.Title}预览`} className="flex min-h-8 w-full items-center justify-between gap-2 rounded-sm text-left text-xs font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:hidden" aria-expanded={Expanded} aria-controls={ContentId} onClick={() => SetExpanded(Value => !Value)}>{Expanded ? '收起预览' : `展开 ${Input.Count} 条预览`}<ChevronDown className={`size-3.5 transition-transform motion-reduce:transition-none ${Expanded ? 'rotate-180' : ''}`} aria-hidden="true" /></button>}
-            <div id={ContentId} className={IsPreviewVisible ? 'min-w-0' : 'hidden min-w-0 lg:block'}>{Input.children}</div>
+            {Input.Count > 0 && <button type="button" aria-label={`${Expanded ? '收起' : '展开'}${Input.Title}预览`} className="overview-link overview-disclosure min-h-8 w-full justify-between lg:hidden" aria-expanded={Expanded} aria-controls={ContentId} onClick={() => SetExpanded(Value => !Value)}>{Expanded ? '收起预览' : `展开 ${Input.Count} 条预览`}<ChevronDown aria-hidden="true" /></button>}
+            <div id={ContentId} className={IsPreviewVisible ? 'min-w-0' : 'hidden min-w-0 lg:block'} data-preview-expanded={Expanded}>{Input.children}</div>
         </>}
     </Panel>;
 }

@@ -8,12 +8,13 @@
 #include <Prism/Application/Startup/Detail/RuntimeState.hpp>
 #include <Prism/Boundary/Quic/Connection/Registry.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
+
 #include <memory>
 #include <utility>
 
 namespace Prism::Application::Startup::QuicServices
 {
-    inline auto WriteRegistryEvent(const std::weak_ptr<Application::RuntimeState> &WeakRuntime,
+    inline auto WriteRegistryEvent(const std::weak_ptr<Application::RuntimeState>& WeakRuntime,
         const Prism::Boundary::QuicConnectionRegistryEvent Event) -> void
     {
         const auto Owner = WeakRuntime.lock();
@@ -21,10 +22,10 @@ namespace Prism::Application::Startup::QuicServices
         {
             return;
         }
-        (void)Prism::Diagnose::Trace(
-            Owner->CurrentProcessContext(), "QuicRegistryStage Stage={} Accepted={} Connections={}",
-            Prism::Boundary::QuicConnectionRegistryStageName(Event.Stage),
-            Event.Accepted, Event.ActiveConnections);
+        (void)Prism::Diagnose::Trace(Owner->CurrentProcessContext(),
+            "QuicRegistryStage Stage={} Accepted={} Connections={}",
+            Prism::Boundary::QuicConnectionRegistryStageName(Event.Stage), Event.Accepted,
+            Event.ActiveConnections);
     }
 
     /**
@@ -44,10 +45,9 @@ namespace Prism::Application::Startup::QuicServices
         auto Events = [WeakRuntime](Prism::Boundary::QuicConnectionRegistryEvent Event)
         { WriteRegistryEvent(WeakRuntime, Event); };
 
-        Runtime->QuicConnectionRegistry =
-            std::make_shared<Prism::Boundary::QuicConnectionRegistry>(
-                Prism::Boundary::QuicConnectionRegistry::Options{
-                    std::move(Events),
-                    Runtime->QuicPacketGateway->AdmissionBudget()});
+        Runtime->QuicConnectionRegistry = std::make_shared<Prism::Boundary::QuicConnectionRegistry>(
+            Prism::Boundary::QuicConnectionRegistry::Options{.OnEvent = std::move(Events),
+                .AdmissionBudget = Runtime->QuicPacketGateway->AdmissionBudget(),
+                .Classifier = Runtime->DatagramClassifier});
     }
-}
+} // namespace Prism::Application::Startup::QuicServices

@@ -45,7 +45,7 @@ namespace Prism::Tuic
      * @class Conn
      * @brief TUIC 会话连接（Transmission 装饰器）。
      * @tparam Memory 会话内存策略
-     * @details 对外 API 保持稳定；连接级资源和状态由 ConnSession 持有，
+     * @details 连接级资源和状态由 ConnSession 持有，
      *          方法实现委托给对应的职责 owner。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
@@ -137,20 +137,24 @@ namespace Prism::Tuic
             return Stream_.Parsed();
         }
 
-        /** @brief 发送一个连接级 packet 数据报。 */
-        [[nodiscard]] auto AsyncSendDatagram(
-            const Address &Target,
-            std::span<const std::uint8_t> Payload) -> Net::awaitable<Error>
+        /**
+         * @brief 转移拥有型请求并发送连接级 packet；关联 ID 由请求显式指定。
+         * @details 调用方在连接串行执行域内等待结果，同一发送方向不得重叠；输入由协程持有至完成。
+         *          返回协议错误，取消与最终关闭由连接 owner 负责；此操作不执行半关闭。
+         */
+        [[nodiscard]] auto AsyncSendDatagram(DatagramSendRequest Request) -> Net::awaitable<Error>
         {
-            return Datagram_.AsyncSendDatagram(Target, Payload);
+            return Datagram_.AsyncSendDatagram(std::move(Request));
         }
 
-        /** @brief 接收一个连接级 packet 数据报。 */
-        [[nodiscard]] auto AsyncReceiveDatagram(
-            Address &Target,
-            std::vector<std::uint8_t> &Payload) -> Net::awaitable<Error>
+        /**
+         * @brief 借出结果至接收结束；成功时交付关联 ID、地址与完整载荷。
+         * @details 调用方在连接串行执行域内等待结果，同一接收方向不得重叠；失败时不修改结果。
+         *          返回协议错误，取消与最终关闭由连接 owner 负责；此操作不执行半关闭。
+         */
+        [[nodiscard]] auto AsyncReceiveDatagram(ReceivedDatagram &Output) -> Net::awaitable<Error>
         {
-            return Datagram_.AsyncReceiveDatagram(Target, Payload);
+            return Datagram_.AsyncReceiveDatagram(Output);
         }
 
         /** @brief 握手后的 partial read；结果与借用沿正式前门交付一次。 */

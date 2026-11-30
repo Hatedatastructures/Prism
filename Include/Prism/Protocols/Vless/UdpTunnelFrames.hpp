@@ -28,13 +28,23 @@ namespace Prism::Vless
     class UdpTunnelFrames final
     {
     public:
+        /** @brief 下一帧读取前每个会话最多保留的普通 UDP 帧缓存容量（2 KiB）。 */
+        static inline constexpr std::size_t MaxRetainedFrameCapacity = 2048U;
+
         /** @brief 在 owner executor 上串行驱动帧 I/O 和读取期限。 */
         UdpTunnelFrames(std::shared_ptr<Conn<>> Stream,
                         std::chrono::milliseconds Timeout,
                         Net::any_io_executor Executor);
 
-        /** @brief 读取且校验完整帧；返回值拥有帧字节，空载荷合法。 */
-        [[nodiscard]] auto Read() -> Net::awaitable<std::expected<std::vector<std::uint8_t>, UdpFailure>>;
+        /**
+         * @brief 读取且校验完整帧至调用方复用缓冲；空载荷合法。
+         * @param Frame 调用方拥有的输出缓冲；读取替换内容并保留可复用容量。
+         * @return 帧读取结果；失败时输出为空。
+         * @note Frame 必须保持到 awaitable 完成；下一次读取会覆盖其内容。
+         * @details 缓冲容量超过 MaxRetainedFrameCapacity 时，在等待下一帧头之前释放。
+         */
+        [[nodiscard]] auto Read(std::vector<std::uint8_t>& Frame)
+            -> Net::awaitable<UdpResult>;
 
         /** @brief 完整写出单条长度帧；保留传输 Failure 的 native cause。 */
         [[nodiscard]] auto Write(std::span<const std::uint8_t> Frame)

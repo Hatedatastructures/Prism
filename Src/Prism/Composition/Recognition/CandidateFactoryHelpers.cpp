@@ -115,9 +115,8 @@ namespace Prism::Composition::Recognition
             {
                 return Core::MatchState::NeedMore;
             }
-            Prism::Http11::HttpRequest Request;
             // 识别层只确认 HTTP/1.1 请求结构；目标语义由 Http1 ingress owner 返回 400。
-            if (Prism::Http11::ParseRequest(Text, Request) != Prism::Fault::Code::Success)
+            if (!Prism::Http11::IsRequestHead(Text))
             {
                 return Core::MatchState::Rejected;
             }
@@ -157,6 +156,11 @@ namespace Prism::Composition::Recognition
                 return Core::MatchState::Rejected;
             }
             return Core::MatchState::Structural;
+        }
+
+        auto VlessNextBoundary(const Core::ProbeSnapshot& Snapshot) -> std::size_t
+        {
+            return Prism::Vless::NextRequestBoundary(SnapshotBytes(Snapshot));
         }
 
         auto InspectTrojan(const Core::ProbeSnapshot& Snapshot) -> Core::MatchState
@@ -273,7 +277,7 @@ namespace Prism::Composition::Recognition
             Parser.Put(Net::const_buffer(Data.data(), Data.size()), Error);
             if (IsNeedMore(Error))
             {
-                return {Core::MatchState::NeedMore, std::nullopt};
+                return {Core::MatchState::NeedMore, std::nullopt, Parser.Required()};
             }
             if (Error || !Parser.IsDone())
             {
@@ -294,12 +298,24 @@ namespace Prism::Composition::Recognition
             if (Trial.State == Core::MatchState::Authenticated)
             {
                 State = Trial;
+                return;
             }
-            else if (State.State != Core::MatchState::Authenticated &&
-                Trial.State == Core::MatchState::NeedMore)
+            if (State.State == Core::MatchState::Authenticated || Trial.State != Core::MatchState::NeedMore)
+            {
+                return;
+            }
+            if (State.State != Core::MatchState::NeedMore)
             {
                 State = Trial;
+                return;
             }
+            // 任一待判定凭据没有安全边界时，沿用原来的逐字节推进。
+            if (!State.RequiredBytes || !Trial.RequiredBytes)
+            {
+                State.RequiredBytes.reset();
+                return;
+            }
+            State.RequiredBytes = (std::min)(*State.RequiredBytes, *Trial.RequiredBytes);
         }
 
         auto VmessCredentialTrial::operator()(
@@ -335,7 +351,9 @@ namespace Prism::Composition::Recognition
             }
             if (State.State == Core::MatchState::NeedMore)
             {
-                return NeedMore(RequestData.Id);
+                auto Result = NeedMore(RequestData.Id);
+                Result.RequiredBytes = State.RequiredBytes;
+                return Result;
             }
             return NoMatch(RequestData.Id);
         }

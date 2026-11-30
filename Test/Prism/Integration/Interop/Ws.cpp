@@ -3,6 +3,7 @@
  * @brief Prism WebSocket 与独立 Go RFC 6455 reference 的双向 TCP 互操作端点
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "../../Protocols/Ws/Admission/FactorySupport.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -25,7 +26,6 @@
 #include <string>
 #include <string_view>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Ws/Ws.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
@@ -144,7 +144,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed WebSocket server address\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         const auto Host = Prism::Network::ParseHost(Server->Host);
         if (!Host)
         {
@@ -218,7 +218,9 @@ namespace
             Protocol = Tcp::v6();
         }
         Acceptor.open(Protocol, Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)

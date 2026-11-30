@@ -4,12 +4,12 @@ import { Check, FileCode2, FileSliders, RotateCcw, ShieldCheck } from 'lucide-re
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Badge } from '@/Components/ui/badge';
 import { Button } from '@/Components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader } from '@/Components/ui/card';
+import { Card, CardContent } from '@/Components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/Components/ui/dialog';
 import { Switch } from '@/Components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/Components/ui/table';
 import { Textarea } from '@/Components/ui/textarea';
-import { FormatTime } from '../../Components/Ui';
+import { FormatTime, PageHeader } from '../../Components/Ui';
 import { ConfigurationChanges, ParsePublicConfiguration } from '../../Api/ConfigurationDocument';
 import { FormatJsonDocument } from '../../Api/JsonDocument';
 import type { JsonNode } from '../../Api/JsonDocument';
@@ -496,7 +496,8 @@ export default function ConfigurationPage(): ReactNode {
     };
 
     return <div className="configuration-page">
-        <header className="configuration-page-heading"><div><h1 className="text-[28px] font-semibold leading-tight tracking-tight">配置</h1><p className="configuration-page-description">编辑公开配置，校验后发布至当前实例。</p></div><Badge variant="secondary">{Services.Mode === 'demo' ? '演示配置' : '生效配置'} · Generation {CurrentBaseline?.Generation ?? '—'}</Badge></header>
+        <PageHeader Title="配置" Description="编辑公开配置，校验后发布至当前实例。"
+            Actions={<Badge variant="secondary">{Services.Mode === 'demo' ? '演示配置' : '生效配置'} · Generation {CurrentBaseline?.Generation ?? '—'}</Badge>} />
         {DraftNeedsAttention && Draft && <Alert variant="destructive"><FileCode2 aria-hidden="true" /><AlertTitle>{DraftIsStale ? '存在来自其他来源的未保存草稿' : '未保存草稿暂不可编辑'}</AlertTitle><AlertDescription className="space-y-4"><p>来源：{DescribeConfigurationSource(Draft.Source, Draft.Baseline.Generation)} · 更新于 {Draft.UpdatedAt}。{DraftIsStale ? '当前来源不匹配，不能直接校验或应用。' : '当前配置基线尚未载入；草稿已保留。'}</p><Textarea id="stale-configuration-draft" className="min-h-40 bg-background font-mono text-xs" value={Draft.Text} readOnly spellCheck={false} aria-label="旧来源草稿，只读" /><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void CopyStaleDraft()}>复制保留的草稿</Button>{DraftIsStale && !RebaseCandidate && <Button variant="outline" disabled={!CurrentSourceKey || ApplyBusy || RebaseBusy} onClick={() => void PrepareStaleDraftAdoption()}>{RebaseBusy ? '读取当前基线…' : '读取当前基线并准备重基线'}</Button>}{DraftIsStale && RebaseCandidate && <><Button variant="outline" disabled={RebaseBusy || ApplyBusy} onClick={() => void PrepareStaleDraftAdoption()}>重新读取当前基线</Button><Button disabled={!CurrentSourceKey || RebaseBusy || ApplyBusy} onClick={() => SetRebaseConfirmOpen(true)}>确认以该基线重建</Button></>}<Button variant="destructive" disabled={RebaseBusy || ApplyBusy} onClick={() => SetDiscardConfirmOpen(true)}>放弃旧草稿</Button></div>{RebaseCandidate && <p className="text-xs">目标：{DescribeConfigurationSource(RebaseCandidate.Source, RebaseCandidate.Baseline.Generation)}</p>}{DraftMessage && <p className="text-sm">{DraftMessage}</p>}</AlertDescription></Alert>}
         {CurrentSourceKey === null && <Alert variant="destructive"><AlertTitle>实例来源尚未核实</AlertTitle><AlertDescription>配置读取和编辑已暂停；重试后再校验或应用。</AlertDescription></Alert>}
         {CurrentBaseline && Query.data && CurrentBaseline.Generation !== Query.data.Generation && <Alert><AlertTitle>运行配置已更新到 Generation {Query.data.Generation}</AlertTitle><AlertDescription className="flex flex-wrap items-center gap-3">当前草稿仍基于 {CurrentBaseline.Generation}，提交会进行冲突检查。<Button size="sm" variant="outline" disabled={ApplyBusy} onClick={() => { ClearConfigurationDraft(); ClearCurrentApplyAttempt(); SetBaseline(Query.data!); SetText(Query.data!.Text); SetBaselineSourceKey(CurrentSourceKey); SetValidated(null); SetMessage('已重新读取当前配置并放弃草稿。'); }}>重新读取并放弃草稿</Button></AlertDescription></Alert>}
@@ -522,7 +523,7 @@ export default function ConfigurationPage(): ReactNode {
                             {ApplyDisabledReason && <p className="configuration-disabled-reason" role="status">{ApplyDisabledReason}</p>}{ApplyCaution && <Alert variant="destructive"><AlertTitle>需要处理</AlertTitle><AlertDescription>{ApplyCaution}</AlertDescription></Alert>}{Message && <Alert><AlertTitle>{ValidatedCurrent ? '校验结果' : '配置状态'}</AlertTitle><AlertDescription>{Message}</AlertDescription></Alert>}{ApplyAttemptMatchesDraft && Apply.data && <Alert><AlertTitle>应用操作状态</AlertTitle><AlertDescription>{Apply.data.Message}</AlertDescription></Alert>}
                             <p className="configuration-baseline-note"><FileSliders aria-hidden="true" />编辑基线 Generation {CurrentBaseline.Generation}{CurrentBaseline.UpdatedAt ? ` · ${FormatTime(CurrentBaseline.UpdatedAt, true)}` : ' · 磁盘持久化状态以发布结果为准'}</p>
                         </section>
-                        <section className="configuration-differences"><div className="configuration-section-heading"><h2>变更差异</h2><Badge variant="outline">{Parsed.Ok ? `${Changes.length} 项` : '不可比较'}</Badge></div>
+                        <section className="configuration-differences"><div className="configuration-section-heading"><h2>变更差异</h2><Badge variant="outline">{Parsed.Ok ? `${Changes.length} 项` : '修正 JSON 后查看差异'}</Badge></div>
                             {!Parsed.Ok ? <p className="configuration-empty-difference">草稿格式有误；校验与应用已暂停。</p> : Changes.length === 0 ? <p className="configuration-empty-difference">暂无字段差异。编辑公开 JSON 后，修改内容会显示在此处。</p> : <><p className="configuration-section-description">{Changes.length} 个顶层配置字段变化</p><div className="configuration-difference-scroll"><Table aria-label="配置变更差异" ScrollLabel="配置变更差异，可横向滚动查看之前与之后"><TableHeader><TableRow><TableHead>路径</TableHead><TableHead>之前</TableHead><TableHead>之后</TableHead></TableRow></TableHeader><TableBody>{Changes.map(Change => <TableRow key={Change.Path}><TableCell className="font-mono">{Change.Path}</TableCell><TableCell><pre className="configuration-before-value">{Change.Before}</pre></TableCell><TableCell><pre>{Change.After}</pre></TableCell></TableRow>)}</TableBody></Table></div></>}
                         </section>
                     </aside>

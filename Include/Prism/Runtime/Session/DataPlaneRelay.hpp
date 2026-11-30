@@ -10,6 +10,7 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Transport/Transmission.hpp>
 
 namespace Prism::Middleware
 {
@@ -47,7 +48,8 @@ namespace Prism::Runtime
         [[nodiscard]] static auto RunStream(SessionRunContext &Run)
             -> Net::awaitable<Prism::Fault::Failure>;
 
-        [[nodiscard]] static auto RunDialAndRelay(SessionRunContext &Run)
+        [[nodiscard]] static auto RunDialAndRelay(
+            SessionRunContext &Run, Prism::SharedTransmission ReplyCarrier)
             -> Net::awaitable<Prism::Fault::Failure>;
 
         [[nodiscard]] static auto ApplyOutboundDecorator(SessionRunContext &Run) -> bool;
@@ -58,6 +60,7 @@ namespace Prism::Runtime
 
         [[nodiscard]] static auto InvokePostDial(
             Prism::Middleware::Context &Context,
+            Prism::SharedTransmission ReplyCarrier,
             Prism::Fault::Failure Status) -> Net::awaitable<Prism::Fault::Failure>;
     };
 

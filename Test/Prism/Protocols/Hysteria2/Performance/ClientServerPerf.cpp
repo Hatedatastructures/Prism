@@ -53,7 +53,7 @@ namespace
     using SharedMemoryStream = std::shared_ptr<MemoryStream>;
     using SharedTask = std::shared_ptr<struct TaskResult>;
 
-    using Prism::BenchThroughputTx;
+    using Prism::BenchPrismThroughput;
     using Prism::MakeMemoryPair;
 
     constexpr std::string_view Password = "pw123456";
@@ -214,14 +214,12 @@ namespace
             const auto ReadWindow = std::span<std::byte>(
                 Buffer.data(),
                 ReadSize);
-            std::error_code ReadError;
-            const auto Count = co_await Connection->async_read_some(
-                ReadWindow,
-                ReadError);
-            if (ReadError)
+            const auto Read = co_await Connection->ReadSome(ReadWindow);
+            if (Read.Failure.Failed())
             {
                 throw std::runtime_error("Hysteria2 server read failed");
             }
+            const auto Count = Read.Bytes;
             if (Count == 0)
             {
                 throw std::runtime_error(
@@ -241,15 +239,13 @@ namespace
                     const auto WriteWindow = std::span<const std::byte>(
                         Buffer.data() + Written,
                         Count - Written);
-                    std::error_code WriteError;
-                    const auto WriteCount = co_await Connection->async_write_some(
-                        WriteWindow,
-                        WriteError);
-                    if (WriteError)
+                    const auto Write = co_await Connection->WriteSome(WriteWindow);
+                    if (Write.Failure.Failed())
                     {
                         throw std::runtime_error(
                             "Hysteria2 server echo failed");
                     }
+                    const auto WriteCount = Write.Bytes;
                     if (WriteCount == 0)
                     {
                         throw std::runtime_error(
@@ -265,7 +261,7 @@ namespace
             }
             Received += Count;
         }
-        Connection->Close();
+        (void)Connection->Close();
     }
 
     struct TransferOperationRequest final
@@ -291,7 +287,7 @@ namespace
         EXPECT_NE(Client, nullptr);
         if (HandshakeError != Error::None || !Client)
         {
-            Request.Server->Close();
+            (void)Request.Server->Close();
             (void)co_await WaitTask(ServerTask);
             co_return;
         }
@@ -313,10 +309,10 @@ namespace
             std::size_t Written = 0;
             while (Written < Chunk)
             {
-                std::error_code WriteError;
-                const auto WriteCount = co_await Client->async_write_some(
-                    WriteWindow.subspan(Written), WriteError);
-                if (WriteError || WriteCount == 0 ||
+                const auto Write = co_await Client->WriteSome(
+                    WriteWindow.subspan(Written));
+                const auto WriteCount = Write.Bytes;
+                if (Write.Failure.Failed() || WriteCount == 0 ||
                     WriteCount > Chunk - Written)
                 {
                     break;
@@ -330,7 +326,7 @@ namespace
             Sent += Written;
         }
         EXPECT_EQ(Sent, Request.TotalBytes);
-        Client->Close();
+        (void)Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
     }
@@ -371,19 +367,22 @@ namespace
         EXPECT_NE(Client, nullptr);
         if (HandshakeError != Error::None || !Client)
         {
-            ServerStream->Close();
+            (void)ServerStream->Close();
             (void)co_await WaitTask(ServerTask);
             co_return BenchReport{};
         }
 
-        const auto Report = co_await BenchThroughputTx(
+        const auto BenchResult = co_await BenchPrismThroughput(
             *Client,
             *Client,
             Options);
-        Client->Close();
+        EXPECT_TRUE(BenchResult.Failure.Succeeded());
+        EXPECT_EQ(BenchResult.BytesWritten, Options.Total);
+        EXPECT_EQ(BenchResult.BytesRead, Options.Total);
+        (void)Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
-        co_return Report;
+        co_return BenchResult.Report;
     }
 
     auto RunBenchmarks(
@@ -415,9 +414,10 @@ namespace
 
         Address Source;
         std::vector<std::uint8_t> Payload;
+        std::uint32_t SessionId = 0;
         const auto ReceiveError = co_await Server->AsyncReceiveFrom(
             Source,
-            Payload);
+            Payload, SessionId);
         const auto ExpectedPayload = MakePayload("hello udp");
         EXPECT_EQ(ReceiveError, Error::None);
         EXPECT_EQ(Payload, ExpectedPayload);
@@ -432,13 +432,13 @@ namespace
         const auto ResponseWindow = std::span<const std::uint8_t>(Response);
         const auto SendError = co_await Server->AsyncSendTo(
             Source,
-            ResponseWindow);
-        EXPECT_EQ(SendError, Error::None);
-        if (SendError != Error::None)
+            ResponseWindow, SessionId);
+        EXPECT_TRUE(SendError.Succeeded());
+        if (SendError.Failed())
         {
             throw std::runtime_error("Hysteria2 UDP server send failed");
         }
-        Server->Close();
+        (void)Server->Close();
     }
 
     struct UdpRoundtripRequest final
@@ -456,31 +456,32 @@ namespace
             Request.IoContext.get_executor(), RunUdpServer(Request.Server));
         const auto Payload = MakePayload("hello udp");
         const auto SendError = co_await Request.Client->AsyncSendTo(
-            MakeDestination(), std::span<const std::uint8_t>(Payload));
-        EXPECT_EQ(SendError, Error::None);
-        if (SendError != Error::None)
+            MakeDestination(), std::span<const std::uint8_t>(Payload), 0);
+        EXPECT_TRUE(SendError.Succeeded());
+        if (SendError.Failed())
         {
-            Request.Client->Close();
-            Request.Server->Close();
+            (void)Request.Client->Close();
+            (void)Request.Server->Close();
             (void)co_await WaitTask(ServerTask);
             co_return;
         }
         Address Source;
         std::vector<std::uint8_t> Response;
+        std::uint32_t SessionId = 0;
         const auto ReceiveError = co_await Request.Client->AsyncReceiveFrom(
-            Source, Response);
+            Source, Response, SessionId);
         EXPECT_EQ(ReceiveError, Error::None);
         const auto ExpectedResponse = std::vector<std::uint8_t>(
             Payload.rbegin(), Payload.rend());
         EXPECT_EQ(Response, ExpectedResponse);
         if (ReceiveError != Error::None || Response != ExpectedResponse)
         {
-            Request.Client->Close();
-            Request.Server->Close();
+            (void)Request.Client->Close();
+            (void)Request.Server->Close();
             (void)co_await WaitTask(ServerTask);
             co_return;
         }
-        Request.Client->Close();
+        (void)Request.Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
     }
@@ -546,12 +547,16 @@ namespace
         auto [ClientProvider, ServerProvider] =
             Prism::Testing::MemoryDatagramProvider::MakePair(
                 IoContext.get_executor());
-        auto Client = Hysteria2::ConnectPacket(
+        auto ClientResult = Hysteria2::ConnectPacket(
             ClientProvider,
             MakeClientConfig());
-        auto Server = Hysteria2::AcceptPacket(
+        auto ServerResult = Hysteria2::AcceptPacket(
             ServerProvider,
             MakeServerConfig());
+        ASSERT_TRUE(ClientResult);
+        ASSERT_TRUE(ServerResult);
+        auto Client = std::move(*ClientResult);
+        auto Server = std::move(*ServerResult);
         ASSERT_NE(Client, nullptr);
         ASSERT_NE(Server, nullptr);
 

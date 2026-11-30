@@ -19,7 +19,7 @@ namespace Prism::Protocols
     {
         explicit State(Net::any_io_executor Value)
             : Executor(RequireExecutor(std::move(Value))),
-              Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor)),
+              Reclaimer(Prism::Executor::ExecutorReclaimer::Create(Executor)),
               Barrier(Reclaimer)
         {
         }

@@ -29,6 +29,7 @@
 #include <Prism/Protocols/Common/Datagram/Relay.hpp>
 #include <Prism/Protocols/Common/Datagram/Relay/Pump.hpp>
 #include <Prism/Protocols/Common/ProtocolActivity.hpp>
+#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 
 namespace
 {
@@ -55,6 +56,7 @@ namespace
         bool EmitPacket{false};
         bool NativeCancellationOnClose{false};
         bool PacketDelivered{false};
+        std::optional<Failure> ReceiveFailure;
         std::shared_ptr<Prism::Contract::CarrierActivity> Activity;
         std::atomic<std::size_t> CancelCalls{0};
         std::atomic<std::size_t> CloseCalls{0};
@@ -132,6 +134,8 @@ namespace
             -> Net::awaitable<Result>
         {
             (void)State_->ReceiveStarted.try_send(boost::system::error_code{});
+            if (State_->ReceiveFailure)
+                co_return std::unexpected(*State_->ReceiveFailure);
             if (State_->EmitPacket && !State_->PacketDelivered)
             {
                 const auto Host = Prism::Network::ParseHost("127.0.0.1");
@@ -221,7 +225,11 @@ namespace
         bool Retired{false};
         bool RunSucceeded{false};
         bool NativeCancellationOnClose{false};
+        std::optional<Failure> ReceiveFailure;
+        std::shared_ptr<Prism::Testing::TrafficRecorder> Traffic;
         Prism::Fault::Code RunFailure{Prism::Fault::Code::Success};
+        std::size_t TrafficCalls{0U};
+        Failure TrafficFailure{Prism::Fault::Code::Blocked};
         std::size_t CancelCalls{0};
         std::size_t CloseCalls{0};
         std::exception_ptr Exception;
@@ -232,9 +240,12 @@ namespace
     {
         auto State = std::make_shared<BlockingWireState>(Io.get_executor());
         State->NativeCancellationOnClose = Scenario.NativeCancellationOnClose;
+        State->ReceiveFailure = Scenario.ReceiveFailure;
         State->Activity = Scenario.CarrierActivity;
+        Relay::Options Options;
+        Options.Services.Traffic = Scenario.Traffic;
         auto Protocol = std::make_shared<Relay>(
-            BlockingWire(State, Io.get_executor()), Relay::Options{});
+            BlockingWire(State, Io.get_executor()), std::move(Options));
         const auto Activity = Protocol->Activity();
         auto Completion = std::make_shared<RelayCompletion>(Io.get_executor());
         Net::co_spawn(Io, Protocol->Run(),
@@ -275,6 +286,12 @@ namespace
             if (!Completion->Value)
                 Scenario.RunFailure = Completion->Value.error().Code;
             Scenario.Retired = Activity->IsRetired();
+            if (Scenario.Traffic)
+            {
+                Scenario.TrafficCalls =
+                    static_cast<std::size_t>(Scenario.Traffic->Calls);
+                Scenario.TrafficFailure = Scenario.Traffic->LastEvent.Failure;
+            }
         }
         Scenario.CancelCalls = State->CancelCalls.load(std::memory_order_relaxed);
         Scenario.CloseCalls = State->CloseCalls.load(std::memory_order_relaxed);
@@ -395,6 +412,7 @@ namespace
     {
         Net::io_context Io;
         RelayScenario Scenario;
+        Scenario.Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
         RunCoroutine(Io, RunRelayScenario(Io, false, Scenario));
 
         EXPECT_TRUE(Scenario.ReceiveStarted);
@@ -405,6 +423,8 @@ namespace
         EXPECT_FALSE(Scenario.Exception);
         EXPECT_EQ(Scenario.CancelCalls, 0U);
         EXPECT_EQ(Scenario.CloseCalls, 1U);
+        EXPECT_EQ(Scenario.TrafficCalls, 1U);
+        EXPECT_TRUE(Scenario.TrafficFailure.Succeeded());
     }
 
     TEST(DatagramRelayClose, NormalCloseNormalizesNativeOperationCanceled)
@@ -427,6 +447,7 @@ namespace
     {
         Net::io_context Io;
         RelayScenario Scenario;
+        Scenario.Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
         RunCoroutine(Io, RunRelayScenario(Io, true, Scenario));
 
         EXPECT_TRUE(Scenario.ReceiveStarted);
@@ -437,6 +458,25 @@ namespace
         EXPECT_FALSE(Scenario.Exception);
         EXPECT_EQ(Scenario.CancelCalls, 1U);
         EXPECT_EQ(Scenario.CloseCalls, 1U);
+        EXPECT_EQ(Scenario.TrafficCalls, 1U);
+        EXPECT_EQ(Scenario.TrafficFailure.Code, Prism::Fault::Code::Canceled);
+    }
+
+    TEST(DatagramRelayClose, RunFailureReachesUniqueCompletedAfterRetirement)
+    {
+        Net::io_context Io;
+        RelayScenario Scenario;
+        Scenario.Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
+        Scenario.ReceiveFailure = Failure{Prism::Fault::Code::IoError};
+        RunCoroutine(Io, RunRelayScenario(Io, false, Scenario));
+
+        EXPECT_TRUE(Scenario.ReceiveStarted);
+        EXPECT_TRUE(Scenario.RunFinished);
+        EXPECT_FALSE(Scenario.RunSucceeded);
+        EXPECT_EQ(Scenario.RunFailure, Prism::Fault::Code::IoError);
+        EXPECT_TRUE(Scenario.Retired);
+        EXPECT_EQ(Scenario.TrafficCalls, 1U);
+        EXPECT_EQ(Scenario.TrafficFailure.Code, Prism::Fault::Code::IoError);
     }
 
     TEST(DatagramRelayClose, AcceptsCanceledCarrierDrainAfterPhysicalRetirement)

@@ -435,10 +435,9 @@ namespace
     {
         auto ServerInner(SharedTransmission Stream) -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Request, Connection] = co_await Socks5::Accept(
+            auto Accepted = co_await Socks5::Accept(
                 std::move(Stream), Socks5::ServerConfig{});
-            (void)Request;
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Accepted));
         }
         auto ClientInner(SharedTransmission Stream) -> Net::awaitable<TransportResult>
         {
@@ -446,18 +445,19 @@ namespace
             Destination.Type = Socks5::AddressType::Ipv4;
             Destination.Host = "93.184.216.34";
             Destination.Port = 443;
-            auto [ErrorCode, Connection] = co_await Socks5::Connect(
-                std::move(Stream), Socks5::ClientConfig{}, Destination);
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            const Socks5::ClientConfig Config{};
+            auto Connected = co_await Socks5::Connect(
+                Socks5::ConnectParameters{std::move(Stream), Config, Destination});
+            co_return ToTransportResult(std::move(Connected));
         }
     };
     struct ShadowtlsFactory
     {
         auto ServerAccept(SharedTransmission Upstream) -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Shadowtls::Accept(
+            auto Connection = co_await Shadowtls::Accept(
                 std::move(Upstream), Shadowtls::ServerConfig{"st"});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
         auto ClientConnect(SharedTransmission Upstream) -> Net::awaitable<TransportResult>
         {
@@ -468,9 +468,9 @@ namespace
                 ServerRandom[Index] = static_cast<std::uint8_t>(Index * 3 + 1);
                 ClientRandom[Index] = static_cast<std::uint8_t>(Index * 5 + 2);
             }
-            auto [ErrorCode, Connection] = co_await Shadowtls::Connect(
+            auto Connection = co_await Shadowtls::Connect(
                 {std::move(Upstream), Shadowtls::ClientConfig{"st"}, ServerRandom, ClientRandom});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
     };
     struct AnytlsFactory

@@ -23,3 +23,22 @@ target_sources(WsConnSession PRIVATE
 AddPrismTest(Codec/AcceptFrameTest.cpp WsAcceptFrameTest)
 target_include_directories(WsAcceptFrameTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(WsAcceptFrameTest PRIVATE PrismFoundation PrismProtocolWs)
+
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(Performance/BulkPerf.cpp WsStreamBulkPerf)
+    target_include_directories(WsStreamBulkPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+    target_sources(WsStreamBulkPerf PRIVATE
+        Performance/BulkPerfAlloc.cpp
+        Performance/BulkPerfAlloc.hpp)
+    target_link_libraries(WsStreamBulkPerf PRIVATE
+        PrismFoundation
+        PrismIoContracts
+        PrismProtocolWs
+        PrismTestSupport
+        PrismTransport
+        OpenSSL::SSL
+        OpenSSL::Crypto)
+    if(WIN32)
+        target_link_libraries(WsStreamBulkPerf PRIVATE Dbghelp)
+    endif()
+endif()

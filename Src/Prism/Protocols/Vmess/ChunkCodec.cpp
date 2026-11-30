@@ -226,6 +226,7 @@ namespace Prism::Vmess
             if (Length == 0U)
             {
                 Finished_ = true;
+                return 0;
             }
             return Length;
         }

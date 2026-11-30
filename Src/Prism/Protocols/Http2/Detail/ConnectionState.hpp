@@ -7,19 +7,18 @@
 
 #pragma once
 
+#include <Prism/Protocols/Http2/Detail/Frame.hpp>
+
+#include <boost/asio/any_io_executor.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <span>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#include <boost/asio/any_io_executor.hpp>
-
-#include <Prism/Protocols/Http2/Detail/Frame.hpp>
 
 namespace Prism::Http2::Detail
 {
@@ -50,12 +49,12 @@ namespace Prism::Http2::Detail
             return IsServer_;
         }
 
-        [[nodiscard]] auto ConnectionSendWindow() noexcept -> std::int64_t &
+        [[nodiscard]] auto ConnectionSendWindow() noexcept -> std::int64_t&
         {
             return ConnectionSendWindow_;
         }
 
-        [[nodiscard]] auto ConnectionReceiveWindow() noexcept -> std::uint32_t &
+        [[nodiscard]] auto ConnectionReceiveWindow() noexcept -> std::uint32_t&
         {
             return ConnectionReceiveWindow_;
         }
@@ -65,7 +64,15 @@ namespace Prism::Http2::Detail
             return LocalMaxFrameSize_;
         }
 
-        auto QueueFrame(const FrameParameters &Parameters) -> void;
+        auto SetLocalMaxFrameSize(const std::uint32_t Value) noexcept -> void
+        {
+            LocalMaxFrameSize_ = Value;
+        }
+
+        auto QueueFrame(const FrameParameters& Parameters) -> void;
+
+        /** @brief 为一次批量帧提交预留输出容量，不改变队列字节或流控状态。 */
+        auto ReserveOutputBytes(std::size_t AdditionalBytes) -> void;
 
         [[nodiscard]] auto PendingOutputBytes() const noexcept -> std::size_t
         {
@@ -83,17 +90,15 @@ namespace Prism::Http2::Detail
          * @tparam FrameSink 提供 ValidateHeaderSequence 和 Dispatch 的 owner
          */
         template <typename FrameSink>
-        [[nodiscard]] auto Feed(
-            std::span<const std::byte> Data,
-            std::error_code &ErrorCode,
-            FrameSink &Sink) -> bool
+        [[nodiscard]] auto Feed(std::span<const std::byte> Data, std::error_code& ErrorCode, FrameSink& Sink)
+            -> bool
         {
             RxBuffer_.insert(RxBuffer_.end(), Data.begin(), Data.end());
             std::size_t Consumed = 0U;
             struct PrefixCleanup final
             {
-                std::vector<std::byte> &Buffer;
-                const std::size_t &Count;
+                std::vector<std::byte>& Buffer;
+                const std::size_t& Count;
                 ~PrefixCleanup() noexcept
                 {
                     if (Count != 0U)
@@ -163,21 +168,25 @@ namespace Prism::Http2::Detail
         }
 
         /** @brief 把待发送帧追加到输出并按客户端协议发送连接前导码。 */
-        [[nodiscard]] auto Collect(std::vector<std::byte> &Output) -> bool;
+        [[nodiscard]] auto Collect(std::vector<std::byte>& Output) -> bool;
+
+        /** @brief 在调用方容量上限内交换空输出，随后仍执行同样的收集与前导码语义。 */
+        [[nodiscard]] auto CollectReusable(
+            std::vector<std::byte>& Output,
+            std::size_t MaxRetainedBytes) -> bool;
 
     private:
-        struct QueuedFrame final
-        {
-            std::vector<std::byte> Bytes;
-            bool Control{false};
-        };
+        [[nodiscard]] auto CollectImpl(
+            std::vector<std::byte>& Output,
+            std::size_t MaxRetainedBytes) -> bool;
 
         Net::any_io_executor Ex_;
         bool IsServer_{false};
         bool PrefaceChecked_{false};
         bool PrefaceSent_{false};
         std::vector<std::byte> RxBuffer_;
-        std::deque<QueuedFrame> TxQueue_;
+        std::vector<std::byte> TxBuffer_;
+        bool PendingFrame_{false};
         std::size_t PendingOutputBytes_{0};
         std::size_t PendingControlBytes_{0};
         std::int64_t ConnectionSendWindow_{DefaultInitialWindow};

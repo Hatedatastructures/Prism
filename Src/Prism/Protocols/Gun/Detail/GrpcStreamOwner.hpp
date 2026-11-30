@@ -9,6 +9,7 @@
 #include <Prism/Protocols/Gun/GrpcEndpoint.hpp>
 #include <Prism/Protocols/Gun/Detail/GrpcStreamActivity.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Transport/Transmission.hpp>
@@ -177,23 +178,26 @@ namespace Prism::Gun::Grpc::Detail
 
         auto HandleStreamClose(const H2::StreamReceiveClosure &Closure) -> void;
 
-        /** @brief 等待本地 END_STREAM 帧真实写出后完成写半关闭操作。 */
-        auto CompleteWriteShutdowns(Prism::Fault::Failure Failure) -> void;
-
-        [[nodiscard]] auto Flush() -> Net::awaitable<Prism::Fault::Failure>;
 
         [[nodiscard]] auto ReadLoop() -> Net::awaitable<void>;
 
+        /** @brief 写驱动：等待关闭信号后排水 wire 泵；泵退休即协程退栈。 */
         [[nodiscard]] auto WriteLoop() -> Net::awaitable<void>;
+
+        /** @brief 写半关闭协程：有序发送 trailers 后完成公共 handler。 */
+        [[nodiscard]] auto RunWriteShutdown(Completion Handler) -> Net::awaitable<void>;
 
         Prism::SharedTransmission Lower_;
         std::shared_ptr<GrpcStreamActivity> Activity_;
         Config Config_;
         std::shared_ptr<H2::Session> Session_;
+        /** @brief 整块 wire 写泵：DATA 装配、控制帧、close_notify 与 TLS 数据面的唯一 owner。 */
+        std::shared_ptr<Prism::Http2::Detail::WirePump> Wire_;
         Net::experimental::channel<void(boost::system::error_code)> Ready_;
 
         Net::experimental::channel<void(boost::system::error_code)> RxNotify_;
-        Net::experimental::channel<void(boost::system::error_code)> WriteNotify_;
+        /** @brief 关闭信号通道：唤醒写驱动执行泵排水。 */
+        std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> CloseNotify_;
         MessageDecoder Decoder_;
         std::deque<std::vector<std::byte>> RxQueue_;
         std::size_t RxOffset_{0};
@@ -203,7 +207,6 @@ namespace Prism::Gun::Grpc::Detail
         Prism::Fault::Failure ProcessingFailure_{};
         /** @brief response writer 失败；只在 read terminal 后延迟 wrapper 关闭。 */
         Prism::Fault::Failure WriterFailure_{};
-        std::vector<Completion> PendingWriteShutdowns_;
         /** @brief 一次性绑定单个公共读操作的取消状态；Transmission 要求读向串行发起。 */
         std::atomic<PublicReadState> PublicReadState_{PublicReadState::Idle};
         std::int32_t StreamId_{-1};
@@ -214,8 +217,6 @@ namespace Prism::Gun::Grpc::Detail
         bool WriterFailed_{false};
         bool TunEnvelope_{false};
         bool LocalEnded_{false};
-        bool LocalEndFlushPending_{false};
-        bool LocalEndFlushed_{false};
         bool RemoteEnded_{false};
         bool ResetReceived_{false};
         bool Closed_{false};

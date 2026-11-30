@@ -28,11 +28,13 @@ PrismAddStaticTarget(PrismNet
         Dns/Rules.cpp
         Dns/TcpFrame.cpp
         Dns/Upstream.cpp
+        Datagram/Association.cpp
         Datagram/Egress.cpp
         Relay.cpp
         Tcp/SocketExecutorTransfer.cpp
         UdpRelay.cpp
     HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/Association.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/Egress.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dialer/Dialer.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/AttemptDeadline.hpp

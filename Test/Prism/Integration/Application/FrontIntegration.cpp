@@ -3,6 +3,18 @@
  * @brief Task 9 类型化 UDP/QUIC 入口集成测试。
  */
 
+#include <Prism/Boundary/Datagram/Association.hpp>
+#include <Prism/Boundary/Quic/Connection/Registry.hpp>
+#include <Prism/Boundary/Quic/QuicPacketGateway.hpp>
+#include <Prism/Composition/Builtin/ProtocolBuiltins.hpp>
+#include <Prism/Composition/Recognition/ProtocolMatrix.hpp>
+#include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
+#include <Prism/Protocols/Quic/StreamAdapter.hpp>
+#include <Prism/Protocols/Socks5/UdpAssoc.hpp>
+
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
+#include <boost/asio/io_context.hpp>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -11,50 +23,37 @@
 #include <memory>
 #include <span>
 #include <system_error>
-#include <utility>
-
-#include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
-#include <boost/asio/io_context.hpp>
-
-#include <Prism/Boundary/Datagram/Association.hpp>
-#include <Prism/Boundary/Quic/Connection/Registry.hpp>
-#include <Prism/Boundary/Quic/QuicPacketGateway.hpp>
-#include <Prism/Protocols/Socks5/UdpAssoc.hpp>
-#include <Prism/Protocols/Quic/StreamAdapter.hpp>
-#include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
 #include <TestSupport/Prism/MockTransport.hpp>
-#include <TestSupport/Prism/QuicFactory.hpp>
 #include <TestSupport/Prism/Quic/StreamActivity.hpp>
-#include <Prism/Composition/Builtin/ProtocolBuiltins.hpp>
-#include <Prism/Composition/Recognition/ProtocolMatrix.hpp>
+#include <TestSupport/Prism/QuicFactory.hpp>
+#include <utility>
 
 namespace
 {
 
     namespace Net = boost::asio;
 
-    [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U)
+    [[nodiscard]] auto MakeGatewayOptions(const std::size_t MaxConnections = 4096U)
         -> Prism::Boundary::QuicPacketGatewayOptions
     {
         auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections});
-        return {std::move(Budget), {}, {}};
+            Prism::Boundary::QuicAdmissionBudgetLimits{MaxConnections});
+        return Prism::Boundary::QuicPacketGatewayOptions{.AdmissionBudget = std::move(Budget)};
     }
 
     class FakeDatagramProvider final : public Prism::Quic::DatagramProvider
     {
     public:
-        explicit FakeDatagramProvider(Net::any_io_executor Executor) : Executor_(std::move(Executor)) {}
+        explicit FakeDatagramProvider(Net::any_io_executor Executor) : Executor_(std::move(Executor))
+        {
+        }
 
         [[nodiscard]] auto Executor() const -> Net::any_io_executor override
         {
             return Executor_;
         }
 
-        [[nodiscard]] auto Receive(std::span<std::byte>, std::error_code &Error)
+        [[nodiscard]] auto Receive(std::span<std::byte>, std::error_code& Error)
             -> Net::awaitable<std::size_t> override
         {
             Error.clear();
@@ -65,15 +64,21 @@ namespace
             co_return 0;
         }
 
-        [[nodiscard]] auto Send(std::span<const std::byte> Buffer, std::error_code &Error)
+        [[nodiscard]] auto Send(std::span<const std::byte> Buffer, std::error_code& Error)
             -> Net::awaitable<std::size_t> override
         {
             Error.clear();
             co_return Buffer.size();
         }
 
-        auto Close() -> void override { Closed_ = true; }
-        auto Cancel() -> void override { Cancelled_ = true; }
+        auto Close() -> void override
+        {
+            Closed_ = true;
+        }
+        auto Cancel() -> void override
+        {
+            Cancelled_ = true;
+        }
 
         [[nodiscard]] auto IsClosed() const noexcept -> bool override
         {
@@ -108,7 +113,7 @@ namespace
             return Activity_;
         }
 
-        [[nodiscard]] auto Read(std::span<std::byte> Buffer, std::error_code &Error)
+        [[nodiscard]] auto Read(std::span<std::byte> Buffer, std::error_code& Error)
             -> Net::awaitable<std::size_t> override
         {
             const auto Operation = Activity_->BeginOperation();
@@ -125,7 +130,7 @@ namespace
             co_return 0;
         }
 
-        [[nodiscard]] auto Write(std::span<const std::byte> Buffer, std::error_code &Error)
+        [[nodiscard]] auto Write(std::span<const std::byte> Buffer, std::error_code& Error)
             -> Net::awaitable<std::size_t> override
         {
             const auto Operation = Activity_->BeginOperation();
@@ -148,8 +153,7 @@ namespace
             Activity_->CompleteClose();
             return {};
         }
-        auto ShutdownWrite()
-            -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
+        auto ShutdownWrite() -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
         {
             const auto Operation = Activity_->BeginOperation();
             if (!Operation)
@@ -169,13 +173,18 @@ namespace
             }
             if (!WriteShutdown_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             co_return Prism::Quic::StreamProvider::ShutdownResult{};
         }
-        [[nodiscard]] auto StreamId() const noexcept -> std::int64_t override { return 11; }
-        [[nodiscard]] auto IsClosed() const noexcept -> bool override { return Closed_; }
+        [[nodiscard]] auto StreamId() const noexcept -> std::int64_t override
+        {
+            return 11;
+        }
+        [[nodiscard]] auto IsClosed() const noexcept -> bool override
+        {
+            return Closed_;
+        }
 
         bool WriteShutdown_{false};
         bool OverreportRead_{false};
@@ -187,7 +196,7 @@ namespace
         bool Closed_{false};
     };
 
-    auto RunIo(Net::io_context &Io, Net::awaitable<void> Operation) -> void
+    auto RunIo(Net::io_context& Io, Net::awaitable<void> Operation) -> void
     {
         Io.restart();
         Net::co_spawn(Io, std::move(Operation), Net::detached);
@@ -195,7 +204,7 @@ namespace
     }
 
     /// 把正式 I/O 结果还原为原生 error_code，并返回本次完成字节数（既有断言文字保持不变）。
-    auto ApplyIoResult(Prism::IoResult Result, std::error_code &Error) -> std::size_t
+    auto ApplyIoResult(Prism::IoResult Result, std::error_code& Error) -> std::size_t
     {
         Error = Prism::Fault::ToNative(Result.Failure);
         return Result.Bytes;
@@ -221,13 +230,13 @@ namespace
         Net::io_context Io;
         auto Raw = std::make_shared<Prism::PrismMockTransport>(Io.get_executor());
         auto Carrier = std::make_shared<Prism::Socks5::Conn<>>(Raw);
-        auto Session = std::make_shared<Prism::Socks5::UdpAssoc>(
-            Io.get_executor(), Carrier, Prism::Socks5::UdpAssocOptions{});
+        auto Session = std::make_shared<Prism::Socks5::UdpAssoc>(Io.get_executor(), Carrier,
+            Prism::Socks5::UdpAssocOptions{});
         const Prism::Boundary::DatagramAssociationKey Key{
             Udp::endpoint(Net::ip::address_v4::loopback(), 20001), 41, 1};
-        auto Association = std::make_shared<Prism::Boundary::DatagramAssociation>(
-            Key, Prism::Boundary::DatagramAssociationOptions{
-                Io.get_executor(), [Session] { (void)Session->Close(); }});
+        auto Association = std::make_shared<Prism::Boundary::DatagramAssociation>(Key,
+            Prism::Boundary::DatagramAssociationOptions{Io.get_executor(),
+                [Session] { (void)Session->Close(); }});
         Table Owners;
         ASSERT_TRUE(Owners.Register(Key, Association));
         EXPECT_FALSE(Owners.Register(Key, Association));
@@ -245,9 +254,9 @@ namespace
         auto Socket = std::make_shared<Udp::socket>(Io, Udp::v4());
         auto Server = MakeNativeServer(Io, Socket);
         auto Lease = Prism::Testing::Quic::MakeLease(Server);
-        Registry Owners(Registry::Options{
-            .AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-                Prism::Boundary::QuicAdmissionBudgetLimits{4096U})});
+        Registry Owners(
+            Registry::Options{.AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
+                                  Prism::Boundary::QuicAdmissionBudgetLimits{4096U})});
         const Udp::endpoint Peer(Net::ip::address_v4::loopback(), 20002);
         Registry::Cid Cid{std::byte{1}, std::byte{2}};
         Prism::Boundary::BoundaryPacket Packet;
@@ -290,14 +299,17 @@ namespace
         const std::array<std::byte, 2> Cid{std::byte{3}, std::byte{4}};
         const std::array<std::byte, 2> Other{std::byte{5}, std::byte{6}};
         std::size_t Delivered = 0;
-        auto Handler = [&Delivered](const Prism::Boundary::BoundaryPacket&)
-        { ++Delivered; return true; };
+        auto Handler = [&Delivered](const Prism::Boundary::BoundaryPacketView&)
+        {
+            ++Delivered;
+            return true;
+        };
         ASSERT_TRUE(Gateway.RegisterConnection(Cid, Handler));
         EXPECT_FALSE(Gateway.RegisterConnection(Cid, Handler));
         EXPECT_FALSE(Gateway.RegisterConnection(Other, Handler));
         Prism::Boundary::BoundaryPacket Packet;
         Packet.Classification.Kind = Prism::Boundary::DatagramKind::Quic;
-        Packet.Classification.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
+        (void)Packet.Classification.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
         Packet.Classification.Route = Prism::Boundary::DatagramRoute::RegisteredCid;
         EXPECT_TRUE(Gateway.Handle(Packet));
         EXPECT_TRUE(Gateway.Handle(Packet));
@@ -314,8 +326,8 @@ namespace
         const Udp::endpoint Peer(Net::ip::address_v4::loopback(), 20003);
         const Prism::Boundary::DatagramAssociationKey Key{Peer, 71, 2};
         std::size_t Closed = 0;
-        auto Association = std::make_shared<Prism::Boundary::DatagramAssociation>(
-            Key, Prism::Boundary::DatagramAssociationOptions{Io.get_executor(), [&Closed] { ++Closed; }});
+        auto Association = std::make_shared<Prism::Boundary::DatagramAssociation>(Key,
+            Prism::Boundary::DatagramAssociationOptions{Io.get_executor(), [&Closed] { ++Closed; }});
         Table Associations;
         ASSERT_TRUE(Associations.Register(Key, Association));
         Associations.Drain();
@@ -329,8 +341,7 @@ namespace
         auto Server = MakeNativeServer(Io, Socket);
         auto Lease = Prism::Testing::Quic::MakeLease(Server);
         Prism::Boundary::QuicPacketGateway Gateway(MakeGatewayOptions());
-        Registry Owners(Registry::Options{
-            .AdmissionBudget = Gateway.AdmissionBudget()});
+        Registry Owners(Registry::Options{.AdmissionBudget = Gateway.AdmissionBudget()});
         const Registry::Cid Cid{std::byte{7}, std::byte{8}};
         ASSERT_TRUE(Owners.Register({Cid, Lease, Peer}));
         ASSERT_TRUE(Owners.Drain());
@@ -351,27 +362,27 @@ namespace
         const auto Capabilities = ProtocolBuiltinCapabilities();
         EXPECT_EQ(Specs.size(), 17U);
 
-        for (const auto &Spec : Specs)
+        for (const auto& Spec : Specs)
         {
             EXPECT_TRUE(Capabilities.Includes(Spec.Requires));
             if (Spec.Kind == "protocol")
             {
-                const auto Found = std::any_of(
-                    Prism::Composition::Recognition::ProtocolMatrix::TcpRecognition().begin(),
-                    Prism::Composition::Recognition::ProtocolMatrix::TcpRecognition().end(),
-                    [&Spec](const auto &Binding) { return Binding.Name == Spec.Name; });
+                const auto Found =
+                    std::any_of(Prism::Composition::Recognition::ProtocolMatrix::TcpRecognition().begin(),
+                        Prism::Composition::Recognition::ProtocolMatrix::TcpRecognition().end(),
+                        [&Spec](const auto& Binding) { return Binding.Name == Spec.Name; });
                 const auto UdpFound = std::any_of(
                     Prism::Composition::Recognition::ProtocolMatrix::DatagramAssociations().begin(),
                     Prism::Composition::Recognition::ProtocolMatrix::DatagramAssociations().end(),
-                    [&Spec](const auto &Binding) { return Binding.Name == Spec.Name; });
+                    [&Spec](const auto& Binding) { return Binding.Name == Spec.Name; });
                 EXPECT_TRUE(Found || UdpFound || Spec.Name == "hysteria2" || Spec.Name == "tuic");
             }
             else
             {
-                const auto Found = std::any_of(
-                    Prism::Composition::Recognition::ProtocolMatrix::Carriers().begin(),
-                    Prism::Composition::Recognition::ProtocolMatrix::Carriers().end(),
-                    [&Spec](const auto &Binding) { return Binding.Name == Spec.Name; });
+                const auto Found =
+                    std::any_of(Prism::Composition::Recognition::ProtocolMatrix::Carriers().begin(),
+                        Prism::Composition::Recognition::ProtocolMatrix::Carriers().end(),
+                        [&Spec](const auto& Binding) { return Binding.Name == Spec.Name; });
                 EXPECT_TRUE(Found);
             }
         }
@@ -395,17 +406,17 @@ namespace
         auto StreamProvider = std::make_shared<FakeStreamProvider>(Io.get_executor());
         StreamProvider->OverreportRead_ = true;
         StreamProvider->OverreportWrite_ = true;
-        auto Stream = std::make_shared<Prism::Quic::StreamAdapter>(
-            Io.get_executor(), StreamProvider);
+        auto Stream = std::make_shared<Prism::Quic::StreamAdapter>(Io.get_executor(), StreamProvider);
 
-        RunIo(Io, [&]() -> Net::awaitable<void>
-        {
-            DatagramRead = ApplyIoResult(co_await Datagram->ReadSome(Buffer), DatagramError);
-            StreamRead = ApplyIoResult(co_await Stream->ReadSome(Buffer), StreamReadError);
-            StreamWritten = ApplyIoResult(co_await Stream->WriteSome(Buffer), StreamWriteError);
-            Io.stop();
-            co_return;
-        }());
+        RunIo(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                DatagramRead = ApplyIoResult(co_await Datagram->ReadSome(Buffer), DatagramError);
+                StreamRead = ApplyIoResult(co_await Stream->ReadSome(Buffer), StreamReadError);
+                StreamWritten = ApplyIoResult(co_await Stream->WriteSome(Buffer), StreamWriteError);
+                Io.stop();
+                co_return;
+            }());
 
         EXPECT_EQ(DatagramRead, 0U);
         EXPECT_EQ(StreamRead, 0U);

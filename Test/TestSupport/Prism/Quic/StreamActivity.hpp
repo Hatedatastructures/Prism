@@ -63,7 +63,7 @@ namespace Prism::Testing::Quic
             boost::asio::any_io_executor Executor,
             std::shared_ptr<Prism::Contract::CarrierActivity> Delegate)
             : Delegate_(std::move(Delegate)),
-              Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(std::move(Executor))),
+              Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(std::move(Executor))),
               Operations_(Reclaimer_)
         {
         }

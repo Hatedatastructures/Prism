@@ -2,6 +2,7 @@
  * @file MuxShutdownTest.cpp
  * @brief 验证活动 mux root 在 listener 连接退休前完成协议关闭。
  */
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 
 #include <Prism/Contract/Io/CarrierActivity.hpp>
@@ -277,7 +278,7 @@ namespace
             co_return;
         }
         State->Stage.store(10, std::memory_order_release);
-        Prism::Network::Dialer::Dialer Dialer(IoContext.get_executor());
+        Prism::Network::StreamEgress Dialer({IoContext.get_executor(), {}, std::chrono::seconds(10)});
         using Net::experimental::awaitable_operators::operator||;
         Net::steady_timer ConnectWatchdog(IoContext);
         ConnectWatchdog.expires_after(std::chrono::seconds(3));

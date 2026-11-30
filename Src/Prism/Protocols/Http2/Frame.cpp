@@ -5,6 +5,9 @@
 
 #include <Prism/Protocols/Http2/Detail/Frame.hpp>
 
+#include <algorithm>
+#include <stdexcept>
+
 namespace Prism::Http2::Detail
 {
     auto EncodeLen24(const std::uint32_t Length, const std::span<std::byte, 3> Output) noexcept -> void
@@ -63,20 +66,36 @@ namespace Prism::Http2::Detail
 
     auto BuildFrame(const FrameParameters &Params) -> std::vector<std::byte>
     {
-        if (Params.Payload.size() > 0xFFFFFFU)
-        {
-            return {};
-        }
         std::vector<std::byte> Frame;
-        Frame.reserve(FrameHeaderSize + Params.Payload.size());
-        Frame.resize(FrameHeaderSize);
-        const auto Header = std::span<std::byte>(Frame.data(), FrameHeaderSize);
-        EncodeLen24(static_cast<std::uint32_t>(Params.Payload.size()), Header.first<3>());
+        (void)AppendFrame(Frame, Params);
+        return Frame;
+    }
+
+    auto AppendFrame(std::vector<std::byte> &Output, const FrameParameters &Params) -> bool
+    {
+        if (Params.Payload.size() > 0xFFFFFFU || Params.Tail.size() > 0xFFFFFFU - Params.Payload.size())
+            return false;
+        const auto PayloadSize = Params.Payload.size() + Params.Tail.size();
+        const auto Size = FrameHeaderSize + PayloadSize;
+        if (Size > Output.max_size() - Output.size())
+            throw std::length_error("HTTP/2 frame exceeds output capacity");
+        const auto Offset = Output.size();
+        const auto Required = Offset + Size;
+        if (Output.capacity() < Required)
+        {
+            const auto Capacity = Output.capacity();
+            const auto Growth = Capacity > Output.max_size() - Capacity ? Output.max_size() : Capacity * 2U;
+            Output.reserve((std::max)(Required, Growth));
+        }
+        Output.resize(Offset + FrameHeaderSize);
+        const auto Header = std::span<std::byte>(Output.data() + Offset, FrameHeaderSize);
+        EncodeLen24(static_cast<std::uint32_t>(PayloadSize), Header.first<3>());
         Header[3] = static_cast<std::byte>(Params.Type);
         Header[4] = static_cast<std::byte>(Params.Flags);
         EncodeU31(Params.StreamId, Header.last<4>());
-        Frame.insert(Frame.end(), Params.Payload.begin(), Params.Payload.end());
-        return Frame;
+        Output.insert(Output.end(), Params.Payload.begin(), Params.Payload.end());
+        Output.insert(Output.end(), Params.Tail.begin(), Params.Tail.end());
+        return true;
     }
 
     auto ParseFrameHeader(const std::span<const std::byte> Data) -> std::optional<FrameHeader>

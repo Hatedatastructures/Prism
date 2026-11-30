@@ -11,6 +11,7 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -401,6 +402,32 @@ namespace
         return Psk;
     }
 
+    [[nodiscard]] auto MakeIncompleteVariableRequest(
+        const std::array<std::uint8_t, 16> &Psk) -> std::vector<std::uint8_t>
+    {
+        constexpr std::array<std::uint8_t, 16> Salt{
+            0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98,
+            0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F, 0xA0};
+        const std::vector<std::uint8_t> Variable{
+            static_cast<std::uint8_t>(SS2022::AddressType::Ipv4)};
+        const auto TimeSec = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        const auto Key = SS2022::SessionKey(Psk, Salt, 16);
+        SS2022::ChunkCodec Codec(Key);
+        const auto FixedWire = Codec.SealRaw(SS2022::ParseFixedHeader(
+            SS2022::HeaderTypeClient, TimeSec, static_cast<std::uint16_t>(Variable.size())));
+        const auto VariableWire = Codec.SealRaw(Variable);
+
+        std::vector<std::uint8_t> Wire;
+        Wire.reserve(Salt.size() + FixedWire.size() + VariableWire.size());
+        Wire.insert(Wire.end(), Salt.begin(), Salt.end());
+        Wire.insert(Wire.end(), FixedWire.begin(), FixedWire.end());
+        Wire.insert(Wire.end(), VariableWire.begin(), VariableWire.end());
+        return Wire;
+    }
+
     auto OpenMockServer(
         const std::shared_ptr<Prism::PrismMockTransport> &Raw,
         const std::array<std::uint8_t, 16> &Psk) -> Net::awaitable<SS2022::SharedConn>
@@ -561,16 +588,31 @@ namespace
 
     TEST(Ss2022ConnErrorMatrix, TruncatedHeader)
     {
-        Net::io_context IoContext;
-        auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
-        RunCoroutine(
-            IoContext,
-            RunServerError(
-                ServerErrorStreams{
-                    std::move(ServerMemory),
-                    std::make_shared<MemoryStream>(std::move(ClientMemory))},
-                ServerErrorCase{
-                    MakePsk(0x62), {0x01, 0x02, 0x03, 0x04}, FaultCode::Eof}));
+        {
+            Net::io_context IoContext;
+            auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
+            RunCoroutine(
+                IoContext,
+                RunServerError(
+                    ServerErrorStreams{
+                        std::move(ServerMemory),
+                        std::make_shared<MemoryStream>(std::move(ClientMemory))},
+                    ServerErrorCase{
+                        MakePsk(0x62), {0x01, 0x02, 0x03, 0x04}, FaultCode::Eof}));
+        }
+        {
+            Net::io_context IoContext;
+            auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
+            const auto Psk = MakePsk(0x64);
+            RunCoroutine(
+                IoContext,
+                RunServerError(
+                    ServerErrorStreams{
+                        std::move(ServerMemory),
+                        std::make_shared<MemoryStream>(std::move(ClientMemory))},
+                    ServerErrorCase{
+                        Psk, MakeIncompleteVariableRequest(Psk), FaultCode::BadMessage}));
+        }
     }
 
     TEST(Ss2022ConnErrorMatrix, RejectsOverreportedRead)

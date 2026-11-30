@@ -6,6 +6,7 @@
 #include <boost/asio/this_coro.hpp>
 
 #include <array>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <system_error>
@@ -125,7 +126,7 @@ namespace Prism::Runtime
         : DomainExecutor(Domain.Executor()),
           Context(Prism::Executor::ContextOwner::Find(DomainExecutor)),
           Storage(Prism::Executor::ContextOwner::Storage(DomainExecutor)),
-          Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(
+          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(
               Net::make_strand(DomainExecutor))),
           Activity(Domain.Activity()),
           OwnerType(ActiveTransports::OwnerKindOf(Value)),
@@ -180,18 +181,35 @@ namespace Prism::Runtime
     {
         if (!Owner) return;
         Owner->Retiring.store(false);
-        if (!Invoked) Owner->Fail({Prism::Fault::Code::Blocked}, true);
-        else if (Owner->ContentsReleased.load(std::memory_order_acquire))
-            Owner->FinishRetirement();
-        else if (!Owner->Error().Failed())
-            Owner->Fail({Prism::Fault::Code::Blocked}, !Owner->Reclaimer->CanDispatch());
         if (!Owner->ContentsReleased.load(std::memory_order_acquire))
+            Owner->CloseDelivered = false;
+        if (!Invoked) Owner->Fail({Prism::Fault::Code::Blocked}, true);
+        const bool ContentsReleased = Owner->ContentsReleased.load(std::memory_order_acquire);
+        const bool HasFailure = Owner->Error().Failed();
+        const bool RetryRequested =
+            Owner->RetirementRetryRequested.exchange(false, std::memory_order_acq_rel);
+        const bool HistoricalFailure =
+            Owner->HistoricalRetirementFailure.load(std::memory_order_acquire);
+        if (!ContentsReleased || HasFailure)
+            std::fprintf(stderr, "completion probe: kind=%d released=%d error=%d historical=%d invoked=%d\n",
+                static_cast<int>(Owner->OwnerType), static_cast<int>(ContentsReleased),
+                static_cast<int>(Owner->Error().Code), static_cast<int>(HistoricalFailure),
+                static_cast<int>(Invoked));
+        if (ContentsReleased && (!HasFailure || !HistoricalFailure || RetryRequested))
         {
-            // 完成本次失败尝试以便 Finalize 返回错误；owner 仍留在 ClosingStorage 等待重试。
-            Owner->CompletionReservation.reset();
-            Owner->Completion.Seal();
-            Owner->Storage->Collect();
+            Owner->RetirementHeld.store(false, std::memory_order_release);
+            Owner->FinishRetirement();
+            return;
         }
+        if (!ContentsReleased && !HasFailure)
+            Owner->Fail({Prism::Fault::Code::Blocked}, !Owner->Reclaimer->CanDispatch());
+        // 完成本次失败尝试以便 Finalize 返回错误；owner 仍留在 ClosingStorage 等待重试。
+        Owner->RetirementHeld.store(true, std::memory_order_release);
+        Owner->Completion.Block();
+        Owner->CompletionReservation.reset();
+        Owner->Completion.Seal();
+        Owner->Storage->Retain(Owner);
+        Owner->Storage->Collect();
     }
 
     auto ActiveTransports::Resource::RetirementCompletion::operator()(
@@ -220,15 +238,15 @@ namespace Prism::Runtime
 
     auto ActiveTransports::Resource::RequestRetirement() -> void
     {
+        if (RetirementHeld.exchange(false, std::memory_order_acq_rel))
+            RetirementRetryRequested.store(true, std::memory_order_release);
         if (ExecutionProhibited.load() || Retired.load() || Queued.exchange(true)) return;
         Storage->Retain(shared_from_this());
         const auto Posted = Reclaimer->Post(Delivery(shared_from_this()));
         if (!Posted) Fail(Posted.error(), true);
     }
 
-    auto ActiveTransports::Resource::Fail(
-        Failure Error,
-        const bool DispatchUnavailable) noexcept -> void
+    auto ActiveTransports::Resource::Fail(Failure Error, const bool DispatchUnavailable) noexcept -> void
     {
         if (DispatchUnavailable) this->DispatchUnavailable.store(true, std::memory_order_release);
         (void)FailureState.TrySet(Error);
@@ -252,7 +270,11 @@ namespace Prism::Runtime
     {
         Views.Seal();
         CancelRequested.store(true, std::memory_order_release);
-        RequestRetirement();
+        CloseRedeliveryRequested.store(true, std::memory_order_release);
+        if (!Error().Failed())
+        {
+            RequestRetirement();
+        }
     }
 
     auto ActiveTransports::Resource::Reject() -> void
@@ -261,32 +283,51 @@ namespace Prism::Runtime
         Closing.store(true);
         Releasing.store(true);
         Views.Seal();
-        RequestRetirement();
+        if (!Error().Failed())
+        {
+            RequestRetirement();
+        }
     }
 
     auto ActiveTransports::Resource::Release() -> void
     {
         Releasing.store(true);
         Views.Seal();
-        RequestRetirement();
+        if (!Error().Failed())
+        {
+            RequestRetirement();
+        }
     }
 
     auto ActiveTransports::Resource::Execute() -> void
     {
         if (Retired.load()) return;
+        if (CloseRedeliveryRequested.exchange(false, std::memory_order_acq_rel))
+            CloseDelivered = false;
         if (Rejecting.load(std::memory_order_acquire) ||
             CancelRequested.load(std::memory_order_acquire))
         {
             // Cancel 只中断在途 I/O；owner 的 Close/Drain 仍等正式关闭阶段。
             (void)CancelValue();
         }
-        if (Closing.load())
+        if (Closing.load() && !CloseDelivered)
         {
             const auto Closed = CloseValue();
             if (!Closed)
             {
-                Fail(Closed.error(), !Reclaimer->CanDispatch());
-                return;
+                // 取消已经封止 carrier 准入；这不是物理退休的终态失败。
+                if (Closed.error().Code != Prism::Fault::Code::Canceled)
+                {
+                    std::fprintf(stderr, "close probe: kind=%d code=%d native=%d\n",
+                        static_cast<int>(OwnerType), static_cast<int>(Closed.error().Code),
+                        Closed.error().Native.value());
+                    Fail(Closed.error(), !Reclaimer->CanDispatch());
+                    return;
+                }
+            }
+            else
+            {
+                CloseDelivered = true;
             }
         }
         if (!Releasing.load() || Retiring.exchange(true)) return;
@@ -315,6 +356,7 @@ namespace Prism::Runtime
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        Self->HistoricalRetirementFailure.store(Self->Error().Failed(), std::memory_order_release);
         if (Self->ContentsReleased.load()) co_return;
         if (!Self->Activity)
         {
@@ -324,6 +366,9 @@ namespace Prism::Runtime
         auto Borrowers = co_await Self->Views.Drain();
         if (!Borrowers)
         {
+            std::fprintf(stderr, "borrowers probe: kind=%d code=%d active=%zu\n",
+                static_cast<int>(Self->OwnerType), static_cast<int>(Borrowers.error().Code),
+                Self->Views.Active());
             Self->Fail(Borrowers.error(), !Self->Reclaimer->CanDispatch());
             co_return;
         }
@@ -332,6 +377,9 @@ namespace Prism::Runtime
         auto Operations = co_await Self->Activity->Drain();
         if (!Self->Activity->IsRetired())
         {
+            std::fprintf(stderr, "activity probe: kind=%d code=%d native=%d\n",
+                static_cast<int>(Self->OwnerType), Operations ? 0 : static_cast<int>(Operations.error().Code),
+                Operations ? 0 : Operations.error().Native.value());
             const auto Failure = Operations
                 ? Prism::Fault::Failure{Prism::Fault::Code::Blocked}
                 : Operations.error();
@@ -412,6 +460,9 @@ namespace Prism::Runtime
             }
             else
             {
+                std::fprintf(stderr, "cancel probe: kind=%d code=%d native=%d\n",
+                    static_cast<int>(OwnerType), static_cast<int>(Canceled.error().Code),
+                    Canceled.error().Native.value());
                 (void)FailureState.TrySet(Canceled.error());
                 Storage->Retain(shared_from_this());
                 Result = std::unexpected(Canceled.error());
@@ -554,8 +605,14 @@ namespace Prism::Runtime
         for (const auto Type : Types)
         {
             const auto Retired = co_await FinalizeOwners(Type);
-            if (HasUnretiredOwner(Type))
+            const bool HasUnretired = HasUnretiredOwner(Type);
+            if (HasUnretired)
+            {
+                std::fprintf(stderr, "retirement probe: kind=%d error=%d pending=%d\n",
+                    static_cast<int>(Type), Retired ? 0 : static_cast<int>(Retired.error().Code),
+                    HasUnretiredOwner(Type) ? 1 : 0);
                 co_return std::unexpected(Retired ? Failure{Prism::Fault::Code::Blocked} : Retired.error());
+            }
             if (!Retired && Result) Result = std::unexpected(Retired.error());
         }
         for (auto& Current : Current_) Current.store({});
@@ -597,11 +654,15 @@ namespace Prism::Runtime
         -> std::expected<void, Failure>
     {
         std::expected<void, Failure> Result;
+        const bool WaitForRoot = Type == OwnerKind::Stream &&
+            (HasUnretiredOwner(OwnerKind::Mux) || HasUnretiredOwner(OwnerKind::Datagram));
         for (auto& Slot : Slots_)
         {
             auto Value = Slot.load();
             if (!Value || Value->OwnerType != Type) continue;
-            Value->Close();
+            // 协议根与底层载体在各自执行器上关闭，Finalize 在根排空后再关闭载体。
+            if (WaitForRoot) Value->Views.Seal();
+            else Value->Close();
             if (Value->Error().Failed() && Result)
                 Result = std::unexpected(Value->Error());
         }
@@ -632,6 +693,10 @@ namespace Prism::Runtime
             if (!Value || Value->OwnerType != Type) continue;
             auto Retired = co_await Value->Completion.Drain();
             auto Error = Value->Error();
+            if (!Retired || Error.Failed())
+                std::fprintf(stderr, "drain probe: kind=%d barrier=%d error=%d active=%zu\n",
+                    static_cast<int>(Type), Retired ? 0 : static_cast<int>(Retired.error().Code),
+                    static_cast<int>(Error.Code), Value->Completion.Active());
             if (!Retired && Error.Succeeded()) Error = Retired.error();
             if (Error.Code == Prism::Fault::Code::Canceled && Value->IsRetired()) Error = {};
             if (Error.Failed() && Result) Result = std::unexpected(Error);

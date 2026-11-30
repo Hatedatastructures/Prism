@@ -12,22 +12,23 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Memory/BytePoolModels.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Foundation/Memory/BytePoolModels.hpp>
 #include <Prism/Lifecycle/DrainBarrier.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Net/Dns/Config.hpp>
 #include <Prism/Resource/WorkerResources.hpp>
 #include <Prism/Runtime/GenerationPublication.hpp>
+#include <Prism/Runtime/Session/Trace/Ring.hpp>
 #include <Prism/Runtime/WorkerAdmissionReceipt.hpp>
 #include <Prism/Runtime/WorkerDispatchResult.hpp>
-#include <Prism/Runtime/Session/Trace/Ring.hpp>
 #include <Prism/Runtime/WorkerTaskSnapshotGate.hpp>
+#include <Prism/Transport/BufferPool.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/strand.hpp>
 
 #include <atomic>
@@ -71,15 +72,34 @@ namespace Prism::Runtime
         class WorkerStatistics final
         {
         public:
-            auto RecordAccepted() noexcept -> void { DispatchAccepted_.fetch_add(1, std::memory_order_relaxed); }
-            auto RecordFull() noexcept -> void { DispatchFull_.fetch_add(1, std::memory_order_relaxed); }
-            auto RecordClosed() noexcept -> void { DispatchClosed_.fetch_add(1, std::memory_order_relaxed); }
+            auto RecordAccepted() noexcept -> void
+            {
+                DispatchAccepted_.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto RecordFull() noexcept -> void
+            {
+                DispatchFull_.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto RecordClosed() noexcept -> void
+            {
+                DispatchClosed_.fetch_add(1, std::memory_order_relaxed);
+            }
             auto RecordWorkerUnavailable() noexcept -> void
-            { DispatchWorkerUnavailable_.fetch_add(1, std::memory_order_relaxed); }
+            {
+                DispatchWorkerUnavailable_.fetch_add(1, std::memory_order_relaxed);
+            }
             auto RecordGenerationRejected() noexcept -> void
-            { DispatchGenerationRejected_.fetch_add(1, std::memory_order_relaxed); }
-            auto RecordExecuted() noexcept -> void { CommandsExecuted_.fetch_add(1, std::memory_order_relaxed); }
-            auto RecordFailed() noexcept -> void { CommandsFailed_.fetch_add(1, std::memory_order_relaxed); }
+            {
+                DispatchGenerationRejected_.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto RecordExecuted() noexcept -> void
+            {
+                CommandsExecuted_.fetch_add(1, std::memory_order_relaxed);
+            }
+            auto RecordFailed() noexcept -> void
+            {
+                CommandsFailed_.fetch_add(1, std::memory_order_relaxed);
+            }
 
             [[nodiscard]] auto Snapshot() const noexcept -> WorkerStatisticsSnapshot;
 
@@ -92,7 +112,7 @@ namespace Prism::Runtime
             std::atomic<std::uint64_t> CommandsExecuted_{0};
             std::atomic<std::uint64_t> CommandsFailed_{0};
         };
-    }
+    } // namespace Detail
 
     struct WorkerSnapshot final
     {
@@ -148,15 +168,16 @@ namespace Prism::Runtime
             std::shared_ptr<GenerationPublication> Publication;
             Prism::Memory::BytePoolOptions Bytes{};
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
+            std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
         };
 
         Worker();
         explicit Worker(Options Value);
         ~Worker() noexcept;
-        Worker(const Worker &) = delete;
-        auto operator=(const Worker &) -> Worker & = delete;
-        Worker(Worker &&) = delete;
-        auto operator=(Worker &&) -> Worker & = delete;
+        Worker(const Worker&) = delete;
+        auto operator=(const Worker&) -> Worker& = delete;
+        Worker(Worker&&) = delete;
+        auto operator=(Worker&&) -> Worker& = delete;
 
         [[nodiscard]] auto Id() const noexcept -> Prism::WorkerId;
 
@@ -165,7 +186,7 @@ namespace Prism::Runtime
         [[nodiscard]] auto Generation() const noexcept -> Prism::GenerationId;
 
         /** @brief 借用 root TaskRegistry；仅 Worker 存活且 Shutdown 未开始时有效。Cancel 仅登记请求，Drain/Shutdown 确认退栈；I/O 关闭归实际 Session/Carrier owner。 */
-        [[nodiscard]] auto TaskRegistry() noexcept -> Prism::Lifecycle::TaskRegistry &;
+        [[nodiscard]] auto TaskRegistry() noexcept -> Prism::Lifecycle::TaskRegistry&;
         /** @brief 按值返回 scheduler executor；句柄不保活 Worker/ContextOwner，最终停止 io_context 归 Process::Stop。 */
         [[nodiscard]] auto Executor() const -> Net::any_io_executor;
 
@@ -175,7 +196,7 @@ namespace Prism::Runtime
 
         [[nodiscard]] auto IsAccepting() const noexcept -> bool;
 
-        /** @brief 向 worker 串行执行域投递空闲池采样；闭包不延长 executor owner 生命周期。 */
+        /** @brief 向 worker 串行执行域投递 BytePool 与 relay BufferPool 的空闲回收；闭包不延长 executor owner 生命周期。 */
         auto RequestReclaimIdle() const -> void;
 
         /** @brief 按 generation 预约 listener carrier；不匹配或 admission 已封止返回空。
@@ -185,10 +206,8 @@ namespace Prism::Runtime
             -> std::shared_ptr<AdmissionReceipt>;
 
         /** @brief 在 worker executor 确认候选代次可被共享发布，不修改任何活动状态。 */
-        [[nodiscard]] auto PrepareGeneration(
-            const Prism::GenerationId Base,
-            Prism::Foundation::GenerationPin Candidate)
-            -> Net::awaitable<GenerationPrepareAck>;
+        [[nodiscard]] auto PrepareGeneration(const Prism::GenerationId Base,
+            Prism::Foundation::GenerationPin Candidate) -> Net::awaitable<GenerationPrepareAck>;
 
         /** @brief 将命令交给本 worker 的固定容量 executor 队列。
          * @details 按值接管闭包；Accepted 仅表示入队，worker executor 执行仍在队列中的命令，Stop 可释放未执行闭包。
@@ -197,14 +216,15 @@ namespace Prism::Runtime
          * @param CommandValue 由 worker 接管的命令及其 owning captures。
          * @return 入队结果；命令执行期异常由 worker 隔离并计入失败统计。
          */
-        [[nodiscard]] auto Dispatch(Prism::GenerationId Generation,
-            WorkerDispatchCommand CommandValue) -> WorkerDispatchResult;
+        [[nodiscard]] auto Dispatch(Prism::GenerationId Generation, WorkerDispatchCommand CommandValue)
+            -> WorkerDispatchResult;
 
         /** @brief 队列满时登记容量变化或关闭通知；调用者拥有信号并在自身 executor 等待。
          * @details 此操作不预约槽位、不拥有调用方命令或传输；被唤醒后须重新 Dispatch。
          *          可从任意线程调用，worker DrainMailbox 或 CloseAdmission 只交付一次提示。
          * @return 注册失败时返回 false；调用者自行处理连接关闭与 drain。 */
-        [[nodiscard]] auto NotifyWhenDispatchAvailable(std::shared_ptr<DispatchSignal> Signal) noexcept -> bool;
+        [[nodiscard]] auto NotifyWhenDispatchAvailable(std::shared_ptr<DispatchSignal> Signal) noexcept
+            -> bool;
 
         auto Run() -> void;
 
@@ -222,21 +242,23 @@ namespace Prism::Runtime
          *          后续调用返回 WouldBlock，调用方须保留 Worker/ContextOwner；最终停止 io_context
          *          仍归 Process::Stop。
          * @return tasks、receipts、DNS owner、executor 与快照 fence 全部 drain 成功才成功，否则返回 Failure。 */
-        [[nodiscard]] auto Shutdown()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto Shutdown() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /** @brief 读取 worker 快照；TaskStats 通过关闭读闸门与退休快照安全切换。 */
         [[nodiscard]] auto Snapshot() const noexcept -> WorkerSnapshot;
         /** @brief 借用 WorkerResources；引用不拥有 Worker/ContextOwner，Stop/Shutdown 会改变成员状态。 */
-        [[nodiscard]] auto Resources() noexcept -> Prism::Resource::WorkerResources &;
+        [[nodiscard]] auto Resources() noexcept -> Prism::Resource::WorkerResources&;
         /** @brief 只读借用同一 WorkerResources；资源生命周期仍由 Worker 与 Process 所有。 */
-        [[nodiscard]] auto Resources() const noexcept
-            -> const Prism::Resource::WorkerResources &;
+        [[nodiscard]] auto Resources() const noexcept -> const Prism::Resource::WorkerResources&;
         /** @brief 返回初始会话快照使用的拨号 owner 句柄。
          * @details 句柄不保活 Worker executor；Worker::Shutdown 负责排空会话后关闭服务。
          */
         [[nodiscard]] auto DialService() const noexcept
             -> std::shared_ptr<Prism::Network::Services::WorkerDialService>;
+        /** @brief 返回此 worker 唯一的 relay 缓冲池，跨 generation 复用。
+         * @details 句柄保活池及共享预算，不保活 worker executor；池和租约仅可在该 executor 串行使用。
+         *          关闭归实际 I/O owner，worker shutdown 须等待使用池的任务真实 drain。 */
+        [[nodiscard]] auto RelayBuffers() const noexcept -> std::shared_ptr<Prism::Transport::BufferPool>;
 
     private:
         friend class WorkerTestAccess;
@@ -256,13 +278,13 @@ namespace Prism::Runtime
             const std::shared_ptr<Prism::Executor::ClosingStorage>& Storage) const noexcept -> bool;
 
         [[nodiscard]] auto CanRetireEmptyTasks() const noexcept -> bool;
-        [[nodiscard]] static auto RetireEmptyTasks(
-            std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
-            std::shared_ptr<Prism::Network::Services::WorkerDialService> DialService)
-            -> Net::awaitable<bool>;
+        [[nodiscard]] static auto RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
+            std::shared_ptr<Prism::Network::Services::WorkerDialService> DialService) -> Net::awaitable<bool>;
         [[nodiscard]] auto DrainAndRetireEmptyTasks() noexcept -> bool;
 
         auto Record(WorkerDispatchResult Result) noexcept -> void;
+        [[nodiscard]] auto CompleteDispatch(WorkerDispatchResult Result, bool Published) noexcept
+            -> WorkerDispatchResult;
         auto Notify() noexcept -> void;
         auto DrainMailbox() noexcept -> void;
         auto WakeDispatchWaiters() noexcept -> void;
@@ -271,6 +293,7 @@ namespace Prism::Runtime
         std::shared_ptr<Prism::Executor::ContextOwner> ContextOwner_;
         std::shared_ptr<Prism::Network::Services::WorkerDialService> DialService_;
         Prism::Resource::WorkerResources Resources_;
+        std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers_;
         Net::strand<Net::any_io_executor> Scheduler_;
         Net::executor_work_guard<Net::any_io_executor> Work_;
         std::shared_ptr<GenerationPublication> Publication_;
@@ -287,8 +310,9 @@ namespace Prism::Runtime
         std::atomic<bool> Running_{true};
         std::atomic<bool> DrainPosted_{false};
         std::atomic<bool> ShutdownDrained_{false};
-        std::atomic<bool> ShutdownRunning_{false};
         std::atomic<bool> Stopping_{false};
+        /** @brief Stop 与 Shutdown 共享的退休所有权；持有期间才能访问 Tasks。 */
+        std::atomic<bool> RetirementRunning_{false};
         std::atomic<std::size_t> DriverCount_{0};
     };
 

@@ -8,13 +8,15 @@
 #include <boost/asio/ip/udp.hpp>
 #include <chrono>
 #include <cstddef>
+#include <optional>
+#include <cstdint>
 #include <vector>
 namespace Prism::Contract
 {
     struct DatagramExchangeRequest final
     {
         Prism::Network::Target Target;
-        std::vector<std::byte> Payload;
+        std::vector<std::uint8_t> Payload;
         Prism::AccountId AccountId;
         std::chrono::milliseconds Timeout{2000};
     };
@@ -22,7 +24,7 @@ namespace Prism::Contract
     {
         Prism::Fault::Failure Failure{Prism::Fault::Code::IoError, {}}; ///< 唯一失败值；成功时实现显式写入成功值。
         boost::asio::ip::udp::endpoint Source;
-        std::vector<std::byte> Payload;
+        std::vector<std::uint8_t> Payload;
         std::size_t Uploaded{0}; ///< 已发送进度；后续接收失败时仍保留。
     };
     /**
@@ -44,5 +46,16 @@ namespace Prism::Contract
         virtual ~DatagramSender() = default;
         [[nodiscard]] virtual auto Send(DatagramPacket Packet)
             -> boost::asio::awaitable<boost::system::error_code> = 0;
+
+        /**
+         * @brief 尝试在调用线程直接完成同步非阻塞发送，不跨 executor。
+         * @details UDP 的内核 socket 对象本身并发安全；默认实现返回空表示不可用，
+         *          调用方回退到 Send 的跨 executor 路径。WouldBlock/不可用都以空值表示。
+         *          返回 true 表示整包已提交（UDP 无部分写），false 表示发送确定失败。
+         */
+        [[nodiscard]] virtual auto TryDirect(DatagramPacket& Packet) -> std::optional<bool>
+        {
+            return std::nullopt;
+        }
     };
 }

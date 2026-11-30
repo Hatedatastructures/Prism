@@ -1,17 +1,15 @@
 /** @file Types.hpp @brief Boundary QUIC 注册表的 CID 与诊断值。 */
 #pragma once
 
+#include <Prism/Boundary/Quic/ConnectionId.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string_view>
-#include <vector>
 
 namespace Prism::Boundary
 {
-
-    using QuicConnectionId = std::vector<std::byte>;
-
     /** @brief QUIC CID 注册表诊断阶段。 */
     enum class QuicConnectionRegistryStage : std::uint8_t
     {

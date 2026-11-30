@@ -15,6 +15,7 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <Prism/Protocols/Anytls/Codec.hpp>
 
@@ -262,6 +263,17 @@ namespace Prism::Anytls
         [[nodiscard]] auto Release() -> SharedTransmission override
         {
             return std::move(NextLayer_);
+        }
+
+        /**
+         * @brief 认证完成后把 AnyTLS 根帧直接接入底层 TLS 字节流。
+         * @details `Conn` 只负责认证状态，数据阶段是透明包装；直接适配器仍由本对象持有
+         *          NextLayer 保活。握手未完成或已有粘滞读终态时拒绝快路，保持原错误语义。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
+        {
+            if (!Handshaken_ || ReadTerminal_ || !NextLayer_) return {};
+            return NextLayer_->AcquireRelayStream();
         }
 
     private:

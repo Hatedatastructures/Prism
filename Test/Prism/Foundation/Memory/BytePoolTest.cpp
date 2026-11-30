@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <barrier>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <latch>
@@ -64,6 +65,8 @@ namespace
         std::latch Start{1};
         std::atomic<std::size_t> Failures{0};
         std::atomic<std::size_t> Corruptions{0};
+        std::atomic<std::size_t> UnderLimit{0};
+        std::atomic<std::size_t> ImmediateRecoveries{0};
 
         auto Work(const std::size_t Index) -> void
         {
@@ -74,6 +77,11 @@ namespace
                 if (!Lease)
                 {
                     Failures.fetch_add(1, std::memory_order_relaxed);
+                    const auto Snapshot = Pool.Snapshot();
+                    if (Snapshot.CapacityBytes < Snapshot.LimitBytes)
+                        UnderLimit.fetch_add(1, std::memory_order_relaxed);
+                    if (Pool.TryAcquireCompact(512U))
+                        ImmediateRecoveries.fetch_add(1, std::memory_order_relaxed);
                     continue;
                 }
                 const auto Value = static_cast<std::byte>(Index + 1U);
@@ -87,6 +95,33 @@ namespace
         {
             Start.wait();
             for (std::size_t Round = 0; Round < 12000U; ++Round) Pool.ReclaimIdle();
+        }
+    };
+
+    struct WholeCompactRaceProbe final
+    {
+        Prism::Memory::BytePool Pool{Prism::Memory::BytePoolOptions{.BlockSize = 4096U, .BlockCount = 1U}};
+        std::latch Start{1};
+        std::latch Attempted{2};
+        std::latch Release{1};
+        std::array<bool, 2> Acquired{};
+        std::array<Prism::Fault::Code, 2> Errors{};
+        std::atomic<std::size_t> Corruptions{0};
+
+        auto Work(const std::size_t Index) -> void
+        {
+            Start.wait();
+            auto Lease = Index == 0 ? Pool.TryAcquire(4096U) : Pool.TryAcquireCompact(256U);
+            Acquired[Index] = Lease.has_value();
+            if (Lease)
+                for (auto& Byte : Lease->WritableBytes()) Byte = std::byte{42};
+            else
+                Errors[Index] = Lease.error().Code;
+            Attempted.count_down();
+            Release.wait();
+            if (Lease)
+                for (const auto Byte : Lease->Bytes())
+                    if (Byte != std::byte{42}) Corruptions.fetch_add(1, std::memory_order_relaxed);
         }
     };
 
@@ -381,6 +416,44 @@ namespace
         EXPECT_EQ(Pool.CapacityBytes(), 70U * 64U);
     }
 
+    TEST(BytePool, RegrowsReclaimedSegmentsWhileLaterLeaseRemainsLive)
+    {
+        constexpr std::size_t BlockSize = 64U;
+        constexpr std::size_t BlockCount = 6U;
+        Prism::Memory::BytePool Pool({.BlockSize = BlockSize, .BlockCount = BlockCount});
+        std::vector<Prism::Memory::OwnedBytes> Leases;
+        for (std::size_t Index = 0; Index < BlockCount; ++Index)
+        {
+            auto Lease = Pool.TryAcquire(1U);
+            ASSERT_TRUE(Lease);
+            Leases.push_back(std::move(*Lease));
+        }
+        Leases.back().WritableBytes()[0] = std::byte{42};
+        for (std::size_t Index = 0; Index + 1U < BlockCount; ++Index)
+            Leases[Index].Release();
+        Pool.ReclaimIdle();
+        Pool.ReclaimIdle();
+        EXPECT_EQ(Pool.CapacityBytes(), BlockSize);
+        EXPECT_EQ(Leases.back().Bytes()[0], std::byte{42});
+
+        std::set<const std::byte*> Addresses{Leases.back().Bytes().data()};
+        for (std::size_t Index = 0; Index + 1U < BlockCount; ++Index)
+        {
+            auto Lease = Pool.TryAcquire(1U);
+            ASSERT_TRUE(Lease);
+            Lease->WritableBytes()[0] = static_cast<std::byte>(Index + 1U);
+            Addresses.insert(Lease->Bytes().data());
+            Leases[Index] = std::move(*Lease);
+        }
+        EXPECT_EQ(Addresses.size(), BlockCount);
+        EXPECT_EQ(Pool.CapacityBytes(), BlockCount * BlockSize);
+        EXPECT_EQ(Pool.UsedBytes(), BlockCount * BlockSize);
+        EXPECT_EQ(Leases.back().Bytes()[0], std::byte{42});
+        const auto Exhausted = Pool.TryAcquire(1U);
+        ASSERT_FALSE(Exhausted);
+        EXPECT_EQ(Exhausted.error().Code, Prism::Fault::Code::ResourceUnavailable);
+    }
+
     TEST(BytePool, ReclaimsLargeIdleSurplusFasterWithoutInvalidatingLiveLeases)
     {
         constexpr std::size_t BlockSize = 64U * 1024U;
@@ -447,6 +520,33 @@ namespace
         EXPECT_EQ(Whole->Capacity(), BlockSize);
     }
 
+    TEST(BytePool, CompactReservationRequiresContiguousFreeSlices)
+    {
+        constexpr std::size_t BlockSize = 4096U;
+        constexpr std::size_t SliceSize = BlockSize / 16U;
+        Prism::Memory::BytePool Pool({.BlockSize = BlockSize, .BlockCount = 1U});
+        std::vector<Prism::Memory::OwnedBytes> Leases;
+        for (std::size_t Index = 0; Index < 16U; ++Index)
+        {
+            auto Lease = Pool.TryAcquireCompact(SliceSize);
+            ASSERT_TRUE(Lease);
+            Lease->WritableBytes()[0] = static_cast<std::byte>(Index + 1U);
+            Leases.push_back(std::move(*Lease));
+        }
+        Leases[3].Release();
+        Leases[5].Release();
+        EXPECT_FALSE(Pool.TryAcquireCompact(2U * SliceSize));
+        Leases[4].Release();
+        auto Combined = Pool.TryAcquireCompact(3U * SliceSize);
+        ASSERT_TRUE(Combined);
+        EXPECT_EQ(Combined->Capacity(), 3U * SliceSize);
+        for (std::size_t Index = 0; Index < Leases.size(); ++Index)
+        {
+            if (Leases[Index].Capacity() == 0U) continue;
+            EXPECT_EQ(Leases[Index].Bytes()[0], static_cast<std::byte>(Index + 1U));
+        }
+    }
+
     TEST(BytePool, CompactLeasesRemainExclusiveDuringConcurrentReleaseAndReclaim)
     {
         ConcurrentCompactProbe Probe;
@@ -457,13 +557,41 @@ namespace
         Probe.Start.count_down();
         for (auto& Thread : Threads) Thread.join();
         Maintenance.join();
-        EXPECT_EQ(Probe.Failures.load(), 0U);
+        EXPECT_EQ(Probe.Failures.load(), 0U)
+            << "under limit=" << Probe.UnderLimit.load()
+            << ", immediate recoveries=" << Probe.ImmediateRecoveries.load();
         EXPECT_EQ(Probe.Corruptions.load(), 0U);
         EXPECT_EQ(Probe.Pool.UsedBytes(), 0U);
         EXPECT_EQ(Probe.Pool.Snapshot().AllocationCount, Probe.Pool.Snapshot().ReleaseCount);
         Probe.Pool.ReclaimIdle();
         Probe.Pool.ReclaimIdle();
         EXPECT_EQ(Probe.Pool.CapacityBytes(), 0U);
+    }
+
+    TEST(BytePool, WholeAndCompactConcurrentClaimsRemainExclusive)
+    {
+        WholeCompactRaceProbe Probe;
+        std::thread Whole([&Probe] { Probe.Work(0); });
+        std::thread Compact([&Probe] { Probe.Work(1); });
+        Probe.Start.count_down();
+        Probe.Attempted.wait();
+        EXPECT_NE(Probe.Acquired[0], Probe.Acquired[1]);
+        if (!Probe.Acquired[0]) EXPECT_EQ(Probe.Errors[0], Prism::Fault::Code::ResourceUnavailable);
+        if (!Probe.Acquired[1]) EXPECT_EQ(Probe.Errors[1], Prism::Fault::Code::ResourceUnavailable);
+        Probe.Release.count_down();
+        Whole.join();
+        Compact.join();
+        EXPECT_EQ(Probe.Corruptions.load(), 0U);
+        EXPECT_EQ(Probe.Pool.UsedBytes(), 0U);
+        auto WholeLease = Probe.Pool.TryAcquire(4096U);
+        ASSERT_TRUE(WholeLease);
+        EXPECT_FALSE(Probe.Pool.TryAcquireCompact(256U));
+        WholeLease->Release();
+        auto CompactLease = Probe.Pool.TryAcquireCompact(256U);
+        ASSERT_TRUE(CompactLease);
+        EXPECT_FALSE(Probe.Pool.TryAcquire(4096U));
+        CompactLease->Release();
+        EXPECT_TRUE(Probe.Pool.TryAcquire(4096U));
     }
 
     TEST(BytePool, ConcurrentReclamationKeepsLeasesExclusiveAndAvailable)

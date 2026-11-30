@@ -1,3 +1,4 @@
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file SS2022E2ETest.cpp
@@ -7,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -14,16 +16,23 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <expected>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include <Prism/Composition/Recognition/CandidateFactory.hpp>
+#include <Prism/Composition/Recognition/ProfileBuilder.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Anytls/IngressFactory.hpp>
 #include <Prism/Protocols/Vless/IngressFactory.hpp>
 #include <Prism/Protocols/Trojan/IngressFactory.hpp>
@@ -39,8 +48,10 @@ namespace
 {
 
     namespace Net = boost::asio;
+    namespace Composition = Prism::Composition::Recognition;
     namespace Fault = Prism::Fault;
     namespace Network = Prism::Network;
+    namespace Recognition = Prism::Recognition;
     namespace Runtime = Prism::Runtime;
     namespace Shadowsocks2022 = Prism::Shadowsocks2022;
     using Tcp = Net::ip::tcp;
@@ -59,6 +70,8 @@ namespace
     inline constexpr std::array<std::uint8_t, 16> WrongE2ePsk{
         0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
         0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50};
+    inline constexpr std::string_view PipelinedSs2022Payload =
+        "ss2022 recognition tail record";
 
     /// SS2022 纵向测试共享状态（复用公共 Prism::Testing::ChainState）
     using ss2022_chain_state = Prism::Testing::ChainState;
@@ -77,6 +90,7 @@ namespace
         std::shared_ptr<ss2022_chain_state> State;
         Shadowsocks2022::ServerConfig Configuration;
         std::shared_ptr<Prism::Testing::TrafficRecorder> Traffic;
+        bool UseRecognition{false};
     };
 
     /** @brief 构造固定 SS2022 server binding 与共享上游 dial owner。 */
@@ -86,11 +100,33 @@ namespace
         Runtime::SessionOptions Options;
         Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
             Prism::Memory::BytePoolOptions{.BlockCount = 8});
-        Options.Services->AcceptProtocol = Prism::Testing::MakeSs2022Binding(Request.Configuration);
-        Options.Services->Dial = [State = std::move(Request.State)](const Network::Target &Target)
-            -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+        auto Binding = Prism::Testing::MakeSs2022Binding(Request.Configuration);
+        if (Request.UseRecognition)
         {
-            co_return co_await DialSs2022Upstream(State, Target);
+            constexpr Recognition::CandidateId CandidateId{17};
+            auto Built = Composition::ProfileBuilder::Build(
+                Composition::CandidateFactory::MakeSs2022(
+                    Composition::CandidateOptions{CandidateId}, Binding),
+                Composition::ProfileBuilderOptions{
+                    .Mode = Recognition::RecognitionMode::Configured,
+                    .ConfiguredCandidate = CandidateId});
+            if (!Built)
+            {
+                throw std::runtime_error("SS2022 recognition profile compile failed");
+            }
+            Options.Services->Profile = Built->Profile;
+            Options.Services->ResolveCandidate = std::move(Built->Resolver);
+        }
+        else
+        {
+            Options.Services->AcceptProtocol = std::move(Binding);
+        }
+        Options.Services->Dial = [State = std::move(Request.State)](const Network::Target &Target)
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Fault::Failure>>
+        {
+            auto Dialed = co_await DialSs2022Upstream(State, Target);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
         };
         if (Request.Traffic)
         {
@@ -109,7 +145,7 @@ namespace
         Options.Services->AcceptProtocol = Prism::Testing::MakeSs2022Binding(
             Shadowsocks2022::ServerConfig{E2ePsk});
         Options.Services->Dial = [](const Network::Target &)
-            -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Fault::Failure>>
         {
             co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused});
         };
@@ -137,7 +173,7 @@ namespace
             co_return;
         }
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::Dialer::Dialer Dialer(Scenario.EchoAcceptor.get_executor());
+        Network::StreamEgress Dialer({Scenario.EchoAcceptor.get_executor(), {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -161,6 +197,14 @@ namespace
         const auto WriteResult = co_await Proxy->WriteExact(
             std::span<const std::byte>(
                 reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+        if (!WriteResult.Failure.Failed())
+        {
+            const auto HalfClose = co_await Proxy->WriteShutdown();
+            if (!HalfClose && Scenario.Output.Failure.Succeeded())
+            {
+                Scenario.Output.Failure = HalfClose.error();
+            }
+        }
         std::array<std::byte, 64> Buffer{};
         std::size_t Received = 0;
         Prism::IoResult ReadResult{};
@@ -204,7 +248,7 @@ namespace
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(StartResult, Fault::Code::Success);
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -241,7 +285,7 @@ namespace
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(StartResult, Fault::Code::Success);
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -285,6 +329,248 @@ namespace
         EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Received), Payload);
         Proxy->Close();
         co_await Scenario.Listener.Shutdown();
+        boost::system::error_code CloseError;
+        Scenario.EchoAcceptor.close(CloseError);
+    }
+
+    struct Ss2022PipelinedOptions final
+    {
+        std::uint16_t Padding;
+        bool IncludeEmpty;
+    };
+
+    [[nodiscard]] auto MakePipelinedSs2022Request(std::string_view Payload, Ss2022PipelinedOptions Options)
+        -> std::vector<std::uint8_t>
+    {
+        constexpr std::array<std::uint8_t, 16> Salt{0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+            0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F};
+        const Shadowsocks2022::Address Target{Shadowsocks2022::AddressType::Domain, "recognition.example",
+            443};
+        const auto Key = Shadowsocks2022::SessionKey(E2ePsk, Salt, 16);
+        const auto Variable = Shadowsocks2022::BuildVarHeader(Target, Options.Padding);
+        const auto Fixed = Shadowsocks2022::ParseFixedHeader(Shadowsocks2022::HeaderTypeClient,
+            static_cast<std::uint64_t>(std::time(nullptr)), static_cast<std::uint16_t>(Variable.size()));
+        Shadowsocks2022::ChunkCodec HandshakeCodec(Key);
+        const auto FixedWire = HandshakeCodec.SealRaw(Fixed);
+        const auto VariableWire = HandshakeCodec.SealRaw(Variable);
+        Shadowsocks2022::ChunkCodec RecordCodec(Key, 2);
+        std::vector<std::uint8_t> EmptyWire;
+        if (Options.IncludeEmpty)
+            EmptyWire = RecordCodec.Seal(std::span<const std::uint8_t>{});
+        const auto PayloadBytes = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size());
+        const auto RecordWire = RecordCodec.Seal(PayloadBytes);
+
+        std::vector<std::uint8_t> Wire;
+        Wire.reserve(
+            Salt.size() + FixedWire.size() + VariableWire.size() + EmptyWire.size() + RecordWire.size());
+        Wire.insert(Wire.end(), Salt.begin(), Salt.end());
+        Wire.insert(Wire.end(), FixedWire.begin(), FixedWire.end());
+        Wire.insert(Wire.end(), VariableWire.begin(), VariableWire.end());
+        Wire.insert(Wire.end(), EmptyWire.begin(), EmptyWire.end());
+        Wire.insert(Wire.end(), RecordWire.begin(), RecordWire.end());
+        return Wire;
+    }
+
+    [[nodiscard]] auto ReadSs2022Exact(const SharedTransmission& Client, std::span<std::uint8_t> Destination)
+        -> Net::awaitable<Prism::IoResult>
+    {
+        co_return co_await Client->ReadExact(std::as_writable_bytes(Destination));
+    }
+
+    [[nodiscard]] auto ReadSs2022Echo(
+        const SharedTransmission &Client,
+        std::string_view Expected) -> Net::awaitable<std::expected<std::string, Fault::Failure>>
+    {
+        constexpr std::size_t SaltSize = 16U;
+        std::array<std::uint8_t, SaltSize + Shadowsocks2022::RespFixedHdrSize> Head{};
+        auto Read = co_await ReadSs2022Exact(Client, Head);
+        if (Read.Failure.Failed())
+        {
+            co_return std::unexpected(Read.Failure);
+        }
+
+        const auto ResponseKey =
+            Shadowsocks2022::SessionKey(E2ePsk, std::span<const std::uint8_t>(Head).first(SaltSize), 16);
+        Shadowsocks2022::ChunkCodec Codec(ResponseKey);
+        const auto FixedPlain = Codec.OpenRaw(
+            std::span<const std::uint8_t>(Head).subspan(SaltSize, Shadowsocks2022::RespFixedHdrSize));
+        if (FixedPlain.size() != Shadowsocks2022::RespFixedHdrPlain ||
+            FixedPlain.front() != Shadowsocks2022::HeaderTypeServer)
+        {
+            co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+        }
+
+        constexpr auto LengthOffset = Shadowsocks2022::RespFixedHdrPlain - 2U;
+        auto PayloadLength = static_cast<std::size_t>(FixedPlain[LengthOffset]) << 8U;
+        PayloadLength |= FixedPlain[LengthOffset + 1U];
+        std::string Echo;
+        if (PayloadLength == 0U)
+        {
+            std::array<std::uint8_t, Shadowsocks2022::AeadTagLen> EmptyWire{};
+            Read = co_await ReadSs2022Exact(Client, EmptyWire);
+            std::vector<std::uint8_t> EmptyPlain;
+            if (Read.Failure.Failed() || !Codec.OpenRaw(EmptyWire, EmptyPlain))
+            {
+                co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+            }
+        }
+        else
+        {
+            std::vector<std::uint8_t> Encoded(PayloadLength + Shadowsocks2022::AeadTagLen);
+            Read = co_await ReadSs2022Exact(Client, Encoded);
+            if (Read.Failure.Failed())
+            {
+                co_return std::unexpected(Read.Failure);
+            }
+            const auto Plain = Codec.OpenRaw(Encoded);
+            if (Plain.size() != PayloadLength || Plain.size() > Expected.size())
+            {
+                co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+            }
+            Echo.assign(reinterpret_cast<const char *>(Plain.data()), Plain.size());
+        }
+
+        while (Echo.size() < Expected.size())
+        {
+            std::array<std::uint8_t, Shadowsocks2022::LenBlockSize> LengthWire{};
+            Read = co_await ReadSs2022Exact(Client, LengthWire);
+            if (Read.Failure.Failed())
+            {
+                co_return std::unexpected(Read.Failure);
+            }
+            const auto ChunkLength = Codec.OpenLen(LengthWire);
+            if (!ChunkLength)
+            {
+                co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+            }
+            if (*ChunkLength == 0U)
+            {
+                break;
+            }
+            if (*ChunkLength > Expected.size() - Echo.size())
+            {
+                co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+            }
+            std::vector<std::uint8_t> Encoded(*ChunkLength + Shadowsocks2022::AeadTagLen);
+            Read = co_await ReadSs2022Exact(Client, Encoded);
+            std::vector<std::uint8_t> Plain;
+            if (Read.Failure.Failed() || Codec.OpenPayload(Encoded, Plain) != *ChunkLength)
+            {
+                co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+            }
+            Echo.append(reinterpret_cast<const char *>(Plain.data()), Plain.size());
+        }
+        if (std::string_view(Echo) != Expected)
+        {
+            co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+        }
+        co_return Echo;
+    }
+
+    [[nodiscard]] auto WaitForSs2022PeerClose(const SharedTransmission &Client)
+        -> Net::awaitable<std::expected<void, Fault::Failure>>
+    {
+        using boost::asio::experimental::awaitable_operators::operator||;
+        std::array<std::byte, 1> Tail{};
+        Net::steady_timer Watchdog(Client->Executor());
+        Watchdog.expires_after(std::chrono::seconds(5));
+        auto Completed = co_await (Client->ReadSome(Tail) || Watchdog.async_wait(Net::use_awaitable));
+        if (Completed.index() == 1U)
+        {
+            (void)Client->Close();
+            co_return std::unexpected(Fault::Failure{Fault::Code::Timeout});
+        }
+        const auto Read = std::get<0>(Completed);
+        if (Read.Bytes != 0U || Read.Failure.Code != Fault::Code::Eof)
+        {
+            co_return std::unexpected(Fault::Failure{Fault::Code::ProtocolError});
+        }
+        co_return std::expected<void, Fault::Failure>{};
+    }
+
+    struct Ss2022PipelinedOutcome final
+    {
+        Fault::Failure Failure{};
+        std::string Echo;
+        bool Closed{false};
+    };
+
+    /** @brief 单次写入握手和 nonce=2 record，并消费 recognition 预读后的真实回放。 */
+    auto DriveSs2022PipelinedScenario(const SharedTransmission& Client, Ss2022PipelinedOutcome& Output,
+        Ss2022PipelinedOptions Options) -> Net::awaitable<void>
+    {
+        const auto Wire = MakePipelinedSs2022Request(PipelinedSs2022Payload, Options);
+        auto Write = co_await Client->WriteExact(std::as_bytes(std::span(Wire)));
+        if (Write.Failure.Failed() || Write.Bytes != Wire.size())
+        {
+            Output.Failure =
+                Write.Failure.Failed() ? Write.Failure : Fault::Failure{Fault::Code::ProtocolError};
+            co_return;
+        }
+        const auto HalfClose = co_await Client->WriteShutdown();
+        if (!HalfClose)
+        {
+            Output.Failure = HalfClose.error();
+            co_return;
+        }
+
+        auto Echo = co_await ReadSs2022Echo(Client, PipelinedSs2022Payload);
+        if (!Echo)
+        {
+            Output.Failure = Echo.error();
+            co_return;
+        }
+        Output.Echo = std::move(*Echo);
+        const auto Closed = co_await WaitForSs2022PeerClose(Client);
+        if (!Closed)
+        {
+            Output.Failure = Closed.error();
+            co_return;
+        }
+        Output.Closed = true;
+    }
+
+    struct Ss2022PipelinedScenario final
+    {
+        Runtime::TcpListener& Listener;
+        Tcp::acceptor& EchoAcceptor;
+        std::shared_ptr<ss2022_chain_state> State;
+        Ss2022PipelinedOutcome& Output;
+        Ss2022PipelinedOptions Options;
+    };
+
+    /** @brief 经 configured recognition 跑真实 TCP SS2022 合包握手、record 和关闭。 */
+    auto RunSs2022PipelinedScenario(Ss2022PipelinedScenario Scenario) -> Net::awaitable<void>
+    {
+        const auto StartResult =
+            co_await Scenario.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        if (StartResult != Fault::Code::Success)
+        {
+            Scenario.Output.Failure = {StartResult};
+            co_return;
+        }
+        const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
+        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        auto Client = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
+        if (Client)
+        {
+            co_await DriveSs2022PipelinedScenario(*Client, Scenario.Output, Scenario.Options);
+            const auto LocalClose = (*Client)->Close();
+            if (!LocalClose && Scenario.Output.Failure.Succeeded())
+            {
+                Scenario.Output.Failure = LocalClose.error();
+            }
+        }
+        else
+        {
+            Scenario.Output.Failure = Client.error();
+        }
+        const auto Shutdown = co_await Scenario.Listener.Shutdown();
+        if (!Shutdown && Scenario.Output.Failure.Succeeded())
+        {
+            Scenario.Output.Failure = Shutdown.error();
+        }
         boost::system::error_code CloseError;
         Scenario.EchoAcceptor.close(CloseError);
     }
@@ -396,6 +682,44 @@ namespace
         EXPECT_EQ(recorder->LastEvent.Account, Prism::AccountId{1});
         EXPECT_GT(recorder->Up, 0u);
         EXPECT_GT(recorder->Down, 0u);
+    }
+
+    TEST(TcpListener, SS2022ConfiguredRecognitionReplaysCoalescedRecord)
+    {
+        for (const auto Padding : {std::uint16_t{1}, std::uint16_t{16U * 1024U}})
+        {
+            for (const auto IncludeEmpty : {false, true})
+            {
+                SCOPED_TRACE(Padding);
+                SCOPED_TRACE(IncludeEmpty);
+                Net::io_context ioc;
+                Tcp::acceptor echo_acceptor(ioc, Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+                const auto echo_port = echo_acceptor.local_endpoint().port();
+                auto State =
+                    std::make_shared<ss2022_chain_state>(ss2022_chain_state{ioc.get_executor(), echo_port});
+                Net::co_spawn(ioc.get_executor(), Prism::Testing::AcceptEchoLoop(echo_acceptor),
+                    [](const std::exception_ptr&) {});
+                Runtime::TcpListener listener(Runtime::TcpListener::Options{.Executor = ioc.get_executor(),
+                    .Factory =
+                        [State](Prism::Runtime::SessionAdmission)
+                    {
+                        return MakeSs2022Session(
+                            Ss2022SessionRequest{State, Shadowsocks2022::ServerConfig{E2ePsk}, {}, true});
+                    },
+                    .Publication =
+                        Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{4})});
+                Ss2022PipelinedOutcome Outcome;
+                RunCoro(ioc,
+                    RunSs2022PipelinedScenario(Ss2022PipelinedScenario{listener, echo_acceptor, State,
+                        Outcome, {Padding, IncludeEmpty}}));
+
+                EXPECT_TRUE(Outcome.Failure.Succeeded());
+                EXPECT_EQ(Outcome.Echo, std::string(PipelinedSs2022Payload));
+                EXPECT_TRUE(Outcome.Closed);
+                EXPECT_EQ(State->RequestedHost, "recognition.example");
+                EXPECT_EQ(State->RequestedPort, "443");
+            }
+        }
     }
 
 } // namespace

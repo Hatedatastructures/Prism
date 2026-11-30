@@ -10,11 +10,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OperationsCommandAuth.ps1')
+. (Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
 $script:EvidencePath = $null
 $script:OutputRoot = $null
 $script:RunId = $null
 $script:OwnedGoClients = [System.Collections.Generic.List[object]]::new()
 $script:PendingReceiveTask = $null
+$AllocatedPorts = @()
 
 function Write-Evidence([string]$Message) {
     [Console]::WriteLine($Message)
@@ -29,29 +31,6 @@ function Quote-ProcessArgument([string]$Value) {
         return $Value
     }
     return '"' + $Value.Replace('"', '\"') + '"'
-}
-
-function Get-FreeTcpPort {
-    $Listener = [System.Net.Sockets.TcpListener]::new(
-        [System.Net.IPAddress]::Loopback, 0)
-    try {
-        $Listener.Start()
-        return [int]$Listener.LocalEndpoint.Port
-    }
-    finally {
-        $Listener.Stop()
-    }
-}
-
-function Get-FreeUdpPort {
-    $Endpoint = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0)
-    $Socket = [System.Net.Sockets.UdpClient]::new($Endpoint)
-    try {
-        return [int]$Socket.Client.LocalEndPoint.Port
-    }
-    finally {
-        $Socket.Dispose()
-    }
 }
 
 function New-PrismConfiguration($Request) {
@@ -300,7 +279,7 @@ function Assert-TuicClientEvidence($Mode, [string]$Output) {
     $Patterns = switch ($Mode) {
         'tcp' { @('(?m)^PAYLOAD tcp_stream=\d+ bytes=\d+ SHA256=[0-9a-f]{64} FIN_SENT=true PEER_EOF=true FIN_OWNER=GO_CLIENT_STREAM\r?$') }
         'concurrent-bidi' { @('(?m)^PAYLOAD tcp_stream=\d+ bytes=\d+ SHA256=[0-9a-f]{64} FIN_SENT=true PEER_EOF=true FIN_OWNER=GO_CLIENT_STREAM\r?$') }
-        'bad-auth' { @('(?m)^BAD_AUTH_CLOSE=.*payload_read=0 egress=none\r?$', '(?m)^PASS: bad credential silent timeout / no egress; target_payload_bytes=0 TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT_QUIC\r?$') }
+        'bad-auth' { @('(?m)^BAD_AUTH_CLOSE=(silent_timeout|remote_cancel_0) payload_read=0 egress=none\r?$', '(?m)^PASS: bad credential rejected / no egress; rejection=(silent_timeout|remote_cancel_0) target_payload_bytes=0 TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT_QUIC\r?$') }
         'udp-only' { @('(?m)^PAYLOAD udp_only packets=1 bytes=\d+ SHA256=[0-9a-f]{64} TARGET_PACKETS=1 TARGET_BYTES=\d+ TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT_QUIC\r?$') }
         'auth-close' { @('(?m)^AUTH_CLOSE_EGRESS=0 TARGET_BYTES=0 TARGET_SHA256=[0-9a-f]{64} CLOSE_OWNER=GO_CLIENT_QUIC\r?$') }
         'udp-pending' { @('(?m)^PENDING_UDP_SENT target=.* bytes=\d+ SHA256=[0-9a-f]{64}\r?$') }
@@ -332,7 +311,6 @@ function Assert-TuicClientEvidence($Mode, [string]$Output) {
 }
 
 function Invoke-TuicMode($Request) {
-    $Request.LocalPort = Get-FreeUdpPort
     $Label = 'round-{0:D2}-{1}-{2}' -f $Request.Round, $Request.Phase, $Request.Mode
     $Request.StdoutPath = Join-Path $Request.WorkingDirectory "$Label.stdout.log"
     $Request.StderrPath = Join-Path $Request.WorkingDirectory "$Label.stderr.log"
@@ -395,7 +373,7 @@ function Request-ApplicationDrain($Request) {
         Write-Evidence "APP_DRAIN_REFUSED pid=$($Request.Process.Process.Id) reason=process_path_mismatch"
         return $false
     }
-    $Uri = "http://127.0.0.1:$($Request.OperationsPort)/Operations/Drain?worker=0&stop_accepting=true&force=false"
+    $Uri = "http://127.0.0.1:$($Request.OperationsPort)/Operations/Drain?worker=0&force=false"
     try {
         $Headers = Get-OperationsCommandHeaders -Port $Request.OperationsPort
         $Response = Invoke-RestMethod -Method Post -Uri $Uri -Headers $Headers -TimeoutSec 5
@@ -494,10 +472,10 @@ try {
     $script:EvidencePath = Join-Path $RunDirectory 'evidence.txt'
     [System.IO.File]::WriteAllText($script:EvidencePath, '')
 
-    $TcpPort = Get-FreeTcpPort
-    do { $OperationsPort = Get-FreeTcpPort } while ($OperationsPort -eq $TcpPort)
-    $QuicPort = Get-FreeUdpPort
-    do { $ClientUdpPort = Get-FreeUdpPort } while ($ClientUdpPort -eq $QuicPort)
+    $TcpPort = Get-FreeInteropPort
+    $OperationsPort = Get-FreeInteropPort
+    $QuicPort = Get-FreeInteropPort
+    $AllocatedPorts = @($TcpPort, $OperationsPort, $QuicPort)
     $Uuid = '123e4567-e89b-12d3-a456-426614174000'
     $Credential = 'tuic_password'
     $AccountCredential = 'interop-unused-tcp-credential'
@@ -517,7 +495,7 @@ try {
 
     $GoSource = Join-Path $RepoRoot 'Test\Prism\Integration\Go\tuic\main.go'
     $GoModule = Join-Path $RepoRoot 'Test\Prism\Integration\Go\go.mod'
-    $StandaloneHarness = Join-Path $RepoRoot 'Test\Prism\Integration\Tuic.cpp'
+    $StandaloneHarness = Join-Path $RepoRoot 'Test\Prism\Integration\Interop\Tuic.cpp'
     $ExeHash = (Get-FileHash -LiteralPath $PrismPath -Algorithm SHA256).Hash
     $ConfigHash = (Get-FileHash -LiteralPath $ConfigurationPath -Algorithm SHA256).Hash
     $GoHash = (Get-FileHash -LiteralPath $GoSource -Algorithm SHA256).Hash
@@ -535,7 +513,7 @@ try {
     Write-Evidence "PRISM_EXE_SHA256=$ExeHash"
     Write-Evidence "TUIC_GO_CLIENT_SHA256=$GoBinaryHash"
     Write-Evidence "CONTINUOUS_ROUNDS=$Rounds MODES_PER_ROUND=7 DIAL_ATTEMPTS_PER_CLIENT=1 RETRY=0"
-    Write-Evidence "ALLOCATED_TCP_PORT=$TcpPort QUIC_UDP_PORT=$QuicPort CLIENT_UDP_PORT=$ClientUdpPort OPERATIONS_PORT=$OperationsPort"
+    Write-Evidence "ALLOCATED_TCP_PORT=$TcpPort QUIC_UDP_PORT=$QuicPort CLIENT_UDP_PORT=per-mode-lease OPERATIONS_PORT=$OperationsPort"
 
     $AppRequest = Start-ManagedProcess ([pscustomobject]@{
         Executable = $PrismPath
@@ -567,7 +545,7 @@ try {
         Server = "127.0.0.1:$QuicPort"
         ServerName = 'tuic'
         Uuid = $Uuid
-        LocalPort = $ClientUdpPort
+        LocalPort = 0
         Mode = ''
         Round = 0
         Phase = ''
@@ -590,12 +568,13 @@ try {
         for ($ModeIndex = 0; $ModeIndex -lt $ModeOrder.Count; ++$ModeIndex) {
             $ClientRequest.Phase = $PhaseOrder[$ModeIndex]
             $ClientRequest.Mode = $ModeOrder[$ModeIndex]
+            $ModeLocalPort = Get-FreeInteropPort
             if ($ClientRequest.Mode -eq 'udp-pending') {
                 do {
                     $PendingSink = [System.Net.Sockets.UdpClient]::new(
                         [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Loopback, 0))
                     $PendingPort = [int]$PendingSink.Client.LocalEndPoint.Port
-                    if ($PendingPort -eq $ClientUdpPort -or $PendingPort -eq $QuicPort) {
+                    if ($PendingPort -eq $ModeLocalPort -or $PendingPort -eq $QuicPort) {
                         $PendingSink.Dispose()
                         $PendingSink = $null
                     }
@@ -603,7 +582,18 @@ try {
                 $ClientRequest.Target = "127.0.0.1:$PendingPort"
                 $ClientRequest.Sink = $PendingSink
             }
-            Invoke-TuicMode $ClientRequest
+            $ClientRequest.LocalPort = $ModeLocalPort
+            try {
+                Invoke-TuicMode $ClientRequest
+            }
+            finally {
+                try {
+                    Wait-InteropPortsReleased -Ports @($ModeLocalPort) -TimeoutSeconds 10
+                }
+                finally {
+                    Release-InteropPortLease -Port $ModeLocalPort
+                }
+            }
             if ($ClientRequest.Mode -eq 'udp-pending') {
                 $PendingSink.Dispose()
                 $PendingSink = $null
@@ -645,43 +635,50 @@ catch {
     throw
 }
 finally {
-    if ($AppRequest -and -not $AppRequest.Process.HasExited) {
-        try {
-            Write-Evidence 'FINALLY_DRAIN_REQUESTED=true'
-            [void](Request-ApplicationDrain ([pscustomobject]@{
-                Process = $AppRequest
-                OperationsPort = $OperationsPort
-            }))
-            [void]$AppRequest.Process.WaitForExit(20000)
+    try {
+        if ($AppRequest -and -not $AppRequest.Process.HasExited) {
+            try {
+                Write-Evidence 'FINALLY_DRAIN_REQUESTED=true'
+                [void](Request-ApplicationDrain ([pscustomobject]@{
+                    Process = $AppRequest
+                    OperationsPort = $OperationsPort
+                }))
+                [void]$AppRequest.Process.WaitForExit(20000)
+            }
+            catch {
+            }
         }
-        catch {
+        foreach ($Client in $script:OwnedGoClients) {
+            try { Stop-OwnedGoClient $Client } catch { }
+        }
+        if ($PendingSink) {
+            $PendingSink.Dispose()
+            if ($script:PendingReceiveTask -and -not $script:PendingReceiveTask.IsCompleted) {
+                try { $script:PendingReceiveTask.GetAwaiter().GetResult() | Out-Null } catch { }
+            }
+        }
+        if ($AppRequest -and -not $AppRequest.Process.HasExited) {
+            try {
+                [void](Request-ApplicationDrain ([pscustomobject]@{
+                    Process = $AppRequest
+                    OperationsPort = $OperationsPort
+                }))
+                [void]$AppRequest.Process.WaitForExit(15000)
+            }
+            catch {
+            }
+        }
+        if ($AppRequest -and -not $AppRequest.Process.HasExited) {
+            try { Stop-OwnedPrism $AppRequest } catch { }
+        }
+        if ($AppRequest -and $AppRequest.Process.HasExited) {
+            try { [void](Save-ProcessOutput $AppRequest) } catch { }
+        }
+        Retain-RunArtifacts
+    }
+    finally {
+        if ($AllocatedPorts.Count -gt 0) {
+            Complete-InteropPortCleanup -Ports $AllocatedPorts -TimeoutSeconds 10
         }
     }
-    foreach ($Client in $script:OwnedGoClients) {
-        try { Stop-OwnedGoClient $Client } catch { }
-    }
-    if ($PendingSink) {
-        $PendingSink.Dispose()
-        if ($script:PendingReceiveTask -and -not $script:PendingReceiveTask.IsCompleted) {
-            try { $script:PendingReceiveTask.GetAwaiter().GetResult() | Out-Null } catch { }
-        }
-    }
-    if ($AppRequest -and -not $AppRequest.Process.HasExited) {
-        try {
-            [void](Request-ApplicationDrain ([pscustomobject]@{
-                Process = $AppRequest
-                OperationsPort = $OperationsPort
-            }))
-            [void]$AppRequest.Process.WaitForExit(15000)
-        }
-        catch {
-        }
-    }
-    if ($AppRequest -and -not $AppRequest.Process.HasExited) {
-        try { Stop-OwnedPrism $AppRequest } catch { }
-    }
-    if ($AppRequest -and $AppRequest.Process.HasExited) {
-        try { [void](Save-ProcessOutput $AppRequest) } catch { }
-    }
-    Retain-RunArtifacts
 }

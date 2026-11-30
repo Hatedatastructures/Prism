@@ -4,9 +4,23 @@ target_link_libraries(Shadowsocks2022BeastTest PRIVATE PrismFoundation PrismProt
 if(PRISM_ENABLE_BENCHMARK)
     AddPrismTest(Performance/ClientServerPerf.cpp Ss2022ClientServerPerf)
     target_link_libraries(Ss2022ClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolShadowsocks2022)
+    AddPrismTest(Performance/UdpReplyStagingProbe.cpp Ss2022UdpReplyStagingProbe)
+    target_sources(Ss2022UdpReplyStagingProbe PRIVATE
+        ../Mux/Performance/PerfAllocation.cpp
+        ../Mux/Performance/PerfAllocation.hpp)
+    target_link_libraries(Ss2022UdpReplyStagingProbe PRIVATE
+        PrismFoundation
+        PrismProtocolShadowsocks2022)
+    AddPrismTest(Performance/PeerKeyProbe.cpp Ss2022PeerKeyProbe)
+    target_sources(Ss2022PeerKeyProbe PRIVATE
+        ../Mux/Performance/PerfAllocation.cpp
+        ../Mux/Performance/PerfAllocation.hpp)
+    target_link_libraries(Ss2022PeerKeyProbe PRIVATE
+        PrismFoundation
+        PrismProtocolShadowsocks2022)
 endif()
 AddPrismTest(Codec/Ss2022CodecDeep.cpp)
-target_sources(Ss2022CodecDeep PRIVATE Codec/AddressDeep.cpp)
+target_sources(Ss2022CodecDeep PRIVATE Codec/AddressDeep.cpp Codec/ChunkReuseTest.cpp)
 target_link_libraries(Ss2022CodecDeep PRIVATE PrismFoundation PrismTransport PrismProtocolShadowsocks2022)
 AddPrismTest(Connection/Ss2022ConnErrorMatrix.cpp)
 target_link_libraries(Ss2022ConnErrorMatrix PRIVATE
@@ -22,6 +36,12 @@ target_link_libraries(Ss2022ConnErrorMatrix PRIVATE
     PrismProtocolShadowsocks2022)
 AddPrismTest(Connection/TerminalReadTest.cpp Ss2022ConnTerminalReadTest)
 target_link_libraries(Ss2022ConnTerminalReadTest PRIVATE
+    PrismFoundation
+    PrismIoContracts
+    PrismTransport
+    PrismProtocolShadowsocks2022)
+AddPrismTest(Connection/T164ReceiveWindowCapacityTest.cpp Ss2022ReceiveWindowCapacityTest)
+target_link_libraries(Ss2022ReceiveWindowCapacityTest PRIVATE
     PrismFoundation
     PrismIoContracts
     PrismTransport

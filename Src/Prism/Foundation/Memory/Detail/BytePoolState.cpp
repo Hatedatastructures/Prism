@@ -20,12 +20,11 @@ namespace Prism::Memory::Detail
     }
 
     BytePoolState::BytePoolState(const BytePoolOptions Options)
-        : Options_(ColdValidate(Options)), WordCount_(CountWords(Options_.BlockCount)),
-          ChunkCount_(
+        : Options_(ColdValidate(Options)), WordCount_(CountWords(Options_.BlockCount)), ChunkCount_(
               GrowthChunkCount(Options_.BlockCount, Options_.InitialBlockCount, Options_.GrowthBlockCount)),
           Chunks_(std::make_unique<std::atomic<std::byte*>[]>(ChunkCount_)),
-          Occupied_(std::make_unique<std::atomic<std::uint64_t>[]>(WordCount_)),
-          CompactGroups_(std::make_unique<std::atomic<std::uint64_t>[]>(Options_.BlockCount)),
+          Blocks_(std::make_unique<std::atomic<std::uint64_t>[]>(Options_.BlockCount)),
+          WholeClaims_(std::make_unique<std::atomic<std::uint64_t>[]>(WordCount_)),
           LastUseTicks_(std::make_unique<std::atomic<std::uint64_t>[]>(ChunkCount_))
     {
         for (std::size_t Chunk = 0; Chunk < ChunkCount_; ++Chunk)
@@ -33,12 +32,10 @@ namespace Prism::Memory::Detail
             Chunks_[Chunk].store(nullptr, std::memory_order_relaxed);
             LastUseTicks_[Chunk].store(0, std::memory_order_relaxed);
         }
-        for (std::size_t Word = 0; Word < WordCount_; ++Word)
-        {
-            Occupied_[Word].store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_relaxed);
-        }
         for (std::size_t Index = 0; Index < Options_.BlockCount; ++Index)
-            CompactGroups_[Index].store(NoCompactGroup, std::memory_order_relaxed);
+            Blocks_[Index].store(Unavailable, std::memory_order_relaxed);
+        for (std::size_t Word = 0; Word < WordCount_; ++Word)
+            WholeClaims_[Word].store(0, std::memory_order_relaxed);
     }
 
     BytePoolState::~BytePoolState() noexcept
@@ -47,6 +44,12 @@ namespace Prism::Memory::Detail
         {
             delete[] Chunks_[Chunk].load(std::memory_order_relaxed);
         }
+    }
+
+    auto BytePoolState::NextBlockState(const std::uint64_t Observed, const std::uint64_t State) noexcept
+        -> std::uint64_t
+    {
+        return ((Observed & ~StateMask) + GenerationStep) | State;
     }
 
     auto BytePoolState::TryReserve() noexcept -> std::optional<std::size_t>
@@ -80,14 +83,13 @@ namespace Prism::Memory::Detail
         }
         const auto SlotSize = Options_.BlockSize / CompactSlots;
         const auto Slots = 1 + (Size - 1) / SlotSize;
+        const auto Epoch = MutationEpoch_.load(std::memory_order_acquire);
         if (const auto Existing = TryReserveCompactCommitted(Slots)) return Existing;
-        if (const auto Index = TryReserve())
-        {
-            const auto Mask = (std::uint64_t{1} << Slots) - 1;
-            CompactGroups_[*Index].store(Mask, std::memory_order_release);
-            return CompactReservation{*Index, 0, Slots * SlotSize, Mask};
-        }
-        return TryReserveCompactCommitted(Slots);
+        const auto Allocated = AllocatedBlocks_.load(std::memory_order_acquire);
+        const auto CurrentEpoch = MutationEpoch_.load(std::memory_order_acquire);
+        if (Allocated >= Options_.BlockCount && Epoch == CurrentEpoch && (Epoch & 1U) == 0)
+            return TryReserveCompactCommitted(Slots);
+        return GrowAndReserveCompact(Slots);
     }
 
     auto BytePoolState::TryReserveCompactCommitted(const std::size_t Slots) noexcept
@@ -95,27 +97,36 @@ namespace Prism::Memory::Detail
     {
         const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
         if (Committed == 0) return std::nullopt;
-        const auto Start = static_cast<std::size_t>(CompactHint_.fetch_add(1, std::memory_order_relaxed) % Committed);
+        const auto Start = CompactHint_.load(std::memory_order_relaxed) % Committed;
         const auto Pattern = (std::uint64_t{1} << Slots) - 1;
         const auto SlotSize = Options_.BlockSize / CompactSlots;
-        for (std::size_t Visited = 0; Visited < Committed; ++Visited)
+        for (std::size_t Pass = 0; Pass < 2; ++Pass)
         {
-            const auto Index = (Start + Visited) % Committed;
-            auto Observed = CompactGroups_[Index].load(std::memory_order_acquire);
-            while (Observed != NoCompactGroup)
+            auto Index = Start;
+            for (std::size_t Visited = 0; Visited < Committed; ++Visited)
             {
-                bool Contended = false;
-                for (std::size_t Offset = 0; Offset + Slots <= CompactSlots; ++Offset)
+                auto Observed = Blocks_[Index].load(std::memory_order_acquire);
+                while ((Observed & KindMask) == (Pass == 0 ? Compact : Free))
                 {
+                    const auto Used = Observed & SlotMask;
+                    auto Candidates = ~Used & SlotMask;
+                    for (std::size_t Required = 1; Required < Slots && Candidates != 0; ++Required)
+                    {
+                        Candidates &= Candidates >> 1U;
+                    }
+                    if (Candidates == 0) break;
+                    const auto Offset = static_cast<std::size_t>(std::countr_zero(Candidates));
                     const auto Mask = Pattern << Offset;
-                    if ((Observed & Mask) != 0) continue;
-                    if (CompactGroups_[Index].compare_exchange_strong(Observed, Observed | Mask,
+                    const auto Desired = NextBlockState(Observed, Compact | Used | Mask);
+                    if (Blocks_[Index].compare_exchange_strong(Observed, Desired,
                             std::memory_order_acq_rel, std::memory_order_acquire))
+                    {
+                        if (Pass != 0) RecordAdmission(Index);
+                        CompactHint_.store(Index, std::memory_order_relaxed);
                         return CompactReservation{Index, Offset * SlotSize, Slots * SlotSize, Mask};
-                    Contended = true;
-                    break;
+                    }
                 }
-                if (!Contended) break;
+                if (++Index == Committed) Index = 0;
             }
         }
         return std::nullopt;
@@ -134,20 +145,48 @@ namespace Prism::Memory::Detail
         {
             if (const auto Index = TryReserveWord(Word, Committed))
             {
-                LastUseTicks_[ChunkIndexForBlock(*Index)].store(
-                    MaintenanceTick_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                const auto Current = ActiveBlocks_.fetch_add(1, std::memory_order_relaxed) + 1;
-                AllocationCount_.fetch_add(1, std::memory_order_relaxed);
-                RecordPeak(Current);
+                RecordAdmission(*Index);
                 return Index;
             }
-            ++Word;
-            if (Word == CommittedWords)
-            {
-                Word = 0;
-            }
+            Word = (Word + 1) % CommittedWords;
         }
         return std::nullopt;
+    }
+
+    auto BytePoolState::TryReserveWord(const std::size_t Word, const std::size_t Committed) noexcept
+        -> std::optional<std::size_t>
+    {
+        auto Candidates = CommittedMask(Word, Committed);
+        while (Candidates != 0)
+        {
+            const auto Claims = WholeClaims_[Word].load(std::memory_order_acquire);
+            const auto Available = Candidates & ~Claims;
+            if (Available == 0) return std::nullopt;
+            const auto Bit = static_cast<std::size_t>(std::countr_zero(Available));
+            const auto Mask = std::uint64_t{1} << Bit;
+            Candidates &= ~Mask;
+            if ((WholeClaims_[Word].fetch_or(Mask, std::memory_order_acq_rel) & Mask) != 0)
+                continue;
+            const auto Index = Word * WordBits + Bit;
+            auto Observed = Blocks_[Index].load(std::memory_order_acquire);
+            while ((Observed & KindMask) == Free)
+            {
+                if (Blocks_[Index].compare_exchange_strong(Observed, NextBlockState(Observed, Whole),
+                        std::memory_order_acq_rel, std::memory_order_acquire))
+                    return Index;
+            }
+            WholeClaims_[Word].fetch_and(~Mask, std::memory_order_release);
+        }
+        return std::nullopt;
+    }
+
+    auto BytePoolState::RecordAdmission(const std::size_t Index) noexcept -> void
+    {
+        LastUseTicks_[ChunkIndexForBlock(Index)].store(
+            MaintenanceTick_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        const auto Current = ActiveBlocks_.fetch_add(1, std::memory_order_relaxed) + 1;
+        AllocationCount_.fetch_add(1, std::memory_order_relaxed);
+        RecordPeak(Current);
     }
 
     auto BytePoolState::GrowAndReserve() noexcept -> std::optional<std::size_t>
@@ -168,22 +207,8 @@ namespace Prism::Memory::Detail
                     Epoch.fetch_add(1, std::memory_order_release);
                 }
             } Guard{MutationEpoch_};
-            for (std::size_t Chunk = 0; Chunk < ChunkCount_; ++Chunk)
+            while (CommitNextChunk())
             {
-                if (Chunks_[Chunk].load(std::memory_order_acquire))
-                    continue;
-                const auto Range = RangeForChunk(Chunk);
-                const auto BlocksToAdd = Range.End - Range.Begin;
-                auto Storage = std::make_unique<std::byte[]>(BlocksToAdd * Options_.BlockSize);
-                Chunks_[Chunk].store(Storage.get(), std::memory_order_release);
-                (void)Storage.release();
-                ClearRange(Range);
-                const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
-                CommittedBlocks_.store((std::max)(Committed, Range.End), std::memory_order_release);
-                const auto Allocated =
-                    AllocatedBlocks_.fetch_add(BlocksToAdd, std::memory_order_acq_rel) + BlocksToAdd;
-                GrowthCount_.fetch_add(1, std::memory_order_relaxed);
-                RecordPeakCapacity(Allocated);
                 if (const auto Index = TryReserveCommitted())
                 {
                     return Index;
@@ -197,27 +222,83 @@ namespace Prism::Memory::Detail
         }
     }
 
+    auto BytePoolState::GrowAndReserveCompact(const std::size_t Slots) noexcept
+        -> std::optional<CompactReservation>
+    {
+        try
+        {
+            const std::lock_guard Lock(Growth_);
+            if (const auto Existing = TryReserveCompactCommitted(Slots)) return Existing;
+            MutationEpoch_.fetch_add(1, std::memory_order_acq_rel);
+            struct MutationGuard final
+            {
+                std::atomic<std::uint64_t>& Epoch;
+                ~MutationGuard() { Epoch.fetch_add(1, std::memory_order_release); }
+            } Guard{MutationEpoch_};
+            while (CommitNextChunk())
+            {
+                if (const auto Existing = TryReserveCompactCommitted(Slots)) return Existing;
+            }
+            return TryReserveCompactCommitted(Slots);
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+    }
+
+    auto BytePoolState::CommitNextChunk() -> bool
+    {
+        for (std::size_t Chunk = 0; Chunk < ChunkCount_; ++Chunk)
+        {
+            if (Chunks_[Chunk].load(std::memory_order_acquire)) continue;
+            const auto Range = RangeForChunk(Chunk);
+            const auto BlocksToAdd = Range.End - Range.Begin;
+            auto Storage = std::make_unique_for_overwrite<std::byte[]>(BlocksToAdd * Options_.BlockSize);
+            Chunks_[Chunk].store(Storage.get(), std::memory_order_release);
+            (void)Storage.release();
+            ClearRange(Range);
+            const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
+            CommittedBlocks_.store((std::max)(Committed, Range.End), std::memory_order_release);
+            const auto Allocated = AllocatedBlocks_.fetch_add(BlocksToAdd, std::memory_order_acq_rel) +
+                BlocksToAdd;
+            GrowthCount_.fetch_add(1, std::memory_order_relaxed);
+            RecordPeakCapacity(Allocated);
+            return true;
+        }
+        return false;
+    }
+
     auto BytePoolState::Release(const std::size_t Index) noexcept -> void
     {
         LastUseTicks_[ChunkIndexForBlock(Index)].store(MaintenanceTick_.load(std::memory_order_relaxed),
             std::memory_order_relaxed);
         ActiveBlocks_.fetch_sub(1, std::memory_order_relaxed);
         ReleaseCount_.fetch_add(1, std::memory_order_relaxed);
+        const auto Observed = Blocks_[Index].load(std::memory_order_relaxed);
+        Blocks_[Index].store(NextBlockState(Observed, Free), std::memory_order_release);
         const auto Mask = std::uint64_t{1} << (Index % WordBits);
-        Occupied_[Index / WordBits].fetch_and(~Mask, std::memory_order_release);
+        WholeClaims_[Index / WordBits].fetch_and(~Mask, std::memory_order_release);
     }
 
     auto BytePoolState::ReleaseCompact(const std::size_t Index, const std::uint64_t Mask) noexcept -> void
     {
-        auto Observed = CompactGroups_[Index].load(std::memory_order_acquire);
+        auto Observed = Blocks_[Index].load(std::memory_order_acquire);
         for (;;)
         {
-            const auto Remaining = Observed & ~Mask;
-            const auto Desired = Remaining == 0 ? NoCompactGroup : Remaining;
-            if (CompactGroups_[Index].compare_exchange_weak(Observed, Desired,
+            const auto Remaining = (Observed & SlotMask) & ~Mask;
+            if (Remaining == 0)
+                LastUseTicks_[ChunkIndexForBlock(Index)].store(
+                    MaintenanceTick_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            const auto Desired = NextBlockState(Observed, Remaining == 0 ? Free : Compact | Remaining);
+            if (Blocks_[Index].compare_exchange_weak(Observed, Desired,
                     std::memory_order_acq_rel, std::memory_order_acquire))
             {
-                if (Remaining == 0) Release(Index);
+                if (Remaining == 0)
+                {
+                    ActiveBlocks_.fetch_sub(1, std::memory_order_relaxed);
+                    ReleaseCount_.fetch_add(1, std::memory_order_relaxed);
+                }
                 return;
             }
         }
@@ -270,7 +351,7 @@ namespace Prism::Memory::Detail
                     ClearRange(Range);
                     continue;
                 }
-                // 保留回收标记，阻止持有旧容量快照的线程预约已释放的块。
+                // 保留回收状态，阻止持有旧容量快照的线程预约已释放的块。
                 delete[] Chunks_[Chunk].exchange(nullptr, std::memory_order_acq_rel);
                 AllocatedBlocks_.fetch_sub(Range.End - Range.Begin, std::memory_order_acq_rel);
                 ReleasedBytes += Bytes;
@@ -291,27 +372,19 @@ namespace Prism::Memory::Detail
         }
     }
 
-    auto BytePoolState::RangeMask(const std::size_t Word, const ChunkRange Range) const noexcept
-        -> std::uint64_t
-    {
-        return CommittedMask(Word, Range.End) & ~CommittedMask(Word, Range.Begin);
-    }
-
     auto BytePoolState::ClaimRange(const ChunkRange Range) noexcept -> bool
     {
-        const auto LastWord = (Range.End - 1) / WordBits;
-        for (auto Word = Range.Begin / WordBits; Word <= LastWord; ++Word)
+        for (auto Index = Range.Begin; Index < Range.End; ++Index)
         {
-            const auto Mask = RangeMask(Word, Range);
-            auto Observed = Occupied_[Word].load(std::memory_order_acquire);
+            auto Observed = Blocks_[Index].load(std::memory_order_acquire);
             for (;;)
             {
-                if ((Observed & Mask) != 0)
+                if ((Observed & KindMask) != Free)
                 {
-                    ClearRange({Range.Begin, Word * WordBits});
+                    ClearRange({Range.Begin, Index});
                     return false;
                 }
-                if (Occupied_[Word].compare_exchange_weak(Observed, Observed | Mask,
+                if (Blocks_[Index].compare_exchange_weak(Observed, NextBlockState(Observed, Reclaiming),
                         std::memory_order_acq_rel, std::memory_order_acquire))
                     break;
             }
@@ -321,12 +394,10 @@ namespace Prism::Memory::Detail
 
     auto BytePoolState::ClearRange(const ChunkRange Range) noexcept -> void
     {
-        if (Range.Begin >= Range.End)
-            return;
-        const auto LastWord = (Range.End - 1) / WordBits;
-        for (auto Word = Range.Begin / WordBits; Word <= LastWord; ++Word)
+        for (auto Index = Range.Begin; Index < Range.End; ++Index)
         {
-            Occupied_[Word].fetch_and(~RangeMask(Word, Range), std::memory_order_release);
+            const auto Observed = Blocks_[Index].load(std::memory_order_relaxed);
+            Blocks_[Index].store(NextBlockState(Observed, Free), std::memory_order_release);
         }
     }
 
@@ -382,12 +453,17 @@ namespace Prism::Memory::Detail
 
     auto BytePoolState::CountWords(const std::size_t Blocks) noexcept -> std::size_t
     {
-        auto Count = Blocks / WordBits;
-        if (Blocks % WordBits != 0)
-        {
-            ++Count;
-        }
-        return Count;
+        return Blocks / WordBits + (Blocks % WordBits != 0 ? 1 : 0);
+    }
+
+    auto BytePoolState::CommittedMask(const std::size_t Word, const std::size_t Committed) const noexcept
+        -> std::uint64_t
+    {
+        const auto Start = Word * WordBits;
+        if (Start >= Committed) return 0;
+        const auto Bits = (std::min)(Committed - Start, WordBits);
+        if (Bits == WordBits) return (std::numeric_limits<std::uint64_t>::max)();
+        return (std::uint64_t{1} << Bits) - 1;
     }
 
     auto BytePoolState::GrowthChunkCount(const std::size_t BlockCount, const std::size_t InitialBlockCount,
@@ -399,44 +475,6 @@ namespace Prism::Memory::Detail
         }
         const auto Remaining = BlockCount - InitialBlockCount;
         return 1 + Remaining / GrowthBlockCount + (Remaining % GrowthBlockCount != 0 ? 1 : 0);
-    }
-
-    auto BytePoolState::CommittedMask(const std::size_t Word,
-        const std::size_t CommittedBlocks) const noexcept -> std::uint64_t
-    {
-        const auto Start = Word * WordBits;
-        if (Start >= CommittedBlocks)
-        {
-            return 0;
-        }
-        const auto Bits = (std::min)(CommittedBlocks - Start, WordBits);
-        if (Bits == WordBits)
-        {
-            return std::numeric_limits<std::uint64_t>::max();
-        }
-        return (std::uint64_t{1} << Bits) - 1;
-    }
-
-    auto BytePoolState::TryReserveWord(const std::size_t Word, const std::size_t CommittedBlocks) noexcept
-        -> std::optional<std::size_t>
-    {
-        auto Observed = Occupied_[Word].load(std::memory_order_acquire);
-        for (;;)
-        {
-            const auto Free = ~Observed & CommittedMask(Word, CommittedBlocks);
-            if (Free == 0)
-            {
-                return std::nullopt;
-            }
-            const auto Bit = static_cast<std::size_t>(std::countr_zero(Free));
-            const auto Desired = Observed | (std::uint64_t{1} << Bit);
-            if (Occupied_[Word].compare_exchange_strong(Observed, Desired, std::memory_order_acquire,
-                    std::memory_order_acquire))
-            {
-                return Word * WordBits + Bit;
-            }
-        }
-        return std::nullopt;
     }
 
     auto BytePoolState::ChunkForBlock(const std::size_t Index) noexcept -> std::byte*
@@ -473,25 +511,25 @@ namespace Prism::Memory::Detail
         Normalized.InitialBlockCount = (std::min)(Options.InitialBlockCount, Options.BlockCount);
         Normalized.GrowthBlockCount = (std::min)(Options.GrowthBlockCount, Options.BlockCount);
         constexpr auto Limit = std::numeric_limits<std::size_t>::max();
-        const auto WordCount = CountWords(Normalized.BlockCount);
         const auto ChunkCount = GrowthChunkCount(Normalized.BlockCount, Normalized.InitialBlockCount,
             Normalized.GrowthBlockCount);
+        const auto WordCount = CountWords(Normalized.BlockCount);
         if (Normalized.BlockCount > Limit / Normalized.BlockSize ||
-            WordCount > Limit / sizeof(std::atomic<std::uint64_t>) ||
             Normalized.BlockCount > Limit / sizeof(std::atomic<std::uint64_t>) ||
+            WordCount > Limit / sizeof(std::atomic<std::uint64_t>) ||
             ChunkCount > Limit / sizeof(std::atomic<std::byte*>) ||
             ChunkCount > Limit / sizeof(std::atomic<std::uint64_t>))
         {
             throw BytePoolError(Fault::Code::OversizedMsg);
         }
         const auto StorageBytes = Normalized.BlockCount * Normalized.BlockSize;
+        const auto StateBytes = Normalized.BlockCount * sizeof(std::atomic<std::uint64_t>);
         const auto MarkerBytes = WordCount * sizeof(std::atomic<std::uint64_t>);
-        const auto CompactBytes = Normalized.BlockCount * sizeof(std::atomic<std::uint64_t>);
         const auto ChunkBytes = ChunkCount * sizeof(std::atomic<std::byte*>);
         const auto LastUseBytes = ChunkCount * sizeof(std::atomic<std::uint64_t>);
-        if (MarkerBytes > Limit - ChunkBytes || LastUseBytes > Limit - MarkerBytes - ChunkBytes ||
-            CompactBytes > Limit - MarkerBytes - ChunkBytes - LastUseBytes ||
-            StorageBytes > Limit - MarkerBytes - ChunkBytes - LastUseBytes - CompactBytes)
+        if (StateBytes > Limit - ChunkBytes || MarkerBytes > Limit - StateBytes - ChunkBytes ||
+            LastUseBytes > Limit - StateBytes - ChunkBytes - MarkerBytes ||
+            StorageBytes > Limit - StateBytes - ChunkBytes - MarkerBytes - LastUseBytes)
         {
             throw BytePoolError(Fault::Code::OversizedMsg);
         }

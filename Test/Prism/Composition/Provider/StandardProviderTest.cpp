@@ -2,7 +2,7 @@
 #include <gtest/gtest.h>
 #include <utility>
 #include "CatalogFixture.hpp"
-#include <Prism/Net/Datagram/Egress.hpp>
+#include <Prism/Net/Datagram/Association.hpp>
 #include <Prism/Net/Dns/Config.hpp>
 #include <Prism/Net/Dns/Resolver.hpp>
 #include <Prism/Composition/Provider/Credential/Preparation.hpp>
@@ -68,6 +68,7 @@ namespace
         auto Auth=Fixture.Input().Instances[0].Authentication;
         Prepared=Prism::Shadowsocks2022::Prepare(Input,{Fixture.Io.get_executor(),Auth,{}, {}, {}});
         ASSERT_FALSE(Prepared);EXPECT_EQ(Prepared.error().Code,E::MissingResolver);
+        EXPECT_EQ(Prepared.error().Path,"Datagrams.Associations");
     }
     TEST(StandardProvider, RejectsEqualNumericEpochWithDifferentGenerationOwner)
     {
@@ -104,7 +105,7 @@ namespace
         Prism::Shadowsocks2022::BindingServices Services{
             .Executor=Fixture.Io.get_executor(),
             .Authentication={Fixture.Pin,Directory->Credentials,Directory->Authenticator},
-            .Egress=std::make_shared<Prism::Network::DatagramEgress>(Resolver),
+            .Associations=std::make_shared<Prism::Network::DatagramAssociationFactory>(Resolver),
         };
         auto Prepared=Prism::Shadowsocks2022::Prepare(
             {"ss",Fixture.Pin,{.RawUdp=true}},std::move(Services));

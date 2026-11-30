@@ -17,6 +17,7 @@
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -202,8 +203,11 @@ namespace
         bool BindReplyReceived{false};
         bool UploadObserved{false};
         bool TargetReceived{false};
+        bool EchoReply{false};
+        bool ReplyReceived{false};
         bool ActivityRetired{false};
         std::shared_ptr<CanceledDrainReceipt> CanceledDrain;
+        std::shared_ptr<class UploadBarrierTrafficSink> Traffic;
     };
 
     class UploadBarrierTrafficSink final : public Prism::Foundation::TrafficSink
@@ -218,6 +222,12 @@ namespace
         {
             if (Event.Kind == Prism::Foundation::TrafficEventKind::Bytes && Event.Up != 0)
                 (void)Uploads_.try_send(boost::system::error_code{});
+            if (Event.Kind == Prism::Foundation::TrafficEventKind::Completed)
+            {
+                ++CompletedCalls;
+                Completed = Event;
+                RetirementVisible = Activity && Activity->IsRetired();
+            }
         }
 
         auto Retire(Prism::Foundation::TrafficRetirement)
@@ -231,9 +241,57 @@ namespace
             co_await Uploads_.async_receive(Net::use_awaitable);
         }
 
+        auto Pin(const std::shared_ptr<Prism::Contract::CarrierActivity>& Value) noexcept -> void
+        {
+            Activity = Value;
+        }
+
+        std::size_t CompletedCalls{0};
+        std::optional<Prism::Foundation::TrafficEvent> Completed;
+        bool RetirementVisible{false};
+
     private:
         Net::experimental::channel<void(boost::system::error_code)> Uploads_;
+        std::shared_ptr<Prism::Contract::CarrierActivity> Activity;
     };
+
+    auto SendUdpEcho(Udp::socket& Target, const Udp::endpoint& Peer, std::span<const std::uint8_t> Payload)
+        -> Net::awaitable<bool>
+    {
+        boost::system::error_code ErrorCode;
+        const auto Sent = co_await Target.async_send_to(Net::buffer(Payload.data(), Payload.size()), Peer,
+            Net::redirect_error(Net::use_awaitable, ErrorCode));
+        co_return !ErrorCode && Sent == Payload.size();
+    }
+
+    auto ReceiveUdpEcho(Udp::socket& Client, std::span<const std::uint8_t> Expected, std::uint16_t Port)
+        -> Net::awaitable<bool>
+    {
+        using boost::asio::experimental::awaitable_operators::operator||;
+        Net::steady_timer Watchdog(Client.get_executor());
+        Watchdog.expires_after(std::chrono::seconds(2));
+        std::array<std::uint8_t, 65535> Frame{};
+        Udp::endpoint Peer;
+        boost::system::error_code ErrorCode;
+        const auto Race = co_await (Client.async_receive_from(Net::buffer(Frame), Peer,
+                                        Net::redirect_error(Net::use_awaitable, ErrorCode)) ||
+            Watchdog.async_wait(Net::use_awaitable));
+        Watchdog.cancel();
+        const bool HasReceiveFailure = Race.index() != 0U || static_cast<bool>(ErrorCode);
+        if (HasReceiveFailure)
+            co_return false;
+
+        Socks5::Address Target;
+        std::span<const std::uint8_t> Payload;
+        const auto ParseError = Socks5::ParseUdpDatagram(
+            std::span<const std::uint8_t>(Frame.data(), std::get<0>(Race)), Target, Payload);
+        const bool IsExpectedFrame = ParseError == Error::None && Target.Port == Port;
+        if (!IsExpectedFrame)
+            co_return false;
+        const bool IsExpectedPayload =
+            Payload.size() == Expected.size() && std::equal(Payload.begin(), Payload.end(), Expected.begin());
+        co_return IsExpectedPayload;
+    }
 
     auto RunScenario(Net::io_context &Io, UdpAssocScenario &Scenario)
         -> Net::awaitable<void>
@@ -269,9 +327,11 @@ namespace
         Options.IdleTimeout = std::chrono::milliseconds::zero();
         auto Traffic = std::make_shared<UploadBarrierTrafficSink>(Io.get_executor());
         Options.Traffic = Traffic;
+        Scenario.Traffic = Traffic;
         auto Association = std::make_shared<Socks5::UdpAssoc>(
             Io.get_executor(), std::move(Connection), std::move(Options));
         const auto Activity = Association->Activity();
+        Traffic->Pin(Activity);
         auto Completion = std::make_shared<UdpAssocCompletion>(Io.get_executor());
         Net::co_spawn(Io, Association->Run(),
             [Completion](std::exception_ptr Exception, RunResult Result)
@@ -326,8 +386,15 @@ namespace
                 if (ReceiveRace.index() == 0)
                 {
                     const auto Size = std::get<0>(ReceiveRace);
-                    Scenario.TargetReceived = !ErrorCode && Size == Payload.size() &&
-                        Received[0] == Payload[0];
+                    Scenario.TargetReceived =
+                        !ErrorCode && Size == Payload.size() && Received[0] == Payload[0];
+                    if (Scenario.EchoReply && Scenario.TargetReceived)
+                    {
+                        const auto EchoPayload = std::span<const std::uint8_t>(Received.data(), Size);
+                        if (co_await SendUdpEcho(DropTarget, Peer, EchoPayload))
+                            Scenario.ReplyReceived =
+                                co_await ReceiveUdpEcho(ClientDatagrams, Payload, Target.port());
+                    }
                 }
             }
         }
@@ -381,6 +448,25 @@ namespace
         ExpectPhysicalRetirement(Scenario);
         ASSERT_FALSE(Scenario.RunResultValue);
         EXPECT_EQ(Scenario.RunResultValue.error().Code, Prism::Fault::Code::Canceled);
+        ASSERT_EQ(Scenario.Traffic->CompletedCalls, 1U);
+        ASSERT_TRUE(Scenario.Traffic->Completed);
+        EXPECT_EQ(Scenario.Traffic->Completed->Failure.Code, Prism::Fault::Code::Canceled);
+        EXPECT_TRUE(Scenario.Traffic->RetirementVisible);
+    }
+
+    TEST(Socks5UdpAssocRetirement, ForwardsUdpEchoReply)
+    {
+        Net::io_context Io;
+        UdpAssocScenario Scenario;
+        Scenario.EchoReply = true;
+        RunCoroutine(Io, RunScenario(Io, Scenario));
+        ExpectPhysicalRetirement(Scenario);
+        EXPECT_TRUE(Scenario.ReplyReceived);
+        ASSERT_FALSE(Scenario.RunResultValue);
+        EXPECT_EQ(Scenario.RunResultValue.error().Code, Prism::Fault::Code::Canceled);
+        ASSERT_TRUE(Scenario.Traffic->Completed);
+        EXPECT_EQ(Scenario.Traffic->Completed->Failure.Code, Prism::Fault::Code::Canceled);
+        EXPECT_TRUE(Scenario.Traffic->RetirementVisible);
     }
 
     TEST(Socks5UdpAssocRetirement, CloseWaitsForPhysicalRetirement)
@@ -391,6 +477,9 @@ namespace
         RunCoroutine(Io, RunScenario(Io, Scenario));
         ExpectPhysicalRetirement(Scenario);
         EXPECT_TRUE(Scenario.RunResultValue);
+        ASSERT_TRUE(Scenario.Traffic->Completed);
+        EXPECT_TRUE(Scenario.Traffic->Completed->Failure.Succeeded());
+        EXPECT_TRUE(Scenario.Traffic->RetirementVisible);
     }
 
     TEST(Socks5UdpAssocRetirement, AcceptsCanceledTcpDrainAfterPhysicalRetirement)
@@ -408,6 +497,10 @@ namespace
         ASSERT_FALSE(Scenario.RunResultValue);
         EXPECT_EQ(Scenario.RunResultValue.error().Code,
                   Prism::Fault::Code::Canceled);
+        ASSERT_TRUE(Scenario.Traffic->Completed);
+        EXPECT_EQ(Scenario.Traffic->Completed->Failure.Code,
+                  Prism::Fault::Code::Canceled);
+        EXPECT_TRUE(Scenario.Traffic->RetirementVisible);
     }
 
     constexpr auto ReplySize = std::size_t{10};

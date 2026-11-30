@@ -10,6 +10,7 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -51,6 +52,15 @@ namespace Prism::Http2
     inline constexpr std::uint16_t SettingsInitialWindowSize = 0x4;
     inline constexpr std::uint16_t SettingsMaxFrameSize = 0x5;
     inline constexpr std::uint16_t SettingsMaxHeaderListSize = 0x6;
+
+    /** @brief 大帧数据面广告的单帧载荷上限。 */
+    inline constexpr std::uint32_t WideDataFrameBytes = 65'536U;
+    /// 接收侧大窗口广告：对齐 mihomo（连接级 1 GiB）避免小窗口把稳态写序列化成逐帧往返。
+    inline constexpr std::uint32_t WideReceiveStreamWindow = 4U * 1024U * 1024U;
+    /** @brief 大帧/大窗口 SETTINGS 组合；TLS 承载的 h2 数据面统一广告。 */
+    inline constexpr std::array<SettingsEntry, 2> WideDataSettings{
+        SettingsEntry{SettingsMaxFrameSize, WideDataFrameBytes},
+        SettingsEntry{SettingsInitialWindowSize, WideReceiveStreamWindow}};
 
     /**
      * @brief 提交 DATA 的唯一结果。

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AssociationSupport.hpp"
+
 /**
  * @file AdmissionSupport.hpp
  * @brief TUIC admission 测试共享认证、传输和账户租约 fixture。
@@ -7,24 +9,21 @@
 #pragma once
 
 #include <Prism/Account/Account.hpp>
-#include <Prism/Protocols/Tuic/Admission.hpp>
 #include <Prism/Protocols/Common/IoBridge.hpp>
+#include <Prism/Protocols/Tuic/Admission.hpp>
 #include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
-#include <TestSupport/Prism/Quic/StreamActivity.hpp>
 
-#include <gtest/gtest.h>
-
-#include <boost/asio/co_spawn.hpp>
-#include <boost/system/system_error.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/experimental/channel_error.hpp>
 #include <boost/asio/io_context.hpp>
-#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/system/system_error.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -41,6 +40,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <TestSupport/Prism/Quic/StreamActivity.hpp>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -50,24 +51,18 @@ namespace
     namespace Net = boost::asio;
     using Gate = Net::experimental::channel<void(boost::system::error_code)>;
 
-    constexpr std::array<std::uint8_t, Prism::Tuic::UuidLen> TestUuid{
-        0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3,
-        0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00};
+    constexpr std::array<std::uint8_t, Prism::Tuic::UuidLen> TestUuid{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b,
+        0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00};
     constexpr std::string_view ExporterContext{"exporter-password"};
     constexpr std::string_view StaticPassword{"static-password"};
 
     class ScriptedTransmission final : public Prism::Transmission
     {
     public:
-        ScriptedTransmission(
-            Net::any_io_executor Executor,
-            std::vector<std::byte> Input = {},
+        ScriptedTransmission(Net::any_io_executor Executor, std::vector<std::byte> Input = {},
             bool WaitAtEnd = false)
-            : Prism::Transmission(Executor),
-              Executor_(std::move(Executor)),
-              Input_(std::move(Input)),
-              WaitAtEnd_(WaitAtEnd),
-              ReadCancelled_(Executor_, 1)
+            : Prism::Transmission(Executor), Executor_(std::move(Executor)), Input_(std::move(Input)),
+              WaitAtEnd_(WaitAtEnd), ReadCancelled_(Executor_, 1)
         {
         }
 
@@ -80,8 +75,7 @@ namespace
         {
             Prism::Protocols::StartPartialRead(
                 Prism::Protocols::PartialReadInput<ScriptedTransmission>{
-                    std::static_pointer_cast<ScriptedTransmission>(
-                        Prism::Transmission::shared_from_this()),
+                    std::static_pointer_cast<ScriptedTransmission>(Prism::Transmission::shared_from_this()),
                     Buffer, Executor_},
                 std::move(Handler));
         }
@@ -90,8 +84,7 @@ namespace
         {
             Prism::Protocols::StartPartialWrite(
                 Prism::Protocols::PartialWriteInput<ScriptedTransmission>{
-                    std::static_pointer_cast<ScriptedTransmission>(
-                        Prism::Transmission::shared_from_this()),
+                    std::static_pointer_cast<ScriptedTransmission>(Prism::Transmission::shared_from_this()),
                     Buffer, Executor_},
                 std::move(Handler));
         }
@@ -99,7 +92,7 @@ namespace
         /** @brief 测试替身显式兑现半关闭；装饰器沿实际内层转交。 */
         auto StartWriteShutdown(Completion Handler) -> void override
         {
-            if (auto *Inner = NextLayer())
+            if (auto* Inner = NextLayer())
             {
                 Inner->WriteShutdown(std::move(Handler));
                 return;
@@ -119,14 +112,13 @@ namespace
             }
             if (Closed_)
             {
-                co_return Prism::IoResult{0, Prism::Fault::FromNative(
-                    std::make_error_code(std::errc::operation_canceled))};
+                co_return Prism::IoResult{0,
+                    Prism::Fault::FromNative(std::make_error_code(std::errc::operation_canceled))};
             }
             if (ReadOffset_ < Input_.size())
             {
                 const auto Count = (std::min)(Buffer.size(), Input_.size() - ReadOffset_);
-                std::copy_n(Input_.begin() + static_cast<std::ptrdiff_t>(ReadOffset_),
-                    Count, Buffer.begin());
+                std::copy_n(Input_.begin() + static_cast<std::ptrdiff_t>(ReadOffset_), Count, Buffer.begin());
                 ReadOffset_ += Count;
                 co_return Prism::IoResult{Count, {}};
             }
@@ -135,18 +127,17 @@ namespace
                 co_return Prism::IoResult{};
             }
             co_await ReadCancelled_.async_receive(Net::use_awaitable);
-            co_return Prism::IoResult{0, Prism::Fault::FromNative(
-                std::make_error_code(std::errc::operation_canceled))};
+            co_return Prism::IoResult{0,
+                Prism::Fault::FromNative(std::make_error_code(std::errc::operation_canceled))};
         }
 
         /** @brief 测试传输的有界部分写入；保留实际短写字节数。 */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
-            -> Net::awaitable<Prism::IoResult>
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
         {
             if (Closed_)
             {
-                co_return Prism::IoResult{0, Prism::Fault::FromNative(
-                    std::make_error_code(std::errc::broken_pipe))};
+                co_return Prism::IoResult{0,
+                    Prism::Fault::FromNative(std::make_error_code(std::errc::broken_pipe))};
             }
             Written_.insert(Written_.end(), Buffer.begin(), Buffer.end());
             co_return Prism::IoResult{Buffer.size(), {}};
@@ -227,15 +218,13 @@ namespace
             return Activity_;
         }
 
-        [[nodiscard]] auto Read(
-            std::span<std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Read(std::span<std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             const auto Operation = Activity_->BeginOperation();
             if (!Operation)
             {
-                ErrorCode = Prism::Fault::ToNative(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                ErrorCode = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
                 co_return 0;
             }
             const auto Result = co_await Transmission_->ReadPartial(Buffer);
@@ -243,15 +232,13 @@ namespace
             co_return Result.Bytes;
         }
 
-        [[nodiscard]] auto Write(
-            std::span<const std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Write(std::span<const std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             const auto Operation = Activity_->BeginOperation();
             if (!Operation)
             {
-                ErrorCode = Prism::Fault::ToNative(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                ErrorCode = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
                 co_return 0;
             }
             const auto Result = co_await Transmission_->WritePartial(Buffer);
@@ -281,8 +268,7 @@ namespace
             return {};
         }
 
-        auto ShutdownWrite()
-            -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
+        auto ShutdownWrite() -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
         {
             const auto Operation = Activity_->BeginOperation();
             if (!Operation)
@@ -302,8 +288,7 @@ namespace
             }
             if (!WriteShutdown_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             co_return Prism::Quic::StreamProvider::ShutdownResult{};
         }
@@ -342,13 +327,11 @@ namespace
     };
 
     /** @brief 创建具有原始 wire 输入与独立传输计数的脚本 QUIC 流。 */
-    [[nodiscard]] auto MakeScriptedStream(
-        Net::any_io_executor Executor,
-        std::vector<std::byte> Input = {},
+    [[nodiscard]] auto MakeScriptedStream(Net::any_io_executor Executor, std::vector<std::byte> Input = {},
         bool WaitAtEnd = false) -> ScriptedStream
     {
-        auto TransmissionValue = std::make_shared<ScriptedTransmission>(
-            std::move(Executor), std::move(Input), WaitAtEnd);
+        auto TransmissionValue =
+            std::make_shared<ScriptedTransmission>(std::move(Executor), std::move(Input), WaitAtEnd);
         auto Provider = std::make_shared<ScriptedStreamProvider>(TransmissionValue);
         return {std::move(TransmissionValue), std::move(Provider)};
     }
@@ -366,14 +349,18 @@ namespace
             return Executor_;
         }
 
-        [[nodiscard]] auto Receive(
-            std::span<std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Receive(std::span<std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             ++ReceiveCalls_;
-            if (Consumed_ || Closed_)
+            if (Closed_)
             {
                 ErrorCode = std::make_error_code(std::errc::operation_canceled);
+                co_return 0;
+            }
+            if (Consumed_)
+            {
+                ErrorCode = TerminalError_;
                 co_return 0;
             }
             if (Input_.size() > Buffer.size())
@@ -387,9 +374,8 @@ namespace
             co_return Input_.size();
         }
 
-        [[nodiscard]] auto Send(
-            std::span<const std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Send(std::span<const std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             Sent_.assign(Buffer.begin(), Buffer.end());
             ++SendCalls_;
@@ -427,9 +413,14 @@ namespace
             return CancelCalls_;
         }
 
-        [[nodiscard]] auto Sent() const noexcept -> const std::vector<std::byte> &
+        [[nodiscard]] auto Sent() const noexcept -> const std::vector<std::byte>&
         {
             return Sent_;
+        }
+
+        auto SetTerminalError(std::error_code Value) noexcept -> void
+        {
+            TerminalError_ = Value;
         }
 
     private:
@@ -439,6 +430,7 @@ namespace
         std::size_t ReceiveCalls_{0};
         std::size_t SendCalls_{0};
         std::size_t CancelCalls_{0};
+        std::error_code TerminalError_{std::make_error_code(std::errc::operation_canceled)};
         bool Consumed_{false};
         bool Closed_{false};
     };
@@ -446,19 +438,17 @@ namespace
     class CountingAuthenticator final : public Prism::Authenticator
     {
     public:
-        explicit CountingAuthenticator(Prism::Account::CredentialIndexView View)
-            : View_(std::move(View))
+        explicit CountingAuthenticator(Prism::Account::CredentialIndexView View) : View_(std::move(View))
         {
         }
 
-        [[nodiscard]] auto InspectCredential(
-            const Prism::Account::CredentialView &Credential) const noexcept
+        [[nodiscard]] auto InspectCredential(const Prism::Account::CredentialView& Credential) const noexcept
             -> std::expected<bool, Prism::Fault::Failure> override
         {
             return View_.InspectCredential(Credential);
         }
 
-        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest &Request) const noexcept
+        [[nodiscard]] auto Authenticate(const Prism::AuthenticationRequest& Request) const noexcept
             -> Prism::AuthenticationResult override
         {
             ++Calls_;
@@ -488,9 +478,7 @@ namespace
         bool DropLease_{false};
     };
 
-    [[nodiscard]] auto TestExporter(
-        std::span<std::uint8_t> Output,
-        std::span<const std::uint8_t> Label,
+    [[nodiscard]] auto TestExporter(std::span<std::uint8_t> Output, std::span<const std::uint8_t> Label,
         std::string_view Context) -> bool
     {
         if (Label.empty() || Output.empty())
@@ -505,7 +493,7 @@ namespace
         return true;
     }
 
-    [[nodiscard]] auto ToBytes(const std::vector<std::uint8_t> &Input) -> std::vector<std::byte>
+    [[nodiscard]] auto ToBytes(const std::vector<std::uint8_t>& Input) -> std::vector<std::byte>
     {
         std::vector<std::byte> Result;
         Result.reserve(Input.size());
@@ -517,8 +505,7 @@ namespace
     }
 
     template <std::size_t Size>
-    [[nodiscard]] auto ToBytes(const std::array<std::uint8_t, Size> &Input)
-        -> std::vector<std::byte>
+    [[nodiscard]] auto ToBytes(const std::array<std::uint8_t, Size>& Input) -> std::vector<std::byte>
     {
         std::vector<std::byte> Result;
         Result.reserve(Input.size());
@@ -529,8 +516,7 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto MakeAuthWire(std::string_view Context = ExporterContext)
-        -> std::vector<std::byte>
+    [[nodiscard]] auto MakeAuthWire(std::string_view Context = ExporterContext) -> std::vector<std::byte>
     {
         std::array<std::uint8_t, Prism::Tuic::TokenLen> Token{};
         if (!TestExporter(Token, TestUuid, Context))
@@ -553,73 +539,46 @@ namespace
         Prism::Tuic::Message Message;
         Message.Cmd = Prism::Tuic::CmdPacket;
         Message.dst = {Prism::Tuic::AddressType::Domain, "example.com", 53};
-        Message.payload = "request-payload";
+        constexpr std::string_view Payload{"request-payload"};
+        Message.payload.assign(Payload.begin(), Payload.end());
         return ToBytes(Prism::Tuic::Build(Message));
     }
 
     class AdmissionHarness final
     {
     public:
-        explicit AdmissionHarness(Net::io_context &Io) : Io_(Io)
+        explicit AdmissionHarness(Net::io_context& Io) : Io_(Io)
         {
-            Accounts_ = Prism::Testing::ProviderAccount(
-                Prism::Account::Credential::Password(StaticPassword), Prism::AccountId(42),
-                {.MaxConnections = 8, .MaxStreams = 8});
+            Accounts_ = Prism::Testing::ProviderAccount(Prism::Account::Credential::Password(StaticPassword),
+                Prism::AccountId(42), {.MaxConnections = 8, .MaxStreams = 8});
             Record_ = Accounts_->Store->FindById(Prism::AccountId(42));
             EXPECT_TRUE(Record_);
             Authenticator_ = std::make_shared<CountingAuthenticator>(Accounts_->Credentials);
         }
 
-        void Install(
-            Prism::Tuic::AdmissionServices Services = {},
-            std::size_t MaxPendingBidiStreams = 8U)
+        void Install(Prism::Tuic::AdmissionServices Services = {}, std::size_t MaxPendingBidiStreams = 8U)
         {
             const auto Executor = Io_.get_executor();
             if (!Services.Dial)
             {
                 Services.Dial = [Executor](Prism::Tuic::DialRequest)
-                    -> Net::awaitable<std::expected<Prism::SharedTransmission,
-                        Prism::Fault::Failure>>
-                {
-                    co_return Prism::SharedTransmission{
-                        std::make_shared<ScriptedTransmission>(Executor)};
-                };
-            }
-            if (!Services.Resolve)
-            {
-                Services.Resolve = [](Prism::Tuic::ResolveRequest Request)
-                    -> Net::awaitable<Prism::Tuic::ResolveResult>
-                {
-                    Request.Target.Type = Prism::Tuic::AddressType::Ipv4;
-                    Request.Target.Host = "203.0.113.7";
-                    co_return Prism::Tuic::ResolveResult{
-                        Prism::Error::None, {std::move(Request.Target)}};
-                };
+                    -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+                { co_return Prism::SharedTransmission{std::make_shared<ScriptedTransmission>(Executor)}; };
             }
             if (!Services.RelayStream)
             {
                 Services.RelayStream = [](Prism::Tuic::StreamRelayRequest)
                     -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-                {
-                    co_return std::expected<void, Prism::Fault::Failure>{};
-                };
+                { co_return std::expected<void, Prism::Fault::Failure>{}; };
             }
-            if (!Services.ExchangeDatagram)
-            {
-                Services.ExchangeDatagram = [](Prism::Tuic::DatagramRequest Request)
-                    -> Net::awaitable<Prism::Tuic::DatagramResult>
-                {
-                    co_return Prism::Tuic::DatagramResult{
-                        Prism::Error::None,
-                        std::move(Request.Target),
-                        std::move(Request.Payload)};
-                };
-            }
+            if (!Services.Associations)
+                Services.Associations = std::make_shared<Prism::Testing::TuicAssociation::Factory>(
+                    std::make_shared<Prism::Testing::TuicAssociation::Probe>());
 
             auto Options = BaseOptions();
             Options.MaxPendingBidiStreams = MaxPendingBidiStreams;
-            auto AdmissionResult = Prism::Tuic::ConnectionAdmission::Create(
-                std::move(Options), std::move(Services));
+            auto AdmissionResult =
+                Prism::Tuic::ConnectionAdmission::Create(std::move(Options), std::move(Services));
             if (!AdmissionResult)
                 throw std::system_error(Prism::Fault::ToNative(AdmissionResult.error()));
             Admission_ = std::move(*AdmissionResult);
@@ -627,22 +586,27 @@ namespace
 
         [[nodiscard]] auto BaseOptions() -> Prism::Tuic::AdmissionOptions
         {
-            return Prism::Tuic::AdmissionOptions{
-                .Executor = Io_.get_executor(),
+            return Prism::Tuic::AdmissionOptions{.Executor = Io_.get_executor(),
                 .Uuid = TestUuid,
                 .ExporterContext = std::string(ExporterContext),
                 .Credential = std::make_shared<const Prism::Account::Credential>(
                     Prism::Account::Credential::Password(StaticPassword)),
                 .AuthenticatorOwner = Authenticator_,
                 .MaxPendingBidiStreams = 8U,
-                .CloseOwner = [this] { return CloseOwnerReceipt(); }};
+                .CloseOwner = [this] { return CloseOwnerReceipt(); },
+                .Metadata = Metadata_};
         }
 
-        [[nodiscard]] auto CloseOwnerReceipt()
-            -> std::expected<void, Prism::Fault::Failure>
+        auto SetMetadata(Prism::Contract::RequestMetadata Metadata) -> void
+        {
+            Metadata_ = std::move(Metadata);
+        }
+
+        [[nodiscard]] auto CloseOwnerReceipt() -> std::expected<void, Prism::Fault::Failure>
         {
             ++CloseOwnerCalls_;
-            if (CloseOwnerObserver_)CloseOwnerObserver_();
+            if (CloseOwnerObserver_)
+                CloseOwnerObserver_();
             if (CloseOwnerFailuresRemaining_ != 0U)
             {
                 --CloseOwnerFailuresRemaining_;
@@ -656,9 +620,7 @@ namespace
             RejectCloseOwner(1U, Failure);
         }
 
-        auto RejectCloseOwner(
-            const std::size_t Attempts,
-            Prism::Fault::Failure Failure) -> void
+        auto RejectCloseOwner(const std::size_t Attempts, Prism::Fault::Failure Failure) -> void
         {
             CloseOwnerFailure_ = Failure;
             CloseOwnerFailuresRemaining_ = Attempts;
@@ -674,7 +636,7 @@ namespace
             CloseOwnerObserver_ = std::move(Observer);
         }
 
-        [[nodiscard]] auto Admission() const -> const std::shared_ptr<Prism::Tuic::ConnectionAdmission> &
+        [[nodiscard]] auto Admission() const -> const std::shared_ptr<Prism::Tuic::ConnectionAdmission>&
         {
             return Admission_;
         }
@@ -703,13 +665,12 @@ namespace
             ExpectInputAccepted(Admission_->OnDatagram(std::move(Provider)), "datagram provider");
         }
 
-        [[nodiscard]] auto Authenticator() const -> const std::shared_ptr<CountingAuthenticator> &
+        [[nodiscard]] auto Authenticator() const -> const std::shared_ptr<CountingAuthenticator>&
         {
             return Authenticator_;
         }
 
-        [[nodiscard]] auto Record() const
-            -> const std::shared_ptr<const Prism::Account::AccountBinding> &
+        [[nodiscard]] auto Record() const -> const std::shared_ptr<const Prism::Account::AccountBinding>&
         {
             return Record_;
         }
@@ -719,8 +680,7 @@ namespace
             return CloseOwnerCalls_;
         }
 
-        [[nodiscard]] auto TakeAdmission()
-            -> std::shared_ptr<Prism::Tuic::ConnectionAdmission>
+        [[nodiscard]] auto TakeAdmission() -> std::shared_ptr<Prism::Tuic::ConnectionAdmission>
         {
             return std::exchange(Admission_, {});
         }
@@ -745,16 +705,16 @@ namespace
                     std::expected<void, Prism::Fault::Failure> Result)
                 {
                     DrainThrew = static_cast<bool>(Error);
-                    if (!Error && !Result) DrainFailure = Result.error();
+                    if (!Error && !Result)
+                        DrainFailure = Result.error();
                     DrainCompleted = !Error;
                 });
             Io_.run();
             EXPECT_FALSE(DrainThrew);
             EXPECT_TRUE(DrainCompleted);
-            ASSERT_FALSE(DrainFailure) << "Drain code="
-                << static_cast<int>(DrainFailure->Code)
-                << " native=" << DrainFailure->Native.value()
-                << " category=" << DrainFailure->Native.category().name();
+            ASSERT_FALSE(DrainFailure) << "Drain code=" << static_cast<int>(DrainFailure->Code)
+                                       << " native=" << DrainFailure->Native.value()
+                                       << " category=" << DrainFailure->Native.category().name();
             EXPECT_EQ(CloseOwnerCalls_, ExpectedCloseOwnerCalls_);
             EXPECT_EQ(Record_->Runtime()->ActiveConnections(), 0U);
             EXPECT_EQ(Record_->Runtime()->ActiveStreams(), 0U);
@@ -766,18 +726,17 @@ namespace
 
     private:
         /** @brief 失败时打印事件提交边界的领域码与原生 cause。 */
-        static auto ExpectInputAccepted(
-            std::expected<void, Prism::Fault::Failure> Result,
+        static auto ExpectInputAccepted(std::expected<void, Prism::Fault::Failure> Result,
             std::string_view Operation) -> void
         {
-            if (Result) return;
-            ADD_FAILURE() << Operation << " rejected: code="
-                << static_cast<int>(Result.error().Code)
-                << " native=" << Result.error().Native.value()
-                << " category=" << Result.error().Native.category().name();
+            if (Result)
+                return;
+            ADD_FAILURE() << Operation << " rejected: code=" << static_cast<int>(Result.error().Code)
+                          << " native=" << Result.error().Native.value()
+                          << " category=" << Result.error().Native.category().name();
         }
 
-        Net::io_context &Io_;
+        Net::io_context& Io_;
         std::shared_ptr<const Prism::Account::AccountBinding> Record_{};
         std::shared_ptr<Prism::Testing::ProviderAccounts> Accounts_{};
         std::shared_ptr<CountingAuthenticator> Authenticator_{};
@@ -786,6 +745,7 @@ namespace
         std::size_t CloseOwnerFailuresRemaining_{0U};
         Prism::Fault::Failure CloseOwnerFailure_{Prism::Fault::Code::Blocked};
         std::function<void()> CloseOwnerObserver_{};
+        Prism::Contract::RequestMetadata Metadata_{};
         std::shared_ptr<Prism::Tuic::ConnectionAdmission> Admission_{};
     };
 } // namespace

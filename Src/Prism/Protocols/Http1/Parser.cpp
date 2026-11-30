@@ -54,6 +54,12 @@ namespace Prism::Http11
             return Punctuation.find(Character) != std::string_view::npos;
         }
 
+        [[nodiscard]] auto IsFieldValueChar(const char Character) noexcept -> bool
+        {
+            const auto Byte = static_cast<unsigned char>(Character);
+            return Byte == '\t' || (Byte >= 0x20U && Byte != 0x7fU);
+        }
+
         auto ParsePort(const std::string_view Text) noexcept -> std::optional<std::uint16_t>
         {
             if (Text.empty())
@@ -207,6 +213,79 @@ namespace Prism::Http11
             return std::string(Remainder);
         }
     } // namespace detail
+
+    auto IsRequestHead(const std::string_view Raw) noexcept -> bool
+    {
+        if (Raw.empty() || Raw.size() > MaxHdrSize)
+        {
+            return false;
+        }
+        const auto LineEnd = Raw.find("\r\n");
+        if (LineEnd == std::string_view::npos)
+        {
+            return false;
+        }
+        const auto FirstSpace = Raw.find(' ');
+        const auto SecondSpace = FirstSpace == std::string_view::npos
+            ? std::string_view::npos
+            : Raw.find(' ', FirstSpace + 1U);
+        if (FirstSpace == std::string_view::npos || FirstSpace >= LineEnd ||
+            SecondSpace == std::string_view::npos || SecondSpace >= LineEnd)
+        {
+            return false;
+        }
+        const auto Method = Raw.substr(0, FirstSpace);
+        const auto Target = Raw.substr(FirstSpace + 1U, SecondSpace - FirstSpace - 1U);
+        if (Method.empty() || Target.empty() ||
+            Raw.substr(SecondSpace + 1U, LineEnd - SecondSpace - 1U) != "HTTP/1.1")
+        {
+            return false;
+        }
+        for (const auto Character : Method)
+        {
+            if (!detail::IsTokenChar(Character))
+            {
+                return false;
+            }
+        }
+
+        const auto HeadersEnd = Raw.find("\r\n\r\n", LineEnd + 2U);
+        if (HeadersEnd == std::string_view::npos)
+        {
+            return false;
+        }
+        auto Headers = Raw.substr(LineEnd + 2U, HeadersEnd - LineEnd - 2U);
+        while (!Headers.empty())
+        {
+            const auto Next = Headers.find("\r\n");
+            const auto Line = Next == std::string_view::npos ? Headers : Headers.substr(0, Next);
+            Headers = Next == std::string_view::npos ? std::string_view{} : Headers.substr(Next + 2U);
+            if (Line.empty() || Line.front() == ' ' || Line.front() == '\t')
+            {
+                return false;
+            }
+            const auto Colon = Line.find(':');
+            if (Colon == std::string_view::npos || Colon == 0U)
+            {
+                return false;
+            }
+            for (const auto Character : Line.substr(0, Colon))
+            {
+                if (!detail::IsTokenChar(Character))
+                {
+                    return false;
+                }
+            }
+            for (const auto Character : Line.substr(Colon + 1U))
+            {
+                if (!detail::IsFieldValueChar(Character))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     auto ParseRequest(std::string_view Raw, HttpRequest& Request) -> Fault::Code
     {

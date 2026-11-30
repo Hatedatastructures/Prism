@@ -18,6 +18,7 @@ endif()
 ]=])
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_binding_lifetime_labels_file}")
 AddPrismTest(DrainHoldTest.cpp ProviderDrainHoldTest)
+target_sources(ProviderDrainHoldTest PRIVATE RootTransportDrainTest.cpp)
 target_link_libraries(ProviderDrainHoldTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolProviderLifecycle
     PrismProtocolsCommon PrismTestSupport PrismTransport)

@@ -27,6 +27,7 @@
 #include <span>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -181,7 +182,10 @@ namespace
         const std::array<Byte, 7> ExpectedData{
             Byte{'a'}, Byte{'b'}, Byte{'c'}, Byte{'d'}, Byte{'e'}, Byte{'f'}, Byte{'g'}};
         EXPECT_EQ(Observation->Data, ByteVector(ExpectedData.begin(), ExpectedData.end()));
-        EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 1U, 2U, 2U, 0U, 0U}));
+        if constexpr (std::is_same_v<TransportType, Xhttp::Detail::XhttpTransport>)
+            EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 2U, 2U, 1U, 0U, 0U}));
+        else
+            EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 1U, 2U, 2U, 0U, 0U}));
         for (const auto &Terminal : Observation->Terminal)
             ExpectReadTerminal(Terminal, ExpectedFailure);
         const auto Retired = RetireRawTransport(IoContext, Transport);
@@ -454,7 +458,7 @@ TEST(XhttpErrorMatrix, SplitTransportQueuesSessionDataBeforeSameReadReset)
         const auto EofResult = std::make_shared<ReadResult>(16);
         RunCoroutine(IoContext, ReadOnce(EofTransport, EofResult, 16));
         EXPECT_EQ(EofResult->Count, 0U);
-        EXPECT_FALSE(EofResult->ErrorCode);
+        EXPECT_EQ(EofResult->ErrorCode, Prism::make_error_code(PrismError::UnexpectedEof));
 
         EofResult->ErrorCode.clear();
         RunCoroutine(IoContext, ReadOnce(EofTransport, EofResult, 16));
@@ -661,11 +665,12 @@ TEST(XhttpErrorMatrix, SplitTransportQueuesSessionDataBeforeSameReadReset)
                 .Executor = IoContext.get_executor(),
                 .Write = Xhttp::Detail::XhttpTransport::WriteCb(NoopWriter{}),
                 .CloseOwner = Xhttp::Detail::XhttpTransport::CloseCb(CloseProbe{CloseState})});
-        const std::array<Byte, 1> Payload{Byte{0x01}};
-        for (std::size_t Index = 0; Index < 65; ++Index)
+        const std::array<Byte, 16U * 1024U> Payload{};
+        for (std::size_t Index = 0; Index < 64; ++Index)
         {
             Transport->Push(Payload);
         }
+        Transport->Push(std::span<const Byte>(Payload).first(1));
 
         const auto Result = std::make_shared<ReadResult>(1);
         RunCoroutine(IoContext, ReadOnce(Transport, Result, 1));
@@ -694,7 +699,10 @@ TEST(XhttpErrorMatrix, SplitTransportQueuesSessionDataBeforeSameReadReset)
         const auto Activity = Transport->Activity();
         Activity->Seal();
 
-        FillTransportChannel(Transport);
+        const std::array<Byte, 16U * 1024U> Payload{};
+        for (std::size_t Index = 0; Index < 64; ++Index)
+            Transport->Push(Payload);
+        Transport->Push(std::span<const Byte>(Payload).first(1));
         IoContext.run();
 
         ASSERT_TRUE(Read->Completed);

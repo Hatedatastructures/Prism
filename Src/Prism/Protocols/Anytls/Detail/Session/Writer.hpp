@@ -1,15 +1,21 @@
 /** @file Writer.hpp @brief AnyTLS 唯一完整帧 writer，拥有 encoded buffer 和每个 producer completion。 */
 #pragma once
-#include <Prism/Protocols/Anytls/Frame.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
+#include <Prism/Protocols/Anytls/Frame.hpp>
+#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
+#include <Prism/Transport/IByteStream.hpp>
+
 #include <boost/asio/dispatch.hpp>
-#include <boost/asio/redirect_error.hpp>
-#include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
-#include <deque>
+
 #include <exception>
+#include <expected>
+#include <optional>
 #include <system_error>
 
 namespace Prism::Anytls::Detail
@@ -25,13 +31,14 @@ namespace Prism::Anytls::Detail
     {
         try
         {
-            if (Exception) std::rethrow_exception(Exception);
+            if (Exception)
+                std::rethrow_exception(Exception);
         }
-        catch (const boost::system::system_error &Error)
+        catch (const boost::system::system_error& Error)
         {
             return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
         }
-        catch (const std::system_error &Error)
+        catch (const std::system_error& Error)
         {
             return Prism::Fault::FromNative(Error.code());
         }
@@ -44,76 +51,176 @@ namespace Prism::Anytls::Detail
 
     class FrameWriter final : public std::enable_shared_from_this<FrameWriter>
     {
-        struct Entry final
-        {
-            Entry(Net::any_io_executor Ex, std::vector<std::byte> Value)
-                : Wire(std::move(Value)), Completion(Ex, 1) {}
-            std::vector<std::byte> Wire;
-            Net::experimental::channel<void(boost::system::error_code, WriteResult)> Completion;
-            bool Completed{false};
-        };
     public:
         FrameWriter(Prism::SharedTransmission Stream, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks)
-            : Stream_(std::move(Stream)), Tasks_(std::move(Tasks)) {}
+            : Stream_(std::move(Stream)), Fast_(Stream_ ? Stream_->AcquireRelayStream() : nullptr),
+              Tasks_(std::move(Tasks))
+        {
+        }
         auto BindIdentity(Prism::Lifecycle::TaskIdentity Identity) -> void
-        { Identity_ = Identity; }
+        {
+            Identity_ = Identity;
+        }
         /** @brief 接管完整帧并等唯一 writer 完成；取消不销毁 writer 借用的帧，错误返回实际 payload byte。 */
         [[nodiscard]] auto Send(Frame Value) -> Net::awaitable<WriteResult>
         {
             co_await Net::dispatch(Tasks_->Executor(), Net::use_awaitable);
             if (Closed_)
                 co_return WriteResult{.Failure = {Prism::Fault::Code::Canceled}};
+            if (FirstFailure_.Failed())
+                co_return WriteResult{.Failure = FirstFailure_};
             if (Value.Payload.size() > 65535)
                 co_return WriteResult{.Failure = {Prism::Fault::Code::InvalidArgument}};
-            auto Item = std::make_shared<Entry>(Tasks_->Executor(), Encode(std::move(Value)));
-            Queue_.push_back(Item);
-            if (!Running_)
-            {
-                Running_ = true;
-                Prism::Lifecycle::TaskRequest Request{.Context = Prism::Lifecycle::FromParent(Identity_), .StartOnSubmit = true};
-                const auto Weak = weak_from_this();
-                Request.Cancel = [Weak]
-                {
-                    if (const auto Owner = Weak.lock()) (void)Owner->Close();
-                };
-                const auto Spawned = Tasks_->SpawnTracked(std::move(Request), Pump(shared_from_this()));
-                if (!Spawned)
-                {
-                    Queue_.pop_back();
-                    RecordFailure(Spawned.error());
-                    Complete(Item, WriteResult{.Failure = Spawned.error()});
-                    (void)Close();
-                }
-            }
             co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-            boost::system::error_code Error;
-            const auto Result = co_await Item->Completion.async_receive(Net::redirect_error(Net::use_awaitable, Error));
-            if (Error)
-                co_return WriteResult{.Failure = Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error))};
-            co_return Result;
+            // 控制帧（auth/settings/FIN/心跳）：先在批次内保序追加数据余量并冲刷，
+            // 再写入控制帧本身并冲刷尽，交付即物理写完成——保持旧的逐帧完成语义。
+            try
+            {
+                const auto Wire = Encode(std::move(Value));
+                Prism::Fault::Failure Failure;
+                Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+                Failure = co_await FlushBatch(shared_from_this());
+                if (Failure.Failed())
+                {
+                    RecordFailure(Failure);
+                    (void)Close();
+                    co_return WriteResult{.Failure = Failure};
+                }
+                const auto PayloadBytes =
+                    Wire.size() > 7U ? Wire.size() - 7U : 0U;
+                co_return WriteResult{.PayloadBytes = PayloadBytes};
+            }
+            catch (...)
+            {
+                const auto Failure = WriterFailureFromException(std::current_exception());
+                RecordFailure(Failure);
+                co_return WriteResult{.Failure = Failure};
+            }
+        }
+        /**
+         * @brief relay 窗口帧追加：编码进批次，仅在窗口最后一帧或批满时冲刷。
+         * @details 所有权移交语义与 QueueView 一致；FlushNow=false 时只入批，
+         *          由调用方承诺在同串行域内随后以 FlushNow=true 或 Flush() 收口。
+         */
+        [[nodiscard]] auto QueueWindow(FrameView Value, bool FlushNow) -> Net::awaitable<WriteResult>
+        {
+            const auto PayloadBytes = Value.Payload.size();
+            if (PayloadBytes > 65535U)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::InvalidArgument}};
+            if (Closed_)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::Canceled}};
+            if (FirstFailure_.Failed())
+                co_return WriteResult{.Failure = FirstFailure_};
+            try
+            {
+                const auto Wire = EncodeView(Value);
+                Prism::Fault::Failure Failure;
+                Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+                if (FlushNow || Batch_.size() >= BatchWindowLimit)
+                {
+                    Failure = co_await FlushBatch(shared_from_this());
+                }
+                if (Failure.Failed())
+                {
+                    RecordFailure(Failure);
+                    (void)Close();
+                    co_return WriteResult{.Failure = Failure};
+                }
+                co_return WriteResult{.PayloadBytes = PayloadBytes};
+            }
+            catch (...)
+            {
+                const auto Failure = WriterFailureFromException(std::current_exception());
+                RecordFailure(Failure);
+                co_return WriteResult{.Failure = Failure};
+            }
+        }
+        /**
+         * @brief 返回 awaitable 前同步编码借用 payload。
+         * @details Payload 只借用到本次调用返回；返回的协程仅持有 owning wire 与长度。
+         */
+        [[nodiscard]] auto SendView(FrameView Value) -> Net::awaitable<WriteResult>
+        {
+            const auto PayloadBytes = Value.Payload.size();
+            auto Wire = EncodeView(Value);
+            return SendEncoded(std::move(Wire), PayloadBytes);
+        }
+        /**
+         * @brief 数据面在编码完成后立即把 owning wire 放入有界队列。
+         * @details 队列最多保存 8 帧；满时 producer 等待一次真实写 completion 释放 credit。
+         *          借用 payload 只在 EncodeView 返回前使用，后续由 writer 唯一持有 wire。
+         */
+        [[nodiscard]] auto QueueView(FrameView Value) -> Net::awaitable<WriteResult>
+        {
+            const auto PayloadBytes = Value.Payload.size();
+            if (PayloadBytes > 65535U)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::InvalidArgument}};
+            if (Closed_)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::Canceled}};
+            if (FirstFailure_.Failed())
+                co_return WriteResult{.Failure = FirstFailure_};
+            try
+            {
+                // 融合写：帧编码后直接追加进共享批次并完成所有权移交；
+                // 批满同步冲刷，否则挂一次延迟冲刷续体——同 strand 同 slice 入批的
+                // 后续帧合并进同一次物理写。不再有入队/出队/泵往返的逐帧 ping-pong。
+                const auto Wire = EncodeView(Value);
+                Prism::Fault::Failure Failure;
+                Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+                Failure = co_await FlushBatch(shared_from_this());
+                if (Failure.Failed())
+                {
+                    RecordFailure(Failure);
+                    (void)Close();
+                    co_return WriteResult{.Failure = Failure};
+                }
+                co_return WriteResult{.PayloadBytes = PayloadBytes};
+            }
+            catch (...)
+            {
+                const auto Failure = WriterFailureFromException(std::current_exception());
+                RecordFailure(Failure);
+                co_return WriteResult{.Failure = Failure};
+            }
+        }
+        /** @brief 等待所有已经入队的 wire 真正写完，再允许协议关闭 root。 */
+        [[nodiscard]] auto Flush() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            co_await Net::dispatch(Tasks_->Executor(), Net::use_awaitable);
+            if (Closed_)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            if (FirstFailure_.Failed())
+                co_return std::unexpected(FirstFailure_);
+            co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+            // 融合写下没有队列：批次余量即全部未完成写，冲刷尽即 Flush 完成。
+            const auto Failure = co_await FlushBatch(shared_from_this());
+            if (Failure.Failed())
+            {
+                RecordFailure(Failure);
+                co_return std::unexpected(Failure);
+            }
+            if (FirstFailure_.Failed())
+                co_return std::unexpected(FirstFailure_);
+            co_return std::expected<void, Prism::Fault::Failure>{};
         }
         /** @brief 所属 executor 封止 writer、完成所有排队 producer；active buffer 由实际 I/O task 持有到退出。 */
-        auto Close() noexcept
-            -> std::expected<void, Prism::Fault::Failure>
+        auto Close() noexcept -> std::expected<void, Prism::Fault::Failure>
         {
             if (Closed_)
             {
-                if (FirstFailure_.Failed()) return std::unexpected(FirstFailure_);
+                if (FirstFailure_.Failed())
+                    return std::unexpected(FirstFailure_);
                 return std::expected<void, Prism::Fault::Failure>{};
             }
             Closed_ = true;
-            while (!Queue_.empty())
-            {
-                Complete(Queue_.front(), WriteResult{.Failure = {Prism::Fault::Code::Canceled}});
-                Queue_.pop_front();
-            }
             if (Stream_)
             {
                 try
                 {
                     const auto Canceled = Stream_->Cancel();
-                    if (!Canceled) RecordFailure(Canceled.error());
+                    if (!Canceled)
+                        RecordFailure(Canceled.error());
                 }
                 catch (...)
                 {
@@ -122,99 +229,190 @@ namespace Prism::Anytls::Detail
                 try
                 {
                     const auto Closed = Stream_->Close();
-                    if (!Closed) RecordFailure(Closed.error());
+                    if (!Closed)
+                        RecordFailure(Closed.error());
                 }
                 catch (...)
                 {
                     RecordFailure(WriterFailureFromException(std::current_exception()));
                 }
             }
-            if (FirstFailure_.Failed()) return std::unexpected(FirstFailure_);
+            if (FirstFailure_.Failed())
+                return std::unexpected(FirstFailure_);
             return std::expected<void, Prism::Fault::Failure>{};
         }
-    private:
-        auto RecordFailure(Prism::Fault::Failure Failure) noexcept -> void
+
+        /** @brief frame reader 借用的同步数据面；未接管 TLS 时为空。 */
+        [[nodiscard]] auto Plane() noexcept -> Prism::Transport::IByteStream*
         {
-            if (!FirstFailure_.Failed()) FirstFailure_ = Failure;
+            return Takeover_.Plane();
         }
 
-        static auto Complete(const std::shared_ptr<Entry>& Item, WriteResult Result) noexcept -> void
+        /** @brief 在 task tree 排空后、carrier drain 前归还数据面驱动权并释放直连 token。 */
+        auto ReleasePlane() noexcept -> void
         {
-            if (Item->Completed) return;
-            Item->Completed = true;
-            (void)Item->Completion.try_send(boost::system::error_code{}, Result);
+            Takeover_.Reset();
         }
-        static auto Pump(std::shared_ptr<FrameWriter> Owner) -> Net::awaitable<void>
+
+    private:
+        /** @brief 只接管 owning wire；executor、关闭状态与 producer 等待均在此协程中处理。 */
+        [[nodiscard]] auto SendEncoded(std::vector<std::byte> Wire, std::size_t PayloadBytes)
+            -> Net::awaitable<WriteResult>
         {
+            co_await Net::dispatch(Tasks_->Executor(), Net::use_awaitable);
+            if (Closed_)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::Canceled}};
+            if (FirstFailure_.Failed())
+                co_return WriteResult{.Failure = FirstFailure_};
+            if (PayloadBytes > 65535)
+                co_return WriteResult{.Failure = {Prism::Fault::Code::InvalidArgument}};
+            co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
             try
             {
-                while (!Owner->Closed_ && !Owner->Queue_.empty())
+                Batch_.insert(Batch_.end(), Wire.begin(), Wire.end());
+                const auto Failure = co_await FlushBatch(shared_from_this());
+                if (Failure.Failed())
                 {
-                    const auto Item = Owner->Queue_.front(); Owner->Queue_.pop_front();
-                    Owner->Active_ = Item;
-                    std::size_t Offset = 0;
-                    Prism::Fault::Failure Failure;
-                    while (Offset < Item->Wire.size() && !Owner->Closed_)
-                    {
-                        Prism::IoResult Part;
-                        try
-                        {
-                            Part = co_await Owner->Stream_->WriteSome(
-                                std::span(Item->Wire).subspan(Offset));
-                        }
-                        catch (...)
-                        {
-                            Failure = WriterFailureFromException(std::current_exception());
-                            break;
-                        }
-                        const auto Count = Part.Bytes;
-                        if (Count > Item->Wire.size() - Offset)
-                        {
-                            Failure = {Prism::Fault::Code::IoError};
-                            break;
-                        }
-                        Offset += Count;
-                        Owner->ActivePayloadBytes_ = Offset > 7U ? Offset - 7U : 0U;
-                        if (Part.Failure.Failed()) { Failure = Part.Failure; break; }
-                        if (Count == 0U) { Failure = {Prism::Fault::Code::IoError}; break; }
-                    }
-                    if (Failure.Succeeded() && Offset != Item->Wire.size())
-                    {
-                        Failure = Owner->Closed_
-                            ? Prism::Fault::Failure{Prism::Fault::Code::Canceled}
-                            : Prism::Fault::Failure{Prism::Fault::Code::IoError};
-                    }
-                    if (Failure.Failed()) Owner->RecordFailure(Failure);
-                    Complete(Item, WriteResult{
-                        .PayloadBytes = Offset > 7U ? Offset - 7U : 0U,
-                        .Failure = Failure});
-                    Owner->Active_.reset();
-                    Owner->ActivePayloadBytes_ = 0U;
-                    if (Failure.Failed()) (void)Owner->Close();
+                    RecordFailure(Failure);
+                    (void)Close();
+                    co_return WriteResult{.Failure = Failure};
                 }
+                co_return WriteResult{.PayloadBytes = PayloadBytes};
             }
             catch (...)
             {
                 const auto Failure = WriterFailureFromException(std::current_exception());
-                Owner->RecordFailure(Failure);
-                if (Owner->Active_)
-                {
-                    Complete(Owner->Active_, WriteResult{
-                        .PayloadBytes = Owner->ActivePayloadBytes_, .Failure = Failure});
-                }
-                Owner->Active_.reset();
-                Owner->ActivePayloadBytes_ = 0U;
-                (void)Owner->Close();
+                RecordFailure(Failure);
+                co_return WriteResult{.Failure = Failure};
             }
-            Owner->Running_ = false;
         }
+
+        auto RecordFailure(Prism::Fault::Failure Failure) noexcept -> void
+        {
+            if (!FirstFailure_.Failed())
+                FirstFailure_ = Failure;
+        }
+
+        /**
+         * @brief 惰性接管 TLS 稳态数据面；失败或非 TLS 链保持回退异步路径。
+         * @details 接管后 frame reader 必须经 Plane() 同步读，旧 ReadRelay/WriteRelay 已封止。
+         */
+    public:
+        /** @brief 在帧循环启动前于 engine strand 上执行一次接管尝试；失败回退异步路径。 */
+        auto EnsurePlane() noexcept -> void
+        {
+            if (TakeoverTried_ || !Stream_)
+            {
+                return;
+            }
+            TakeoverTried_ = true;
+            // Conn 的直接流判定保留认证状态与粘滞读终态；失败时不能绕过它。
+            if (!Fast_)
+                return;
+            Takeover_ = Prism::Transport::Detail::TryTakeoverTlsDataPlane(*Stream_);
+        }
+
+    private:
+        /** @brief 冲刷批次到 plane 或回退载体；批次内帧严格保序。 */
+        [[nodiscard]] static auto WriteWire(const std::shared_ptr<FrameWriter>& Owner,
+            std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>
+        {
+            if (auto* Plane = Owner->Takeover_.Plane())
+            {
+                co_return co_await Plane->WriteSome(Chunk);
+            }
+            if (Owner->Fast_)
+            {
+                co_return co_await Owner->Fast_->WriteSome(Chunk);
+            }
+            if (Owner->Stream_)
+            {
+                co_return co_await Owner->Stream_->WriteSome(Chunk);
+            }
+            co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+        }
+
+        /** @brief 批次内全部字节写入 wire；返回首个失败。 */
+        [[nodiscard]] static auto FlushBatch(const std::shared_ptr<FrameWriter>& Owner)
+            -> Net::awaitable<Prism::Fault::Failure>
+        {
+            // 单冲刷序列化：内联冲刷挂起期间可能已有追加进批次；
+            // 冲刷结束后若批次又有余量，由本调用方继续收口冲刷，保证次序且不丢尾帧。
+            if (Owner->Flushing_)
+            {
+                Owner->FlushAgain_ = true;
+                co_return Prism::Fault::Failure{};
+            }
+            Owner->Flushing_ = true;
+            struct FlushScope final
+            {
+                FrameWriter& Owner;
+                ~FlushScope()
+                {
+                    Owner.Flushing_ = false;
+                }
+            } Scope{*Owner};
+            while (true)
+            {
+                if (Owner->Batch_.empty())
+                {
+                    Owner->FlushAgain_ = false;
+                    co_return Prism::Fault::Failure{};
+                }
+                Owner->Inflight_.clear();
+                Owner->Inflight_.swap(Owner->Batch_);
+                Owner->Batch_.reserve(BatchThreshold);
+                std::size_t Offset = 0;
+                while (Offset < Owner->Inflight_.size())
+                {
+                    const auto Chunk = std::span<const std::byte>(
+                        Owner->Inflight_.data() + Offset, Owner->Inflight_.size() - Offset);
+                    Prism::IoResult Written;
+                    try
+                    {
+                        Written = co_await WriteWire(Owner, Chunk);
+                    }
+                    catch (...)
+                    {
+                        co_return WriterFailureFromException(std::current_exception());
+                    }
+                    if (Written.Failure.Failed())
+                    {
+                        co_return Written.Failure;
+                    }
+                    if (Written.Bytes == 0)
+                    {
+                        co_return Prism::Fault::Failure{Prism::Fault::Code::IoError};
+                    }
+                    Offset += Written.Bytes;
+                }
+                // 冲刷期间到达的追加属于下一轮；没有追加才真正结束。
+                if (!Owner->FlushAgain_ && Owner->Batch_.empty())
+                {
+                    co_return Prism::Fault::Failure{};
+                }
+                Owner->FlushAgain_ = false;
+            }
+        }
+
         Prism::SharedTransmission Stream_;
+        std::unique_ptr<Prism::Transport::IByteStream> Fast_;
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks_;
         Prism::Lifecycle::TaskIdentity Identity_;
-        std::deque<std::shared_ptr<Entry>> Queue_;
-        std::shared_ptr<Entry> Active_;
-        std::size_t ActivePayloadBytes_{0U};
         Prism::Fault::Failure FirstFailure_;
-        bool Closed_{false}, Running_{false};
+        Prism::Transport::Detail::TlsDataPlaneTakeover Takeover_;
+        bool TakeoverTried_{false};
+        std::vector<std::byte> Batch_;
+        std::vector<std::byte> Inflight_;
+        bool Closed_{false};
+        /** @brief 冲刷串行化守卫：true 时并发冲刷只登记 FlushAgain_ 并退出，由在途冲刷收口。 */
+        bool Flushing_{false};
+        bool FlushAgain_{false};
+
+        // 满数据帧 wire 是 65535+7=65542 字节：阈值对齐后整帧满批立即同步冲刷，
+        // 不让数据被推迟一拍；较小的尾帧/混合帧则靠延迟冲刷合并。
+        static constexpr std::size_t BatchThreshold = 65542U;
+        /** @brief relay 窗口批次的内存硬顶：256KiB 窗口满载即冲刷，绝不无界增长。 */
+        static constexpr std::size_t BatchWindowLimit = 256U * 1024U + 64U;
     };
-}
+} // namespace Prism::Anytls::Detail

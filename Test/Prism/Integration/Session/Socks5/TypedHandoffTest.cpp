@@ -442,7 +442,8 @@ namespace
         EXPECT_EQ(&Flow.Context.PostDial(), &Flow.Context.DataPlane.PostDial);
         if (Flow.Context.PostDial())
         {
-            const auto PostDialFailure = co_await Flow.Context.PostDial()(Fault::Failure{});
+            const auto PostDialFailure =
+                co_await Flow.Context.PostDial()(Flow.Context.Inbound(), Fault::Failure{});
             EXPECT_TRUE(PostDialFailure.Succeeded());
         }
     }
@@ -491,7 +492,8 @@ namespace
         ASSERT_TRUE(Accepted.HasTransport());
 
         const auto CallbackCalled = std::make_shared<bool>(false);
-        Accepted.PostDial = [CallbackCalled](Fault::Failure) -> Net::awaitable<Fault::Failure>
+        Accepted.PostDial = [CallbackCalled](SharedTransmission, Fault::Failure)
+            -> Net::awaitable<Fault::Failure>
         {
             *CallbackCalled = true;
             co_return Fault::Failure{};
@@ -587,7 +589,8 @@ namespace
                 auto PostDial = std::move(Scenario.Context.DataPlane.PostDial);
                 Scenario.Context.DataPlane.PostDial = {};
                 EXPECT_FALSE(Scenario.Context.PostDial());
-                const auto PostDialFailure = co_await PostDial(Fault::Failure{});
+                const auto PostDialFailure =
+                    co_await PostDial(Scenario.Context.Inbound(), Fault::Failure{});
                 EXPECT_TRUE(PostDialFailure.Succeeded());
 
                 std::array<std::byte, 10> Reply{};

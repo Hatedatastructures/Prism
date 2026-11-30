@@ -3,6 +3,7 @@
  * @brief TUIC 互操作的 Prism server 端点与 reference echo 行为。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "TuicOptions.hpp"
 #include "TuicLifecycle.hpp"
 #include "TuicTerminalIo.hpp"
@@ -36,7 +37,6 @@
 #include <vector>
 
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Net/Relay/Relay.hpp>
 #include <Prism/Net/Target.hpp>
 #include <Prism/Protocols/Quic/Native.hpp>
@@ -151,22 +151,21 @@ namespace Prism::Testing::TuicInterop
                 co_return false;
             }
             auto Datagram = std::move(*DatagramResult);
-            Prism::Tuic::Address Target;
-            std::vector<std::uint8_t> Payload;
+            Prism::Tuic::ReceivedDatagram Packet;
 
             Stage = "receive datagram";
-            const auto ReceiveError = co_await Datagram->AsyncReceiveFrom(Target, Payload);
-            auto PacketError = ReceiveError;
-            if (PacketError == Prism::Error::None)
+            auto PacketError = co_await Datagram->AsyncReceiveFrom(Packet);
+            if (PacketError.Succeeded())
             {
                 Stage = "send datagram";
-                PacketError = co_await Datagram->AsyncSendTo(
-        Target, std::span<const std::uint8_t>(Payload));
+                Prism::Tuic::DatagramSendRequest Reply{
+                    Packet.AssocId, std::move(Packet.Target), std::move(Packet.Payload)};
+                PacketError = co_await Datagram->AsyncSendTo(std::move(Reply));
             }
 
             Stage = "close/drain datagram";
             const auto Closed = co_await CloseAndDrainTuicDgram(Datagram);
-            co_return PacketError == Prism::Error::None && static_cast<bool>(Closed);
+            co_return PacketError.Succeeded() && static_cast<bool>(Closed);
         }
         catch (const std::exception &Exception)
         {
@@ -191,7 +190,7 @@ namespace Prism::Testing::TuicInterop
         }
         else if (AddressValue.Type == Prism::Tuic::AddressType::Ipv6)
         {
-            Encoding = Prism::Network::HostEncoding::Ipv6Bytes;
+            Encoding = Prism::Network::HostEncoding::Ipv6Text;
         }
         else if (AddressValue.Type != Prism::Tuic::AddressType::Domain)
         {
@@ -224,7 +223,7 @@ namespace Prism::Testing::TuicInterop
             (void)co_await Detail::CloseAndDrainTuicConnection(Conn);
             co_return false;
         }
-        Prism::Network::Dialer::Dialer Dialer(Executor);
+        Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect(std::move(*Target));
         if (!Dialed)
         {
@@ -385,9 +384,13 @@ namespace Prism::Testing::TuicInterop
         const auto Executor = co_await Net::this_coro::executor;
         auto Socket = std::make_shared<Udp::socket>(
             Executor, Udp::endpoint(Address, Listen->Port));
-        auto Server = std::make_shared<Prism::Quic::Server>(
-            Prism::Quic::ServerOptions{
-                Executor, Socket, Tls, Prism::Testing::Quic::MakeSender(Socket)});
+        auto Server = std::make_shared<Prism::Quic::Server>(Prism::Quic::ServerOptions{
+            .Executor = Executor,
+            .ProtocolExecutor = Executor,
+            .Socket = Socket,
+            .TlsContext = Tls,
+            .Sender = Prism::Testing::Quic::MakeSender(Socket),
+        });
         Server->Start();
         std::printf("READY: Prism TUIC server on %s\n", OptionsValue.Address.c_str());
         std::fflush(stdout);

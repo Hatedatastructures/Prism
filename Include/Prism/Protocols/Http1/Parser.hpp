@@ -71,6 +71,14 @@ namespace Prism::Http11
         std::string_view Raw,
         HttpRequest &Request) -> Fault::Code;
 
+    /**
+     * @brief 无分配检查完整请求头的 wire 结构
+     * @details 只验证请求行、字段名和字段值的基本语法；目标语义、认证和 framing
+     *          仍由 ingress 的 ParseRequest 判定。
+     * @return 完整且结构有效时返回 true
+     */
+    [[nodiscard]] auto IsRequestHead(std::string_view Raw) noexcept -> bool;
+
 
     /**
      * @brief 解析 HTTP 入站代理请求的拨号目标

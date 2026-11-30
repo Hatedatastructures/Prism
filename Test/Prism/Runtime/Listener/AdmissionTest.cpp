@@ -3,9 +3,11 @@
  * @brief 按功能拆分的 GoogleTest 行为契约。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 
 #include <Prism/Runtime/ListenerAdmissionOwner.hpp>
+#include <Prism/Transport/Reliable.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -25,6 +27,8 @@ namespace
         std::atomic<bool> FactoryCalled{false};
         std::atomic<bool> PrepareCalled{false};
         std::atomic<bool> DialCalled{false};
+        std::atomic<bool> InboundNoDelayRead{false};
+        std::atomic<bool> InboundNoDelayEnabled{false};
         std::string EchoBack;
     };
 
@@ -49,6 +53,16 @@ namespace
         Prism::Contract::StreamAcceptInput Input)
         -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
+        const auto* Reliable = Input.Inbound
+            ? Input.Inbound->lowest_layer<Prism::Transport::Reliable>() : nullptr;
+        if (Reliable)
+        {
+            Tcp::no_delay NoDelay(false);
+            boost::system::error_code Error;
+            Reliable->NativeSocket().get_option(NoDelay, Error);
+            State->InboundNoDelayRead.store(!Error, std::memory_order_release);
+            State->InboundNoDelayEnabled.store(!Error && NoDelay.value(), std::memory_order_release);
+        }
         Prism::Contract::ProtocolDataPlane Plane;
         Plane.Root = Prism::Contract::StreamDataPlane{std::move(Input.Inbound)};
         State->PrepareCalled.store(true, std::memory_order_release);
@@ -64,7 +78,7 @@ namespace
     {
         State->DialCalled.store(true, std::memory_order_release);
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(State->Executor);
+        Prism::Network::StreamEgress Dialer({State->Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), State->EchoPort});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -99,9 +113,11 @@ namespace
         std::shared_ptr<FullChainState> State;
 
         auto operator()(const Prism::Network::Target &Target) const
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
         {
-            return DialFullChain(State, Target);
+            auto Dialed = co_await DialFullChain(State, Target);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
         }
     };
 
@@ -150,7 +166,7 @@ namespace
         }
 
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -247,7 +263,7 @@ namespace
 
         const auto Port = Request.Listener->LocalEndpoint().port();
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto FirstDialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Port});
         Prism::SharedTransmission First;
         if (FirstDialed)
@@ -347,7 +363,7 @@ namespace
         }
 
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         Prism::SharedTransmission Client;
         if (Dialed)
@@ -430,6 +446,28 @@ namespace
         }
     };
 
+    /** @brief 在固定上限内等待异步状态成立，避免并行测试下依赖固定 sleep。 */
+    template <typename Predicate>
+    auto WaitForAdmissionCondition(
+        Net::any_io_executor Executor,
+        Predicate Condition,
+        std::chrono::steady_clock::duration Timeout)
+        -> Net::awaitable<bool>
+    {
+        const auto Deadline = std::chrono::steady_clock::now() + Timeout;
+        Net::steady_timer Poll(Executor);
+        while (!Condition())
+        {
+            if (std::chrono::steady_clock::now() >= Deadline)
+            {
+                co_return false;
+            }
+            Poll.expires_after(std::chrono::milliseconds(1));
+            co_await Poll.async_wait(Net::use_awaitable);
+        }
+        co_return true;
+    }
+
     struct ExceptionProbeRequest final
     {
         Net::any_io_executor Executor;
@@ -448,7 +486,7 @@ namespace
         }
 
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         Prism::SharedTransmission Client;
         if (Dialed)
@@ -472,10 +510,16 @@ namespace
             std::span<const std::byte>(reinterpret_cast<const std::byte *>(Greeting.data()),
                                        Greeting.size()));
         Error = Prism::Fault::ToNative(Write.Failure);
-        Net::steady_timer Tick(Request.Executor);
-        Tick.expires_after(std::chrono::milliseconds(10));
-        co_await Tick.async_wait(Net::use_awaitable);
+        const auto Closed = co_await WaitForAdmissionCondition(
+            Request.Executor,
+            [State = Request.State]
+            {
+                const auto Accepted = State->Accepted.load(std::memory_order_acquire);
+                return Accepted && !Accepted->IsOpen();
+            },
+            std::chrono::seconds(5));
         const auto AcceptedTransport = Request.State->Accepted.load(std::memory_order_acquire);
+        EXPECT_TRUE(Closed);
         EXPECT_NE(AcceptedTransport, nullptr);
         if (AcceptedTransport)
         {
@@ -503,8 +547,14 @@ namespace
                 std::span<const std::byte>(reinterpret_cast<const std::byte *>(Greeting.data()),
                                            Greeting.size()));
             EXPECT_FALSE(Prism::Fault::ToNative(SecondWrite.Failure));
-            Tick.expires_after(std::chrono::milliseconds(10));
-            co_await Tick.async_wait(Net::use_awaitable);
+            const auto SecondAdmitted = co_await WaitForAdmissionCondition(
+                Request.Executor,
+                [State = Request.State]
+                {
+                    return State->FactoryCalls.load(std::memory_order_acquire) == std::size_t{2};
+                },
+                std::chrono::seconds(5));
+            EXPECT_TRUE(SecondAdmitted);
             (void)Second->Close();
         }
         EXPECT_EQ(Request.State->FactoryCalls.load(std::memory_order_acquire), std::size_t{2});
@@ -514,34 +564,20 @@ namespace
 
 }
 
-TEST(AffinityBalancer, StableAndUniform)
+TEST(AffinityBalancer, RoundRobinAndUniform)
     {
         Prism::Runtime::AffinityBalancer Balancer(4);
-        // 相同 key 稳定
-        EXPECT_EQ(Balancer.Select("1.2.3.4"), Balancer.Select("1.2.3.4"));
-        EXPECT_EQ(Balancer.Select("10.0.0.1"), Balancer.Select("10.0.0.1"));
-        // 分布覆盖全部 worker
         std::array<std::size_t, 4> Buckets{};
-        for (int Index = 1; Index <= 64; ++Index)
+        for (std::uint16_t Port = 20000; Port < 20064; ++Port)
         {
-            ++Buckets[Balancer.Select("192.168.0." + std::to_string(Index))];
+            ++Buckets[Balancer.Select()];
         }
         for (const auto Bucket : Buckets)
         {
-            EXPECT_GT(Bucket, std::size_t{0});
+            EXPECT_EQ(Bucket, std::size_t{16});
         }
-        std::array<std::size_t, 4> SameAddressBuckets{};
-        for (std::uint16_t Port = 20000; Port < 20256; ++Port)
-        {
-            ++SameAddressBuckets[Balancer.Select("127.0.0.1:" + std::to_string(Port))];
-        }
-        for (const auto Bucket : SameAddressBuckets)
-        {
-            EXPECT_GT(Bucket, std::size_t{0});
-        }
-        // 单 worker 恒为 0
         Prism::Runtime::AffinityBalancer Single(1);
-        EXPECT_EQ(Single.Select("any"), std::size_t{0});
+        EXPECT_EQ(Single.Select(), std::size_t{0});
     }
 
 TEST(TcpListener, FullChainE2E)
@@ -580,6 +616,8 @@ TEST(TcpListener, FullChainE2E)
         EXPECT_TRUE(State->FactoryCalled.load(std::memory_order_acquire));
         EXPECT_TRUE(State->PrepareCalled.load(std::memory_order_acquire));
         EXPECT_TRUE(State->DialCalled.load(std::memory_order_acquire));
+        EXPECT_TRUE(State->InboundNoDelayRead.load(std::memory_order_acquire));
+        EXPECT_TRUE(State->InboundNoDelayEnabled.load(std::memory_order_acquire));
         EXPECT_EQ(State->EchoBack, Socks5Greeting());
     }
 

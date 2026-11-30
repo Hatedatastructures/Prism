@@ -1,8 +1,9 @@
 /** @file Replay.hpp @brief 唯一有界候选回放owner，捕获与重放共享同一个拥有缓冲。 */
 #pragma once
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/ActivityGroupFactory.hpp>
+#include <Prism/Transport/Transmission.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <expected>
@@ -11,7 +12,11 @@
 #include <utility>
 namespace Prism::Transport
 {
-    enum class ReplayMode { Candidate, Owned };
+    enum class ReplayMode
+    {
+        Candidate,
+        Owned
+    };
     /**
      * @brief 候选回放的冷配置值：捕获上限、关闭权限模式与实际字节池共享所有权。
      * @details 输入所有权：本结构按值转移到 Create（内部 std::move 后不再被调用方使用）；Bytes 必须是
@@ -53,17 +58,44 @@ namespace Prism::Transport
         /** @brief 只冷建候选owner；首个实际捕获才租池块，失败不消费Inner。 */
         [[nodiscard]] static auto Create(const SharedTransmission& Inner, ReplayOptions Options)
             -> std::expected<std::shared_ptr<ReplayTransmission>, Fault::Failure>;
-        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override { return Inner_.get(); }
-        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override { return Activity_.Activity(); }
-        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override { return Inner_.get(); }
-        [[nodiscard]] auto Inner() const noexcept -> SharedTransmission { return Inner_; }
-        [[nodiscard]] auto IsOpen() const -> bool override { return Inner_ && Inner_->IsOpen(); }
+        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override
+        {
+            return Inner_.get();
+        }
+        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override
+        {
+            return Activity_.Activity();
+        }
+        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override
+        {
+            return Inner_.get();
+        }
+        [[nodiscard]] auto Inner() const noexcept -> SharedTransmission
+        {
+            return Inner_;
+        }
+        [[nodiscard]] auto IsOpen() const -> bool override
+        {
+            return Inner_ && Inner_->IsOpen();
+        }
+        /**
+         * @brief 在已提交且空闲时借出保序回放前缀与下层直接字节流。
+         * @details 失败返回空并保持原数据面；成功后拒绝本层常规读写，直到返回流析构。
+         *          最终关闭权仍在原 owner；Close 撤销空闲预约，在途方向真实退出后释放活动槽。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
         /** @brief 未真实写入且未提交时才可重新读取同一捕获内容；失败不改偏移。 */
         [[nodiscard]] auto Rewind() noexcept -> ControlResult;
-        [[nodiscard]] auto CanRewind() const noexcept -> bool { return !Committed_ && !Wrote_; }
+        [[nodiscard]] auto CanRewind() const noexcept -> bool
+        {
+            return !Committed_ && !Wrote_;
+        }
         /** @brief 提交后保留尚未消费的捕获尾，不清空字节或热路径shrink。 */
         auto Commit() noexcept -> void;
-        auto EnableWrites() noexcept -> void { WritesEnabled_ = true; }
+        auto EnableWrites() noexcept -> void
+        {
+            WritesEnabled_ = true;
+        }
         [[nodiscard]] auto Release() -> SharedTransmission override;
         /**
          * @brief 所有候选失败时在 owner executor 接管底层最终关闭权。
@@ -74,6 +106,7 @@ namespace Prism::Transport
          *          取消不会中断最终关闭流程。
          */
         [[nodiscard]] auto CloseUnderlying() -> Net::awaitable<ControlResult>;
+
     protected:
         [[nodiscard]] auto OwnsClose() const noexcept -> bool override;
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override;
@@ -81,9 +114,12 @@ namespace Prism::Transport
         auto StartWriteShutdown(Completion Handler) -> void override;
         [[nodiscard]] auto OnClose() -> ControlResult override;
         [[nodiscard]] auto OnCancel() -> ControlResult override;
+
     private:
         ReplayTransmission(SharedTransmission Inner, ReplayOptions Options);
         class CaptureCompletion;
+        class RelayByteStream;
+        class RelayLease;
         SharedTransmission Inner_;
         std::shared_ptr<Memory::BytePool> Bytes_;
         Memory::OwnedBytes Cache_;
@@ -91,8 +127,11 @@ namespace Prism::Transport
         Fault::Failure StoredFailure_;
         ReplayMode Mode_;
         bool Committed_{false}, WritesEnabled_{false}, Wrote_{false};
+        bool RelayBorrowed_{false};
+        bool DirectWriteBorrowed_{false};
+        std::weak_ptr<RelayLease> RelayLease_;
         bool UnderlyingCloseDelivered_{false};
         std::atomic_bool ClosingUnderlying_{false};
         ForwardActivityOwner Activity_;
     };
-}
+} // namespace Prism::Transport

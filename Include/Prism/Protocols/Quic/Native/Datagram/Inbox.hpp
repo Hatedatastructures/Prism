@@ -47,6 +47,9 @@ namespace Prism::Quic::Detail
          */
         [[nodiscard]] auto Dequeue() -> std::optional<std::vector<std::byte>>;
 
+        /** @brief 回收已消费的数据报存储，保留容量供后续入队复用。 */
+        auto Recycle(std::vector<std::byte>&& Datagram) noexcept -> void;
+
         [[nodiscard]] auto PendingCount() const noexcept -> std::size_t
         {
             return Datagrams_.size();
@@ -65,6 +68,7 @@ namespace Prism::Quic::Detail
 
         Limits Limits_;
         std::deque<std::vector<std::byte>> Datagrams_;
+        std::vector<std::vector<std::byte>> Recycled_;
         std::size_t PendingBytes_{0};
         std::uint64_t DroppedCount_{0};
     };

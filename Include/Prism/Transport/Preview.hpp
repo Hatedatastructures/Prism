@@ -1,8 +1,9 @@
 /** @file Preview.hpp @brief 拥有一次预读前缀，真实partial I/O及关联属性沿正式前门传递。 */
 #pragma once
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Transport/ActivityGroupFactory.hpp>
+#include <Prism/Transport/Transmission.hpp>
+
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -52,24 +53,53 @@ namespace Prism::Transport
         /** @brief 先租有界连续存储再复制；失败不消费 Inner，空前缀不增加 owner 或租块。 */
         [[nodiscard]] static auto Create(const SharedTransmission& Inner, PrefixInput Input)
             -> std::expected<SharedTransmission, Fault::Failure>;
-        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override { return Inner_.get(); }
-        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override { return Activity_.Activity(); }
-        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override { return Inner_.get(); }
-        [[nodiscard]] auto Inner() const noexcept -> SharedTransmission { return Inner_; }
+        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override
+        {
+            return Inner_.get();
+        }
+        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override
+        {
+            return Activity_.Activity();
+        }
+        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override
+        {
+            return Inner_.get();
+        }
+        [[nodiscard]] auto Inner() const noexcept -> SharedTransmission
+        {
+            return Inner_;
+        }
         [[nodiscard]] auto Release() -> SharedTransmission override;
+        /** @brief 在空闲时借出可撤销的保序前缀、粘滞终态和下层直接字节流。 */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
+
     protected:
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override;
+        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override;
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override;
+        auto CommitTransferRead() noexcept -> void override;
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override;
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override;
         auto StartWriteShutdown(Completion Handler) -> void override;
         [[nodiscard]] auto OnClose() -> ControlResult override;
         [[nodiscard]] auto OnCancel() -> ControlResult override;
+
     private:
-        struct OwnedPrefix final { Memory::OwnedBytes Bytes; Fault::Failure Terminal; };
+        struct OwnedPrefix final
+        {
+            Memory::OwnedBytes Bytes;
+            Fault::Failure Terminal;
+        };
+        class RelayByteStream;
+        class RelayLease;
         PreviewTransport(SharedTransmission Inner, OwnedPrefix Input);
         SharedTransmission Inner_;
         Memory::OwnedBytes Preread_;
         std::size_t Offset_{0};
         Fault::Failure Terminal_;
         ForwardActivityOwner Activity_;
+        bool RelayBorrowed_{false};
+        bool DirectWriteBorrowed_{false};
+        std::weak_ptr<RelayLease> RelayLease_;
     };
-}
+} // namespace Prism::Transport

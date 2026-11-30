@@ -4,11 +4,8 @@
  */
 #include <Prism/Protocols/Hysteria2/Detail/Binding.hpp>
 
-#include <Prism/Net/Target.hpp>
 #include <Prism/Foundation/Utility/TrafficSink.hpp>
-#include <Prism/Protocols/Hysteria2/Types.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <utility>
@@ -20,33 +17,6 @@ namespace Prism::Hysteria2
 
     namespace
     {
-        [[nodiscard]] auto ToNetworkTarget(const Address& Input)
-            -> std::expected<Prism::Network::Target, Prism::Fault::Failure>
-        {
-            auto Encoding = Prism::Network::HostEncoding::Domain;
-            switch (Input.Type)
-            {
-            case AddressType::Ipv4:
-                Encoding = Prism::Network::HostEncoding::Ipv4Text;
-                break;
-            case AddressType::Ipv6:
-                Encoding = Prism::Network::HostEncoding::Ipv6Text;
-                break;
-            case AddressType::Domain:
-                break;
-            default:
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
-            }
-            auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
-            if (!Host)
-            {
-                return std::unexpected(Host.error());
-            }
-            return Prism::Network::Target{
-                std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
-        }
-
         auto ReportStreamBytes(
             Prism::Foundation::TrafficObservation Observation,
             const std::size_t Uploaded,
@@ -144,35 +114,6 @@ namespace Prism::Hysteria2
             co_return co_await Relay->Run(std::move(RelayRequest));
         }
 
-        [[nodiscard]] auto ExchangePrepared(
-            const std::shared_ptr<Prism::Contract::DatagramEgress>& Egress,
-            DatagramRequest Request) -> Net::awaitable<DatagramResult>
-        {
-            auto Target = ToNetworkTarget(Request.Target);
-            if (!Target)
-            {
-                co_return DatagramResult{.Status = Prism::Fault::Code::InvalidArgument};
-            }
-            std::vector<std::byte> Bytes(Request.Payload.size());
-            std::transform(Request.Payload.begin(), Request.Payload.end(), Bytes.begin(),
-                [](const auto Byte) { return static_cast<std::byte>(Byte); });
-            auto Result = co_await Egress->Exchange(
-                {std::move(*Target), std::move(Bytes), Request.AccountId});
-            std::vector<std::uint8_t> Payload(Result.Payload.size());
-            std::transform(Result.Payload.begin(), Result.Payload.end(), Payload.begin(),
-                [](const auto Byte) { return std::to_integer<std::uint8_t>(Byte); });
-            const auto Size = Payload.size();
-            auto Type = AddressType::Ipv6;
-            if (Result.Source.address().is_v4())
-            {
-                Type = AddressType::Ipv4;
-            }
-            co_return DatagramResult{
-                Result.Failure.Code,
-                {Type, Result.Source.address().to_string(), Result.Source.port()},
-                std::move(Payload), Result.Uploaded, Size};
-        }
-
         auto ReportDatagramTraffic(
             const std::shared_ptr<Prism::Foundation::TrafficSink>& Traffic,
             const DatagramSessionReport& Report) noexcept -> void
@@ -197,7 +138,7 @@ namespace Prism::Hysteria2
                 }
                 else
                 {
-                    Observation.Complete();
+                    Observation.Complete(Report.Failure);
                 }
             }
             catch (...)
@@ -221,15 +162,8 @@ namespace Prism::Hysteria2
         {
             co_return co_await RelayPrepared(Relay, Traffic, std::move(Request));
         };
-        Result.Resolve = [](ResolveRequest Request) -> Net::awaitable<ResolveResult>
-        {
-            co_return ResolveResult{Prism::Fault::Code::Success, {std::move(Request.Target)}};
-        };
-        Result.ExchangeDatagram = [Egress = Services.Datagrams](DatagramRequest Request)
-            -> Net::awaitable<DatagramResult>
-        {
-            co_return co_await ExchangePrepared(Egress, std::move(Request));
-        };
+        Result.Associations = std::move(Services.Associations);
+        Result.AssociationExecutors = std::move(Services.AssociationExecutors);
         Result.ReportDatagram = [Traffic = Services.Traffic](DatagramSessionReport Report)
         {
             ReportDatagramTraffic(Traffic, Report);

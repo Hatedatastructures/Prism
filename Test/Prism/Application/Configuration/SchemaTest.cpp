@@ -5,7 +5,10 @@
 
 #include "ConfigSupport.hpp"
 
+#include <array>
 #include <cstdint>
+#include <string_view>
+#include <utility>
 
 namespace
 {
@@ -19,6 +22,20 @@ namespace
             ", \"GrowthBytes\": " + std::to_string(GrowthBytes) +
             ", \"LimitBytes\": " + std::to_string(LimitBytes) + "}";
         return ReplaceFirst(std::string(ValidJson), "\"SessionTimeout\": 30000", Replacement);
+    }
+
+    auto WithQuicTimeouts(const std::string_view Fields) -> std::string
+    {
+        const auto Protocol = std::string{
+            "\"Protocols\": [{\"Id\":\"protocol-hysteria2\",\"Name\":\"hysteria2\","
+            "\"Builtin\":\"hysteria2\",\"Requires\":[],\"Quic\":"
+            "{"
+            "\"Alpn\":\"h3\",\"ServerName\":\"hysteria.example\","
+            "\"CredentialSecretRef\":\"secret/quic/password\",\"MaxStreams\":32,"
+            "\"MaxDatagrams\":64"} + std::string{Fields} + "}}],";
+        const auto Json = ReplaceFirst(std::string(ValidJson), "\"Protocols\": [],", Protocol);
+        return ReplaceFirst(Json, "\"Accounts\":",
+            "\"Secrets\": {\"secret/quic/password\": \"quic-password\"},\n  \"Accounts\":");
     }
 } // namespace
 
@@ -494,6 +511,40 @@ TEST(PrismTaskDConfiguration, RejectsMultipleProtocolsOnSharedQuicListener)
         ASSERT_FALSE(Result.has_value());
         EXPECT_EQ(Result.error().Code, ConfigurationErrorCode::InvalidValue);
         EXPECT_EQ(Result.error().Path, "Protocols[1].Builtin");
+    }
+
+TEST(PrismTaskDConfiguration, QuicTimeoutsDefaultAndRoundTrip)
+    {
+        const auto Defaults = ConfigurationParser::ParseJson(WithQuicTimeouts(""));
+        ASSERT_TRUE(Defaults.has_value()) << Defaults.error().Message;
+        ASSERT_TRUE(Defaults->Protocols.front().Quic.has_value());
+        EXPECT_EQ(Defaults->Protocols.front().Quic->HandshakeTimeoutMs, 5000U);
+        EXPECT_EQ(Defaults->Protocols.front().Quic->IdleTimeoutMs, 30000U);
+
+        const auto Parsed = ConfigurationParser::ParseJson(WithQuicTimeouts(
+            ",\"HandshakeTimeoutMs\":1250,\"IdleTimeoutMs\":73000"));
+        ASSERT_TRUE(Parsed.has_value()) << Parsed.error().Message;
+        const auto Serialized = ConfigurationParser::SerializeJson(*Parsed);
+        ASSERT_TRUE(Serialized.has_value()) << Serialized.error().Message;
+        const auto RoundTrip = ConfigurationParser::ParseJson(*Serialized);
+        ASSERT_TRUE(RoundTrip.has_value()) << RoundTrip.error().Message;
+        ASSERT_TRUE(RoundTrip->Protocols.front().Quic.has_value());
+        EXPECT_EQ(RoundTrip->Protocols.front().Quic->HandshakeTimeoutMs, 1250U);
+        EXPECT_EQ(RoundTrip->Protocols.front().Quic->IdleTimeoutMs, 73000U);
+    }
+
+TEST(PrismTaskDConfiguration, RejectsDisabledQuicTimeouts)
+    {
+        const std::array Cases{
+            std::pair{",\"HandshakeTimeoutMs\":0", "Protocols[0].Quic.HandshakeTimeoutMs"},
+            std::pair{",\"IdleTimeoutMs\":0", "Protocols[0].Quic.IdleTimeoutMs"}};
+        for (const auto &[Fields, Path] : Cases)
+        {
+            const auto Parsed = ConfigurationParser::ParseJson(WithQuicTimeouts(Fields));
+            ASSERT_FALSE(Parsed.has_value());
+            EXPECT_EQ(Parsed.error().Code, ConfigurationErrorCode::InvalidValue);
+            EXPECT_EQ(Parsed.error().Path, Path);
+        }
     }
 
 TEST(PrismTaskDConfiguration, ValidatesOperationsEndpointAddressAndPort)

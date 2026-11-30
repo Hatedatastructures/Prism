@@ -69,8 +69,8 @@ export function ResourceSearch(Input: Readonly<{ Services: AdminServices }>): Re
         Detail: Entry.Kind === 'worker' ? `${Entry.Detail} · 当前 Worker 槽位` : Entry.Kind === 'account' ? `${Entry.Detail} · 查看当前账户` : Entry.Detail,
         Icon: Entry.Kind === 'worker' ? Cpu : Entry.Kind === 'account' ? Users : Network })) ?? [];
     const Status = !Debounced ? '输入关键字搜索页面和资源' : Bootstrap.error ? '无法确认服务端搜索能力；仍可搜索页面' : !SearchAvailable ? '当前实例未开放全局资源搜索；仍可搜索页面' : Query.isError ? Query.error.message : Query.isFetching ? '正在搜索服务端资源…' : `${Resources.length} 条服务端结果`;
-    return <><Button ref={Trigger} type="button" variant="outline" className="w-full justify-center px-0 text-muted-foreground xl:justify-between xl:px-3" onClick={() => SetDialogOpen(true)} aria-label="搜索资源">
-        <span className="flex items-center gap-2"><Search aria-hidden="true" /><span className="hidden xl:inline">搜索资源…</span></span><CommandShortcut className="hidden xl:inline">Ctrl K</CommandShortcut>
+    return <><Button ref={Trigger} type="button" variant="outline" className="w-full justify-center bg-card px-0 text-muted-foreground xl:justify-between xl:px-2.5" onClick={() => SetDialogOpen(true)} aria-label="搜索资源">
+        <span className="flex items-center gap-2"><Search aria-hidden="true" /><span className="hidden xl:inline">搜索资源</span></span><CommandShortcut className="hidden rounded-sm bg-muted px-1.5 py-0.5 font-mono tracking-normal xl:inline">Ctrl K</CommandShortcut>
     </Button>
         <CommandDialog open={Open} onOpenChange={SetDialogOpen} onCloseAutoFocus={Event => {
             Event.preventDefault();

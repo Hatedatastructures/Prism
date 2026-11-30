@@ -14,6 +14,7 @@
  * @param -port echoserver 模式监听端口（默认 19090）
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -38,7 +39,6 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
 #include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
@@ -427,7 +427,7 @@ namespace
     auto RunL4Attempt(L4AttemptRequest Request) -> Net::awaitable<CaseResult>
     {
         const auto [Host, Port] = SplitHostPort(Request.OptionsValue.Address);
-        Network::Dialer::Dialer Dialer(Request.Executor);
+        Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Host).value_or(Prism::Network::Host{}), Port});
         if (!DialResult)
         {

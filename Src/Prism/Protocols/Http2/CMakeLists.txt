@@ -13,6 +13,7 @@ PrismAddStaticTarget(PrismProtocolHttp2
         Session.cpp
         Stream.cpp
         StreamController.cpp
+        Detail/WirePump.cpp
     HEADERS ${PrismProtocolHttp2Headers}
     PRIVATE_HEADERS
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http2/Detail/Codec.hpp"
@@ -23,4 +24,5 @@ PrismAddStaticTarget(PrismProtocolHttp2
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http2/Detail/FrameProcessor.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http2/Detail/SessionState.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http2/Detail/StreamController.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http2/Detail/WirePump.hpp"
 )

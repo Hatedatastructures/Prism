@@ -2,7 +2,15 @@
  * @file ProviderRetireTest.cpp
  * @brief 验证 provider 关闭会释放 Runtime Finalize 所等待的入站 view。
  */
-#include <gtest/gtest.h>
+#include <Prism/Contract/Ingress/MuxRootCreateRequest.hpp>
+#include <Prism/Foundation/Executor/ClosingStorage.hpp>
+#include <Prism/Foundation/Executor/ContextOwner.hpp>
+#include <Prism/Foundation/Generation/Lifetime.hpp>
+#include <Prism/Protocols/ProviderLifecycle/ProviderBindingLifecycle.hpp>
+#include <Prism/Protocols/Vless/Conn.hpp>
+#include <Prism/Runtime/ActiveTransports.hpp>
+#include <Prism/Runtime/CarrierDomain.hpp>
+#include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -10,11 +18,12 @@
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <atomic>
@@ -25,18 +34,8 @@
 #include <expected>
 #include <memory>
 #include <optional>
-#include <utility>
-
-#include <Prism/Foundation/Executor/ClosingStorage.hpp>
-#include <Prism/Foundation/Executor/ContextOwner.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Contract/Ingress/MuxRootCreateRequest.hpp>
-#include <Prism/Protocols/ProviderLifecycle/ProviderBindingLifecycle.hpp>
-#include <Prism/Protocols/Vless/Conn.hpp>
-#include <Prism/Runtime/ActiveTransports.hpp>
-#include <Prism/Runtime/CarrierDomain.hpp>
-#include <Prism/Transport/Transmission.hpp>
 #include <TestSupport/Prism/MockTransport.hpp>
+#include <utility>
 
 namespace Prism::Testing
 {
@@ -45,7 +44,10 @@ namespace Prism::Testing
     class ProviderRetirementTestGeneration final : public Prism::Foundation::GenerationLifetime
     {
     public:
-        [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override { return {}; }
+        [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override
+        {
+            return {};
+        }
     };
 
     struct ProviderRetirementTestMaterial final
@@ -62,14 +64,12 @@ namespace Prism::Testing
     class ProviderRetirementMuxSession final : public Prism::Contract::MuxSession
     {
     public:
-        explicit ProviderRetirementMuxSession(
-            std::shared_ptr<Prism::PrismMockTransport> Transport)
+        explicit ProviderRetirementMuxSession(std::shared_ptr<Prism::PrismMockTransport> Transport)
             : Transport_(std::move(Transport)), Activity_(Transport_->Activity())
         {
         }
 
-        [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override
         {
             return Activity_;
         }
@@ -82,15 +82,24 @@ namespace Prism::Testing
         {
             return Activity_ && Activity_->IsRetired();
         }
-        auto Cancel() noexcept -> void override { ++CancelCalls_; }
+        auto Cancel() noexcept -> void override
+        {
+            ++CancelCalls_;
+        }
         auto Close() noexcept -> void override
         {
             ++CloseCalls_;
             (void)Transport_->Close();
         }
 
-        [[nodiscard]] auto CancelCalls() const noexcept -> std::size_t { return CancelCalls_; }
-        [[nodiscard]] auto CloseCalls() const noexcept -> std::size_t { return CloseCalls_; }
+        [[nodiscard]] auto CancelCalls() const noexcept -> std::size_t
+        {
+            return CancelCalls_;
+        }
+        [[nodiscard]] auto CloseCalls() const noexcept -> std::size_t
+        {
+            return CloseCalls_;
+        }
 
     private:
         std::shared_ptr<Prism::PrismMockTransport> Transport_;
@@ -105,7 +114,9 @@ namespace Prism::Testing
 
         explicit ProviderRetirementRetryGate(Net::any_io_executor Executor)
             : FirstDrainEntered(Executor, 1U), ReleaseFirstDrain(Executor, 1U),
-              SecondDrainEntered(std::move(Executor), 1U) {}
+              SecondDrainEntered(std::move(Executor), 1U)
+        {
+        }
 
         Signal FirstDrainEntered;
         Signal ReleaseFirstDrain;
@@ -114,15 +125,19 @@ namespace Prism::Testing
         std::atomic<bool> Retired{false};
     };
 
-    /** @brief 首次 drain 可控地先取消后未退休，下一次 drain 才发布物理回执。 */
+    /** @brief 首次 drain 可控地返回可重试错误，下一次 drain 才发布物理回执。 */
     class ProviderRetirementRetryActivity final : public Prism::Contract::CarrierActivity
     {
     public:
-        explicit ProviderRetirementRetryActivity(
-            std::shared_ptr<ProviderRetirementRetryGate> Gate)
-            : Gate_(std::move(Gate)) {}
+        explicit ProviderRetirementRetryActivity(std::shared_ptr<ProviderRetirementRetryGate> Gate,
+            const Prism::Fault::Code FirstFailure = Prism::Fault::Code::Canceled)
+            : Gate_(std::move(Gate)), FirstFailure_(FirstFailure)
+        {
+        }
 
-        auto Seal() noexcept -> void override {}
+        auto Seal() noexcept -> void override
+        {
+        }
 
         [[nodiscard]] auto Executor() const -> Net::any_io_executor override
         {
@@ -134,8 +149,7 @@ namespace Prism::Testing
             return Gate_->Retired.load(std::memory_order_acquire);
         }
 
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
             const auto Call = Gate_->DrainCalls.fetch_add(1U, std::memory_order_acq_rel) + 1U;
             if (Call == 1U)
@@ -146,11 +160,9 @@ namespace Prism::Testing
                     Net::redirect_error(Net::use_awaitable, Error));
                 if (Error)
                 {
-                    co_return std::unexpected(
-                        Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                    co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                 }
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                co_return std::unexpected(Prism::Fault::Failure{FirstFailure_});
             }
             Gate_->Retired.store(true, std::memory_order_release);
             (void)Gate_->SecondDrainEntered.try_send(boost::system::error_code{});
@@ -159,26 +171,33 @@ namespace Prism::Testing
 
     private:
         std::shared_ptr<ProviderRetirementRetryGate> Gate_;
+        Prism::Fault::Code FirstFailure_;
     };
 
     /** @brief 同一 owner 已退休时仍报告的取消不应变成永久 drain failure。 */
-    class ProviderRetirementCanceledRetiredActivity final
-        : public Prism::Contract::CarrierActivity
+    class ProviderRetirementCanceledRetiredActivity final : public Prism::Contract::CarrierActivity
     {
     public:
         explicit ProviderRetirementCanceledRetiredActivity(Net::any_io_executor Executor)
-            : Executor_(std::move(Executor)) {}
+            : Executor_(std::move(Executor))
+        {
+        }
 
         auto Seal() noexcept -> void override
-        { Retired_.store(true, std::memory_order_release); }
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override { return Executor_; }
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
-        { return Retired_.load(std::memory_order_acquire); }
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            Retired_.store(true, std::memory_order_release);
+        }
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        {
+            return Executor_;
+        }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return Retired_.load(std::memory_order_acquire);
+        }
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         }
 
     private:
@@ -191,24 +210,27 @@ namespace Prism::Testing
     {
     public:
         explicit ProviderRetirementIoErrorActivity(Net::any_io_executor Executor)
-            : Executor_(std::move(Executor)) {}
+            : Executor_(std::move(Executor))
+        {
+        }
 
         auto Seal() noexcept -> void override
         {
             Sealed_.store(true, std::memory_order_release);
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override { return Executor_; }
+        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        {
+            return Executor_;
+        }
         [[nodiscard]] auto IsRetired() const noexcept -> bool override
         {
             return Sealed_.load(std::memory_order_acquire);
         }
 
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
         }
 
     private:
@@ -220,32 +242,37 @@ namespace Prism::Testing
     class ProviderRetirementTestTransmission final : public Prism::Transmission
     {
     public:
-        explicit ProviderRetirementTestTransmission(
-            Net::any_io_executor Executor,
+        explicit ProviderRetirementTestTransmission(Net::any_io_executor Executor,
             std::shared_ptr<Prism::Contract::CarrierActivity> Activity = {})
             : Prism::Transmission(Executor), Executor_(std::move(Executor)),
-              Activity_(Activity ? std::move(Activity) :
-                  std::make_shared<ProviderRetirementIoErrorActivity>(Executor_)) {}
+              Activity_(Activity ? std::move(Activity)
+                                 : std::make_shared<ProviderRetirementIoErrorActivity>(Executor_))
+        {
+        }
 
-        [[nodiscard]] auto Executor() const -> ExecutorType override { return Executor_; }
+        [[nodiscard]] auto Executor() const -> ExecutorType override
+        {
+            return Executor_;
+        }
         [[nodiscard]] auto Activity() const noexcept
             -> std::shared_ptr<Prism::Contract::CarrierActivity> override
         {
             return Activity_;
         }
-        [[nodiscard]] auto IsOpen() const -> bool override { return !Closed_; }
+        [[nodiscard]] auto IsOpen() const -> bool override
+        {
+            return !Closed_;
+        }
 
     protected:
         auto StartRead(std::span<std::byte>, Completion Handler) -> void override
         {
-            Prism::Transmission::PostResult(Executor_, std::move(Handler),
-                {0U, {Prism::Fault::Code::Eof}});
+            Prism::Transmission::PostResult(Executor_, std::move(Handler), {0U, {Prism::Fault::Code::Eof}});
         }
 
         auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
         {
-            Prism::Transmission::PostResult(Executor_, std::move(Handler),
-                {0U, {Prism::Fault::Code::Eof}});
+            Prism::Transmission::PostResult(Executor_, std::move(Handler), {0U, {Prism::Fault::Code::Eof}});
         }
 
         auto StartWriteShutdown(Completion Handler) -> void override
@@ -274,27 +301,38 @@ namespace Prism::Testing
     class ProviderRetirementDatagramProbe final : public Prism::Contract::DatagramSession
     {
     public:
-        explicit ProviderRetirementDatagramProbe(
-            std::shared_ptr<Prism::Contract::CarrierActivity> Activity)
-            : Activity_(std::move(Activity)) {}
+        explicit ProviderRetirementDatagramProbe(std::shared_ptr<Prism::Contract::CarrierActivity> Activity)
+            : Activity_(std::move(Activity))
+        {
+        }
 
-        [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override
         {
             return Activity_;
         }
 
-        [[nodiscard]] auto Run()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        [[nodiscard]] auto Run() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        auto Cancel() noexcept -> void override { ++CancelCalls_; }
-        auto Close() noexcept -> void override { ++CloseCalls_; }
+        auto Cancel() noexcept -> void override
+        {
+            ++CancelCalls_;
+        }
+        auto Close() noexcept -> void override
+        {
+            ++CloseCalls_;
+        }
 
-        [[nodiscard]] auto CancelCalls() const noexcept -> std::size_t { return CancelCalls_; }
-        [[nodiscard]] auto CloseCalls() const noexcept -> std::size_t { return CloseCalls_; }
+        [[nodiscard]] auto CancelCalls() const noexcept -> std::size_t
+        {
+            return CancelCalls_;
+        }
+        [[nodiscard]] auto CloseCalls() const noexcept -> std::size_t
+        {
+            return CloseCalls_;
+        }
 
     private:
         std::shared_ptr<Prism::Contract::CarrierActivity> Activity_;
@@ -313,12 +351,10 @@ namespace Prism::Testing
     };
 
     [[nodiscard]] auto TimeoutProviderRetirementRetry(
-        const std::shared_ptr<ProviderRetirementRetryScenario>& State)
-        -> Net::awaitable<void>
+        const std::shared_ptr<ProviderRetirementRetryScenario>& State) -> Net::awaitable<void>
     {
         boost::system::error_code Error;
-        co_await State->Deadline->async_wait(
-            Net::redirect_error(Net::use_awaitable, Error));
+        co_await State->Deadline->async_wait(Net::redirect_error(Net::use_awaitable, Error));
         if (!Error)
         {
             (void)State->Gate->FirstDrainEntered.try_send(boost::asio::error::timed_out);
@@ -328,14 +364,12 @@ namespace Prism::Testing
     }
 
     [[nodiscard]] auto RunProviderRetirementRetry(
-        const std::shared_ptr<ProviderRetirementRetryScenario>& State)
-        -> Net::awaitable<void>
+        const std::shared_ptr<ProviderRetirementRetryScenario>& State) -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         Net::co_spawn(Executor, TimeoutProviderRetirementRetry(State), Net::detached);
         boost::system::error_code Error;
-        co_await State->Gate->FirstDrainEntered.async_receive(
-            Net::redirect_error(Net::use_awaitable, Error));
+        co_await State->Gate->FirstDrainEntered.async_receive(Net::redirect_error(Net::use_awaitable, Error));
         if (Error)
         {
             State->TimedOut = true;
@@ -362,8 +396,8 @@ namespace Prism::Testing
         bool DrainSucceeded{false};
     };
 
-    [[nodiscard]] auto CompleteAttemptAfterYield(
-        const std::shared_ptr<ProviderRetirementAttemptState>& State) -> Net::awaitable<void>
+    [[nodiscard]] auto CompleteAttemptAfterYield(const std::shared_ptr<ProviderRetirementAttemptState>& State)
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         co_await Net::post(Executor, Net::use_awaitable);
@@ -377,16 +411,15 @@ namespace Prism::Testing
         State->Value->Complete();
     }
 
-    static auto RunProviderRetirementScenario(
-        const bool CloseBeforeComplete, const bool AbandonMuxRoot = false) -> void
+    static auto RunProviderRetirementScenario(const bool CloseBeforeComplete,
+        const bool AbandonMuxRoot = false) -> void
     {
         auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         Prism::Protocols::ProviderBindingLifecycle<ProviderRetirementTestMaterial> Binding(Material);
         Prism::Runtime::ActiveTransports Active;
         auto Transport = std::make_shared<Prism::PrismMockTransport>(Executor);
@@ -408,8 +441,8 @@ namespace Prism::Testing
             Prism::Contract::ProtocolDataPlane Plane;
             Plane.Root = Prism::Contract::MuxRootDataPlane{RootTransport, {}};
             auto Prepared = Prism::Contract::MuxRootCreateRequest::Prepare(
-                std::static_pointer_cast<Prism::Contract::MuxRootCreateOwner>(Ticket),
-                UseState, std::move(Plane));
+                std::static_pointer_cast<Prism::Contract::MuxRootCreateOwner>(Ticket), UseState,
+                std::move(Plane));
             ASSERT_TRUE(Prepared);
             std::optional<Prism::Contract::MuxRootCreateRequest> Request;
             Request.emplace(std::move(*Prepared));
@@ -421,16 +454,17 @@ namespace Prism::Testing
         std::exception_ptr CompletionException;
         if (CloseBeforeComplete)
         {
-            if (!AbandonMuxRoot) Binding.Close();
+            if (!AbandonMuxRoot)
+                Binding.Close();
             if (AbandonMuxRoot)
             {
                 State->DrainBeforeComplete = true;
                 State->Value->FinishProtocol();
             }
-            else State->Value->FinishProtocol();
+            else
+                State->Value->FinishProtocol();
             Net::co_spawn(Context->Io, CompleteAttemptAfterYield(State),
-                [&CompletionException](std::exception_ptr Error)
-                { CompletionException = std::move(Error); });
+                [&CompletionException](std::exception_ptr Error) { CompletionException = std::move(Error); });
         }
         else
         {
@@ -449,9 +483,12 @@ namespace Prism::Testing
         Context->Io.run();
 
         EXPECT_FALSE(CompletionException);
-        if (CloseBeforeComplete) EXPECT_FALSE(State->RetiredBeforeComplete);
-        if (CloseBeforeComplete) EXPECT_FALSE(State->DrainFailedBeforeComplete);
-        if (AbandonMuxRoot) EXPECT_TRUE(State->DrainSucceeded);
+        if (CloseBeforeComplete)
+            EXPECT_FALSE(State->RetiredBeforeComplete);
+        if (CloseBeforeComplete)
+            EXPECT_FALSE(State->DrainFailedBeforeComplete);
+        if (AbandonMuxRoot)
+            EXPECT_TRUE(State->DrainSucceeded);
         ASSERT_FALSE(ActiveException);
         ASSERT_TRUE(ActiveResult.has_value());
         ASSERT_TRUE(*ActiveResult);
@@ -463,8 +500,8 @@ namespace Prism::Testing
         bool ProviderDrainSucceeded = false;
         std::exception_ptr ProviderException;
         Net::co_spawn(Context->Io, Binding.Drain(),
-            [&ProviderDrainCompleted, &ProviderDrainSucceeded, &ProviderException]
-            (std::exception_ptr Error, auto Result)
+            [&ProviderDrainCompleted, &ProviderDrainSucceeded, &ProviderException](std::exception_ptr Error,
+                auto Result)
             {
                 ProviderException = std::move(Error);
                 ProviderDrainSucceeded = Result.has_value();
@@ -499,9 +536,8 @@ namespace Prism::Testing
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         ProviderRetirementTestBinding Binding(Material);
         auto Transport = std::make_shared<Prism::PrismMockTransport>(Executor);
         auto Attempt = Binding.Begin(Transport);
@@ -536,15 +572,14 @@ namespace Prism::Testing
         EXPECT_TRUE(Transport->IsClosed());
     }
 
-    TEST(ProviderSessionRetirement, CoalescedRetryReleasesInboundAfterCanceledDrain)
+    TEST(ProviderSessionRetirement, CoalescedRetryReleasesInboundAfterWouldBlock)
     {
         auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         ProviderRetirementTestBinding Binding(Material);
         auto Transport = std::make_shared<Prism::PrismMockTransport>(Executor);
         std::weak_ptr<Prism::PrismMockTransport> WeakTransport = Transport;
@@ -553,10 +588,11 @@ namespace Prism::Testing
         auto Ticket = Attempt->Owner();
 
         auto Gate = std::make_shared<ProviderRetirementRetryGate>(Executor);
-        auto Activity = std::make_shared<ProviderRetirementRetryActivity>(Gate);
+        auto Activity =
+            std::make_shared<ProviderRetirementRetryActivity>(Gate, Prism::Fault::Code::WouldBlock);
         auto Datagram = std::make_shared<ProviderRetirementDatagramProbe>(Activity);
-        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(
-            Transport, std::array<std::uint8_t, Prism::Vless::UuidLen>{});
+        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(Transport,
+            std::array<std::uint8_t, Prism::Vless::UuidLen>{});
         Prism::Contract::ProtocolDataPlane Plane;
         Plane.Root = Prism::Contract::DatagramDataPlane{RootTransport, Datagram};
         ASSERT_TRUE(Ticket->Publish(Plane));
@@ -611,9 +647,8 @@ namespace Prism::Testing
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         ProviderRetirementTestBinding Binding(Material);
         auto Transport = std::make_shared<Prism::PrismMockTransport>(Executor);
         auto Attempt = Binding.Begin(Transport);
@@ -621,8 +656,8 @@ namespace Prism::Testing
         auto Ticket = Attempt->Owner();
         auto Activity = std::make_shared<ProviderRetirementCanceledRetiredActivity>(Executor);
         auto Datagram = std::make_shared<ProviderRetirementDatagramProbe>(Activity);
-        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(
-            Transport, std::array<std::uint8_t, Prism::Vless::UuidLen>{});
+        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(Transport,
+            std::array<std::uint8_t, Prism::Vless::UuidLen>{});
         Prism::Contract::ProtocolDataPlane Plane;
         Plane.Root = Prism::Contract::DatagramDataPlane{RootTransport, Datagram};
         ASSERT_TRUE(Ticket->Publish(Plane));
@@ -658,9 +693,8 @@ namespace Prism::Testing
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         ProviderRetirementTestBinding Binding(Material);
         auto Transport = std::make_shared<ProviderRetirementTestTransmission>(Executor);
         auto Attempt = Binding.Begin(Transport);
@@ -669,8 +703,8 @@ namespace Prism::Testing
         auto Gate = std::make_shared<ProviderRetirementRetryGate>(Executor);
         auto Activity = std::make_shared<ProviderRetirementRetryActivity>(Gate);
         auto Datagram = std::make_shared<ProviderRetirementDatagramProbe>(Activity);
-        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(
-            Transport, std::array<std::uint8_t, Prism::Vless::UuidLen>{});
+        auto RootTransport = std::make_shared<Prism::Vless::Conn<>>(Transport,
+            std::array<std::uint8_t, Prism::Vless::UuidLen>{});
         Prism::Contract::ProtocolDataPlane Plane;
         Plane.Root = Prism::Contract::DatagramDataPlane{RootTransport, Datagram};
         ASSERT_TRUE(Ticket->Publish(Plane));
@@ -719,24 +753,21 @@ namespace Prism::Testing
         const auto Context = Prism::Executor::ContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(
-            ProviderRetirementTestMaterial{
-                std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
+        auto Material = std::make_shared<const ProviderRetirementTestMaterial>(ProviderRetirementTestMaterial{
+            std::make_shared<ProviderRetirementTestGeneration>(), UseState, Executor});
         auto Activity = std::make_shared<ProviderRetirementCanceledRetiredActivity>(Executor);
         auto Transport = std::make_shared<ProviderRetirementTestTransmission>(Executor, Activity);
         Prism::Protocols::ProviderSessionResources Resources(Transport);
         Activity->Seal();
         EXPECT_TRUE(Resources.IsRetired(nullptr));
 
-        auto Ticket = std::make_shared<ProviderRetirementTestBinding::Ticket>(
-            Transport, Material, Prism::Foundation::GenerationUseLease{});
-        Ticket->RecordDrainAttemptFailure(
-            Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+        auto Ticket = std::make_shared<ProviderRetirementTestBinding::Ticket>(Transport, Material,
+            Prism::Foundation::GenerationUseLease{});
+        Ticket->RecordDrainAttemptFailure(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         EXPECT_TRUE(Ticket->DrainFailure().Succeeded());
-        Ticket->RecordDrainAttemptFailure(
-            Prism::Fault::Failure{Prism::Fault::Code::IoError});
+        Ticket->RecordDrainAttemptFailure(Prism::Fault::Failure{Prism::Fault::Code::IoError});
         EXPECT_EQ(Ticket->DrainFailure().Code, Prism::Fault::Code::IoError);
         EXPECT_EQ(UseState->Outstanding(), 0U);
     }
 
-}
+} // namespace Prism::Testing

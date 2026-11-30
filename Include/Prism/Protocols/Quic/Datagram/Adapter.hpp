@@ -43,8 +43,8 @@ namespace Prism::Quic
 
         /**
          * @brief 接收一个数据报
-         * @param Buffer 接收缓冲区
-         * @param ErrorCode 错误码输出
+         * @param Buffer 借用至操作完成的接收缓冲区
+         * @param ErrorCode 借用至操作完成的错误码输出
          * @return 实际接收字节数；数据报超过缓冲区时由实现定义截断策略
          */
         [[nodiscard]] virtual auto Receive(
@@ -53,8 +53,8 @@ namespace Prism::Quic
 
         /**
          * @brief 发送一个数据报
-         * @param Buffer 待发送数据报
-         * @param ErrorCode 错误码输出
+         * @param Buffer 借用至操作完成的待发送数据报
+         * @param ErrorCode 借用至操作完成的错误码输出
          * @return 实际发送字节数；返回值小于 Buffer.size() 时视为短写
          */
         [[nodiscard]] virtual auto Send(
@@ -68,6 +68,7 @@ namespace Prism::Quic
 
         /**
          * @brief 取消挂起的数据报操作
+         * @details 不关闭连接；已经交给底层发送的数据报仍可能到达对端。
          */
         virtual auto Cancel() -> void = 0;
 

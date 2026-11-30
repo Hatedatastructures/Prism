@@ -116,14 +116,18 @@ namespace Prism::Http11
     {
         co_return Fault::Failure{Fault::Code::IoError};
     }
-    const auto Result = co_await Transport->WriteExact(AsBytesSpan(Body));
-    if (Result.Failure.Failed())
+    while (!Body.empty())
     {
-        co_return Result.Failure;
-    }
-    if (Result.Bytes != Body.size())
-    {
-        co_return Fault::Failure{Fault::Code::IoError};
+        const auto Result = co_await Transport->WriteSome(AsBytesSpan(Body));
+        if (Result.Failure.Failed())
+        {
+            co_return Result.Failure;
+        }
+        if (Result.Bytes == 0U || Result.Bytes > Body.size())
+        {
+            co_return Fault::Failure{Fault::Code::IoError};
+        }
+        Body.remove_prefix(Result.Bytes);
     }
     co_return Fault::Failure{Fault::Code::Success};
     }

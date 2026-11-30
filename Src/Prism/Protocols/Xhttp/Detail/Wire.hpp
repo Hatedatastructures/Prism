@@ -7,9 +7,9 @@
 
 #pragma once
 
-#include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 #include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -40,28 +40,32 @@ namespace Prism::Xhttp::Detail
      * @note Write/Close/Drain 及失败回调必须在构造时的 executor 上调用。
      */
     class WireWriter final : public Prism::Contract::CarrierActivity,
-                              public std::enable_shared_from_this<WireWriter>
+                             public std::enable_shared_from_this<WireWriter>
     {
     private:
-        using Completion = Net::experimental::channel<
-            void(boost::system::error_code, Prism::Fault::Failure)>;
-        using IdleChannel = Net::experimental::channel<
-            void(boost::system::error_code, Prism::Fault::Failure)>;
+        using Completion = Net::experimental::channel<void(boost::system::error_code, Prism::Fault::Failure)>;
+        using IdleChannel =
+            Net::experimental::channel<void(boost::system::error_code, Prism::Fault::Failure)>;
 
     public:
         using WriteResult = std::expected<void, Prism::Fault::Failure>;
         using Sink = std::function<Net::awaitable<WriteResult>(std::span<const std::byte>)>;
         using FailureCallback = std::function<void(Prism::Fault::Failure)>;
 
-        WireWriter(Net::any_io_executor Executor,
-                   Sink SinkFunction,
-                   FailureCallback FailureFunction = {});
+        WireWriter(Net::any_io_executor Executor, Sink SinkFunction, FailureCallback FailureFunction = {});
 
-        WireWriter(const WireWriter &) = delete;
-        auto operator=(const WireWriter &) -> WireWriter & = delete;
+        WireWriter(const WireWriter&) = delete;
+        auto operator=(const WireWriter&) -> WireWriter& = delete;
 
-        [[nodiscard]] auto Write(std::span<const std::byte> Data)
-            -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto Write(std::span<const std::byte> Data) -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 接管已拥有的完整 wire 批次并串行写入。
+         * @param Data 调用后所有权转入 writer 队列的字节向量。
+         * @return 成功或保留的原生/内部 Failure。
+         */
+        [[nodiscard]] auto Write(std::vector<std::byte>&& Data) -> Net::awaitable<WriteResult>;
+
 
         /** @brief 停止接收新写入并失败完成所有排队请求。 */
         void Close();
@@ -86,17 +90,19 @@ namespace Prism::Xhttp::Detail
         }
 
         /** @brief 等待 writer coroutine 与已接纳写入在原 executor 全部退栈。 */
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override;
 
     private:
         struct RequestState final
         {
             RequestState(Net::any_io_executor Executor, std::span<const std::byte> Data);
+            RequestState(Net::any_io_executor Executor, std::vector<std::byte>&& Data);
 
             std::vector<std::byte> Data;
             Completion Done;
         };
+
+        [[nodiscard]] auto Enqueue(std::shared_ptr<RequestState> Request) -> Net::awaitable<WriteResult>;
 
         void Start();
 

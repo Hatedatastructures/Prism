@@ -2,7 +2,7 @@ param(
     [string]$PrismExe = '',
     [Alias('ConfigurationPath')][string]$Config = '',
     [string]$OutputDirectory = '',
-    [int]$Port = 18081,
+    [int]$Port = -1,
     [int]$ReadyTimeoutSeconds = 30,
     [string]$ReadyPattern = '(?m)^Prism READY tcp_ports=(?<ports>\d+(?:,\d+)*) udp_port=(?<udp_port>\d+) udp_ready=(?<udp_ready>true|false) quic_ready=(?<quic_ready>true|false) generation=(?<generation>\d+)(?:\s+quic_socket_ready=(?:true|false)\s+quic_handshake_ready=(?:true|false)\s+quic_protocol_ready=(?:true|false))?\s*$',
     [string]$SmokeClient = '',
@@ -247,6 +247,7 @@ if ($LibraryOnly) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $RepoRoot 'build/prism-runner'
 }
@@ -256,6 +257,9 @@ $TempDirectory = Join-Path $OutputDirectory ('.tmp-' + [Guid]::NewGuid().ToStrin
 New-Item -ItemType Directory -Path $TempDirectory -Force | Out-Null
 $PublicStdoutPath = Join-Path $OutputDirectory 'prism.stdout.log'
 $PublicStderrPath = Join-Path $OutputDirectory 'prism.stderr.log'
+$RuntimeConfigDirectory = Join-Path $RepoRoot ('build/PrismRunnerRuntime-' + [Guid]::NewGuid().ToString('N'))
+$RuntimeConfigPath = $null
+$LeasedPorts = @()
 
 $Record = [ordered]@{
     schema = 'prism.runner.v1'
@@ -270,10 +274,15 @@ $Record = [ordered]@{
     platform = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
     executable_sha256 = $null
     configuration_sha256 = $null
+    runtime_configuration_sha256 = $null
     hash_algorithm = 'SHA256'
     executable_size_bytes = $null
     configuration_size_bytes = $null
-    port = $Port
+    runtime_configuration_size_bytes = $null
+    dynamic_port_mode = $Port -le 0
+    port = if ($Port -gt 0) { $Port } else { $null }
+    operations_port = $null
+    leased_ports = @()
     tcp_ports = @()
     udp_port = $null
     udp_ready = $false
@@ -287,6 +296,8 @@ $Record = [ordered]@{
     cases = @()
     shutdown = 'not-attempted'
     cleanup = 'pending'
+    port_cleanup = if ($Port -le 0) { 'pending' } else { 'not-required-manual-config' }
+    runtime_config_cleanup = 'not-created'
     exit_code = 0
     cleanup_error = ''
     temporary_evidence_directory = $null
@@ -336,6 +347,25 @@ try {
             $Record.configuration_sha256 = $HashEvidence.configuration_sha256
             $Record.executable_size_bytes = $HashEvidence.executable_size_bytes
             $Record.configuration_size_bytes = $HashEvidence.configuration_size_bytes
+            if ($Port -le 0) {
+                New-Item -ItemType Directory -Path $RuntimeConfigDirectory -Force | Out-Null
+                $RuntimeConfigPath = Join-Path $RuntimeConfigDirectory 'configuration.json'
+                $RuntimeConfig = New-LeasedPrismJsonConfiguration `
+                    -SourceConfigPath $ConfigPath `
+                    -DestinationPath $RuntimeConfigPath `
+                    -LoggingDirectory $RuntimeConfigDirectory
+                $LeasedPorts = @($RuntimeConfig.leased_ports)
+                $Port = [int]$RuntimeConfig.listener_port
+                $ConfigPath = $RuntimeConfig.config_path
+                $RuntimeConfigInfo = Get-Item -LiteralPath $ConfigPath
+                $Record.port = $Port
+                $Record.operations_port = [int]$RuntimeConfig.operations_port
+                $Record.leased_ports = @($LeasedPorts)
+                $Record.runtime_configuration_sha256 =
+                    (Get-FileHash -LiteralPath $ConfigPath -Algorithm SHA256).Hash
+                $Record.runtime_configuration_size_bytes = [int64]$RuntimeConfigInfo.Length
+                $Record.command = "`"$ExePath`" `"$ConfigPath`""
+            }
             $ServerProcess = Start-Process -FilePath $ExePath -ArgumentList @('"' + $ConfigPath + '"') `
                 -WorkingDirectory $RepoRoot -PassThru -WindowStyle Hidden `
                 -RedirectStandardOutput $StdoutPath -RedirectStandardError $StderrPath
@@ -354,8 +384,9 @@ try {
                 $Record.ready_generation = $Readiness.ready_generation
                 $SocketReady = $false
                 if ($Readiness.ready_port) {
-                    $SocketReady = Test-PrismOwnedTcpPort -ProcessId $ServerProcess.Id -Port $Port
-                    if (-not $SocketReady) {
+                    $Owned = Test-PrismOwnedTcpPort -ProcessId $ServerProcess.Id -Port $Port
+                    $SocketReady = $Owned -eq $true
+                    if (-not $IsWindows -and -not $SocketReady) {
                         $SocketReady = Test-PrismTcpPort -TargetHost '127.0.0.1' -Port $Port
                     }
                 }
@@ -457,6 +488,43 @@ try {
         $Record.status = 'protocol-failure'
     } else {
         $Record.status = Get-PrismEvidenceStatus -Ready:($Record.ready_log -and $Record.ready_port) -Cases @($Record.cases)
+    }
+
+    try {
+        if ($LeasedPorts.Count -gt 0) {
+            Complete-InteropPortCleanup -Ports $LeasedPorts -TimeoutSeconds 10
+            $Record.port_cleanup = 'completed-with-rebind-verification'
+        } else {
+            Release-InteropPortLeases
+            $Record.port_cleanup = 'not-required-manual-config'
+        }
+    } catch {
+        Release-InteropPortLeases
+        $Record.port_cleanup = 'failed'
+        $Record.cleanup_error = $_.Exception.Message
+        $Record.status = 'cleanup-failure'
+        $ExitCode = 1
+    }
+    if (Test-Path -LiteralPath $RuntimeConfigDirectory) {
+        $ArtifactCleanup = Join-Path $RepoRoot '.codex/scripts/CleanupPrismArtifacts.ps1'
+        try {
+            $CleanupCheck = & $ArtifactCleanup -Path $RuntimeConfigDirectory -AnyBuildPath -DryRun |
+                ConvertFrom-Json
+            if ($CleanupCheck.Status -ne 'DRY_RUN_ELIGIBLE') {
+                throw "Runtime config cleanup was not eligible: $($CleanupCheck.Status)"
+            }
+            $CleanupResult = & $ArtifactCleanup -Path $RuntimeConfigDirectory -AnyBuildPath |
+                ConvertFrom-Json
+            if ($CleanupResult.Status -ne 'REMOVED') {
+                throw "Runtime config cleanup did not complete: $($CleanupResult.Status)"
+            }
+            $Record.runtime_config_cleanup = 'completed'
+        } catch {
+            $Record.runtime_config_cleanup = 'failed'
+            $Record.cleanup_error = $_.Exception.Message
+            $Record.status = 'cleanup-failure'
+            $ExitCode = 1
+        }
     }
 
     if ($Record.status -eq 'protocol-failure' -and (Test-Path -LiteralPath $TempDirectory)) {

@@ -217,7 +217,7 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
     const ContrastRequirements: ContrastRequirement[] = [];
 
     for (const Foreground of ['--ink', '--ink-soft', '--muted', '--muted-light', '--plot-axis']) {
-        for (const Background of ['--surface', '--surface-subtle', '--surface-selected', '--frame-surface', '--canvas']) {
+        for (const Background of ['--surface', '--surface-subtle', '--surface-selected', '--frame-surface', '--canvas', '--canvas-deep']) {
             ContrastRequirements.push({ Foreground, Background, Minimum: 4.5 });
         }
     }
@@ -237,6 +237,7 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
         ContrastRequirements.push({ Foreground: Status.Foreground, Background: '--surface-selected', Minimum: 4.5 });
     }
     ContrastRequirements.push({ Foreground: '--muted', Background: '--warning-surface', Minimum: 4.5 });
+    ContrastRequirements.push({ Foreground: '--warning', Background: '--canvas-deep', Minimum: 4.5 });
     ContrastRequirements.push({ Foreground: '--on-accent', Background: '--accent', Minimum: 4.5 });
     ContrastRequirements.push({ Foreground: '--on-danger', Background: '--danger-action', Minimum: 4.5 });
 
@@ -250,7 +251,7 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
     }
     ContrastRequirements.push({ Foreground: '--signal-line', Background: '--signal-surface', Minimum: 3 });
 
-    for (const Foreground of ['--plot-line', '--plot-line-soft', '--plot-line-faint']) {
+    for (const Foreground of ['--plot-line', '--plot-line-soft', '--plot-line-faint', '--chart-down', '--chart-up']) {
         ContrastRequirements.push({ Foreground, Background: '--surface', Minimum: 3 });
     }
     for (const Foreground of ['--focus', '--control-border']) {
@@ -264,7 +265,7 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
     }
 });
 
-test('Palette 使用浅灰白画布、蓝色强调和独立的深色及图表语义', async () => {
+test('Palette 使用暖白石墨画布、靛蓝强调和独立的深色及图表语义', async () => {
     const Palette = await ReadStylesheet(PalettePath);
     const LightRule = Palette.nodes.find(Node => Node.type === 'rule' && Node.selector.trim() === ':root') as Rule | undefined;
     const DarkRule = Palette.nodes.find(Node => Node.type === 'rule' && Node.selector.trim() === DarkThemeSelector) as Rule | undefined;
@@ -278,15 +279,15 @@ test('Palette 使用浅灰白画布、蓝色强调和独立的深色及图表语
         ['--surface-subtle', Light.get('--surface-subtle')], ['--line', Light.get('--line')],
         ['--plot-line', Light.get('--plot-line')], ['--plot-line-soft', Light.get('--plot-line-soft')],
     ]), {
-        '--canvas': '#f5f7fa', '--ink': '#020817', '--accent': '#2563eb', '--surface-subtle': '#f1f5f9',
-        '--line': '#e2e8f0', '--plot-line': '#0f766e', '--plot-line-soft': '#c2410c',
+        '--canvas': '#efede8', '--ink': '#272421', '--accent': '#4942b8', '--surface-subtle': '#f5f2ed',
+        '--line': '#e4ded6', '--plot-line': '#0f766e', '--plot-line-soft': '#c2410c',
     });
     assert.deepEqual(Object.fromEntries([
         ['--canvas', Dark.get('--canvas')], ['--ink', Dark.get('--ink')], ['--accent', Dark.get('--accent')],
         ['--surface-subtle', Dark.get('--surface-subtle')], ['--line', Dark.get('--line')],
     ]), {
-        '--canvas': '#121212', '--ink': '#f5f5f5', '--accent': '#60a5fa', '--surface-subtle': '#292929',
-        '--line': '#404040',
+        '--canvas': '#191715', '--ink': '#f5f0e9', '--accent': '#b3aaff', '--surface-subtle': '#332f2b',
+        '--line': '#45403a',
     });
     assert.notEqual(Light.get('--canvas'), Light.get('--surface'), '浅色画布与工作面保持不同层级');
     assert.notEqual(Dark.get('--canvas'), Dark.get('--surface'), '深色画布与工作面保持不同层级');

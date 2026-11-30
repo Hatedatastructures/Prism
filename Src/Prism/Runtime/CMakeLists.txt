@@ -18,6 +18,7 @@ PrismAddStaticTarget(PrismRuntime
         Session/Carrier/Installation.cpp
         Session/Close/Policy.cpp
         Session/DataPlane/Relay.cpp
+        Session/DataPlane/NativeRelay.cpp
         Session/Delivery.cpp
         Session/Recognition/Logging.cpp
         Session/Trace/State.cpp
@@ -114,6 +115,7 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/WorkerGroup.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/WorkerTaskSnapshotGate.hpp"
     PRIVATE_HEADERS
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/DataPlane/NativeRelay.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/Mailbox.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenerAcceptRecovery.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenerCompletion.hpp"

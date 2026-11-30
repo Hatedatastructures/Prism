@@ -3,6 +3,7 @@
  * @brief 按功能拆分的 GoogleTest 行为契约。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "ListenerTestSupport.hpp"
 
 #include <Prism/Runtime/WorkerDispatchResult.hpp>
@@ -34,7 +35,7 @@ namespace
         -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
     {
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), EchoPort});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -77,8 +78,12 @@ namespace
                 });
             Options.Services->Dial = [Io = Io, EchoPort = EchoPort](
                 const Prism::Network::Target &Target)
+                -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                    Prism::Fault::Failure>>
             {
-                return DialConnectionStorm(*Io, EchoPort, Target);
+                auto Dialed = co_await DialConnectionStorm(*Io, EchoPort, Target);
+                if (!Dialed) co_return std::unexpected(Dialed.error());
+                co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
             };
             return std::make_shared<Prism::Runtime::Session>(std::move(Options));
         }
@@ -116,7 +121,7 @@ namespace
         const int) -> Net::awaitable<void>
     {
         std::error_code Error;
-        Prism::Network::Dialer::Dialer Dialer(Options->Executor);
+        Prism::Network::StreamEgress Dialer({Options->Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Options->Port});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -186,7 +191,7 @@ namespace
         const auto ListenPort = Request.Listener.LocalEndpoint().port();
 
         std::error_code ErrorCode;
-        Prism::Network::Dialer::Dialer Dialer(Request.IoContext.get_executor());
+        Prism::Network::StreamEgress Dialer({Request.IoContext.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -283,7 +288,7 @@ namespace
         }
 
         std::error_code ErrorCode;
-        Prism::Network::Dialer::Dialer Dialer(Request.IoContext.get_executor());
+        Prism::Network::StreamEgress Dialer({Request.IoContext.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Client;
         if (Dialed)
@@ -399,6 +404,119 @@ TEST(TcpListener, StartAfterStopIsRejected)
         EXPECT_EQ(FirstResult, Prism::Fault::Code::Success);
         EXPECT_EQ(SecondResult, Prism::Fault::Code::InvalidArgument);
     }
+
+#if defined(_WIN32)
+TEST(TcpListener, RejectsSecondWindowsListenerOnOccupiedPort)
+    {
+        Net::io_context Ioc;
+        Tcp::acceptor Occupied(Ioc);
+        boost::system::error_code Error;
+        Occupied.open(Tcp::v4(), Error);
+        ASSERT_FALSE(Error);
+        Occupied.set_option(Tcp::acceptor::reuse_address(true), Error);
+        ASSERT_FALSE(Error);
+        Occupied.bind(Tcp::endpoint(Net::ip::address_v4::loopback(), 0), Error);
+        ASSERT_FALSE(Error);
+        Occupied.listen(Net::socket_base::max_listen_connections, Error);
+        ASSERT_FALSE(Error);
+
+        Prism::Runtime::Process::Options ProcessOptions;
+        ProcessOptions.Id = Prism::ProcessId{34};
+        ProcessOptions.Generation = Prism::GenerationId{50};
+        ProcessOptions.Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
+            ProcessOptions.Generation);
+        Prism::Runtime::Process ProcessValue(ProcessOptions);
+        WorkerGroupRunner WorkerRunner(ProcessValue.Workers());
+
+        Prism::Runtime::TcpListener::Options ListenerOptions;
+        ListenerOptions.Executor = Ioc.get_executor();
+        ListenerOptions.Workers = &ProcessValue.Workers();
+        ListenerOptions.Publication = ProcessOptions.Publication;
+        ListenerOptions.Factory =
+            [](Prism::Runtime::SessionAdmission)
+                -> std::shared_ptr<Prism::Runtime::Session>
+        { return nullptr; };
+        Prism::Runtime::TcpListener Listener(std::move(ListenerOptions));
+
+        Prism::Fault::Code StartResult = Prism::Fault::Code::Success;
+        RunCoro(
+            Ioc,
+            [&]() -> Net::awaitable<void>
+            {
+                StartResult = co_await Listener.Start(Occupied.local_endpoint());
+                Listener.Stop();
+            });
+
+        EXPECT_EQ(StartResult, Prism::Fault::Code::IoError);
+        EXPECT_FALSE(Listener.IsReady());
+    }
+
+TEST(TcpListener, ReleasesWindowsPortBeforeImmediateRebind)
+    {
+        Net::io_context Ioc;
+        Prism::Runtime::Process::Options ProcessOptions;
+        ProcessOptions.Id = Prism::ProcessId{35};
+        ProcessOptions.Generation = Prism::GenerationId{51};
+        ProcessOptions.Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
+            ProcessOptions.Generation);
+        Prism::Runtime::Process ProcessValue(ProcessOptions);
+        WorkerGroupRunner WorkerRunner(ProcessValue.Workers());
+
+        bool Completed = false;
+        std::uint16_t Port = 0;
+        RunCoro(
+            Ioc,
+            [&]() -> Net::awaitable<void>
+            {
+                for (int Iteration = 0; Iteration < 8; ++Iteration)
+                {
+                    Prism::Runtime::TcpListener::Options ListenerOptions;
+                    ListenerOptions.Executor = Ioc.get_executor();
+                    ListenerOptions.Workers = &ProcessValue.Workers();
+                    ListenerOptions.Publication = ProcessOptions.Publication;
+                    ListenerOptions.Factory =
+                        [](Prism::Runtime::SessionAdmission)
+                            -> std::shared_ptr<Prism::Runtime::Session>
+                    { return nullptr; };
+                    Prism::Runtime::TcpListener Listener(std::move(ListenerOptions));
+                    const auto BindEndpoint = Tcp::endpoint(
+                        Net::ip::address_v4::loopback(), Port);
+                    if (co_await Listener.Start(BindEndpoint) !=
+                        Prism::Fault::Code::Success)
+                    {
+                        co_return;
+                    }
+                    Port = Listener.LocalEndpoint().port();
+
+                    Tcp::socket Client(co_await Net::this_coro::executor);
+                    boost::system::error_code Error;
+                    co_await Client.async_connect(
+                        Listener.LocalEndpoint(),
+                        Net::redirect_error(Net::use_awaitable, Error));
+                    if (Error)
+                    {
+                        co_return;
+                    }
+                    std::array<char, 1> Buffer{};
+                    (void)co_await Client.async_read_some(
+                        Net::buffer(Buffer),
+                        Net::redirect_error(Net::use_awaitable, Error));
+                    Client.close(Error);
+
+                    Listener.Stop();
+                    const auto Shutdown = co_await Listener.Shutdown();
+                    if (!Shutdown)
+                    {
+                        co_return;
+                    }
+                }
+                Completed = true;
+            });
+
+        EXPECT_TRUE(Completed);
+        EXPECT_NE(Port, 0U);
+    }
+#endif
 
 TEST(TcpListener, DestroyAfterStopKeepsAcceptLoopStateAlive)
     {

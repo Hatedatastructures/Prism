@@ -62,7 +62,8 @@ TEST(Socks5TypedHandoff, MovingPlaneTransfersTransportLeaseAndPostDial)
     Result.AccountLease = std::move(*AuthResult);
     Result.Root = Prism::Contract::StreamDataPlane{Transport};
     const auto CallbackCalled = std::make_shared<bool>(false);
-    Result.PostDial = [CallbackCalled](Fault::Failure) -> Net::awaitable<Fault::Failure>
+    Result.PostDial = [CallbackCalled](Prism::SharedTransmission, Fault::Failure)
+        -> Net::awaitable<Fault::Failure>
     {
         *CallbackCalled = true;
         co_return Fault::Failure{};
@@ -79,7 +80,7 @@ TEST(Socks5TypedHandoff, MovingPlaneTransfersTransportLeaseAndPostDial)
 
     Prism::Testing::RunCoro(Io, [&]() -> Net::awaitable<void>
     {
-        const auto PostDialFailure = co_await Accepted.PostDial(Fault::Failure{});
+        const auto PostDialFailure = co_await Accepted.PostDial(Accepted.Transport(), Fault::Failure{});
         EXPECT_TRUE(PostDialFailure.Succeeded());
     }());
     EXPECT_TRUE(*CallbackCalled);

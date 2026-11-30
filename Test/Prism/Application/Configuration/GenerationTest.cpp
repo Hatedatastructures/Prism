@@ -5,6 +5,10 @@
 
 #include "ConfigSupport.hpp"
 
+#include <Prism/Foundation/Utility/WorkerCount.hpp>
+
+#include <cstdint>
+
 TEST(PrismTask3Generation, RequiresFrozenSnapshotForConfiguredBuiltins)
     {
         const auto Json = ReplaceFirst(
@@ -60,7 +64,7 @@ TEST(PrismTask3Generation, PinsImmutableGenerationsAcrossSuccessfulReload)
         EXPECT_EQ((*Reloaded)->Configuration().Runtime.WorkerCount, 3U);
     }
 
-TEST(PrismTask3Generation, ReloadFailurePreservesTheOldGeneration)
+TEST(PrismTask3Generation, ReloadResolvesAutomaticWorkerCount)
     {
         GenerationBuildOptions InitialOptions;
         InitialOptions.Configuration = ParseValid();
@@ -82,11 +86,42 @@ TEST(PrismTask3Generation, ReloadFailurePreservesTheOldGeneration)
         ReloadCoordinator Coordinator;
         const auto Reloaded = Coordinator.Prepare(*Initial, std::move(Request));
 
-        ASSERT_FALSE(Reloaded.has_value());
-        EXPECT_EQ(Reloaded.error().Code, ConfigurationErrorCode::InvalidValue);
+        ASSERT_TRUE(Reloaded.has_value()) << Reloaded.error().Message;
         ASSERT_NE(Publication.Current(), nullptr);
         EXPECT_EQ(Publication.Current()->Id(), Prism::GenerationId{7});
         EXPECT_EQ((*Initial)->Configuration().Runtime.WorkerCount, 2U);
+        EXPECT_EQ((*Reloaded)->Configuration().Runtime.WorkerCount,
+                  Prism::Foundation::ResolveWorkerCount(0U));
+    }
+
+TEST(PrismTask3Generation, ReloadFailurePreservesOldGenerationForInvalidWorkerCount)
+    {
+        GenerationBuildOptions InitialOptions;
+        InitialOptions.Configuration = ParseValid();
+        InitialOptions.Builtins = MakeBuiltinSnapshot(CapabilitySet{});
+        InitialOptions.Generation = Prism::GenerationId{7};
+        const auto Initial = GenerationBuilder::Build(std::move(InitialOptions));
+        ASSERT_TRUE(Initial.has_value()) << Initial.error().Message;
+
+        GenerationPublication Publication;
+        auto InitialToken = Publication.Prepare({}, *Initial, {});
+        ASSERT_TRUE(InitialToken.has_value());
+        ASSERT_TRUE(Publication.Publish(*InitialToken));
+
+        ReloadRequest Request;
+        Request.BaseGeneration = (*Initial)->Id();
+        Request.Configuration = ParseValid();
+        Request.Configuration.Runtime.WorkerCount =
+            static_cast<std::uint32_t>(Prism::Foundation::MaxWorkerCount + 1U);
+        Request.Builtins = MakeBuiltinSnapshot(CapabilitySet{});
+
+        ReloadCoordinator Coordinator;
+        const auto Reloaded = Coordinator.Prepare(*Initial, std::move(Request));
+
+        ASSERT_FALSE(Reloaded.has_value());
+        EXPECT_EQ(Reloaded.error().Code, ConfigurationErrorCode::InvalidValue);
+        EXPECT_EQ(Reloaded.error().Path, "Runtime.WorkerCount");
+        EXPECT_EQ(Publication.Current()->Id(), Prism::GenerationId{7});
     }
 
 TEST(PrismTask3Generation, RejectsUnknownProtocolBuiltinAgainstFrozenSnapshot)

@@ -103,7 +103,7 @@ namespace
             Observation->ServerException = Exception != nullptr;
             if (Exception || !Observation->ServerSucceeded)
             {
-                Transport->Close();
+                (void)Transport->Close();
             }
             (void)Done->try_send(
                 boost::system::error_code{}, Exception == nullptr && Observation->ServerSucceeded);
@@ -159,9 +159,16 @@ namespace
     {
         const auto ServerTransport = ServerRequest.Transport;
         Socks5::ServerConfig ServerConfig{};
-        auto [AcceptError, HandshakeRequest, Connection] = co_await Socks5::Accept(
+        auto Accepted = co_await Socks5::Accept(
             std::move(ServerRequest.Transport), ServerConfig);
-        if (AcceptError != Error::None || !Connection)
+        if (!Accepted)
+        {
+            EXPECT_TRUE(false) << "Accept Failed";
+            co_return;
+        }
+        const auto &HandshakeRequest = Accepted->RequestValue;
+        auto Connection = std::move(Accepted->Connection);
+        if (!Connection)
         {
             EXPECT_TRUE(false) << "Accept Failed";
             co_return;
@@ -251,9 +258,10 @@ namespace
 
         Socks5::ClientConfig ClientConfig{};
         const auto Destination = MakeDestination();
-        auto [ConnectError, Client] = co_await Socks5::Connect(
-            std::move(Request.ClientMemory), ClientConfig, Destination);
-        if (ConnectError != Error::None || !Client)
+        auto ClientResult = co_await Socks5::Connect(
+            Socks5::ConnectParameters{
+                std::move(Request.ClientMemory), ClientConfig, Destination});
+        if (!ClientResult || !*ClientResult)
         {
             EXPECT_TRUE(false) << "Connect Failed";
             const auto ClientClose = ClientTransport->Close();
@@ -265,6 +273,7 @@ namespace
             EXPECT_TRUE(ServerDrain);
             co_return;
         }
+        auto Client = std::move(*ClientResult);
         std::vector<std::uint8_t> Payload(Request.BlockSize, 0x6D);
         std::size_t Sent = 0;
         std::size_t YieldCount = 0;
@@ -382,10 +391,14 @@ namespace
     {
         const auto ServerTransport = ServerRequest.Transport;
         Socks5::ServerConfig ServerConfig{};
-        auto [AcceptError, HandshakeRequest, Connection] = co_await Socks5::Accept(
+        auto Accepted = co_await Socks5::Accept(
             std::move(ServerRequest.Transport), ServerConfig);
-        (void)HandshakeRequest;
-        if (AcceptError != Error::None || !Connection)
+        if (!Accepted)
+        {
+            co_return;
+        }
+        auto Connection = std::move(Accepted->Connection);
+        if (!Connection)
         {
             co_return;
         }
@@ -492,9 +505,11 @@ namespace
                       std::move(ServerCompletion));
 
         Socks5::ClientConfig ClientConfig{};
-        auto [ConnectError, Client] = co_await Socks5::Connect(
-            std::move(Request.ClientMemory), ClientConfig, MakeDestination());
-        if (ConnectError != Error::None || !Client)
+        const auto Destination = MakeDestination();
+        auto ClientResult = co_await Socks5::Connect(
+            Socks5::ConnectParameters{
+                std::move(Request.ClientMemory), ClientConfig, Destination});
+        if (!ClientResult || !*ClientResult)
         {
             const auto ClientClose = ClientTransport->Close();
             EXPECT_TRUE(ClientClose);
@@ -506,6 +521,7 @@ namespace
             EXPECT_TRUE(ServerDrain);
             co_return;
         }
+        auto Client = std::move(*ClientResult);
         BenchOptions Options;
         Options.Total = Request.TotalBytes;
         Options.Block = Request.BlockSize;

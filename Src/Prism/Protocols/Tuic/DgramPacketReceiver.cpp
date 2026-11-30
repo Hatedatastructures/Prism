@@ -7,18 +7,22 @@
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 
+#include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <boost/asio/use_awaitable.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <utility>
-#include <vector>
 
 namespace Prism::Tuic::Detail
 {
-    DgramPacketReceiver::DgramPacketReceiver(SharedTransmission Upstream)
-        : Upstream_(std::move(Upstream))
+    DgramPacketReceiver::DgramPacketReceiver(SharedTransmission Upstream,
+        const std::span<std::uint8_t> DatagramBuffer)
+        : Upstream_(std::move(Upstream)), DatagramBuffer_(DatagramBuffer)
     {
     }
 
@@ -26,7 +30,7 @@ namespace Prism::Tuic::Detail
     {
         if (!Upstream_)
         {
-            co_return ReceiveResult{std::unexpected(Error::NotOpen), {}};
+            co_return ReceiveResult{std::unexpected(DatagramProtocolFailure(Error::NotOpen)), {}};
         }
         if (Upstream_->TransportType() == Prism::Transmission::Type::Udp)
             co_return co_await ReceiveDatagram();
@@ -35,25 +39,31 @@ namespace Prism::Tuic::Detail
 
     auto DgramPacketReceiver::ReceiveDatagram() -> Net::awaitable<ReceiveResult>
     {
-        std::array<std::uint8_t, 65536> Datagram{};
-        const auto Part = co_await Upstream_->ReadSome(
-            Prism::AsBytes(std::span<std::uint8_t>(Datagram)));
+        auto Datagram = DatagramBuffer_;
+        if (Datagram.empty())
+        {
+            co_return ReceiveResult{
+                std::unexpected(Prism::Fault::Failure{
+                    Prism::Fault::Code::ResourceUnavailable}),
+                {}};
+        }
+        const auto Part = co_await Upstream_->ReadSome(Prism::AsBytes(Datagram));
         auto Terminal = Part.Failure.Failed()
             ? std::optional<Prism::Fault::Failure>{Part.Failure}
             : std::optional<Prism::Fault::Failure>{};
         if (Part.Bytes > Datagram.size())
         {
             co_return ReceiveResult{
-                std::unexpected(Error::BadLength),
+                std::unexpected(DatagramProtocolFailure(Error::BadLength)),
                 Terminal ? Terminal : std::optional<Prism::Fault::Failure>{
                     Prism::Fault::Failure{Prism::Fault::Code::IoError}}};
         }
         if (Part.Bytes == 0U)
         {
-            const auto ReadError = Terminal
-                ? ReadFailureToError(*Terminal)
-                : Error::UnexpectedEof;
-            co_return ReceiveResult{std::unexpected(ReadError), {}};
+            const auto Failure = Terminal
+                ? *Terminal
+                : DatagramProtocolFailure(Error::UnexpectedEof);
+            co_return ReceiveResult{std::unexpected(Failure), {}};
         }
 
         Message Parsed{};
@@ -61,11 +71,12 @@ namespace Prism::Tuic::Detail
         std::size_t Consumed = 0;
         const auto ParseError = Parse(
             std::span<const std::uint8_t>(Datagram.data(), Received), Parsed, Consumed);
-        if (ParseError != Error::None || Parsed.Cmd != CmdPacket || Consumed != Received)
+        if (ParseError != Error::None || (Parsed.Cmd != CmdPacket && Parsed.Cmd != CmdHeartbeat) ||
+            Consumed != Received)
         {
             co_return ReceiveResult{
                 std::unexpected(
-                    ParseError == Error::None ? Error::BadMessage : ParseError),
+                    DatagramProtocolFailure(ParseError == Error::None ? Error::BadMessage : ParseError)),
                 std::move(Terminal)};
         }
         co_return ReceiveResult{Packet{std::move(Parsed)}, std::move(Terminal)};
@@ -78,12 +89,12 @@ namespace Prism::Tuic::Detail
         if (ReadResult.Bytes != Head.size() || ReadResult.Failure.Failed())
         {
             co_return ReceiveResult{
-                std::unexpected(ReadFailureToError(ReadResult)), PendingTerminal_};
+                std::unexpected(ReadFailure(ReadResult)), PendingTerminal_};
         }
         if (Head[0] != ProtocolVersion || Head[1] != CmdPacket)
         {
             co_return ReceiveResult{
-                std::unexpected(Error::BadMessage), PendingTerminal_};
+                std::unexpected(DatagramProtocolFailure(Error::BadMessage)), PendingTerminal_};
         }
 
         Message Parsed{};
@@ -96,35 +107,33 @@ namespace Prism::Tuic::Detail
         if (Parsed.FragTotal == 0U || Parsed.FragId >= Parsed.FragTotal)
         {
             co_return ReceiveResult{
-                std::unexpected(Error::BadMessage), PendingTerminal_};
+                std::unexpected(DatagramProtocolFailure(Error::BadMessage)), PendingTerminal_};
         }
 
         std::optional<Prism::Fault::Failure> Terminal;
-        const auto AddressError = co_await ReadAddress(Parsed, Terminal);
-        if (AddressError != Error::None)
+        const auto AddressFailure = co_await ReadAddress(Parsed, Terminal);
+        if (AddressFailure.Failed())
         {
             if (!Terminal)
             {
                 Terminal = PendingTerminal_;
             }
             co_return ReceiveResult{
-                std::unexpected(AddressError), std::move(Terminal)};
+                std::unexpected(AddressFailure), std::move(Terminal)};
         }
-        std::vector<std::uint8_t> Chunk(Parsed.Size);
-        if (!Chunk.empty())
+        if (Parsed.Size != 0U)
         {
-            ReadResult = co_await ReadExact(std::span<std::uint8_t>(Chunk));
-            if (ReadResult.Bytes != Chunk.size())
+            Parsed.payload.resize(Parsed.Size);
+            ReadResult = co_await ReadExact(std::span<std::uint8_t>(
+                reinterpret_cast<std::uint8_t*>(Parsed.payload.data()), Parsed.payload.size()));
+            if (ReadResult.Bytes != Parsed.payload.size())
             {
-                co_return ReceiveResult{
-                    std::unexpected(ReadFailureToError(ReadResult)), PendingTerminal_};
+                co_return ReceiveResult{std::unexpected(ReadFailure(ReadResult)), PendingTerminal_};
             }
             if (ReadResult.Failure.Failed())
             {
                 Terminal = ReadResult.Failure;
             }
-            Parsed.payload.assign(
-                reinterpret_cast<const char *>(Chunk.data()), Chunk.size());
         }
         if (!Terminal)
         {
@@ -135,7 +144,8 @@ namespace Prism::Tuic::Detail
 
     auto DgramPacketReceiver::ReadAddress(
         Message &Parsed,
-        std::optional<Prism::Fault::Failure> &Terminal) -> Net::awaitable<Error>
+        std::optional<Prism::Fault::Failure> &Terminal)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         std::array<std::uint8_t, 1> Atyp{};
         auto ReadResult = co_await ReadExact(std::span<std::uint8_t>(Atyp));
@@ -145,32 +155,32 @@ namespace Prism::Tuic::Detail
         }
         if (ReadResult.Bytes != Atyp.size())
         {
-            co_return ReadFailureToError(ReadResult);
+            co_return ReadFailure(ReadResult);
         }
         if (ReadResult.Failure.Failed())
         {
-            co_return ReadFailureToError(ReadResult);
+            co_return ReadFailure(ReadResult);
         }
         Parsed.dst.Type = static_cast<AddressType>(Atyp[0]);
         if (Parsed.dst.Type == AddressType::None)
         {
-            if (Parsed.FragId == 0U) co_return Error::BadMessage;
+            if (Parsed.FragId == 0U) co_return DatagramProtocolFailure(Error::BadMessage);
             if (PendingTerminal_ && Parsed.Size != 0U)
             {
-                co_return ReadFailureToError(*PendingTerminal_);
+                co_return *PendingTerminal_;
             }
-            co_return Error::None;
+            co_return Prism::Fault::Failure{};
         }
-        if (Parsed.FragId != 0U) co_return Error::BadMessage;
+        if (Parsed.FragId != 0U) co_return DatagramProtocolFailure(Error::BadMessage);
         if (Parsed.dst.Type != AddressType::Ipv4 &&
             Parsed.dst.Type != AddressType::Ipv6 &&
             Parsed.dst.Type != AddressType::Domain)
         {
-            co_return Error::BadMessage;
+            co_return DatagramProtocolFailure(Error::BadMessage);
         }
         if (PendingTerminal_)
         {
-            co_return ReadFailureToError(*PendingTerminal_);
+            co_return *PendingTerminal_;
         }
 
         std::optional<Prism::Fault::Failure> AddressFailure;
@@ -179,9 +189,9 @@ namespace Prism::Tuic::Detail
         if (AddressFailure)
         {
             Terminal = AddressFailure;
-            co_return ReadFailureToError(*AddressFailure);
+            co_return *AddressFailure;
         }
-        if (AddressError != Error::None) co_return AddressError;
+        if (AddressError != Error::None) co_return DatagramProtocolFailure(AddressError);
         std::array<std::uint8_t, 2> Port{};
         ReadResult = co_await ReadExact(std::span<std::uint8_t>(Port));
         if (PendingTerminal_)
@@ -190,18 +200,18 @@ namespace Prism::Tuic::Detail
         }
         if (ReadResult.Bytes != Port.size())
         {
-            co_return ReadFailureToError(ReadResult);
+            co_return ReadFailure(ReadResult);
         }
         if (ReadResult.Failure.Failed())
         {
-            co_return ReadFailureToError(ReadResult);
+            co_return ReadFailure(ReadResult);
         }
         if (PendingTerminal_ && Parsed.Size != 0U)
         {
-            co_return ReadFailureToError(*PendingTerminal_);
+            co_return *PendingTerminal_;
         }
         Parsed.dst.Port = static_cast<std::uint16_t>(Port[0]) << 8U | Port[1];
-        co_return Error::None;
+        co_return Prism::Fault::Failure{};
     }
 
     auto DgramPacketReceiver::ReadExact(std::span<std::uint8_t> Dst)
@@ -217,11 +227,13 @@ namespace Prism::Tuic::Detail
             Result.Failure = {Prism::Fault::Code::IoError};
             co_return Result;
         }
+        const auto CompletionExecutor = co_await Net::this_coro::executor;
         while (Result.Bytes < Dst.size())
         {
             const auto Remaining = Dst.size() - Result.Bytes;
             const auto Part = co_await Upstream_->ReadSome(
                 Prism::AsBytes(Dst.subspan(Result.Bytes)));
+            co_await Net::post(CompletionExecutor, Net::use_awaitable);
             if (Part.Bytes > Remaining)
             {
                 Result.Failure =
@@ -268,31 +280,11 @@ namespace Prism::Tuic::Detail
             });
     }
 
-    auto DgramPacketReceiver::ReadFailureToError(
-        const Prism::IoResult &ReadResult) noexcept -> Error
+    auto DgramPacketReceiver::ReadFailure(
+        const Prism::IoResult &ReadResult) noexcept -> Prism::Fault::Failure
     {
-        if (!ReadResult.Failure.Failed())
-        {
-            return Error::UnexpectedEof;
-        }
-        switch (ReadResult.Failure.Code)
-        {
-        case Prism::Fault::Code::Eof: return Error::UnexpectedEof;
-        case Prism::Fault::Code::Canceled: return Error::Canceled;
-        case Prism::Fault::Code::Timeout: return Error::Timeout;
-        default: return Error::IoError;
-        }
-    }
-
-    auto DgramPacketReceiver::ReadFailureToError(
-        const Prism::Fault::Failure &Failure) noexcept -> Error
-    {
-        switch (Failure.Code)
-        {
-        case Prism::Fault::Code::Eof: return Error::UnexpectedEof;
-        case Prism::Fault::Code::Canceled: return Error::Canceled;
-        case Prism::Fault::Code::Timeout: return Error::Timeout;
-        default: return Error::IoError;
-        }
+        return ReadResult.Failure.Failed()
+            ? ReadResult.Failure
+            : DatagramProtocolFailure(Error::UnexpectedEof);
     }
 }

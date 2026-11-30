@@ -36,7 +36,7 @@ namespace Prism::Mux
         while (Raw_ && Raw_->IsOpen() && !SessionClosed_)
         {
             // 读帧头。
-            const auto HeaderRead = co_await Raw_->ReadExact(
+            const auto HeaderRead = co_await ReadFrameBytes(
                 std::as_writable_bytes(std::span<std::uint8_t>(Header.data(), C::HeaderLen)));
             if (HeaderRead.Bytes != C::HeaderLen)
             {
@@ -95,7 +95,7 @@ namespace Prism::Mux
                 co_return;
             }
             Payload.resize(Len);
-            const auto PayloadRead = co_await Raw_->ReadExact(
+            const auto PayloadRead = co_await ReadFrameBytes(
                 std::as_writable_bytes(std::span<std::uint8_t>(Payload.data(), Len)));
             if (PayloadRead.Bytes != Len)
             {
@@ -112,7 +112,7 @@ namespace Prism::Mux
                 ProtocolErrorTeardown();
                 co_return;
             }
-            Dispatch(Frame, Payload);
+            DispatchOwned(Frame, std::move(Payload));
             if (PayloadRead.Failure.Failed())
             {
                 Teardown(PayloadRead.Failure);
@@ -125,6 +125,88 @@ namespace Prism::Mux
         }
         Teardown();
         co_return;
+    }
+
+    /** @brief DATA/FIN 帧以所有权移交交付 payload，消除逐帧全量拷贝；
+     *         窗口控制/会话级帧 payload 语义不变（小而罕见，走原拷贝路径）。 */
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::DispatchOwned(const FrameType &Frame,
+        std::vector<std::uint8_t> &&Payload) -> void
+    {
+        if constexpr (requires(const FrameType &Value)
+                      {
+                          C::IsWindowUpdate(Value);
+                          C::IsWindowAck(Value);
+                          C::IsOpenFrame(Value);
+                          C::WindowDelta(Value);
+                      })
+        {
+            const auto IsWindowControl = C::IsWindowUpdate(Frame) &&
+                (C::IsWindowAck(Frame) || !C::IsOpenFrame(Frame));
+            if (IsWindowControl)
+            {
+                AddSendWindow(C::FrameStreamId(Frame), C::WindowDelta(Frame));
+                if constexpr (requires(const FrameType &Value) { C::IsWindowTerminal(Value); })
+                {
+                    if (!C::IsWindowTerminal(Frame)) return;
+                }
+                else return;
+            }
+        }
+        if (C::IsControl(Frame))
+        {
+            return;
+        }
+        const auto Event = C::FrameEvent(Frame);
+        switch (Event)
+        {
+        case StreamEvent::Open: DispatchOpen(Frame, Payload); break;
+        case StreamEvent::Data: {
+            const auto Id = C::FrameStreamId(Frame);
+            const auto It = Streams_.find(Id);
+            if (It != Streams_.end() && It->second)
+            {
+                if (!DeliverRxOwned(It->second, std::move(Payload)))
+                {
+                    ProtocolErrorTeardown();
+                }
+                return;
+            }
+            Dispatch(Frame, Payload);
+            break;
+        }
+        case StreamEvent::Fin: {
+            const auto Id = C::FrameStreamId(Frame);
+            if (IsRejectedStream(Id))
+            {
+                ForgetRejectedStream(Id);
+                break;
+            }
+            const auto It = Streams_.find(Id);
+            if (It != Streams_.end() && It->second)
+            {
+                if (It->second->IsPeerEof())
+                {
+                    ProtocolErrorTeardown();
+                    break;
+                }
+                if constexpr (requires { C::FinCanCarryPayload; })
+                {
+                    if constexpr (C::FinCanCarryPayload)
+                    {
+                        if (!Payload.empty() && !DeliverRxOwned(It->second, std::move(Payload)))
+                        {
+                            ProtocolErrorTeardown();
+                            break;
+                        }
+                    }
+                }
+                It->second->SetPeerEof();
+            }
+            break;
+        }
+        default: Dispatch(Frame, Payload); break;
+        }
     }
 
     template <typename C, Prism::Memory::Restrict Memory>

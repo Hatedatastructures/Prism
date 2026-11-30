@@ -30,6 +30,12 @@
 #include <Prism/Runtime/Session/RecognitionLogging.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
+namespace Prism::Transport
+{
+    class NativeStreamRetirement;
+    class RelaySessionRetirement;
+}
+
 namespace Prism::Runtime
 {
 
@@ -68,6 +74,9 @@ namespace Prism::Runtime
         Prism::SharedTransmission Inbound{};
         Prism::Recognition::RecognizeResult Recognition{};
         Prism::Middleware::Context Context;
+        /// 指向 Session 的退休槽；原生流创建后立即登记，异常退出时仍保留实际关闭者。
+        std::shared_ptr<Prism::Transport::NativeStreamRetirement>* NativeRetirement{nullptr};
+        std::shared_ptr<Prism::Transport::RelaySessionRetirement>* InboundRetirement{nullptr};
         SessionSupport::SessionLogWriter Logger{};
         bool AuthenticationInfoLogged{false};
         bool HasOutboundDecorator{false};

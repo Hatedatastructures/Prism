@@ -166,65 +166,6 @@
 
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
-    /// 读取 Yamux 数据并核对流级与会话级窗口更新帧。
-    auto RunYamuxRxConsumption(
-        Net::io_context &Ioc,
-        std::shared_ptr<Prism::Mux::Session<YamuxWire::Codec>> Session,
-        std::shared_ptr<MemoryStream> Peer) -> Net::awaitable<void>
-    {
-        const auto Open = YamuxWire::Codec::BuildOpen(1);
-        const std::string Payload = "window-credit";
-        const auto Data = YamuxWire::BuildData(
-            YamuxApi::Flags::None, 1,
-            std::span<const std::uint8_t>{
-                reinterpret_cast<const std::uint8_t *>(Payload.data()), Payload.size()});
-        const auto OpenWrite = co_await WriteWire(Peer, Open);
-        const auto DataWrite = co_await WriteWire(Peer, Data);
-        ExpectIoSuccess(OpenWrite, Open.size());
-        ExpectIoSuccess(DataWrite, Data.size());
-        co_await Net::post(Ioc.get_executor(), Net::use_awaitable);
-
-        auto Stream = co_await Session->AcceptStream();
-        EXPECT_NE(Stream, nullptr);
-        if (!Stream)
-        {
-            co_await Session->Close();
-            co_return;
-        }
-        std::array<std::uint8_t, 64> Buffer{};
-        const auto Read = co_await Stream->ReadSome(Buffer);
-        EXPECT_EQ(Read, Payload.size());
-
-        Peer->SetTimeout(std::chrono::milliseconds(25));
-        std::array<std::uint8_t, YamuxApi::FrameHdrsize> AckWire{};
-        const auto AckRead = co_await Peer->ReadSome(
-            std::span<std::byte>(reinterpret_cast<std::byte *>(AckWire.data()), AckWire.size()));
-        ExpectIoSuccess(AckRead, AckWire.size());
-        if (AckRead.Bytes == AckWire.size())
-        {
-            YamuxApi::FrameHeader Ack{};
-            EXPECT_EQ(YamuxWire::ParseHeader(AckWire, Ack), Error::None);
-            EXPECT_EQ(Ack.Type, YamuxApi::MessageType::WindowUpdate);
-            EXPECT_EQ(Ack.flag, YamuxApi::Flags::Ack);
-            EXPECT_EQ(Ack.StreamId, 1u);
-            EXPECT_EQ(Ack.length, 0u);
-        }
-        std::array<std::uint8_t, YamuxApi::FrameHdrsize> WindowWire{};
-        const auto WindowRead = co_await Peer->ReadSome(
-            std::span<std::byte>(reinterpret_cast<std::byte *>(WindowWire.data()), WindowWire.size()));
-        ExpectIoSuccess(WindowRead, WindowWire.size());
-        if (WindowRead.Bytes == WindowWire.size())
-        {
-            YamuxApi::FrameHeader Window{};
-            EXPECT_EQ(YamuxWire::ParseHeader(WindowWire, Window), Error::None);
-            EXPECT_EQ(Window.Type, YamuxApi::MessageType::WindowUpdate);
-            EXPECT_EQ(Window.flag, YamuxApi::Flags::None);
-            EXPECT_EQ(Window.StreamId, 1u);
-            EXPECT_EQ(Window.length, Payload.size());
-        }
-        co_await Session->Close();
-    }
-
     struct YamuxWriteRequest final
     {
         std::shared_ptr<Prism::Mux::StreamTransmission> Stream;
@@ -598,23 +539,6 @@
 
         RunJoinedCoro(Ioc, RunDuplicateSmuxSyn(Fixture),
             [&Fixture] { return DrainSessionFixture(Fixture); });
-    }
-
-    TEST(MuxSession, YamuxRxConsumptionSendsWindowUpdate)
-    {
-        Net::io_context Ioc;
-        auto [Raw, PeerRaw] = MakeMemoryPair(Ioc.get_executor());
-        auto Peer = std::make_shared<MemoryStream>(std::move(PeerRaw));
-        Prism::Mux::SessionOptions Options;
-        Options.Role = Prism::Mux::Role::Server;
-        Options.timeout = std::chrono::milliseconds(100);
-        auto Session = Prism::Mux::Session<YamuxWire::Codec>::Create(
-            std::make_shared<MemoryStream>(std::move(Raw)), Options);
-        ASSERT_TRUE(Session);
-
-        RunJoinedCoro(Ioc, RunYamuxRxConsumption(Ioc, Session, Peer),
-            [Session, Peer]
-            { return Prism::Testing::MuxSession::CloseSessionAndPeer(Session, Peer); });
     }
 
     TEST(MuxSession, YamuxSendHonorsPeerAdvertisedWindow)

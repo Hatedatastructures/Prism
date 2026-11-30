@@ -33,8 +33,8 @@ namespace Prism::Runtime
     /**
      * @class TrafficCounter
      * @brief 数据面非阻塞观察与控制 executor 上的唯一数值计数 owner。
-     * @details 冷构造固定容量 worker 队列；Report 不分配、不抛出、不等待锁，
-     *          满队列只记丢弃。Flush/Value 仅由同一应用控制 executor 调用，
+     * @details 冷构造固定容量 worker 队列；普通流量与 Completed 终态各有独立预约，
+     *          Report 不分配、不抛出、不等待锁，满队列只记丢弃。Flush/Value 仅由同一应用控制 executor 调用，
      *          不保存 credential/display identity，不建立第二套统计镜像。
      */
     class TrafficCounter final : public Prism::Foundation::TrafficSink,
@@ -114,6 +114,14 @@ namespace Prism::Runtime
             if (Worker.Value() >= Queues_.size()) return 0U;
             return Queues_[Worker.Value()]->Dropped.load(std::memory_order_relaxed);
         }
+        /** @brief 独立 Completed 预约已满而拒绝的终态总数；同时包含在 Dropped 中。 */
+        [[nodiscard]] auto TerminalDropped() const noexcept -> std::uint64_t;
+        /** @brief 指定 worker 的 Completed 通道入口拒绝数；不把字节事件丢弃归入该值。 */
+        [[nodiscard]] auto TerminalDropped(Prism::WorkerId Worker) const noexcept -> std::uint64_t
+        {
+            if (Worker.Value() >= Queues_.size()) return 0U;
+            return Queues_[Worker.Value()]->TerminalDropped.load(std::memory_order_relaxed);
+        }
         /** @brief 已出队但计数容量或分配失败的事件数，与入口满队列丢弃分开观察。 */
         [[nodiscard]] auto AggregationFailures() const noexcept -> std::uint64_t;
         /** @brief 指定真实 worker 的计数容量/分配失败事件数，每个已出队事件至多记一次。 */
@@ -190,9 +198,14 @@ namespace Prism::Runtime
 
         struct WorkerQueue final
         {
+            static constexpr std::size_t EventCapacity = 768;
+            static constexpr std::size_t TerminalCapacity = 256;
             boost::lockfree::queue<Prism::Foundation::TrafficEvent,
-                boost::lockfree::capacity<1024>> Events;
+                boost::lockfree::capacity<EventCapacity + TerminalCapacity>> Events;
+            std::atomic<std::size_t> EventOutstanding{0};
+            std::atomic<std::size_t> TerminalOutstanding{0};
             std::atomic<std::uint64_t> Dropped{0};
+            std::atomic<std::uint64_t> TerminalDropped{0};
             std::atomic<std::uint64_t> AggregationFailures{0};
         };
 

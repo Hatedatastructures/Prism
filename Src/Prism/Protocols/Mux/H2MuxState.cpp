@@ -10,6 +10,7 @@
 #include <boost/system/error_code.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <utility>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,11 @@ namespace Prism::Mux::H2Mux
 {
     namespace
     {
+        constexpr std::size_t CoalescingStreams = 2U;
+        constexpr std::size_t CoalescingMaximumPendingBytes = 32U * 1024U;
+        constexpr std::uint8_t CoalescingMaximumMisses = 4U;
+        constexpr std::uint16_t CoalescingReprobeWrites = 256U;
+
         /** @brief root 接管应用准入时，对超额 CONNECT 返回可观察的单字节拒绝体。 */
         auto RejectConnect(
             const std::shared_ptr<Prism::Http2::Session> &Session,
@@ -53,15 +59,43 @@ namespace Prism::Mux::H2Mux
                         : Prism::Fault::Code::ProtocolError});
             }
         }
+
+        /** @brief 将当前异常转换为可传播的 typed failure。 */
+        [[nodiscard]] auto CurrentH2MuxException() noexcept -> Prism::Fault::Failure
+        {
+            try
+            {
+                throw;
+            }
+            catch (const boost::system::system_error &Exception)
+            {
+                return Prism::Fault::FromNative(static_cast<std::error_code>(Exception.code()));
+            }
+            catch (const std::system_error &Exception)
+            {
+                return Prism::Fault::FromNative(Exception.code());
+            }
+            catch (const std::bad_alloc &)
+            {
+                return {Prism::Fault::Code::ResourceUnavailable,
+                    std::make_error_code(std::errc::not_enough_memory)};
+            }
+            catch (...)
+            {
+                return {Prism::Fault::Code::IoError};
+            }
+        }
+
     }
 
     Http2State::Http2State(
         Prism::SharedTransmission RawValue,
         const std::size_t MaxStreamsValue,
         const bool DeferAcceptValue)
-        : Strand(RawValue->Executor()), Raw(std::move(RawValue)), MaxStreams(MaxStreamsValue),
+        : Strand(Net::make_strand(RawValue->Executor())), Raw(std::move(RawValue)), MaxStreams(MaxStreamsValue),
           DeferAccept(DeferAcceptValue),
-          Notify(Strand, 1), RetirementNotify(Strand, 1), StreamDrainNotify(Strand, 1),
+          Notify(Strand, 1), RetirementNotify(Strand, 1), ReceiveFlushNotify(Strand, 1),
+          StreamDrainNotify(Strand, 1),
           RunCompletionNotify(Strand, 1),
           DrainGate(std::make_shared<DrainChannel>(Strand, 1)),
           FlushGate(std::make_shared<FlushChannel>(Strand, 1)),
@@ -290,28 +324,49 @@ namespace Prism::Mux::H2Mux
 
     auto Http2State::StartRetirementPump() -> std::expected<void, Failure>
     {
-        if (RetirementPumpStarted) return {};
         if (Closed || !Tasks)
             return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
-        RetirementPumpStarted = true;
-        Prism::Lifecycle::TaskRequest Request;
-        Request.Context = Prism::Lifecycle::FromParent(Identity);
-        Request.StartOnSubmit = true;
-        const auto WeakState = std::weak_ptr<Http2State>(shared_from_this());
-        Request.Cancel = [WeakState]
+        if (RetirementPumpStarted) return {};
+        try
         {
-            if (const auto State = WeakState.lock()) State->Close();
-        };
-        const auto Started = Tasks->SpawnTracked(std::move(Request), RunRetirementPump());
-        if (Started) return {};
-        RetirementPumpStarted = false;
-        RecordFailure(Started.error());
-        return std::unexpected(Started.error());
+            Prism::Lifecycle::TaskRequest Request;
+            Request.Context = Prism::Lifecycle::FromParent(Identity);
+            Request.StartOnSubmit = true;
+            const auto WeakState = std::weak_ptr<Http2State>(shared_from_this());
+            Request.Cancel = [WeakState]
+            {
+                if (const auto State = WeakState.lock()) State->Close();
+            };
+            const auto Started = Tasks->SpawnTracked(Request, RunRetirementPump());
+            if (!Started)
+            {
+                RecordFailure(Started.error());
+                Close();
+                return std::unexpected(Started.error());
+            }
+            RetirementPumpStarted = true;
+            const auto ReceiveStarted = Tasks->SpawnTracked(std::move(Request), RunReceiveFlushPump());
+            if (!ReceiveStarted)
+            {
+                RecordFailure(ReceiveStarted.error());
+                Close();
+                return std::unexpected(ReceiveStarted.error());
+            }
+            return {};
+        }
+        catch (...)
+        {
+            const auto Failure = CurrentH2MuxException();
+            RecordFailure(Failure);
+            Close();
+            return std::unexpected(Failure);
+        }
     }
 
     auto Http2State::RunRetirementPump() -> Net::awaitable<void>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         co_await Net::dispatch(Strand, Net::use_awaitable);
         while (true)
         {
@@ -324,15 +379,6 @@ namespace Prism::Mux::H2Mux
                 if (NotificationError && !Closed)
                     RecordFailure(Prism::Fault::FromNative(
                         static_cast<std::error_code>(NotificationError)));
-            }
-            if (ReceiveFlushPending.exchange(false, std::memory_order_acq_rel) && !Closed)
-            {
-                const auto Flushed = co_await Flush();
-                if (!Flushed && !Flushed.CloseCanceled)
-                {
-                    RecordFailure(Flushed.Error);
-                    Close();
-                }
             }
             while (StreamRetirementPending.exchange(false, std::memory_order_acq_rel))
             {
@@ -377,6 +423,37 @@ namespace Prism::Mux::H2Mux
         }
     }
 
+    auto Http2State::RunReceiveFlushPump() -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        co_await Net::dispatch(Strand, Net::use_awaitable);
+        while (!Closed)
+        {
+            if (!ReceiveFlushPending.exchange(false, std::memory_order_acq_rel))
+            {
+                boost::system::error_code NotificationError;
+                co_await ReceiveFlushNotify.async_receive(
+                    Net::redirect_error(Net::use_awaitable, NotificationError));
+                co_await Net::dispatch(Strand, Net::use_awaitable);
+                if (NotificationError && !Closed)
+                {
+                    RecordFailure(Prism::Fault::FromNative(
+                        static_cast<std::error_code>(NotificationError)));
+                    Close();
+                }
+                continue;
+            }
+            const auto Flushed = co_await Flush();
+            co_await Net::dispatch(Strand, Net::use_awaitable);
+            if (!Flushed && !Flushed.CloseCanceled)
+            {
+                RecordFailure(Flushed.Error);
+                Close();
+            }
+        }
+    }
+
     auto Http2State::QueueRetirement() -> void
     {
         StreamRetirementPending.store(true, std::memory_order_release);
@@ -387,8 +464,7 @@ namespace Prism::Mux::H2Mux
     auto Http2State::QueueReceiveFlush() -> void
     {
         ReceiveFlushPending.store(true, std::memory_order_release);
-        RetirementPending.store(true, std::memory_order_release);
-        (void)RetirementNotify.try_send(boost::system::error_code{});
+        (void)ReceiveFlushNotify.try_send(boost::system::error_code{});
     }
 
     auto Http2State::RetireStream(
@@ -439,11 +515,6 @@ namespace Prism::Mux::H2Mux
         }
         boost::system::error_code GateError;
         co_await DrainGate->async_receive(Net::redirect_error(Net::use_awaitable, GateError));
-        if (GateError)
-        {
-            RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(GateError)));
-            co_return std::unexpected(FirstFailure.Load());
-        }
         struct DrainRelease final
         {
             std::shared_ptr<DrainChannel> Gate;
@@ -451,7 +522,13 @@ namespace Prism::Mux::H2Mux
             {
                 if (Gate) (void)Gate->try_send(boost::system::error_code{});
             }
-        } Release{DrainGate};
+        } Release{GateError ? nullptr : DrainGate};
+        co_await Net::dispatch(Strand, Net::use_awaitable);
+        if (GateError)
+        {
+            RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(GateError)));
+            co_return std::unexpected(FirstFailure.Load());
+        }
         try
         {
             Close();
@@ -608,11 +685,14 @@ namespace Prism::Mux::H2Mux
     auto Http2State::WriteAll(const std::span<const std::byte> Data)
         -> Net::awaitable<std::expected<void, Failure>>
     {
+        EnsureTlsPlane();
+        auto* Plane = TlsTakeover.Plane();
         std::size_t Offset = 0;
         while (Offset < Data.size())
         {
             const auto Remaining = Data.size() - Offset;
-            const auto Part = co_await Raw->WriteSome(Data.subspan(Offset));
+            const auto Part = Plane ? co_await Plane->WriteSome(Data.subspan(Offset))
+                                    : co_await Raw->WriteSome(Data.subspan(Offset));
             if (Part.Failure.Failed()) co_return std::unexpected(Part.Failure);
             if (Part.Bytes == 0)
                 co_return std::unexpected(Failure{Prism::Fault::Code::WouldBlock});
@@ -625,49 +705,181 @@ namespace Prism::Mux::H2Mux
 
     auto Http2State::Flush() -> Net::awaitable<FlushResult>
     {
-        co_await Net::dispatch(Strand, Net::use_awaitable);
-        if (!FlushGate)
-            co_return FlushResult{Failure{Prism::Fault::Code::Canceled}, false};
+        return FlushOwned(shared_from_this(), false);
+    }
+
+    auto Http2State::FlushOwned(std::shared_ptr<Http2State> Owner, const bool StrandBound)
+        -> Net::awaitable<FlushResult>
+    {
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        boost::system::error_code GateError;
-        co_await FlushGate->async_receive(Net::redirect_error(Net::use_awaitable, GateError));
-        co_await Net::dispatch(Strand, Net::use_awaitable);
-        if (GateError)
+        if (!StrandBound)
         {
-            if (Closed)
-                co_return FlushResult{Failure{Prism::Fault::Code::Canceled}, true};
-            co_return FlushResult{
-                Prism::Fault::FromNative(static_cast<std::error_code>(GateError)), false};
+            const auto Executor = co_await Net::this_coro::executor;
+            if (Executor != Owner->Strand)
+                co_return co_await Net::co_spawn(Owner->Strand, FlushOwned(Owner, true), Net::use_awaitable);
+        }
+        if (!Owner->FlushGate)
+            co_return FlushResult{Failure{Prism::Fault::Code::Canceled}, false};
+        if (Owner->FlushFailure) co_return *Owner->FlushFailure;
+
+        auto Batch = Owner->PendingFlush;
+        if (Batch)
+            co_return co_await WaitForFlushBatch(Batch);
+
+        boost::system::error_code GateError;
+        const bool Immediate = Owner->FlushGate->try_receive([&GateError](boost::system::error_code Error)
+        {
+            GateError = Error;
+        });
+        if (!Immediate)
+        {
+            try
+            {
+                Batch = std::make_shared<FlushBatch>(Owner->Strand);
+                Owner->PendingFlush = Batch;
+            }
+            catch (...)
+            {
+                Owner->FlushFailure = FlushResult{CurrentH2MuxException(), false};
+                co_return *Owner->FlushFailure;
+            }
         }
         struct FlushRelease final
         {
             std::shared_ptr<FlushChannel> Gate;
             std::atomic<bool> &InProgress;
+            bool Acquired{false};
             ~FlushRelease() noexcept
             {
+                if (!Acquired) return;
                 InProgress.store(false, std::memory_order_release);
                 if (Gate) (void)Gate->try_send(boost::system::error_code{});
             }
-        } Release{FlushGate, FlushInProgress};
-        FlushInProgress.store(true, std::memory_order_release);
-        std::vector<std::byte> Wire;
-        // 本次只交付取得写权时已经排队的帧；挂起期间的新帧由各自的写者或接收泵交付。
-        // 持续清空后来加入的帧会让已经写完的调用者被其他流无限拖住。
-        if (Session->Collect(Wire))
+        } Release{Owner->FlushGate, Owner->FlushInProgress};
+        Release.Acquired = Immediate && !GateError;
+        FlushResult Result;
+        try
         {
-            const auto Written = co_await WriteAll(Wire);
-            if (!Written)
+            if (!Immediate)
             {
-                const auto Error = Written.error();
-                // 只把根关闭后取消的 Raw 写入标为关闭回执。
-                const bool CloseCanceled = Error.Code == Prism::Fault::Code::Canceled &&
-                    CloseRequested.load(std::memory_order_acquire);
-                co_return FlushResult{Error, CloseCanceled};
+                co_await Owner->FlushGate->async_receive(Net::redirect_error(Net::use_awaitable, GateError));
+                Release.Acquired = !GateError;
+                if (Owner->PendingFlush == Batch) Owner->PendingFlush.reset();
             }
-            co_await Net::dispatch(Strand, Net::use_awaitable);
+            if (GateError)
+            {
+                if (Owner->FlushFailure) Result = *Owner->FlushFailure;
+                else if (Owner->Closed) Result = FlushResult{Failure{Prism::Fault::Code::Canceled}, true};
+                else Result = FlushResult{
+                    Prism::Fault::FromNative(static_cast<std::error_code>(GateError)), false};
+            }
+            else
+            {
+                // 多流并发时先让出一个 executor turn，让相邻流把帧加入同一批；
+                // 连续未命中后固定窗口退避，避免顺序稀疏写者每帧支付额外调度。
+                if (Immediate)
+                    co_await Owner->CoalesceImmediateFlush();
+                Owner->FlushInProgress.store(true, std::memory_order_release);
+                if (Owner->FlushFailure) Result = *Owner->FlushFailure;
+                else
+                {
+                    std::vector<std::byte> Wire;
+                    // 一次只交付取得写权时排队的帧；后续帧属于下一批。
+                    if (Owner->Session->Collect(Wire))
+                    {
+                        const auto Written = co_await Owner->WriteAll(Wire);
+                        if (!Written) Result.Error = Written.error();
+                    }
+                }
+            }
         }
-        co_return FlushResult{};
+        catch (...)
+        {
+            Result.Error = CurrentH2MuxException();
+        }
+        if (!Result && !GateError)
+        {
+            Result.CloseCanceled = Result.Error.Code == Prism::Fault::Code::Canceled &&
+                Owner->CloseRequested.load(std::memory_order_acquire);
+            if (!Owner->FlushFailure) Owner->FlushFailure = Result;
+            Result = *Owner->FlushFailure;
+        }
+        if (Batch)
+        {
+            Owner->CompleteFlushBatch(Batch, Result);
+        }
+        co_return Result;
+    }
+
+    auto Http2State::WaitForFlushBatch(const std::shared_ptr<FlushBatch>& Batch)
+        -> Net::awaitable<FlushResult>
+    {
+        while (!Batch->Done)
+        {
+            boost::system::error_code NotificationError;
+            Failure Exception;
+            try
+            {
+                co_await Batch->Notify.async_receive(
+                    Net::redirect_error(Net::use_awaitable, NotificationError));
+            }
+            catch (...)
+            {
+                Exception = CurrentH2MuxException();
+            }
+            if (Exception.Failed()) co_return FlushResult{Exception, false};
+            if (NotificationError && !Batch->Done)
+                co_return FlushResult{
+                    Prism::Fault::FromNative(static_cast<std::error_code>(NotificationError)), false};
+        }
+        co_return Batch->Result;
+    }
+
+    auto Http2State::CoalesceImmediateFlush() -> Net::awaitable<void>
+    {
+        if (Streams.size() != CoalescingStreams || !Session ||
+            Session->PendingOutputBytes() >= CoalescingMaximumPendingBytes)
+            co_return;
+
+        bool Probe = CoalescingActive_ || CoalescingMisses_ < CoalescingMaximumMisses;
+        if (!Probe && CoalescingReprobeCountdown_ == 0U)
+        {
+            CoalescingMisses_ = 0U;
+            Probe = true;
+        }
+        else if (!Probe)
+        {
+            --CoalescingReprobeCountdown_;
+        }
+        if (!Probe)
+            co_return;
+
+        const auto PendingBefore = Session->PendingOutputBytes();
+        co_await Net::post(Strand, Net::use_awaitable);
+        const bool Hit = Session->PendingOutputBytes() > PendingBefore || PendingFlush;
+        if (Hit)
+        {
+            CoalescingActive_ = true;
+            CoalescingMisses_ = 0U;
+            CoalescingReprobeCountdown_ = 0U;
+            co_return;
+        }
+
+        CoalescingActive_ = false;
+        ++CoalescingMisses_;
+        if (CoalescingMisses_ >= CoalescingMaximumMisses)
+            CoalescingReprobeCountdown_ = CoalescingReprobeWrites;
+    }
+
+    auto Http2State::CompleteFlushBatch(const std::shared_ptr<FlushBatch>& Batch, const FlushResult& Result)
+        -> void
+    {
+        if (PendingFlush == Batch)
+            PendingFlush.reset();
+        Batch->Result = Result;
+        Batch->Done = true;
+        Batch->Notify.cancel();
     }
 
     auto Http2State::Close() -> void
@@ -676,6 +888,7 @@ namespace Prism::Mux::H2Mux
         if (!Closed)
         {
             Closed = true;
+            (void)ReceiveFlushNotify.try_send(boost::system::error_code{});
             FlushGate->close();
             if (Session) Session->CloseWrites();
             Notify.try_send(boost::system::error_code{});

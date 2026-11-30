@@ -54,32 +54,49 @@ namespace Prism::Shadowsocks2022::detail
         {
         }
 
-        [[nodiscard]] auto AsyncSendDatagram(
-            const ss::Address &Target,
-            std::span<const std::uint8_t> Payload) -> Net::awaitable<Error>
+        [[nodiscard]] auto AsyncSendDatagram(const ss::Address& Target, std::span<const std::uint8_t> Payload)
+            -> Net::awaitable<Error>
         {
             if (!Session_.Handshaken_)
             {
                 co_return Error::NotOpen;
             }
-            const auto Packet = ss::BuildUdpPacket(
-                ss::UdpBuildInput{Session_.SessionKey_, ++Session_.UdpPktId_, &Target, Payload});
-            if (Packet.empty())
+            const auto BuildInput =
+                ss::UdpBuildInput{Session_.SessionKey_, ++Session_.UdpPktId_, &Target, Payload};
+            if (Payload.size() > ss::MaxUdpPayload)
             {
                 co_return Error::BadLength;
             }
-            if (Packet.size() > ss::MaxUdpPacketSize)
+
+            std::size_t AddressSize = 0;
+            switch (Target.Type)
             {
-                co_return Error::BadLength;
+            case ss::AddressType::Ipv4:
+                AddressSize = 1U + 4U + 2U;
+                break;
+            case ss::AddressType::Ipv6:
+                AddressSize = 1U + 16U + 2U;
+                break;
+            case ss::AddressType::Domain:
+                AddressSize = 1U + 1U + (std::min)(Target.Host.size(), std::size_t{0xFF}) + 2U;
+                break;
+            default:
+                break;
             }
-            const auto PacketLength = static_cast<std::uint32_t>(Packet.size());
             std::vector<std::uint8_t> Frame;
-            Frame.reserve(StreamDatagramLengthPrefixSize + Packet.size());
-            Frame.push_back(static_cast<std::uint8_t>(PacketLength >> 24U));
-            Frame.push_back(static_cast<std::uint8_t>(PacketLength >> 16U));
-            Frame.push_back(static_cast<std::uint8_t>(PacketLength >> 8U));
-            Frame.push_back(static_cast<std::uint8_t>(PacketLength));
-            Frame.insert(Frame.end(), Packet.begin(), Packet.end());
+            Frame.reserve(StreamDatagramLengthPrefixSize + ss::SeparateHdrLen + 1U + ss::UdpTsLen + 2U +
+                AddressSize + Payload.size() + ss::AeadTagLen);
+            if (!ss::BuildUdpPacket(BuildInput, Frame) || Frame.empty() ||
+                Frame.size() > ss::MaxUdpPacketSize)
+            {
+                co_return Error::BadLength;
+            }
+            const auto PacketLength = static_cast<std::uint32_t>(Frame.size());
+            Frame.insert(Frame.begin(), StreamDatagramLengthPrefixSize, 0);
+            Frame[0] = static_cast<std::uint8_t>(PacketLength >> 24U);
+            Frame[1] = static_cast<std::uint8_t>(PacketLength >> 16U);
+            Frame[2] = static_cast<std::uint8_t>(PacketLength >> 8U);
+            Frame[3] = static_cast<std::uint8_t>(PacketLength);
             const auto SendFailure = co_await Record_.SendBytes(Frame);
             if (SendFailure.Failed())
             {

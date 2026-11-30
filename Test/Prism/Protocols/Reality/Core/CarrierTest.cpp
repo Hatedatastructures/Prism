@@ -7,21 +7,22 @@
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Reality/CarrierTypes.hpp>
-#include <Prism/Protocols/Reality/Prepared.hpp>
 #include <Prism/Protocols/Reality/Detail/CarrierStream.hpp>
 #include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
 #include <Prism/Protocols/Reality/Detail/Tls13.hpp>
+#include <Prism/Protocols/Reality/Prepared.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
-#include "CarrierTestSupport.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
-
+#include <boost/asio/steady_timer.hpp>
+#include <gtest/gtest.h>
 #include <openssl/curve25519.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -29,11 +30,12 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
+#include "CarrierTestSupport.hpp"
 
 namespace
 {
@@ -525,6 +527,182 @@ namespace
             co_return TlsReadResult{0, Shutdown.error()};
         }
         co_return co_await ReadTlsRecordAtEof(std::move(Stream));
+    }
+
+    TEST(RealityCarrier, BufferedTls13HelpersPreserveWireAndPlaintext)
+    {
+        Prism::Reality::Detail::Tls13Keys Keys;
+        Keys.ClientApplicationKey.fill(0x31);
+        Keys.ClientApplicationIv.fill(0x42);
+        Keys.ServerApplicationKey = Keys.ClientApplicationKey;
+        Keys.ServerApplicationIv = Keys.ClientApplicationIv;
+
+        constexpr std::array<std::size_t, 4> Sizes{1U, 31U, 4096U,
+            Prism::Reality::Detail::MaxTlsContentLength};
+        for (const auto Size : Sizes)
+        {
+            std::vector<std::uint8_t> Source(Size);
+            for (std::size_t Index = 0; Index < Source.size(); ++Index)
+            {
+                Source[Index] = static_cast<std::uint8_t>(Index * 29U + 7U);
+            }
+            const Prism::Reality::Detail::Tls13RecordSealInput Input{Keys.ServerApplicationKey,
+                Keys.ServerApplicationIv, 17U, 0x17, Source};
+            auto [LegacyError, LegacyRecord] = Prism::Reality::Detail::EncryptTlsRecord(Input);
+            std::vector<std::uint8_t> Plaintext(Size + 1U);
+            std::vector<std::uint8_t> Record(Size + 22U);
+            auto [BufferedError, RecordSize] =
+                Prism::Reality::Detail::EncryptTlsRecordInto(Input, Record, Plaintext);
+
+            ASSERT_EQ(LegacyError, Prism::Error::None);
+            ASSERT_EQ(BufferedError, Prism::Error::None);
+            ASSERT_EQ(RecordSize, LegacyRecord.size());
+            ASSERT_TRUE(std::equal(LegacyRecord.begin(), LegacyRecord.end(), Record.begin()));
+
+            auto [LegacyDecryptError, LegacyPlaintext] = Prism::Reality::Detail::DecryptTlsRecord(
+                Prism::Reality::Detail::Tls13RecordOpenInput{LegacyRecord, Keys.ClientApplicationKey,
+                    Keys.ClientApplicationIv, 17U});
+            std::vector<std::uint8_t> Decrypted(Size + 1U);
+            auto [BufferedDecryptError, BufferedPlaintext] = Prism::Reality::Detail::DecryptTlsRecordInto(
+                Prism::Reality::Detail::Tls13RecordOpenInput{LegacyRecord, Keys.ClientApplicationKey,
+                    Keys.ClientApplicationIv, 17U},
+                Decrypted);
+
+            ASSERT_EQ(LegacyDecryptError, Prism::Error::None);
+            ASSERT_EQ(BufferedDecryptError, Prism::Error::None);
+            EXPECT_EQ(BufferedPlaintext.ContentType, LegacyPlaintext.ContentType);
+            EXPECT_EQ(BufferedPlaintext.ContentType, 0x17U);
+            EXPECT_TRUE(std::equal(BufferedPlaintext.Data.begin(), BufferedPlaintext.Data.end(),
+                LegacyPlaintext.Data.begin()));
+            EXPECT_TRUE(
+                std::equal(BufferedPlaintext.Data.begin(), BufferedPlaintext.Data.end(), Source.begin()));
+        }
+    }
+
+    TEST(RealityCarrier, BufferedTls13HelpersRequireExactScratchCapacity)
+    {
+        Prism::Reality::Detail::Tls13Keys Keys;
+        Keys.ServerApplicationKey.fill(0x53);
+        Keys.ServerApplicationIv.fill(0x64);
+        const std::array<std::uint8_t, 32> Source{};
+        std::vector<std::uint8_t> ShortPlaintext(Source.size());
+        std::vector<std::uint8_t> Record(Source.size() + 22U);
+        const auto [Error, Size] = Prism::Reality::Detail::EncryptTlsRecordInto(
+            Prism::Reality::Detail::Tls13RecordSealInput{Keys.ServerApplicationKey, Keys.ServerApplicationIv,
+                0U, 0x17, Source},
+            Record, ShortPlaintext);
+
+        EXPECT_EQ(Error, Prism::Error::BadLength);
+        EXPECT_EQ(Size, 0U);
+    }
+
+    TEST(RealityCarrier, TlsRecordStreamReusesBuffersAcrossPartialReads)
+    {
+        Net::io_context Context;
+        auto [ServerStream, ClientStream] = Prism::MakeMemoryPair(Context.get_executor());
+        auto ServerTransport = std::make_shared<Prism::MemoryStream>(std::move(ServerStream));
+        auto ClientTransport = std::make_shared<Prism::MemoryStream>(std::move(ClientStream));
+
+        Prism::Reality::Detail::Tls13Keys Keys;
+        Keys.ClientApplicationKey.fill(0x31);
+        Keys.ClientApplicationIv.fill(0x42);
+        Keys.ServerApplicationKey = Keys.ClientApplicationKey;
+        Keys.ServerApplicationIv = Keys.ClientApplicationIv;
+        auto Writer = std::make_shared<Prism::Reality::Detail::TlsRecordStream>(ServerTransport, Keys);
+        auto Reader = std::make_shared<Prism::Reality::Detail::TlsRecordStream>(ClientTransport, Keys);
+
+        std::vector<std::byte> Payload(2U * Prism::Reality::Detail::MaxTlsContentLength);
+        for (std::size_t Index = 0; Index < Payload.size(); ++Index)
+        {
+            Payload[Index] = static_cast<std::byte>(Index * 13U + 11U);
+        }
+        std::vector<std::byte> Actual(Payload.size());
+        std::exception_ptr Failure;
+        bool WriterPassed = false;
+        bool ReaderPassed = false;
+        bool TimedOut = false;
+        std::string Diagnostics;
+        Net::steady_timer Watchdog(Context, std::chrono::seconds(10));
+        Watchdog.async_wait(
+            [&](const boost::system::error_code Error)
+            {
+                if (!Error)
+                {
+                    TimedOut = true;
+                    Context.stop();
+                }
+            });
+        std::size_t Completed = 0;
+        const auto Complete = [&](const std::exception_ptr Error)
+        {
+            if (Error && !Failure)
+            {
+                Failure = Error;
+            }
+            if (++Completed == 2U)
+            {
+                (void)Watchdog.cancel();
+            }
+        };
+        Net::co_spawn(
+            Context,
+            [&]() -> Net::awaitable<void>
+            {
+                const auto Written = co_await Writer->WriteExact(Payload);
+                if (Written.Failure.Failed() || Written.Bytes != Payload.size())
+                {
+                    Diagnostics += " write=" + std::to_string(static_cast<int>(Written.Failure.Code)) +
+                        " bytes=" + std::to_string(Written.Bytes);
+                    (void)Writer->Cancel();
+                    (void)Reader->Cancel();
+                    co_return;
+                }
+                const auto Shutdown = co_await Writer->WriteShutdown();
+                WriterPassed = Shutdown.has_value();
+                if (!WriterPassed)
+                {
+                    Diagnostics += " shutdown=" + std::to_string(static_cast<int>(Shutdown.error().Code));
+                }
+            },
+            Complete);
+        Net::co_spawn(
+            Context,
+            [&]() -> Net::awaitable<void>
+            {
+                std::size_t Offset = 0;
+                while (Offset < Actual.size())
+                {
+                    const auto Requested = (std::min)(std::size_t{257U}, Actual.size() - Offset);
+                    const auto Read =
+                        co_await Reader->ReadSome(std::span<std::byte>(Actual).subspan(Offset, Requested));
+                    if (Read.Failure.Failed() || Read.Bytes == 0 || Read.Bytes > Requested)
+                    {
+                        Diagnostics += " read=" + std::to_string(static_cast<int>(Read.Failure.Code)) +
+                            " bytes=" + std::to_string(Read.Bytes) +
+                            " requested=" + std::to_string(Requested);
+                        (void)Writer->Cancel();
+                        (void)Reader->Cancel();
+                        co_return;
+                    }
+                    Offset += Read.Bytes;
+                }
+                std::array<std::byte, 1> Extra{};
+                const auto Eof = co_await Reader->ReadSome(Extra);
+                ReaderPassed = Eof.Bytes == 0 && Eof.Failure.Code == Prism::Fault::Code::Eof;
+                if (!ReaderPassed)
+                {
+                    Diagnostics += " eof=" + std::to_string(static_cast<int>(Eof.Failure.Code)) +
+                        " bytes=" + std::to_string(Eof.Bytes);
+                }
+            },
+            Complete);
+        Context.run();
+
+        EXPECT_FALSE(TimedOut);
+        EXPECT_FALSE(Failure);
+        EXPECT_TRUE(WriterPassed) << Diagnostics;
+        EXPECT_TRUE(ReaderPassed) << Diagnostics;
+        EXPECT_TRUE(Actual == Payload);
     }
 
     TEST(RealityCarrier, CompletesTls13WireHandshakeAndInnerTransport)

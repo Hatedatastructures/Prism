@@ -217,12 +217,14 @@ namespace
             std::fprintf(stderr, "FAIL: acceptor open: %s\n", Error.message().c_str());
             co_return 1;
         }
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
         if (Error)
         {
             std::fprintf(stderr, "FAIL: acceptor reuse address: %s\n", Error.message().c_str());
             co_return 1;
         }
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         if (Error)
         {

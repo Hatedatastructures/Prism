@@ -1,30 +1,34 @@
 /**
  * @file WorkerGroup.hpp
  * @brief Prism worker 集合及其唯一 worker owner
- * @details WorkerGroup 只由 Process 持有；每个 Worker 由 unique_ptr 独占，
- *          创建后集合大小固定。Dispatch 是无阻塞发布入口，Snapshot 只读
+ * @details WorkerGroup 只由 Process 持有；每个 Worker 由 shared_ptr 保留到
+ *          其异步 shutdown completion，集合大小固定。Dispatch 是无阻塞发布入口，Snapshot 只读
  *          原子状态和 worker-local task 统计。
  */
 #pragma once
 
-#include <Prism/Runtime/GenerationPublication.hpp>
-#include <Prism/Runtime/Worker.hpp>
-#include <Prism/Runtime/WorkerDispatchResult.hpp>
-#include <Prism/Runtime/Session/Trace/Model.hpp>
+#include <Prism/Foundation/Executor/ClosingStorage.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Memory/BytePoolModels.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Foundation/Memory/BytePoolModels.hpp>
+#include <Prism/Foundation/Utility/WorkerCount.hpp>
 #include <Prism/Net/Dns/Config.hpp>
+#include <Prism/Runtime/GenerationPublication.hpp>
+#include <Prism/Runtime/Session/Trace/Model.hpp>
+#include <Prism/Runtime/Worker.hpp>
+#include <Prism/Runtime/WorkerDispatchResult.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Prism::Runtime
@@ -46,16 +50,18 @@ namespace Prism::Runtime
             Prism::Memory::BytePoolOptions Bytes{};
             /** @brief Process 的共享运行时池；独立构造时由本组创建单一池供所有 Worker 共用。 */
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
+            /** @brief Worker 的进程终态 storage；空时各 ContextOwner 使用唯一进程存储。 */
+            std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
         };
 
         WorkerGroup();
         explicit WorkerGroup(Options Value);
         ~WorkerGroup() noexcept;
 
-        WorkerGroup(const WorkerGroup &) = delete;
-        auto operator=(const WorkerGroup &) -> WorkerGroup & = delete;
-        WorkerGroup(WorkerGroup &&) = delete;
-        auto operator=(WorkerGroup &&) -> WorkerGroup & = delete;
+        WorkerGroup(const WorkerGroup&) = delete;
+        auto operator=(const WorkerGroup&) -> WorkerGroup& = delete;
+        WorkerGroup(WorkerGroup&&) = delete;
+        auto operator=(WorkerGroup&&) -> WorkerGroup& = delete;
 
         /** @brief 按值返回固定进程身份；不借出 worker 或资源 owner。 */
         [[nodiscard]] auto Process() const noexcept -> Prism::ProcessId;
@@ -71,16 +77,15 @@ namespace Prism::Runtime
          * @param Candidate 调用方持有的候选代次 pin。
          * @return 每个 worker 的准备回执，或 Invalid/Unavailable/Blocked 失败。
          */
-        [[nodiscard]] auto PrepareGeneration(
-            Prism::GenerationId Base,
+        [[nodiscard]] auto PrepareGeneration(Prism::GenerationId Base,
             Prism::Foundation::GenerationPin Candidate)
             -> Net::awaitable<std::expected<std::vector<GenerationPrepareAck>, Prism::Fault::Failure>>;
 
         /** @brief 按值返回固定 worker 数量。 */
         [[nodiscard]] auto Size() const noexcept -> std::size_t;
         /** @brief 按稳定 WorkerId 查找 worker；返回指针借用本组持有的 Worker。 */
-        [[nodiscard]] auto Find(Prism::WorkerId Id) noexcept -> Worker *;
-        [[nodiscard]] auto Find(Prism::WorkerId Id) const noexcept -> const Worker *;
+        [[nodiscard]] auto Find(Prism::WorkerId Id) noexcept -> Worker*;
+        [[nodiscard]] auto Find(Prism::WorkerId Id) const noexcept -> const Worker*;
 
         /** @brief 请求各 worker 在所属执行域采样并回收完全空闲的 PMR 池。 */
         auto RequestReclaimIdle() const -> void;
@@ -95,9 +100,7 @@ namespace Prism::Runtime
          * @param CommandValue 按值转移给 worker 的命令闭包。
          * @return Accepted、Full、Closed、WorkerUnavailable 或 GenerationRejected。
          */
-        [[nodiscard]] auto Dispatch(
-            Prism::WorkerId Id,
-            Prism::GenerationId Generation,
+        [[nodiscard]] auto Dispatch(Prism::WorkerId Id, Prism::GenerationId Generation,
             WorkerDispatchCommand CommandValue) -> WorkerDispatchResult;
         /**
          * @brief 按轮转顺序选择 worker 并提交拥有型命令。
@@ -107,9 +110,8 @@ namespace Prism::Runtime
          * @param CommandValue 按值转移给目标 worker 的命令闭包。
          * @return Accepted、Full、Closed、WorkerUnavailable 或 GenerationRejected。
          */
-        [[nodiscard]] auto Dispatch(
-            Prism::GenerationId Generation,
-            WorkerDispatchCommand CommandValue) -> WorkerDispatchResult;
+        [[nodiscard]] auto Dispatch(Prism::GenerationId Generation, WorkerDispatchCommand CommandValue)
+            -> WorkerDispatchResult;
 
         /**
          * @brief 封止指定 generation 的单一 worker admission，并等待其本地 owner 真实退休。
@@ -117,19 +119,17 @@ namespace Prism::Runtime
          *          Worker::Shutdown 排空该 worker root task、admission receipt、mailbox 与本地 dial service。
          * @return admission identity 不匹配或 drain fence 失败时保留 typed Failure。
          */
-        [[nodiscard]] auto DrainWorker(
-            Prism::WorkerId Id,
-            Prism::GenerationId Generation)
+        [[nodiscard]] auto DrainWorker(Prism::WorkerId Id, Prism::GenerationId Generation)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         /**
-         * @brief 先封止全部 worker admission，再逐个执行真实任务 Drain 与 executor fence。
+         * @brief 先封止全部 worker admission，再在应用绝对截止时间内完成真实 Drain 与 fence。
          * @details 调用方须保持 WorkerGroup/Worker owner，直到 await 完成。该协程不 stop
          *          worker context；每个 worker root scope 与其后代真实 Drain 后，Group 汇总
-         *          Collect/检查进程 ClosingStorage。协程屏蔽调用方 cancellation，超时由应用
-         *          外层 deadline 返回失败并把整个运行时留给进程终态 owner。
+         *          Collect/检查进程 ClosingStorage。硬 deadline 由应用 BoundedOperation 持有；
+         *          此参数只让内部 settlement 使用同一绝对时间。
          * @return 任一 worker scope、reclaimer、storage fence 失败时返回原 Failure 或 Blocked。
          */
-        [[nodiscard]] auto Shutdown()
+        [[nodiscard]] auto Shutdown(std::chrono::steady_clock::time_point Deadline)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
         /**
          * @brief 同步停止各 worker 的 admission 和 executor。
@@ -143,19 +143,29 @@ namespace Prism::Runtime
         /** @brief 复制当前 worker 值快照；不转移任务、队列或传输所有权。 */
         [[nodiscard]] auto Snapshot() const -> std::vector<WorkerSnapshot>;
         /** @brief 合并 worker-local 轨迹页；每个 worker 保留独立游标和丢失计数。 */
-        [[nodiscard]] auto QuerySessionTrace(const SessionTraceQuery &QueryValue) const
+        [[nodiscard]] auto QuerySessionTrace(const SessionTraceQuery& QueryValue) const
             -> SessionTraceSnapshot;
 
     private:
-        [[nodiscard]] static auto SessionTraceRecordLess(
-            const SessionTraceRecord &Left,
-            const SessionTraceRecord &Right) -> bool;
+        struct ClosingSettlement final
+        {
+            std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
+            Net::any_io_executor Executor;
+            std::chrono::steady_clock::time_point Deadline;
+        };
+
+        [[nodiscard]] static auto SessionTraceRecordLess(const SessionTraceRecord& Left,
+            const SessionTraceRecord& Right) -> bool;
+        [[nodiscard]] static auto RetireClosingStorage(ClosingSettlement Settlement,
+            std::optional<Prism::Fault::Failure>& FirstFailure) -> Net::awaitable<void>;
 
         Prism::ProcessId Process_{};
         Prism::GenerationId Generation_{};
         std::shared_ptr<GenerationPublication> Publication_;
-        std::vector<std::unique_ptr<Worker>> Workers_;
+        std::vector<std::shared_ptr<Worker>> Workers_;
         std::atomic<std::size_t> NextWorker_{0};
         std::atomic<bool> Stopping_;
+        std::atomic<bool> ShutdownRunning_{false};
+        std::atomic<bool> ShutdownDrained_{false};
     };
 } // namespace Prism::Runtime

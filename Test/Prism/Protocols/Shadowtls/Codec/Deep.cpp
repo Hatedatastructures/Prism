@@ -244,6 +244,36 @@ namespace
         EXPECT_EQ(Protector.Encode(MaxPayload, Wire), Error::BadLength);
     }
 
+    TEST(ShadowtlsCodecDeep, EncodePreservesInputAndReusesRecordStorage)
+    {
+        const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x6A};
+        Shadowtls::Detail::RecordProtector Encoder{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
+        std::array<std::uint8_t, Shadowtls::MaxTlsPlaintext> First{};
+        for (std::size_t Index = 0; Index < First.size(); ++Index)
+        {
+            First[Index] = static_cast<std::uint8_t>(Index % 251U);
+        }
+        const auto FirstCopy = First;
+        const std::array<std::uint8_t, 5> Second{0x10, 0x20, 0x30, 0x40, 0x50};
+        const auto SecondCopy = Second;
+        std::vector<std::uint8_t> Wire;
+
+        ASSERT_EQ(Encoder.Encode(First, Wire), Error::None);
+        ASSERT_EQ(Wire.size(), Shadowtls::TlsHdrsize + Shadowtls::HmacSize + First.size());
+        const auto CapAfterFirst = Wire.capacity();
+        EXPECT_TRUE(std::equal(First.begin(), First.end(), FirstCopy.begin()));
+        EXPECT_TRUE(std::equal(Wire.begin() + Shadowtls::TlsHdrsize + Shadowtls::HmacSize, Wire.end(),
+            First.begin()));
+
+        ASSERT_EQ(Encoder.Encode(Second, Wire), Error::None);
+        ASSERT_EQ(Wire.size(), Shadowtls::TlsHdrsize + Shadowtls::HmacSize + Second.size());
+        EXPECT_GE(Wire.capacity(), CapAfterFirst);
+        EXPECT_TRUE(std::equal(Second.begin(), Second.end(), SecondCopy.begin()));
+        EXPECT_TRUE(std::equal(Wire.begin() + Shadowtls::TlsHdrsize + Shadowtls::HmacSize, Wire.end(),
+            Second.begin()));
+    }
+
     TEST(ShadowtlsCodecDeep, ServerFlightUsesUnchainedHmacAndXor)
     {
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{};

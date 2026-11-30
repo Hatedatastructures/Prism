@@ -6,60 +6,52 @@
  * @details 依赖 Fixture 头中的 Root 状态与真实生命周期辅助，不承载 TEST 宏。
  */
 
-#include "RootMetrics.hpp"
-#include "RealRootWorkload.hpp"
 #include "RealRootMatrixControl.hpp"
+#include "RealRootTransfer.hpp"
+#include "RealRootWorkload.hpp"
+#include "RootMetrics.hpp"
 
 namespace Prism::Testing::MuxRealRoot
 {
 
-    /** @brief 固定块逐字节校验真实 root 回包，再记录往返延迟；仅当前协程借用 Stream。 */
-    inline auto MeasureRealStream(const Prism::SharedTransmission &Stream) -> Net::awaitable<Prism::BenchReport>
-    {
-        std::vector<std::byte> Payload(RealBlockBytes, std::byte{0x5a});
-        std::vector<std::byte> Response(RealBlockBytes);
-        std::vector<double> Latencies;
-        Latencies.reserve(RealTotalBytes / RealBlockBytes);
-        const auto Started = std::chrono::steady_clock::now();
-        std::size_t Sent = 0;
-        while (Sent < RealTotalBytes)
-        {
-            const auto BlockStarted = std::chrono::steady_clock::now();
-            std::error_code Error;
-            co_await Stream->AsyncWrite(Payload, Error);
-            if (Error) break;
-            co_await Stream->AsyncRead(Response, Error);
-            if (Error || Response != Payload) break;
-            Sent += RealBlockBytes;
-            Latencies.push_back(std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - BlockStarted).count());
-        }
-        co_return FinishRealReport(Sent, Started, Latencies);
-    }
-
     template <typename Client>
-    inline auto RunRealMuxClient(const std::shared_ptr<RealRootState> &State, const Prism::Mux::Mode Mode)
+    inline auto RunRealMuxClient(const std::shared_ptr<RealRootState>& State, const Prism::Mux::Mode Mode)
         -> Net::awaitable<void>
     {
         auto ClientValue = co_await RootFixture::Connect<Client>(State->Peer, Mode);
-        if (ClientValue)
+        if (!ClientValue)
         {
-            MarkRealDiagnosticStage(State, RealDiagnosticStage::Connect);
+            State->FailureMessage = "real root mux client construction failed";
+            co_return;
         }
+        MarkRealDiagnosticStage(State, RealDiagnosticStage::Connect);
         auto Stream = co_await ClientValue->OpenStream();
         if (!Stream)
         {
-            State->FailureMessage = "real root mux child setup failed";
+            State->FailureMessage = "real root mux child open failed";
+            if (!State->Harness->Reports.empty())
+            {
+                const auto& Report = State->Harness->Reports.back();
+                State->FailureMessage += " reports=" + std::to_string(State->Harness->Reports.size()) +
+                    " relay=" + std::to_string(static_cast<unsigned int>(Report.Relay.Failure.Code)) +
+                    " upload=" +
+                    std::to_string(static_cast<unsigned int>(Report.Relay.DirectionFailure[0].Code)) +
+                    " download=" +
+                    std::to_string(static_cast<unsigned int>(Report.Relay.DirectionFailure[1].Code));
+            }
             co_return;
         }
         MarkRealDiagnosticStage(State, RealDiagnosticStage::Open);
         if (!co_await WriteRealLiteralRequest(State, Stream))
         {
-            State->FailureMessage = "real root mux child setup failed";
+            if (State->FailureMessage.empty())
+            {
+                State->FailureMessage = "real root mux literal request failed";
+            }
             co_return;
         }
         MarkRealDiagnosticStage(State, RealDiagnosticStage::Literal);
-        EXPECT_EQ(State->Harness->UseState->Outstanding(), 1U);
+        EXPECT_EQ(State->Harness->UseState->Outstanding(), 2U);
         if (State->Window)
         {
             if (!co_await AwaitRealMeasureStart(State))
@@ -71,7 +63,7 @@ namespace Prism::Testing::MuxRealRoot
                 InjectRealFailure(State, "real root transfer failure injection", true);
                 co_return;
             }
-            State->Report = co_await MeasureRealStream(Stream);
+            State->Report = co_await MeasureRealStream(State, Stream);
             const auto Complete = State->Report.Bytes == RealTotalBytes &&
                 State->Report.Samples == RealTotalBytes / RealBlockBytes;
             if (Complete)
@@ -81,7 +73,8 @@ namespace Prism::Testing::MuxRealRoot
             }
             else
             {
-                State->FailureMessage = "real mux throughput exchange failed";
+                if (State->FailureMessage.empty())
+                    State->FailureMessage = "real mux throughput exchange failed";
                 MarkRealMeasureFailure(State);
             }
             if (State->FailurePoint == RealMatrixFailurePoint::End)
@@ -97,59 +90,55 @@ namespace Prism::Testing::MuxRealRoot
         else
         {
             PrismMuxPerfAllocation::Scope AllocationScope;
-            State->Report = co_await MeasureRealStream(Stream);
+            State->Report = co_await MeasureRealStream(State, Stream);
             RecordRealReportAllocations(State);
+            PrismMuxPerfAllocation::DumpStackSamples();
         }
-        Stream->Shutdown();
+        (void)co_await Stream->WriteShutdown();
         std::array<std::byte, 1> Tail{};
-        std::error_code Error;
-        const auto Count = co_await Stream->async_read_some(Tail, Error);
-        State->ClientPeerClosed = Count == 0U && Error == Prism::Fault::make_error_code(Code::Eof);
+        const auto TailRead = co_await Stream->ReadSome(Tail);
+        State->ClientPeerClosed = TailRead.Bytes == 0U && TailRead.Failure.Code == Code::Eof;
         if (State->FailurePoint == RealMatrixFailurePoint::Close)
         {
             InjectRealFailure(State, "real root close failure injection", false);
         }
-        Stream->Close();
+        (void)Stream->Close();
         co_await ClientValue->Session()->Close();
-        State->Peer->Client->Close();
+        (void)State->Peer->Client->Close();
     }
-    inline auto FlushRealH2(
-        const std::shared_ptr<RealRootState> &State,
-        const std::shared_ptr<Prism::Http2::Session> &Session) -> Net::awaitable<bool>
+    inline auto FlushRealH2(const std::shared_ptr<RealRootState>& State,
+        const std::shared_ptr<Prism::Http2::Session>& Session) -> Net::awaitable<bool>
     {
         std::vector<std::byte> Wire;
         if (!Session->Collect(Wire))
         {
             co_return true;
         }
-        std::error_code Error;
-        co_await State->Peer->Client->AsyncWrite(Wire, Error);
-        co_return !Error;
+        const auto Written = co_await State->Peer->Client->WriteExact(Wire);
+        co_return Written.Failure.Succeeded() && Written.Bytes == Wire.size();
     }
 
-    inline auto PumpRealH2(const std::shared_ptr<RealH2Context> &Context, const std::size_t Required)
+    inline auto PumpRealH2(const std::shared_ptr<RealH2Context>& Context, const std::size_t Required)
         -> Net::awaitable<bool>
     {
         std::array<std::byte, 4096> Buffer{};
         while (Context->Received.size() < Required)
         {
-            std::error_code Error;
-            const auto Count = co_await Context->State->Peer->Client->async_read_some(Buffer, Error);
-            if (Error || Count == 0U)
+            const auto Read = co_await Context->State->Peer->Client->ReadSome(Buffer);
+            if (Read.Failure.Failed() || Read.Bytes == 0U)
             {
                 co_return false;
             }
             std::error_code FeedError;
-            if (!Context->Session->Feed(std::span(Buffer).first(Count), FeedError) || FeedError)
+            if (!Context->Session->Feed(std::span(Buffer).first(Read.Bytes), FeedError) || FeedError)
             {
                 co_return false;
             }
             std::vector<std::byte> Wire;
             if (Context->Session->Collect(Wire))
             {
-                std::error_code WriteError;
-                co_await Context->State->Peer->Client->AsyncWrite(Wire, WriteError);
-                if (WriteError)
+                const auto Written = co_await Context->State->Peer->Client->WriteExact(Wire);
+                if (Written.Failure.Failed() || Written.Bytes != Wire.size())
                 {
                     co_return false;
                 }
@@ -159,25 +148,25 @@ namespace Prism::Testing::MuxRealRoot
     }
 
     /** @brief END_STREAM 后等待服务器实际关闭该流；错误和额外 DATA 均不能算正常 EOF。 */
-    inline auto WaitRealH2Eof(const std::shared_ptr<RealH2Context> &Context) -> Net::awaitable<bool>
+    inline auto WaitRealH2Eof(const std::shared_ptr<RealH2Context>& Context) -> Net::awaitable<bool>
     {
         std::array<std::byte, 4096> Buffer{};
         while (!Context->StreamClosed)
         {
-            std::error_code Error;
-            const auto Count = co_await Context->State->Peer->Client->async_read_some(Buffer, Error);
-            if (Error || Count == 0U) co_return false;
-            if (!Context->Session->Feed(std::span(Buffer).first(Count), Error) || Error)
+            const auto Read = co_await Context->State->Peer->Client->ReadSome(Buffer);
+            if (Read.Failure.Failed() || Read.Bytes == 0U)
                 co_return false;
-            if (!co_await FlushRealH2(Context->State, Context->Session)) co_return false;
+            std::error_code FeedError;
+            if (!Context->Session->Feed(std::span(Buffer).first(Read.Bytes), FeedError) || FeedError)
+                co_return false;
+            if (!co_await FlushRealH2(Context->State, Context->Session))
+                co_return false;
         }
         co_return Context->StreamClosureKind == Prism::Http2::StreamReceiveClosureKind::EndStream &&
             Context->StreamError == Prism::Http2::ErrorNoError && Context->Received.empty();
     }
-    inline auto FinishRealReport(
-        const std::size_t Sent,
-        const std::chrono::steady_clock::time_point Started,
-        const std::vector<double> &Latencies) -> Prism::BenchReport
+    inline auto FinishRealReport(const std::size_t Sent, const std::chrono::steady_clock::time_point Started,
+        const std::vector<double>& Latencies) -> Prism::BenchReport
     {
         Prism::BenchReport Report;
         Report.Bytes = Sent;
@@ -193,11 +182,12 @@ namespace Prism::Testing::MuxRealRoot
         std::sort(Ordered.begin(), Ordered.end());
         const auto Quantile = [&Ordered](const double Percentile) -> double
         {
-            const auto Index = static_cast<std::size_t>(Percentile * static_cast<double>(Ordered.size() - 1U));
+            const auto Index =
+                static_cast<std::size_t>(Percentile * static_cast<double>(Ordered.size() - 1U));
             return Ordered[Index];
         };
-        Report.LatencyAvg = std::accumulate(Ordered.begin(), Ordered.end(), 0.0) /
-            static_cast<double>(Ordered.size());
+        Report.LatencyAvg =
+            std::accumulate(Ordered.begin(), Ordered.end(), 0.0) / static_cast<double>(Ordered.size());
         Report.LatencyP50 = Quantile(0.50);
         Report.LatencyP95 = Quantile(0.95);
         Report.LatencyP99 = Quantile(0.99);
@@ -206,29 +196,29 @@ namespace Prism::Testing::MuxRealRoot
         return Report;
     }
     /** @brief 一个 64 KiB 测量块按 HTTP/2 默认窗口分帧并泵入实际 WINDOW_UPDATE，不修改测量输入。 */
-    inline auto ExchangeRealH2Block(const std::shared_ptr<RealH2Context> &Context,
-                             std::span<const std::byte> Payload) -> Net::awaitable<bool>
+    inline auto ExchangeRealH2Block(const std::shared_ptr<RealH2Context>& Context,
+        std::span<const std::byte> Payload) -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Payload.size())
         {
             const auto Count = (std::min)(Payload.size() - Offset, std::size_t{16U * 1024U});
-            if (Context->Session->SubmitData(
-                    Context->StreamId, Payload.subspan(Offset, Count), false) !=
+            if (Context->Session->SubmitData(Context->StreamId, Payload.subspan(Offset, Count), false) !=
                 Prism::Http2::SubmitDataStatus::Accepted)
                 co_return false;
-            if (!co_await FlushRealH2(Context->State, Context->Session)) co_return false;
-            if (!co_await PumpRealH2(Context, Offset + Count)) co_return false;
+            if (!co_await FlushRealH2(Context->State, Context->Session))
+                co_return false;
+            if (!co_await PumpRealH2(Context, Offset + Count))
+                co_return false;
             Offset += Count;
         }
         co_return true;
     }
 
-    inline auto FinishRealH2Client(const std::shared_ptr<RealRootState> &State,
-                            const std::shared_ptr<RealH2Context> &Context) -> Net::awaitable<void>
+    inline auto FinishRealH2Client(const std::shared_ptr<RealRootState>& State,
+        const std::shared_ptr<RealH2Context>& Context) -> Net::awaitable<void>
     {
-        if (Context->Session->SubmitData(
-                Context->StreamId, std::span<const std::byte>{}, true) !=
+        if (Context->Session->SubmitData(Context->StreamId, std::span<const std::byte>{}, true) !=
             Prism::Http2::SubmitDataStatus::Accepted)
         {
             State->FailureMessage = "real H2 end stream submission failed";
@@ -242,10 +232,10 @@ namespace Prism::Testing::MuxRealRoot
         State->ClientPeerClosed = co_await WaitRealH2Eof(Context);
         Context->Session->OnData = {};
         Context->Session->OnStreamClose = {};
-        State->Peer->Client->Close();
+        (void)State->Peer->Client->Close();
     }
 
-    inline auto PrepareRealH2Client(const std::shared_ptr<RealRootState> &State)
+    inline auto PrepareRealH2Client(const std::shared_ptr<RealRootState>& State)
         -> Net::awaitable<std::shared_ptr<RealH2Context>>
     {
         if (!co_await AuthenticateRealRoot(State))
@@ -253,9 +243,8 @@ namespace Prism::Testing::MuxRealRoot
             co_return nullptr;
         }
         const std::array<std::byte, 2> Envelope{std::byte{0}, std::byte{2}};
-        std::error_code Error;
-        co_await State->Peer->Client->AsyncWrite(Envelope, Error);
-        if (Error)
+        const auto Written = co_await State->Peer->Client->WriteExact(Envelope);
+        if (Written.Failure.Failed() || Written.Bytes != Envelope.size())
         {
             State->FailureMessage = "real H2 envelope write failed";
             co_return nullptr;
@@ -264,7 +253,7 @@ namespace Prism::Testing::MuxRealRoot
         Context->State = State;
         Context->Session = std::make_shared<Prism::Http2::Session>(State->Peer->Client->Executor(), false);
         const auto OpenedStream = Context->Session->OpenStream(
-            Prism::Http2::HeaderList{{":method", "CONNECT"}}, false);
+            Prism::Http2::HeaderList{{":method", "CONNECT"}, {":authority", "root.test:443"}}, false);
         if (!OpenedStream)
         {
             State->FailureMessage = "real H2 stream open failed";
@@ -272,7 +261,7 @@ namespace Prism::Testing::MuxRealRoot
         }
         Context->StreamId = *OpenedStream;
         Context->Session->OnData = [&Received = Context->Received, StreamId = Context->StreamId](
-            const std::int32_t Id, std::span<const std::byte> Value)
+                                       const std::int32_t Id, std::span<const std::byte> Value)
         {
             if (Id == StreamId)
             {
@@ -280,7 +269,7 @@ namespace Prism::Testing::MuxRealRoot
             }
         };
         Context->Session->OnStreamClose = [Weak = std::weak_ptr<RealH2Context>(Context)](
-            const Prism::Http2::StreamReceiveClosure &Closure)
+                                              const Prism::Http2::StreamReceiveClosure& Closure)
         {
             if (const auto Owner = Weak.lock(); Owner && Closure.StreamId == Owner->StreamId)
             {
@@ -307,7 +296,8 @@ namespace Prism::Testing::MuxRealRoot
             co_return nullptr;
         }
         State->LiteralValid = Context->Received.front() == std::byte{0} &&
-            std::equal(Context->Received.begin() + 1, Context->Received.end(), Literal.begin(), Literal.end());
+            std::equal(Context->Received.begin() + 1, Context->Received.end(), Literal.begin(),
+                Literal.end());
         State->FirstConnections = State->Harness->Record->Runtime()->ActiveConnections();
         State->FirstStreams = State->Harness->Record->Runtime()->ActiveStreams();
         if (!State->LiteralValid)
@@ -318,9 +308,8 @@ namespace Prism::Testing::MuxRealRoot
         co_return Context;
     }
 
-    inline auto RunRealH2Transfer(
-        const std::shared_ptr<RealRootState> &State,
-        const std::shared_ptr<RealH2Context> &Context) -> Net::awaitable<void>
+    inline auto RunRealH2Transfer(const std::shared_ptr<RealRootState>& State,
+        const std::shared_ptr<RealH2Context>& Context) -> Net::awaitable<void>
     {
         Prism::BenchOptions Options;
         Options.Total = RealTotalBytes;
@@ -352,21 +341,22 @@ namespace Prism::Testing::MuxRealRoot
         {
             const auto Chunk = std::min(Options.Block, Options.Total - Sent);
             const auto StartedBlock = std::chrono::steady_clock::now();
-            if (!co_await ExchangeRealH2Block(Context,
-                    std::span<const std::byte>(Payload.data(), Chunk)))
+            if (!co_await ExchangeRealH2Block(Context, std::span<const std::byte>(Payload.data(), Chunk)))
             {
                 State->FailureMessage = "real H2 throughput exchange failed";
                 co_return;
             }
             if (Context->Received.size() != Chunk ||
-                !std::equal(Context->Received.begin(), Context->Received.end(), Payload.begin(), Payload.end()))
+                !std::equal(Context->Received.begin(), Context->Received.end(), Payload.begin(),
+                    Payload.end()))
             {
                 State->FailureMessage = "real H2 throughput response mismatch";
                 co_return;
             }
             Context->Received.clear();
-            Latencies.push_back(std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - StartedBlock).count());
+            Latencies.push_back(
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - StartedBlock)
+                    .count());
             Sent += Chunk;
         }
         AllocationScope.reset();
@@ -395,7 +385,7 @@ namespace Prism::Testing::MuxRealRoot
         co_await FinishRealH2Client(State, Context);
     }
 
-    inline auto RunRealH2Client(const std::shared_ptr<RealRootState> &State) -> Net::awaitable<void>
+    inline auto RunRealH2Client(const std::shared_ptr<RealRootState>& State) -> Net::awaitable<void>
     {
         const auto Context = co_await PrepareRealH2Client(State);
         if (Context)
@@ -417,12 +407,26 @@ namespace Prism::Testing::MuxRealRoot
         return Hash;
     }
 
-    inline auto RunRealScenario(const std::shared_ptr<RealRootState> &State) -> Net::awaitable<void>
+    inline auto RunRealScenario(const std::shared_ptr<RealRootState>& State) -> Net::awaitable<void>
     {
         Net::co_spawn(State->Harness->Executor, RunRealRoot(State),
-            [State](std::exception_ptr Error) { if (Error) { State->Failure = Error; State->Harness->Stop(); } });
+            [State](std::exception_ptr Error)
+            {
+                if (Error)
+                {
+                    State->Failure = Error;
+                    State->Harness->Stop();
+                }
+            });
         Net::co_spawn(State->Harness->Executor, RunRealBackend(State),
-            [State](std::exception_ptr Error) { if (Error) { State->Failure = Error; State->Harness->Stop(); } });
+            [State](std::exception_ptr Error)
+            {
+                if (Error)
+                {
+                    State->Failure = Error;
+                    State->Harness->Stop();
+                }
+            });
         switch (State->Mode)
         {
         case RealRootMode::H2Mux:
@@ -453,10 +457,11 @@ namespace Prism::Testing::MuxRealRoot
         }
         (void)State->DrainStarted.try_send(boost::system::error_code{});
         State->Harness->Binding->Close();
-        const auto DrainResult=co_await State->Harness->Binding->Drain();
-        State->Drained=State->Harness->Binding->IsRetired();
+        const auto DrainResult = co_await State->Harness->Binding->Drain();
+        State->Drained = State->Harness->Binding->IsRetired();
         (void)DrainResult;
-        if(State->Drained)MarkRealDiagnosticStage(State,RealDiagnosticStage::Drained);
+        if (State->Drained)
+            MarkRealDiagnosticStage(State, RealDiagnosticStage::Drained);
         co_await State->RootDone.async_receive(Net::use_awaitable);
         co_await State->BackendDone.async_receive(Net::use_awaitable);
         State->QuotaZero = State->Harness->Record->Runtime()->ActiveConnections() == 0U &&
@@ -471,19 +476,24 @@ namespace Prism::Testing::MuxRealRoot
             MarkRealDiagnosticStage(State, RealDiagnosticStage::WeakExpired);
         }
         State->Harness->Stop();
+        const auto TasksDrained = co_await State->Harness->Tasks->Drain();
+        if (!TasksDrained)
+        {
+            State->FailureMessage = "real root task registry drain failed code=" +
+                std::to_string(static_cast<unsigned int>(TasksDrained.error().Code));
+            State->Failure = std::make_exception_ptr(std::runtime_error(State->FailureMessage));
+        }
     }
 
-    inline auto ObserveRealFailureBeforeDrain(
-        const std::shared_ptr<RealRootState> &State,
-        bool &Observed) -> Net::awaitable<void>
+    inline auto ObserveRealFailureBeforeDrain(const std::shared_ptr<RealRootState>& State, bool& Observed)
+        -> Net::awaitable<void>
     {
         using Net::experimental::awaitable_operators::operator||;
         auto Timer = Net::steady_timer(co_await Net::this_coro::executor);
         Timer.expires_after(std::chrono::seconds(4));
         boost::system::error_code ReceiveError;
         const auto Outcome = co_await (
-            State->DrainStarted.async_receive(
-                Net::redirect_error(Net::use_awaitable, ReceiveError)) ||
+            State->DrainStarted.async_receive(Net::redirect_error(Net::use_awaitable, ReceiveError)) ||
             Timer.async_wait(Net::use_awaitable));
         if (Outcome.index() != 0U || ReceiveError)
         {
@@ -491,12 +501,10 @@ namespace Prism::Testing::MuxRealRoot
             co_return;
         }
         const auto Window = State->Window;
-        Observed = Window &&
-            Window->ReadyOrFailed.load(std::memory_order_acquire) >= Window->Lanes;
+        Observed = Window && Window->ReadyOrFailed.load(std::memory_order_acquire) >= Window->Lanes;
     }
 
-    inline auto CollectRealScenarioResult(const std::shared_ptr<RealRootState> &State)
-        -> RealScenarioResult
+    inline auto CollectRealScenarioResult(const std::shared_ptr<RealRootState>& State) -> RealScenarioResult
     {
         RealScenarioResult Result;
         Result.Mode = State->Mode;
@@ -517,15 +525,12 @@ namespace Prism::Testing::MuxRealRoot
         Result.DiagnosticRound = State->DiagnosticRound;
         Result.DiagnosticLane = State->DiagnosticLane;
         Result.DiagnosticStages = State->DiagnosticStages.load(std::memory_order_acquire);
-        Result.ReadyOrFailed = State->Window
-            ? State->Window->ReadyOrFailed.load(std::memory_order_acquire)
-            : 0U;
-        Result.MeasureCompleted = State->Window
-            ? State->Window->MeasureCompleted.load(std::memory_order_acquire)
-            : 0U;
-        Result.MeasureFailed = State->Window
-            ? State->Window->MeasureFailed.load(std::memory_order_acquire)
-            : 0U;
+        Result.ReadyOrFailed =
+            State->Window ? State->Window->ReadyOrFailed.load(std::memory_order_acquire) : 0U;
+        Result.MeasureCompleted =
+            State->Window ? State->Window->MeasureCompleted.load(std::memory_order_acquire) : 0U;
+        Result.MeasureFailed =
+            State->Window ? State->Window->MeasureFailed.load(std::memory_order_acquire) : 0U;
         Result.BackendBytes = State->BackendBytes;
         Result.Dials = State->Dials;
         Result.FirstConnections = State->FirstConnections;
@@ -540,9 +545,7 @@ namespace Prism::Testing::MuxRealRoot
         return Result;
     }
 
-    inline auto RealScenario(
-        const RealRootMode Mode,
-        const std::string_view Name,
+    inline auto RealScenario(const RealRootMode Mode, const std::string_view Name,
         const bool InvalidPassword = false) -> RealScenarioResult
     {
         Net::io_context IoContext;
@@ -566,36 +569,35 @@ namespace Prism::Testing::MuxRealRoot
         return CollectRealScenarioResult(State);
     }
 
-    inline auto PrintRealReport(const std::string_view Name, const RealScenarioResult &Result) -> void
+    inline auto PrintRealReport(const std::string_view Name, const RealScenarioResult& Result) -> void
     {
-        std::printf(
-            "%.*s real-root bytes=%zu hash=%llu literal=%d halfclose=%d drain=%d quota0=%d weak=%d "
-            "client_eof=%d dials=%zu throughput=%.1f p50=%.3f p95=%.3f p99=%.3f samples=%zu "
-            "ordinary_new=%zu/%zu aligned_new=%zu/%zu\n",
+        std::printf("%.*s real-root bytes=%zu hash=%llu literal=%d halfclose=%d drain=%d quota0=%d weak=%d "
+                    "client_eof=%d dials=%zu throughput=%.1f p50=%.3f p95=%.3f p99=%.3f samples=%zu "
+                    "ordinary_new=%zu/%zu aligned_new=%zu/%zu\n",
             static_cast<int>(Name.size()), Name.data(), Result.Report.Bytes,
             static_cast<unsigned long long>(Result.BackendHash), Result.LiteralValid ? 1 : 0,
             Result.BackendPeerClosed ? 1 : 0, Result.Drained ? 1 : 0, Result.QuotaZero ? 1 : 0,
-            Result.WeakExpired ? 1 : 0, Result.ClientPeerClosed ? 1 : 0, Result.Dials,
-            Result.Report.Mbps, Result.Report.LatencyP50, Result.Report.LatencyP95,
-            Result.Report.LatencyP99, Result.Report.Samples, Result.OrdinaryCalls,
-            Result.OrdinaryBytes, Result.AlignedCalls, Result.AlignedBytes);
+            Result.WeakExpired ? 1 : 0, Result.ClientPeerClosed ? 1 : 0, Result.Dials, Result.Report.Mbps,
+            Result.Report.LatencyP50, Result.Report.LatencyP95, Result.Report.LatencyP99,
+            Result.Report.Samples, Result.OrdinaryCalls, Result.OrdinaryBytes, Result.AlignedCalls,
+            Result.AlignedBytes);
     }
 
-    inline auto PrintRealDiagnosticSummary(const std::string_view Name,
-                                           const RealScenarioResult &Result) -> void
+    inline auto PrintRealDiagnosticSummary(const std::string_view Name, const RealScenarioResult& Result)
+        -> void
     {
         if (!Result.Diagnostic)
         {
             return;
         }
         const auto Mode = RealRootModeName(Result.Mode);
-        std::printf(
-            "real-root-matrix diagnostic-only=1 mode=%.*s round=%zu lane=%zu stage-mask=0x%08x exception=%d failure=%s\n",
-            static_cast<int>(Mode.size()), Mode.data(), Result.DiagnosticRound,
-            Result.DiagnosticLane, Result.DiagnosticStages, Result.Failure ? 1 : 0,
+        std::printf("real-root-matrix diagnostic-only=1 mode=%.*s round=%zu lane=%zu stage-mask=0x%08x "
+                    "exception=%d failure=%s\n",
+            static_cast<int>(Mode.size()), Mode.data(), Result.DiagnosticRound, Result.DiagnosticLane,
+            Result.DiagnosticStages, Result.Failure ? 1 : 0,
             Result.FailureMessage.empty() ? "" : Result.FailureMessage.c_str());
-        std::printf("real-root-matrix diagnostic-only=1 identity=%.*s\n",
-                    static_cast<int>(Name.size()), Name.data());
+        std::printf("real-root-matrix diagnostic-only=1 identity=%.*s\n", static_cast<int>(Name.size()),
+            Name.data());
         std::fflush(stdout);
     }
 
@@ -616,7 +618,7 @@ namespace Prism::Testing::MuxRealRoot
     struct RealMatrixCompletion final
     {
         std::shared_ptr<RealRootState> State;
-        std::exception_ptr *Failure;
+        std::exception_ptr* Failure;
 
         inline auto operator()(std::exception_ptr Error) const -> void
         {
@@ -626,8 +628,7 @@ namespace Prism::Testing::MuxRealRoot
                 State->Failure = Error;
                 State->Harness->Stop();
             }
-            if (State->MeasureTerminal.load(std::memory_order_acquire) ==
-                RealMeasureTerminal::Pending)
+            if (State->MeasureTerminal.load(std::memory_order_acquire) == RealMeasureTerminal::Pending)
             {
                 MarkRealMeasureFailure(State);
             }
@@ -635,12 +636,11 @@ namespace Prism::Testing::MuxRealRoot
         }
     };
 
-    inline auto RunRealMatrixLane(const std::shared_ptr<RealRootState> &State,
-                           const std::shared_ptr<Net::io_context> &IoContext) -> void
+    inline auto RunRealMatrixLane(const std::shared_ptr<RealRootState>& State,
+        const std::shared_ptr<Net::io_context>& IoContext) -> void
     {
         std::exception_ptr Failure;
-        Net::co_spawn(*IoContext, RunRealScenario(State),
-            RealMatrixCompletion{State, &Failure});
+        Net::co_spawn(*IoContext, RunRealScenario(State), RealMatrixCompletion{State, &Failure});
         IoContext->run();
         if (Failure)
         {
@@ -656,6 +656,8 @@ namespace Prism::Testing::MuxRealRoot
         NotifyRealMeasureWindow(State->Window);
     }
 
+    [[nodiscard]] inline auto IsRealMatrixLowTraceEnabled() noexcept -> bool;
+
     inline auto RunRealMatrix(const RealMatrixRequest Request) -> RealMatrixResult
     {
         const auto Budget = Request.Budget ? Request.Budget : MakeRealMatrixBudget();
@@ -669,6 +671,8 @@ namespace Prism::Testing::MuxRealRoot
             State->ExpectedHash = ExpectedRealHash();
             State->Window = Window;
             State->Diagnostic = Request.Diagnostic;
+            State->Trace.StageOnly = IsRealMatrixLowTraceEnabled();
+            State->Trace.Enabled = Request.TraceStages || State->Trace.StageOnly;
             State->DiagnosticRound = Request.Round;
             State->DiagnosticLane = Lane + 1U;
             State->FailurePoint = Request.FailurePoint;
@@ -676,8 +680,8 @@ namespace Prism::Testing::MuxRealRoot
         }
         RealMatrixResult Result;
         std::thread Sampler;
-        PrepareRealMatrixSampler(RealMatrixSamplerRequest{
-            &Request, Window, &MatrixLanes, &Result, &Sampler, Budget});
+        PrepareRealMatrixSampler(
+            RealMatrixSamplerRequest{&Request, Window, &MatrixLanes, &Result, &Sampler, Budget});
         std::chrono::steady_clock::time_point Started;
         std::chrono::steady_clock::time_point Finished;
         if (!Result.ThreadCreationFailed)
@@ -700,7 +704,7 @@ namespace Prism::Testing::MuxRealRoot
                 CancelRealMatrixLanes(MatrixLanes, "real matrix sampler failed");
             }
             else if (Window->Ready.load(std::memory_order_acquire) != MatrixLanes.size() &&
-                     !RealMatrixWindowComplete(Window))
+                !RealMatrixWindowComplete(Window))
             {
                 CancelRealMatrixLanes(MatrixLanes, "real matrix ready gate failed");
             }
@@ -712,10 +716,11 @@ namespace Prism::Testing::MuxRealRoot
                 {
                     Window->Before = CurrentRealProcessMetrics();
                     AllocationScope.emplace();
-                    Window->BeginNanoseconds.store(Started.time_since_epoch().count(), std::memory_order_release);
+                    Window->BeginNanoseconds.store(Started.time_since_epoch().count(),
+                        std::memory_order_release);
                     Window->Active.store(true, std::memory_order_release);
                 }
-                for (const auto &Lane : MatrixLanes)
+                for (const auto& Lane : MatrixLanes)
                 {
                     PostRealGate(Lane.State, RealGate::Start);
                 }
@@ -733,24 +738,24 @@ namespace Prism::Testing::MuxRealRoot
                 if (!Request.Diagnostic)
                 {
                     Finished = std::chrono::steady_clock::now();
-                    Window->EndNanoseconds.store(Finished.time_since_epoch().count(), std::memory_order_release);
+                    Window->EndNanoseconds.store(Finished.time_since_epoch().count(),
+                        std::memory_order_release);
                     Window->Active.store(false, std::memory_order_release);
                     PrismMuxPerfAllocation::Active.store(false, std::memory_order_release);
                     Window->After = CurrentRealProcessMetrics();
                 }
-                for (const auto &Lane : MatrixLanes)
+                for (const auto& Lane : MatrixLanes)
                 {
                     PostRealGate(Lane.State, RealGate::End);
                 }
             }
         }
-        const auto Bytes = FinalizeRealMatrix(RealMatrixFinalizeRequest{
-            &MatrixLanes, &Request, &Result, Window, &Sampler, Budget});
+        const auto Bytes = FinalizeRealMatrix(
+            RealMatrixFinalizeRequest{&MatrixLanes, &Request, &Result, Window, &Sampler, Budget});
         if (!Request.Diagnostic && !Result.DeadlineExceeded && !Result.ThreadCreationFailed &&
             Window->Ready.load(std::memory_order_acquire) == MatrixLanes.size())
         {
-            PrintRealMatrixReport(RealMatrixSummary{
-                Request.Mode, Request.Lanes, Request.Round, Window, Bytes,
+            PrintRealMatrixReport(RealMatrixSummary{Request.Mode, Request.Lanes, Request.Round, Window, Bytes,
                 Finished > Started ? std::chrono::duration<double>(Finished - Started).count() : 0.0});
         }
         return Result;
@@ -758,7 +763,19 @@ namespace Prism::Testing::MuxRealRoot
 
     [[nodiscard]] inline auto IsRealMatrixDiagnosticEnabled() noexcept -> bool
     {
-        const auto *Value = std::getenv("PRISM_MUX_MATRIX_DIAG");
+        const auto* Value = std::getenv("PRISM_MUX_MATRIX_DIAG");
         return Value != nullptr && std::string_view(Value) == "1";
+    }
+
+    [[nodiscard]] inline auto IsRealMatrixTraceEnabled() noexcept -> bool
+    {
+        const auto* Value = std::getenv("PRISM_MUX_MATRIX_TRACE");
+        return Value != nullptr && std::string_view(Value) == "1";
+    }
+
+    [[nodiscard]] inline auto IsRealMatrixLowTraceEnabled() noexcept -> bool
+    {
+        const auto* Value = std::getenv("PRISM_MUX_MATRIX_TRACE");
+        return Value != nullptr && std::string_view(Value) == "stage";
     }
 } // namespace Prism::Testing::MuxRealRoot

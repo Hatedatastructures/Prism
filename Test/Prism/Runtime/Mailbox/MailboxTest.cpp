@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <latch>
 #include <memory>
 #include <thread>
@@ -147,6 +148,30 @@ namespace
             std::this_thread::yield();
         }
     }
+
+    struct ReservedPublishProbe final
+    {
+        Worker& WorkerValue;
+        GenerationId Generation;
+        std::promise<void>& Reserved;
+        std::future<void> PublishAllowed;
+        bool ReservationAcquired{false};
+        std::shared_ptr<std::atomic<bool>> CommandExecuted{std::make_shared<std::atomic<bool>>(false)};
+        WorkerDispatchResult Result{WorkerDispatchResult::WorkerUnavailable};
+
+        auto Run() -> void
+        {
+            auto Ticket = WorkerTestAccess::ReserveMailboxPost(WorkerValue, Generation);
+            ReservationAcquired = Ticket.has_value();
+            Reserved.set_value();
+            if (!Ticket)
+                return;
+            PublishAllowed.wait();
+            Result = WorkerTestAccess::PublishMailboxPost(WorkerValue, std::move(*Ticket),
+                [CommandExecuted = CommandExecuted]
+                { CommandExecuted->store(true, std::memory_order_release); });
+        }
+    };
 
     TEST(Mailbox, EnforcesCapacityAndPreservesFifo)
     {
@@ -418,6 +443,42 @@ namespace
         }
         // 公共 API 无法稳定暂停在“已取 ticket、尚未发布”的窗口；此处只验证
         // 关闭竞态完成后，已发布命令和空槽都能被单消费者推进并最终清空。
+    }
+
+    TEST(Mailbox, ReservedClosePublicationSchedulesWorkerDrain)
+    {
+        Worker::Options Options;
+        Options.Process = Prism::ProcessId{2};
+        Options.Id = Prism::WorkerId{1};
+        Options.Generation = GenerationId{31};
+        Options.MailboxCapacity = 1;
+        Worker WorkerValue(Options);
+
+        std::promise<void> ReservedSignal;
+        std::promise<void> ReleaseSignal;
+        auto ReservedReady = ReservedSignal.get_future();
+        ReservedPublishProbe Probe{WorkerValue, Options.Generation, ReservedSignal,
+            ReleaseSignal.get_future()};
+        std::thread Producer([&Probe] { Probe.Run(); });
+
+        ReservedReady.wait();
+        if (!Probe.ReservationAcquired)
+        {
+            ReleaseSignal.set_value();
+            Producer.join();
+            FAIL() << "mailbox reservation unexpectedly failed";
+        }
+        WorkerValue.CloseAdmission();
+        ReleaseSignal.set_value();
+        Producer.join();
+
+        EXPECT_EQ(Probe.Result, WorkerDispatchResult::Closed);
+        EXPECT_EQ(WorkerValue.Snapshot().MailboxSize, 1U);
+        EXPECT_EQ(WorkerValue.Snapshot().CommandsExecuted, 0U);
+        EXPECT_GE(WorkerValue.Pump(), 1U);
+        EXPECT_EQ(WorkerValue.Snapshot().MailboxSize, 0U);
+        EXPECT_EQ(WorkerValue.Snapshot().CommandsExecuted, 0U);
+        EXPECT_FALSE(Probe.CommandExecuted->load(std::memory_order_acquire));
     }
 
     TEST(Mailbox, WorkerStopDropsQueuedCommandsAndReleasesAfterRunJoin)

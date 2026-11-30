@@ -5,6 +5,18 @@
 
 namespace Prism::Middleware::Builtin
 {
+    namespace
+    {
+        [[nodiscard]] auto IsOpenDialStream(const Context::DialStream& Stream) -> bool
+        {
+            if (const auto* Carrier = std::get_if<Prism::SharedTransmission>(&Stream))
+            {
+                return static_cast<bool>(*Carrier);
+            }
+            return std::get<boost::asio::ip::tcp::socket>(Stream).is_open();
+        }
+    }
+
     auto DialMiddleware::Handle(Prism::SharedTransmission&, Context& ctx)
         -> Net::awaitable<Prism::Fault::Failure>
     {
@@ -17,7 +29,7 @@ namespace Prism::Middleware::Builtin
         {
             co_return Result.error();
         }
-        if (!*Result)
+        if (!IsOpenDialStream(*Result))
         {
             co_return Prism::Fault::Failure{Prism::Fault::Code::BadGateway};
         }

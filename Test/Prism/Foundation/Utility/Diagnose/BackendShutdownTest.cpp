@@ -10,11 +10,14 @@
 #include <Prism/Foundation/Utility/Diagnose/Detail/BackendLifecycleOwner.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -86,14 +89,15 @@ namespace Prism::Diagnose::Detail
             {
                 return 0U;
             }
+            auto Acquired = State.Snapshots_.Acquire();
+            if (!Acquired) return 0U;
+            auto Record = std::move(*Acquired);
             const auto Id = State.NextBarrier_.fetch_add(1U, std::memory_order_relaxed);
-            auto &Record = State.Queue_[Write % State.Settings_.Logging.QueueCapacity];
-            Record.Command = QueueCommand::Barrier;
-            Record.Sequence = 0U;
-            Record.BarrierId = Id;
-            Record.TimestampMilliseconds = 0U;
-            Record.Epoch.reset();
-            Record.Message.Reset();
+            Record->Command = QueueCommand::Barrier;
+            Record->Sequence = 0U;
+            Record->BarrierId = Id;
+            Record->TimestampMilliseconds = 0U;
+            State.Queue_[Write % State.Settings_.Logging.QueueCapacity] = std::move(Record);
             State.Write_.store(Write + 1U, std::memory_order_release);
             State.ObserveQueueHighWatermark(State.QueueSize());
             State.Wake_->Notify();
@@ -104,6 +108,12 @@ namespace Prism::Diagnose::Detail
             -> std::size_t
         {
             return State.QueueSize();
+        }
+
+        [[nodiscard]] static auto AllocatedSnapshots(const AsyncBackendState &State) noexcept
+            -> std::size_t
+        {
+            return State.Snapshots_.Allocated();
         }
     };
 }
@@ -122,6 +132,30 @@ namespace Prism::Application
 
 namespace
 {
+    struct ConcurrentSubmission final
+    {
+        Prism::Application::DiagnoseRuntime* Runtime{};
+        std::barrier<>* Start{};
+        std::size_t Producer{};
+        std::vector<std::pair<std::uint64_t, std::string>> Accepted{};
+        std::size_t Dropped{0U};
+        std::size_t Failed{0U};
+    };
+
+    auto SubmitConcurrentMessages(ConcurrentSubmission& Batch) -> void
+    {
+        const auto Context = Prism::Diagnose::ContextState::Empty();
+        Batch.Start->arrive_and_wait();
+        for (std::size_t Index = 0U; Index < 128U; ++Index)
+        {
+            auto Text = "ConcurrentPayload=" + std::to_string(Batch.Producer) + "." + std::to_string(Index);
+            const auto Receipt = Batch.Runtime->Submit(Prism::Diagnose::LogLevel::Info, Context, Text);
+            if (Receipt.Status == Prism::Diagnose::SubmissionStatus::Accepted)
+                Batch.Accepted.emplace_back(Receipt.Sequence, std::move(Text));
+            else if (Receipt.Status == Prism::Diagnose::SubmissionStatus::Dropped) ++Batch.Dropped;
+            else ++Batch.Failed;
+        }
+    }
 
     TEST(PrismLogger, BeginShutdownStopsSubmissionsAndControlThreadFinalizationJoins)
     {
@@ -143,6 +177,7 @@ namespace
         EXPECT_EQ(Closed.Status, Prism::Diagnose::SubmissionStatus::Closed);
         EXPECT_FALSE(Closed.Accepted());
         EXPECT_EQ(Closed.Sequence, Submitted.Sequence);
+        EXPECT_EQ(Prism::Diagnose::Detail::BackendLifecycleTestAccess::AllocatedSnapshots(*State), 0U);
         EXPECT_TRUE(Context.RenderEpoch()->CloseState()->Closed.load(std::memory_order_acquire));
         EXPECT_FALSE(Context.RenderEpoch()->CloseState()->Failed.load(std::memory_order_acquire));
         EXPECT_FALSE(Context.RenderEpoch()->Value().Sinks.load(std::memory_order_acquire));
@@ -254,6 +289,7 @@ namespace
             ASSERT_EQ(Submitted.Status, Prism::Diagnose::SubmissionStatus::Accepted);
             Sequences.push_back(Submitted.Sequence);
         }
+        EXPECT_EQ(Prism::Diagnose::Detail::BackendLifecycleTestAccess::AllocatedSnapshots(*State), 129U);
         Pause.unlock();
         EXPECT_EQ(State->QueueHighWatermark(), 129U);
 
@@ -266,6 +302,7 @@ namespace
         EXPECT_EQ(Environment.Runtime().Written(), 128U);
         EXPECT_EQ(Environment.Runtime().Shutdown().Status,
             Prism::Diagnose::SubmissionStatus::Closed);
+        EXPECT_EQ(Prism::Diagnose::Detail::BackendLifecycleTestAccess::AllocatedSnapshots(*State), 0U);
 
         const auto LogPath = Environment.Configuration().Logging.Directory /
             Environment.Configuration().Logging.FileName;
@@ -278,6 +315,52 @@ namespace
             EXPECT_NE(Contents.find("FullQueuePayload=" + std::to_string(Index) + "\n"),
                 std::string::npos);
         }
+    }
+
+    TEST(PrismLogger, ConcurrentProducersPreserveAcceptedRecordsAndBarrierSequence)
+    {
+        Prism::TestSupport::DiagnoseTestEnvironment Environment{"concurrent-producers", 512U};
+        ASSERT_TRUE(Environment.Install().has_value());
+        std::barrier Start{5};
+        std::array<ConcurrentSubmission, 4> Batches{};
+        std::vector<std::jthread> Producers;
+        for (std::size_t Index = 0U; Index < Batches.size(); ++Index)
+        {
+            Batches[Index].Runtime = &Environment.Runtime();
+            Batches[Index].Start = &Start;
+            Batches[Index].Producer = Index;
+            Producers.emplace_back(SubmitConcurrentMessages, std::ref(Batches[Index]));
+        }
+        Start.arrive_and_wait();
+        Producers.clear();
+
+        std::vector<std::pair<std::uint64_t, std::string>> Accepted;
+        std::size_t Dropped = 0U;
+        std::size_t Failed = 0U;
+        for (auto& Batch : Batches)
+        {
+            Dropped += Batch.Dropped;
+            Failed += Batch.Failed;
+            for (auto& Entry : Batch.Accepted) Accepted.push_back(std::move(Entry));
+        }
+        ASSERT_FALSE(Accepted.empty());
+        EXPECT_EQ(Failed, 0U);
+        EXPECT_EQ(Accepted.size() + Dropped + Failed, Batches.size() * 128U);
+        std::sort(Accepted.begin(), Accepted.end());
+        for (std::size_t Index = 0U; Index < Accepted.size(); ++Index)
+            EXPECT_EQ(Accepted[Index].first, Index + 1U);
+        const auto Flushed = Environment.Runtime().DrainOnControlThread(std::chrono::seconds{5});
+        ASSERT_EQ(Flushed.Status, Prism::Diagnose::SubmissionStatus::Flushed);
+        EXPECT_EQ(Flushed.Sequence, Accepted.back().first);
+        EXPECT_EQ(Environment.Runtime().Written(), Accepted.size());
+        EXPECT_EQ(Environment.Runtime().Shutdown().Status, Prism::Diagnose::SubmissionStatus::Closed);
+
+        const auto LogPath = Environment.Configuration().Logging.Directory /
+            Environment.Configuration().Logging.FileName;
+        std::ifstream Input(LogPath, std::ios::binary);
+        ASSERT_TRUE(Input.is_open());
+        const std::string Contents{std::istreambuf_iterator<char>{Input}, std::istreambuf_iterator<char>{}};
+        for (const auto& Entry : Accepted) EXPECT_NE(Contents.find(Entry.second + "\n"), std::string::npos);
     }
 
 } // namespace

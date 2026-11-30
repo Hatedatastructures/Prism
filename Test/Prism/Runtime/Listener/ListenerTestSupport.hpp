@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <gtest/gtest.h>
 #include <TestSupport/Fixtures/StreamFactory.hpp>
 
@@ -37,7 +38,6 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
 #include <Prism/Runtime/Process.hpp>
@@ -361,7 +361,7 @@ namespace
             co_return;
         }
 
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         std::error_code FirstError;
         auto FirstDialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.First->LocalEndpoint().port()});
         Prism::SharedTransmission FirstClient;

@@ -17,24 +17,26 @@
 
 namespace Prism::Tuic::Detail
 {
-    auto DatagramReassembler::KeyHash::operator()(const Key &Value) const noexcept -> std::size_t
+    auto DatagramReassembler::KeyHash::operator()(const Key& Value) const noexcept -> std::size_t
     {
         const auto SequenceHash = std::hash<std::uint64_t>{}(Value.PacketSequence);
         return SequenceHash ^ (static_cast<std::size_t>(Value.AssocId) << 1U);
     }
 
-    auto DatagramReassembler::Accept(Message Fragment)
-        -> std::expected<std::optional<Message>, Error>
+    auto DatagramReassembler::Accept(Message Fragment) -> std::expected<std::optional<Message>, Error>
     {
         const auto Validation = Validate(Fragment);
         if (Validation != Error::None)
         {
             return std::unexpected(Validation);
         }
+        if (CanPassSingle(Fragment))
+        {
+            return std::optional<Message>{std::move(Fragment)};
+        }
         const auto Now = std::chrono::steady_clock::now();
         Expire(Now);
-        const auto PacketSequence = ExtendPacketId(
-            Fragment.AssocId, Fragment.PktId, Fragment.FragTotal > 1U);
+        const auto PacketSequence = ExtendPacketId(Fragment.AssocId, Fragment.PktId, Fragment.FragTotal > 1U);
         const Key Identity{Fragment.AssocId, PacketSequence};
         if (Fragment.FragTotal == 1U)
         {
@@ -56,9 +58,23 @@ namespace Prism::Tuic::Detail
         {
             return std::unexpected(Error::BadLength);
         }
-        auto Result = Add(Entry, Fragment, Now);
-        if (!Result || Result->has_value()) PruneSequences();
-        return Result;
+        try
+        {
+            auto Result = Add(Entry, Fragment, Now);
+            if (!Result || Result->has_value())
+                PruneSequences();
+            return Result;
+        }
+        catch (...)
+        {
+            PruneSequences();
+            throw;
+        }
+    }
+
+    auto DatagramReassembler::CanPassSingle(const Message &Fragment) const noexcept -> bool
+    {
+        return Fragment.FragTotal == 1U && Pending_.empty() && Sequences_.empty();
     }
 
     auto DatagramReassembler::Validate(const Message &Fragment) noexcept -> Error
@@ -68,7 +84,7 @@ namespace Prism::Tuic::Detail
         {
             return Error::BadMessage;
         }
-        if (Fragment.payload.size() > MaxUdpPayloadSize)
+        if (Fragment.payload.size() > MaxWirePayloadSize)
         {
             return Error::BadLength;
         }
@@ -157,7 +173,6 @@ namespace Prism::Tuic::Detail
         PendingPacket Packet;
         Packet.FragTotal = Fragment.FragTotal;
         Packet.Fragments.resize(Fragment.FragTotal);
-        Packet.Received.resize(Fragment.FragTotal);
         Packet.LastSeen = Now;
         if (Fragment.FragId == 0U)
         {
@@ -189,9 +204,12 @@ namespace Prism::Tuic::Detail
         }
 
         const auto Index = static_cast<std::size_t>(Fragment.FragId);
-        if (Packet.Received[Index] != 0U)
+        auto& Slot = Packet.Fragments[Index];
+        if (Slot.Length != 0U)
         {
-            if (Packet.Fragments[Index] != Fragment.payload)
+            const auto Begin = Packet.Payload.begin() + Slot.Offset;
+            if (Fragment.payload.size() != Slot.Length ||
+                !std::equal(Fragment.payload.begin(), Fragment.payload.end(), Begin))
             {
                 Remove(Entry);
                 return std::unexpected(Error::BadMessage);
@@ -205,8 +223,11 @@ namespace Prism::Tuic::Detail
             return std::unexpected(Error::BadLength);
         }
 
-        Packet.Fragments[Index] = Fragment.payload;
-        Packet.Received[Index] = 1U;
+        const auto Offset = Packet.Payload.size();
+        Packet.Payload.insert(Packet.Payload.end(), Fragment.payload.begin(), Fragment.payload.end());
+        Slot.Offset = static_cast<std::uint16_t>(Offset);
+        Slot.Length = static_cast<std::uint16_t>(Fragment.payload.size());
+        Packet.Ordered = Packet.Ordered && Index == Packet.ReceivedCount;
         ++Packet.ReceivedCount;
         Packet.PayloadSize += Fragment.payload.size();
         Packet.LastSeen = Now;
@@ -227,8 +248,8 @@ namespace Prism::Tuic::Detail
         const PendingPacket &Packet,
         const std::size_t PayloadSize) const noexcept -> bool
     {
-        return PayloadSize <= MaxUdpPayloadSize -
-                   (std::min)(Packet.PayloadSize, MaxUdpPayloadSize) &&
+        return PayloadSize <= MaxWirePayloadSize -
+                   (std::min)(Packet.PayloadSize, MaxWirePayloadSize) &&
                PayloadSize <= MaxPendingUdpBytes -
                    (std::min)(PendingBytes_, MaxPendingUdpBytes);
     }
@@ -283,11 +304,28 @@ namespace Prism::Tuic::Detail
         Result.FragTotal = 1;
         Result.FragId = 0;
         Result.Size = static_cast<std::uint16_t>(Entry->second.PayloadSize);
-        Result.dst = *Entry->second.Destination;
-        Result.payload.reserve(Entry->second.PayloadSize);
-        for (const auto &Part : Entry->second.Fragments)
+        auto& Packet = Entry->second;
+        try
         {
-            Result.payload.append(Part);
+            if (Packet.Ordered)
+            {
+                Result.payload = std::move(Packet.Payload);
+            }
+            else
+            {
+                Result.payload.reserve(Packet.PayloadSize);
+                for (const auto& Part : Packet.Fragments)
+                {
+                    const auto Begin = Packet.Payload.begin() + Part.Offset;
+                    Result.payload.insert(Result.payload.end(), Begin, Begin + Part.Length);
+                }
+            }
+            Result.dst = std::move(*Packet.Destination);
+        }
+        catch (...)
+        {
+            Remove(Entry);
+            throw;
         }
         Remove(Entry);
         return Result;
@@ -298,4 +336,4 @@ namespace Prism::Tuic::Detail
         PendingBytes_ -= Entry->second.PayloadSize;
         Pending_.erase(Entry);
     }
-}
+} // namespace Prism::Tuic::Detail

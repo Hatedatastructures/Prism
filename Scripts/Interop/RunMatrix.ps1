@@ -86,6 +86,17 @@ if (-not $Pwsh) {
     $Pwsh = (Get-Command powershell -ErrorAction SilentlyContinue).Source
 }
 
+$script:ReservedInteropPorts = [System.Collections.Generic.HashSet[int]]::new()
+function New-InteropPort {
+    for ($Attempt = 0; $Attempt -lt 64; $Attempt++) {
+        $Port = Get-FreeInteropPort
+        if ($script:ReservedInteropPorts.Add($Port)) {
+            return $Port
+        }
+    }
+    throw 'Unable to allocate a unique interop port'
+}
+
 if ((Test-Path -LiteralPath $CppClient -PathType Leaf) -and
     (Test-Path -LiteralPath $CppServer -PathType Leaf) -and
     (Test-Path -LiteralPath $GoServer -PathType Leaf) -and
@@ -93,7 +104,7 @@ if ((Test-Path -LiteralPath $CppClient -PathType Leaf) -and
     $Result = Invoke-InteropCase -Executable $Pwsh -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $InteropScript,
         '-CppClient', $CppClient, '-CppServer', $CppServer,
-        '-GoServer', $GoServer, '-GoClient', $GoClient) `
+        '-GoServer', $GoServer, '-GoClient', $GoClient, '-RepoRoot', $RepoRoot) `
         -Protocol 'ss2022' -Direction 'prism-reference-bidirectional' -Scenario 'authenticated-echo' `
         -Implementation 'sing-shadowsocks-v0.2.12' -Commit $Commit -Platform $Platform `
         -OutputDirectory $OutputDirectory
@@ -106,63 +117,63 @@ if ((Test-Path -LiteralPath $CppClient -PathType Leaf) -and
 $TrojanClient = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropTrojanClient.exe'
 $TrojanServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropTrojanServer.exe'
 $TrojanGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/trojan.exe'
-$TrojanPort = 19082
+$TrojanPort = New-InteropPort
 $VmessClient = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropVmessClient.exe'
 $VmessServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropVmessServer.exe'
 $VmessGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/singvmess.exe'
 $VmessGoServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/vmess_server.exe'
-$VmessPort = 19083
+$VmessPort = New-InteropPort
 $VlessClient = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropVlessClient.exe'
 $VlessServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropVlessServer.exe'
 $VlessGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/vless.exe'
-$VlessPort = 19084
+$VlessPort = New-InteropPort
 $Socks5Cpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropSocks5.exe'
 $Socks5Go = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/socks5.exe'
-$Socks5Port = 19085
+$Socks5Port = New-InteropPort
 $HttpCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropHttp.exe'
 $HttpGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/http.exe'
-$HttpPort = 19086
+$HttpPort = New-InteropPort
 $RecognitionCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropRecognition.exe'
-$RecognitionDeterministicPort = 19110
-$RecognitionDeterministicSocks5Port = 19112
-$RecognitionMixedTrialPort = 19111
-$RecognitionMixedTrojanPort = 19113
-$RecognitionMixedVmessPort = 19114
-$RecognitionMixedSs2022Port = 19115
+$RecognitionDeterministicPort = New-InteropPort
+$RecognitionDeterministicSocks5Port = New-InteropPort
+$RecognitionMixedTrialPort = New-InteropPort
+$RecognitionMixedTrojanPort = New-InteropPort
+$RecognitionMixedVmessPort = New-InteropPort
+$RecognitionMixedSs2022Port = New-InteropPort
 $NativeTlsCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropNativeTls.exe'
 $NativeTlsGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/native_tls.exe'
-$NativeTlsPort = 19092
+$NativeTlsPort = New-InteropPort
 $WsCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropWs.exe'
 $WsGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/websocket.exe'
-$WsPort = 19093
+$WsPort = New-InteropPort
 $AnytlsCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropAnytls.exe'
 $AnytlsGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/anytls.exe'
-$AnytlsPort = 19094
+$AnytlsPort = New-InteropPort
 $GunCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropGun.exe'
 $GunGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/gun.exe'
-$GunPort = 19095
+$GunPort = New-InteropPort
 $XhttpCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropXhttp.exe'
 $XhttpGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/xhttp.exe'
-$XhttpPort = 19096
+$XhttpPort = New-InteropPort
 $TrusttunnelCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropTrusttunnel.exe'
 $TrusttunnelGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/trusttunnel.exe'
-$TrusttunnelPort = 19097
+$TrusttunnelPort = New-InteropPort
 $ShadowtlsCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropShadowtls.exe'
 $ShadowtlsGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/shadowtls.exe'
-$ShadowtlsPort = 19100
-$ShadowtlsTargetPort = 19101
+$ShadowtlsPort = New-InteropPort
+$ShadowtlsTargetPort = New-InteropPort
 $TuicCpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropTuic.exe'
 $TuicGo = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/tuic.exe'
 $TuicGoServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/tuic_server.exe'
-$TuicPort = 19087
-$TuicReferencePort = 19091
+$TuicPort = New-InteropPort
+$TuicReferencePort = New-InteropPort
 $Hysteria2Cpp = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropHysteria2.exe'
 $Hysteria2CppClient = Join-Path $RepoRoot 'build/Test/Prism/Integration/InteropHysteria2Client.exe'
 $Hysteria2Go = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/hysteria2.exe'
 $Hysteria2GoServer = Join-Path $RepoRoot 'build/Test/Prism/Integration/Go/hysteria2_server.exe'
-$Hysteria2Port = 19088
-$Hysteria2ReferencePort = 19089
-$Hysteria2ReferenceUdpPort = 19090
+$Hysteria2Port = New-InteropPort
+$Hysteria2ReferencePort = New-InteropPort
+$Hysteria2ReferenceUdpPort = New-InteropPort
 
 function Stop-InteropProcess {
     param([System.Diagnostics.Process]$Process)
@@ -182,15 +193,16 @@ function Wait-TcpReady {
     while ([DateTime]::UtcNow -lt $Deadline) {
         $Client = $null
         try {
+            if ($ProcessId -gt 0) {
+                $Owned = Test-InteropOwnedTcpPort -ProcessId $ProcessId -Port $Port
+                if ($Owned -ne $true) {
+                    Start-Sleep -Milliseconds 100
+                    continue
+                }
+            }
             $Client = [System.Net.Sockets.TcpClient]::new()
             $Connect = $Client.ConnectAsync($HostName, $Port)
             if ($Connect.Wait(200) -and $Client.Connected) {
-                if ($ProcessId -gt 0) {
-                    $Owned = Test-InteropOwnedTcpPort -ProcessId $ProcessId -Port $Port
-                    if ($Owned -ne $true) {
-                        continue
-                    }
-                }
                 return $true
             }
         } catch {
@@ -205,7 +217,13 @@ function Wait-TcpReady {
 }
 
 function Wait-OutputReady {
-    param([System.Diagnostics.Process]$Process, [string]$Path, [int]$TimeoutSeconds = 10)
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$Path,
+        [int]$TimeoutSeconds = 10,
+        [ValidateRange(0, 65535)][int]$TcpPort = 0,
+        [ValidateRange(0, 65535)][int]$UdpPort = 0
+    )
     $Deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     while ([DateTime]::UtcNow -lt $Deadline) {
         if ($Process -and $Process.HasExited) {
@@ -214,7 +232,13 @@ function Wait-OutputReady {
         if (Test-Path -LiteralPath $Path) {
             $Output = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
             if ($Output -match '(?m)^READY:') {
-                return $true
+                $TcpOwned = $TcpPort -eq 0 -or
+                    (Test-InteropOwnedTcpPort -ProcessId $Process.Id -Port $TcpPort) -eq $true
+                $UdpOwned = $UdpPort -eq 0 -or
+                    (Test-InteropOwnedUdpPort -ProcessId $Process.Id -Port $UdpPort) -eq $true
+                if ($TcpOwned -and $UdpOwned) {
+                    return $true
+                }
             }
         }
         Start-Sleep -Milliseconds 100
@@ -378,7 +402,7 @@ function Invoke-TrojanInterop {
         $CppServerProcess = Start-Process -FilePath $TrojanServer -ArgumentList @(
             '-addr', $ServerAddress, '-password', 'prism') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $TrojanPort)) {
             Add-ServerReadinessResult -Protocol 'trojan' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism Trojan server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -422,7 +446,7 @@ function Invoke-VmessInterop {
         $CppServerProcess = Start-Process -FilePath $VmessServer -ArgumentList @(
             '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $VmessPort)) {
             Add-ServerReadinessResult -Protocol 'vmess' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism VMess server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -455,7 +479,7 @@ function Invoke-VmessInterop {
         $GoServerProcess = Start-Process -FilePath $VmessGoServer -ArgumentList @(
             '-listen', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $VmessPort)) {
             Add-BlockedResult 'vmess' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go sing-vmess reference server did not become ready'
         }
@@ -526,7 +550,7 @@ function Invoke-VlessInterop {
         $CppServerProcess = Start-Process -FilePath $VlessServer -ArgumentList @(
             '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $VlessPort)) {
             Add-ServerReadinessResult -Protocol 'vless' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism VLESS server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -579,7 +603,7 @@ function Invoke-VlessInterop {
         $UdpCppServerProcess = Start-Process -FilePath $VlessServer -ArgumentList @(
             '-addr', $ServerAddress, '-udp', '1') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $UdpCppOut -RedirectStandardError $UdpCppErr
-        if (-not (Wait-OutputReady $UdpCppServerProcess $UdpCppOut)) {
+        if (-not (Wait-OutputReady $UdpCppServerProcess $UdpCppOut -TcpPort $VlessPort)) {
             Add-ServerReadinessResult -Protocol 'vless' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'authenticated-udp-echo' -Process $UdpCppServerProcess `
                 -Reason 'Prism VLESS UDP server did not become ready' -Artifacts @($UdpCppOut, $UdpCppErr)
@@ -671,7 +695,7 @@ function Invoke-Socks5Interop {
         $CppServerProcess = Start-Process -FilePath $Socks5Cpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $Socks5Port)) {
             Add-ServerReadinessResult -Protocol 'socks5' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism SOCKS5 server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -736,7 +760,7 @@ function Invoke-HttpInterop {
         $CppServerProcess = Start-Process -FilePath $HttpCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $HttpPort)) {
             Add-ServerReadinessResult -Protocol 'http' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism HTTP CONNECT server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -873,7 +897,7 @@ function Invoke-RecognitionModeInterop {
             $ServerProcess = Start-Process -FilePath $RecognitionCpp -ArgumentList @(
                 '-mode', $Case.Mode, '-protocol', $Case.Protocol, '-addr', $ServerAddress) `
                 -PassThru -WindowStyle Hidden -RedirectStandardOutput $ServerOut -RedirectStandardError $ServerErr
-            if (-not (Wait-OutputReady $ServerProcess $ServerOut)) {
+            if (-not (Wait-OutputReady $ServerProcess $ServerOut -TcpPort $Case.Port)) {
                 Add-ServerReadinessResult -Protocol $Case.Protocol `
                     -Direction 'external-client-to-prism-single-port' -Scenario $Case.Scenario `
                     -Implementation 'prism-recognition-listener' -Process $ServerProcess `
@@ -917,7 +941,7 @@ function Invoke-NativeTlsInterop {
         $GoServerProcess = Start-Process -FilePath $NativeTlsGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $NativeTlsPort)) {
             Add-BlockedResult 'native-tls' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go native TLS reference server did not become ready'
         }
@@ -942,7 +966,7 @@ function Invoke-NativeTlsInterop {
         $CppServerProcess = Start-Process -FilePath $NativeTlsCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $NativeTlsPort)) {
             Add-ServerReadinessResult -Protocol 'native-tls' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism native TLS server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -986,7 +1010,7 @@ function Invoke-ShadowtlsInterop {
         $TargetProcess = Start-Process -FilePath $ShadowtlsGo -ArgumentList @(
             '-mode', 'target-server', '-addr', $TargetAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $TargetOut -RedirectStandardError $TargetErr
-        if (-not (Wait-OutputReady $TargetProcess $TargetOut)) {
+        if (-not (Wait-OutputReady $TargetProcess $TargetOut -TcpPort $ShadowtlsTargetPort)) {
             Add-BlockedResult 'shadowtls' 'reference-client-to-prism-server' 'environment-unavailable' `
                 'Go TLS target for ShadowTLS did not become ready'
         }
@@ -994,7 +1018,7 @@ function Invoke-ShadowtlsInterop {
             $RelayProcess = Start-Process -FilePath $ShadowtlsCpp -ArgumentList @(
                 '-addr', $RelayAddress, '-target', $TargetAddress, '-password', 'relay-password') `
                 -PassThru -WindowStyle Hidden -RedirectStandardOutput $RelayOut -RedirectStandardError $RelayErr
-            if (-not (Wait-OutputReady $RelayProcess $RelayOut)) {
+            if (-not (Wait-OutputReady $RelayProcess $RelayOut -TcpPort $ShadowtlsPort)) {
                 Add-ServerReadinessResult -Protocol 'shadowtls' -Direction 'reference-client-to-prism-server' `
                     -Process $RelayProcess -Reason 'Prism ShadowTLS relay did not become ready' `
                     -Artifacts @($RelayOut, $RelayErr)
@@ -1038,7 +1062,7 @@ function Invoke-WebsocketInterop {
         $GoServerProcess = Start-Process -FilePath $WsGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $WsPort)) {
             Add-BlockedResult 'websocket' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go WebSocket reference server did not become ready'
         }
@@ -1063,7 +1087,7 @@ function Invoke-WebsocketInterop {
         $CppServerProcess = Start-Process -FilePath $WsCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $WsPort)) {
             Add-ServerReadinessResult -Protocol 'websocket' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism WebSocket reference server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -1103,7 +1127,7 @@ function Invoke-AnytlsInterop {
         $GoServerProcess = Start-Process -FilePath $AnytlsGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $AnytlsPort)) {
             Add-BlockedResult 'anytls' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go AnyTLS reference server did not become ready'
         }
@@ -1128,7 +1152,7 @@ function Invoke-AnytlsInterop {
         $CppServerProcess = Start-Process -FilePath $AnytlsCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $AnytlsPort)) {
             Add-ServerReadinessResult -Protocol 'anytls' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism AnyTLS server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -1168,7 +1192,7 @@ function Invoke-GunInterop {
         $GoServerProcess = Start-Process -FilePath $GunGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $GunPort)) {
             Add-BlockedResult 'grpc' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go gun-lite reference server did not become ready'
         }
@@ -1193,7 +1217,7 @@ function Invoke-GunInterop {
         $CppServerProcess = Start-Process -FilePath $GunCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $GunPort)) {
             Add-ServerReadinessResult -Protocol 'grpc' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'gun-lite-authenticated-echo' -Process $CppServerProcess `
                 -Reason 'Prism gun-lite server did not become ready' -Artifacts @($CppOut, $CppErr)
@@ -1236,7 +1260,7 @@ function Invoke-XhttpInterop {
         $GoServerProcess = Start-Process -FilePath $XhttpGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $XhttpPort)) {
             Add-BlockedResult 'xhttp' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go XHTTP reference server did not become ready'
         }
@@ -1258,7 +1282,7 @@ function Invoke-XhttpInterop {
         $CppServerProcess = Start-Process -FilePath $XhttpCpp -ArgumentList @(
             '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $XhttpPort)) {
             Add-ServerReadinessResult -Protocol 'xhttp' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'http2-stream-one-echo' -Process $CppServerProcess `
                 -Reason 'Prism XHTTP server did not become ready' -Artifacts @($CppOut, $CppErr)
@@ -1301,7 +1325,7 @@ function Invoke-TrusttunnelInterop {
         $GoServerProcess = Start-Process -FilePath $TrusttunnelGo -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut) -or
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -TcpPort $TrusttunnelPort) -or
             -not (Wait-TcpReady '127.0.0.1' $TrusttunnelPort -ProcessId $GoServerProcess.Id)) {
             Add-BlockedResult 'trusttunnel' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go TrustTunnel reference server did not become ready'
@@ -1324,7 +1348,7 @@ function Invoke-TrusttunnelInterop {
         $CppServerProcess = Start-Process -FilePath $TrusttunnelCpp -ArgumentList @(
             '-mode', 'server', '-addr', $ServerAddress) -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -TcpPort $TrusttunnelPort)) {
             Add-ServerReadinessResult -Protocol 'trusttunnel' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'http2-connect-echo' -Process $CppServerProcess `
                 -Reason 'Prism TrustTunnel standard HTTP/2 server did not become ready' `
@@ -1367,7 +1391,7 @@ function Invoke-TuicInterop {
             '-addr', $ServerAddress, '-password', 'tuic_password',
             '-uuid', '123e4567-e89b-12d3-a456-426614174000') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -UdpPort $TuicPort)) {
             Add-ServerReadinessResult -Protocol 'tuic' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism TUIC server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -1397,7 +1421,7 @@ function Invoke-TuicInterop {
             '-addr', $ServerAddress, '-password', 'tuic_password',
             '-uuid', '123e4567-e89b-12d3-a456-426614174000', '-udp', '1') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $UdpOut -RedirectStandardError $UdpErr
-        if (-not (Wait-OutputReady $UdpServerProcess $UdpOut)) {
+        if (-not (Wait-OutputReady $UdpServerProcess $UdpOut -UdpPort $TuicPort)) {
             Add-ServerReadinessResult -Protocol 'tuic' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'authenticated-udp-echo' -Process $UdpServerProcess `
                 -Reason 'Prism TUIC UDP server did not become ready' -Artifacts @($UdpOut, $UdpErr)
@@ -1428,7 +1452,7 @@ function Invoke-TuicInterop {
             '-listen', $ReferenceAddress, '-password', 'tuic_password',
             '-uuid', '123e4567-e89b-12d3-a456-426614174000') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -UdpPort $TuicReferencePort)) {
             Add-BlockedResult 'tuic' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go TUIC reference server did not become ready'
         }
@@ -1469,7 +1493,7 @@ function Invoke-Hysteria2Interop {
         $CppServerProcess = Start-Process -FilePath $Hysteria2Cpp -ArgumentList @(
             '-addr', $ServerAddress, '-password', 'hysteria2_password') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $CppOut -RedirectStandardError $CppErr
-        if (-not (Wait-OutputReady $CppServerProcess $CppOut)) {
+        if (-not (Wait-OutputReady $CppServerProcess $CppOut -UdpPort $Hysteria2Port)) {
             Add-ServerReadinessResult -Protocol 'hysteria2' -Direction 'reference-client-to-prism-server' `
                 -Process $CppServerProcess -Reason 'Prism Hysteria2 server did not become ready' `
                 -Artifacts @($CppOut, $CppErr)
@@ -1497,7 +1521,7 @@ function Invoke-Hysteria2Interop {
         $UdpServerProcess = Start-Process -FilePath $Hysteria2Cpp -ArgumentList @(
             '-addr', $ServerAddress, '-password', 'hysteria2_password', '-udp', '1') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $UdpOut -RedirectStandardError $UdpErr
-        if (-not (Wait-OutputReady $UdpServerProcess $UdpOut)) {
+        if (-not (Wait-OutputReady $UdpServerProcess $UdpOut -UdpPort $Hysteria2Port)) {
             Add-ServerReadinessResult -Protocol 'hysteria2' -Direction 'reference-client-to-prism-server' `
                 -Scenario 'authenticated-udp-echo' -Process $UdpServerProcess `
                 -Reason 'Prism Hysteria2 UDP server did not become ready' -Artifacts @($UdpOut, $UdpErr)
@@ -1526,7 +1550,7 @@ function Invoke-Hysteria2Interop {
         $GoServerProcess = Start-Process -FilePath $Hysteria2GoServer -ArgumentList @(
             '-listen', $ReferenceAddress, '-password', 'hysteria2_password') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoOut -RedirectStandardError $GoErr
-        if (-not (Wait-OutputReady $GoServerProcess $GoOut)) {
+        if (-not (Wait-OutputReady $GoServerProcess $GoOut -UdpPort $Hysteria2ReferencePort)) {
             Add-BlockedResult 'hysteria2' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go Hysteria2 reference server did not become ready'
         }
@@ -1554,7 +1578,7 @@ function Invoke-Hysteria2Interop {
         $GoUdpServerProcess = Start-Process -FilePath $Hysteria2GoServer -ArgumentList @(
             '-listen', $ReferenceUdpAddress, '-password', 'hysteria2_password') -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $GoUdpOut -RedirectStandardError $GoUdpErr
-        if (-not (Wait-OutputReady $GoUdpServerProcess $GoUdpOut)) {
+        if (-not (Wait-OutputReady $GoUdpServerProcess $GoUdpOut -UdpPort $Hysteria2ReferenceUdpPort)) {
             Add-BlockedResult 'hysteria2' 'prism-client-to-reference-server' 'environment-unavailable' `
                 'Go Hysteria2 UDP reference server did not become ready'
         }
@@ -1691,6 +1715,8 @@ foreach ($Protocol in $Protocols) {
             'Production analyzer change is not authorized in this Prism-only run'
     }
 }
+
+Complete-InteropPortCleanup -Ports @($script:ReservedInteropPorts) -TimeoutSeconds 10
 
 $SummaryPath = Join-Path $OutputDirectory 'summary.json'
 $RecognitionCoverage = [ordered]@{}

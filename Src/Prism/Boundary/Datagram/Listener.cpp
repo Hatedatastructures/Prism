@@ -9,8 +9,9 @@
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/experimental/channel.hpp>
-#include <boost/asio/socket_base.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/socket_base.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/errc.hpp>
 
@@ -18,19 +19,29 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <span>
 #include <utility>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mswsock.h>
+#ifndef UDP_SEND_MSG_SIZE
+#define UDP_SEND_MSG_SIZE 2
+#endif
+#endif
+
 namespace Prism::Boundary
 {
     struct DatagramListener::State final : Prism::Contract::QuicDatagramSender,
-        std::enable_shared_from_this<State>
+                                           std::enable_shared_from_this<State>
     {
         explicit State(Net::any_io_executor ExecutorValue)
-            : Context(Prism::Executor::ContextOwner::Find(ExecutorValue)),
-              Executor(std::move(ExecutorValue)), Socket(Executor), Completion(Executor, 1)
+            : Context(Prism::Executor::ContextOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
+              Socket(Executor), Completion(Executor, 1)
         {
         }
 
@@ -54,23 +65,235 @@ namespace Prism::Boundary
         boost::system::error_code LastError;
 
         [[nodiscard]] auto SendTo(const std::span<const std::byte> Payload,
-            const boost::asio::ip::udp::endpoint& Peer)
-            -> Net::awaitable<boost::system::error_code> override
+            const boost::asio::ip::udp::endpoint& Peer) -> Net::awaitable<boost::system::error_code> override
         {
             return SendOwned(shared_from_this(), Payload, Peer);
         }
 
+        /**
+         * @brief 单次 executor 往返内批量直发；逐包错误按序回写并在首个失败截断。
+         * @details 非阻塞 socket 的同步 send_to 立即完成，消除每包独立跨线程派发；
+         *          内核缓冲满的包回退异步等待，其后继包重新尝试直发。UDP 无部分写。
+         */
+        [[nodiscard]] auto SendBatch(std::span<const std::span<const std::byte>> Payloads,
+            const boost::asio::ip::udp::endpoint& Peer)
+            -> Net::awaitable<std::vector<boost::system::error_code>> override
+        {
+            co_return co_await SendBatchOwned(shared_from_this(), Payloads, Peer);
+        }
+
+        [[nodiscard]] static auto SendBatchOwned(std::shared_ptr<State> Owner,
+            std::span<const std::span<const std::byte>> Payloads,
+            boost::asio::ip::udp::endpoint Peer)
+            -> Net::awaitable<std::vector<boost::system::error_code>>
+        {
+            if (Owner->Context && !Owner->Context->CanDispatch())
+            {
+                std::vector<boost::system::error_code> Aborted(Payloads.size(),
+                    boost::asio::error::operation_aborted);
+                co_return Aborted;
+            }
+            const auto Current = co_await Net::this_coro::executor;
+            if (Current == Owner->Executor)
+            {
+                co_return co_await SendBatchOnExecutor(Owner, Payloads, std::move(Peer));
+            }
+            co_return co_await Net::co_spawn(Owner->Executor,
+                SendBatchOnExecutor(Owner, Payloads, std::move(Peer)), Net::use_awaitable);
+        }
+
+        [[nodiscard]] static auto SendBatchOnExecutor(std::shared_ptr<State> Owner,
+            std::span<const std::span<const std::byte>> Payloads,
+            boost::asio::ip::udp::endpoint Peer)
+            -> Net::awaitable<std::vector<boost::system::error_code>>
+        {
+            std::vector<boost::system::error_code> Results;
+            Results.reserve(Payloads.size());
+            const auto Canceled =
+                boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
+            for (std::size_t Index = 0; Index < Payloads.size();)
+            {
+                if (Owner->Closed.load(std::memory_order_acquire) || !Owner->Socket.is_open())
+                {
+                    Results.push_back(Canceled);
+                    break;
+                }
+                const auto& Payload = Payloads[Index];
+
+                // USO 聚合直发：Windows 上 quic-go 没有 GSO，UDP_SEND_MSG_SIZE 把同尺寸
+                // 连续包合并为单次 syscall 由内核分段，是结构性的反超点。仅当 ≥2 个同尺寸
+                // 连续包、聚合尺寸适配暂存且 socket 支持时启用；任何不支持/失败信号
+                // 都回退逐包直发，逐包错误按序保留。
+                if (Owner->UsoState != UsoSupport::Unsupported && Payload.size() <= 1472U &&
+                    Payload.size() >= 1200U)
+                {
+                    std::size_t RunLength = 1;
+                    while (Index + RunLength < Payloads.size() &&
+                           Payloads[Index + RunLength].size() == Payload.size())
+                    {
+                        ++RunLength;
+                    }
+                    const auto MaxSegments = (std::min)(RunLength, Owner->UsoStaging.size() / Payload.size());
+                    if (MaxSegments >= 2U)
+                    {
+                        std::size_t Offset = 0;
+                        for (std::size_t Segment = 0; Segment < MaxSegments; ++Segment)
+                        {
+                            std::memcpy(Owner->UsoStaging.data() + Offset,
+                                Payloads[Index + Segment].data(), Payload.size());
+                            Offset += Payload.size();
+                        }
+                        const auto Sent = SendUsoSegments(Owner, Peer, Offset, Payload.size());
+                        if (Sent == UsoSendResult::Success)
+                        {
+                            for (std::size_t Segment = 0; Segment < MaxSegments; ++Segment)
+                            {
+                                Results.push_back(boost::system::error_code{});
+                            }
+                            Index += MaxSegments;
+                            continue;
+                        }
+                        if (Sent == UsoSendResult::Unsupported)
+                        {
+                            Owner->UsoState = UsoSupport::Unsupported;
+                        }
+                        // Unsupported/WouldBlock/其余失败一律落到逐包路径处理首个包；
+                        // 批量剩余包由下一轮循环重新评估。
+                    }
+                }
+
+                boost::system::error_code Error;
+                const auto Direct =
+                    Owner->Socket.send_to(Net::buffer(Payload.data(), Payload.size()), Peer, 0, Error);
+                if (!Error)
+                {
+                    if (Direct != Payload.size())
+                    {
+                        Results.push_back(
+                            boost::system::errc::make_error_code(boost::system::errc::message_size));
+                        break;
+                    }
+                    Results.push_back(Error);
+                    ++Index;
+                    continue;
+                }
+                if (Error != Net::error::would_block && Error != Net::error::try_again)
+                {
+                    Results.push_back(Error);
+                    break;
+                }
+                Error.clear();
+                const auto Length =
+                    co_await Owner->Socket.async_send_to(Net::buffer(Payload.data(), Payload.size()), Peer,
+                        Net::redirect_error(Net::use_awaitable, Error));
+                if (!Error && Length != Payload.size())
+                {
+                    Error = boost::system::errc::make_error_code(boost::system::errc::message_size);
+                }
+                Results.push_back(Error);
+                if (Error)
+                {
+                    break;
+                }
+                ++Index;
+            }
+            co_return Results;
+        }
+
+    private:
+        enum class UsoSupport : std::uint8_t
+        {
+            Unknown,
+            Supported,
+            Unsupported,
+        };
+        enum class UsoSendResult : std::uint8_t
+        {
+            Success,
+            Failed,
+            Unsupported,
+        };
+
+        /** @brief 单次 WSASendMsg + UDP_SEND_MSG_SIZE 分段发送；暂存区一次拷贝换量级 syscall 缩减。 */
+        [[nodiscard]] static auto SendUsoSegments(const std::shared_ptr<State>& Owner,
+            const boost::asio::ip::udp::endpoint& Peer, const std::size_t TotalBytes,
+            const std::size_t SegmentBytes) -> UsoSendResult
+        {
+#ifdef _WIN32
+            if (Owner->UsoSendMsg == nullptr)
+            {
+                GUID Guid = WSAID_WSASENDMSG;
+                DWORD Bytes = 0;
+                LPFN_WSASENDMSG SendMsg = nullptr;
+                if (WSAIoctl(Owner->Socket.native_handle(), SIO_GET_EXTENSION_FUNCTION_POINTER,
+                        &Guid, sizeof(Guid), &SendMsg, sizeof(SendMsg), &Bytes, nullptr, nullptr) != 0 ||
+                    SendMsg == nullptr)
+                {
+                    return UsoSendResult::Unsupported;
+                }
+                Owner->UsoSendMsg = SendMsg;
+            }
+            WSABUF Buffer{static_cast<ULONG>(TotalBytes),
+                reinterpret_cast<CHAR*>(Owner->UsoStaging.data())};
+            std::array<std::uint8_t, WSA_CMSG_SPACE(sizeof(DWORD))> Control{};
+            WSAMSG Message{};
+            Message.name = const_cast<sockaddr*>(Peer.data());
+            Message.namelen = static_cast<int>(Peer.size());
+            Message.lpBuffers = &Buffer;
+            Message.dwBufferCount = 1;
+            Message.Control.buf = reinterpret_cast<char*>(Control.data());
+            Message.Control.len = static_cast<ULONG>(Control.size());
+            auto* Header = WSA_CMSG_FIRSTHDR(&Message);
+            Header->cmsg_level = IPPROTO_UDP;
+            Header->cmsg_type = UDP_SEND_MSG_SIZE;
+            Header->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
+            *reinterpret_cast<DWORD*>(WSA_CMSG_DATA(Header)) = static_cast<DWORD>(SegmentBytes);
+            DWORD Sent = 0;
+            const auto Result = Owner->UsoSendMsg(Owner->Socket.native_handle(), &Message, 0, &Sent,
+                nullptr, nullptr);
+            if (Result == 0 && Sent == TotalBytes)
+            {
+                Owner->UsoState = UsoSupport::Supported;
+                return UsoSendResult::Success;
+            }
+            const auto Error = WSAGetLastError();
+            if (Result != 0 && (Error == WSAEINVAL || Error == WSAEPFNOSUPPORT ||
+                Error == WSAEOPNOTSUPP || Error == WSAEPROTONOSUPPORT))
+            {
+                return UsoSendResult::Unsupported;
+            }
+            return UsoSendResult::Failed;
+#else
+            (void)Owner;
+            (void)Peer;
+            (void)TotalBytes;
+            (void)SegmentBytes;
+            return UsoSendResult::Unsupported;
+#endif
+        }
+
+    public:
+        std::array<std::byte, 64U * 1024U> UsoStaging{};
+        UsoSupport UsoState{UsoSupport::Unknown};
+#ifdef _WIN32
+        LPFN_WSASENDMSG UsoSendMsg{nullptr};
+#endif
+
         /** @brief 首次调度前保活 socket owner、复制 peer；payload 借用至发送完成。 */
-        [[nodiscard]] static auto SendOwned(std::shared_ptr<State> Owner,
-            std::span<const std::byte> Payload, boost::asio::ip::udp::endpoint Peer)
-            -> Net::awaitable<boost::system::error_code>
+        [[nodiscard]] static auto SendOwned(std::shared_ptr<State> Owner, std::span<const std::byte> Payload,
+            boost::asio::ip::udp::endpoint Peer) -> Net::awaitable<boost::system::error_code>
         {
             if (Owner->Context && !Owner->Context->CanDispatch())
             {
                 co_return boost::asio::error::operation_aborted;
             }
-            co_return co_await Net::co_spawn(Owner->Executor,
-                SendOnExecutor(Owner, Payload, std::move(Peer)), Net::use_awaitable);
+            const auto Current = co_await Net::this_coro::executor;
+            if (Current == Owner->Executor)
+            {
+                co_return co_await SendOnExecutor(Owner, Payload, std::move(Peer));
+            }
+            co_return co_await Net::co_spawn(Owner->Executor, SendOnExecutor(Owner, Payload, std::move(Peer)),
+                Net::use_awaitable);
         }
 
         [[nodiscard]] static auto SendOnExecutor(std::shared_ptr<State> Owner,
@@ -79,17 +302,31 @@ namespace Prism::Boundary
         {
             if (Owner->Closed.load(std::memory_order_acquire) || !Owner->Socket.is_open())
             {
-                co_return boost::system::errc::make_error_code(
-                    boost::system::errc::operation_canceled);
+                co_return boost::system::errc::make_error_code(boost::system::errc::operation_canceled);
             }
             boost::system::error_code Error;
-            const auto Length = co_await Owner->Socket.async_send_to(
-                Net::buffer(Payload.data(), Payload.size()), Peer,
-                Net::redirect_error(Net::use_awaitable, Error));
+            // 非阻塞 socket 直发：QUIC/UDP 热路径上每包一次 IOCP 完成往返是纯开销；
+            // 内核缓冲满才回退异步等待。UDP 无部分写。
+            const auto Direct = Owner->Socket.send_to(Net::buffer(Payload.data(), Payload.size()), Peer, 0, Error);
+            if (!Error)
+            {
+                if (Direct != Payload.size())
+                {
+                    co_return boost::system::errc::make_error_code(boost::system::errc::message_size);
+                }
+                co_return Error;
+            }
+            if (Error != Net::error::would_block && Error != Net::error::try_again)
+            {
+                co_return Error;
+            }
+            Error.clear();
+            const auto Length =
+                co_await Owner->Socket.async_send_to(Net::buffer(Payload.data(), Payload.size()), Peer,
+                    Net::redirect_error(Net::use_awaitable, Error));
             if (!Error && Length != Payload.size())
             {
-                Error = boost::system::errc::make_error_code(
-                    boost::system::errc::message_size);
+                Error = boost::system::errc::make_error_code(boost::system::errc::message_size);
             }
             co_return Error;
         }
@@ -100,9 +337,35 @@ namespace Prism::Boundary
         return Error == Net::error::connection_refused || Error == Net::error::connection_reset;
     }
 
-    DatagramSender::DatagramSender(std::shared_ptr<Net::ip::udp::socket> Socket)
-        : Socket_(std::move(Socket))
+    DatagramSender::DatagramSender(std::shared_ptr<Net::ip::udp::socket> Socket) : Socket_(std::move(Socket))
     {
+    }
+
+    auto DatagramSender::TryDirect(Prism::Contract::DatagramPacket& Packet) -> std::optional<bool>
+    {
+        const auto Socket = Socket_.lock();
+        if (!Socket || !Socket->is_open())
+        {
+            return false;
+        }
+        if (!Socket->non_blocking())
+        {
+            return std::nullopt;
+        }
+        boost::system::error_code Error;
+        // 同步非阻塞 send_to 只走内核路径，不触碰 asio 反应器注册表；
+        // 与接收侧的 reactor 操作在内核层并发安全（UDP 数据报要么整包入队要么失败）。
+        const auto Sent = Socket->send_to(
+            Net::buffer(Packet.Payload.data(), Packet.Payload.size()), Packet.Peer, 0, Error);
+        if (!Error)
+        {
+            return Sent == Packet.Payload.size();
+        }
+        if (Error == Net::error::would_block || Error == Net::error::try_again)
+        {
+            return std::nullopt;
+        }
+        return false;
     }
 
     auto DatagramSender::Send(Prism::Contract::DatagramPacket Packet)
@@ -113,20 +376,43 @@ namespace Prism::Boundary
         {
             co_return Net::error::operation_aborted;
         }
-        co_return co_await Net::co_spawn(Socket->get_executor(),
-            SendOnExecutor(Socket, std::move(Packet)), Net::use_awaitable);
+        const auto Current = co_await Net::this_coro::executor;
+        if (Current == Socket->get_executor())
+        {
+            co_return co_await SendOnExecutor(Socket, std::move(Packet));
+        }
+        co_return co_await Net::co_spawn(Socket->get_executor(), SendOnExecutor(Socket, std::move(Packet)),
+            Net::use_awaitable);
     }
 
-    auto DatagramSender::SendOnExecutor(
-        std::shared_ptr<Net::ip::udp::socket> Socket,
-        Prism::Contract::DatagramPacket Packet)
-        -> Net::awaitable<boost::system::error_code>
+    auto DatagramSender::SendOnExecutor(std::shared_ptr<Net::ip::udp::socket> Socket,
+        Prism::Contract::DatagramPacket Packet) -> Net::awaitable<boost::system::error_code>
     {
         if (!Socket->is_open())
         {
             co_return Net::error::operation_aborted;
         }
         boost::system::error_code Error;
+        // UDP socket 非阻塞时同步 send_to 立即完成：先尝试直发，
+        // 命中就省掉每包一次 IOCP 完成投递往返；内核缓冲满（EWOULDBLOCK）才回退异步等待。
+        // UDP 数据报要么整包入队要么整包失败，不存在部分写。
+        if (Socket->non_blocking())
+        {
+            const auto Direct = Socket->send_to(Net::buffer(Packet.Payload), Packet.Peer, 0, Error);
+            if (!Error)
+            {
+                if (Direct != Packet.Payload.size())
+                {
+                    co_return boost::system::errc::make_error_code(boost::system::errc::message_size);
+                }
+                co_return Error;
+            }
+            if (Error != Net::error::would_block && Error != Net::error::try_again)
+            {
+                co_return Error;
+            }
+        }
+        Error.clear();
         co_await Socket->async_send_to(Net::buffer(Packet.Payload), Packet.Peer,
             Net::redirect_error(Net::use_awaitable, Error));
         co_return Error;
@@ -166,8 +452,14 @@ namespace Prism::Boundary
         State->Socket.open(Request.Endpoint.protocol(), Error);
         if (!Error)
         {
+            State->Socket.non_blocking(true, Error);
+        }
+#if !defined(_WIN32)
+        if (!Error)
+        {
             State->Socket.set_option(Net::socket_base::reuse_address(true), Error);
         }
+#endif
         if (!Error)
         {
             State->Socket.bind(Request.Endpoint, Error);
@@ -212,13 +504,11 @@ namespace Prism::Boundary
         if (!State->ReceiveLoopStarted.load(std::memory_order_acquire) ||
             State->ReceiveLoopCompleted.load(std::memory_order_acquire))
         {
-            co_return DatagramDrainResult{true,
-                State->PacketsReceived.load(std::memory_order_relaxed)};
+            co_return DatagramDrainResult{true, State->PacketsReceived.load(std::memory_order_relaxed)};
         }
         boost::system::error_code Error;
         co_await State->Completion.async_receive(Net::redirect_error(Net::use_awaitable, Error));
-        co_return DatagramDrainResult{!Error,
-            State->PacketsReceived.load(std::memory_order_relaxed)};
+        co_return DatagramDrainResult{!Error, State->PacketsReceived.load(std::memory_order_relaxed)};
     }
 
     auto DatagramListener::LocalEndpoint() const -> boost::asio::ip::udp::endpoint
@@ -234,8 +524,7 @@ namespace Prism::Boundary
 
     auto DatagramListener::Health() const noexcept -> DatagramListenerHealth
     {
-        return {State_->Bound.load(std::memory_order_acquire),
-            State_->Ready.load(std::memory_order_acquire),
+        return {State_->Bound.load(std::memory_order_acquire), State_->Ready.load(std::memory_order_acquire),
             State_->Draining.load(std::memory_order_acquire),
             State_->PacketsReceived.load(std::memory_order_relaxed),
             State_->PacketsRejected.load(std::memory_order_relaxed), State_->LastError};
@@ -271,16 +560,14 @@ namespace Prism::Boundary
         }
     }
 
-    auto DatagramListener::ReceiveLoop(std::shared_ptr<State> StateValue)
-        -> Net::awaitable<void>
+    auto DatagramListener::ReceiveLoop(std::shared_ptr<State> StateValue) -> Net::awaitable<void>
     {
         std::array<std::byte, 65536> Buffer{};
         while (!StateValue->Closed.load(std::memory_order_acquire))
         {
             boost::system::error_code Error;
             Net::ip::udp::endpoint Peer;
-            const auto Size = co_await StateValue->Socket.async_receive_from(
-                Net::buffer(Buffer), Peer,
+            const auto Size = co_await StateValue->Socket.async_receive_from(Net::buffer(Buffer), Peer,
                 Net::redirect_error(Net::use_awaitable, Error));
             if (Error)
             {
@@ -313,13 +600,11 @@ namespace Prism::Boundary
             }
             try
             {
-                BoundaryPacket Packet;
-                Packet.Payload.assign(Buffer.begin(), Buffer.begin() + Size);
-                Packet.Peer = Peer;
-                Packet.Classification = StateValue->Demux->Classify(Packet.Payload);
-                Packet.Sequence = StateValue->PacketsReceived.fetch_add(
-                    1, std::memory_order_relaxed) + 1U;
-                StateValue->Handler(std::move(Packet));
+                const auto Payload = std::span<const std::byte>(Buffer.data(), Size);
+                const auto Classification = StateValue->Demux->Classify(Payload);
+                const auto Sequence =
+                    StateValue->PacketsReceived.fetch_add(1, std::memory_order_relaxed) + 1U;
+                StateValue->Handler(BoundaryPacketView{Payload, Peer, Classification, Sequence});
             }
             catch (...)
             {
@@ -332,8 +617,7 @@ namespace Prism::Boundary
         (void)StateValue->Completion.try_send(boost::system::error_code{});
     }
 
-    auto DatagramListener::SharedSender() const
-        -> std::shared_ptr<Prism::Contract::QuicDatagramSender>
+    auto DatagramListener::SharedSender() const -> std::shared_ptr<Prism::Contract::QuicDatagramSender>
     {
         return std::static_pointer_cast<Prism::Contract::QuicDatagramSender>(State_);
     }

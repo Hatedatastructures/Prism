@@ -62,12 +62,6 @@ namespace Prism::Xhttp::Detail
         const std::shared_ptr<ClientState> &State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-    auto SubmitClientData(
-        const std::weak_ptr<ClientState> &WeakState,
-        const std::int32_t StreamId,
-        std::span<const std::byte> Data)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-
     auto FinishClientStream(
         const std::weak_ptr<ClientState> &WeakState,
         const std::int32_t StreamId)

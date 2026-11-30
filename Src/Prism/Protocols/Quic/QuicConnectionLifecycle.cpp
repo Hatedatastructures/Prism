@@ -2,61 +2,133 @@
  * @file QuicConnectionLifecycle.cpp
  * @brief 单条 QUIC connection 的关闭、排空和真实退休实现。
  */
+#include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <Prism/Protocols/Quic/QuicConnectionLifecycle.hpp>
 
-#include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <exception>
+#include <new>
+#include <system_error>
 #include <utility>
 
 namespace Prism::Protocols
 {
+    namespace
+    {
+        /** @brief 判断并发关闭提交是否只表示请求仍在推进。 */
+        [[nodiscard]] auto IsCloseSubmissionInProgress(const Prism::Fault::Failure Failure) noexcept -> bool
+        {
+            return Failure.Code == Prism::Fault::Code::WouldBlock;
+        }
+
+        /** @brief 从当前关闭/observer 异常保留正式 Failure 或原生错误类别。 */
+        [[nodiscard]] auto CurrentFailure() noexcept -> Prism::Fault::Failure
+        {
+            try
+            {
+                throw;
+            }
+            catch (const Prism::Fault::Failure& Failure)
+            {
+                return Failure;
+            }
+            catch (const boost::system::system_error& Error)
+            {
+                return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
+            }
+            catch (const std::system_error& Error)
+            {
+                return Prism::Fault::FromNative(Error.code());
+            }
+            catch (const std::bad_alloc&)
+            {
+                return {Prism::Fault::Code::ResourceUnavailable, {}};
+            }
+            catch (...)
+            {
+                return {Prism::Fault::Code::GenericError, {}};
+            }
+        }
+    } // namespace
 
     QuicConnectionLifecycle::QuicConnectionLifecycle(QuicConnectionPreparation Input)
-        : Listener_(std::move(Input.Listener)),
-          NativeTls_(Listener_.Tls),
-          Peer_(Input.Request.Peer),
-          Observer_(std::move(Input.Request.OnClosed)),
-          Metadata_(std::move(Input.Request.Metadata)),
-          Traffic_(std::move(Input.Traffic)),
-          Lifetime_(Input.Lifetime),
-          Generation_(std::move(Input.Generation)),
-          GenerationUse_(std::move(Input.Request.GenerationUse)),
+        : Listener_(std::move(Input.Listener)), NativeTls_(Listener_.Tls), Peer_(Input.Request.Peer),
+          Observer_(std::move(Input.Request.OnClosed)), Metadata_(std::move(Input.Request.Metadata)),
+          Traffic_(std::move(Input.Traffic)), Lifetime_(Input.Lifetime),
+          Generation_(std::move(Input.Generation)), GenerationUse_(std::move(Input.Request.GenerationUse)),
           Context_(Prism::Executor::ContextOwner::Find(Listener_.Executor)),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Listener_.Executor)),
-          Barrier_(Reclaimer_)
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Listener_.Executor)), Barrier_(Reclaimer_)
     {
         (void)Barrier_.Enter();
+        CloseNotification_ = std::make_shared<CloseNotification>(Executor(), MaxCloseWaiters);
     }
 
     QuicConnectionLifecycle::~QuicConnectionLifecycle() = default;
 
     auto QuicConnectionLifecycle::Start() -> void
     {
+        auto Expected = PeerChangeState::Open;
+        (void)PeerChangeState_.compare_exchange_strong(Expected, PeerChangeState::Sealed,
+            std::memory_order_acq_rel, std::memory_order_acquire);
         if (Server_)
         {
             Server_->Start();
         }
     }
 
-    [[nodiscard]] auto QuicConnectionLifecycle::ReceivePacket(
-        const std::span<const std::byte> Payload,
+    [[nodiscard]] auto QuicConnectionLifecycle::ReceivePacket(const std::span<const std::byte> Payload,
         const boost::asio::ip::udp::endpoint& Peer) -> bool
     {
         return Server_ && Server_->ReceivePacket(Payload, Peer);
     }
 
-    [[nodiscard]] auto QuicConnectionLifecycle::State() const noexcept
-        -> Prism::Contract::QuicConnectionState
+    [[nodiscard]] auto QuicConnectionLifecycle::State() const noexcept -> Prism::Contract::QuicConnectionState
     {
         if (!Server_)
         {
             return {false, true};
         }
-        const auto Health = Server_->Health();
-        return {Health.HandshakeReady, Health.Closed};
+        const auto State = Server_->State();
+        return {State.HandshakeReady, State.Closed};
+    }
+
+    [[nodiscard]] auto QuicConnectionLifecycle::SetPeerChangeHandler(
+        Prism::Contract::QuicPeerChangeHandler Handler) -> std::expected<void, Prism::Fault::Failure>
+    {
+        if (!Handler)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        if (CloseRequest_.load(std::memory_order_acquire) != CloseRequestState::Open)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+
+        auto Expected = PeerChangeState::Open;
+        if (!PeerChangeState_.compare_exchange_strong(Expected, PeerChangeState::Sealed,
+                std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
+        try
+        {
+            auto Installed =
+                std::make_shared<const Prism::Contract::QuicPeerChangeHandler>(std::move(Handler));
+            PeerChangeHandler_.store(std::move(Installed), std::memory_order_release);
+            return {};
+        }
+        catch (const std::bad_alloc&)
+        {
+            PeerChangeState_.store(PeerChangeState::Open, std::memory_order_release);
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        }
+        catch (...)
+        {
+            const auto Failure = CurrentFailure();
+            PeerChangeState_.store(PeerChangeState::Open, std::memory_order_release);
+            return std::unexpected(Failure);
+        }
     }
 
     [[nodiscard]] auto QuicConnectionLifecycle::RequestClose() noexcept
@@ -65,71 +137,78 @@ namespace Prism::Protocols
         auto State = CloseRequest_.load(std::memory_order_acquire);
         while (true)
         {
+            if (const auto FirstFailure = Failure_.Load(); FirstFailure.Failed())
+            {
+                return std::unexpected(FirstFailure);
+            }
             if (State == CloseRequestState::Failed)
             {
                 return std::unexpected(Failure_.Load());
             }
-            if (State == CloseRequestState::Queued ||
-                State == CloseRequestState::Finalizing ||
+            if (State == CloseRequestState::Queued || State == CloseRequestState::Finalizing ||
                 State == CloseRequestState::Completed)
             {
                 return {};
             }
             if (State == CloseRequestState::Submitting)
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
             }
 
-            const auto Self = weak_from_this().lock();
-            if (!Self)
-            {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-            }
             if (!CanDispatch())
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
-            if (!CloseRequest_.compare_exchange_weak(
-                    State, CloseRequestState::Submitting,
+            if (!CloseRequest_.compare_exchange_weak(State, CloseRequestState::Submitting,
                     std::memory_order_acq_rel, std::memory_order_acquire))
             {
                 continue;
             }
 
-            const auto Posted = Reclaimer_->Post([Self] { Self->StartFinalizer(); });
+            std::expected<void, Prism::Fault::Failure> Posted;
+            try
+            {
+                Posted = PostCloseFinalizer();
+            }
+            catch (...)
+            {
+                Posted = std::unexpected(CurrentFailure());
+            }
             if (!Posted)
             {
                 auto Submitting = CloseRequestState::Submitting;
-                if (CloseRequest_.compare_exchange_strong(
-                        Submitting, CloseRequestState::Open,
+                if (CloseRequest_.compare_exchange_strong(Submitting, CloseRequestState::Open,
                         std::memory_order_acq_rel))
                 {
-                    return std::unexpected(Posted.error());
+                    CloseRequest_.notify_all();
+                    NotifyCloseWaiters();
+                    const auto FirstFailure = Failure_.Load();
+                    return std::unexpected(FirstFailure.Failed() ? FirstFailure : Posted.error());
                 }
+                CloseRequest_.notify_all();
                 const auto Current = CloseRequest_.load(std::memory_order_acquire);
                 if (Current == CloseRequestState::Failed)
                 {
                     return std::unexpected(Failure_.Load());
                 }
-                if (Current == CloseRequestState::Queued ||
-                    Current == CloseRequestState::Finalizing ||
+                if (Current == CloseRequestState::Queued || Current == CloseRequestState::Finalizing ||
                     Current == CloseRequestState::Completed)
                 {
                     return {};
                 }
-                return std::unexpected(Posted.error());
+                const auto FirstFailure = Failure_.Load();
+                return std::unexpected(FirstFailure.Failed() ? FirstFailure : Posted.error());
             }
 
             auto Submitting = CloseRequestState::Submitting;
-            if (CloseRequest_.compare_exchange_strong(
-                    Submitting, CloseRequestState::Queued,
+            if (CloseRequest_.compare_exchange_strong(Submitting, CloseRequestState::Queued,
                     std::memory_order_acq_rel))
             {
+                CloseRequest_.notify_all();
+                NotifyCloseWaiters();
                 return {};
             }
+            CloseRequest_.notify_all();
             const auto Current = CloseRequest_.load(std::memory_order_acquire);
             if (Current == CloseRequestState::Failed)
             {
@@ -139,14 +218,58 @@ namespace Prism::Protocols
         }
     }
 
+    [[nodiscard]] auto QuicConnectionLifecycle::PostCloseFinalizer()
+        -> std::expected<void, Prism::Fault::Failure>
+    {
+        const auto Self = weak_from_this().lock();
+        if (!Self)
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        }
+        return Reclaimer_->Post([Self] { Self->StartFinalizer(); });
+    }
+
+    [[nodiscard]] auto QuicConnectionLifecycle::WaitForCloseProgress()
+        -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        co_await boost::asio::this_coro::throw_if_cancelled(false);
+        CloseWaiter Waiter{CloseWaiters_};
+        if (!Waiter)
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        boost::system::error_code Error;
+        const auto Epoch = co_await CloseNotification_->async_receive(
+            boost::asio::redirect_error(boost::asio::use_awaitable, Error));
+        (void)Epoch;
+        if (Error)
+            co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+        co_return std::expected<void, Prism::Fault::Failure>{};
+    }
+
+    auto QuicConnectionLifecycle::NotifyCloseWaiters() noexcept -> void
+    {
+        if (!CloseNotification_)
+            return;
+        try
+        {
+            const auto Epoch = CloseNotificationEpoch_.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+            for (std::size_t Count = 0; Count < MaxCloseWaiters; ++Count)
+            {
+                if (!CloseNotification_->try_send(boost::system::error_code{}, Epoch))
+                    break;
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
     [[nodiscard]] auto QuicConnectionLifecycle::Drain()
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         return DrainOwned(shared_from_this());
     }
 
-    [[nodiscard]] auto QuicConnectionLifecycle::DrainOwned(
-        std::shared_ptr<QuicConnectionLifecycle> Owner)
+    [[nodiscard]] auto QuicConnectionLifecycle::DrainOwned(std::shared_ptr<QuicConnectionLifecycle> Owner)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         if (!Owner->CanDispatch())
@@ -163,17 +286,28 @@ namespace Prism::Protocols
                     co_return std::unexpected(*CloseFailure);
                 }
             }
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        co_return co_await boost::asio::co_spawn(
-            Owner->Executor(), Owner->DrainOnExecutor(), boost::asio::use_awaitable);
+        co_return co_await boost::asio::co_spawn(Owner->Executor(), Owner->DrainOnExecutor(),
+            boost::asio::use_awaitable);
     }
 
     [[nodiscard]] auto QuicConnectionLifecycle::DrainOnExecutor()
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        const auto CloseRequest = RequestClose();
+        auto CloseRequest = RequestClose();
+        while (!CloseRequest && IsCloseSubmissionInProgress(CloseRequest.error()))
+        {
+            const auto Progress = co_await WaitForCloseProgress();
+            if (!Progress)
+            {
+                const auto PriorFailure = Failure_.Load();
+                if (PriorFailure.Failed())
+                    co_return std::unexpected(PriorFailure);
+                co_return std::unexpected(Progress.error());
+            }
+            CloseRequest = RequestClose();
+        }
         if (!CloseRequest)
         {
             const auto PriorFailure = Failure_.Load();
@@ -201,17 +335,25 @@ namespace Prism::Protocols
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    [[nodiscard]] auto QuicConnectionLifecycle::NativeServer() const
-        -> std::shared_ptr<Prism::Quic::Server>
+    [[nodiscard]] auto QuicConnectionLifecycle::NativeServer() const -> std::shared_ptr<Prism::Quic::Server>
     {
         return Server_;
     }
 
     [[nodiscard]] auto QuicConnectionLifecycle::Options() -> Prism::Quic::ServerOptions
     {
+        const auto NativeExecutor = ProtocolExecutor();
         Prism::Quic::ServerOptions Value;
-        Value.Executor = Listener_.Executor;
+        Value.Executor = NativeExecutor;
+        Value.ProtocolExecutor = NativeExecutor;
         Value.Socket = Listener_.Socket;
+        if (Listener_.Socket)
+        {
+            boost::system::error_code Error;
+            Value.LocalEndpoint = Listener_.Socket->local_endpoint(Error);
+            if (Error || Value.LocalEndpoint.port() == 0U)
+                Value.LocalEndpoint = {};
+        }
         Value.TlsContext = Listener_.Tls;
         Value.Sender = Listener_.Sender;
         Value.Generation = Generation_;
@@ -223,6 +365,14 @@ namespace Prism::Protocols
                 Owner->RequestCloseFromNativeNotification();
             }
         };
+        Value.OnPeerChange =
+            [Weak = weak_from_this()](const boost::asio::ip::udp::endpoint& Current,
+                const boost::asio::ip::udp::endpoint& Candidate) -> std::expected<void, Prism::Fault::Failure>
+        {
+            if (auto Owner = Weak.lock())
+                return Owner->InvokePeerChange(Current, Candidate);
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        };
         return Value;
     }
 
@@ -231,10 +381,20 @@ namespace Prism::Protocols
         Server_ = std::make_shared<Prism::Quic::Server>(std::move(Value));
     }
 
-    [[nodiscard]] auto QuicConnectionLifecycle::Executor() const
-        -> boost::asio::any_io_executor
+    [[nodiscard]] auto QuicConnectionLifecycle::Executor() const -> boost::asio::any_io_executor
     {
         return Reclaimer_->Executor();
+    }
+
+    [[nodiscard]] auto QuicConnectionLifecycle::BindingClosed() const noexcept -> bool
+    {
+        const auto State = Lifetime_.lock();
+        return !State || State->Closed();
+    }
+
+    [[nodiscard]] auto QuicConnectionLifecycle::ProtocolExecutor() const -> boost::asio::any_io_executor
+    {
+        return Listener_.ProtocolExecutor ? Listener_.ProtocolExecutor : Listener_.Executor;
     }
 
     [[nodiscard]] auto QuicConnectionLifecycle::SourceIp() const -> std::string
@@ -248,9 +408,10 @@ namespace Prism::Protocols
         return Metadata_;
     }
 
-    auto QuicConnectionLifecycle::RecordProtocolFailure(
-        Prism::Fault::Failure Reason) noexcept -> void
+    auto QuicConnectionLifecycle::RecordProtocolFailure(Prism::Fault::Failure Reason) noexcept -> void
     {
+        if (IsCloseSubmissionInProgress(Reason))
+            return;
         RecordFailure(Reason);
     }
 
@@ -266,6 +427,10 @@ namespace Prism::Protocols
         {
             return;
         }
+        if (IsCloseSubmissionInProgress(Result.error()))
+        {
+            return;
+        }
         if (CloseRequest_.load(std::memory_order_acquire) == CloseRequestState::Failed)
         {
             return;
@@ -273,6 +438,41 @@ namespace Prism::Protocols
         if (auto State = Lifetime_.lock())
         {
             State->RetainRejectedCloseRequest(Result.error());
+        }
+    }
+
+    [[nodiscard]] auto QuicConnectionLifecycle::InvokePeerChange(
+        const boost::asio::ip::udp::endpoint& Current, const boost::asio::ip::udp::endpoint& Candidate)
+        -> std::expected<void, Prism::Fault::Failure>
+    {
+        if (CloseRequest_.load(std::memory_order_acquire) != CloseRequestState::Open)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        const auto Handler = PeerChangeHandler_.load(std::memory_order_acquire);
+        if (!Handler)
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported});
+        try
+        {
+            return (*Handler)(Current, Candidate);
+        }
+        catch (const Prism::Fault::Failure& Failure)
+        {
+            return std::unexpected(Failure);
+        }
+        catch (const boost::system::system_error& Error)
+        {
+            return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
+        }
+        catch (const std::system_error& Error)
+        {
+            return std::unexpected(Prism::Fault::FromNative(Error.code()));
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        }
+        catch (...)
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::GenericError});
         }
     }
 
@@ -285,6 +485,7 @@ namespace Prism::Protocols
         (void)Failure_.TrySet(Reason);
         const auto First = Failure_.Load();
         Barrier_.Block();
+        NotifyCloseWaiters();
         if (auto State = Lifetime_.lock())
         {
             State->Failed(First);
@@ -303,11 +504,9 @@ namespace Prism::Protocols
     auto QuicConnectionLifecycle::StartFinalizer() -> void
     {
         auto State = CloseRequest_.load(std::memory_order_acquire);
-        while (State == CloseRequestState::Submitting ||
-            State == CloseRequestState::Queued)
+        while (State == CloseRequestState::Submitting || State == CloseRequestState::Queued)
         {
-            if (CloseRequest_.compare_exchange_weak(
-                    State, CloseRequestState::Finalizing,
+            if (CloseRequest_.compare_exchange_weak(State, CloseRequestState::Finalizing,
                     std::memory_order_acq_rel, std::memory_order_acquire))
             {
                 break;
@@ -317,6 +516,9 @@ namespace Prism::Protocols
         {
             return;
         }
+        CloseRequest_.notify_all();
+        PeerChangeHandler_.store({}, std::memory_order_release);
+        NotifyCloseWaiters();
         try
         {
             CloseProtocol();
@@ -339,20 +541,21 @@ namespace Prism::Protocols
         auto Self = shared_from_this();
         try
         {
-            auto FinalizationCompletion = [Self](
-                std::exception_ptr Error,
-                std::expected<void, Prism::Fault::Failure> Result)
+            auto FinalizationCompletion =
+                [Self](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
             {
-                if (Error) Self->PublishFatal(std::move(Error));
-                else Self->Complete(std::move(Result));
+                if (Error)
+                    Self->PublishFatal(std::move(Error));
+                else
+                    Self->Complete(std::move(Result));
             };
-            boost::asio::co_spawn(Executor(), Self->Finalize(),
-                std::move(FinalizationCompletion));
+            boost::asio::co_spawn(Executor(), Self->Finalize(), std::move(FinalizationCompletion));
         }
         catch (...)
         {
             PublishFatal(std::current_exception());
             CloseRequest_.store(CloseRequestState::Failed, std::memory_order_release);
+            CloseRequest_.notify_all();
         }
     }
 
@@ -387,24 +590,28 @@ namespace Prism::Protocols
         {
             const auto Retired = co_await Prism::Foundation::RetireTraffic(Traffic_,
                 Prism::Foundation::TrafficRetirement{
-                    Prism::Foundation::SessionTrafficOwner{
-                        Identity.WorkerId, Identity.SessionId}});
-            (void)Retired;
+                    Prism::Foundation::SessionTrafficOwner{Identity.WorkerId, Identity.SessionId}});
+            if (!Retired && FirstFailure)
+            {
+                FirstFailure = std::unexpected(Retired.error());
+            }
+        }
+        if (!FirstFailure)
+        {
+            co_return std::unexpected(FirstFailure.error());
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto QuicConnectionLifecycle::Complete(
-        std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
+    auto QuicConnectionLifecycle::Complete(std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
     {
         if (!Result)
         {
             RecordFailure(Result.error());
             CloseRequest_.store(CloseRequestState::Failed, std::memory_order_release);
+            CloseRequest_.notify_all();
             return;
         }
-        Server_.reset();
-        Listener_ = {};
         try
         {
             if (Observer_)
@@ -414,9 +621,19 @@ namespace Prism::Protocols
         }
         catch (...)
         {
+            const auto ObserverFailure = CurrentFailure();
+            Observer_ = {};
+            RecordFailure(ObserverFailure);
+            CloseRequest_.store(CloseRequestState::Failed, std::memory_order_release);
+            CloseRequest_.notify_all();
+            NotifyCloseWaiters();
+            return;
         }
         Observer_ = {};
+        Listener_ = {};
         CloseRequest_.store(CloseRequestState::Completed, std::memory_order_release);
+        CloseRequest_.notify_all();
+        NotifyCloseWaiters();
         if (auto State = Lifetime_.lock())
         {
             State->Finished(this);

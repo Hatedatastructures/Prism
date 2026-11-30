@@ -29,6 +29,46 @@ test('概览折叠判定依据时仍显示接入异常和不可恢复的事件�
     await expect(Status.getByRole('status')).toBeVisible();
 });
 
+test('概览首屏呈现主趋势，展开判定依据尊重减少动态效果', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/?source=demo');
+    const Status = page.getByRole('region', { name: '运行状态与数据质量' });
+    await expect(Status.getByRole('status')).toContainText('不可恢复范围：612–615');
+    const Chart = page.getByRole('group', { name: /^历史流量速率趋势/ });
+    await expect(Chart).toBeVisible();
+    const Viewport = page.viewportSize()!;
+    const Plot = (await Chart.boundingBox())!;
+    const VisiblePlotHeight = Viewport.width >= 1440 ? Plot.height : Plot.height / 2;
+    expect(Plot.y + VisiblePlotHeight).toBeLessThanOrEqual(Viewport.height);
+    const Evidence = Status.locator('details');
+    await Evidence.locator('summary').press('Enter');
+    await expect(Evidence).toHaveAttribute('open', '');
+    await expect(Evidence.getByText('实例身份', { exact: true })).toBeVisible();
+    const Animation = await Evidence.locator('.overview-status-evidence-body').evaluate(Element => getComputedStyle(Element).animationName);
+    expect(Animation).toBe('none');
+});
+
+test('流量图例支持键盘切换高亮并保留两条曲线', async ({ page }) => {
+    await page.goto('/?source=demo');
+    const Legend = page.getByRole('group', { name: '图例', exact: true });
+    const Down = Legend.getByRole('button', { name: '高亮下行曲线', exact: true });
+    const Up = Legend.getByRole('button', { name: '高亮上行曲线', exact: true });
+    const Plot = page.getByRole('group', { name: /^历史流量速率趋势/ });
+    await expect(Down).toBeEnabled();
+    await expect(Plot).toBeVisible();
+    await Down.press('Enter');
+    await expect(Down).toHaveAttribute('aria-pressed', 'true');
+    await expect(Plot.locator('.is-focused path[stroke]').first()).toBeVisible();
+    await expect(Plot.locator('.is-dimmed path[stroke]').first()).toBeVisible();
+    await Up.press('Space');
+    await expect(Down).toHaveAttribute('aria-pressed', 'false');
+    await expect(Up).toHaveAttribute('aria-pressed', 'true');
+    await expect(Plot.locator('.is-focused path[stroke-dasharray]').first()).toBeVisible();
+    await Up.press('Enter');
+    await expect(Up).toHaveAttribute('aria-pressed', 'false');
+    await expect(Plot.locator('.is-focused')).toHaveCount(0);
+});
+
 test('首页资源预览最多三条并保留载入范围和 Worker 复合身份', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');
     const Names = ['监听端口', 'Worker 调度', '账户使用', '协议使用'];

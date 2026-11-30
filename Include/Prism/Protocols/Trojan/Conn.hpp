@@ -382,6 +382,30 @@ namespace Prism::Trojan
         }
 
     private:
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override
+        {
+            return Buffer.empty() || Used_ == 0 ? 0 : TakePending(Buffer).Bytes;
+        }
+
+        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override
+        {
+            if (!Handshaken_ || Request_.Cmd != Command::Connect) return {};
+            return NextLayer_;
+        }
+
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
+        {
+            return TransferReadState{std::as_bytes(std::span(Buf_.data(), Used_)),
+                ReadTerminal_.value_or(Prism::Fault::Failure{}), TransferTerminalDelivery::WithLastPrefix};
+        }
+
+        auto CommitTransferRead() noexcept -> void override
+        {
+            Buf_.clear();
+            Used_ = 0;
+            ReadTerminal_.reset();
+        }
+
         /** @brief 预读缓冲优先的真实部分读；内部精确读与协议前门共用同一实现。 */
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
         {
@@ -496,9 +520,9 @@ namespace Prism::Trojan
                     Result.Failure = {Prism::Fault::Code::IoError};
                     co_return Result;
                 }
-                std::array<std::uint8_t, 512> Chunk{};
+                std::array<std::uint8_t, 512> Chunk;
                 const auto Part = co_await NextLayer_->ReadSome(
-                    std::span<std::byte>(reinterpret_cast<std::byte *>(Chunk.data()), Chunk.size()));
+                    std::span<std::byte>(reinterpret_cast<std::byte*>(Chunk.data()), Chunk.size()));
                 if (Part.Bytes > Chunk.size())
                 {
                     ReadTerminal_ = Prism::Fault::Failure{

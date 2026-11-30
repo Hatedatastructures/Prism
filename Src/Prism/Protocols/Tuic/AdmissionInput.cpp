@@ -2,12 +2,11 @@
  * @file AdmissionInput.cpp
  * @brief TUIC admission 输入预约与事件分发实现。
  */
-#include <Prism/Protocols/Tuic/Admission.hpp>
-#include <Prism/Protocols/Tuic/Detail/Admission.hpp>
-
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
 #include <Prism/Protocols/Quic/StreamAdapter.hpp>
+#include <Prism/Protocols/Tuic/Admission.hpp>
+#include <Prism/Protocols/Tuic/Detail/Admission.hpp>
 
 #include <boost/asio/post.hpp>
 
@@ -25,20 +24,19 @@
 
 namespace Prism::Tuic
 {
-    ConnectionAdmission::InputReservation::InputReservation(
-        Prism::Lifecycle::DrainBarrier &Barrier,
-        std::atomic<std::size_t> *Count)
+    ConnectionAdmission::InputReservation::InputReservation(Prism::Lifecycle::DrainBarrier& Barrier,
+        std::atomic<std::size_t>* Count)
         : Barrier_(std::in_place, Barrier), Count_(Count)
     {
     }
 
-    ConnectionAdmission::InputReservation::InputReservation(InputReservation &&Other) noexcept
+    ConnectionAdmission::InputReservation::InputReservation(InputReservation&& Other) noexcept
         : Barrier_(std::move(Other.Barrier_)), Count_(std::exchange(Other.Count_, nullptr))
     {
     }
 
-    auto ConnectionAdmission::InputReservation::operator=(InputReservation &&Other) noexcept
-        -> InputReservation &
+    auto ConnectionAdmission::InputReservation::operator=(InputReservation&& Other) noexcept
+        -> InputReservation&
     {
         if (this != &Other)
         {
@@ -68,16 +66,15 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::ReserveInput() noexcept
-        -> std::optional<InputReservation>
+    auto ConnectionAdmission::ReserveInput() noexcept -> std::optional<InputReservation>
     {
         auto Count = PendingInputCount_.load(std::memory_order_acquire);
         while (Count < MaxPendingInputs)
         {
-            if (PendingInputCount_.compare_exchange_weak(
-                    Count, Count + 1U, std::memory_order_acq_rel))
+            if (PendingInputCount_.compare_exchange_weak(Count, Count + 1U, std::memory_order_acq_rel))
             {
-                if (Inputs_.Enter()) return InputReservation{Inputs_, &PendingInputCount_};
+                if (Inputs_.Enter())
+                    return InputReservation{Inputs_, &PendingInputCount_};
                 PendingInputCount_.fetch_sub(1U, std::memory_order_acq_rel);
                 return std::nullopt;
             }
@@ -87,8 +84,7 @@ namespace Prism::Tuic
         return std::nullopt;
     }
 
-    auto ConnectionAdmission::DispatchInput(InputEvent Event)
-        -> std::expected<void, Prism::Fault::Failure>
+    auto ConnectionAdmission::DispatchInput(InputEvent Event) -> std::expected<void, Prism::Fault::Failure>
     {
         const auto ExistingFailure = Failure_.Load();
         if (ExistingFailure.Failed() && Event.Kind != InputKind::Close &&
@@ -96,11 +92,12 @@ namespace Prism::Tuic
             return std::unexpected(ExistingFailure);
         if (Event.Kind == InputKind::Close || Event.Kind == InputKind::NativeClosed)
         {
-            if (Event.Kind == InputKind::Close &&
-                CloseQueued_.exchange(true, std::memory_order_acq_rel)) return {};
+            if (Event.Kind == InputKind::Close && CloseQueued_.exchange(true, std::memory_order_acq_rel))
+                return {};
             if (!Inputs_.Enter())
             {
-                if (Inputs_.IsSealed()) return {};
+                if (Inputs_.IsSealed())
+                    return {};
                 auto Failure = Failure_.Load();
                 if (!Failure.Failed())
                 {
@@ -122,7 +119,8 @@ namespace Prism::Tuic
                 if (!Failure.Failed())
                 {
                     auto Code = Prism::Fault::Code::ResourceUnavailable;
-                    if (Inputs_.IsSealed()) Code = Prism::Fault::Code::Canceled;
+                    if (Inputs_.IsSealed())
+                        Code = Prism::Fault::Code::Canceled;
                     Failure = {Code};
                     RecordFailure(Failure);
                     Inputs_.Block();
@@ -139,10 +137,9 @@ namespace Prism::Tuic
             Storage_->Retain(Delivery);
             return Delivery->SubmitInitial();
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
-            const Prism::Fault::Failure Failure{
-                Prism::Fault::Code::ResourceUnavailable,
+            const Prism::Fault::Failure Failure{Prism::Fault::Code::ResourceUnavailable,
                 std::make_error_code(std::errc::not_enough_memory)};
             RecordFailure(Failure);
             StoreFailedInput(std::move(Event));
@@ -158,11 +155,11 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::OnUnidirectional(
-        Prism::Quic::SharedStreamProvider AuthStream)
+    auto ConnectionAdmission::OnUnidirectional(Prism::Quic::SharedStreamProvider AuthStream)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (!AuthStream) return {};
+        if (!AuthStream)
+            return {};
         InputEvent Event;
         Event.Kind = InputKind::Authentication;
         Event.StreamProvider = std::move(AuthStream);
@@ -173,38 +170,43 @@ namespace Prism::Tuic
         -> std::expected<void, Prism::Fault::Failure>
     {
         const auto ExistingFailure = Failure_.Load();
-        if (ExistingFailure.Failed()) return std::unexpected(ExistingFailure);
-        if (ExporterQueued_.exchange(true, std::memory_order_acq_rel)) return {};
+        if (ExistingFailure.Failed())
+            return std::unexpected(ExistingFailure);
+        if (ExporterQueued_.exchange(true, std::memory_order_acq_rel))
+            return {};
         InputEvent Event;
         Event.Kind = InputKind::Exporter;
         Event.Exporter = std::move(Exporter);
         return DispatchInput(std::move(Event));
     }
 
-    auto ConnectionAdmission::OnBidirectional(
-        Prism::Quic::SharedStreamProvider Stream)
+    auto ConnectionAdmission::OnBidirectional(Prism::Quic::SharedStreamProvider Stream)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (!Stream) return {};
+        if (!Stream)
+            return {};
         InputEvent Event;
         Event.Kind = InputKind::Stream;
         Event.StreamProvider = std::move(Stream);
         return DispatchInput(std::move(Event));
     }
 
-    auto ConnectionAdmission::OnDatagram(
-        Prism::Quic::SharedDatagramProvider Provider)
+    auto ConnectionAdmission::OnDatagram(Prism::Quic::SharedDatagramProvider Provider)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (!Provider) return {};
+        if (!Provider)
+            return {};
         const auto ExistingFailure = Failure_.Load();
-        if (ExistingFailure.Failed()) return std::unexpected(ExistingFailure);
+        if (ExistingFailure.Failed())
+            return std::unexpected(ExistingFailure);
         auto Existing = DatagramInput_.load(std::memory_order_acquire);
-        if (Existing == Provider) return {};
-        if (Existing || !DatagramInput_.compare_exchange_strong(
-                Existing, Provider, std::memory_order_acq_rel))
+        if (Existing == Provider)
+            return {};
+        if (Existing ||
+            !DatagramInput_.compare_exchange_strong(Existing, Provider, std::memory_order_acq_rel))
         {
-            if (Existing == Provider) return {};
+            if (Existing == Provider)
+                return {};
             const Prism::Fault::Failure Failure{Prism::Fault::Code::ResourceUnavailable};
             RecordFailure(Failure);
             Inputs_.Block();
@@ -229,16 +231,18 @@ namespace Prism::Tuic
         auto Self = shared_from_this();
         try
         {
-            Net::post(Executor_, [Self]
-            {
-                if (Self->OwnerCloseFailure_) Self->RetryOwnerClose_ = true;
-                const auto Retried = Self->RetryRejectedInputDeliveries();
-                if (!Retried && !Self->Inputs_.IsBlocked() &&
-                    Retried.error().Code != Prism::Fault::Code::Blocked)
-                    Self->RecordFailure(Retried.error());
-                Self->CloseOnExecutor();
-                Self->MaybeFinishClose();
-            });
+            Net::post(Executor_,
+                [Self]
+                {
+                    if (Self->OwnerCloseFailure_)
+                        Self->RetryOwnerClose_ = true;
+                    const auto Retried = Self->RetryRejectedInputDeliveries();
+                    if (!Retried && !Self->Inputs_.IsBlocked() &&
+                        !IsRetryableLifecycleFailure(Retried.error()))
+                        Self->RecordFailure(Retried.error());
+                    Self->CloseOnExecutor();
+                    Self->MaybeFinishClose();
+                });
         }
         catch (...)
         {
@@ -255,13 +259,15 @@ namespace Prism::Tuic
 
     auto ConnectionAdmission::RecordFailure(Prism::Fault::Failure Failure) noexcept -> void
     {
-        if (Failure.Succeeded()) Failure = {Prism::Fault::Code::Blocked};
+        if (Failure.Succeeded())
+            Failure = {Prism::Fault::Code::Blocked};
         if (Failure_.TrySet(Failure))
         {
             if (Executor_.running_in_this_thread())
             {
                 const auto CloseResult = RequestOwnerClose();
-                if (!CloseResult) return;
+                if (!CloseResult)
+                    return;
             }
             else
             {
@@ -270,13 +276,14 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::RequestOwnerClose() noexcept
-        -> std::expected<void, Prism::Fault::Failure>
+    auto ConnectionAdmission::RequestOwnerClose() noexcept -> std::expected<void, Prism::Fault::Failure>
     {
-        if (CloseOwnerAccepted_) return {};
+        if (CloseOwnerAccepted_)
+            return {};
         if (OwnerCloseFailure_)
         {
-            if (!RetryOwnerClose_) return std::unexpected(*OwnerCloseFailure_);
+            if (!RetryOwnerClose_)
+                return std::unexpected(*OwnerCloseFailure_);
             RetryOwnerClose_ = false;
         }
         if (!Options_.CloseOwner)
@@ -290,7 +297,8 @@ namespace Prism::Tuic
             const auto Result = Options_.CloseOwner();
             if (!Result)
             {
-                if (!OwnerCloseFailure_) OwnerCloseFailure_ = Result.error();
+                if (!OwnerCloseFailure_)
+                    OwnerCloseFailure_ = Result.error();
                 return std::unexpected(*OwnerCloseFailure_);
             }
             CloseOwnerAccepted_ = true;
@@ -299,9 +307,11 @@ namespace Prism::Tuic
         }
         catch (...)
         {
-            if (Fatal_) Fatal_->Publish(std::current_exception());
+            if (Fatal_)
+                Fatal_->Publish(std::current_exception());
             const Prism::Fault::Failure Failure{Prism::Fault::Code::Blocked};
-            if (!OwnerCloseFailure_) OwnerCloseFailure_ = Failure;
+            if (!OwnerCloseFailure_)
+                OwnerCloseFailure_ = Failure;
             return std::unexpected(*OwnerCloseFailure_);
         }
     }
@@ -314,8 +324,8 @@ namespace Prism::Tuic
         if (Index >= FailedInputCapacity_)
         {
             Event = {};
-            RecordFailure({Prism::Fault::Code::ResourceUnavailable,
-                std::make_error_code(std::errc::no_buffer_space)});
+            RecordFailure(
+                {Prism::Fault::Code::ResourceUnavailable, std::make_error_code(std::errc::no_buffer_space)});
             return;
         }
         FailedInputs_[Index] = std::move(Event);
@@ -329,19 +339,20 @@ namespace Prism::Tuic
 
     auto ConnectionAdmission::RecordFatal(std::exception_ptr Error) noexcept -> void
     {
-        if (Fatal_) Fatal_->Publish(std::move(Error));
+        if (Fatal_)
+            Fatal_->Publish(std::move(Error));
         RecordFailure({Prism::Fault::Code::Blocked});
         Inputs_.Block();
         Children_.Block();
     }
 
-    auto ConnectionAdmission::RetainFailedCarrier(
-        Prism::SharedTransmission Carrier) noexcept -> void
+    auto ConnectionAdmission::RetainFailedCarrier(Prism::SharedTransmission Carrier) noexcept -> void
     {
-        if (!Carrier) return;
+        if (!Carrier)
+            return;
         InputEvent Event;
         Event.Carrier = std::move(Carrier);
         RetainFailedInput(std::move(Event));
     }
 
-}
+} // namespace Prism::Tuic

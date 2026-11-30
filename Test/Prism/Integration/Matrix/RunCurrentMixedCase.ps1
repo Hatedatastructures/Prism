@@ -11,26 +11,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'MihomoTestSupport.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\InvokeInterop.ps1') -LibraryOnly
 
 if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
     throw 'Mihomo interop runners require PowerShell 7.4 or newer'
 }
-
-$ExcludedPortLines = [System.Collections.Generic.List[string]]::new()
-foreach ($AddressFamily in @('ipv4', 'ipv6')) {
-    foreach ($Transport in @('tcp', 'udp')) {
-        try {
-            $NetshOutput = @(& netsh.exe interface $AddressFamily `
-                    show excludedportrange "protocol=$Transport" 2>$null)
-            if ($LASTEXITCODE -eq 0) {
-                $ExcludedPortLines.AddRange([string[]]$NetshOutput)
-            }
-        }
-        catch {
-        }
-    }
-}
-$ExcludedPortRanges = @(ConvertFrom-MihomoExcludedPortRanges $ExcludedPortLines.ToArray())
 
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
@@ -45,47 +30,20 @@ function Get-MihomoPrismLogText {
 }
 
 function Get-FreePort {
-    for ($Attempt = 0; $Attempt -lt 64; $Attempt++) {
-        $Port = Get-Random -Minimum 20000 -Maximum 49001
-        if (@($ExcludedPortRanges | Where-Object {
-                    $Port -ge $_.Start -and $Port -le $_.End
-                }).Count -gt 0) {
-            continue
-        }
-        $Listener = $null
-        $Udp = $null
-        try {
-            $Listener = [System.Net.Sockets.TcpListener]::new(
-                [System.Net.IPAddress]::Loopback, $Port)
-            $Listener.Start()
-            $Udp = [System.Net.Sockets.UdpClient]::new(
-                [System.Net.IPAddress]::Loopback, $Port)
-            return $Port
-        }
-        catch {
-            if ($Attempt -eq 63) {
-                throw
-            }
-        }
-        finally {
-            if ($null -ne $Udp) {
-                $Udp.Dispose()
-            }
-            if ($null -ne $Listener) {
-                $Listener.Stop()
-            }
-        }
-    }
-    throw 'Unable to reserve a loopback TCP/UDP port'
+    return Get-FreeInteropPort
 }
 
 function Get-UniqueFreePort {
     param([int[]]$AvoidPorts = @())
 
-    do {
+    for ($Attempt = 0; $Attempt -lt 2048; $Attempt++) {
         $Port = Get-FreePort
-    } while ($Port -in $AvoidPorts)
-    return $Port
+        if ($Port -notin $AvoidPorts) {
+            return $Port
+        }
+        Release-InteropPortLease -Port $Port
+    }
+    throw 'Unable to reserve a distinct leased loopback TCP/UDP port'
 }
 
 function Get-Sha256 {
@@ -543,6 +501,18 @@ finally {
         if (-not (Stop-MihomoOwnedProcess $OwnedProcess)) {
             $CleanupFailures.Add("Owned process did not exit: PID $($OwnedProcess.Id)")
         }
+    }
+    $LeasedPorts = @($script:InteropPortLeases.Keys)
+    if ($LeasedPorts.Count -gt 0) {
+        try {
+            Complete-InteropPortCleanup -Ports $LeasedPorts -TimeoutSeconds 10
+        }
+        catch {
+            $CleanupFailures.Add("Port release verification failed: $($_.Exception.Message)")
+        }
+    }
+    else {
+        Release-InteropPortLeases
     }
     Start-Sleep -Milliseconds 500
     foreach ($Case in $Cases) {

@@ -1,5 +1,59 @@
 # Prism Web 设计审查记录
 
+## 2026-11-21 暖白石墨工作台
+
+用户反馈前一版视觉风格不合预期，随后选定暖白石墨与少量靛蓝。新版在整个应用使用这套色阶。侧栏和外框统一压低对比度，主工作面以细分隔和更明确的字重组织。账户、用户组、操作中心以及配置的摘要使用平面排版，目录、表格和编辑器占据主要空间。
+
+- Linear 的改版展示了降低导航视觉重量及减少边框的做法。Prism 对应调整了内嵌工作面、侧栏和工具栏。 [Linear 官方设计文章](https://linear.app/now/behind-the-latest-design-refresh)
+- Vercel 的可观测面板将读数与图表紧邻。Prism 将四项读数、图例和主流量曲线放在同一工作面，高亮图例时两条有效曲线仍可比较。 [Vercel Observability](https://vercel.com/docs/observability)
+- Grafana 的改版展示了面板分组与主次。Prism 将接入核验、观测缺口和资源采样放在右侧，窄屏将核验区放在主图上方。 [Grafana 官方设计文章](https://grafana.com/blog/an-early-look-at-the-grafana-ui-refresh-building-a-clearer-more-consistent-user-experience/)
+
+### 验收
+
+- 类型检查通过，单元测试 114/114，其中色板 6/6。选中色阶上绿色状态的对比度在初检后修正，现有门槛保留。
+- Edge 的 1440×900 和 390×844 全量共 330 通过、0 失败、0 不稳定。两项原有手机专属用例在桌面跳过，在手机通过。全量包含 58 次自动无障碍扫描，0 自动违规。32 次含待判定项。色板、真实截图、表格滚动、页签和 Radix 焦点测试分别补充复核。 [全量结果与待判定项](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Regression.json)
+- 全量后收紧了缺测方向的图例状态，缩短了 1280px 下的 TCP 会话标签。最终源码在 390、768、1280、1440、1920、2265px 定向复验 54/54，通过浅深色首页、11 路由渲染与字号、首屏布局、账户详情和图例缺测。历史样本缺失的方向禁用高亮，已有数据继续显示。
+- 实图中，1440px 主图绘图区高约 331px，底部在 704px。390×844 主图底部约 827px。1280px 的四项读数标签保持对齐。三个取样视口均无整页横向溢出。 [1440px](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Overview.png) · [1280px](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Overview-1280.png) · [390px](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Overview-Mobile.png)
+- 已安装依赖与锁文件一致，审计为 0 高危、0 严重、4 中危通告。
+
+验证使用本地 Vite、演示和受控 API。生产 Web 资源构建、真实实例联调及生产性能待验证。
+
+### 产物与清理
+
+- 最终报告为 `Web/DESIGN_REVIEW.md`。
+- 本轮 8 个证据文件共约 2.46 MiB，与前版对照保存在同一个证据目录。除上述实图和浏览器结果外，还保留了不同工作状态的截图。 [深色](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Overview-Dark.png) · [曲线高亮](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Overview-Focus.png) · [账户](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Accounts.png) · [配置](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/WarmWorkspace/Configuration.png)
+- 本轮 Vite PID 50152 已退出，专用端口已关闭。临时运行目录、公开参考图截图及浏览器原始跟踪已清理。临时产物残留为无。
+
+## 2026-11-21 控制台样式修复与视觉调整
+
+基线为 `df06b61c` 上的当前工作树。改前截图确认 `OverviewWorkspace.css`、`AccessWorkspace.css` 和 `ConfigurationWorkspace.css` 缺少应用入口引用，桌面概览、账户和配置的内容退化为单列。三份样式已重新接入，`PrismWeb` 的构建依赖也登记了当前主题导入的五份本地样式。 [改前桌面首页](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/before-overview-1440.png)
+
+- 首页将异常、观测缺口和核对入口合并到紧凑的状态区。即时读数共用一条工作面，流量图占主要宽度，资源采样和连接活动各自保留统计口径。上下行用文字、实线和虚线区分。 [Carbon 的仪表板布局指南](https://v10.carbondesignsystem.com/data-visualization/dashboards/)
+- 全站统一标题、导航分组和当前页面定位。账户、用户组和操作中心衔接目录与所选对象，配置工作区显示编辑、校验和应用流程。320px 的账户关联表由表格容器独立滚动，提示和焦点随实际溢出呈现。
+- 状态展开淡入 180ms，箭头和交互反馈使用短过渡。系统选择减少动态效果时，展开直接呈现。现有刷新反馈和历史图键盘读数保留，实时采样直接更新。 [W3C 的减少动态效果技术](https://www.w3.org/WAI/WCAG22/Techniques/css/C39)
+
+### 验收
+
+| 检查 | 结果 |
+| --- | --- |
+| 类型、单元、Palette | 类型检查通过。单元 114/114，其中 Palette 6/6 |
+| Edge 桌面与手机全量 | `edge-1440` 和 `edge-390` 共 328 通过、0 失败、0 不稳定。两项手机专属用例按原规则在桌面跳过，在手机通过 |
+| 其他宽度 | 768、1280、1920、2265px 定向检查 16/16，覆盖 11 路由、首屏、读数和账户详情。全量包含 767/768、1023/1024、1279/1280 断点 |
+| 实际页面几何 | 390×844 首页主图绘图区底部约 843px。1440×900 账户首条关联连接行底部约 884px。320px 账户表格容器宽 254px，可滚动内容宽 760px |
+| 无障碍 | 全量包含 58 次 axe 扫描，0 自动违规。32 次有工具待判定项，记录了 SVG 坐标、滚动阴影、局部遮挡和 Radix 焦点守卫。复核使用色板对比度、截图、表格滚动、页签滚动和键盘焦点检查 |
+| 依赖 | `npm ls --depth=0` 通过。审计报告 0 高危、0 严重、4 中危通告，依赖文件无差异 |
+
+排查轮为 316 通过、12 失败、2 跳过。失败包括账户和用户组描述列表语义、账户首屏高度、过期控件或文案定位、一次草稿差异检查和两处表格滚动。修复后，三浏览器并发运行出现一次 Windows `ERR_NO_BUFFER_SPACE` 和一次键盘滚动后阴影检查提前执行。用户组用例单独重复通过，表格测试等待原生 `scrollend` 后保留原有断言。最终全量使用两个 Playwright worker。 [Chrome 的 scrollend 说明](https://developer.chrome.com/blog/scrollend-a-new-javascript-event)
+
+验证环境为本地 Vite、演示数据和受控 API 模拟。生产资源构建、真实实例联调及生产性能待验证。
+
+### 产物与清理
+
+- 最终报告为 `Web/DESIGN_REVIEW.md`。
+- 保留 9 个文件，约 2.37 MiB。 [桌面首页](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Overview.png) · [手机首页](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Overview-Mobile.png) · [深色首页](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Overview-Dark.png) · [账户](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Accounts.png) · [配置](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Configuration.png) · [操作中心](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Operations.png) · [320px 表格](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Account-Table-320.png) · [浏览器结果与 axe 待判定项](../build/WebDesign-20261121-182638-6d477a92424c46e1b49c3eb696faf67c/Browser-Checks.json)
+- 临时 Vite PID 34780 已退出，专用端口已关闭。本轮清理了 57 个临时目标，包括浏览器原始跟踪、缓存和重复截图。保留结果记录用例状态及 axe 待判定项。
+- 临时产物残留为无。
+
 ## 2026-11-01 全站视觉与布局重设计
 
 本轮按照用户批准的浅灰白画布与蓝色强调方案修改全部 11 个路由。当前设计以 [DESIGN.md](DESIGN.md) 为准；本节之后的 2026-10 记录仅保留历史依据，其中的旧配色、导航尺寸、首页页签和验收数字不代表当前实现。

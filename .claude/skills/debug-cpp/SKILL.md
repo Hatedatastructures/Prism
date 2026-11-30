@@ -3,33 +3,10 @@ name: debug-cpp
 description: 排查 Prism C++ 崩溃、协程挂死、协议交互错误、连接关闭异常或性能抖动时使用。
 ---
 
-# C++ 运行时诊断
+# C++ 运行时诊断（Claude Code 适配层）
 
-## 诊断流程
+规范正文在 `.agents/skills/debug-cpp/SKILL.md`。**执行前先读取该文件**，按其中的范围、步骤、边界和验证要求执行；本文件不复制规则正文，避免两处漂移。
 
-1. 记录可复现步骤、平台、构建类型、配置摘要和精确错误。
-2. 先读取相关调用链和最近变更，再用日志、测试和最小复现验证假设。
-3. 将问题分类为协议解析、异步调度、生命周期、并发、内存、网络或配置。
-4. 在最近的边界处加入最小观测，不用大量日志改变时序或泄露凭据。
-5. 修复根因后补回归测试，检查相邻错误路径和关闭顺序。
+Codex 及其它读取 `.agents/skills` 的代理直接加载权威副本。Claude Code 当前只从 `.claude/skills` 发现技能，因此保留本壳作为入口。
 
-## Prism 入口
-
-- 运行日志通常位于 `logs/forward.log` 和 `logs/prism.log`，先以源码实际输出格式为准。
-- 连接链路从 runtime/session 进入 protocol handler，再进入 outbound 和 tunnel。
-- 协程问题优先检查 executor、co_spawn completion handler、取消和 `co_await` 后引用。
-
-## 禁止做法
-
-- 不用无限重试、忙等待或扩大 timeout 掩盖问题。
-- 不用同步 I/O、互斥锁或 `run_for()` 作为诊断性修复。
-- 不打印密码、UUID、PSK、私钥、完整 token 或原始认证数据。
-- 不按名称强杀系统进程；只清理本次会话启动且已确认不再需要的 PID。
-
-## 验证
-
-优先运行能复现问题的单个测试，再运行相邻模块测试。需要启动 server/client 时记录 PID，任务完成立即按 PID 清理。最终报告区分已证实原因、排除项、修复和未验证风险。
-
-## 相关 Skill
-
-协程生命周期见 `async-audit`，错误链见 `error-leak-audit`，日志解析见 `parse-proxylog`。
+相关仓库规范见 `Docs/Prism/CodingStyle.md` 与 `Docs/Prism/Ownership.md`。

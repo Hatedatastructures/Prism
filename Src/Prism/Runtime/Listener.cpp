@@ -33,6 +33,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -41,10 +42,30 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
+#include <mstcpip.h>
+#endif
+
 namespace Prism::Runtime
 {
     namespace
     {
+        template<class SocketLike>
+        auto ConfigureLoopbackFastPath(SocketLike &Socket) noexcept -> void
+        {
+#ifdef _WIN32
+            if (std::getenv("PRISM_DISABLE_LOOPBACK_FAST_PATH"))
+                return;
+            BOOL Enabled = TRUE;
+            DWORD Returned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()),
+                SIO_LOOPBACK_FAST_PATH, &Enabled, sizeof(Enabled), nullptr, 0, &Returned,
+                nullptr, nullptr);
+#else
+            (void)Socket;
+#endif
+        }
+
         /** @brief Windows 扩大突发连接队列；其他平台继续使用系统默认上限。 */
         [[nodiscard]] constexpr auto ListenBacklog() noexcept -> int
         {
@@ -366,15 +387,11 @@ namespace Prism::Runtime
     {
     }
 
-    auto AffinityBalancer::Select(const std::string_view Key) const noexcept -> std::size_t
+    auto AffinityBalancer::Select() const noexcept -> std::size_t
     {
-        std::uint64_t Hash = 14695981039346656037ULL;
-        for (const char Character : Key)
-        {
-            Hash ^= static_cast<unsigned char>(Character);
-            Hash *= 1099511628211ULL;
-        }
-        return static_cast<std::size_t>(Hash % WorkerCount_);
+        if (WorkerCount_ <= 1U)
+            return 0U;
+        return Next_.fetch_add(1U, std::memory_order_relaxed) % WorkerCount_;
     }
 
     auto AffinityBalancer::WorkerCount() const noexcept -> std::size_t
@@ -571,7 +588,10 @@ namespace Prism::Runtime
             co_return Prism::Fault::Code::InvalidArgument;
         boost::system::error_code Error;
         State->Acceptor.open(BindEp.protocol(), Error);
+        if (!Error) ConfigureLoopbackFastPath(State->Acceptor);
+#if !defined(_WIN32)
         if (!Error) State->Acceptor.set_option(Net::ip::tcp::acceptor::reuse_address(true), Error);
+#endif
         if (!Error) State->Acceptor.bind(BindEp, Error);
         if (!Error) State->Acceptor.listen(ListenBacklog(), Error);
         if (Error)
@@ -771,7 +791,7 @@ namespace Prism::Runtime
             TaskRequest.Context.WorkerId = Request->Worker;
             TaskRequest.Context.Generation = Request->Generation();
             auto CloseAction = std::make_shared<Prism::Executor::PreparedAction>(
-                std::make_shared<Prism::Executor::ExecutorReclaimer>(Transport->Executor()),
+                Prism::Executor::ExecutorReclaimer::Create(Transport->Executor()),
                 [Transport]() -> std::expected<void, Prism::Fault::Failure>
                 {
                     const auto Canceled = Transport->Cancel();

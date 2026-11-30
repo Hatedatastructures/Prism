@@ -18,7 +18,7 @@ namespace Prism::Restls::Detail
     TransportRetirement::TransportRetirement(SharedTransmission Transport)
         : Transport_(std::move(Transport)),
           Storage_(Prism::Executor::ContextOwner::Storage(Transport_->Executor())),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Transport_->Executor()))
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Transport_->Executor()))
     {
         for (auto *Layer = Transport_.get(); Layer; Layer = Layer->NextLayer())
             Activities_.push_back(Layer->Activity());

@@ -8,14 +8,18 @@
  *          - 批量注册/移除
  */
 
-#include <gtest/gtest.h>
+#include <Prism/Runtime/Session/Registry.hpp>
 
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/use_future.hpp>
 #include <boost/system/error_code.hpp>
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <barrier>
@@ -31,25 +35,23 @@
 #include <thread>
 #include <vector>
 
-#include <Prism/Runtime/Session/Registry.hpp>
-
 namespace Prism::Runtime
 {
 
     class SessionRegistryTestAccess final
     {
     public:
-        static auto FailNextRemovalCompaction(SessionRegistry &Registry) -> void
+        static auto FailNextRemovalCompaction(SessionRegistry& Registry) -> void
         {
             Registry.State_->FailNextRemovalCompaction.store(1, std::memory_order_release);
         }
 
-        static auto FailNextMetricsHookInstallation(SessionRegistry &Registry) -> void
+        static auto FailNextMetricsHookInstallation(SessionRegistry& Registry) -> void
         {
             Registry.State_->FailNextMetricsHookInstallation.store(1, std::memory_order_release);
         }
 
-        static auto BlockDrain(SessionControl &Control) -> bool
+        static auto BlockDrain(SessionControl& Control) -> bool
         {
             const auto Binding = Control.State_->Bound.load(std::memory_order_acquire);
             if (!Binding || !Binding->Tasks)
@@ -58,6 +60,11 @@ namespace Prism::Runtime
             }
             Binding->Tasks->Block();
             return true;
+        }
+
+        static auto Compact(SessionRegistry& Registry) -> void
+        {
+            SessionRegistry::Storage::TryCompact(Registry.State_);
         }
     };
 
@@ -75,7 +82,8 @@ namespace
 
         ~SessionRegistryTestExecutor()
         {
-            if (Io.stopped()) Io.restart();
+            if (Io.stopped())
+                Io.restart();
             Io.run();
         }
     };
@@ -94,26 +102,23 @@ namespace
         return Info;
     }
 
-    auto RegisterForTest(Prism::Runtime::SessionRegistry &Registry,
-                         net::io_context &Io,
-                         Prism::Runtime::SessionInfo Info)
-        -> Prism::Runtime::SessionRegistry::Registration
+    auto RegisterForTest(Prism::Runtime::SessionRegistry& Registry, net::io_context& Io,
+        Prism::Runtime::SessionInfo Info) -> Prism::Runtime::SessionRegistry::Registration
     {
         return Registry.Register(std::move(Info),
             std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
     }
 
-    auto WaitForTimer(std::shared_ptr<net::steady_timer> Timer,
-                      std::atomic<bool> &Completed) -> net::awaitable<void>
+    auto WaitForTimer(std::shared_ptr<net::steady_timer> Timer, std::atomic<bool>& Completed)
+        -> net::awaitable<void>
     {
         boost::system::error_code Error;
         co_await Timer->async_wait(net::redirect_error(net::use_awaitable, Error));
         Completed.store(true, std::memory_order_release);
     }
 
-    auto WaitForCancellation(std::shared_ptr<net::steady_timer> Timer,
-                             std::promise<void> &Started,
-                             std::atomic<bool> &Completed) -> net::awaitable<void>
+    auto WaitForCancellation(std::shared_ptr<net::steady_timer> Timer, std::promise<void>& Started,
+        std::atomic<bool>& Completed) -> net::awaitable<void>
     {
         Started.set_value();
         boost::system::error_code Error;
@@ -121,8 +126,8 @@ namespace
         Completed.store(Error == net::error::operation_aborted, std::memory_order_release);
     }
 
-    auto DrainAndReportEarly(Prism::Runtime::SessionRegistry &Registry,
-                             const std::atomic<bool> &OperationCompleted) -> net::awaitable<bool>
+    auto DrainAndReportEarly(Prism::Runtime::SessionRegistry& Registry,
+        const std::atomic<bool>& OperationCompleted) -> net::awaitable<bool>
     {
         co_await Registry.Drain();
         co_return !OperationCompleted.load(std::memory_order_acquire);
@@ -133,10 +138,10 @@ namespace
      */
     struct AdmissionUpdateRequest final
     {
-        Prism::Runtime::SessionRegistry &Registry;
-        std::vector<Prism::Runtime::SessionRegistry::Registration> &Registrations;
-        std::barrier<> &Start;
-        std::atomic<std::size_t> &Incomplete;
+        Prism::Runtime::SessionRegistry& Registry;
+        std::vector<Prism::Runtime::SessionRegistry::Registration>& Registrations;
+        std::barrier<>& Start;
+        std::atomic<std::size_t>& Incomplete;
         std::size_t Writer;
         std::size_t Rounds;
     };
@@ -157,10 +162,9 @@ namespace
             const auto Updated = Request.Registrations[Request.Writer].Update(Info);
             Prism::Runtime::SessionInfo Found;
             const auto Present = Request.Registry.Find(Id, Found);
-            if (!Updated || !Present || Found.identity != Info.identity ||
-                Found.peer != Info.peer || Found.Target != Info.Target ||
-                Found.AccountId != Info.AccountId || Found.Worker != Info.Worker ||
-                Found.Generation != Info.Generation)
+            if (!Updated || !Present || Found.identity != Info.identity || Found.peer != Info.peer ||
+                Found.Target != Info.Target || Found.AccountId != Info.AccountId ||
+                Found.Worker != Info.Worker || Found.Generation != Info.Generation)
             {
                 Request.Incomplete.fetch_add(1, std::memory_order_relaxed);
             }
@@ -172,10 +176,10 @@ namespace
      */
     struct ConcurrentRegisterRequest final
     {
-        Prism::Runtime::SessionRegistry &Registry;
-        std::barrier<> &StartGate;
-        std::vector<Prism::Runtime::SessionRegistry::Registration> &Registrations;
-        net::io_context &Io;
+        Prism::Runtime::SessionRegistry& Registry;
+        std::barrier<>& StartGate;
+        std::vector<Prism::Runtime::SessionRegistry::Registration>& Registrations;
+        net::io_context& Io;
         std::size_t Index;
     };
 
@@ -190,8 +194,8 @@ namespace
         Info.StartedAt = 100000 + Id;
 
         Request.StartGate.arrive_and_wait();
-        Request.Registrations[Request.Index] = Request.Registry.Register(
-            std::move(Info), std::make_shared<Prism::Runtime::SessionControl>(Request.Io.get_executor()));
+        Request.Registrations[Request.Index] = Request.Registry.Register(std::move(Info),
+            std::make_shared<Prism::Runtime::SessionControl>(Request.Io.get_executor()));
     }
 
     TEST(SessionRegistry, RegisterFindRemove)
@@ -251,7 +255,7 @@ namespace
 
         const auto Snapshot = Registry.Snapshot();
         std::uint64_t SumIds = 0;
-        for (const auto &[Id, Info] : *Snapshot)
+        for (const auto& [Id, Info] : *Snapshot)
         {
             SumIds += Id;
             EXPECT_EQ(Info.StartedAt, Id * 100);
@@ -345,10 +349,10 @@ namespace
         for (std::size_t Writer = 0; Writer < Writers; ++Writer)
         {
             Threads.emplace_back(RunAdmissionUpdate,
-                AdmissionUpdateRequest{
-                    Registry, Registrations, Start, Incomplete, Writer, Rounds});
+                AdmissionUpdateRequest{Registry, Registrations, Start, Incomplete, Writer, Rounds});
         }
-        for (auto &Thread : Threads) Thread.join();
+        for (auto& Thread : Threads)
+            Thread.join();
         EXPECT_EQ(Incomplete.load(std::memory_order_relaxed), 0U);
         EXPECT_EQ(Registry.Size(), 64U);
         EXPECT_EQ(Before->at(1).identity, "user-1");
@@ -399,8 +403,7 @@ namespace
         SessionRegistryTestExecutor Execution;
         Prism::Runtime::SessionRegistry Registry;
         std::barrier StartGate(static_cast<std::ptrdiff_t>(RegistrationCount + 1));
-        std::vector<Prism::Runtime::SessionRegistry::Registration> Registrations(
-            RegistrationCount);
+        std::vector<Prism::Runtime::SessionRegistry::Registration> Registrations(RegistrationCount);
         std::vector<std::thread> Threads;
         Threads.reserve(RegistrationCount);
 
@@ -411,7 +414,7 @@ namespace
         }
 
         StartGate.arrive_and_wait();
-        for (auto &Thread : Threads)
+        for (auto& Thread : Threads)
         {
             Thread.join();
         }
@@ -448,7 +451,7 @@ namespace
             EXPECT_EQ(SnapshotIt->second.StartedAt, Found.StartedAt);
         }
 
-        for (auto &Registration : Registrations)
+        for (auto& Registration : Registrations)
         {
             Registration.Reset();
         }
@@ -464,12 +467,12 @@ namespace
         std::size_t CancelCalls = 0;
         std::size_t CloseCalls = 0;
         ASSERT_TRUE(Control->AddCancelHook([&CancelCalls] { ++CancelCalls; }));
-        ASSERT_TRUE(Control->SetCloseAction([&CloseCalls]()
-            -> std::expected<void, Prism::Fault::Failure>
-        {
-            ++CloseCalls;
-            return {};
-        }));
+        ASSERT_TRUE(Control->SetCloseAction(
+            [&CloseCalls]() -> std::expected<void, Prism::Fault::Failure>
+            {
+                ++CloseCalls;
+                return {};
+            }));
 
         auto Registration = Registry.Register(MakeInfo(41), Control);
         ASSERT_TRUE(Registration);
@@ -497,21 +500,26 @@ namespace
         Io.run();
     }
 
-    TEST(SessionRegistry, OldRegistrationCannotRemoveReusedId)
+    TEST(SessionRegistry, ReuseWaitsForOldRegistrationRetirement)
     {
         SessionRegistryTestExecutor Execution;
         Prism::Runtime::SessionRegistry Registry;
-        auto OldRegistration = Registry.Register(
-            MakeInfo(71),
+        auto OldRegistration = Registry.Register(MakeInfo(71),
             std::make_shared<Prism::Runtime::SessionControl>(Execution.Io.get_executor()));
         ASSERT_TRUE(OldRegistration);
 
         EXPECT_TRUE(Registry.Remove(71));
-        auto NewRegistration = Registry.Register(
-            MakeInfo(71),
+        auto NewRegistration = Registry.Register(MakeInfo(71),
+            std::make_shared<Prism::Runtime::SessionControl>(Execution.Io.get_executor()));
+        EXPECT_FALSE(NewRegistration);
+        EXPECT_EQ(Registry.PendingRemovals(), 1U);
+        EXPECT_EQ(Registry.Size(), 0U);
+
+        OldRegistration.Reset();
+        EXPECT_EQ(Registry.PendingRemovals(), 0U);
+        NewRegistration = Registry.Register(MakeInfo(71),
             std::make_shared<Prism::Runtime::SessionControl>(Execution.Io.get_executor()));
         ASSERT_TRUE(NewRegistration);
-
         OldRegistration.Reset();
 
         Prism::Runtime::SessionInfo Found;
@@ -520,6 +528,204 @@ namespace
         EXPECT_EQ(Registry.Size(), 1U);
 
         NewRegistration.Reset();
+    }
+
+    TEST(SessionRegistry, AccountRetirementWaitsForRemovedOwnerBeforeIdReuse)
+    {
+        namespace Net = boost::asio;
+        using Signal = Net::experimental::channel<void(boost::system::error_code)>;
+
+        Net::io_context Io;
+        Prism::Runtime::SessionRegistry Registry;
+        const auto Account = Prism::AccountId{81};
+        const auto Runtime = Prism::Account::AccountRuntime{Account, 1}.RuntimeIdentity();
+        auto OldInfo = MakeInfo(81);
+        OldInfo.AccountRuntime = Runtime;
+        auto Old = Registry.Register(std::move(OldInfo),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+        ASSERT_TRUE(Old);
+        ASSERT_TRUE(Registry.Remove(81));
+        EXPECT_EQ(Registry.PendingRemovals(), 1U);
+        EXPECT_FALSE(Registry.Register(MakeInfo(81),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor())));
+        EXPECT_EQ(Registry.PendingRemovals(), 1U);
+        EXPECT_EQ(Registry.Size(), 0U);
+
+        auto Unrelated = Registry.Register(MakeInfo(82),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+        ASSERT_TRUE(Unrelated);
+        EXPECT_EQ(Registry.PendingRemovals(), 1U);
+
+        auto Started = std::make_shared<Signal>(Io.get_executor(), 1U);
+        auto Done = std::make_shared<Signal>(Io.get_executor(), 1U);
+        std::optional<std::expected<void, Prism::Fault::Failure>> Result;
+        const auto Run = [&]() -> Net::awaitable<void>
+        {
+            Net::co_spawn(Io,
+                [&]() -> Net::awaitable<void>
+                {
+                    (void)Started->try_send(boost::system::error_code{});
+                    Result = co_await Registry.CancelAccountAndDrain(Account, Runtime);
+                    (void)Done->try_send(boost::system::error_code{});
+                },
+                Net::detached);
+            co_await Started->async_receive(Net::use_awaitable);
+            co_await Net::post(Io, Net::use_awaitable);
+            EXPECT_FALSE(Done->ready());
+            EXPECT_FALSE(Result.has_value());
+            Old.Reset();
+            co_await Done->async_receive(Net::use_awaitable);
+        };
+        auto Future = Net::co_spawn(Io, Run(), Net::use_future);
+        Io.run();
+        ASSERT_NO_THROW(Future.get());
+        ASSERT_TRUE(Result);
+        EXPECT_TRUE(*Result);
+        EXPECT_EQ(Registry.PendingRemovals(), 0U);
+
+        ASSERT_TRUE(Registry.ReleaseAccountRuntimeGate(Account, Runtime));
+        auto Replacement = Registry.Register(MakeInfo(81),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+        ASSERT_TRUE(Replacement);
+        EXPECT_EQ(Registry.Size(), 2U);
+        Unrelated.Reset();
+        Replacement.Reset();
+    }
+
+    TEST(SessionRegistry, CancelAndDrainDoesNotAwaitReceiptAfterBlockedDrain)
+    {
+        namespace Net = boost::asio;
+
+        Net::io_context Io;
+        Prism::Runtime::SessionRegistry Registry;
+        constexpr std::uint64_t Id = 94;
+        auto Control = std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor());
+        auto Registration = Registry.Register(MakeInfo(Id), Control);
+        ASSERT_TRUE(Registration);
+        ASSERT_TRUE(Control->Cancel());
+        ASSERT_TRUE(Prism::Runtime::SessionRegistryTestAccess::BlockDrain(*Control));
+
+        std::optional<std::expected<void, Prism::Fault::Failure>> Result;
+        std::exception_ptr CompletionError;
+        auto Completed = false;
+        auto Watchdog = std::make_shared<Net::steady_timer>(Io);
+        Watchdog->expires_after(std::chrono::seconds(1));
+        auto WatchdogExpired = false;
+        Watchdog->async_wait(
+            [&](const boost::system::error_code& Error)
+            {
+                if (!Error)
+                {
+                    WatchdogExpired = true;
+                    Io.stop();
+                }
+            });
+        Net::co_spawn(Io,
+            [&]() -> Net::awaitable<void>
+            {
+                try
+                {
+                    Result = co_await Registry.CancelAndDrain(Id);
+                }
+                catch (...)
+                {
+                    CompletionError = std::current_exception();
+                }
+                Completed = true;
+                (void)Watchdog->cancel();
+            },
+            Net::detached);
+        Io.run();
+
+        EXPECT_TRUE(Completed) << "Blocked Drain must not wait for an unpublished receipt";
+        EXPECT_FALSE(WatchdogExpired);
+        EXPECT_EQ(CompletionError, nullptr);
+        ASSERT_TRUE(Result.has_value());
+        ASSERT_FALSE(static_cast<bool>(*Result));
+        EXPECT_EQ(Result->error().Code, Prism::Fault::Code::Blocked);
+
+        if (!Completed)
+        {
+            Registration.Reset();
+            Io.restart();
+            Io.run();
+        }
+        (void)Watchdog->cancel();
+        Registration.Reset();
+        Io.restart();
+        Io.run();
+        EXPECT_EQ(Registry.Size(), 0U);
+        EXPECT_EQ(Registry.PendingRemovals(), 0U);
+    }
+
+    TEST(SessionRegistry, AccountDrainConfirmsSafeReceiptsBeforeReturningBlocked)
+    {
+        namespace Net = boost::asio;
+        using Signal = Net::experimental::channel<void(boost::system::error_code)>;
+
+        Net::io_context Io;
+        Prism::Runtime::SessionRegistry Registry;
+        const auto Account = Prism::AccountId{96};
+        const auto Runtime = Prism::Account::AccountRuntime{Account, 1}.RuntimeIdentity();
+        auto RemovedInfo = MakeInfo(96);
+        RemovedInfo.AccountRuntime = Runtime;
+        auto Removed = Registry.Register(std::move(RemovedInfo),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+        ASSERT_TRUE(Removed);
+        ASSERT_TRUE(Registry.Remove(96));
+        ASSERT_EQ(Registry.PendingRemovals(), 1U);
+
+        auto BlockedInfo = MakeInfo(97);
+        BlockedInfo.AccountId = Account;
+        BlockedInfo.AccountRuntime = Runtime;
+        auto BlockedControl =
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor());
+        auto Blocked = Registry.Register(std::move(BlockedInfo), BlockedControl);
+        ASSERT_TRUE(Blocked);
+        ASSERT_TRUE(Prism::Runtime::SessionRegistryTestAccess::BlockDrain(*BlockedControl));
+
+        auto Started = std::make_shared<Signal>(Io.get_executor(), 1U);
+        auto Done = std::make_shared<Signal>(Io.get_executor(), 1U);
+        std::optional<std::expected<void, Prism::Fault::Failure>> Result;
+        std::exception_ptr CompletionError;
+        const auto Run = [&]() -> Net::awaitable<void>
+        {
+            Net::co_spawn(Io,
+                [&]() -> Net::awaitable<void>
+                {
+                    (void)Started->try_send(boost::system::error_code{});
+                    try
+                    {
+                        Result = co_await Registry.CancelAccountAndDrain(Account, Runtime);
+                    }
+                    catch (...)
+                    {
+                        CompletionError = std::current_exception();
+                    }
+                    (void)Done->try_send(boost::system::error_code{});
+                },
+                Net::detached);
+            co_await Started->async_receive(Net::use_awaitable);
+            co_await Net::post(Io, Net::use_awaitable);
+            EXPECT_FALSE(Done->ready());
+            EXPECT_FALSE(Result.has_value());
+            Removed.Reset();
+            co_await Done->async_receive(Net::use_awaitable);
+        };
+        auto Future = Net::co_spawn(Io, Run(), Net::use_future);
+        Io.run();
+        ASSERT_NO_THROW(Future.get());
+        EXPECT_EQ(CompletionError, nullptr);
+        ASSERT_TRUE(Result.has_value());
+        ASSERT_FALSE(static_cast<bool>(*Result));
+        EXPECT_EQ(Result->error().Code, Prism::Fault::Code::Blocked);
+        EXPECT_EQ(Registry.PendingRemovals(), 0U);
+
+        Blocked.Reset();
+        ASSERT_TRUE(Registry.ReleaseAccountRuntimeGate(Account, Runtime));
+        EXPECT_EQ(Registry.Size(), 0U);
+        Io.restart();
+        Io.run();
     }
 
     TEST(SessionRegistry, ResetKeepsLogicalRemovalWhenCompactionAllocationFails)
@@ -553,12 +759,15 @@ namespace
         auto Inserted = RegisterForTest(Registry, Execution.Io, MakeInfo(75));
         ASSERT_TRUE(Inserted);
 
-        EXPECT_EQ(Registry.PendingRemovals(), 0U);
+        EXPECT_EQ(Registry.PendingRemovals(), 1U);
         EXPECT_EQ(Registry.Size(), 2U);
         EXPECT_FALSE(Registry.Find(73, Found));
         EXPECT_TRUE(Registry.Find(74, Found));
         EXPECT_TRUE(Registry.Find(75, Found));
         EXPECT_EQ(OldSnapshot->size(), 2U);
+
+        Prism::Runtime::SessionRegistryTestAccess::Compact(Registry);
+        EXPECT_EQ(Registry.PendingRemovals(), 0U);
 
         Live.Reset();
         EXPECT_EQ(Registry.Size(), 1U);
@@ -573,24 +782,23 @@ namespace
         Prism::Runtime::SessionRegistry Registry;
         std::atomic<std::size_t> ErrorReports{0};
         std::atomic<std::size_t> MetricsReports{0};
-        Registry.SetErrorHook(
-            [&ErrorReports](std::uint64_t, Prism::Fault::Failure)
+        Registry.SetErrorHook([&ErrorReports](std::uint64_t, Prism::Fault::Failure)
             { ErrorReports.fetch_add(1, std::memory_order_relaxed); });
-        Registry.SetMetricsHook(
-            [&MetricsReports](std::uint64_t, const Prism::Runtime::SessionMetrics &)
+        Registry.SetMetricsHook([&MetricsReports](std::uint64_t, const Prism::Runtime::SessionMetrics&)
             { MetricsReports.fetch_add(1, std::memory_order_relaxed); });
 
         auto OldControl = std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor());
         auto OldRegistration = Registry.Register(MakeInfo(SessionId), OldControl);
         ASSERT_TRUE(OldRegistration);
         EXPECT_TRUE(Registry.Remove(SessionId));
+        OldRegistration.Reset();
 
         auto NewControl = std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor());
         auto NewRegistration = Registry.Register(MakeInfo(SessionId), NewControl);
         ASSERT_TRUE(NewRegistration);
 
         OldControl->ReportError(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-        OldControl->Cancel();
+        (void)OldControl->Cancel();
         Io.run();
 
         EXPECT_EQ(ErrorReports.load(std::memory_order_relaxed), 0U);
@@ -608,11 +816,9 @@ namespace
         boost::asio::io_context Io;
         Prism::Runtime::SessionRegistry Registry;
         std::atomic<std::size_t> ErrorReports{0};
-        Registry.SetErrorHook(
-            [&ErrorReports](std::uint64_t, Prism::Fault::Failure)
+        Registry.SetErrorHook([&ErrorReports](std::uint64_t, Prism::Fault::Failure)
             { ErrorReports.fetch_add(1, std::memory_order_relaxed); });
-        Registry.SetMetricsHook(
-            [](std::uint64_t, const Prism::Runtime::SessionMetrics &) {});
+        Registry.SetMetricsHook([](std::uint64_t, const Prism::Runtime::SessionMetrics&) {});
 
         auto FailedControl = std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor());
         Prism::Runtime::SessionRegistryTestAccess::FailNextMetricsHookInstallation(Registry);
@@ -628,8 +834,8 @@ namespace
         Io.run();
         EXPECT_EQ(ErrorReports.load(std::memory_order_relaxed), 0U);
 
-        auto Replacement = Registry.Register(
-            MakeInfo(77), std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
+        auto Replacement = Registry.Register(MakeInfo(77),
+            std::make_shared<Prism::Runtime::SessionControl>(Io.get_executor()));
         ASSERT_TRUE(Replacement);
         Replacement.Reset();
         Io.restart();
@@ -716,8 +922,7 @@ namespace
         std::atomic<bool> OperationCompleted{false};
         auto Timer = std::make_shared<net::steady_timer>(Io);
         Timer->expires_after(std::chrono::hours(1));
-        ASSERT_TRUE(Control->Start(
-            Prism::Lifecycle::TaskRequest{},
+        ASSERT_TRUE(Control->Start(Prism::Lifecycle::TaskRequest{},
             WaitForCancellation(Timer, Started, OperationCompleted)));
 
         std::thread IoThread([&Io] { Io.run(); });
@@ -735,7 +940,7 @@ namespace
         Watchdog->expires_after(std::chrono::seconds(1));
         std::atomic<bool> WatchdogExpired{false};
         Watchdog->async_wait(
-            [&Io, &WatchdogExpired](const boost::system::error_code &Error)
+            [&Io, &WatchdogExpired](const boost::system::error_code& Error)
             {
                 if (!Error)
                 {
@@ -748,10 +953,8 @@ namespace
         std::exception_ptr ShutdownFailure;
         Prism::Fault::Failure ShutdownResult{Prism::Fault::Code::GenericError};
         std::size_t ActiveAtReturn = 0;
-        net::co_spawn(
-            Io, Registry.Shutdown(),
-            [&](std::exception_ptr Failure,
-                std::expected<void, Prism::Fault::Failure> Result)
+        net::co_spawn(Io, Registry.Shutdown(),
+            [&](std::exception_ptr Failure, std::expected<void, Prism::Fault::Failure> Result)
             {
                 ShutdownFailure = std::move(Failure);
                 ShutdownResult = Result ? Prism::Fault::Failure{} : Result.error();

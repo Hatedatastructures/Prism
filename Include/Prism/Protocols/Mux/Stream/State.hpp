@@ -498,6 +498,30 @@ namespace Prism::Mux
         }
 
         /**
+         * @brief 以所有权移交推送数据到接收队列，消除逐帧全量拷贝。
+         * @param Data 负载数据（按值移交）；校验语义与 PushRx 完全一致。
+         */
+        [[nodiscard]] auto PushRxOwned(std::vector<std::uint8_t> &&Data) -> bool
+        {
+            if (Closed_)
+            {
+                return true;
+            }
+            if (PeerEof_ || PeerFailure_)
+            {
+                return false;
+            }
+            if (MaxRxBytes_ != 0 && Data.size() > MaxRxBytes_ - std::min(RxBytes_, MaxRxBytes_))
+            {
+                return false;
+            }
+            RxBytes_ += Data.size();
+            Rx_.push_back(std::move(Data));
+            Notify_.try_send(boost::system::error_code{});
+            return true;
+        }
+
+        /**
          * @brief 标记对端 FIN 并唤醒挂起读
          */
         auto SetPeerEof() -> void

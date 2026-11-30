@@ -12,4 +12,4 @@ namespace Prism::Http3::HeaderLimits
     inline constexpr std::size_t MaxConcurrentSections = 64U;
     inline constexpr std::size_t MaxPendingEvents = 256U;
     inline constexpr std::size_t MaxPendingEventBytes = 4U * 1024U * 1024U;
-}
+} // namespace Prism::Http3::HeaderLimits

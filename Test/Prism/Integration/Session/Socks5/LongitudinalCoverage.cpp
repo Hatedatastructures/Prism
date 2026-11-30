@@ -1,3 +1,4 @@
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file LongitudinalCoverage.cpp
@@ -37,7 +38,6 @@
 #include <Prism/Account/Account.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Socks5/Binding.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
 #include <Prism/Runtime/Listener.hpp>
@@ -118,10 +118,11 @@ namespace
         ListenerFixture Fixture;
 
         auto operator()(const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             std::error_code Error;
-            Prism::Network::Dialer::Dialer Dialer(Fixture.Executor);
+            Prism::Network::StreamEgress Dialer({Fixture.Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Fixture.EchoPort});
             Prism::SharedTransmission Upstream;
             if (Dialed)
@@ -137,7 +138,7 @@ namespace
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable});
             }
-            co_return std::move(Upstream);
+            co_return Prism::Middleware::Context::DialStream{std::move(Upstream)};
         }
     };
 
@@ -252,7 +253,7 @@ namespace
             co_await Flow.Listener.Shutdown();
             co_return;
         }
-        Prism::Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         std::error_code ConnectError;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;
@@ -343,7 +344,7 @@ namespace
             co_await Flow.Listener.Shutdown();
             co_return;
         }
-        Prism::Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         std::error_code ErrorCode;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;
@@ -458,7 +459,7 @@ namespace
             co_await Flow.Listener.Shutdown();
             co_return;
         }
-        Prism::Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         std::error_code ErrorCode;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;
@@ -544,7 +545,7 @@ namespace
             co_await Flow.Listener.Shutdown();
             co_return;
         }
-        Prism::Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         std::error_code ErrorCode;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Raw;

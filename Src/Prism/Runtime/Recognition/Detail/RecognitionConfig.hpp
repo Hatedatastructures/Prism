@@ -20,6 +20,8 @@
 
 namespace Prism::Recognition
 {
+    class ProbeBuffer;
+
     namespace detail
     {
 
@@ -67,6 +69,10 @@ namespace Prism::Recognition
         }
 
         [[nodiscard]] auto IsCancellationError(const std::error_code& Error) noexcept -> bool;
+
+        /** @brief 本次填充带来新字节且同时遇到 EOF 时，允许检查已接收的前缀。 */
+        [[nodiscard]] auto HasBufferedEof(const ProbeFillResult& Fill, const ProbeBuffer& Buffer) noexcept
+            -> bool;
 
         template <typename Result>
         inline auto NormalizeCandidateStatus(Result& Candidate) -> void

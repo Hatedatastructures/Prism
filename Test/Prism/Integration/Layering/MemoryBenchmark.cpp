@@ -493,17 +493,17 @@ namespace
         {
             const auto ServerRandom = MakeRandom32();
             const auto ClientRandom = MakeRandom32();
-            auto [ErrorCode, Connection] = co_await Shadowtls::Connect(
+            auto Connection = co_await Shadowtls::Connect(
                 {std::move(Upstream), Shadowtls::ClientConfig{"st_password"}, ServerRandom, ClientRandom});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
         auto ServerAccept(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Shadowtls::Accept(
+            auto Connection = co_await Shadowtls::Accept(
                 std::move(Upstream),
                 Shadowtls::ServerConfig{"st_password"});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
     };
 
@@ -536,18 +536,18 @@ namespace
         auto ClientConnect(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Anytls::Connect(
+            auto Connection = co_await Anytls::Connect(
                 std::move(Upstream),
                 Anytls::ClientConfig{"at_password"});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
         auto ServerAccept(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Anytls::Accept(
+            auto Connection = co_await Anytls::Accept(
                 std::move(Upstream),
                 Anytls::ServerConfig{"at_password"});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
     };
 
@@ -556,18 +556,15 @@ namespace
         auto ClientConnect(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Trusttunnel::Connect(
-                {std::move(Upstream), Trusttunnel::ClientConfig{"tu_user", "tu_pass"}, "example.com", 443});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(co_await Trusttunnel::Connect(
+                {std::move(Upstream), Trusttunnel::ClientConfig{"tu_user", "tu_pass"}, "example.com", 443}));
         }
         auto ServerAccept(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Target, Connection] = co_await Trusttunnel::Accept(
+            co_return ToTransportResult(co_await Trusttunnel::Accept(
                 std::move(Upstream),
-                Trusttunnel::ServerConfig{"tu_user", "tu_pass"});
-            (void)Target;
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+                Trusttunnel::ServerConfig{"tu_user", "tu_pass"}));
         }
     };
 
@@ -577,17 +574,14 @@ namespace
         auto ClientConnect(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Gun::Connect(
-                std::move(Upstream), "example.com");
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(co_await Gun::Connect(
+                Gun::ConnectRequest{std::move(Upstream), "example.com", {}}));
         }
         auto ServerAccept(SharedTransmission Upstream)
             -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Host, Connection] = co_await Gun::Accept(
-                std::move(Upstream));
-            (void)Host;
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(
+                co_await Gun::Accept(std::move(Upstream), Gun::Config{}));
         }
     };
 
@@ -598,7 +592,7 @@ namespace
             : Prism::Tests::Experiments::Reality::SessionIdToolBenchmarkFactory(
               [](Prism::Error ErrorCode, std::string_view)
               {
-                  EXPECT_FALSE(ErrorCode);
+                  EXPECT_EQ(ErrorCode, Prism::Error::None);
               })
         {
         }

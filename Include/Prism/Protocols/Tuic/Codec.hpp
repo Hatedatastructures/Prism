@@ -62,52 +62,39 @@ namespace Prism::Tuic
         Address &Output,
         std::size_t &Consumed) -> Error;
 
-    /**
-     * @brief 构造消息帧（写入复用缓冲）
-     * @param MessageValue 消息
-     * @param Output 输出缓冲（调用方持有复用，热路径零分配）
-     */
-    template <typename Alloc>
-    inline auto Build(
-        const Message &MessageValue,
-        std::vector<std::uint8_t, Alloc> &Output) -> void
+    namespace Detail
     {
-        Output.clear();
-        Output.reserve(
-            2 + 8 + 1 + MessageValue.dst.Host.size() + 2 + MessageValue.payload.size());
-        Output.push_back(ProtocolVersion);
-        Output.push_back(MessageValue.Cmd);
-        if (MessageValue.Cmd == CmdAuthenticate)
+        struct FrameBuildInput final
         {
+            const Message& Value;
+            std::span<const std::uint8_t> Payload;
+            std::span<const std::uint8_t> EncodedDestination;
+        };
+
+        /** @brief 使用可选预编码目标地址构造消息；空 span 表示现场编码 Address。 */
+        template <typename Alloc>
+        inline auto BuildIntoImpl(const FrameBuildInput& Input, std::vector<std::uint8_t, Alloc>& Output)
+            -> void
+        {
+            const auto& MessageValue = Input.Value;
+            const auto Payload = Input.Payload;
+            const auto EncodedDestination = Input.EncodedDestination;
+            const auto DestinationSize = EncodedDestination.empty()
+                ? MessageValue.dst.Host.size() + 4U
+                : EncodedDestination.size();
+            auto ReserveSize = 11U + DestinationSize + Payload.size();
+            if (MessageValue.Cmd == CmdPacket && !EncodedDestination.empty())
+                ReserveSize = 10U + (MessageValue.FragId == 0 ? DestinationSize : 1U) + Payload.size();
             Output.clear();
-            return;
-        }
-        if (MessageValue.Cmd == CmdConnect)
-        {
-            if (!EncodeAddress(MessageValue.dst, Output))
+            Output.reserve(ReserveSize);
+            Output.push_back(ProtocolVersion);
+            Output.push_back(MessageValue.Cmd);
+            if (MessageValue.Cmd == CmdAuthenticate)
             {
                 Output.clear();
                 return;
             }
-        }
-        else if (MessageValue.Cmd == CmdPacket)
-        {
-            if (MessageValue.FragTotal == 0 ||
-                MessageValue.FragId >= MessageValue.FragTotal ||
-                MessageValue.payload.size() > 0xFFFF)
-            {
-                Output.clear();
-                return;
-            }
-            Output.push_back(static_cast<std::uint8_t>((MessageValue.AssocId >> 8) & 0xFF));
-            Output.push_back(static_cast<std::uint8_t>(MessageValue.AssocId & 0xFF));
-            Output.push_back(static_cast<std::uint8_t>((MessageValue.PktId >> 8) & 0xFF));
-            Output.push_back(static_cast<std::uint8_t>(MessageValue.PktId & 0xFF));
-            Output.push_back(MessageValue.FragTotal);
-            Output.push_back(MessageValue.FragId);
-            Output.push_back(static_cast<std::uint8_t>((MessageValue.payload.size() >> 8) & 0xFF));
-            Output.push_back(static_cast<std::uint8_t>(MessageValue.payload.size() & 0xFF));
-            if (MessageValue.FragId == 0)
+            if (MessageValue.Cmd == CmdConnect)
             {
                 if (!EncodeAddress(MessageValue.dst, Output))
                 {
@@ -115,21 +102,67 @@ namespace Prism::Tuic
                     return;
                 }
             }
-            else
+            else if (MessageValue.Cmd == CmdPacket)
             {
-                Output.push_back(static_cast<std::uint8_t>(AddressType::None));
+                if (MessageValue.FragTotal == 0 || MessageValue.FragId >= MessageValue.FragTotal ||
+                    Payload.size() > 0xFFFF)
+                {
+                    Output.clear();
+                    return;
+                }
+                Output.push_back(static_cast<std::uint8_t>((MessageValue.AssocId >> 8) & 0xFF));
+                Output.push_back(static_cast<std::uint8_t>(MessageValue.AssocId & 0xFF));
+                Output.push_back(static_cast<std::uint8_t>((MessageValue.PktId >> 8) & 0xFF));
+                Output.push_back(static_cast<std::uint8_t>(MessageValue.PktId & 0xFF));
+                Output.push_back(MessageValue.FragTotal);
+                Output.push_back(MessageValue.FragId);
+                Output.push_back(static_cast<std::uint8_t>((Payload.size() >> 8) & 0xFF));
+                Output.push_back(static_cast<std::uint8_t>(Payload.size() & 0xFF));
+                if (MessageValue.FragId == 0)
+                {
+                    if (!EncodedDestination.empty())
+                    {
+                        Output.insert(
+                            Output.end(), EncodedDestination.begin(), EncodedDestination.end());
+                    }
+                    else if (!EncodeAddress(MessageValue.dst, Output))
+                    {
+                        Output.clear();
+                        return;
+                    }
+                }
+                else
+                {
+                    Output.push_back(static_cast<std::uint8_t>(AddressType::None));
+                }
+                if (!Payload.empty())
+                    Output.insert(Output.end(), Payload.begin(), Payload.end());
             }
-            Output.insert(Output.end(), MessageValue.payload.begin(), MessageValue.payload.end());
+            else if (MessageValue.Cmd == CmdDissociate)
+            {
+                Output.push_back(static_cast<std::uint8_t>((MessageValue.AssocId >> 8) & 0xFF));
+                Output.push_back(static_cast<std::uint8_t>(MessageValue.AssocId & 0xFF));
+            }
+            else if (MessageValue.Cmd != CmdHeartbeat)
+            {
+                Output.clear();
+            }
         }
-        else if (MessageValue.Cmd == CmdDissociate)
-        {
-            Output.push_back(static_cast<std::uint8_t>((MessageValue.AssocId >> 8) & 0xFF));
-            Output.push_back(static_cast<std::uint8_t>(MessageValue.AssocId & 0xFF));
-        }
-        else if (MessageValue.Cmd != CmdHeartbeat)
-        {
-            Output.clear();
-        }
+    } // namespace Detail
+
+    /**
+     * @brief 构造消息帧并在返回前复制借用载荷。
+     * @param MessageValue 帧字段；CmdPacket 的载荷长度由 Payload 决定。
+     * @param Payload CmdPacket 载荷；只借用至同步编码返回。
+     * @param Output 拥有型 wire 输出缓冲，可复用其容量。
+     * @details 输入不得与 Output 重叠；字段无效时清空 Output。同步调用无执行器或取消，
+     *          不涉及半关闭，也不拥有或关闭底层资源。
+     */
+    template <typename Alloc>
+    inline auto BuildInto(const Message& MessageValue, std::span<const std::uint8_t> Payload,
+        std::vector<std::uint8_t, Alloc>& Output) -> void
+    {
+        Detail::BuildIntoImpl({MessageValue, Payload, {}}, Output);
     }
 
     /**

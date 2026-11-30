@@ -8,18 +8,17 @@
 
 #include <memory>
 
-TEST(AnytlsSessionCancellation, QueueOverflowCancellationRemainsFailureDuringRootStop)
+TEST(AnytlsSessionCancellation, OnlyPeerFinOrRootStopMakesCancellationExpected)
 {
     boost::asio::io_context Io;
     auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
-    Prism::Anytls::Detail::StreamState Stream(Io.get_executor(), std::move(Tasks));
+    Prism::Anytls::Detail::StreamState Stream(Io.get_executor(), Tasks);
     const Prism::Fault::Failure Canceled{Prism::Fault::Code::Canceled};
 
     EXPECT_TRUE(Stream.IsExpectedRelayCancellation(Canceled, true));
-    Stream.MarkInputTermination(Prism::Anytls::Detail::StreamState::InputTermination::QueueOverflow);
-    EXPECT_FALSE(Stream.IsExpectedRelayCancellation(Canceled, true));
-    Stream.MarkInputTermination(Prism::Anytls::Detail::StreamState::InputTermination::PeerFin);
     EXPECT_FALSE(Stream.IsExpectedRelayCancellation(Canceled, false));
+    Stream.MarkInputTermination(Prism::Anytls::Detail::StreamState::InputTermination::PeerFin);
+    EXPECT_TRUE(Stream.IsExpectedRelayCancellation(Canceled, false));
 
     Prism::Anytls::Detail::StreamState PeerFinStream(Io.get_executor(), Tasks);
     PeerFinStream.MarkInputTermination(Prism::Anytls::Detail::StreamState::InputTermination::PeerFin);

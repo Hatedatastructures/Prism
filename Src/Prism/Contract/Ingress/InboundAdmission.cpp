@@ -46,7 +46,7 @@ namespace Prism::Contract
             const auto Executor = Inbound->Executor();
             auto Context = Prism::Executor::ContextOwner::Find(Executor);
             auto Storage = Prism::Executor::ContextOwner::Storage(Executor);
-            auto Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(
+            auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(
                 Net::make_strand(Executor));
             Owner = std::make_shared<RetirementState>(
                 Inbound, AdmissionRetirementEnvironment{
@@ -71,7 +71,8 @@ namespace Prism::Contract
         co_return std::unexpected(Failure);
     }
 
-    auto InboundAdmission::Admit(ProtocolDataPlane Plane) -> Net::awaitable<InboundAdmission::Outcome>
+    auto InboundAdmission::Admit(ProtocolDataPlane Plane) 
+        -> Net::awaitable<InboundAdmission::Outcome>
     {
         if (!State_)
         {
@@ -108,9 +109,8 @@ namespace Prism::Contract
         co_return std::unexpected(Failure);
     }
 
-    auto InboundAdmission::Reject(
-        ProtocolDataPlane Plane,
-        Prism::Fault::Failure Failure) -> Net::awaitable<InboundAdmission::Outcome>
+    auto InboundAdmission::Reject(ProtocolDataPlane Plane,Prism::Fault::Failure Failure) 
+        -> Net::awaitable<InboundAdmission::Outcome>
     {
         if (!State_)
         {

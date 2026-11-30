@@ -19,6 +19,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -128,6 +129,10 @@ namespace
         std::string Address{"127.0.0.1:19096"};
         std::string Mode{"server"};
         std::string XhttpMode{"StreamOne"};
+        std::string Path{"/"};
+        std::string Protocol{"xhttp"};
+        std::string VlessUuid;
+        std::uint16_t TargetPort{0};
     };
 
     struct HostPort
@@ -164,6 +169,62 @@ namespace
             return std::nullopt;
         }
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
+    }
+
+    [[nodiscard]] auto ParseUuid(std::string_view Value) -> std::optional<std::array<std::byte, 16>>
+    {
+        std::array<char, 32> Hex{};
+        std::size_t Count = 0;
+        for (const char Character : Value)
+        {
+            if (Character == '-')
+            {
+                continue;
+            }
+            if (Count == Hex.size())
+            {
+                return std::nullopt;
+            }
+            Hex[Count++] = Character;
+        }
+        if (Count != Hex.size())
+        {
+            return std::nullopt;
+        }
+
+        std::array<std::byte, 16> Result{};
+        for (std::size_t Index = 0; Index < Result.size(); ++Index)
+        {
+            unsigned int Byte = 0;
+            const auto *Begin = Hex.data() + Index * 2;
+            const auto [End, Error] = std::from_chars(Begin, Begin + 2, Byte, 16);
+            if (Error != std::errc{} || End != Begin + 2)
+            {
+                return std::nullopt;
+            }
+            Result[Index] = static_cast<std::byte>(Byte);
+        }
+        return Result;
+    }
+
+    [[nodiscard]] auto BuildVlessRequest(std::string_view Uuid, std::uint16_t TargetPort)
+        -> std::optional<std::array<std::byte, 26>>
+    {
+        const auto ParsedUuid = ParseUuid(Uuid);
+        if (!ParsedUuid || TargetPort == 0)
+        {
+            return std::nullopt;
+        }
+
+        std::array<std::byte, 26> Request{};
+        std::copy(ParsedUuid->begin(), ParsedUuid->end(), Request.begin() + 1);
+        Request[18] = std::byte{0x01};
+        Request[19] = static_cast<std::byte>(TargetPort >> 8);
+        Request[20] = static_cast<std::byte>(TargetPort & 0xffU);
+        Request[21] = std::byte{0x01};
+        Request[22] = std::byte{127};
+        Request[25] = std::byte{1};
+        return Request;
     }
 
     [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context) -> bool
@@ -269,6 +330,28 @@ namespace
         co_return Prism::Fault::Failure{};
     }
 
+    [[nodiscard]] auto ReadVlessResponseHeader(const Prism::SharedTransmission &Transport)
+        -> Net::awaitable<Prism::Fault::Failure>
+    {
+        std::array<std::byte, 2> Header{};
+        const auto ReadFailure = co_await ReadExact(Transport, Header);
+        if (ReadFailure.Failed())
+        {
+            co_return ReadFailure;
+        }
+        if (Header[0] != std::byte{0})
+        {
+            co_return Prism::Fault::Failure{Prism::Fault::Code::BadMessage};
+        }
+        const auto AddonBytes = std::to_integer<std::size_t>(Header[1]);
+        if (AddonBytes == 0)
+        {
+            co_return Prism::Fault::Failure{};
+        }
+        std::array<std::byte, 255> Addons{};
+        co_return co_await ReadExact(Transport, std::span(Addons).first(AddonBytes));
+    }
+
     [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
@@ -298,7 +381,9 @@ namespace
             Protocol = Tcp::v6();
         }
         Acceptor.open(Protocol, Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)
@@ -316,6 +401,7 @@ namespace
         auto Raw = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
         Prism::Xhttp::Config Config;
         Config.Mode = OptionsValue.XhttpMode;
+        Config.Path = OptionsValue.Path;
         auto Accepted = co_await Prism::Xhttp::Accept(
             Prism::Xhttp::AcceptRequest{
                 std::move(Raw), Tls, Config,
@@ -404,9 +490,10 @@ namespace
         auto Raw = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
         Prism::Xhttp::Config Config;
         Config.Mode = OptionsValue.XhttpMode;
+        Config.Path = OptionsValue.Path;
         auto Connected = co_await Prism::Xhttp::Connect(
             Prism::Xhttp::ClientConnectRequest{
-                std::move(Raw), &Tls, Config, "example.com",
+                std::move(Raw), &Tls, Config, "example.org",
                 std::make_shared<Prism::Memory::BytePool>(
                     Prism::Memory::BytePoolOptions{.BlockCount = 8})});
         if (!Connected)
@@ -418,6 +505,22 @@ namespace
         }
         auto Transport = std::move(*Connected);
 
+        std::optional<std::array<std::byte, 26>> VlessRequest;
+        if (OptionsValue.Protocol == "vless")
+        {
+            VlessRequest = BuildVlessRequest(OptionsValue.VlessUuid, OptionsValue.TargetPort);
+            if (!VlessRequest)
+            {
+                std::fprintf(stderr, "FAIL: invalid VLESS UUID or target port\n");
+                co_return 2;
+            }
+            const auto VlessFailure = co_await WriteAll(Transport, *VlessRequest);
+            if (VlessFailure.Failed())
+            {
+                ReportXhttpStageFailure("client", "vless-request", VlessFailure);
+                co_return 1;
+            }
+        }
         std::array<std::byte, Payload.size()> Buffer{};
         const auto PayloadBytes = std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(Payload.data()), Payload.size());
@@ -444,6 +547,15 @@ namespace
                 co_return 1;
             }
         }
+        if (VlessRequest)
+        {
+            const auto VlessFailure = co_await ReadVlessResponseHeader(Transport);
+            if (VlessFailure.Failed())
+            {
+                ReportXhttpStageFailure("client", "vless-response", VlessFailure);
+                co_return 1;
+            }
+        }
         const auto ReadFailure = co_await ReadExact(Transport, Buffer);
         if (ReadFailure.Failed() ||
             std::memcmp(Buffer.data(), Payload.data(), Payload.size()) != 0)
@@ -464,7 +576,9 @@ namespace
             ReportXhttpRetirementFailure("client", Retirement.error());
             co_return 1;
         }
-        std::printf("PASS: Prism XHTTP client echo (%zu bytes)\n", Payload.size());
+        std::printf("PASS: Prism %.*s client echo (%zu bytes)\n",
+                    static_cast<int>(OptionsValue.Protocol.size()), OptionsValue.Protocol.data(),
+                    Payload.size());
         co_return 0;
     }
 
@@ -498,6 +612,28 @@ auto main(const int Argc, char **Argv) -> int
         else if (std::string_view(Argv[Index]) == "-xhttp-mode")
         {
             OptionsValue.XhttpMode = Argv[Index + 1];
+        }
+        else if (std::string_view(Argv[Index]) == "-path")
+        {
+            OptionsValue.Path = Argv[Index + 1];
+        }
+        else if (std::string_view(Argv[Index]) == "-protocol")
+        {
+            OptionsValue.Protocol = Argv[Index + 1];
+        }
+        else if (std::string_view(Argv[Index]) == "-vless-uuid")
+        {
+            OptionsValue.VlessUuid = Argv[Index + 1];
+        }
+        else if (std::string_view(Argv[Index]) == "-target-port")
+        {
+            const auto Port = ParsePort(Argv[Index + 1]);
+            if (!Port)
+            {
+                std::fprintf(stderr, "FAIL: malformed XHTTP target port\n");
+                return 2;
+            }
+            OptionsValue.TargetPort = *Port;
         }
     }
     Net::io_context Io;

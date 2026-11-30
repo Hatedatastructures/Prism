@@ -95,6 +95,7 @@ namespace
     {
         bool CompletedBeforeWatchdog{false};
         bool SessionCompleted{false};
+        bool FallbackWriteObserved{false};
         Prism::Fault::Code Code{Prism::Fault::Code::GenericError};
     };
 
@@ -161,6 +162,27 @@ namespace
         return Context;
     }
 
+    /** @brief 有界等待 session 返回后已经排队的 fallback 写真正进入 mock transport。 */
+    auto WaitForSessionNativeTlsWrite(
+        Net::any_io_executor Executor,
+        const std::shared_ptr<Prism::PrismMockTransport>& Raw,
+        std::chrono::steady_clock::duration Timeout)
+        -> Net::awaitable<bool>
+    {
+        const auto Deadline = std::chrono::steady_clock::now() + Timeout;
+        Net::steady_timer Poll(Executor);
+        while (Raw->Written.empty())
+        {
+            if (std::chrono::steady_clock::now() >= Deadline)
+            {
+                co_return false;
+            }
+            Poll.expires_after(std::chrono::milliseconds(1));
+            co_await Poll.async_wait(Net::use_awaitable);
+        }
+        co_return true;
+    }
+
     auto RunSessionNativeTlsProbe(SessionNativeTlsProbeRequest Request) -> Net::awaitable<void>
     {
         Net::co_spawn(
@@ -185,6 +207,8 @@ namespace
             Request.Result->CompletedBeforeWatchdog = true;
             Request.Result->SessionCompleted = true;
             Request.Result->Code = std::get<0>(Race);
+            Request.Result->FallbackWriteObserved = co_await WaitForSessionNativeTlsWrite(
+                Request.Executor, Request.Raw, std::chrono::seconds(1));
             co_return;
         }
 
@@ -407,7 +431,13 @@ namespace
         };
         const auto Executor = Io.get_executor();
         Options.Services->Dial = [Executor](const Prism::Network::Target &)
-        { return MakeClosedPeerUpstream(Executor); };
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
+        {
+            auto Dialed = co_await MakeClosedPeerUpstream(Executor);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+        };
 
         ProfileFlowResult Result;
         auto Operation = [Owner, &Result, Options = std::move(Options), Flow = std::move(Flow)]() mutable

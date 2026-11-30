@@ -9,6 +9,9 @@
  *          表现为 SS2022 UDP 请求随机失败。
  */
 
+#include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
+#include <Prism/Boundary/Datagram/Classifier.hpp>
+
 #include <gtest/gtest.h>
 
 #include <cstddef>
@@ -21,44 +24,31 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
-#include <Prism/Boundary/Datagram/Classifier.hpp>
-
 namespace
 {
 
-    using Prism::Boundary::DatagramKind;
-    using Prism::Boundary::DatagramRoute;
     using Prism::Boundary::BoundaryDispatcher;
     using Prism::Boundary::BoundaryPacket;
-
-    [[nodiscard]] auto MakeGatewayOptions(
-        const std::size_t MaxConnections = 4096U)
-        -> Prism::Boundary::QuicPacketGatewayOptions
-    {
-        auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{
-                MaxConnections});
-        return {std::move(Budget), {}, {}};
-    }
+    using Prism::Boundary::BoundaryPacketView;
+    using Prism::Boundary::DatagramKind;
+    using Prism::Boundary::DatagramRoute;
 
     auto MakeOwnershipPacket() -> BoundaryPacket
     {
         BoundaryPacket Packet;
         Packet.Payload = {std::byte{0x41}, std::byte{0x00}, std::byte{0xA5}, std::byte{0xFF}};
         Packet.Peer = {boost::asio::ip::make_address("2001:db8::27"), 45123};
-        Packet.Classification = {
-            DatagramKind::Quic, 0x123456789ABCDEF0ULL, DatagramRoute::RegisteredCid,
+        Packet.Classification = {DatagramKind::Quic, 0x123456789ABCDEF0ULL, DatagramRoute::RegisteredCid,
             Prism::Boundary::QuicHeaderError::None, 1,
             {std::byte{0x00}, std::byte{0x17}, std::byte{0xFF}, std::byte{0x42}}};
         Packet.Sequence = 0x1020304050607080ULL;
         return Packet;
     }
 
-    auto ExpectOwnershipPacket(const BoundaryPacket &Packet) -> void
+    auto ExpectOwnershipPacket(const BoundaryPacket& Packet) -> void
     {
-        EXPECT_EQ(Packet.Payload, (std::vector<std::byte>{
-            std::byte{0x41}, std::byte{0x00}, std::byte{0xA5}, std::byte{0xFF}}));
+        EXPECT_EQ(Packet.Payload,
+            (std::vector<std::byte>{std::byte{0x41}, std::byte{0x00}, std::byte{0xA5}, std::byte{0xFF}}));
         EXPECT_EQ(Packet.Peer.address(), boost::asio::ip::make_address("2001:db8::27"));
         EXPECT_EQ(Packet.Peer.port(), 45123);
         EXPECT_EQ(Packet.Classification.Kind, DatagramKind::Quic);
@@ -66,130 +56,44 @@ namespace
         EXPECT_EQ(Packet.Classification.Route, DatagramRoute::RegisteredCid);
         EXPECT_EQ(Packet.Classification.Error, Prism::Boundary::QuicHeaderError::None);
         EXPECT_EQ(Packet.Classification.Version, 1U);
-        EXPECT_EQ(Packet.Classification.ConnectionIdBytes, (std::vector<std::byte>{
-            std::byte{0x00}, std::byte{0x17}, std::byte{0xFF}, std::byte{0x42}}));
+        EXPECT_EQ(Packet.Classification.ConnectionIdBytes,
+            (std::vector<std::byte>{std::byte{0x00}, std::byte{0x17}, std::byte{0xFF}, std::byte{0x42}}));
         EXPECT_EQ(Packet.Sequence, 0x1020304050607080ULL);
     }
 
-    class BoundaryPacketOwnership : public testing::Test
+    TEST(BoundaryDispatcher, KnownOwnerAcceptanceCountsExactlyOnce)
     {
-    protected:
-        auto SetUp() -> void override
-        {
-            Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
-                MakeGatewayOptions(4U));
-            Dispatcher = std::make_unique<BoundaryDispatcher>(BoundaryDispatcher::Options{
-                Gateway,
-                [this](BoundaryPacket Packet) { Fallback.push_back(std::move(Packet)); },
-                {},
-                [this](Prism::Boundary::BoundaryDispatchEvent Event) { Events.push_back(Event); }});
-        }
-
-        auto RegisterHandler() -> void
-        {
-            const std::vector<std::byte> Cid{
-                std::byte{0x00}, std::byte{0x17}, std::byte{0xFF}, std::byte{0x42}};
-            ASSERT_TRUE(Gateway->RegisterConnection(
-                Cid, [this](const BoundaryPacket &Packet) { return HandlePacket(Packet); }));
-        }
-
-        auto HandlePacket(const BoundaryPacket &Packet) -> bool
-        {
-            Quic.push_back(Packet);
-            return Accept;
-        }
-
-        auto ExpectFallback() -> void
-        {
-            ASSERT_EQ(Fallback.size(), 1U);
-            ExpectOwnershipPacket(Fallback.front());
-            const auto Snapshot = Dispatcher->Snapshot();
-            EXPECT_EQ(Snapshot.DatagramPackets, 1U);
-            EXPECT_EQ(Snapshot.RejectedPackets, 0U);
-            ASSERT_FALSE(Events.empty());
-            EXPECT_EQ(Events.back().Stage, Prism::Boundary::BoundaryDispatchStage::DatagramFallback);
-            EXPECT_EQ(Events.back().Kind, DatagramKind::Quic);
-            EXPECT_EQ(Events.back().Route, DatagramRoute::RegisteredCid);
-            EXPECT_EQ(Events.back().PayloadBytes, 4U);
-        }
-
-        Prism::Boundary::SharedQuicPacketGateway Gateway;
-        std::unique_ptr<BoundaryDispatcher> Dispatcher;
-        std::vector<BoundaryPacket> Fallback;
-        std::vector<BoundaryPacket> Quic;
+        std::size_t KnownCalls = 0U;
+        std::size_t AdmissionCalls = 0U;
+        std::size_t DatagramCalls = 0U;
         std::vector<Prism::Boundary::BoundaryDispatchEvent> Events;
-        bool Accept{true};
-    };
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [&DatagramCalls](BoundaryPacket)
+            { ++DatagramCalls; },
+            .QuicAdmission =
+                [&AdmissionCalls](const BoundaryPacketView&,
+                    const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            {
+                ++AdmissionCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+            },
+            .OnEvent = [&Events](Prism::Boundary::BoundaryDispatchEvent Event) { Events.push_back(Event); },
+            .QuicKnown =
+                [&KnownCalls](const BoundaryPacketView&)
+            {
+                ++KnownCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+            }});
 
-    TEST_F(BoundaryPacketOwnership, UnknownCidPreservesFallbackPacket)
-    {
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ExpectFallback();
-        EXPECT_TRUE(Quic.empty());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 0U);
-        EXPECT_FALSE(Gateway->Health().BoundedFailure);
-    }
+        Dispatcher.Dispatch(MakeOwnershipPacket(), {});
 
-    TEST_F(BoundaryPacketOwnership, ClosedGatewayPreservesFallbackPacket)
-    {
-        RegisterHandler();
-        Gateway->Close();
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ExpectFallback();
-        EXPECT_TRUE(Quic.empty());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 0U);
-    }
-
-    TEST_F(BoundaryPacketOwnership, DrainingGatewayPreservesFallbackPacket)
-    {
-        RegisterHandler();
-        Gateway->Drain();
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ExpectFallback();
-        EXPECT_TRUE(Quic.empty());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 0U);
-    }
-
-    TEST_F(BoundaryPacketOwnership, RepeatedPacketsRemainOnQuicHandler)
-    {
-        RegisterHandler();
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ASSERT_EQ(Quic.size(), 1U);
-        ExpectOwnershipPacket(Quic.front());
-        ASSERT_TRUE(Fallback.empty());
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        EXPECT_TRUE(Fallback.empty());
-        ASSERT_EQ(Quic.size(), 2U);
-        ExpectOwnershipPacket(Quic.back());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 2U);
-        EXPECT_FALSE(Gateway->Health().BoundedFailure);
-    }
-
-    TEST_F(BoundaryPacketOwnership, HandlerRejectionPreservesFallbackPacket)
-    {
-        RegisterHandler();
-        Accept = false;
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ExpectFallback();
-        ASSERT_EQ(Quic.size(), 1U);
-        ExpectOwnershipPacket(Quic.front());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 0U);
-        EXPECT_TRUE(Gateway->Health().BoundedFailure);
-    }
-
-    TEST_F(BoundaryPacketOwnership, AcceptedPacketOnlyReachesQuicHandler)
-    {
-        RegisterHandler();
-        Dispatcher->Dispatch(MakeOwnershipPacket(), {});
-        ASSERT_EQ(Quic.size(), 1U);
-        ExpectOwnershipPacket(Quic.front());
-        EXPECT_TRUE(Fallback.empty());
-        EXPECT_EQ(Dispatcher->Snapshot().QuicPackets, 1U);
-        EXPECT_EQ(Dispatcher->Snapshot().DatagramPackets, 0U);
-        EXPECT_EQ(Dispatcher->Snapshot().RejectedPackets, 0U);
+        EXPECT_EQ(KnownCalls, 1U);
+        EXPECT_EQ(AdmissionCalls, 0U);
+        EXPECT_EQ(DatagramCalls, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().QuicPackets, 1U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 0U);
         ASSERT_EQ(Events.size(), 2U);
-        EXPECT_EQ(Events.back().Stage, Prism::Boundary::BoundaryDispatchStage::QuicGatewayAccepted);
-        EXPECT_EQ(Events.back().PayloadBytes, 4U);
+        EXPECT_EQ(Events.back().Stage, Prism::Boundary::BoundaryDispatchStage::QuicAdmissionAccepted);
     }
 
     auto MakeQuicClassifiedPacket() -> BoundaryPacket
@@ -205,7 +109,9 @@ namespace
     class BoundaryTestGeneration final : public Prism::Foundation::GenerationLifetime
     {
     public:
-        explicit BoundaryTestGeneration(Prism::GenerationId Id) : Id_(Id) {}
+        explicit BoundaryTestGeneration(Prism::GenerationId Id) : Id_(Id)
+        {
+        }
 
         [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override
         {
@@ -220,8 +126,7 @@ namespace
     class CredentialAssociationIngress final : public Prism::Contract::RawDatagramIngress
     {
     public:
-        CredentialAssociationIngress(std::string Key, std::string Session,
-            const bool HasExistingAssociation)
+        CredentialAssociationIngress(std::string Key, std::string Session, const bool HasExistingAssociation)
             : Prefix_(std::move(Key) + "|" + std::move(Session) + "|"),
               HasExistingAssociation_(HasExistingAssociation)
         {
@@ -232,8 +137,8 @@ namespace
             return MatchesCredential(Packet);
         }
 
-        [[nodiscard]] auto MatchesExistingAssociation(
-            Prism::Contract::DatagramView Packet) const -> bool override
+        [[nodiscard]] auto MatchesExistingAssociation(Prism::Contract::DatagramView Packet) const
+            -> bool override
         {
             return HasExistingAssociation_ && MatchesCredential(Packet);
         }
@@ -253,7 +158,9 @@ namespace
             ++ExistingAssociations;
         }
 
-        auto Close() noexcept -> void override {}
+        auto Close() noexcept -> void override
+        {
+        }
 
         [[nodiscard]] auto Drain()
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> override
@@ -265,11 +172,10 @@ namespace
         std::size_t NewAssociations{0U};
 
     private:
-        [[nodiscard]] auto MatchesCredential(Prism::Contract::DatagramView Packet) const noexcept
-            -> bool
+        [[nodiscard]] auto MatchesCredential(Prism::Contract::DatagramView Packet) const noexcept -> bool
         {
-            const std::string_view Payload{
-                reinterpret_cast<const char*>(Packet.Payload.data()), Packet.Payload.size()};
+            const std::string_view Payload{reinterpret_cast<const char*>(Packet.Payload.data()),
+                Packet.Payload.size()};
             return Payload.starts_with(Prefix_);
         }
 
@@ -284,8 +190,7 @@ namespace
         Packet.Payload.reserve(Payload.size());
         for (const auto Character : Payload)
         {
-            Packet.Payload.push_back(static_cast<std::byte>(
-                static_cast<unsigned char>(Character)));
+            Packet.Payload.push_back(static_cast<std::byte>(static_cast<unsigned char>(Character)));
         }
         Packet.Classification.Kind = DatagramKind::Ordinary;
         Packet.Peer = {boost::asio::ip::make_address_v4("127.0.0.1"), 45123};
@@ -293,8 +198,7 @@ namespace
     }
 
     /** @brief 将同一代 raw snapshot 与空 QUIC binding 固定为真实 typed selection。 */
-    [[nodiscard]] auto MakeSelection(
-        std::shared_ptr<const Prism::Foundation::GenerationLifetime> Generation,
+    [[nodiscard]] auto MakeSelection(std::shared_ptr<const Prism::Foundation::GenerationLifetime> Generation,
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState,
         std::shared_ptr<const Prism::Contract::RawDatagramIngressSnapshot> Raw)
         -> std::shared_ptr<const Prism::Contract::DatagramIngressSelection>
@@ -302,20 +206,125 @@ namespace
         Prism::Contract::RequestMetadata Metadata;
         Metadata.TaskIdentity.Generation = Generation->Id();
         auto Quic = std::make_shared<const Prism::Contract::QuicIngressBindingSnapshot>(
-            Prism::Contract::QuicIngressBindingSnapshot::Options{
-                Generation, UseState, std::move(Metadata), {}});
+            Prism::Contract::QuicIngressBindingSnapshot::Options{Generation, UseState, std::move(Metadata),
+                {}});
         return std::make_shared<const Prism::Contract::DatagramIngressSelection>(
-            Prism::Contract::DatagramIngressSelection::Options{
-                std::move(Generation), std::move(UseState), std::move(Raw), std::move(Quic)});
+            Prism::Contract::DatagramIngressSelection::Options{std::move(Generation), std::move(UseState),
+                std::move(Raw), std::move(Quic)});
     }
 
-    TEST(BoundaryDispatcher, FallsBackToDatagramWhenNoQuicPacketGatewayConfigured)
+    TEST(BoundaryDispatcher, KnownQuicOwnerPrecedesMatchingRawBinding)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{17U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto RawOwner = std::make_shared<CredentialAssociationIngress>("known-key", "session-17", false);
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{17U}, UseState,
+                {{RawOwner, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto Packet = MakeCredentialPacket("known-key|session-17|payload");
+        Packet.Classification.Kind = DatagramKind::Quic;
+        Packet.Classification.Route = DatagramRoute::UnknownCid;
+        Packet.Classification.ConnectionIdBytes = {std::byte{0x01}, std::byte{0x02}, std::byte{0x03},
+            std::byte{0x04}};
+        std::size_t AdmissionCalls = 0U;
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
+            .QuicAdmission =
+                [&AdmissionCalls](const BoundaryPacketView&,
+                    const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            {
+                ++AdmissionCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+            },
+            .QuicKnown = [](const BoundaryPacketView&)
+            { return Prism::Boundary::QuicAdmissionDisposition::Accepted; }});
+
+        Dispatcher.Dispatch(Packet, Selection);
+
+        EXPECT_EQ(RawOwner->ExistingAssociations, 0U);
+        EXPECT_EQ(RawOwner->NewAssociations, 0U);
+        EXPECT_EQ(AdmissionCalls, 0U);
+        EXPECT_EQ(UseState->Outstanding(), 0U);
+    }
+
+    TEST(BoundaryDispatcher, UnknownQuicRawClaimPrecedesUnknownAdmission)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{18U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto RawOwner = std::make_shared<CredentialAssociationIngress>("ss-key", "session-18", false);
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{18U}, UseState,
+                {{RawOwner, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto Packet = MakeCredentialPacket("ss-key|session-18|payload");
+        Packet.Classification.Kind = DatagramKind::Quic;
+        Packet.Classification.Route = DatagramRoute::UnknownCid;
+        std::size_t AdmissionCalls = 0U;
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
+            .QuicAdmission =
+                [&AdmissionCalls](const BoundaryPacketView&,
+                    const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            {
+                ++AdmissionCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+            },
+            .QuicKnown = [](const BoundaryPacketView&)
+            { return Prism::Boundary::QuicAdmissionDisposition::NotHandled; }});
+
+        Dispatcher.Dispatch(Packet, Selection);
+
+        EXPECT_EQ(RawOwner->ExistingAssociations, 0U);
+        EXPECT_EQ(RawOwner->NewAssociations, 1U);
+        EXPECT_EQ(AdmissionCalls, 0U);
+        EXPECT_EQ(UseState->Outstanding(), 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().QuicPackets, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 1U);
+        EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 0U);
+    }
+
+    TEST(BoundaryDispatcher, StaleRegisteredHintStillTriesRawBeforeAdmission)
+    {
+        auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{19U});
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto RawOwner = std::make_shared<CredentialAssociationIngress>("stale-key", "session-19", false);
+        auto Raw = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{19U}, UseState,
+                {{RawOwner, UseState}}, {}});
+        const auto Selection = MakeSelection(Generation, UseState, Raw);
+        auto Packet = MakeCredentialPacket("stale-key|session-19|payload");
+        Packet.Classification.Kind = DatagramKind::Quic;
+        Packet.Classification.Route = DatagramRoute::RegisteredCid;
+        std::size_t KnownCalls = 0U;
+        std::size_t AdmissionCalls = 0U;
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
+            .QuicAdmission =
+                [&AdmissionCalls](const BoundaryPacketView&,
+                    const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            {
+                ++AdmissionCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+            },
+            .QuicKnown =
+                [&KnownCalls](const BoundaryPacketView&)
+            {
+                ++KnownCalls;
+                return Prism::Boundary::QuicAdmissionDisposition::NotHandled;
+            }});
+
+        Dispatcher.Dispatch(Packet, Selection);
+
+        EXPECT_EQ(KnownCalls, 1U);
+        EXPECT_EQ(RawOwner->NewAssociations, 1U);
+        EXPECT_EQ(AdmissionCalls, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().QuicPackets, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 1U);
+    }
+
+    TEST(BoundaryDispatcher, FallsBackToDatagramWhenNoQuicRouteConfigured)
     {
         std::size_t DatagramCalls = 0;
-        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
-            nullptr,
-            [&DatagramCalls](BoundaryPacket) { ++DatagramCalls; },
-            {}});
+        BoundaryDispatcher Dispatcher(
+            BoundaryDispatcher::Options{.Datagram = [&DatagramCalls](BoundaryPacket) { ++DatagramCalls; }});
 
         Dispatcher.Dispatch(MakeQuicClassifiedPacket(), {});
 
@@ -324,44 +333,97 @@ namespace
         EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 0U);
     }
 
-    TEST(BoundaryDispatcher, FallsBackToDatagramWhenQuicPacketGatewayRejectsUnknownCid)
+    TEST(BoundaryDispatcher, QuicAdmissionBorrowsPacketAndFallbackKeepsItsPayload)
     {
-        auto Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
-            MakeGatewayOptions());
-        std::size_t DatagramCalls = 0;
-        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
-            Gateway,
-            [&DatagramCalls](BoundaryPacket) { ++DatagramCalls; },
-            {}});
+        auto Packet = MakeQuicClassifiedPacket();
+        const auto Expected = Packet.Payload;
+        const auto* Original = Packet.Payload.data();
+        const std::byte* AdmissionData = nullptr;
+        const std::byte* FallbackData = nullptr;
+        std::vector<std::byte> Received;
+        BoundaryDispatcher Dispatcher(
+            BoundaryDispatcher::Options{.Datagram =
+                                            [&FallbackData, &Received](BoundaryPacket Value)
+                {
+                    FallbackData = Value.Payload.data();
+                    Received = std::move(Value.Payload);
+                },
+                .QuicAdmission =
+                    [&AdmissionData](const BoundaryPacketView& Value,
+                        const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+                {
+                    AdmissionData = Value.Payload.data();
+                    return Prism::Boundary::QuicAdmissionDisposition::NotHandled;
+                }});
+
+        Dispatcher.Dispatch(std::move(Packet), {});
+
+        EXPECT_EQ(AdmissionData, Original);
+        EXPECT_NE(FallbackData, Original);
+        Packet.Payload.assign(Packet.Payload.size(), std::byte{0});
+        EXPECT_EQ(Received, Expected);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 1U);
+    }
+
+    TEST(BoundaryDispatcher, UnknownAdmissionAcceptanceCountsExactlyOnce)
+    {
+        std::size_t DatagramCalls = 0U;
+        std::size_t AdmissionCalls = 0U;
+        BoundaryDispatcher Dispatcher(
+            BoundaryDispatcher::Options{.Datagram = [&DatagramCalls](BoundaryPacket) { ++DatagramCalls; },
+                .QuicAdmission =
+                    [&AdmissionCalls](const BoundaryPacketView&,
+                        const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+                {
+                    ++AdmissionCalls;
+                    return Prism::Boundary::QuicAdmissionDisposition::Accepted;
+                },
+                .QuicKnown = [](const BoundaryPacketView&)
+                { return Prism::Boundary::QuicAdmissionDisposition::NotHandled; }});
 
         Dispatcher.Dispatch(MakeQuicClassifiedPacket(), {});
 
-        EXPECT_EQ(DatagramCalls, 1U);
+        EXPECT_EQ(AdmissionCalls, 1U);
+        EXPECT_EQ(DatagramCalls, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().QuicPackets, 1U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 0U);
     }
 
-    TEST(BoundaryDispatcher, CapacityExceededDoesNotReachGatewayOrFallback)
+    TEST(BoundaryDispatcher, AdmissionNotHandledUsesDatagramFallbackOnce)
     {
-        auto Budget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
-            Prism::Boundary::QuicAdmissionBudgetLimits{1U});
-        auto Gateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
-            Prism::Boundary::QuicPacketGatewayOptions{Budget});
-        const auto Cid = std::vector<std::byte>{
-            std::byte{0x00}, std::byte{0x17}, std::byte{0xFF}, std::byte{0x42}};
-        std::size_t GatewayCalls = 0;
-        std::size_t DatagramCalls = 0;
-        ASSERT_TRUE(Gateway->RegisterConnection(Cid,
-            [&GatewayCalls](const BoundaryPacket &) { ++GatewayCalls; return true; }));
-        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
-            Gateway,
-            [&DatagramCalls](BoundaryPacket) { ++DatagramCalls; },
-            [](BoundaryPacket,
-                std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>)
-            { return Prism::Boundary::QuicAdmissionDisposition::CapacityExceeded; }});
+        std::size_t DatagramCalls = 0U;
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [&DatagramCalls](BoundaryPacket)
+            { ++DatagramCalls; },
+            .QuicAdmission = [](const BoundaryPacketView&,
+                                 const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            { return Prism::Boundary::QuicAdmissionDisposition::NotHandled; },
+            .QuicKnown = [](const BoundaryPacketView&)
+            { return Prism::Boundary::QuicAdmissionDisposition::NotHandled; }});
 
         Dispatcher.Dispatch(MakeOwnershipPacket(), {});
 
-        EXPECT_EQ(GatewayCalls, 0U);
+        EXPECT_EQ(DatagramCalls, 1U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 1U);
+        EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 0U);
+    }
+
+    TEST(BoundaryDispatcher, CapacityExceededRejectsWithoutFallback)
+    {
+        std::size_t DatagramCalls = 0U;
+        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{.Datagram = [&DatagramCalls](BoundaryPacket)
+            { ++DatagramCalls; },
+            .QuicAdmission = [](const BoundaryPacketView&,
+                                 const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
+            { return Prism::Boundary::QuicAdmissionDisposition::CapacityExceeded; },
+            .QuicKnown = [](const BoundaryPacketView&)
+            { return Prism::Boundary::QuicAdmissionDisposition::NotHandled; }});
+
+        Dispatcher.Dispatch(MakeOwnershipPacket(), {});
+
         EXPECT_EQ(DatagramCalls, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().QuicPackets, 0U);
+        EXPECT_EQ(Dispatcher.Snapshot().DatagramPackets, 0U);
         EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 1U);
     }
 
@@ -370,20 +432,15 @@ namespace
         auto Generation = std::make_shared<BoundaryTestGeneration>(Prism::GenerationId{2U});
         auto PreviousUse = std::make_shared<Prism::Foundation::GenerationUseState>();
         auto CurrentUse = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Previous = std::make_shared<CredentialAssociationIngress>(
-            "old-key", "session-17", true);
-        auto Current = std::make_shared<CredentialAssociationIngress>(
-            "new-key", "session-42", false);
+        auto Previous = std::make_shared<CredentialAssociationIngress>("old-key", "session-17", true);
+        auto Current = std::make_shared<CredentialAssociationIngress>("new-key", "session-42", false);
         auto Ingress = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
-            Prism::Contract::RawDatagramIngressSnapshot::Options{
-                Prism::GenerationId{2U}, CurrentUse,
+            Prism::Contract::RawDatagramIngressSnapshot::Options{Prism::GenerationId{2U}, CurrentUse,
                 {{Current, CurrentUse}}, {{Previous, PreviousUse}}});
         const auto Selection = MakeSelection(Generation, CurrentUse, Ingress);
         std::size_t FallbackCalls = 0U;
-        BoundaryDispatcher Dispatcher(BoundaryDispatcher::Options{
-            nullptr,
-            [&FallbackCalls](BoundaryPacket) { ++FallbackCalls; },
-            {}, {}});
+        BoundaryDispatcher Dispatcher(
+            BoundaryDispatcher::Options{.Datagram = [&FallbackCalls](BoundaryPacket) { ++FallbackCalls; }});
 
         Dispatcher.Dispatch(MakeCredentialPacket("old-key|session-17|old-payload"), Selection);
         Dispatcher.Dispatch(MakeCredentialPacket("new-key|session-42|new-payload"), Selection);

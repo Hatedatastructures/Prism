@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <TestSupport/Fixtures/PortReservation.hpp>
 #include <thread>
 #include <vector>
 
@@ -215,9 +216,7 @@ namespace Prism::Testing::HttpForward
 
     inline auto FindFreePort() -> std::uint16_t
     {
-        Net::io_context Io;
-        Tcp::acceptor Acceptor(Io, Tcp::endpoint(Tcp::v4(), 0));
-        return Acceptor.local_endpoint().port();
+        return Prism::Testing::PortReservation::ReserveTcpPort();
     }
 
     inline TemporaryConfiguration::TemporaryConfiguration(

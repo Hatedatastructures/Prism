@@ -29,7 +29,7 @@ namespace Prism::Http3::Detail
     public:
         explicit TrackedSessionTasks(Net::any_io_executor Executor)
             : Barrier_(std::make_shared<Prism::Lifecycle::DrainBarrier>(
-                  std::make_shared<Prism::Executor::ExecutorReclaimer>(
+                  Prism::Executor::ExecutorReclaimer::Create(
                       std::move(Executor))))
         {
         }

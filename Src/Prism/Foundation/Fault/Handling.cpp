@@ -5,6 +5,8 @@
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 
+#include <boost/asio/experimental/channel_error.hpp>
+
 namespace Prism::Fault
 {
     auto ToNative(const Failure &Value) noexcept -> std::error_code
@@ -40,6 +42,10 @@ namespace Prism::Fault
             return Code::Eof;
         }
         if (ErrorValue == boost::asio::error::operation_aborted)
+        {
+            return Code::Canceled;
+        }
+        if (ErrorValue == boost::asio::experimental::error::channel_cancelled)
         {
             return Code::Canceled;
         }
@@ -106,6 +112,9 @@ namespace Prism::Fault
             boost::asio::error::make_error_code(boost::asio::error::eof));
         static const auto AsioOperationAborted = static_cast<std::error_code>(
             boost::asio::error::make_error_code(boost::asio::error::operation_aborted));
+        static const auto AsioChannelCancelled = static_cast<std::error_code>(
+            boost::asio::experimental::error::make_error_code(
+                boost::asio::experimental::error::channel_cancelled));
         static const auto AsioTimedOut = static_cast<std::error_code>(
             boost::asio::error::make_error_code(boost::asio::error::timed_out));
         static const auto AsioConnectionRefused = static_cast<std::error_code>(
@@ -130,6 +139,7 @@ namespace Prism::Fault
         if (ErrorValue == EcCancel) { return Code::Canceled; }
         if (ErrorValue == AsioEof) { return Code::Eof; }
         if (ErrorValue == AsioOperationAborted) { return Code::Canceled; }
+        if (ErrorValue == AsioChannelCancelled) { return Code::Canceled; }
         if (ErrorValue == AsioTimedOut) { return Code::Timeout; }
         if (ErrorValue == AsioConnectionRefused) { return Code::ConnectionRefused; }
         if (ErrorValue == AsioConnectionReset) { return Code::ConnectionReset; }

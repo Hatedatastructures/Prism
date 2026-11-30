@@ -142,6 +142,20 @@ TEST(TaskLifecycle, DrainCompletesBeforeRegistryRelease)
         EXPECT_EQ(Reclaimer->Pending(), 0U);
     }
 
+TEST(TaskLifecycle, SuccessfulDrainDoesNotSealStoppedStorageOnDestruction)
+{
+    auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+    auto Context = Prism::Executor::ContextOwner::Create(Storage);
+    {
+        Prism::Lifecycle::TaskRegistry Registry(Context->Io.get_executor());
+        ASSERT_TRUE(RunDrain(Context->Io, Registry.Drain()));
+        Context->Io.stop();
+    }
+
+    EXPECT_FALSE(Storage->IsSealed());
+    EXPECT_EQ(Storage->Pending(), 0U);
+}
+
 TEST(TaskLifecycle, DrainRemainsIncompleteBeforePendingTaskRelease)
     {
         Net::io_context Ioc;
@@ -324,6 +338,7 @@ TEST(TaskLifecycle, UnavailableRetirementRemainsStoredUntilExecutorRecovers)
         Context->Io.stop();
     }
 
+    EXPECT_TRUE(Storage->IsSealed());
     EXPECT_EQ(Storage->Pending(), 1U);
     Storage->Collect();
     EXPECT_EQ(Storage->Pending(), 1U);

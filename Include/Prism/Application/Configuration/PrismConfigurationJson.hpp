@@ -243,7 +243,9 @@ struct glz::meta<Prism::Contract::ProtocolConfiguration::QuicOptions>
         "CredentialSecretRef", &T::CredentialSecretRef,
         "MaxStreams", &T::MaxStreams,
         "MaxDatagrams", &T::MaxDatagrams,
-        "Uuid", &T::Uuid);
+        "Uuid", &T::Uuid,
+        "HandshakeTimeoutMs", &T::HandshakeTimeoutMs,
+        "IdleTimeoutMs", &T::IdleTimeoutMs);
 };
 
 template <>

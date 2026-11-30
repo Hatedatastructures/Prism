@@ -3,6 +3,7 @@ add_library(PrismTestSupport INTERFACE)
 target_compile_definitions(PrismTestSupport INTERFACE
         PRISM_TEST_REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_sources(PrismTestSupport INTERFACE
+        Fixtures/PortReservation.hpp
         Fixtures/RuntimeTestHelpers.hpp
         Fixtures/TaskRegistryAccess.hpp
         Fixtures/RecognitionWire.hpp

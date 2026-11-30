@@ -6,6 +6,7 @@
  *          复用 Runtime::Session 的协议无关 Dgram 分支。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <gtest/gtest.h>
 #include <Prism/Contract/Services/Datagram.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
@@ -30,7 +31,6 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Anytls/IngressFactory.hpp>
 #include <Prism/Protocols/Vless/IngressFactory.hpp>
 #include <Prism/Protocols/Trojan/IngressFactory.hpp>
@@ -293,7 +293,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::Dialer::Dialer Dialer(Flow.Ioc.get_executor());
+                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)
@@ -394,7 +394,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::Dialer::Dialer Dialer(Flow.Ioc.get_executor());
+                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)
@@ -481,7 +481,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::Dialer::Dialer Dialer(Flow.Ioc.get_executor());
+                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)

@@ -36,6 +36,240 @@ function Assert-ClearInteropArtifactsContract {
 
 Assert-ClearInteropArtifactsContract
 
+function Assert-PortIsolationContract {
+    $MatrixPath = Join-Path $PSScriptRoot 'RunMatrix.ps1'
+    $MatrixSource = Get-Content -LiteralPath $MatrixPath -Raw -ErrorAction Stop
+    $LibrarySource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'InvokeInterop.ps1') -Raw -ErrorAction Stop
+    $Ss2022Path = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+        'Test/Prism/Integration/Go/Interop/RunInterop.ps1'
+    $Ss2022Source = Get-Content -LiteralPath $Ss2022Path -Raw -ErrorAction Stop
+    $TuicApplicationPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+        'Test/Prism/Integration/TuicApplication.ps1'
+    $TuicApplicationSource = Get-Content -LiteralPath $TuicApplicationPath -Raw -ErrorAction Stop
+    $Hysteria2ApplicationPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+        'Test/Prism/Integration/Hysteria2Application.ps1'
+    $Hysteria2ApplicationSource = Get-Content -LiteralPath $Hysteria2ApplicationPath -Raw -ErrorAction Stop
+    $RunInteropL4Path = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+        'Scripts/RunInteropL4.ps1'
+    $RunInteropL4Source = Get-Content -LiteralPath $RunInteropL4Path -Raw -ErrorAction Stop
+    $RunPrismPath = Join-Path $PSScriptRoot 'RunPrism.ps1'
+    $RunPrismSource = Get-Content -LiteralPath $RunPrismPath -Raw -ErrorAction Stop
+    $AdditionalPortConsumerPaths = @(
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/Matrix/RunCurrentMixedCase.ps1'),
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/ProviderApplication.ps1'),
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/Interop/RunPlaintextPipelinedM1.ps1'),
+        $RunInteropL4Path,
+        $RunPrismPath
+    )
+    $MihomoRunnerPaths = @(
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/Matrix/MihomoQuic.ps1'),
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/Matrix/MihomoUdp.ps1'),
+        (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path `
+            'Test/Prism/Integration/Matrix/RunCurrentMihomoCase.ps1')
+    )
+
+    Assert-Equal $false ($MatrixSource -match '(?m)^\s*\$[A-Za-z0-9_]*Port\s*=\s*[1-9][0-9]{1,4}\s*$') `
+        'interop matrix has no fixed numeric port assignments'
+    Assert-Equal $true ($MatrixSource -match '(?ms)^function New-InteropPort \{.*?Get-FreeInteropPort') `
+        'interop matrix allocates ports from the shared port library'
+    Assert-Equal $true ($LibrarySource -match '(?ms)^function Get-FreeInteropPort \{.*?TcpListener.*?UdpClient') `
+        'port allocation probes both TCP and UDP'
+    Assert-Equal $true ($LibrarySource -match '(?ms)^function Get-FreeInteropPort \{.*?Release-InteropPortLease') `
+        'failed exact port probes release their lease before retry'
+    Assert-Equal $true ($LibrarySource -match '\$FirstPort\s*=\s*20000') `
+        'interop port range starts at 20000'
+    Assert-Equal $true ($LibrarySource -match '\$LastPort\s*=\s*29999') `
+        'interop port range ends before the Windows dynamic client range'
+    Assert-Equal $false ($LibrarySource -match '\$LastPort\s*=\s*60000') `
+        'interop port range does not overlap the default Windows client range'
+    Assert-Equal $true ($LibrarySource -match 'Local\\Prism\.TestPort\.v1\.') `
+        'interop port leases share the Prism test namespace'
+    Assert-Equal $true ($LibrarySource -match 'FileShare\]::None') `
+        'non-Windows interop leases use an exclusive lock file'
+    Assert-Equal $true ($LibrarySource -match '(?ms)^function Wait-InteropPortsReleased \{.*?Test-InteropPortBindable') `
+        'port cleanup verifies bidirectional rebinding'
+    Assert-Equal $true ($LibrarySource -match '(?ms)^function Complete-InteropPortCleanup \{.*?try\s*\{.*?Wait-InteropPortsReleased.*?finally\s*\{.*?Release-InteropPortLeases') `
+        'port cleanup releases leases even when rebind verification fails'
+
+    $WaitSource = [regex]::Match(
+        $MatrixSource,
+        '(?ms)^function Wait-TcpReady \{.*?(?=^function Wait-OutputReady \{)'
+    ).Value
+    $OwnerIndex = $WaitSource.IndexOf('Test-InteropOwnedTcpPort', [StringComparison]::Ordinal)
+    $ConnectIndex = $WaitSource.IndexOf('TcpClient', [StringComparison]::Ordinal)
+    Assert-Equal $true ($OwnerIndex -ge 0 -and $ConnectIndex -gt $OwnerIndex) `
+        'TCP readiness verifies process ownership before connecting'
+
+    $OutputWaitSource = [regex]::Match(
+        $MatrixSource,
+        '(?ms)^function Wait-OutputReady \{.*?(?=^function Add-DependencyArtifacts \{)'
+    ).Value
+    Assert-Equal $true ($OutputWaitSource -match 'Test-InteropOwnedTcpPort') `
+        'output readiness verifies TCP ownership'
+    Assert-Equal $true ($OutputWaitSource -match 'Test-InteropOwnedUdpPort') `
+        'output readiness verifies UDP ownership'
+    Assert-Equal $true ($MatrixSource -match 'Complete-InteropPortCleanup\s+-Ports\s+@\(\$script:ReservedInteropPorts\)') `
+        'interop matrix verifies release and unconditionally clears every port lease'
+
+    Assert-Equal $false ($Ss2022Source -match '19080') `
+        'SS2022 interop has no fixed port'
+    Assert-Equal $true ($Ss2022Source -match 'Get-FreeInteropPort') `
+        'SS2022 interop allocates unique server ports'
+    Assert-Equal $true ($Ss2022Source -match 'Wait-OwnedTcpListener') `
+        'SS2022 interop verifies listener ownership before client work'
+    Assert-Equal $true ($Ss2022Source -match 'Complete-InteropPortCleanup') `
+        'SS2022 interop verifies release and unconditionally clears every port lease'
+    Assert-Equal $true ($TuicApplicationSource -match 'Get-FreeInteropPort') `
+        'TUIC application runner uses shared cross-process port leases'
+    Assert-Equal $true ($TuicApplicationSource -match 'Complete-InteropPortCleanup') `
+        'TUIC application runner always clears its port leases'
+    Assert-Equal $true ($TuicApplicationSource -match '(?ms)Get-FreeInteropPort.*?Wait-InteropPortsReleased.*?Release-InteropPortLease') `
+        'TUIC per-mode client ports are leased, verified, and released individually'
+    Assert-Equal $true ($Hysteria2ApplicationSource -match 'Get-FreeInteropPort') `
+        'Hysteria2 application runner uses shared cross-process port leases'
+    Assert-Equal $true ($Hysteria2ApplicationSource -match 'Complete-InteropPortCleanup') `
+        'Hysteria2 application runner always clears its port leases'
+    foreach ($ConsumerPath in $AdditionalPortConsumerPaths) {
+        $ConsumerName = Split-Path -Leaf $ConsumerPath
+        $ConsumerSource = Get-Content -LiteralPath $ConsumerPath -Raw -ErrorAction Stop
+        Assert-Equal $true ($ConsumerSource -match 'InvokeInterop\.ps1''\)\s+-LibraryOnly') `
+            "$ConsumerName imports the shared port lease library"
+        Assert-Equal $true (
+            $ConsumerSource -match 'Get-FreeInteropPort' -or
+            $ConsumerSource -match 'New-LeasedPrismJsonConfiguration') `
+            "$ConsumerName allocates through the shared cross-process lease"
+        Assert-Equal $true ($ConsumerSource -match 'Complete-InteropPortCleanup') `
+            "$ConsumerName verifies release before clearing its port leases"
+        Assert-Equal $false ($ConsumerSource -match 'Get-Random') `
+            "$ConsumerName has no random port allocation"
+        Assert-Equal $false ($ConsumerSource -match
+            'TcpListener\]::new\s*\([^\r\n]*,\s*0') `
+            "$ConsumerName has no unleased ephemeral TCP probe"
+        Assert-Equal $false ($ConsumerSource -match
+            'UdpClient\]::new\s*\([^\r\n]*,\s*0') `
+            "$ConsumerName has no unleased ephemeral UDP probe"
+        if ($ConsumerName -ne 'RunCurrentMixedCase.ps1') {
+            Assert-Equal $true ($ConsumerSource -match 'Test-(?:Interop|Prism)OwnedTcpPort') `
+                "$ConsumerName verifies the launched process owns each TCP listener"
+        }
+    }
+    Assert-Equal $false ($RunInteropL4Source -match '(?m)^\s*\[string\]\$Addr\s*=\s*["''][^"'']*:\d+["'']') `
+        'RunInteropL4 has no fixed default listener address'
+    Assert-Equal $true ($RunInteropL4Source -match 'New-LeasedPrismJsonConfiguration') `
+        'RunInteropL4 generates a leased runtime configuration'
+    Assert-Equal $true ($LibrarySource -match '(?ms)\$ListenerPort\s*=\s*Get-FreeInteropPort.*?\$OperationsPort\s*=\s*Get-FreeInteropPort.*?\$OperationsPort\s*-eq\s*\$ListenerPort') `
+        'runtime configuration leases distinct listener and operations ports'
+    Assert-Equal $true ($LibrarySource -match '\$Config\.Operations\.Endpoint\s*=\s*"127\.0\.0\.1:\$OperationsPort"') `
+        'runtime configuration rewrites the operations endpoint to its leased port'
+    Assert-Equal $true ($RunInteropL4Source -match 'Test-InteropOwnedTcpPort\s+-ProcessId\s+\$proc\.Id\s+-Port\s+\$listenPort') `
+        'RunInteropL4 verifies listener ownership before client work'
+    Assert-Equal $false ($RunPrismSource -match '(?m)^\s*\[int\]\$Port\s*=\s*[1-9][0-9]{1,4}\s*$') `
+        'RunPrism has no fixed default listener port'
+    Assert-Equal $true ($RunPrismSource -match 'New-LeasedPrismJsonConfiguration') `
+        'RunPrism generates a leased runtime configuration by default'
+    Assert-Equal $true ($RunPrismSource -match 'Test-PrismOwnedTcpPort\s+-ProcessId\s+\$ServerProcess\.Id\s+-Port\s+\$Port') `
+        'RunPrism verifies listener ownership before smoke traffic'
+    $HysteriaStopSource = [regex]::Match(
+        $Hysteria2ApplicationSource,
+        '(?ms)^function Stop-App\([^)]*\) \{.*?(?=^function Request-ApplicationDrain\([^)]*\) \{)'
+    ).Value
+    Assert-Equal $true ($HysteriaStopSource -match 'StartDeltaSeconds.*?-gt\s+2') `
+        'Hysteria2 cleanup tolerates process start-time serialization precision'
+    foreach ($MihomoRunnerPath in $MihomoRunnerPaths) {
+        $MihomoRunnerName = Split-Path -Leaf $MihomoRunnerPath
+        $MihomoRunnerSource = Get-Content -LiteralPath $MihomoRunnerPath -Raw -ErrorAction Stop
+        Assert-Equal $true ($MihomoRunnerSource -match 'InvokeInterop\.ps1''\)\s+-LibraryOnly') `
+            "$MihomoRunnerName imports the shared port library"
+        Assert-Equal $true ($MihomoRunnerSource -match '(?ms)^function Get-FreeLoopbackPort \{.*?Get-FreeInteropPort.*?Release-InteropPortLease') `
+            "$MihomoRunnerName delegates exact port allocation to the shared lease"
+        Assert-Equal $true ($MihomoRunnerSource -match 'Complete-InteropPortCleanup') `
+            "$MihomoRunnerName verifies release through the shared cleanup"
+        Assert-Equal $false ($MihomoRunnerSource -match
+            'TcpListener\]::new\s*\(\s*\[System\.Net\.IPAddress\]::Loopback,\s*0') `
+            "$MihomoRunnerName has no local unleased loopback probe"
+    }
+
+    $CleanupPort = Get-FreeInteropPort
+    try {
+        $WaitFailed = & {
+            function Wait-InteropPortsReleased {
+                throw 'injected port release verification failure'
+            }
+            try {
+                Complete-InteropPortCleanup -Ports @($CleanupPort)
+                return $false
+            } catch {
+                return $true
+            }
+        }
+        Assert-Equal $true $WaitFailed 'port release verification failure is propagated'
+        Assert-Equal $false (Test-InteropPortLeaseHeld -Port $CleanupPort) `
+            'port lease is released after release verification fails'
+    } finally {
+        Release-InteropPortLeases
+    }
+}
+
+Assert-PortIsolationContract
+
+function Assert-PortPlatformLeaseContract {
+    $LibrarySource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'InvokeInterop.ps1') -Raw -ErrorAction Stop
+    Assert-Equal $true (
+        $LibrarySource -match
+        '(?ms)^function Test-WindowsInteropHost \{.*?\[Environment\]::OSVersion\.Platform.*?\[PlatformID\]::Win32NT') `
+        'host detection uses the operating-system platform'
+    Assert-Equal $false (
+        $LibrarySource -match '\$env:OS\s+-eq\s*[''"]Windows_NT[''"]') `
+        'host detection does not depend on an optional environment variable'
+    Assert-Equal $true (
+        $LibrarySource -match
+        '(?ms)^function Stop-InteropProcessTree \{.*?if\s*\(\s*Test-WindowsInteropHost\s*\)') `
+        'process-tree cleanup uses the same host detector'
+
+    $SavedOs = $env:OS
+    try {
+        $env:OS = ''
+        $DetectedWindows = Test-WindowsInteropHost
+    } finally {
+        $env:OS = $SavedOs
+    }
+    $ExpectedWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    Assert-Equal $ExpectedWindows $DetectedWindows `
+        'host detection ignores an empty OS environment variable'
+    Assert-Equal $false (
+        $LibrarySource -match
+        '(?ms)^function Test-WindowsInteropHost \{.*?\$env:OS') `
+        'host detector has no environment-variable fallback'
+
+    if ($ExpectedWindows) {
+        $LeasePort = Get-FreeInteropPort
+        try {
+            $CreatedNew = $true
+            $Mutex = [System.Threading.Mutex]::new(
+                $false, ("Local\Prism.TestPort.v1.{0}" -f $LeasePort), [ref]$CreatedNew)
+            try {
+                Assert-Equal $false $CreatedNew `
+                    'PowerShell and C++ Windows leases share the named-mutex namespace'
+            } finally {
+                $Mutex.Dispose()
+            }
+            $LockPath = Join-Path ([System.IO.Path]::GetTempPath()) `
+                ("prism-test-port-v1-{0}.lock" -f $LeasePort)
+            Assert-Equal $false (Test-Path -LiteralPath $LockPath) `
+                'Windows port allocation does not create a POSIX lock file'
+        } finally {
+            Release-InteropPortLeases
+        }
+    }
+}
+
+Assert-PortPlatformLeaseContract
+
 function Assert-TrusttunnelReadinessContract {
     $SourcePath = Join-Path $PSScriptRoot 'RunMatrix.ps1'
     $Source = Get-Content -LiteralPath $SourcePath -Raw -ErrorAction Stop
@@ -156,6 +390,25 @@ try {
 }
 finally {
     $Listener.Stop()
+}
+
+$AllocatedPorts = [System.Collections.Generic.HashSet[int]]::new()
+for ($Index = 0; $Index -lt 128; $Index++) {
+    $AllocatedPort = Get-FreeInteropPort
+    Assert-Equal $true $AllocatedPorts.Add($AllocatedPort) `
+        'allocated interop ports are unique within the process'
+    Assert-Equal $true ($AllocatedPort -ge 20000 -and $AllocatedPort -le 29999) `
+        'allocated interop port stays inside the test-only range'
+    Assert-Equal $true (Test-InteropPortLeaseHeld -Port $AllocatedPort) `
+        'allocated interop port has a cross-process lease'
+    Assert-Equal $true (Test-InteropPortBindable -Port $AllocatedPort) `
+        'allocated interop port is immediately reusable after probing'
+}
+Wait-InteropPortsReleased -Ports @($AllocatedPorts) -TimeoutSeconds 3
+Release-InteropPortLeases
+foreach ($AllocatedPort in $AllocatedPorts) {
+    Assert-Equal $false (Test-InteropPortLeaseHeld -Port $AllocatedPort) `
+        'interop port lease is released after cleanup'
 }
 
 $ReferenceVersions = Get-InteropReferenceVersions -RepoRoot (Get-Location).Path

@@ -44,6 +44,7 @@
 #include <Prism/Protocols/Vmess/IngressFactory.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Prism/Runtime/Session.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <Prism/Protocols/Vless/Vless.hpp>
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
@@ -248,8 +249,15 @@ namespace
         -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
-        co_return co_await Dialer.Connect(
+        auto Dialed = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), Listener.LocalEndpoint().port()});
+        if (!Dialed)
+        {
+            co_return std::unexpected(Dialed.error());
+        }
+        SharedTransmission Connection =
+            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        co_return Connection;
     }
 
     /** @brief 关闭 VLESS UDP client connection，并保存首个关闭异常。 */

@@ -227,8 +227,9 @@ namespace
     {
         namespace P = Prism::Composition::Provider;
         auto Scenario = std::make_shared<ProviderShutdownScenario>();
-        Scenario->State = std::make_shared<ProviderShutdownScenario::Runtime>(1, Prism::GenerationId{1},
-            Prism::Network::Dns::Config{});
+        Scenario->State = std::make_shared<ProviderShutdownScenario::Runtime>(
+            ProviderShutdownScenario::Runtime::Options{1, Prism::GenerationId{1},
+                Prism::Network::Dns::Config{}});
         /** @brief ShutdownRuntime 要求进程 worker executor 已启动。 */
         Scenario->State->StartWorkers(1);
         Scenario->CarrierState = std::make_shared<PendingProviderState>(Scenario->State->Io.get_executor());
@@ -360,8 +361,9 @@ namespace
     {
         auto Storage = Prism::Executor::ClosingStorage::ProcessStorage();
         ASSERT_EQ(Storage->Pending(), 0);
-        auto State = std::make_shared<Prism::Application::Application::RuntimeState>(1,
-            Prism::GenerationId{1}, Prism::Network::Dns::Config{});
+        auto State = std::make_shared<Prism::Application::Application::RuntimeState>(
+            Prism::Application::Application::RuntimeState::Options{
+                1, Prism::GenerationId{1}, Prism::Network::Dns::Config{}});
         Prism::Application::ObserveClosingFailures(State);
         State->Phase.store(Prism::Application::RuntimePhase::Ready);
         /** @brief Worker::Dispatch 只接受已发布的代次。 */

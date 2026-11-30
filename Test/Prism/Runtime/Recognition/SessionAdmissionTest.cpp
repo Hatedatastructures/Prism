@@ -190,7 +190,8 @@ TEST(SessionRecognitionMode, DispatchesByCandidateIdAndSkipsDirectFactory)
             co_return std::unexpected(Prism::Contract::FailureFromProtocolError(Prism::Error::ProtocolError));
         });
         Options.Services->Dial = [](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::NotSupported});

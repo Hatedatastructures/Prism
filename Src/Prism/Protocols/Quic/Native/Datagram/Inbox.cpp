@@ -32,6 +32,12 @@ namespace Prism::Quic::Detail
         try
         {
             std::vector<std::byte> Datagram;
+            if (!Recycled_.empty())
+            {
+                Datagram = std::move(Recycled_.back());
+                Recycled_.pop_back();
+                Datagram.clear();
+            }
             if (!Data.empty())
             {
                 Datagram.assign(Data.begin(), Data.end());
@@ -58,6 +64,22 @@ namespace Prism::Quic::Detail
         Datagrams_.pop_front();
         PendingBytes_ -= Datagram.size();
         return Datagram;
+    }
+
+    auto DatagramInbox::Recycle(std::vector<std::byte>&& Datagram) noexcept -> void
+    {
+        if (Recycled_.size() >= Limits_.MaxDatagrams)
+        {
+            return;
+        }
+        try
+        {
+            Datagram.clear();
+            Recycled_.push_back(std::move(Datagram));
+        }
+        catch (...)
+        {
+        }
     }
 
     auto DatagramInbox::CountDrop() noexcept -> void

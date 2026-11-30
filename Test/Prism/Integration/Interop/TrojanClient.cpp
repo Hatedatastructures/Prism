@@ -5,6 +5,7 @@
  *          请求由 TrojanMux.cpp 独立负责，server 由 TrojanServer.cpp 负责。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -26,7 +27,6 @@
 #include <utility>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 
 namespace
@@ -113,7 +113,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed server or target address\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect(Prism::Network::Target{
             Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)

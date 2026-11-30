@@ -3,6 +3,7 @@
  * @brief 按功能拆分的 GoogleTest 行为契约。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "LifecycleSupport.hpp"
 #include <Prism/Net/Target.hpp>
 #include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
@@ -42,7 +43,7 @@ namespace
         std::thread WorkerThread;
 
         PostThenQuarantineState()
-            : Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(Worker.get_executor())),
+            : Reclaimer(Prism::Executor::ExecutorReclaimer::Create(Worker.get_executor())),
               Done(MakeConcurrentSignal(Caller.get_executor()))
         {
         }
@@ -125,7 +126,7 @@ namespace
         std::thread CallerThread;
 
         QueuedDropState()
-            : Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(Owner.get_executor()))
+            : Reclaimer(Prism::Executor::ExecutorReclaimer::Create(Owner.get_executor()))
         {
         }
     };
@@ -184,61 +185,6 @@ namespace
         EXPECT_EQ(State->Reclaimer->Pending(), 0U);
         EXPECT_EQ(State->Reclaimer->QuarantinedCount(), 1U);
         return State->Result;
-    }
-
-    struct SharedDependencyState final
-    {
-        std::weak_ptr<const Prism::Recognition::Profile> WeakProfile;
-        std::weak_ptr<Prism::Contract::StreamFactory> WeakFactory;
-        std::weak_ptr<Prism::Middleware::Context::PadConfig> WeakPad;
-        std::weak_ptr<OwnedTrafficSink> WeakTraffic;
-    };
-
-    auto BuildSharedDependencySession(const std::shared_ptr<SharedDependencyState> &State)
-        -> std::unique_ptr<Prism::Runtime::Session>
-    {
-        auto Services = std::make_shared<Prism::Runtime::SessionServices>();
-        Prism::Recognition::CandidateSpec Candidate;
-        Candidate.Id = 1;
-        Candidate.Name = "owned-profile";
-        Candidate.Protocol = Prism::Contract::ProtocolType::Socks5;
-        Candidate.MinimumBytes = 1;
-        Candidate.Inspect = [](const Prism::Recognition::ProbeSnapshot &)
-        { return Prism::Recognition::MatchState::Structural; };
-        Candidate.Commit = [](Prism::Recognition::CommitContext Context)
-            -> Net::awaitable<Prism::Recognition::CommitResult>
-        {
-            Prism::Recognition::CommitResult Result;
-            Result.Candidate = Context.Candidate;
-            Result.Transport = std::move(Context.Inbound);
-            Result.Status = Prism::Recognition::RecognitionStatus::Accepted;
-            co_return Result;
-        };
-        Prism::Recognition::ProfileSpec Spec;
-        Spec.ConfiguredCandidate = Candidate.Id;
-        Spec.Candidates.push_back(std::move(Candidate));
-        const auto Built = Prism::Recognition::Profile::Compile(std::move(Spec));
-        EXPECT_TRUE(Built) << (Built ? "" : Prism::Recognition::ToStringView(Built.error()));
-        auto Profile = Built ? *Built : Prism::Recognition::SharedProfile{};
-        auto Factory = std::make_shared<Prism::Testing::StreamFactory>(
-            [](Prism::Contract::StreamAcceptInput)
-                -> Net::awaitable<Prism::Contract::AcceptOutcome>
-            { co_return std::unexpected(Prism::Contract::FailureFromProtocolError(Prism::Error::Unsupported)); });
-        auto Pad = std::make_shared<Prism::Middleware::Context::PadConfig>();
-        auto Traffic = std::make_shared<OwnedTrafficSink>();
-        State->WeakProfile = Profile;
-        State->WeakFactory = Factory;
-        State->WeakPad = Pad;
-        State->WeakTraffic = Traffic;
-        Services->Profile = std::move(Profile);
-        Services->ResolveCandidate = [Factory = std::move(Factory)](
-                                          Prism::Recognition::CandidateId)
-            -> std::shared_ptr<Prism::Contract::StreamFactory> { return Factory; };
-        Services->Pad = std::move(Pad);
-        Services->Traffic = std::move(Traffic);
-        Prism::Runtime::SessionOptions Options;
-        Options.Services = std::move(Services);
-        return std::make_unique<Prism::Runtime::Session>(std::move(Options));
     }
 
     auto AcceptAfterRelease(
@@ -376,8 +322,12 @@ namespace
             {
                 Options.Services->Dial = [MemoryDial = MemoryDial](
                     const Prism::Network::Target &Target)
+                    -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                        Prism::Fault::Failure>>
                 {
-                    return RunListenerMemoryDial(MemoryDial, Target);
+                    auto Dialed = co_await RunListenerMemoryDial(MemoryDial, Target);
+                    if (!Dialed) co_return std::unexpected(Dialed.error());
+                    co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
                 };
             }
             Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFactory>(
@@ -398,10 +348,13 @@ namespace
 
     auto AwaitListenerShutdown(
         std::shared_ptr<Prism::Runtime::TcpListener> Listener,
-        std::shared_ptr<bool> Completed) -> Net::awaitable<void>
+        std::shared_ptr<bool> Completed,
+        std::shared_ptr<ByteChannel> Started) -> Net::awaitable<void>
     {
-        co_await Listener->Shutdown();
-        *Completed = true;
+        EXPECT_TRUE(Started->try_send(boost::system::error_code{}));
+        const auto Result = co_await Listener->Shutdown();
+        EXPECT_TRUE(Result);
+        if (Result) *Completed = true;
     }
 
     struct ListenerShutdownRequest final
@@ -419,7 +372,7 @@ namespace
                       Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0)),
                   Prism::Fault::Code::Success);
         const auto Port = Request.Listener->LocalEndpoint().port();
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         std::error_code ErrorCode;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Port});
         Prism::SharedTransmission Client;
@@ -458,17 +411,27 @@ namespace
 
         Request.Listener->Stop();
         EXPECT_EQ(Request.Listener->Registry().Size(), 1U);
+        auto ShutdownStarted = MakeReleaseChannel(Request.Executor);
+        auto ShutdownFinished = MakeReleaseChannel(Request.Executor);
+        std::exception_ptr ShutdownException;
         Net::co_spawn(
             Request.Executor,
-            AwaitListenerShutdown(Request.Listener, Request.ShutdownCompleted),
-            Net::detached);
-        Net::steady_timer Pending(Request.Executor);
-        Pending.expires_after(std::chrono::milliseconds(20));
-        co_await Pending.async_wait(Net::use_awaitable);
+            AwaitListenerShutdown(Request.Listener, Request.ShutdownCompleted, ShutdownStarted),
+            [ShutdownFinished, &ShutdownException](std::exception_ptr Error)
+            {
+                ShutdownException = std::move(Error);
+                (void)ShutdownFinished->try_send(boost::system::error_code{});
+            });
+        co_await WaitForRelease(ShutdownStarted);
         EXPECT_FALSE(*Request.ShutdownCompleted);
+        const auto Concurrent = co_await Request.Listener->Shutdown();
+        EXPECT_FALSE(Concurrent);
+        if (!Concurrent) EXPECT_EQ(Concurrent.error().Code, Prism::Fault::Code::WouldBlock);
         (void)Request.Release->try_send(boost::system::error_code{});
-        co_await Request.Listener->Shutdown();
+        co_await WaitForRelease(ShutdownFinished);
+        EXPECT_FALSE(ShutdownException);
         EXPECT_TRUE(*Request.ShutdownCompleted);
+        EXPECT_TRUE(co_await Request.Listener->Shutdown());
         (void)Client->Close();
     }
 
@@ -496,7 +459,7 @@ namespace
         EXPECT_EQ(co_await Request.Listener->Start(
                       Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0)),
                   Prism::Fault::Code::Success);
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({
             Prism::Network::Host{Prism::Network::Ipv4Bytes{{127U, 0U, 0U, 1U}}},
             Request.Listener->LocalEndpoint().port()});
@@ -524,7 +487,7 @@ namespace
         EXPECT_EQ(co_await Request.Listener->Start(
                       Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0)),
                   Prism::Fault::Code::Success);
-        Prism::Network::Dialer::Dialer Dialer(Request.Executor);
+        Prism::Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         std::error_code ErrorCode;
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Request.Listener->LocalEndpoint().port()});
         if (Dialed)
@@ -600,7 +563,7 @@ namespace
         EXPECT_EQ(StartResult, Prism::Fault::Code::Success);
         if (StartResult != Prism::Fault::Code::Success) co_return;
 
-        Prism::Network::Dialer::Dialer Dialer(Request.Ioc.get_executor());
+        Prism::Network::StreamEgress Dialer({Request.Ioc.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({
             Prism::Network::Host{Prism::Network::Ipv4Bytes{{127U, 0U, 0U, 1U}}},
             Request.Listener->LocalEndpoint().port()});
@@ -674,22 +637,6 @@ TEST(SessionDeliveryLifecycle, QueuedDropGuardSurvivesCallerIoDestruction)
         EXPECT_TRUE(Result->Pending.load(std::memory_order_acquire));
         EXPECT_FALSE(Result->Delivered.load(std::memory_order_acquire));
         EXPECT_LE(Result->CompletionCalls.load(std::memory_order_acquire), 1);
-    }
-
-TEST(SessionServicesLifecycle, SharedDependenciesOutliveCallerScope)
-    {
-        auto State = std::make_shared<SharedDependencyState>();
-        auto Session = BuildSharedDependencySession(State);
-
-        EXPECT_FALSE(State->WeakProfile.expired());
-        EXPECT_FALSE(State->WeakFactory.expired());
-        EXPECT_FALSE(State->WeakPad.expired());
-        EXPECT_FALSE(State->WeakTraffic.expired());
-        Session.reset();
-        EXPECT_TRUE(State->WeakProfile.expired());
-        EXPECT_TRUE(State->WeakFactory.expired());
-        EXPECT_TRUE(State->WeakPad.expired());
-        EXPECT_TRUE(State->WeakTraffic.expired());
     }
 
 TEST(TcpListenerLifecycle, StopOnlyStopsAcceptAndControllerShutdownDrainsSessions)

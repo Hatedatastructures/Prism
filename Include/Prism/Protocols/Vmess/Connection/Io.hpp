@@ -104,10 +104,24 @@ namespace Prism::Vmess::detail
         }
 
         /** @brief 查询精确读取后待交付的终止结果。 */
-        [[nodiscard]] auto ReadTerminal() const noexcept
-            -> const std::optional<Prism::Fault::Failure> &
+        [[nodiscard]] auto ReadTerminal() const noexcept -> const std::optional<Prism::Fault::Failure>&
         {
             return ReadTerminal_;
+        }
+
+        /** @brief 保存预读操作的终态；返回结果保留真实字节数和原生错误。 */
+        [[nodiscard]] auto RememberReadResult(Prism::IoResult Result, const std::size_t Capacity) noexcept
+            -> Prism::IoResult
+        {
+            if (Result.Bytes > Capacity)
+            {
+                ReadTerminal_ =
+                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, Result.Failure.Native};
+                return {0, *ReadTerminal_};
+            }
+            if (Result.Failure.Failed())
+                ReadTerminal_ = Result.Failure;
+            return Result;
         }
 
         /** @brief 真实写半关闭沿正式前门转交底层；读取方向保持可用。 */
@@ -115,7 +129,8 @@ namespace Prism::Vmess::detail
         {
             if (!Session_.NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                Prism::Transmission::PostResult(Executor(), std::move(Handler),
+                    Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
             }
             Session_.NextLayer_->WriteShutdown(std::move(Handler));

@@ -1,0 +1,502 @@
+/** @file Association.cpp @brief Hysteria2 单个 SessionId 的持久 UDP pump。 */
+#include <Prism/Protocols/Hysteria2/Datagram/Detail/SessionState.hpp>
+
+#include <boost/container/small_vector.hpp>
+
+#include <charconv>
+#include <optional>
+
+namespace Prism::Hysteria2
+{
+    [[nodiscard]] static auto FormatEndpointText(const Address& Input,
+        boost::container::small_vector<char, 80>& Output) -> bool
+    {
+        Output.clear();
+        if (Input.Type == AddressType::Ipv6)
+        {
+            Output.push_back('[');
+        }
+        Output.insert(Output.end(), Input.Host.begin(), Input.Host.end());
+        if (Input.Type == AddressType::Ipv6)
+        {
+            Output.push_back(']');
+        }
+        Output.push_back(':');
+        std::array<char, 5> Port{};
+        const auto End = std::to_chars(Port.data(), Port.data() + Port.size(), Input.Port).ptr;
+        Output.insert(Output.end(), Port.data(), End);
+        return Output.size() <= 2048U;
+    }
+
+    [[nodiscard]] auto DatagramSession::PumpState::NetworkTarget(const Address& Input)
+        -> std::expected<Prism::Network::Target, Prism::Fault::Failure>
+    {
+        auto Encoding = Prism::Network::HostEncoding::Domain;
+        switch (Input.Type)
+        {
+        case AddressType::Ipv4:
+            Encoding = Prism::Network::HostEncoding::Ipv4Text;
+            break;
+        case AddressType::Ipv6:
+            Encoding = Prism::Network::HostEncoding::Ipv6Text;
+            break;
+        case AddressType::Domain:
+            break;
+        default:
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+        }
+        auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
+        if (!Host)
+            return std::unexpected(Host.error());
+        return Prism::Network::Target{std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
+    }
+
+    [[nodiscard]] auto DatagramSession::PumpState::ExceptionFailure(std::exception_ptr Error) noexcept
+        -> Prism::Fault::Failure
+    {
+        try
+        {
+            if (Error)
+                std::rethrow_exception(Error);
+        }
+        catch (const Net::multiple_exceptions& Multiple)
+        {
+            try
+            {
+                return ExceptionFailure(Multiple.first_exception());
+            }
+            catch (...)
+            {
+                return {Prism::Fault::Code::IoError};
+            }
+        }
+        catch (...)
+        {
+        }
+        return Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Error));
+    }
+
+    /** @brief 保留首个真实失败，成功值不覆盖既有原因。 */
+    auto DatagramSession::PumpState::PreserveFirst(Prism::Fault::Failure& First,
+        Prism::Fault::Failure Value) noexcept -> void
+    {
+        if (First.Succeeded())
+            First = Value;
+    }
+
+    /** @brief 区分关闭期间预期的取消与其他真实失败。 */
+    [[nodiscard]] auto DatagramSession::PumpState::IsUnexpectedFailure(
+        const Prism::Fault::Failure& Failure) noexcept -> bool
+    {
+        return Failure.Failed() && Failure.Code != Prism::Fault::Code::Canceled;
+    }
+
+    /** @brief 主动关闭时仍保留非取消错误。 */
+    [[nodiscard]] auto DatagramSession::PumpState::ShouldReportFailure(const Prism::Fault::Failure& Failure,
+        bool Closing) noexcept -> bool
+    {
+        return !Closing || IsUnexpectedFailure(Failure);
+    }
+
+    /** @brief 工厂必须同时返回成功值和实际 association owner。 */
+    [[nodiscard]] auto DatagramSession::PumpState::HasAssociation(
+        const std::expected<std::unique_ptr<Prism::Contract::DatagramAssociation>, Prism::Fault::Failure>&
+            Value) noexcept -> bool
+    {
+        return Value && *Value;
+    }
+
+    /** @brief 检查 timer 或 channel 的非取消错误。 */
+    [[nodiscard]] auto DatagramSession::PumpState::IsUnexpectedSignalError(
+        const boost::system::error_code& Error) noexcept -> bool
+    {
+        return Error && Error != Net::error::operation_aborted;
+    }
+
+    /** @brief 调用方取消只结束本次等待，不改变资源 owner 的终态。 */
+    [[nodiscard]] auto DatagramSession::PumpState::IsCallerCancellation(const Prism::Fault::Failure& Failure,
+        const Net::cancellation_state& Cancellation) noexcept -> bool
+    {
+        return Failure.Code == Prism::Fault::Code::Canceled &&
+            Cancellation.cancelled() != Net::cancellation_type::none;
+    }
+
+    /** @brief 检查数据报是否属于可继续接收的坏帧。 */
+    [[nodiscard]] auto DatagramSession::PumpState::IsMalformedDatagram(const Error Status) noexcept -> bool
+    {
+        return Status == Error::BadMessage || Status == Error::NeedMore;
+    }
+
+    /** @brief 保留接收的真实终态，普通 EOF 和主动取消不作为失败。 */
+    [[nodiscard]] auto DatagramSession::PumpState::InputTerminalFailure(
+        const std::optional<Prism::Fault::Failure>& Terminal, const Error Status) noexcept
+        -> Prism::Fault::Failure
+    {
+        if (Terminal)
+        {
+            if (Terminal->Code == Prism::Fault::Code::Eof)
+                return {};
+            if (Terminal->Code == Prism::Fault::Code::Canceled)
+                return {};
+            return *Terminal;
+        }
+        if (Status == Error::UnexpectedEof)
+            return {};
+        if (Status == Error::Canceled)
+            return {};
+        return Prism::Fault::FromNative(make_error_code(Status));
+    }
+    auto DatagramSession::PumpState::Resolve(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value, Address Target)
+        -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>
+    {
+        if (Value->HasCachedTarget(Target))
+            co_return Value->CachedEndpoint;
+        auto Network = NetworkTarget(Target);
+        if (!Network)
+            co_return std::unexpected(Network.error());
+        Net::steady_timer Timer(State->Owner->Options_.Executor);
+        Timer.expires_after(ResolveTimeout);
+        using Net::experimental::awaitable_operators::operator||;
+        auto Result = co_await (State->Owner->Options_.Services.Associations->Resolve(std::move(*Network)) ||
+            Timer.async_wait(Net::use_awaitable));
+        if (Result.index() == 1U)
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout});
+        auto Resolved = std::move(std::get<0>(Result));
+        if (Resolved)
+        {
+            if (Target.Type != AddressType::Domain)
+            {
+                Value->CachedTarget = std::move(Target);
+                Value->CachedEndpoint = *Resolved;
+            }
+        }
+        co_return Resolved;
+    }
+
+    auto DatagramSession::PumpState::SendPackets(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        while (!Value->Closing.load(std::memory_order_acquire))
+        {
+            boost::system::error_code InputError;
+            auto PacketValue =
+                co_await Value->Inputs.async_receive(Net::redirect_error(Net::use_awaitable, InputError));
+            if (InputError)
+            {
+                if (Value->Closing.load(std::memory_order_acquire) ||
+                    Value->InputFinished.load(std::memory_order_acquire))
+                    co_return;
+                State->QueueAssociationFailure({AssociationFailureAction::Fail,
+                    Prism::Fault::FromNative(static_cast<std::error_code>(InputError))});
+                co_return;
+            }
+            PendingSend Pending{*State->Owner};
+            auto Target = std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>{
+                Value->CachedEndpoint};
+            if (!Value->HasCachedTarget(PacketValue.Target))
+                Target = co_await Resolve(State, Value, std::move(PacketValue.Target));
+            if (Value->Closing.load(std::memory_order_acquire))
+            {
+                if (!Target)
+                {
+                    if (IsUnexpectedFailure(Target.error()))
+                        State->QueueAssociationFailure({AssociationFailureAction::Publish, Target.error()});
+                }
+                co_return;
+            }
+            if (!Target)
+            {
+                State->QueueAssociationFailure({AssociationFailureAction::Record, Target.error()});
+                continue;
+            }
+            const auto Sent = co_await Value->Socket->Send(*Target, PacketValue.Payload);
+            if (Sent.Bytes > PacketValue.Payload.size())
+            {
+                State->QueueAssociationFailure(
+                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                co_return;
+            }
+            State->Owner->RecordAsyncUploaded(Sent.Bytes);
+            Pending.Delivered = Sent.Failure.Succeeded() && Sent.Bytes == PacketValue.Payload.size();
+            if (Value->Closing.load(std::memory_order_acquire))
+            {
+                if (IsUnexpectedFailure(Sent.Failure))
+                    State->QueueAssociationFailure({AssociationFailureAction::Publish, Sent.Failure});
+                co_return;
+            }
+            if (Sent.Failure.Failed())
+            {
+                State->QueueAssociationFailure({AssociationFailureAction::Record, Sent.Failure});
+                continue;
+            }
+            if (!Pending.Delivered)
+            {
+                State->QueueAssociationFailure(
+                    {AssociationFailureAction::Record, {Prism::Fault::Code::IoError}});
+                continue;
+            }
+            Value->LastActivity = std::chrono::steady_clock::now();
+            const bool IsV6 = Target->address().is_v6();
+            auto& Started = IsV6 ? Value->V6Started : Value->V4Started;
+            auto& Ready = IsV6 ? Value->V6Ready : Value->V4Ready;
+            if (!Started)
+            {
+                Started = true;
+                const auto WakeFailure = Notify(Ready);
+                if (WakeFailure.Failed())
+                {
+                    State->QueueAssociationFailure({AssociationFailureAction::Fail, WakeFailure});
+                    co_return;
+                }
+            }
+        }
+    }
+
+    auto DatagramSession::PumpState::ReceiveReplies(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value, Prism::Contract::DatagramAddressFamily Family)
+        -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        auto& Ready =
+            Family == Prism::Contract::DatagramAddressFamily::Ipv6 ? Value->V6Ready : Value->V4Ready;
+        boost::system::error_code Error;
+        co_await Ready.async_receive(Net::redirect_error(Net::use_awaitable, Error));
+        if (Error)
+            co_return;
+        if (Value->Closing.load(std::memory_order_acquire))
+            co_return;
+        const auto Provider = State->Adapter->Provider();
+        if (!Provider)
+        {
+            State->QueueAssociationFailure({AssociationFailureAction::Fail, {Prism::Fault::Code::IoError}});
+            co_return;
+        }
+        std::vector<std::uint8_t> Buffer(Prism::Contract::DatagramAssociation::ReceiveBufferBytes);
+        std::optional<Net::ip::udp::endpoint> CachedReplyEndpoint;
+        boost::container::small_vector<char, 80> CachedReplyDestination;
+        const auto WireIndex = Family == Prism::Contract::DatagramAddressFamily::Ipv6 ? 1U : 0U;
+        auto& Wire = Value->TxWire[WireIndex];
+        while (!Value->Closing.load(std::memory_order_acquire))
+        {
+            const auto Received = co_await Value->Socket->Receive(Family, Buffer);
+            if (Value->Closing.load(std::memory_order_acquire))
+            {
+                if (IsUnexpectedFailure(Received.Failure))
+                    State->QueueAssociationFailure({AssociationFailureAction::Publish, Received.Failure});
+                co_return;
+            }
+            if (Received.Failure.Failed())
+            {
+                State->Owner->RecordAsyncDrop();
+                State->QueueAssociationFailure({AssociationFailureAction::Record, Received.Failure});
+                (void)Value->Stop();
+                co_return;
+            }
+            if (Received.Bytes > Buffer.size())
+            {
+                State->QueueAssociationFailure(
+                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                (void)Value->Stop();
+                co_return;
+            }
+            Value->LastActivity = std::chrono::steady_clock::now();
+            std::string_view DestinationView;
+            if (CachedReplyEndpoint == Received.Source)
+            {
+                DestinationView = {CachedReplyDestination.data(), CachedReplyDestination.size()};
+            }
+            else
+            {
+                const auto Type = Received.Source.address().is_v4() ? AddressType::Ipv4 : AddressType::Ipv6;
+                const Address ReplyAddress{Type, Received.Source.address().to_string(),
+                    Received.Source.port()};
+                boost::container::small_vector<char, 80> DestinationText;
+                if (!FormatEndpointText(ReplyAddress, DestinationText))
+                {
+                    State->QueueAssociationFailure(
+                        {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                    (void)Value->Stop();
+                    co_return;
+                }
+                CachedReplyEndpoint = Received.Source;
+                CachedReplyDestination = std::move(DestinationText);
+                DestinationView = {CachedReplyDestination.data(), CachedReplyDestination.size()};
+            }
+            const auto Maximum = Detail::MaxReferenceUdpFragmentPayload(DestinationView.size());
+            if (!Maximum)
+            {
+                State->QueueAssociationFailure(
+                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                (void)Value->Stop();
+                co_return;
+            }
+            const auto Payload = std::span<const std::uint8_t>(Buffer.data(), Received.Bytes);
+            const auto FragmentCount = Payload.empty() ? 1U : (Payload.size() + *Maximum - 1U) / *Maximum;
+            if (FragmentCount == 0U || FragmentCount > 255U)
+            {
+                State->QueueAssociationFailure(
+                    {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                (void)Value->Stop();
+                co_return;
+            }
+            const auto PacketId = Value->NextPacketId++;
+            for (std::size_t Index = 0; Index < FragmentCount; ++Index)
+            {
+                const auto Offset = Index * *Maximum;
+                const auto Count = (std::min)(*Maximum, Payload.size() - Offset);
+                const Detail::ReferenceUdpBuildInput Input{Value->SessionId, PacketId,
+                    static_cast<std::uint8_t>(Index), static_cast<std::uint8_t>(FragmentCount),
+                    DestinationView, Payload.subspan(Offset, Count)};
+                if (!Detail::BuildReferenceUdpFragment(Input, Wire))
+                {
+                    State->QueueAssociationFailure(
+                        {AssociationFailureAction::Fail, {Prism::Fault::Code::InvalidArgument}});
+                    (void)Value->Stop();
+                    co_return;
+                }
+                std::error_code SendError;
+                const auto Sent =
+                    co_await Provider->Send(AsBytes(std::span<const std::uint8_t>(Wire)), SendError);
+                if (SendError || Sent != Wire.size())
+                {
+                    State->Owner->RecordAsyncDrop();
+                    State->QueueAssociationFailure({AssociationFailureAction::Publish,
+                        Prism::Fault::FromNative(
+                            SendError ? SendError : std::error_code(make_error_code(Error::IoError)))});
+                    (void)Value->Stop();
+                    co_return;
+                }
+            }
+            State->Owner->RecordAsyncDownloaded(Received.Bytes);
+        }
+    }
+
+    auto DatagramSession::PumpState::WatchIdle(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        while (!Value->Closing.load(std::memory_order_acquire))
+        {
+            const auto IdleTimeout = State->Owner->Options_.IdleTimeout;
+            auto Deadline = Value->LastActivity + IdleTimeout;
+            const auto InputDeadlineTicks = Value->InputDeadlineTicks.load(std::memory_order_acquire);
+            if (InputDeadlineTicks != 0)
+            {
+                const auto InputDeadline =
+                    std::chrono::steady_clock::time_point{std::chrono::nanoseconds(InputDeadlineTicks)};
+                Deadline = (std::min)(Deadline, InputDeadline);
+            }
+            Value->Timer.expires_at(Deadline);
+            boost::system::error_code Error;
+            co_await Value->Timer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+            if (Value->Closing.load(std::memory_order_acquire))
+                co_return;
+            if (IsUnexpectedSignalError(Error))
+            {
+                State->QueueAssociationFailure({AssociationFailureAction::Fail,
+                    Prism::Fault::FromNative(static_cast<std::error_code>(Error))});
+                co_return;
+            }
+            auto CurrentDeadline = Value->LastActivity + IdleTimeout;
+            const auto CurrentInputTicks = Value->InputDeadlineTicks.load(std::memory_order_acquire);
+            if (CurrentInputTicks != 0)
+            {
+                const auto InputDeadline =
+                    std::chrono::steady_clock::time_point{std::chrono::nanoseconds(CurrentInputTicks)};
+                CurrentDeadline = (std::min)(CurrentDeadline, InputDeadline);
+            }
+            if (std::chrono::steady_clock::now() < CurrentDeadline)
+                continue;
+            const auto Closed = Value->Stop();
+            if (!Closed)
+            {
+                Value->AwaitFailureHandling = true;
+                State->QueueAssociationFailure({AssociationFailureAction::Fail, Closed.error(), Value});
+            }
+            co_return;
+        }
+    }
+
+    auto DatagramSession::PumpState::GuardAssociationTask(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value, Net::awaitable<void> Task) -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        std::exception_ptr Error;
+        try
+        {
+            co_await std::move(Task);
+        }
+        catch (...)
+        {
+            Error = std::current_exception();
+        }
+        if (!Error)
+            co_return;
+        const auto Failure = ExceptionFailure(std::move(Error));
+        if (!Value->Closing.load(std::memory_order_acquire))
+            State->QueueAssociationFailure({AssociationFailureAction::Fail, Failure});
+        else if (IsUnexpectedFailure(Failure))
+            State->QueueAssociationFailure({AssociationFailureAction::Publish, Failure});
+    }
+
+    auto DatagramSession::PumpState::RunAssociation(std::shared_ptr<PumpState> State,
+        std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    {
+        std::exception_ptr Error;
+        try
+        {
+            using Net::experimental::awaitable_operators::operator&&;
+            co_await (GuardAssociationTask(State, Value, SendPackets(State, Value)) &&
+                GuardAssociationTask(State, Value,
+                    ReceiveReplies(State, Value, Prism::Contract::DatagramAddressFamily::Ipv4)) &&
+                GuardAssociationTask(State, Value,
+                    ReceiveReplies(State, Value, Prism::Contract::DatagramAddressFamily::Ipv6)) &&
+                GuardAssociationTask(State, Value, WatchIdle(State, Value)));
+        }
+        catch (...)
+        {
+            Error = std::current_exception();
+        }
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        if (Value->AwaitFailureHandling)
+        {
+            boost::system::error_code WaitError;
+            co_await Value->FailureHandled.async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
+            Value->AwaitFailureHandling = false;
+            if (IsUnexpectedSignalError(WaitError))
+                State->QueueAssociationFailure({AssociationFailureAction::Fail,
+                    Prism::Fault::FromNative(static_cast<std::error_code>(WaitError)), Value});
+        }
+        if (Error)
+        {
+            const auto Failure = ExceptionFailure(Error);
+            if (!Value->Closing.load(std::memory_order_acquire))
+                State->QueueAssociationFailure({AssociationFailureAction::Fail, Failure});
+            else if (Failure.Code != Prism::Fault::Code::Canceled)
+                State->QueueAssociationFailure({AssociationFailureAction::Publish, Failure});
+        }
+        const auto Closed = Value->Stop();
+        if (!Closed)
+        {
+            State->QueueAssociationFailure({AssociationFailureAction::Fail, Closed.error()});
+        }
+        std::size_t QueuedDrops = 0;
+        while (
+            Value->Inputs.try_receive([&QueuedDrops](boost::system::error_code, Packet) { ++QueuedDrops; }))
+        {
+        }
+        if (QueuedDrops != 0U)
+            State->Owner->RecordAsyncDrop(QueuedDrops);
+        const auto Drained = co_await Value->Socket->Drain();
+        if (!Drained)
+        {
+            State->QueueAssociationFailure({AssociationFailureAction::Fail, Drained.error()});
+            co_return;
+        }
+        Value->Retired = true;
+    }
+
+} // namespace Prism::Hysteria2

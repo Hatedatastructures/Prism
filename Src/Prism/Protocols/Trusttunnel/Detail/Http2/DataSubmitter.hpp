@@ -6,8 +6,8 @@
 
 #include <boost/asio/awaitable.hpp>
 
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp>
 #include <Prism/Protocols/Trusttunnel/Http2/Server/Types.hpp>
 
 #include <algorithm>
@@ -25,7 +25,7 @@ namespace Prism::Trusttunnel::Detail
     struct Http2ServerDataRequest final
     {
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::int32_t StreamId{0};
         std::span<const std::byte> Data;
     };
@@ -33,7 +33,7 @@ namespace Prism::Trusttunnel::Detail
     struct Http2ServerDataWriter final
     {
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
 
         [[nodiscard]] auto operator()(
             const std::int32_t StreamId,
@@ -46,14 +46,14 @@ namespace Prism::Trusttunnel::Detail
     struct Http2ServerFinishRequest final
     {
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::int32_t StreamId{0};
     };
 
     struct Http2ServerFinisher final
     {
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::weak_ptr<Prism::Http2::Detail::WirePump> Wire;
 
         [[nodiscard]] auto operator()(const std::int32_t StreamId) const
             -> Net::awaitable<Http2ServerResult>;

@@ -22,18 +22,19 @@ namespace Prism::Transport::Detail
 {
     /**
      * @brief 数据和普通控制通知按需创建，最终关闭通知预留；真实完成退栈后归还预约。
-     * @details 输入所有权：State 固定原 executor，数据及普通控制通知首次使用时创建并复用；TryAcquire
+     * @details 输入所有权：State 固定原 executor，数据及普通控制槽首次使用时创建并复用；TryAcquire
      *          把传入的共享 carrier 保存在槽中。move-only Operation 持有一次预约，只有真实用户 completion
      *          返回并且 handler 退栈后，Retirement 才清除 carrier、标记槽空闲并归还 DrainBarrier 计数。
      *          输出与错误：空 carrier 返回 InvalidArgument，封止准入返回 Canceled，槽耗尽返回
      *          ResourceUnavailable；已知控制命令失败的 Drain 返回保存的首因，但保留预约和 owner，
-     *          未知 completion 丢失或原 executor 不可用则保留真实计数并阻止退休。
+     *          未知 completion 丢失、数据回收投递失败或原 executor 不可用则保留真实计数并阻止退休。
      *          取消：本类型没有 Cancel 门面；Seal 后拒绝新准入。协程采用取消值结果，不把取消伪装成完成。
      *          半关闭：本类型不执行写半关闭；该行为由 WriteDriver 的 WriteShutdown 处理。
      *          最终关闭者：本类型不关闭 socket；ClosingStorage 只在已确认 close、completion 槽退栈且预约归零后
      *          收集 State。已知控制失败可由同一原 executor 上的显式 Retry 恢复，未知失败保持保留。
-     *          executor：Executor 与槽通知、DrainChanges channel 共用构造时固定的原 executor；通知许可在
-     *          channel 构造后注册，调用方必须保活执行域。该类型不创建 strand，调用方负责串行化要求。
+     *          executor：Executor 与槽通知、DrainChanges channel 共用构造时固定的原 executor；控制槽在
+     *          接纳前登记回收通知，数据槽在 handler 退栈前持有工作量并随后投递回收，调用方必须保活执行域。
+     *          该类型不创建 strand，调用方负责串行化要求。
      * @note IsIdle 只读 DrainBarrier 与失败状态，不证明并发发起已停止，也不替代 Drain。
      */    class IoActivity final : public Prism::Contract::CarrierActivity
     {
@@ -49,16 +50,15 @@ namespace Prism::Transport::Detail
         static constexpr std::size_t Capacity = 64, ControlCapacity = 65;
         static constexpr std::size_t CloseIndex = Capacity + ControlCapacity;
         using Signal = boost::asio::experimental::concurrent_channel<void(boost::system::error_code)>;
-        struct SlotData final
-        {
-            explicit SlotData(const boost::asio::any_io_executor& Executor);
-            std::atomic<std::shared_ptr<void>> Carrier;
-            Signal Returned;
-            IoCompletion Abandoned;
-        };
+        struct SlotData;
         struct State final : Prism::Executor::ClosingResource, std::enable_shared_from_this<State>
         {
             explicit State(boost::asio::any_io_executor Executor, RetirementPolicy Policy);
+            ~State() override;
+            struct ColdSlots final
+            {
+                std::array<std::unique_ptr<SlotData>, CloseIndex + 1> Values;
+            };
             const bool RequiresCloseReceipt;
             std::shared_ptr<Prism::Executor::ContextOwner> Context;
             std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
@@ -68,7 +68,8 @@ namespace Prism::Transport::Detail
             std::shared_ptr<const std::atomic<bool>> DrainNotificationAvailable;
             /** @brief 槽使用权以 release/acquire 交接；详情创建后保留至 State 析构。 */
             std::array<std::atomic<bool>, CloseIndex + 1> SlotUsed{};
-            std::array<std::unique_ptr<SlotData>, CloseIndex + 1> SlotDetails;
+            std::array<std::unique_ptr<SlotData>, 5> HotSlots;
+            std::atomic<ColdSlots*> AdditionalSlots{nullptr};
             /** @brief 原域回收的独立分配材料，不借用用户erased handler的raw impl代理。 */
             std::allocator<std::byte> CleanupMemory;
             std::atomic<bool> Blocked{false}, Unrecoverable{false};
@@ -76,6 +77,7 @@ namespace Prism::Transport::Detail
             std::atomic<std::size_t> ControlRetriesInFlight{0};
             std::atomic<bool> CloseAccepted{false}, CloseDelivered{false};
             std::atomic<std::size_t> DrainWaiters{0};
+            std::atomic<std::size_t> ReturnedOperations{0};
             Prism::Fault::FailureState Failure;
             [[nodiscard]] auto ClosePending() const noexcept -> bool;
             [[nodiscard]] auto HasReportableControlFailure() const noexcept -> bool;
@@ -100,8 +102,14 @@ namespace Prism::Transport::Detail
             [[nodiscard]] auto IsRetired() const noexcept -> bool override;
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
             [[nodiscard]] auto HasNoUsedSlots() const noexcept -> bool;
+            /** @brief 返回常用槽的位置，其余槽不在固定区中。 */
+            [[nodiscard]] auto HotSlot(std::size_t Index) noexcept -> std::unique_ptr<SlotData>*;
+            /** @brief 在持有槽预约时按需建立详情；失败由调用方归还预约。 */
+            [[nodiscard]] auto EnsureSlot(std::size_t Index) -> SlotData&;
+            /** @brief 读取已预约并初始化的槽，不分配或更换详情。 */
+            [[nodiscard]] auto Slot(std::size_t Index) noexcept -> SlotData&;
         };
-        /** @brief cleanup等待在原生initiate前登记；用户handler全部退出后才触发，无新析构投递。 */
+        /** @brief 在原 executor 回收槽；投递被丢弃时保留 owner 并阻止退休。 */
         struct Retirement final
         {
             std::shared_ptr<State> Owner;
@@ -124,6 +132,8 @@ namespace Prism::Transport::Detail
             auto Returned() noexcept -> void;
             /** @brief handler丢弃时连同其buffer/frame拥有保存在预建槽，不先析构再标失败。 */
             auto RetainHandler(IoCompletion Handler) noexcept -> void;
+            /** @brief 把逐操作子活动挂到本预约；本预约真实退役时释放并继续阻塞 drain。 */
+            auto AttachChildPin(std::shared_ptr<void> Child) noexcept -> void;
         private:
             friend class IoActivity;
             Operation(std::shared_ptr<State> Owner, std::size_t Index);
@@ -133,7 +143,7 @@ namespace Prism::Transport::Detail
         };
         explicit IoActivity(boost::asio::any_io_executor Executor,
             RetirementPolicy Policy = RetirementPolicy::CloseReceiptRequired);
-        /** @brief 实际载体/TLS引擎owner一次接入；按需创建数据通知，数据槽严格限制64。 */
+        /** @brief 实际载体/TLS引擎owner一次接入；按需创建数据槽，严格限制64个。 */
         [[nodiscard]] auto TryAcquire(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Prism::Fault::Failure>;
         /** @brief 普通控制操作最多65槽，不争用64个数据槽；首次使用时创建通知。 */
@@ -157,6 +167,8 @@ namespace Prism::Transport::Detail
         auto RecordCloseAccepted() noexcept -> void;
         /** @brief 仅供原域排他冷移交判定，不替代Drain或允许并发发起新操作。 */
         [[nodiscard]] auto IsIdle() const noexcept -> bool;
+        /** @brief 只等待已返回的操作实际回收；仍有在途操作或取消时返回 false。 */
+        [[nodiscard]] auto WaitReturned() -> boost::asio::awaitable<bool>;
         /** @brief 所有原域控制、数据预约和槽位真实归还后的独立关闭回执。 */
         [[nodiscard]] auto IsRetired() const noexcept -> bool override;
         auto Seal() noexcept -> void override;
@@ -165,6 +177,7 @@ namespace Prism::Transport::Detail
     private:
         [[nodiscard]] static auto DrainState(std::shared_ptr<State> Owner)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] static auto WaitReturnedState(std::shared_ptr<State> Owner) -> boost::asio::awaitable<bool>;
         struct Range final { std::size_t Begin, End; };
         [[nodiscard]] auto Acquire(
             std::shared_ptr<void> Carrier, Range Slots,

@@ -86,7 +86,7 @@ namespace Prism::Ws::Detail
               Session_(std::move(Upstream), std::move(Bytes), Client),
               Activity_(CreateActivity(Prism::Transmission::Activity(), Session_)),
               Transport_(Session_),
-              Close_(Session_, *this),
+              Close_(Session_, Transport_, *this),
               Frame_(Session_, Transport_, Close_),
               Stream_(Session_, Frame_, Close_),
               Handshake_(Session_, Transport_)

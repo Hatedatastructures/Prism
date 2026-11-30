@@ -169,6 +169,23 @@ namespace
         EXPECT_EQ(Result.CryptoTrials, 0);
     }
 
+    TEST(MixedTrialRecognition, SelectsVlessWithIncrementalRequestBoundary)
+    {
+        const auto Uuid = Prism::Testing::RecognitionWire::MakeUuid(1);
+        auto Profile = BuildMixed({
+            Prism::Testing::MakeVlessCandidate(Composition::CandidateOptions{9}, Prism::Vless::ServerConfig{Uuid}),
+            Composition::CandidateFactory::MakeHttp(
+                Composition::CandidateOptions{2}, Prism::Testing::MakeHttp1Binding()),
+            Prism::Testing::MakeVmessCandidate(Composition::CandidateOptions{7}, Prism::Vmess::ServerConfig{Uuid}),
+        });
+        ASSERT_NE(Profile, nullptr);
+        const auto Result = RunMixed(Profile, Prism::Testing::RecognitionWire::MakeVless(Uuid));
+        EXPECT_TRUE(Result.success);
+        EXPECT_EQ(Result.Candidate, 9);
+        EXPECT_EQ(Result.CandidateName, "vless");
+        EXPECT_EQ(Result.CryptoTrials, 0U);
+    }
+
     TEST(MixedTrialRecognition, CleartextPrepareDoesNotConsumeCryptoBudgetInAnyMode)
     {
         for (const auto Mode : {Core::RecognitionMode::Configured,

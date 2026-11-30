@@ -237,7 +237,7 @@ TEST(PrismApplicationMux, StreamHandlerRetainsDomainServicesWithoutRetainingRoot
 {
     auto Services = std::make_shared<Prism::Runtime::SessionServices>();
     const auto WeakRoot = std::weak_ptr<Prism::Runtime::SessionServices>(Services);
-    auto Egress = std::make_shared<Prism::Testing::StreamEgress>(Services->Dial);
+    auto Egress = Prism::Testing::UnavailableEgress();
     const auto WeakEgress = std::weak_ptr<Prism::Contract::StreamEgress>(Egress);
     auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
     const auto WeakUseState = std::weak_ptr<Prism::Foundation::GenerationUseState>(UseState);
@@ -303,12 +303,57 @@ TEST(PrismApplicationStatistics, DisabledConfigurationInstallsNoObserverOrTimer)
     Runtime->Generation = Phase->Generation;
     Runtime->Accounts = Phase->Accounts;
     const auto OriginalExpiry = Runtime->StatisticsFlushTimer.expiry();
+    const auto OriginalDrainExpiry = Runtime->StatisticsDrainTimer.expiry();
     ASSERT_TRUE(Prism::Application::Startup::ProcessServices::Build(Runtime, *Phase));
     EXPECT_FALSE(Runtime->Traffic);
     EXPECT_FALSE(Runtime->Services->Traffic);
     EXPECT_FALSE(Runtime->Services->RecognitionLatency);
     EXPECT_EQ(Runtime->StatisticsFlushTimer.expiry(), OriginalExpiry);
+    EXPECT_EQ(Runtime->StatisticsDrainTimer.expiry(), OriginalDrainExpiry);
     EXPECT_EQ(Runtime->StatisticsFlushArmedIntervalMilliseconds.load(), 0);
+}
+
+TEST(PrismApplicationStatistics, QueueDrainDoesNotChangeSamplingAndBacksOffWhenIdle)
+{
+    auto Runtime = std::make_shared<Prism::Application::Application::RuntimeState>(
+        Prism::Application::Application::RuntimeState::Options{
+            .WorkerCount = 1, .Generation = Prism::GenerationId{1},
+            .Dns = Prism::Network::Dns::Config{}});
+    Runtime->Traffic = std::make_shared<Prism::Runtime::TrafficCounter>(
+        Prism::Runtime::TrafficCounter::Options{
+            .Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 1},
+        Runtime->Io.get_executor());
+    Runtime->Traffic->Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+        .Up = 37U, .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+    const auto Weak = std::weak_ptr(Runtime);
+    Prism::Application::Shutdown::OnStatisticsDrain(Weak, {});
+    EXPECT_EQ(Runtime->Traffic->ConsumedObservations(), 1U);
+    EXPECT_EQ(Runtime->Traffic->Value(Prism::Statistics::Scope::Process, 1).UpBytes, 37U);
+    EXPECT_EQ(Runtime->StatisticsDrainInterval, std::chrono::milliseconds{25});
+    EXPECT_TRUE(Runtime->Traffic->History().empty());
+    for (const auto Interval : {50, 100, 200, 250, 250})
+    {
+        Prism::Application::Shutdown::OnStatisticsDrain(Weak, {});
+        EXPECT_EQ(Runtime->StatisticsDrainInterval, std::chrono::milliseconds{Interval});
+    }
+    Runtime->Traffic->Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+        .Up = 5U, .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+    Prism::Application::Shutdown::OnStatisticsDrain(Weak, {});
+    EXPECT_EQ(Runtime->StatisticsDrainInterval, std::chrono::milliseconds{25});
+    EXPECT_EQ(Runtime->Traffic->Value(Prism::Statistics::Scope::Process, 1).UpBytes, 42U);
+    Runtime->Traffic->Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+        .Up = 3U, .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+    Runtime->StopRequested.store(true);
+    const auto Expiry = Runtime->StatisticsDrainTimer.expiry();
+    Prism::Application::Shutdown::OnStatisticsDrain(Weak, {});
+    EXPECT_EQ(Runtime->StatisticsDrainTimer.expiry(), Expiry);
+    EXPECT_EQ(Runtime->Traffic->ConsumedObservations(), 2U);
+    Runtime->Traffic->Finish();
+    (void)Runtime->StatisticsDrainTimer.cancel();
+    Runtime->Io.run();
+    EXPECT_TRUE(Runtime->Traffic->IsSealed());
+    EXPECT_EQ(Runtime->Traffic->Value(Prism::Statistics::Scope::Process, 1).UpBytes, 45U);
+    EXPECT_TRUE(Runtime->Traffic->History().empty());
 }
 
 TEST(PrismApplicationStatistics, ConfiguredIntervalFlushesTheSameOperationsCounters)

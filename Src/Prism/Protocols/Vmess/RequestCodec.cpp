@@ -279,6 +279,7 @@ namespace Prism::Vmess
     auto Parser::Put(Net::const_buffer Buffer, std::error_code& Ec) -> std::size_t
     {
         Ec.clear();
+        WaitingForBytes_ = false;
         if (Done_)
         {
             return Buf_.size();
@@ -289,6 +290,7 @@ namespace Prism::Vmess
         if (Buf_.size() < Required_)
         {
             Ec = make_error_code(Error::NeedMore);
+            WaitingForBytes_ = true;
             return 0;
         }
 
@@ -317,6 +319,7 @@ namespace Prism::Vmess
         if (Buf_.size() < Required_)
         {
             Ec = make_error_code(Error::NeedMore);
+            WaitingForBytes_ = true;
             return 0;
         }
 
@@ -356,6 +359,7 @@ namespace Prism::Vmess
         Required_ = 16U + 18U + 8U + 18U;
         LengthKnown_ = false;
         Done_ = false;
+        WaitingForBytes_ = false;
     }
 
 } // namespace Prism::Vmess

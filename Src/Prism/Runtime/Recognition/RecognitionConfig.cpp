@@ -1,5 +1,6 @@
 /** @file RecognitionConfig.cpp @brief 识别控制与清理辅助实现。 */
 #include <Prism/Runtime/Recognition/Detail/RecognitionConfig.hpp>
+#include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -15,6 +16,14 @@ namespace Prism::Recognition::detail
     {
         return Error == std::make_error_code(std::errc::operation_canceled) ||
             Prism::Fault::ToCode(Error) == Prism::Fault::Code::Canceled;
+    }
+
+    auto HasBufferedEof(const ProbeFillResult& Fill, const ProbeBuffer& Buffer) noexcept -> bool
+    {
+        const auto Terminal = Buffer.Terminal();
+        const auto IsEof = Terminal.Code == Prism::Fault::Code::Eof ||
+            (Terminal.Native && Prism::Fault::ToCode(Terminal.Native) == Prism::Fault::Code::Eof);
+        return Fill.Status == RecognitionStatus::IoError && Fill.Added != 0U && IsEof;
     }
 
     auto WaitUntil(const RecognitionControl::Clock::time_point Deadline)

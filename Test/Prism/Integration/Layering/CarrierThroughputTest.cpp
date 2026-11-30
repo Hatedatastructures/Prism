@@ -106,6 +106,30 @@ namespace
         co_return std::make_pair(std::move(Client), std::move(Server));
     }
 
+    auto CloseAndDrainChain(const SharedTransmission &Transport)
+        -> Net::awaitable<Prism::Transmission::ControlResult>
+    {
+        auto Result = Transport->Close();
+        for (auto *Layer = Transport.get(); Layer; Layer = Layer->NextLayer())
+        {
+            const auto Activity = Layer->Activity();
+            if (!Activity)
+            {
+                if (Result)
+                    Result = std::unexpected(
+                        Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                break;
+            }
+            const auto Drained = co_await Activity->Drain();
+            if (Result && !Drained)
+                Result = std::unexpected(Drained.error());
+            if (Result && !Activity->IsRetired())
+                Result = std::unexpected(
+                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
+        co_return Result;
+    }
+
     template <typename Factory>
     struct ThroughputRunState final
     {
@@ -161,6 +185,7 @@ namespace
         {
             std::rethrow_exception(State->ServerException);
         }
+        CloseThroughputState(State);
         State->ClientCompleted = true;
         State->Watchdog->cancel();
     }
@@ -243,12 +268,10 @@ namespace
             State->ResultValue->ServerFin = ShutdownResult.has_value();
             if (!ShutdownResult) State->ResultValue->ProtocolFailed = true;
         }
-        const auto CloseResult = Inner->Close();
+        const auto CloseResult = co_await CloseAndDrainChain(Inner);
         if (CloseResult)
         {
-            const auto DrainResult = co_await Inner->Activity()->Drain();
-            State->ResultValue->ServerClosed = DrainResult.has_value();
-            if (!DrainResult) State->ResultValue->ProtocolFailed = true;
+            State->ResultValue->ServerClosed = true;
         }
         else State->ResultValue->ProtocolFailed = true;
     }
@@ -351,12 +374,10 @@ namespace
             {
                 State->ResultValue->ProtocolFailed = true;
             }
-            const auto CloseResult = ClientConnectionValue->Close();
+            const auto CloseResult = co_await CloseAndDrainChain(ClientConnectionValue);
             if (CloseResult)
             {
-                const auto DrainResult = co_await ClientConnectionValue->Activity()->Drain();
-                State->ResultValue->ClientClosed = DrainResult.has_value();
-                if (!DrainResult) State->ResultValue->ProtocolFailed = true;
+                State->ResultValue->ClientClosed = true;
             }
             else State->ResultValue->ProtocolFailed = true;
             co_await FinishThroughputRun(State);
@@ -465,10 +486,9 @@ namespace
     {
         auto ServerInner(SharedTransmission Stream) -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Request, Connection] = co_await Socks5::Accept(
+            auto Accepted = co_await Socks5::Accept(
                 std::move(Stream), Socks5::ServerConfig{});
-            (void)Request;
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Accepted));
         }
         auto ClientInner(SharedTransmission Stream) -> Net::awaitable<TransportResult>
         {
@@ -476,9 +496,10 @@ namespace
             Destination.Type = Socks5::AddressType::Ipv4;
             Destination.Host = "93.184.216.34";
             Destination.Port = 443;
-            auto [ErrorCode, Connection] = co_await Socks5::Connect(
-                std::move(Stream), Socks5::ClientConfig{}, Destination);
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            const Socks5::ClientConfig Config{};
+            auto Connected = co_await Socks5::Connect(
+                Socks5::ConnectParameters{std::move(Stream), Config, Destination});
+            co_return ToTransportResult(std::move(Connected));
         }
     };
 
@@ -500,9 +521,9 @@ namespace
     {
         auto ServerAccept(SharedTransmission Upstream) -> Net::awaitable<TransportResult>
         {
-            auto [ErrorCode, Connection] = co_await Shadowtls::Accept(
+            auto Connection = co_await Shadowtls::Accept(
                 std::move(Upstream), Shadowtls::ServerConfig{"st"});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
         auto ClientConnect(SharedTransmission Upstream) -> Net::awaitable<TransportResult>
         {
@@ -513,9 +534,9 @@ namespace
                 ServerRandom[Index] = static_cast<std::uint8_t>(Index * 3 + 1);
                 ClientRandom[Index] = static_cast<std::uint8_t>(Index * 5 + 2);
             }
-            auto [ErrorCode, Connection] = co_await Shadowtls::Connect(
+            auto Connection = co_await Shadowtls::Connect(
                 {std::move(Upstream), Shadowtls::ClientConfig{"st"}, ServerRandom, ClientRandom});
-            co_return ToTransportResult(ErrorCode, std::move(Connection));
+            co_return ToTransportResult(std::move(Connection));
         }
     };
 

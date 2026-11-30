@@ -9,6 +9,7 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/io_context.hpp>
 
 #include <array>
@@ -27,6 +28,7 @@ namespace
 {
     namespace Net = boost::asio;
     namespace Vmess = Prism::Vmess;
+    using Net::experimental::awaitable_operators::operator&&;
     using Prism::AsBytes;
     using Prism::BenchOptions;
     using Prism::BenchPrismThroughput;
@@ -104,6 +106,10 @@ namespace
             }
         }
         (void)Connection->Close();
+        if (const auto Activity = Connection->Activity())
+        {
+            (void)co_await Activity->Drain();
+        }
     }
 
     inline constexpr std::size_t VmessTransferBlock = 64 * 1024;
@@ -139,6 +145,7 @@ namespace
         }
         auto Message = std::move(Accepted->Request);
         auto Connection = std::move(Accepted->Connection);
+        EXPECT_NE(Message.Option & static_cast<std::uint8_t>(Vmess::Option::AuthenticatedLength), 0U);
         EXPECT_EQ(Message.dst.Port, 443u);
         std::array<std::byte, VmessTransferBlock> Buffer{};
         std::size_t Received = 0;
@@ -154,7 +161,17 @@ namespace
                 break;
             }
             Received += Read.Bytes;
-            if (Read.Failure.Failed() || Read.Bytes == 0)
+            if (Read.Failure.Failed())
+            {
+                EXPECT_FALSE(Read.Failure.Failed())
+                    << "received=" << Received << " read=" << Read.Bytes << " code="
+                    << static_cast<int>(Read.Failure.Code) << " native="
+                    << (Read.Failure.Native ? Read.Failure.Native.category().name() : "none") << '/'
+                    << Read.Failure.Native.value();
+                Failed = true;
+                break;
+            }
+            if (Read.Bytes == 0)
             {
                 Failed = true;
                 break;
@@ -166,10 +183,11 @@ namespace
         co_return !Failed && Received == Total;
     }
 
-    /** @brief 写完 VMess 固定负载并保留短写后的有效进度。 */
+    /** @brief 写完 VMess 固定负载，成功后把连接 owner 留给服务端完成读取。 */
     [[nodiscard]] auto RunVmessTransferClient(
         Prism::SharedTransmission Upstream,
-        const std::size_t Total) -> Net::awaitable<bool>
+        const std::size_t Total,
+        Vmess::SharedConn& ClientOwner) -> Net::awaitable<bool>
     {
         const auto Executor = Upstream->Executor();
         auto ConnectResult = co_await Vmess::Connect(Vmess::ConnectParameters{
@@ -207,7 +225,17 @@ namespace
                 }
                 BlockWritten += Write.Bytes;
                 Sent += Write.Bytes;
-                if (Write.Failure.Failed() || Write.Bytes == 0)
+                if (Write.Failure.Failed())
+                {
+                    EXPECT_FALSE(Write.Failure.Failed())
+                        << "sent=" << Sent << " write=" << Write.Bytes << " code="
+                        << static_cast<int>(Write.Failure.Code) << " native="
+                        << (Write.Failure.Native ? Write.Failure.Native.category().name() : "none") << '/'
+                        << Write.Failure.Native.value();
+                    Failed = true;
+                    break;
+                }
+                if (Write.Bytes == 0)
                 {
                     Failed = true;
                     break;
@@ -218,10 +246,15 @@ namespace
                 break;
             }
         }
-        (void)Client->Close();
         EXPECT_EQ(Sent, Total);
         EXPECT_FALSE(Failed);
-        co_return !Failed && Sent == Total;
+        if (Failed || Sent != Total)
+        {
+            (void)Client->Close();
+            co_return false;
+        }
+        ClientOwner = std::move(Client);
+        co_return true;
     }
 
     struct VmessBenchReports final
@@ -257,68 +290,61 @@ namespace
         co_await RunVmessEchoServer(std::move(Accepted->Connection));
     }
 
+    /** @brief 以同一协程 owner 运行 echo client，并在 bench 后等待连接真实关闭。 */
+    [[nodiscard]] auto RunVmessEchoClient(std::shared_ptr<MemoryStream> Upstream,
+        BenchOptions Options,
+        PrismBenchResult& Report) -> Net::awaitable<bool>
+    {
+        auto ConnectResult = co_await Vmess::Connect(Vmess::ConnectParameters{
+            Upstream, Vmess::ClientConfig{MakeUuid()}, MakeDestination()});
+        if (!ConnectResult)
+        {
+            Report.Failure = ConnectResult.error();
+            (void)Upstream->Close();
+            co_return false;
+        }
+        EXPECT_TRUE(*ConnectResult);
+        if (!*ConnectResult)
+        {
+            Report.Failure = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+            (void)Upstream->Close();
+            co_return false;
+        }
+        auto Connection = std::move(*ConnectResult);
+        Report = co_await BenchPrismThroughput(*Connection, *Connection, Options);
+        (void)Connection->Close();
+        if (const auto Activity = Connection->Activity())
+        {
+            (void)co_await Activity->Drain();
+        }
+        co_return true;
+    }
+
     /** @brief 运行固定吞吐和延迟 VMess 基准场景。 */
     auto RunVmessThroughputLatency(
         Net::io_context& IoContext,
         VmessBenchReports& Reports) -> Net::awaitable<void>
     {
-        auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
-        auto ThroughputServer = std::make_shared<MemoryStream>(std::move(ServerStream));
-        auto ThroughputClient = std::make_shared<MemoryStream>(std::move(ClientStream));
-        Net::co_spawn(IoContext.get_executor(), [ThroughputServer]() -> Net::awaitable<void>
         {
-            co_await RunVmessAcceptServer(ThroughputServer);
-        }, Net::detached);
-        auto ThroughputResult = co_await Vmess::Connect(Vmess::ConnectParameters{
-            ThroughputClient, Vmess::ClientConfig{MakeUuid()}, MakeDestination()});
-        if (!ThroughputResult)
-        {
-            Reports.Throughput.Failure = ThroughputResult.error();
-            co_return;
+            auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
+            auto ThroughputServer = std::make_shared<MemoryStream>(std::move(ServerStream));
+            auto ThroughputClient = std::make_shared<MemoryStream>(std::move(ClientStream));
+            BenchOptions Options;
+            Options.Total = 64 * 1024 * 1024;
+            Options.Block = 64 * 1024;
+            co_await (RunVmessAcceptServer(ThroughputServer) &&
+                RunVmessEchoClient(std::move(ThroughputClient), Options, Reports.Throughput));
         }
-        EXPECT_TRUE(*ThroughputResult);
-        if (!*ThroughputResult)
         {
-            Reports.Throughput.Failure =
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-            co_return;
+            auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
+            auto LatencyServer = std::make_shared<MemoryStream>(std::move(ServerStream));
+            auto LatencyClient = std::make_shared<MemoryStream>(std::move(ClientStream));
+            BenchOptions Options;
+            Options.Total = 1000 * 4 * 1024;
+            Options.Block = 4 * 1024;
+            co_await (RunVmessAcceptServer(LatencyServer) &&
+                RunVmessEchoClient(std::move(LatencyClient), Options, Reports.Latency));
         }
-        auto ThroughputConnection = std::move(*ThroughputResult);
-        BenchOptions ThroughputOptions;
-        ThroughputOptions.Total = 64 * 1024 * 1024;
-        ThroughputOptions.Block = 64 * 1024;
-        Reports.Throughput = co_await BenchPrismThroughput(
-            *ThroughputConnection, *ThroughputConnection, ThroughputOptions);
-        (void)ThroughputConnection->Close();
-
-        auto [LatencyClientStream, LatencyServerStream] = MakeMemoryPair(IoContext.get_executor());
-        auto LatencyServer = std::make_shared<MemoryStream>(std::move(LatencyServerStream));
-        auto LatencyClient = std::make_shared<MemoryStream>(std::move(LatencyClientStream));
-        Net::co_spawn(IoContext.get_executor(), [LatencyServer]() -> Net::awaitable<void>
-        {
-            co_await RunVmessAcceptServer(LatencyServer);
-        }, Net::detached);
-        auto LatencyResult = co_await Vmess::Connect(Vmess::ConnectParameters{
-            LatencyClient, Vmess::ClientConfig{MakeUuid()}, MakeDestination()});
-        if (!LatencyResult)
-        {
-            Reports.Latency.Failure = LatencyResult.error();
-            co_return;
-        }
-        EXPECT_TRUE(*LatencyResult);
-        if (!*LatencyResult)
-        {
-            Reports.Latency.Failure =
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-            co_return;
-        }
-        auto LatencyConnection = std::move(*LatencyResult);
-        BenchOptions LatencyOptions;
-        LatencyOptions.Total = 1000 * 4 * 1024;
-        LatencyOptions.Block = 4 * 1024;
-        Reports.Latency = co_await BenchPrismThroughput(
-            *LatencyConnection, *LatencyConnection, LatencyOptions);
-        (void)LatencyConnection->Close();
     }
 
     auto CheckBenchResult(
@@ -343,14 +369,18 @@ namespace
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
         auto Server = std::make_shared<MemoryStream>(std::move(ServerStream));
         auto Client = std::make_shared<MemoryStream>(std::move(ClientStream));
+        Vmess::SharedConn ClientOwner;
         RunCoroutine(IoContext, [&]() -> Net::awaitable<void>
         {
-            Net::co_spawn(
-                IoContext.get_executor(),
-                RunVmessTransferServer(Server, Total),
-                Net::detached);
-            const auto Completed = co_await RunVmessTransferClient(Client, Total);
-            EXPECT_TRUE(Completed);
+            auto [ServerCompleted, ClientCompleted] =
+                co_await (RunVmessTransferServer(Server, Total) &&
+                    RunVmessTransferClient(Client, Total, ClientOwner));
+            EXPECT_TRUE(ServerCompleted);
+            EXPECT_TRUE(ClientCompleted);
+            if (ClientOwner)
+            {
+                (void)ClientOwner->Close();
+            }
         });
     }
 

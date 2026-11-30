@@ -9,12 +9,14 @@
 #pragma once
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Protocols/Vmess/AuthHeader.hpp>
+#include <Prism/Protocols/Vmess/Connection/Activity.hpp>
 #include <Prism/Protocols/Vmess/Connection/Chunk.hpp>
 #include <Prism/Protocols/Vmess/Connection/Handshake.hpp>
 #include <Prism/Protocols/Vmess/Connection/Io.hpp>
 #include <Prism/Protocols/Vmess/Connection/Session.hpp>
 #include <Prism/Contract/Io/PacketTransferResult.hpp>
 #include <Prism/Protocols/Vmess/Types.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -22,13 +24,17 @@
 #include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <new>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -41,96 +47,6 @@ namespace Prism::Vmess
 {
 
     namespace Net = boost::asio;
-
-    namespace detail
-    {
-        /** @brief VMess wrapper 自身及已接管 carrier 的真实关闭/排空回执。 */
-        class ConnActivity final : public Prism::Contract::CarrierActivity,
-                                   public std::enable_shared_from_this<ConnActivity>
-        {
-        public:
-            explicit ConnActivity(std::shared_ptr<Prism::Contract::CarrierActivity> Parent)
-                : Parent_(std::move(Parent))
-            {
-            }
-
-            auto AttachChild(std::shared_ptr<Prism::Contract::CarrierActivity> Child) noexcept
-                -> void
-            {
-                Child_.store(std::move(Child), std::memory_order_release);
-            }
-
-            auto ClearChild() noexcept -> void
-            {
-                ChildDrainRequired_.store(false, std::memory_order_release);
-                Child_.store({}, std::memory_order_release);
-            }
-
-            auto RequireChildDrain() noexcept -> void
-            {
-                ChildDrainRequired_.store(true, std::memory_order_release);
-            }
-
-            auto Seal() noexcept -> void override
-            {
-                Parent_->Seal();
-            }
-
-            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-            {
-                return Parent_->Executor();
-            }
-
-            [[nodiscard]] auto IsRetired() const noexcept -> bool override
-            {
-                if (!Parent_->IsRetired()) return false;
-                if (!ChildDrainRequired_.load(std::memory_order_acquire)) return true;
-                const auto Child = Child_.load(std::memory_order_acquire);
-                return Child && Child->IsRetired();
-            }
-
-            [[nodiscard]] auto Drain()
-                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
-            {
-                return DrainOwned(shared_from_this());
-            }
-
-        private:
-            [[nodiscard]] static auto DrainOwned(std::shared_ptr<ConnActivity> Owner)
-                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-            {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                co_await Net::this_coro::reset_cancellation_state(
-                    Net::disable_cancellation());
-                auto Result = co_await Owner->Parent_->Drain();
-                if (Owner->ChildDrainRequired_.load(std::memory_order_acquire))
-                {
-                    const auto Child = Owner->Child_.load(std::memory_order_acquire);
-                    if (!Child)
-                    {
-                        if (Result)
-                        {
-                            Result = std::unexpected(
-                                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-                        }
-                    }
-                    else
-                    {
-                        const auto ChildResult = co_await Child->Drain();
-                        if (!ChildResult && Result)
-                        {
-                            Result = std::unexpected(ChildResult.error());
-                        }
-                    }
-                }
-                co_return Result;
-            }
-
-            std::shared_ptr<Prism::Contract::CarrierActivity> Parent_;
-            std::atomic<std::shared_ptr<Prism::Contract::CarrierActivity>> Child_{};
-            std::atomic_bool ChildDrainRequired_{false};
-        };
-    }
 
     template <Prism::Memory::Restrict Memory>
     class Dgram;
@@ -157,13 +73,156 @@ namespace Prism::Vmess
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::Transmission
     {
+        struct ActiveReset final
+        {
+            bool& Active;
+            ~ActiveReset()
+            {
+                Active = false;
+            }
+        };
+
+        /** @brief 独占借用已握手的 chunk owner；预约持续到两个中继方向退出。 */
+        class RelayByteStream final : public Prism::Transport::IByteStream
+        {
+        public:
+            RelayByteStream(std::shared_ptr<Conn> Owner, IoSequence Sequence)
+                : Owner_(std::move(Owner)), Sequence_(std::move(Sequence))
+            {
+            }
+
+            ~RelayByteStream() override
+            {
+                Owner_->RelayArmed_ = false;
+            }
+
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_await Net::this_coro::throw_if_cancelled(false);
+                const auto Cancellation = co_await Net::this_coro::cancellation_state;
+                if (Owner_->RelayCanceled_ || !!Cancellation.cancelled())
+                    co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+                if (ReadFailure_)
+                    co_return Prism::IoResult{0, *ReadFailure_};
+                if (ReadActive_)
+                    co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
+                ReadActive_ = true;
+                ActiveReset Reset{ReadActive_};
+                try
+                {
+                    co_return co_await Owner_->Chunk_.ReadSome(Buffer);
+                }
+                catch (...)
+                {
+                    ReadFailure_ = CurrentFailure();
+                }
+                co_return Prism::IoResult{0, *ReadFailure_};
+            }
+
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_await Net::this_coro::throw_if_cancelled(false);
+                const auto Cancellation = co_await Net::this_coro::cancellation_state;
+                if (Owner_->RelayCanceled_ || !!Cancellation.cancelled())
+                    co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
+                if (WriteFailure_)
+                    co_return Prism::IoResult{0, *WriteFailure_};
+                if (WriteActive_ || WriteClosed_)
+                    co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
+                WriteActive_ = true;
+                ActiveReset Reset{WriteActive_};
+                try
+                {
+                    co_return co_await Owner_->Chunk_.WriteSome(Buffer);
+                }
+                catch (...)
+                {
+                    WriteFailure_ = CurrentFailure();
+                }
+                co_return Prism::IoResult{0, *WriteFailure_};
+            }
+
+            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+            {
+                co_await Net::this_coro::throw_if_cancelled(false);
+                const auto Cancellation = co_await Net::this_coro::cancellation_state;
+                if (Owner_->RelayCanceled_ || !!Cancellation.cancelled())
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                if (WriteFailure_)
+                    co_return std::unexpected(*WriteFailure_);
+                if (WriteClosed_)
+                    co_return ControlResult{};
+                if (WriteActive_)
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+                WriteActive_ = true;
+                ActiveReset Reset{WriteActive_};
+                const auto Upstream = Owner_->Io_.Underlying();
+                if (!Upstream)
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                try
+                {
+                    const auto Result = co_await Upstream->WriteShutdown();
+                    if (Result)
+                        WriteClosed_ = true;
+                    else
+                        WriteFailure_ = Result.error();
+                    co_return Result;
+                }
+                catch (...)
+                {
+                    WriteFailure_ = CurrentFailure();
+                }
+                co_return std::unexpected(*WriteFailure_);
+            }
+
+            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            {
+                return Owner_->Executor();
+            }
+
+        private:
+            [[nodiscard]] static auto CurrentFailure() noexcept -> Prism::Fault::Failure
+            {
+                try
+                {
+                    throw;
+                }
+                catch (const std::bad_alloc&)
+                {
+                    return {Prism::Fault::Code::ResourceUnavailable};
+                }
+                catch (const boost::system::system_error& Error)
+                {
+                    return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
+                }
+                catch (const std::system_error& Error)
+                {
+                    return Prism::Fault::FromNative(Error.code());
+                }
+                catch (...)
+                {
+                    return {Prism::Fault::Code::IoError};
+                }
+            }
+
+            std::shared_ptr<Conn> Owner_;
+            IoSequence Sequence_;
+            std::optional<Prism::Fault::Failure> ReadFailure_;
+            std::optional<Prism::Fault::Failure> WriteFailure_;
+            bool ReadActive_{false};
+            bool WriteActive_{false};
+            bool WriteClosed_{false};
+        };
+
     public:
         /** @brief 接管执行器、UUID、随机源和认证器配置。 */
         explicit Conn(ConnOptions Options)
             : Prism::Transmission(std::move(Options.Executor)),
               Session_(Options.Uuid, std::move(Options.Source), std::move(Options.AuthenticatorOwner)),
-              Io_(Session_, Prism::Transmission::Executor()),
-              Chunk_(Session_, Io_), Handshake_(Session_, Io_, Chunk_),
+              Io_(Session_, Prism::Transmission::Executor()), Chunk_(Session_, Io_),
+              Handshake_(Session_, Io_, Chunk_),
               Activity_(std::make_shared<detail::ConnActivity>(Prism::Transmission::Activity()))
         {
         }
@@ -179,34 +238,91 @@ namespace Prism::Vmess
             return Activity_;
         }
 
+        /**
+         * @brief 在原执行域独占借出已握手的 VMess 数据流。
+         * @details 适配器持有连接及一次活动预约；每方向只允许一项 I/O，span 借用至完成。
+         *          取消与写半关闭转交底层；最终关闭仍由 Conn 负责。调用方须等待两个方向及
+         *          真实 I/O 退出，再销毁适配器并等待 Activity drain。
+         * @return 状态不满足独占借用或资源不足时返回空。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
+        {
+            try
+            {
+                const auto Domain = Executor();
+                const auto* Strand = Domain.template target<Net::strand<Net::any_io_executor>>();
+                if (Strand && !Strand->running_in_this_thread())
+                    return {};
+                if (RelayArmed_ || !IsValid() || !Chunk_.IsConfigured() || !IsOpen() || !IoIdle())
+                    return {};
+                auto Owner = std::static_pointer_cast<Conn>(Transmission::weak_from_this().lock());
+                if (!Owner)
+                    return {};
+                auto Sequence = AcquireIoSequence();
+                if (!Sequence)
+                    return {};
+                auto Stream = std::make_unique<RelayByteStream>(std::move(Owner), std::move(*Sequence));
+                RelayCanceled_ = false;
+                RelayArmed_ = true;
+                return Stream;
+            }
+            catch (...)
+            {
+                return {};
+            }
+        }
+
         /** @brief 一次真实部分读；结果与借用沿正式前门交付一次，本连接 owner 全程保活。 */
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
         {
-            Initiate<ChunkReadWork>(ChunkRead{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            if (RelayArmed_)
+            {
+                PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::WouldBlock}});
+                return;
+            }
+            Initiate<ChunkReadWork>(
+                ChunkRead{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
         /** @brief 一次真实部分写；保持底层短写与 chunk 加密封装语义。 */
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
         {
-            Initiate<ChunkWriteWork>(ChunkWrite{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            if (RelayArmed_)
+            {
+                PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::WouldBlock}});
+                return;
+            }
+            Initiate<ChunkWriteWork>(
+                ChunkWrite{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
         /** @brief 真实写半关闭转交底层载体；读取方向保持可用。 */
         auto StartWriteShutdown(Completion Handler) -> void override
         {
+            if (RelayArmed_)
+            {
+                PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::WouldBlock}});
+                return;
+            }
             Io_.WriteShutdown(std::move(Handler));
         }
 
         /** @brief 封止并交付底层关闭；实际退出由 Activity()->Drain() 另行等待。 */
         [[nodiscard]] auto OnClose() -> ControlResult override
         {
-            if (Io_.Underlying()) Activity_->RequireChildDrain();
+            RelayCanceled_ = true;
+            if (Io_.Underlying())
+                Activity_->RequireChildDrain();
             return Io_.Close();
         }
 
         /** @brief 可重复取消底层 I/O；成功不表示连接已关闭。 */
         [[nodiscard]] auto OnCancel() -> ControlResult override
         {
+            if (RelayArmed_)
+                RelayCanceled_ = true;
             return Io_.Cancel();
         }
 
@@ -222,6 +338,7 @@ namespace Prism::Vmess
 
         [[nodiscard]] auto Release() -> Prism::SharedTransmission override
         {
+            if (RelayArmed_) return {};
             auto Released = Io_.Release();
             if (Released) Activity_->ClearChild();
             return Released;
@@ -254,7 +371,6 @@ namespace Prism::Vmess
             Command CommandValue = Command::Tcp)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            Activity_->AttachChild(Upstream ? Upstream->Activity() : nullptr);
             auto Owner = std::static_pointer_cast<Conn>(
                 Prism::Transmission::weak_from_this().lock());
             return WriteHandshakeOwned(HandshakeWriteRequest{
@@ -272,7 +388,6 @@ namespace Prism::Vmess
             bool EnableMux = true)
             -> Net::awaitable<std::expected<Message, Prism::Fault::Failure>>
         {
-            Activity_->AttachChild(Upstream ? Upstream->Activity() : nullptr);
             auto Owner = std::static_pointer_cast<Conn>(
                 Prism::Transmission::weak_from_this().lock());
             return ReadHandshakeOwned(HandshakeReadRequest{
@@ -332,7 +447,7 @@ namespace Prism::Vmess
         {
             std::shared_ptr<Conn> Owner;
             Prism::SharedTransmission Upstream;
-            const Address *Target;
+            const Address* Target;
             Command CommandValue;
         };
         struct HandshakeReadRequest final
@@ -347,28 +462,32 @@ namespace Prism::Vmess
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             if (!Request.Owner)
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            co_return co_await Request.Owner->Handshake_.WriteHandshake(
-                std::move(Request.Upstream), *Request.Target,
-                static_cast<std::uint8_t>(Request.CommandValue));
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            if (Request.Owner->RelayArmed_)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+            Request.Owner->Activity_->AttachChild(Request.Upstream ? Request.Upstream->Activity() : nullptr);
+            co_return co_await Request.Owner->Handshake_.WriteHandshake(std::move(Request.Upstream),
+                *Request.Target, static_cast<std::uint8_t>(Request.CommandValue));
         }
         [[nodiscard]] static auto ReadHandshakeOwned(HandshakeReadRequest Request)
             -> Net::awaitable<std::expected<Message, Prism::Fault::Failure>>
         {
             if (!Request.Owner)
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            co_return co_await Request.Owner->Handshake_.ReadHandshake(
-                std::move(Request.Upstream), Request.EnableUdp, Request.EnableMux);
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            if (Request.Owner->RelayArmed_)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+            Request.Owner->Activity_->AttachChild(Request.Upstream ? Request.Upstream->Activity() : nullptr);
+            co_return co_await Request.Owner->Handshake_.ReadHandshake(std::move(Request.Upstream),
+                Request.EnableUdp, Request.EnableMux);
         }
-        [[nodiscard]] static auto SendDatagramOwned(
-            std::shared_ptr<Conn> Owner, std::span<const std::uint8_t> Payload)
+        [[nodiscard]] static auto SendDatagramOwned(std::shared_ptr<Conn> Owner,
+            std::span<const std::uint8_t> Payload)
             -> Net::awaitable<Prism::Contract::Io::PacketTransferResult>
         {
             if (!Owner)
-                co_return Prism::Contract::Io::PacketTransferResult{
-                    0, 0, {Prism::Fault::Code::IoError}};
+                co_return Prism::Contract::Io::PacketTransferResult{0, 0, {Prism::Fault::Code::IoError}};
+            if (Owner->RelayArmed_)
+                co_return Prism::Contract::Io::PacketTransferResult{0, 0, {Prism::Fault::Code::WouldBlock}};
             co_return co_await Owner->Chunk_.AsyncSendDatagram(Payload);
         }
         [[nodiscard]] static auto ReceiveDatagramOwned(
@@ -378,6 +497,9 @@ namespace Prism::Vmess
             if (!Owner)
                 co_return Prism::Contract::Io::PacketTransferResult{
                     0, 0, {Prism::Fault::Code::IoError}};
+            if (Owner->RelayArmed_)
+                co_return Prism::Contract::Io::PacketTransferResult{
+                    0, 0, {Prism::Fault::Code::WouldBlock}};
             co_return co_await Owner->Chunk_.AsyncReceiveDatagram(Payload);
         }
 
@@ -417,6 +539,8 @@ namespace Prism::Vmess
         Chunk Chunk_;
         Handshake Handshake_;
         std::shared_ptr<detail::ConnActivity> Activity_;
+        bool RelayArmed_{false};
+        bool RelayCanceled_{false};
     };
 
     /// 流连接共享指针。

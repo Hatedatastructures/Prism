@@ -34,15 +34,19 @@ namespace Prism::Tests::Experiments::Reality
     public:
         explicit SessionIdToolBenchmarkFactory(KeyGenerationHandler Handler)
         {
-            const auto ServerError = Protocol::GenerateKeypair(ServerPrivate_, ServerPublic_);
+            const auto ServerFailed =
+                Prism::Reality::Detail::GenerateKeypair(ServerPrivate_, ServerPublic_);
             if (Handler)
             {
-                Handler(ServerError, "Reality server key generation failed");
+                Handler(ServerFailed ? Prism::Error::IoError : Prism::Error::None,
+                    "Reality server key generation failed");
             }
-            const auto ClientError = Protocol::GenerateKeypair(ClientPrivate_, ClientPublic_);
+            const auto ClientFailed =
+                Prism::Reality::Detail::GenerateKeypair(ClientPrivate_, ClientPublic_);
             if (Handler)
             {
-                Handler(ClientError, "Reality client key generation failed");
+                Handler(ClientFailed ? Prism::Error::IoError : Prism::Error::None,
+                    "Reality client key generation failed");
             }
             for (std::size_t Index = 0; Index < Random_.size(); ++Index)
             {

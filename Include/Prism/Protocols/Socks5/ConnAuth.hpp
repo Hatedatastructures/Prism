@@ -44,7 +44,7 @@ namespace Prism::Socks5
          * @return 认证结果；读写失败为 IoError，凭据失败为 BadAuth
          */
         [[nodiscard]] auto UserpassAuth(
-            ConnTransport<Memory> &Transport,
+            ConnTransport &Transport,
             const Prism::SharedAuthenticator& Auth)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {

@@ -1,0 +1,8 @@
+#pragma once
+
+const char* FakeBoundary = R"(
+static constexpr std::size_t EventCapacity = 768;
+static constexpr std::size_t TerminalCapacity = 256;
+boost::lockfree::queue<Prism::Foundation::TrafficEvent,
+    boost::lockfree::capacity<EventCapacity + TerminalCapacity>> Events;
+)";

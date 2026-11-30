@@ -31,7 +31,7 @@ namespace Prism::Network
     public:
         explicit StreamEgress(StreamEgressOptions Options);
 
-        /** @brief 一次拨号：直接转发唯一 engine 的唯一结果形状，失败保留原生 cause。 */
+        /** @brief 接收 engine 的独占 socket 并发布流传输；失败保留原生 cause。 */
         [[nodiscard]] auto Connect(Prism::Network::Target Target)
             -> boost::asio::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>> override;
 

@@ -1,6 +1,6 @@
 /** @file TransmissionControl.cpp @brief 取消/关闭命令预约与投递实现。 */
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/Detail/TransmissionControl.hpp>
+#include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -9,29 +9,33 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <cassert>
+#include <limits>
 #include <new>
 #include <system_error>
 
 namespace Prism::Transport::Detail
 {
+    [[nodiscard]] auto IsReplayableCloseFailure(const Prism::Fault::Failure Value) noexcept -> bool
+    {
+        return Value.Code == Prism::Fault::Code::WouldBlock ||
+            Value.Code == Prism::Fault::Code::Canceled;
+    }
+
     /** @brief 关闭回执等待通道只由实际等待者共同持有，owner 仅保留弱引用。 */
     struct TransmissionControlOwner::CloseWaitState final
     {
-        explicit CloseWaitState(boost::asio::any_io_executor Executor)
-            : Changes(std::move(Executor), 1)
+        explicit CloseWaitState(boost::asio::any_io_executor Executor) : Changes(std::move(Executor), 1)
         {
         }
 
-        boost::asio::experimental::concurrent_channel<
-            void(boost::system::error_code)> Changes;
+        boost::asio::experimental::concurrent_channel<void(boost::system::error_code)> Changes;
     };
 
-    TransmissionControlOwner::TransmissionControlOwner(
-        boost::asio::any_io_executor Domain, std::shared_ptr<IoActivity> ActivityOwner)
+    TransmissionControlOwner::TransmissionControlOwner(boost::asio::any_io_executor Domain,
+        std::shared_ptr<IoActivity> ActivityOwner)
         : Context(Prism::Executor::ContextOwner::Find(Domain)),
           Storage(Prism::Executor::ContextOwner::Storage(Domain)),
-          Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(
-              boost::asio::make_strand(std::move(Domain)))),
+          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(boost::asio::make_strand(std::move(Domain)))),
           Activity(std::move(ActivityOwner))
     {
     }
@@ -49,7 +53,8 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::FindCommand(std::size_t Index) noexcept -> Command*
     {
-        if (Index == CancelCapacity) return &CloseCommandStorage;
+        if (Index == CancelCapacity)
+            return &CloseCommandStorage;
         assert(Index < CancelCapacity);
         const auto* Slots = CancelCommands.load(std::memory_order_acquire);
         return Slots ? Slots->Entries[Index].load(std::memory_order_acquire) : nullptr;
@@ -57,7 +62,8 @@ namespace Prism::Transport::Detail
 
     auto TransmissionControlOwner::FindCommand(std::size_t Index) const noexcept -> const Command*
     {
-        if (Index == CancelCapacity) return &CloseCommandStorage;
+        if (Index == CancelCapacity)
+            return &CloseCommandStorage;
         assert(Index < CancelCapacity);
         const auto* Slots = CancelCommands.load(std::memory_order_acquire);
         return Slots ? Slots->Entries[Index].load(std::memory_order_acquire) : nullptr;
@@ -70,18 +76,21 @@ namespace Prism::Transport::Detail
         if (!Slots)
         {
             auto CreatedSlots = std::unique_ptr<CancelCommandSlots>(new (std::nothrow) CancelCommandSlots);
-            if (!CreatedSlots) return FindCommand(Index);
-            if (CancelCommands.compare_exchange_strong(
-                    Slots, CreatedSlots.get(), std::memory_order_acq_rel, std::memory_order_acquire))
+            if (!CreatedSlots)
+                return FindCommand(Index);
+            if (CancelCommands.compare_exchange_strong(Slots, CreatedSlots.get(), std::memory_order_acq_rel,
+                    std::memory_order_acquire))
                 Slots = CreatedSlots.release();
         }
         auto& Slot = Slots->Entries[Index];
         auto* Existing = Slot.load(std::memory_order_acquire);
-        if (Existing) return Existing;
+        if (Existing)
+            return Existing;
         auto Created = std::unique_ptr<Command>(new (std::nothrow) Command);
-        if (!Created) return Slot.load(std::memory_order_acquire);
-        if (Slot.compare_exchange_strong(
-                Existing, Created.get(), std::memory_order_acq_rel, std::memory_order_acquire))
+        if (!Created)
+            return Slot.load(std::memory_order_acquire);
+        if (Slot.compare_exchange_strong(Existing, Created.get(), std::memory_order_acq_rel,
+                std::memory_order_acquire))
             return Created.release();
         return Existing;
     }
@@ -93,22 +102,24 @@ namespace Prism::Transport::Detail
         return *Entry;
     }
 
-    TransmissionControlOwner::Delivery::Delivery(
-        std::shared_ptr<TransmissionControlOwner> Value, std::size_t Slot, bool IsRetry)
-        : Owner(std::move(Value)), Index(Slot), Retry(IsRetry)
+    TransmissionControlOwner::Delivery::Delivery(std::shared_ptr<TransmissionControlOwner> Value,
+        DeliveryRequest Request)
+        : Owner(std::move(Value)), Index(Request.Index), Generation(Request.Generation),
+          Retry(Request.IsRetry)
     {
     }
 
     TransmissionControlOwner::Delivery::Delivery(Delivery&& Other) noexcept
-        : Owner(std::move(Other.Owner)), Index(Other.Index), Invoked(Other.Invoked),
-          HandlerInvoked(Other.HandlerInvoked), Returned(Other.Returned),
+        : Owner(std::move(Other.Owner)), Index(Other.Index), Generation(Other.Generation),
+          Invoked(Other.Invoked), HandlerInvoked(Other.HandlerInvoked), Returned(Other.Returned),
           Succeeded(Other.Succeeded), Retry(Other.Retry)
     {
     }
 
     auto TransmissionControlOwner::Delivery::FinishRetry() noexcept -> void
     {
-        if (!Retry || !Owner) return;
+        if (!Retry || !Owner)
+            return;
         Owner->CommandAt(Index).Retry.store(RetryState::Idle, std::memory_order_release);
         Owner->Activity->EndControlRetry();
         Retry = false;
@@ -116,7 +127,9 @@ namespace Prism::Transport::Detail
 
     TransmissionControlOwner::Delivery::~Delivery()
     {
-        if (!Owner) return;
+        if (!Owner)
+            return;
+        const bool WakeClosedDependents = Retry && Owner->IsControlClosed(Index);
         auto& CommandValue = Owner->CommandAt(Index);
         if (!Invoked || !HandlerInvoked)
         {
@@ -125,9 +138,9 @@ namespace Prism::Transport::Detail
         }
         if (!Returned)
         {
-            const auto Recorded = Owner->RecordKnownFailure(Index,
-                {Prism::Fault::Code::Blocked});
-            if (!Recorded) Owner->ReleaseCommand(Index);
+            const auto Recorded = Owner->RecordKnownFailure(Index, {Prism::Fault::Code::Blocked});
+            if (!Recorded)
+                Owner->ReleaseCommand(Index);
         }
         if (!Succeeded)
         {
@@ -147,13 +160,15 @@ namespace Prism::Transport::Detail
                     Owner->ReleaseCommand(Index);
                 }
             }
-            else if (!Owner->Unrecoverable.load(std::memory_order_acquire))
+            else if (!Owner->Unrecoverable.load(std::memory_order_acquire) &&
+                (Index < CancelCapacity ||
+                    IsReplayableCloseFailure(Owner->ReadCurrentAttemptFailure(Generation))))
                 CommandValue.Retryable.store(true, std::memory_order_release);
             FinishRetry();
+            Owner->WakeRetirementIfPending();
             return;
         }
-        if (Index == CancelCapacity &&
-            CommandValue.AwaitingExternalReceipt.load(std::memory_order_acquire))
+        if (Index == CancelCapacity && CommandValue.AwaitingExternalReceipt.load(std::memory_order_acquire))
         {
             Owner->Storage->Retain(Owner);
             FinishRetry();
@@ -163,10 +178,25 @@ namespace Prism::Transport::Detail
         if (Index == CancelCapacity)
         {
             Owner->Activity->RecordCloseDelivered();
+            (void)Owner->CollapseQueuedCancelRetryOnClose.exchange(false, std::memory_order_acq_rel);
             Owner->MarkInFlightCancelRetriesClosePending();
+            if (!Owner->PreserveCancelRetriesAfterClose.exchange(false, std::memory_order_acq_rel))
+                Owner->ReleaseKnownCancelFailuresAfterClose();
         }
         Owner->Storage->Collect();
         FinishRetry();
+        Owner->WakeRetirementIfPending();
+        if (WakeClosedDependents)
+        {
+            try
+            {
+                Owner->Storage->RetryDependents();
+            }
+            catch (...)
+            {
+                Owner->FailUnknown({Prism::Fault::Code::IoError});
+            }
+        }
     }
 
     auto TransmissionControlOwner::Delivery::operator()() -> void
@@ -174,7 +204,7 @@ namespace Prism::Transport::Detail
         Invoked = true;
         try
         {
-            Succeeded = Owner->Execute(Index, HandlerInvoked, Retry);
+            Succeeded = Owner->Execute({Index, Generation, Retry}, HandlerInvoked);
             Returned = true;
         }
         catch (...)
@@ -185,33 +215,38 @@ namespace Prism::Transport::Detail
                 Owner->FailUnknown();
             if (Index == CancelCapacity)
             {
-                auto Failure = Owner->CloseAttemptFailure.Load();
-                if (Failure.Succeeded()) Failure = {Prism::Fault::Code::Blocked};
-                Owner->CompleteCloseAttempt(Failure);
+                auto Failure = Owner->ReadCurrentAttemptFailure(Generation);
+                if (Failure.Succeeded())
+                    Failure = {Prism::Fault::Code::Blocked};
+                Owner->RecordAttemptFailure(Generation, Failure);
+                (void)Owner->CompleteCloseAttempt(Generation, Failure);
             }
             throw;
         }
         if (Index == CancelCapacity)
         {
-            auto Failure = Owner->CloseAttemptFailure.Load();
-            if (!Succeeded && Failure.Succeeded()) Failure = {Prism::Fault::Code::Blocked};
-            Owner->CompleteCloseAttempt(Failure);
+            auto Failure = Owner->ReadCurrentAttemptFailure(Generation);
+            if (!Succeeded && Failure.Succeeded())
+                Failure = {Prism::Fault::Code::Blocked};
+            (void)Owner->CompleteCloseAttempt(Generation, Failure);
         }
     }
 
     auto TransmissionControlOwner::Delivery::OnQuarantine() noexcept -> void
     {
-        if (!Owner) return;
+        if (!Owner)
+            return;
         const bool CloseSettled = Retry && Owner->CompleteRetryWithoutOperation(Index);
         Retry = false;
         const bool AlreadyClosed = Owner->IsControlClosed(Index);
         if (!CloseSettled && AlreadyClosed)
             Owner->ReleaseCommand(Index);
-        else if (!CloseSettled) Owner->FailUnknown();
+        else if (!CloseSettled)
+            Owner->FailUnknown();
         if (Index == CancelCapacity && !CloseSettled && !AlreadyClosed)
-            Owner->CompleteCloseAttempt({Prism::Fault::Code::Blocked});
+            (void)Owner->CompleteCloseAttempt(Generation, {Prism::Fault::Code::Blocked});
         else if (Index == CancelCapacity)
-            Owner->CompleteCloseAttempt();
+            (void)Owner->CompleteCloseAttempt(Generation, {});
         Owner.reset();
     }
 
@@ -229,8 +264,10 @@ namespace Prism::Transport::Detail
 
     TransmissionControlOwner::ExternalCloseDelivery::~ExternalCloseDelivery()
     {
-        if (!Owner) return;
-        if (!Invoked) Owner->FailUnknown();
+        if (!Owner)
+            return;
+        if (!Invoked)
+            Owner->FailUnknown();
         Owner->ExternalReceiptRetryInFlight.store(false, std::memory_order_release);
         if (Retry)
             Owner->Activity->EndControlRetry();
@@ -248,10 +285,45 @@ namespace Prism::Transport::Detail
         Owner->FailUnknown();
     }
 
+    TransmissionControlOwner::RetirementSweep::RetirementSweep(
+        std::shared_ptr<TransmissionControlOwner> Value)
+        : Owner(std::move(Value))
+    {
+    }
+
+    TransmissionControlOwner::RetirementSweep::RetirementSweep(RetirementSweep&& Other) noexcept
+        : Owner(std::move(Other.Owner)), Invoked(Other.Invoked)
+    {
+    }
+
+    TransmissionControlOwner::RetirementSweep::~RetirementSweep()
+    {
+        if (!Owner)
+            return;
+        Owner->RetirementScheduled.store(false, std::memory_order_release);
+        if (!Invoked)
+            Owner->FailUnknown();
+    }
+
+    auto TransmissionControlOwner::RetirementSweep::operator()() noexcept -> void
+    {
+        Invoked = true;
+        auto Value = std::move(Owner);
+        Value->RunRetirementSweep();
+    }
+
+    auto TransmissionControlOwner::RetirementSweep::OnQuarantine() noexcept -> void
+    {
+        Invoked = true;
+        Owner->RetirementScheduled.store(false, std::memory_order_release);
+        Owner->FailUnknown();
+    }
+
     auto TransmissionControlOwner::ConfirmExternalClose() noexcept -> void
     {
         if (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
-            ExternalReceiptPending.exchange(true, std::memory_order_acq_rel)) return;
+            ExternalReceiptPending.exchange(true, std::memory_order_acq_rel))
+            return;
         if (!Reclaimer->CanDispatch() && !Reclaimer->IsQuarantined())
         {
             RecordKnownFailure(CancelCapacity, {Prism::Fault::Code::Blocked});
@@ -259,18 +331,20 @@ namespace Prism::Transport::Detail
         }
         ExternalReceiptRetryInFlight.store(true, std::memory_order_release);
         Activity->BeginControlRetry();
-        const auto Posted = Reclaimer->Post(
-            ExternalCloseDelivery(shared_from_this(), true));
-        if (!Posted) FailUnknown(Posted.error());
+        const auto Posted = Reclaimer->Post(ExternalCloseDelivery(shared_from_this(), true));
+        if (!Posted)
+            FailUnknown(Posted.error());
     }
 
     auto TransmissionControlOwner::Drain()
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Retired = co_await Activity->Drain();
-        if (!Retired) co_return std::unexpected(Retired.error());
+        if (!Retired)
+            co_return std::unexpected(Retired.error());
         const auto Historical = Failure.Load();
-        if (Historical.Failed()) co_return std::unexpected(Historical);
+        if (Historical.Failed())
+            co_return std::unexpected(Historical);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
@@ -280,14 +354,19 @@ namespace Prism::Transport::Detail
         auto Self = shared_from_this();
         for (;;)
         {
-            const auto Phase = CloseAttempt.load(std::memory_order_acquire);
-            if (Phase == CloseAttemptPhase::Idle)
-                co_return ControlResult{};
-            if (Phase == CloseAttemptPhase::Terminal)
             {
-                const auto FailureValue = CloseAttemptFailure.Load();
-                if (FailureValue.Failed()) co_return std::unexpected(FailureValue);
-                co_return ControlResult{};
+                std::lock_guard Guard(CloseDispatchMutex);
+                if (CloseAttemptGeneration == NoCloseGeneration)
+                    co_return ControlResult{};
+                if (CloseAttempt.load(std::memory_order_acquire) == CloseAttemptPhase::Terminal)
+                {
+                    const auto Sticky = StickyCloseFailure.Load();
+                    if (Sticky.Failed())
+                        co_return std::unexpected(Sticky);
+                    if (CurrentCloseAttemptFailure.Failed())
+                        co_return std::unexpected(CurrentCloseAttemptFailure);
+                    co_return ControlResult{};
+                }
             }
             CloseAttemptWaiters.fetch_add(1, std::memory_order_acq_rel);
             boost::system::error_code Error;
@@ -295,15 +374,14 @@ namespace Prism::Transport::Detail
             bool CompletedBeforeRegistration = false;
             {
                 std::lock_guard Guard(CloseDispatchMutex);
-                CompletedBeforeRegistration = CloseAttempt.load(
-                    std::memory_order_acquire) == CloseAttemptPhase::Terminal;
+                CompletedBeforeRegistration =
+                    CloseAttempt.load(std::memory_order_acquire) == CloseAttemptPhase::Terminal;
                 if (!CompletedBeforeRegistration)
                 {
                     Waiter = CloseWaiter.lock();
                     if (!Waiter)
                     {
-                        Waiter = std::make_shared<CloseWaitState>(
-                            Reclaimer->Executor());
+                        Waiter = std::make_shared<CloseWaitState>(Reclaimer->Executor());
                         CloseWaiter = Waiter;
                     }
                 }
@@ -315,52 +393,128 @@ namespace Prism::Transport::Detail
             }
             co_await Waiter->Changes.async_receive(
                 boost::asio::redirect_error(boost::asio::use_awaitable, Error));
-            const auto AfterWait = CloseAttempt.load(std::memory_order_acquire);
-            if (AfterWait == CloseAttemptPhase::Terminal)
-            {
-                if (CloseAttemptWaiters.load(std::memory_order_acquire) > 1)
-                    NotifyCloseAttemptWaiter();
-                CloseAttemptWaiters.fetch_sub(1, std::memory_order_acq_rel);
-                continue;
-            }
             CloseAttemptWaiters.fetch_sub(1, std::memory_order_acq_rel);
             if (Error)
             {
-                const auto Current = CloseAttempt.load(std::memory_order_acquire);
-                if (Current != CloseAttemptPhase::Posting &&
-                    Current != CloseAttemptPhase::Accepted)
-                    co_return std::unexpected(Prism::Fault::FromNative(
-                        static_cast<std::error_code>(Error)));
+                bool Waiting = false;
+                bool Terminal = false;
+                {
+                    std::lock_guard Guard(CloseDispatchMutex);
+                    const auto Current = CloseAttempt.load(std::memory_order_acquire);
+                    Waiting = Current == CloseAttemptPhase::Posting || Current == CloseAttemptPhase::Accepted;
+                    Terminal = Current == CloseAttemptPhase::Terminal;
+                }
+                if (Terminal)
+                    continue;
+                if (!Waiting)
+                    co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
             }
         }
     }
 
     auto TransmissionControlOwner::BeginCloseAttempt() noexcept -> bool
     {
-        const auto Current = CloseAttempt.load(std::memory_order_acquire);
-        if (Current != CloseAttemptPhase::Idle)
+        return BeginCloseAttemptWithGeneration(CloseAttemptMode::Initial).has_value();
+    }
+
+    auto TransmissionControlOwner::BeginCloseAttemptWithGeneration(const CloseAttemptMode Mode) noexcept
+        -> std::optional<CloseGeneration>
+    {
+        std::lock_guard Guard(CloseDispatchMutex);
+        if (Mode == CloseAttemptMode::Initial)
+        {
+            if (CloseAttemptGeneration != NoCloseGeneration)
+                return std::nullopt;
+        }
+        else if (CloseAttemptGeneration == NoCloseGeneration ||
+            CloseAttempt.load(std::memory_order_acquire) != CloseAttemptPhase::Terminal)
+        {
+            return std::nullopt;
+        }
+        if (CloseAttemptGeneration == (std::numeric_limits<CloseGeneration>::max)())
+            return std::nullopt;
+        ++CloseAttemptGeneration;
+        CurrentCloseAttemptFailure = {};
+        CloseHandlerEntered.store(false, std::memory_order_release);
+        CollapseQueuedCancelRetryOnClose.store(false, std::memory_order_release);
+        CloseAttempt.store(CloseAttemptPhase::Posting, std::memory_order_release);
+        return CloseAttemptGeneration;
+    }
+
+    auto TransmissionControlOwner::CurrentCloseAttemptGeneration() const noexcept
+        -> std::optional<CloseGeneration>
+    {
+        std::lock_guard Guard(CloseDispatchMutex);
+        if (CloseAttemptGeneration == NoCloseGeneration)
+            return std::nullopt;
+        return CloseAttemptGeneration;
+    }
+
+    auto TransmissionControlOwner::MarkCloseAttemptAccepted(const CloseGeneration Generation) noexcept -> bool
+    {
+        std::lock_guard Guard(CloseDispatchMutex);
+        if (Generation != CloseAttemptGeneration)
             return false;
-        auto Expected = CloseAttemptPhase::Idle;
-        return CloseAttempt.compare_exchange_strong(
-            Expected, CloseAttemptPhase::Posting, std::memory_order_acq_rel);
+        auto Expected = CloseAttemptPhase::Posting;
+        return CloseAttempt.compare_exchange_strong(Expected, CloseAttemptPhase::Accepted,
+            std::memory_order_acq_rel);
     }
 
     auto TransmissionControlOwner::MarkCloseAttemptAccepted() noexcept -> void
     {
-        auto Expected = CloseAttemptPhase::Posting;
-        (void)CloseAttempt.compare_exchange_strong(
-            Expected, CloseAttemptPhase::Accepted, std::memory_order_acq_rel);
+        if (const auto Generation = CurrentCloseAttemptGeneration())
+            (void)MarkCloseAttemptAccepted(*Generation);
     }
 
-    auto TransmissionControlOwner::CompleteCloseAttempt(
-        const Prism::Fault::Failure FailureValue) noexcept -> void
+    auto TransmissionControlOwner::RecordAttemptFailure(const CloseGeneration Generation,
+        const Prism::Fault::Failure FailureValue) noexcept -> bool
     {
-        bool Unclaimed = false;
-        if (!CloseAttemptCompletionClaimed.compare_exchange_strong(
-                Unclaimed, true, std::memory_order_acq_rel)) return;
-        if (FailureValue.Failed()) (void)CloseAttemptFailure.TrySet(FailureValue);
-        CloseAttempt.store(CloseAttemptPhase::Terminal, std::memory_order_release);
+        std::lock_guard Guard(CloseDispatchMutex);
+        if (Generation != CloseAttemptGeneration)
+            return false;
+        const auto Phase = CloseAttempt.load(std::memory_order_acquire);
+        if (Phase != CloseAttemptPhase::Posting && Phase != CloseAttemptPhase::Accepted)
+            return false;
+        CurrentCloseAttemptFailure = FailureValue;
+        if (FailureValue.Failed() && !IsReplayableCloseFailure(FailureValue))
+            (void)StickyCloseFailure.TrySet(FailureValue);
+        return true;
+    }
+
+    auto TransmissionControlOwner::ReadCurrentAttemptFailure(const CloseGeneration Generation) const noexcept
+        -> Prism::Fault::Failure
+    {
+        std::lock_guard Guard(CloseDispatchMutex);
+        if (Generation != CloseAttemptGeneration)
+            return {};
+        return CurrentCloseAttemptFailure;
+    }
+
+    auto TransmissionControlOwner::CompleteCloseAttempt(const CloseGeneration Generation,
+        const Prism::Fault::Failure FailureValue) noexcept -> bool
+    {
+        {
+            std::lock_guard Guard(CloseDispatchMutex);
+            if (Generation != CloseAttemptGeneration)
+                return false;
+            const auto Phase = CloseAttempt.load(std::memory_order_acquire);
+            if (Phase != CloseAttemptPhase::Posting && Phase != CloseAttemptPhase::Accepted)
+                return false;
+            CurrentCloseAttemptFailure = FailureValue;
+            if (FailureValue.Failed() && !IsReplayableCloseFailure(FailureValue))
+                (void)StickyCloseFailure.TrySet(FailureValue);
+            CloseAttempt.store(CloseAttemptPhase::Terminal, std::memory_order_release);
+        }
         NotifyCloseAttemptWaiter();
+        WakeRetirementIfPending();
+        return true;
+    }
+
+    auto TransmissionControlOwner::CompleteCloseAttempt(const Prism::Fault::Failure FailureValue) noexcept
+        -> void
+    {
+        if (const auto Generation = CurrentCloseAttemptGeneration())
+            (void)CompleteCloseAttempt(*Generation, FailureValue);
     }
 
     auto TransmissionControlOwner::NotifyCloseAttemptWaiter() noexcept -> void
@@ -377,8 +531,7 @@ namespace Prism::Transport::Detail
     {
         auto& CloseCommand = CloseCommandStorage;
         const auto CloseUsed = CloseCommand.Used.load(std::memory_order_acquire);
-        if (CloseUsed && !CloseCommand.AwaitingExternalReceipt.exchange(
-                false, std::memory_order_acq_rel))
+        if (CloseUsed && !CloseCommand.AwaitingExternalReceipt.exchange(false, std::memory_order_acq_rel))
         {
             FailUnknown();
             return;
@@ -397,6 +550,8 @@ namespace Prism::Transport::Detail
         }
         ReleaseKnownCancelFailuresAfterClose();
         Activity->RecordCloseDelivered();
+        RetirementHandled.store(RetirementRequested.load(std::memory_order_acquire),
+            std::memory_order_release);
         Storage->Collect();
     }
 
@@ -417,13 +572,15 @@ namespace Prism::Transport::Detail
     {
         auto& CommandValue = CommandAt(Index);
         CommandValue.ReleaseRequested.store(true, std::memory_order_release);
-        if (ResolveKnownFailure(Index)) CompleteCommandRelease(Index);
+        if (ResolveKnownFailure(Index))
+            CompleteCommandRelease(Index);
     }
 
     auto TransmissionControlOwner::CompleteCommandRelease(std::size_t Index) noexcept -> void
     {
         auto& CommandValue = CommandAt(Index);
-        if (!CommandValue.ReleaseRequested.exchange(false, std::memory_order_acq_rel)) return;
+        if (!CommandValue.ReleaseRequested.exchange(false, std::memory_order_acq_rel))
+            return;
         if (CommandValue.Reservation)
         {
             CommandValue.Reservation->Returned();
@@ -431,6 +588,7 @@ namespace Prism::Transport::Detail
         }
         CommandValue.Carrier.store({});
         CommandValue.Retryable.store(false, std::memory_order_release);
+        CommandValue.ActivityRecorded.store(false, std::memory_order_release);
         CommandValue.Used.store(false, std::memory_order_release);
     }
 
@@ -438,8 +596,7 @@ namespace Prism::Transport::Detail
     {
         auto& CommandValue = CommandAt(Index);
         auto Expected = RetryState::InFlight;
-        if (CommandValue.Retry.compare_exchange_strong(Expected,
-                RetryState::Idle, std::memory_order_acq_rel))
+        if (CommandValue.Retry.compare_exchange_strong(Expected, RetryState::Idle, std::memory_order_acq_rel))
         {
             Activity->EndControlRetry();
             Storage->Collect();
@@ -461,9 +618,11 @@ namespace Prism::Transport::Detail
         for (std::size_t Index = 0U; Index < CancelCapacity; ++Index)
         {
             auto* Entry = FindCommand(Index);
-            if (!Entry) continue;
+            if (!Entry)
+                continue;
             auto& CommandValue = *Entry;
-            if (!TryClaimCloseRetry(Index)) continue;
+            if (!TryClaimCloseRetry(Index))
+                continue;
             if (CommandValue.Used.load(std::memory_order_acquire) &&
                 CommandValue.KnownControlFailure.load(std::memory_order_acquire) != KnownFailurePhase::None)
                 ReleaseCommand(Index);
@@ -476,35 +635,47 @@ namespace Prism::Transport::Detail
         for (std::size_t Index = 0U; Index < CancelCapacity; ++Index)
         {
             auto* Entry = FindCommand(Index);
-            if (!Entry) continue;
+            if (!Entry)
+                continue;
             auto& CommandValue = *Entry;
             if (!CommandValue.Used.load(std::memory_order_acquire) ||
                 CommandValue.KnownControlFailure.load(std::memory_order_acquire) !=
                     KnownFailurePhase::Recorded)
                 continue;
             auto Expected = RetryState::InFlight;
-            (void)CommandValue.Retry.compare_exchange_strong(
-                Expected, RetryState::ClosePending, std::memory_order_acq_rel);
+            (void)CommandValue.Retry.compare_exchange_strong(Expected, RetryState::ClosePending,
+                std::memory_order_acq_rel);
         }
     }
 
-    auto TransmissionControlOwner::RecordKnownFailure(
-        std::size_t Index, Prism::Fault::Failure Error) noexcept -> bool
+    auto TransmissionControlOwner::RecordKnownFailure(std::size_t Index, Prism::Fault::Failure Error) noexcept
+        -> bool
     {
         auto& CommandValue = CommandAt(Index);
         auto Expected = KnownFailurePhase::None;
-        if (!CommandValue.KnownControlFailure.compare_exchange_strong(
-                Expected, KnownFailurePhase::Recording,
+        if (!CommandValue.KnownControlFailure.compare_exchange_strong(Expected, KnownFailurePhase::Recording,
                 std::memory_order_acq_rel, std::memory_order_acquire))
         {
-            Storage->Retain(shared_from_this());
-            return true;
+            const bool PromoteDeferredClose = Expected == KnownFailurePhase::Recorded &&
+                Index == CancelCapacity && !IsReplayableCloseFailure(Error) &&
+                !CommandValue.ActivityRecorded.load(std::memory_order_acquire);
+            if (!PromoteDeferredClose)
+            {
+                Storage->Retain(shared_from_this());
+                return true;
+            }
+            auto Promotion = Expected;
+            if (!CommandValue.KnownControlFailure.compare_exchange_strong(Promotion,
+                    KnownFailurePhase::Recording, std::memory_order_acq_rel, std::memory_order_acquire))
+            {
+                Storage->Retain(shared_from_this());
+                return true;
+            }
         }
         if (IsControlClosed(Index))
         {
             Expected = KnownFailurePhase::Recording;
-            if (!CommandValue.KnownControlFailure.compare_exchange_strong(
-                    Expected, KnownFailurePhase::None,
+            if (!CommandValue.KnownControlFailure.compare_exchange_strong(Expected, KnownFailurePhase::None,
                     std::memory_order_acq_rel, std::memory_order_acquire) &&
                 Expected == KnownFailurePhase::ResolveRequested)
                 CommandValue.KnownControlFailure.store(KnownFailurePhase::None, std::memory_order_release);
@@ -513,17 +684,24 @@ namespace Prism::Transport::Detail
             Storage->Retain(shared_from_this());
             return false;
         }
-        (void)Failure.TrySet(Error);
-        Blocked.store(true, std::memory_order_release);
-        Activity->RecordControlFailure(Error, true, Index == CancelCapacity);
+        const bool TransientCloseFailure = Index == CancelCapacity && IsReplayableCloseFailure(Error);
+        if (!TransientCloseFailure)
+        {
+            (void)Failure.TrySet(Error);
+            Blocked.store(true, std::memory_order_release);
+            bool RecordedActivity = false;
+            if (CommandValue.ActivityRecorded.compare_exchange_strong(RecordedActivity, true,
+                    std::memory_order_acq_rel, std::memory_order_acquire))
+                Activity->RecordControlFailure(Error, true, Index == CancelCapacity);
+        }
         CommandValue.Retryable.store(true, std::memory_order_release);
         Expected = KnownFailurePhase::Recording;
-        if (!CommandValue.KnownControlFailure.compare_exchange_strong(
-                Expected, KnownFailurePhase::Recorded,
+        if (!CommandValue.KnownControlFailure.compare_exchange_strong(Expected, KnownFailurePhase::Recorded,
                 std::memory_order_acq_rel, std::memory_order_acquire) &&
             Expected == KnownFailurePhase::ResolveRequested)
         {
-            Activity->ResolveControlFailure(Index == CancelCapacity);
+            if (CommandValue.ActivityRecorded.exchange(false, std::memory_order_acq_rel))
+                Activity->ResolveControlFailure(Index == CancelCapacity);
             CommandValue.KnownControlFailure.store(KnownFailurePhase::None, std::memory_order_release);
             CommandValue.Retryable.store(false, std::memory_order_release);
             CompleteCommandRelease(Index);
@@ -550,20 +728,20 @@ namespace Prism::Transport::Detail
             }
             if (Phase == KnownFailurePhase::Recording)
             {
-                if (CommandValue.KnownControlFailure.compare_exchange_weak(
-                        Phase, KnownFailurePhase::ResolveRequested,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                if (CommandValue.KnownControlFailure.compare_exchange_weak(Phase,
+                        KnownFailurePhase::ResolveRequested, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
                 {
                     CommandValue.Retryable.store(false, std::memory_order_release);
                     return false;
                 }
                 continue;
             }
-            if (CommandValue.KnownControlFailure.compare_exchange_weak(
-                    Phase, KnownFailurePhase::Resolving,
+            if (CommandValue.KnownControlFailure.compare_exchange_weak(Phase, KnownFailurePhase::Resolving,
                     std::memory_order_acq_rel, std::memory_order_acquire))
             {
-                Activity->ResolveControlFailure(Index == CancelCapacity);
+                if (CommandValue.ActivityRecorded.exchange(false, std::memory_order_acq_rel))
+                    Activity->ResolveControlFailure(Index == CancelCapacity);
                 CommandValue.KnownControlFailure.store(KnownFailurePhase::None, std::memory_order_release);
                 CommandValue.Retryable.store(false, std::memory_order_release);
                 CompleteCommandRelease(Index);
@@ -585,71 +763,176 @@ namespace Prism::Transport::Detail
         Blocked.store(true, std::memory_order_release);
         Unrecoverable.store(true, std::memory_order_release);
         Activity->Block(Error);
+        RetirementHandled.store(RetirementRequested.load(std::memory_order_acquire),
+            std::memory_order_release);
         Storage->Retain(shared_from_this());
     }
 
     auto TransmissionControlOwner::RequestRetirement() -> void
     {
-        const auto RetireRequested = shared_from_this();
+        RetirementRequested.fetch_add(1, std::memory_order_acq_rel);
         if (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
-            Unrecoverable.load(std::memory_order_acquire) || !Reclaimer->CanDispatch())
+            Unrecoverable.load(std::memory_order_acquire))
+        {
+            RetirementHandled.store(RetirementRequested.load(std::memory_order_acquire),
+                std::memory_order_release);
             return;
-        // 已成功关闭只封止新操作，不解除仍待显式重试的 cancel 命令；
-        // 若因 LocalClosed/Finished 提前返回，失败的取消预约会永久保留。
+        }
+        if (CloseCommandStorage.Used.load(std::memory_order_acquire) &&
+            !CloseHandlerEntered.load(std::memory_order_acquire))
+        {
+            CollapseQueuedCancelRetryOnClose.store(true, std::memory_order_release);
+        }
+        else if (const auto* Slots = CancelCommands.load(std::memory_order_acquire))
+        {
+            for (const auto& Slot : Slots->Entries)
+            {
+                const auto* Entry = Slot.load(std::memory_order_acquire);
+                if (Entry && Entry->Used.load(std::memory_order_acquire) &&
+                    Entry->KnownControlFailure.load(std::memory_order_acquire) ==
+                        KnownFailurePhase::Recorded)
+                {
+                    PreserveCancelRetriesAfterClose.store(true, std::memory_order_release);
+                    break;
+                }
+            }
+        }
+        EnsureRetirementScheduled();
+    }
+
+    auto TransmissionControlOwner::EnsureRetirementScheduled() -> void
+    {
+        bool Idle = false;
+        if (!RetirementScheduled.compare_exchange_strong(Idle, true, std::memory_order_acq_rel,
+                std::memory_order_acquire))
+            return;
+        if (!Reclaimer->CanDispatch() && !Reclaimer->IsQuarantined())
+        {
+            RetirementScheduled.store(false, std::memory_order_release);
+            return;
+        }
+        const auto Posted = Reclaimer->Post(RetirementSweep(shared_from_this()));
+        if (!Posted)
+        {
+            RetirementScheduled.store(false, std::memory_order_release);
+            FailUnknown(Posted.error());
+        }
+    }
+
+    auto TransmissionControlOwner::WakeRetirementIfPending() -> void
+    {
+        if (RetirementRequested.load(std::memory_order_acquire) >
+            RetirementHandled.load(std::memory_order_acquire))
+            EnsureRetirementScheduled();
+    }
+
+    auto TransmissionControlOwner::RetirePass() noexcept -> RetirementPass
+    {
+        bool Progressed = false;
+        bool Deferred = false;
+        bool Outstanding = false;
         if (ExternalReceiptPending.load(std::memory_order_acquire))
         {
             bool Idle = false;
-            if (ExternalReceiptRetryInFlight.compare_exchange_strong(Idle, true, std::memory_order_acq_rel))
+            if (ExternalReceiptRetryInFlight.compare_exchange_strong(Idle, true, std::memory_order_acq_rel,
+                    std::memory_order_acquire))
             {
                 Activity->BeginControlRetry();
                 const auto Posted = Reclaimer->Post(ExternalCloseDelivery(shared_from_this(), true));
-                if (!Posted) FailUnknown(Posted.error());
+                if (!Posted)
+                    FailUnknown(Posted.error());
             }
-            return;
+            return RetirementPass::Deferred;
         }
         for (std::size_t Index = 0; Index <= CancelCapacity; ++Index)
         {
             auto* Entry = FindCommand(Index);
-            if (!Entry) continue;
+            if (!Entry)
+                continue;
             auto& CommandValue = *Entry;
-            if (!CommandValue.Used.load() || !CommandValue.Carrier.load()) continue;
-            const auto FailurePhase =
-                CommandValue.KnownControlFailure.load(std::memory_order_acquire);
-            if (FailurePhase != KnownFailurePhase::Recorded) continue;
+            if (!CommandValue.Used.load() || !CommandValue.Carrier.load())
+                continue;
+            const auto FailurePhase = CommandValue.KnownControlFailure.load(std::memory_order_acquire);
+            if (FailurePhase != KnownFailurePhase::Recorded)
+            {
+                Outstanding = true;
+                continue;
+            }
             Activity->BeginControlRetry();
             auto Expected = RetryState::Idle;
-            if (!CommandValue.Retry.compare_exchange_strong(
-                    Expected, RetryState::InFlight, std::memory_order_acq_rel))
+            if (!CommandValue.Retry.compare_exchange_strong(Expected, RetryState::InFlight,
+                    std::memory_order_acq_rel))
             {
                 Activity->EndControlRetry();
+                Deferred = true;
                 continue;
             }
             if (!CommandValue.Retryable.exchange(false, std::memory_order_acq_rel))
             {
                 CompleteRetryWithoutOperation(Index);
+                Progressed = true;
                 continue;
             }
+            CloseGeneration Generation = NoCloseGeneration;
             if (Index == CancelCapacity)
             {
-                CloseAttemptCompletionClaimed.store(false, std::memory_order_release);
-                CloseAttempt.store(CloseAttemptPhase::Idle, std::memory_order_release);
-                (void)BeginCloseAttempt();
+                const auto Started = BeginCloseAttemptWithGeneration(CloseAttemptMode::Retry);
+                if (!Started)
+                {
+                    CommandValue.Retry.store(RetryState::Idle, std::memory_order_release);
+                    Activity->EndControlRetry();
+                    Deferred = true;
+                    continue;
+                }
+                Generation = *Started;
             }
-            const auto Posted = Reclaimer->Post(Delivery(shared_from_this(), Index, true));
+            const auto Posted = Reclaimer->Post(Delivery(shared_from_this(), {Index, Generation, true}));
             if (!Posted && Index == CancelCapacity)
-                CompleteCloseAttempt(Posted.error());
+                (void)CompleteCloseAttempt(Generation, Posted.error());
+            else if (Index == CancelCapacity)
+                (void)MarkCloseAttemptAccepted(Generation);
+            Progressed = true;
         }
+        return Deferred   ? RetirementPass::Deferred
+            : Progressed  ? RetirementPass::Progressed
+            : Outstanding ? RetirementPass::Deferred
+                          : RetirementPass::Progressed;
+    }
+
+    auto TransmissionControlOwner::RunRetirementSweep() noexcept -> void
+    {
+        bool Deferred = false;
+        for (;;)
+        {
+            const auto Target = RetirementRequested.load(std::memory_order_acquire);
+            if (RetirementHandled.load(std::memory_order_acquire) >= Target)
+                break;
+            if (RetirePass() == RetirementPass::Deferred)
+            {
+                Deferred = true;
+                break;
+            }
+            RetirementHandled.store(Target, std::memory_order_release);
+        }
+        RetirementScheduled.store(false, std::memory_order_release);
+        if (!Deferred)
+            WakeRetirementIfPending();
     }
 
     auto TransmissionControlOwner::IsRetired() const noexcept -> bool
     {
-        if (CloseCommandStorage.Used.load()) return false;
+        if (!Activity || !Activity->IsRetired())
+            return false;
+        if (CloseCommandStorage.Used.load())
+            return false;
         const auto* Slots = CancelCommands.load(std::memory_order_acquire);
-        if (!Slots) return LocalClosed.load(std::memory_order_acquire);
+        if (!Slots)
+            return LocalClosed.load(std::memory_order_acquire);
         for (const auto& Slot : Slots->Entries)
         {
             const auto* Entry = Slot.load(std::memory_order_acquire);
-            if (Entry && Entry->Used.load()) return false;
+            if (Entry && Entry->Used.load())
+                return false;
         }
         return LocalClosed.load(std::memory_order_acquire);
     }
@@ -660,43 +943,57 @@ namespace Prism::Transport::Detail
             (Blocked.load(std::memory_order_acquire) && !Reclaimer->CanDispatch());
     }
 
-    auto TransmissionControlOwner::Execute(
-        std::size_t Index, bool& HandlerInvoked, const bool IsRetry) -> bool
+    auto TransmissionControlOwner::SupportsDependentRetry() const noexcept -> bool
     {
-        const auto Carrier = CommandAt(Index).Carrier.load();
+        if (!CloseCommandStorage.Used.load(std::memory_order_acquire) ||
+            CloseCommandStorage.KnownControlFailure.load(std::memory_order_acquire) !=
+                KnownFailurePhase::Recorded)
+        {
+            return true;
+        }
+        return Failure.Load().Code == Prism::Fault::Code::WouldBlock;
+    }
+
+    auto TransmissionControlOwner::Execute(DeliveryRequest Request, bool& HandlerInvoked) -> bool
+    {
+        const auto Carrier = CommandAt(Request.Index).Carrier.load();
         if (!Carrier)
         {
             FailUnknown();
-            if (Index == CancelCapacity)
-                (void)CloseAttemptFailure.TrySet({Prism::Fault::Code::Blocked});
+            if (Request.Index == CancelCapacity)
+                (void)RecordAttemptFailure(Request.Generation, {Prism::Fault::Code::Blocked});
             return false;
         }
-        const auto CloseSettledRetry = IsRetry &&
-            CommandAt(Index).Retry.load(std::memory_order_acquire) == RetryState::ClosePending;
+        const bool CloseSettledRetry = Request.IsRetry &&
+            CommandAt(Request.Index).Retry.load(std::memory_order_acquire) ==
+                RetryState::ClosePending;
         if (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
-            (Index < CancelCapacity && LocalClosed.load(std::memory_order_acquire) &&
-                (!IsRetry || CloseSettledRetry)))
+            (Request.Index < CancelCapacity && LocalClosed.load(std::memory_order_acquire) &&
+                (!Request.IsRetry || CloseSettledRetry)))
         {
             HandlerInvoked = true;
             return true;
         }
+        if (Request.Index == CancelCapacity)
+            CloseHandlerEntered.store(true, std::memory_order_release);
         // 外部物理关闭回执可能先于本次 RequestClose 的历史失败结果到达。
-        if (Index == CancelCapacity && Carrier->RequiresExternalCloseReceipt())
-            CommandAt(Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
+        if (Request.Index == CancelCapacity && Carrier->RequiresExternalCloseReceipt())
+            CommandAt(Request.Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
         HandlerInvoked = true;
-        const auto Result = Index == CancelCapacity ? Carrier->OnClose() : Carrier->OnCancel();
+        const auto Result = Request.Index == CancelCapacity ? Carrier->OnClose() : Carrier->OnCancel();
         if (!Result)
         {
-            if (Index == CancelCapacity)
-                (void)CloseAttemptFailure.TrySet(Result.error());
-            RecordKnownFailure(Index, Result.error());
+            if (Request.Index == CancelCapacity)
+                (void)RecordAttemptFailure(Request.Generation, Result.error());
+            RecordKnownFailure(Request.Index, Result.error());
             return false;
         }
-        if (Index == CancelCapacity)
+        if (Request.Index == CancelCapacity)
         {
+            Activity->Seal();
             if (Carrier->RequiresExternalCloseReceipt())
             {
-                CommandAt(Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
+                CommandAt(Request.Index).AwaitingExternalReceipt.store(true, std::memory_order_release);
                 Storage->Retain(shared_from_this());
                 return true;
             }
@@ -707,14 +1004,86 @@ namespace Prism::Transport::Detail
         return true;
     }
 
-    auto TransmissionControlOwner::Submit(
-        std::shared_ptr<Transmission> Carrier, unsigned Flag) -> ControlResult
+    auto TransmissionControlOwner::CompleteSubmission(std::size_t Index, unsigned Flag,
+        std::optional<CloseGeneration> AttemptGeneration) -> ControlResult
+    {
+        // 原执行域停止是尚未交付的已知拒绝；保留同一命令和真实预约供显式重试。
+        if (!Reclaimer->CanDispatch() && !Reclaimer->IsQuarantined())
+        {
+            const Fault::Failure Deferred{Fault::Code::Blocked};
+            if (!RecordKnownFailure(Index, Deferred))
+            {
+                ReleaseCommand(Index);
+                if (AttemptGeneration)
+                    (void)CompleteCloseAttempt(*AttemptGeneration, {});
+                return {};
+            }
+            if (AttemptGeneration)
+                (void)CompleteCloseAttempt(*AttemptGeneration, Deferred);
+            return std::unexpected(Deferred);
+        }
+        const auto Posted = Reclaimer->Post(
+            Delivery(shared_from_this(), {Index, AttemptGeneration.value_or(NoCloseGeneration)}));
+        if (!Posted)
+        {
+            FailUnknown(Posted.error());
+            if (AttemptGeneration)
+                (void)CompleteCloseAttempt(*AttemptGeneration, Posted.error());
+        }
+        else if (Flag == CloseFlag)
+        {
+            AcceptedClose.store(true, std::memory_order_release);
+            Activity->RecordCloseAccepted();
+            (void)MarkCloseAttemptAccepted(*AttemptGeneration);
+        }
+        return Posted;
+    }
+
+    auto TransmissionControlOwner::RetryExplicitClose() -> ControlResult
+    {
+        constexpr auto Index = CancelCapacity;
+        if (!TryClaimCloseRetry(Index))
+            return {};
+        Activity->BeginControlRetry();
+        if (!CommandAt(Index).Retryable.exchange(false, std::memory_order_acq_rel))
+        {
+            const auto Durable = StickyCloseFailure.Load();
+            CompleteRetryWithoutOperation(Index);
+            if (Durable.Failed())
+                return std::unexpected(Durable);
+            return {};
+        }
+        auto Generation = BeginCloseAttemptWithGeneration(CloseAttemptMode::Retry);
+        if (!Generation)
+        {
+            CommandAt(Index).Retryable.store(true, std::memory_order_release);
+            CommandAt(Index).Retry.store(RetryState::Idle, std::memory_order_release);
+            Activity->EndControlRetry();
+            return std::unexpected(Fault::Failure{Fault::Code::Blocked});
+        }
+        const auto Posted = Reclaimer->Post(
+            Delivery(shared_from_this(), {Index, *Generation, true}));
+        if (!Posted)
+            (void)CompleteCloseAttempt(*Generation, Posted.error());
+        else
+            (void)MarkCloseAttemptAccepted(*Generation);
+        return Posted;
+    }
+
+    auto TransmissionControlOwner::Submit(std::shared_ptr<Transmission> Carrier, unsigned Flag)
+        -> ControlResult
     {
         if (!Carrier)
         {
             const Fault::Failure Invalid{Fault::Code::InvalidArgument};
-            if (Flag == CloseFlag && BeginCloseAttempt())
-                CompleteCloseAttempt(Invalid);
+            if (Flag == CloseFlag)
+            {
+                auto Generation = BeginCloseAttemptWithGeneration(CloseAttemptMode::Initial);
+                if (!Generation)
+                    Generation = CurrentCloseAttemptGeneration();
+                if (Generation)
+                    (void)CompleteCloseAttempt(*Generation, Invalid);
+            }
             return std::unexpected(Invalid);
         }
         if (Flag == CancelFlag)
@@ -722,32 +1091,48 @@ namespace Prism::Transport::Detail
             const auto CloseWasAccepted = AcceptedClose.load(std::memory_order_acquire);
             const auto WasClosedLocally = LocalClosed.load(std::memory_order_acquire);
             const auto WasFinished = Finished.load(std::memory_order_acquire);
-            if (WasClosedLocally || WasFinished) return {};
+            if (WasClosedLocally || WasFinished)
+                return {};
             if (Blocked.load(std::memory_order_acquire))
                 return std::unexpected(Failure.Load());
             const auto ExistingFailure = Failure.Load();
-            if (ExistingFailure.Failed()) return std::unexpected(ExistingFailure);
-            if (CloseWasAccepted) return {};
+            if (ExistingFailure.Failed())
+                return std::unexpected(ExistingFailure);
+            if (CloseWasAccepted)
+                return {};
         }
         else if (Finished.load(std::memory_order_acquire) ||
-                 (Flag == CloseFlag &&
-                  (LocalClosed.load(std::memory_order_acquire) ||
-                   ExternalCloseConfirmed.load(std::memory_order_acquire))))
+            (Flag == CloseFlag &&
+                (LocalClosed.load(std::memory_order_acquire) ||
+                    ExternalCloseConfirmed.load(std::memory_order_acquire))))
         {
             return {};
         }
 
-        if (Flag == CloseFlag)
-            (void)BeginCloseAttempt();
-
+        std::optional<CloseGeneration> CloseGeneration;
         std::size_t Index = CancelCapacity;
         if (Flag == CloseFlag)
         {
             if (CommandAt(Index).Used.exchange(true))
             {
-                if (Blocked.load(std::memory_order_acquire))
+                if (Unrecoverable.load(std::memory_order_acquire))
                     return std::unexpected(Failure.Load());
-                return {};
+                const auto Durable = StickyCloseFailure.Load();
+                if (CommandAt(Index).KnownControlFailure.load(std::memory_order_acquire) ==
+                        KnownFailurePhase::Recorded &&
+                    Durable.Failed() && !IsReplayableCloseFailure(Durable))
+                {
+                    return std::unexpected(Durable);
+                }
+                return RetryExplicitClose();
+            }
+            CloseGeneration = BeginCloseAttemptWithGeneration(CloseAttemptMode::Initial);
+            if (!CloseGeneration)
+                CloseGeneration = CurrentCloseAttemptGeneration();
+            if (!CloseGeneration)
+            {
+                CommandAt(Index).Used.store(false, std::memory_order_release);
+                return std::unexpected(Fault::Failure{Fault::Code::Blocked});
             }
         }
         else
@@ -757,71 +1142,47 @@ namespace Prism::Transport::Detail
                 auto* Entry = FindOrCreateCancelCommand(Index);
                 if (!Entry)
                     return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
-                if (!Entry->Used.exchange(true)) break;
+                if (!Entry->Used.exchange(true))
+                    break;
             }
             if (Index == CancelCapacity)
             {
-                return std::unexpected(
-                    Fault::Failure{Fault::Code::ResourceUnavailable});
+                return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
             }
         }
 
-        auto Reservation = Flag == CloseFlag
-                               ? Activity->TryAcquireCloseControl(Carrier)
-                               : Activity->TryAcquireControl(Carrier);
+        auto Reservation = Flag == CloseFlag ? Activity->TryAcquireCloseControl(Carrier)
+                                             : Activity->TryAcquireControl(Carrier);
         if (!Reservation)
         {
             CommandAt(Index).Used.store(false);
             const auto ReservationFailure = Reservation.error();
             if (ReservationFailure.Code == Fault::Code::Canceled &&
                 (ExternalCloseConfirmed.load(std::memory_order_acquire) ||
-                 LocalClosed.load(std::memory_order_acquire) ||
-                 Finished.load(std::memory_order_acquire)))
+                    LocalClosed.load(std::memory_order_acquire) || Finished.load(std::memory_order_acquire)))
             {
-                if (Flag == CloseFlag) CompleteCloseAttempt();
+                if (CloseGeneration)
+                    (void)CompleteCloseAttempt(*CloseGeneration, {});
                 return {};
             }
-            if (Flag == CloseFlag) CompleteCloseAttempt(ReservationFailure);
+            if (CloseGeneration)
+                (void)CompleteCloseAttempt(*CloseGeneration, ReservationFailure);
             return std::unexpected(ReservationFailure);
         }
         CommandAt(Index).Reservation.emplace(std::move(*Reservation));
         CommandAt(Index).Carrier.store(std::move(Carrier));
         CommandAt(Index).Retryable.store(false);
+        CommandAt(Index).ActivityRecorded.store(false);
         CommandAt(Index).Retry.store(RetryState::Idle, std::memory_order_release);
         CommandAt(Index).AwaitingExternalReceipt.store(false);
 
         if (Flag == CloseFlag && ExternalCloseConfirmed.load(std::memory_order_acquire))
         {
             ReleaseCommand(Index);
-            CompleteCloseAttempt();
+            (void)CompleteCloseAttempt(*CloseGeneration, {});
             return {};
         }
 
-        // 原执行域停止是尚未交付的已知拒绝；保留同一命令和真实预约供显式重试。
-        if (!Reclaimer->CanDispatch() && !Reclaimer->IsQuarantined())
-        {
-            const Fault::Failure Deferred{Fault::Code::Blocked};
-            if (!RecordKnownFailure(Index, Deferred))
-            {
-                ReleaseCommand(Index);
-                if (Flag == CloseFlag) CompleteCloseAttempt();
-                return {};
-            }
-            if (Flag == CloseFlag) CompleteCloseAttempt(Deferred);
-            return std::unexpected(Deferred);
-        }
-        const auto Posted = Reclaimer->Post(Delivery(shared_from_this(), Index));
-        if (!Posted)
-        {
-            FailUnknown(Posted.error());
-            if (Flag == CloseFlag) CompleteCloseAttempt(Posted.error());
-        }
-        else if (Flag == CloseFlag)
-        {
-            AcceptedClose.store(true, std::memory_order_release);
-            Activity->RecordCloseAccepted();
-            MarkCloseAttemptAccepted();
-        }
-        return Posted;
+        return CompleteSubmission(Index, Flag, CloseGeneration);
     }
-}
+} // namespace Prism::Transport::Detail

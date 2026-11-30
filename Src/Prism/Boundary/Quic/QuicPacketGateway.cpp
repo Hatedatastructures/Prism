@@ -5,18 +5,17 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
-#include <string>
-#include <unordered_map>
 #include <utility>
 
 namespace Prism::Boundary
 {
     auto QuicPacketGatewayHealth::Healthy() const noexcept -> bool
     {
-        return SocketReady && ReceiveLoopReady && HandshakeReady && ProtocolReady &&
-            !Draining && !BoundedFailure;
+        return SocketReady && ReceiveLoopReady && HandshakeReady && ProtocolReady && !Draining &&
+            !BoundedFailure;
     }
 
     QuicPacketGateway::QuicPacketGateway(QuicPacketGatewayOptions OptionsValue)
@@ -77,18 +76,14 @@ namespace Prism::Boundary
     }
 
     auto QuicPacketGateway::RegisterConnection(std::span<const std::byte> ConnectionId,
-        std::function<bool(const BoundaryPacket&)> Handler) -> bool
+        std::function<bool(const BoundaryPacketView&)> Handler) -> bool
     {
         if (Closed_ || Draining_ || ConnectionId.empty() || ConnectionId.size() > MaxConnectionIdLength ||
-            !Handler)
+            !Handler || DirectRoute_)
         {
             return false;
         }
         const auto Key = MakeCidKey(ConnectionId);
-        if (Connections_.contains(Key))
-        {
-            return false;
-        }
         auto Reservation = Options_.AdmissionBudget->TryReserve();
         if (!Reservation)
         {
@@ -99,16 +94,10 @@ namespace Prism::Boundary
             Reservation->Complete();
             return false;
         }
-        auto State = ConnectionState{std::move(Handler), Reservation};
+        auto State = DirectRoute{std::move(Key), std::move(Handler), Reservation};
         try
         {
-            const auto [It, Inserted] = Connections_.emplace(Key, std::move(State));
-            (void)It;
-            if (!Inserted)
-            {
-                Reservation->Complete();
-                return false;
-            }
+            DirectRoute_.emplace(std::move(State));
         }
         catch (...)
         {
@@ -124,30 +113,25 @@ namespace Prism::Boundary
         {
             return false;
         }
-        const auto It = Connections_.find(MakeCidKey(ConnectionId));
-        if (It == Connections_.end())
+        if (!DirectRoute_ || DirectRoute_->ConnectionId != MakeCidKey(ConnectionId))
         {
             return false;
         }
-        It->second.Admission->Complete();
-        Connections_.erase(It);
+        DirectRoute_->Admission->Complete();
+        DirectRoute_.reset();
         return true;
     }
 
-    auto QuicPacketGateway::Handle(const BoundaryPacket& Packet) -> bool
+    auto QuicPacketGateway::Handle(const BoundaryPacketView& Packet) -> bool
     {
         if (Closed_ || Draining_ || Packet.Classification.Kind != DatagramKind::Quic ||
-            Packet.Classification.ConnectionIdBytes.empty())
+            Packet.Classification.ConnectionIdBytes.empty() || !DirectRoute_ ||
+            DirectRoute_->ConnectionId != MakeCidKey(Packet.Classification.ConnectionIdBytes))
         {
             return false;
         }
 
-        const auto It = Connections_.find(MakeCidKey(Packet.Classification.ConnectionIdBytes));
-        if (It == Connections_.end())
-        {
-            return false;
-        }
-        auto* State = &It->second;
+        auto* State = std::addressof(*DirectRoute_);
         try
         {
             if (State->Handler && !State->Handler(Packet))
@@ -197,12 +181,17 @@ namespace Prism::Boundary
         SocketReady_ = false;
         ReceiveLoopReady_ = false;
         Readiness_ = QuicReadiness::Closed;
+        if (DirectRoute_)
+        {
+            DirectRoute_->Admission->Complete();
+            DirectRoute_.reset();
+        }
     }
 
     auto QuicPacketGateway::Health() const noexcept -> QuicPacketGatewayHealth
     {
-        return {SocketReady_, ReceiveLoopReady_, HandshakeReady_, ProtocolReady_, Draining_,
-            BoundedFailure_, ConnectionCount(), Options_.AdmissionBudget->AcceptedPackets(), Readiness_};
+        return {SocketReady_, ReceiveLoopReady_, HandshakeReady_, ProtocolReady_, Draining_, BoundedFailure_,
+            ConnectionCount(), Options_.AdmissionBudget->AcceptedPackets(), Readiness_};
     }
 
     auto QuicPacketGateway::ConnectionCount() const noexcept -> std::size_t
@@ -210,8 +199,7 @@ namespace Prism::Boundary
         return Options_.AdmissionBudget->ActiveConnections();
     }
 
-    auto QuicPacketGateway::AdmissionBudget() const noexcept
-        -> std::shared_ptr<QuicAdmissionBudget>
+    auto QuicPacketGateway::AdmissionBudget() const noexcept -> std::shared_ptr<QuicAdmissionBudget>
     {
         return Options_.AdmissionBudget;
     }
@@ -221,9 +209,11 @@ namespace Prism::Boundary
         return Readiness_;
     }
 
-    auto QuicPacketGateway::MakeCidKey(std::span<const std::byte> ConnectionId) -> std::string
+    auto QuicPacketGateway::MakeCidKey(const std::span<const std::byte> ConnectionId) -> QuicConnectionId
     {
-        return {reinterpret_cast<const char*>(ConnectionId.data()), ConnectionId.size()};
+        QuicConnectionId Key;
+        (void)Key.assign(ConnectionId);
+        return Key;
     }
 
     auto QuicPacketGateway::MarkBoundedFailure() noexcept -> void
@@ -231,4 +221,4 @@ namespace Prism::Boundary
         BoundedFailure_ = true;
         Readiness_ = QuicReadiness::Failed;
     }
-}
+} // namespace Prism::Boundary

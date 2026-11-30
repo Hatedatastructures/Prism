@@ -11,6 +11,10 @@
 - **发现测试（discovery）**：CTest 从构建目录收集当前可运行的测试名称；发现出来不代表测试已经运行。
 - **运行测试**：CTest 启动已构建的测试程序并检查退出结果。
 
+仓库的 GoogleTest target 使用 `POST_BUILD` discovery，测试清单在构建目标时生成。
+因此全量 CTest 不会在 8 路测试执行期间再并发启动大量 `--gtest_list_tests` 子进程；
+修改或新增 test target 后必须重新构建该 target，再按当前 CTest 注册名运行。
+
 在仓库根目录配置项目：
 
 ```powershell
@@ -21,18 +25,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 ```powershell
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
-# 上海时间 08:00–22:00：
-cmake --build build --config Release -j 16
-# 上海时间 22:00–08:00：将线程数改成 -j 1。
+cmake --build build --config Release -j 8
 ```
 
-`-j` 是并行编译线程数。项目要求每次构建前检查当前时间：白天最多使用 16 个线程，夜间只能用 1 个线程。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
+`-j` 是构建工具的并发参数；当前仓库规则固定使用 8 路构建与 8 路 CTest，并通过 `Scripts/InvokePrismGuarded.ps1` 施加资源门禁。实际执行应遵守[仓库执行与临时产物规范](Prism/AgentExecution.md)，避免构建与压测并行。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
 
 构建完成后先看 CTest 当前发现了什么，再选择运行范围：
 
 ```powershell
 ctest --test-dir build -N
-ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 1 --timeout 30
+ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 8 --timeout 30
 ```
 
 第一条只列出测试，不执行测试。第二条中的 `-R` 按测试名称的正则表达式筛选；`--output-on-failure` 只在失败时打印详细输出；`--timeout 30` 限制单个用例的最长运行时间为 30 秒。筛选名称需要以 `ctest -N` 的当前输出为准。
@@ -40,7 +42,7 @@ ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 1 --time
 确认改动相关用例通过后，按项目验收要求再运行全量功能测试：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 1 --timeout 30
+ctest --test-dir build --output-on-failure -j 8 --timeout 30
 ```
 
 如果 CTest 报告找不到测试程序，先确认你构建的是默认目标、而不是只构建了 `Prism`，并确认 `build/` 是当前源码配置生成的构建目录。不要把旧构建目录里的测试结果当成本次源码的结果。
@@ -53,14 +55,14 @@ ctest --test-dir build --output-on-failure -j 1 --timeout 30
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ```
 
-在 Windows PowerShell 中，每次构建前先检查上海时间。08:00–22:00 使用 16 个线程，22:00–08:00 使用 1 个线程：
+在 Windows PowerShell 中，每次构建前先检查当前时间，并使用当前仓库规定的 `-j 8`：
 
 ```powershell
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
-cmake --build build --config Release --target Prism -j 16
+cmake --build build --config Release --target Prism -j 8
 ```
 
-夜间命令把 `-j 16` 改为 `-j 1`。产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux）。
+产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux）。
 
 ## 测试
 
@@ -73,8 +75,14 @@ ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure
 全量 CTest 示例：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 1 --timeout 30
+ctest --test-dir build --output-on-failure -j 8 --timeout 30
 ```
+
+新增联网测试优先绑定端口 `0` 后读取系统分配的端口。必须使用固定端口的测试要通过
+`RESOURCE_LOCK` 或 `RUN_SERIAL` 显式隔离；使用 `AddPrismTest` 时可在 target 和 timeout
+之后传入第四个参数 `RUN_SERIAL`，例如
+`AddPrismTest(Source.cpp TargetTest 300 RUN_SERIAL)`。资源密集、会内部并发运行或测量截止时间的
+基准矩阵不得与普通 8 路 CTest 混跑。
 
 改动影响的 focused tests 通过后，再执行更大范围回归。CTest discovery 成功不等于测试已运行；构建成功也不等于真实请求、互操作或性能通过。
 

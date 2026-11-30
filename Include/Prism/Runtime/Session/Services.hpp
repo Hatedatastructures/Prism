@@ -18,12 +18,14 @@
 #include <Prism/Runtime/Middleware/Builtin/Dial.hpp>
 #include <Prism/Runtime/Middleware/Context.hpp>
 #include <Prism/Runtime/Recognition/Profile.hpp>
+#include <Prism/Transport/BufferPool.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ssl/context.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -75,6 +77,11 @@ namespace Prism::Runtime
         std::shared_ptr<Net::ssl::context> NativeTls{};
         /// Process 创建并共享给所有 Worker 的运行时池；每个 session 不创建局部预算池。
         std::shared_ptr<Prism::Memory::BytePool> Bytes{};
+        /// worker 唯一 relay 池；各代快照共享，使用和租约归还限所属 worker executor。
+        /// 句柄不保活 executor；实际 I/O owner 必须在 worker 停止前完成 drain。
+        std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers{};
+        /// 原生 relay 的每连接待用缓冲；128 KiB 双阶段在回环单流和并发下均保持有界。
+        std::size_t NativeRelayBufferSize{Prism::Transport::BufferPool::BlockSize};
 
         /// 入站 carrier probe 与握手的总时限
         std::chrono::milliseconds HandshakeTimeout{std::chrono::seconds(5)};

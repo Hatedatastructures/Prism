@@ -210,9 +210,9 @@ namespace
             co_return Plane;
         });
         Options.Services->Dial = [Outbound](const Prism::Network::Target &) -> Net::awaitable<
-            std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
         {
-            co_return Outbound;
+            co_return Prism::Middleware::Context::DialStream{Prism::SharedTransmission{Outbound}};
         };
         return Options;
     }
@@ -580,7 +580,8 @@ namespace
             co_return Plane;
         });
         Options.Services->Dial = [](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadGateway});
         };
@@ -607,9 +608,10 @@ namespace
             co_return Plane;
         });
         Options.Services->Dial = [](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
-            co_return Prism::SharedTransmission{};
+            co_return Prism::Middleware::Context::DialStream{Prism::SharedTransmission{}};
         };
         auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
         auto Result = std::make_shared<SessionResult>();
@@ -677,11 +679,11 @@ namespace
             co_return Plane;
         });
         Options.Services->Dial = [State, Outbound](const Prism::Network::Target &Target) -> Net::awaitable<
-            std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
         {
             State->DialedHost = Target.Host;
             State->DialedPort = Target.Port;
-            co_return Outbound;
+            co_return Prism::Middleware::Context::DialStream{Outbound};
         };
         auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
 

@@ -176,6 +176,18 @@ namespace Prism::Application::Configuration::Validation
                                        Path + ".Quic",
                                        "QUIC stream and datagram limits must be positive");
                     }
+                    if (Protocol.Quic->HandshakeTimeoutMs == 0U)
+                    {
+                        return Failure(ConfigurationErrorCode::InvalidValue,
+                                       Path + ".Quic.HandshakeTimeoutMs",
+                                       "QUIC handshake timeout must be positive");
+                    }
+                    if (Protocol.Quic->IdleTimeoutMs == 0U)
+                    {
+                        return Failure(ConfigurationErrorCode::InvalidValue,
+                                       Path + ".Quic.IdleTimeoutMs",
+                                       "QUIC idle timeout must be positive");
+                    }
                     if (const auto ResultValue = ValidateSecretReference(
                             Protocol.Quic->CredentialSecretRef,
                             Path + ".Quic.CredentialSecretRef",

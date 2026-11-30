@@ -44,7 +44,8 @@ namespace
         Options.Services->GenerationUseState = S->UseState;
         Options.Services->AcceptProtocol = std::move(Factory);
         Options.Services->Dial = [&RuntimeDialCalled](const Prism::Network::Target&)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             RuntimeDialCalled = true;
             co_return std::unexpected(Prism::Fault::Failure{F::Code::IoError});

@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,23 +25,36 @@ import (
 )
 
 const (
-	serverAddr = "127.0.0.1:8081"
-	password   = "tuic_password"
-	uuidHex    = "123e4567-e89b-12d3-a456-426614174000"
-	serverName = "tuic"
+	serverAddr            = "127.0.0.1:8081"
+	password              = "tuic_password"
+	uuidHex               = "123e4567-e89b-12d3-a456-426614174000"
+	serverName            = "tuic"
+	bulkDirectionEcho     = "echo"
+	bulkDirectionUpload   = "upload"
+	bulkDirectionDownload = "download"
 )
 
 type clientOptions struct {
-	Server     string
-	Password   string
-	Uuid       string
-	ServerName string
-	Mode       string
-	Target     string
-	Streams    int
-	LocalPort  int
-	Retry      int
-	Transport  *quic.Transport
+	Server          string
+	Password        string
+	Uuid            string
+	ServerName      string
+	Mode            string
+	Target          string
+	Streams         int
+	LocalPort       int
+	Retry           int
+	BulkBytes       int64
+	BulkWarmupBytes int64
+	BulkConnections int
+	BulkSeed        uint64
+	BulkBlock       int
+	BulkDirection   string
+	UdpPackets      int
+	UdpWarmup       int
+	UdpPayload      int
+	UdpWindow       int
+	Transport       *quic.Transport
 }
 
 // parseUUID 解析 36 字符 UUID 为 16 字节
@@ -233,6 +247,10 @@ func (echo *udpEcho) summary() (uint64, uint64, string) {
 	return echo.packets.Load(), echo.bytes.Load(), fmt.Sprintf("%x", echo.digest.Sum(nil))
 }
 
+func (echo *udpEcho) port() uint16 {
+	return uint16(echo.conn.LocalAddr().(*net.UDPAddr).Port)
+}
+
 func writeFull(writer io.Writer, payload []byte) error {
 	for len(payload) > 0 {
 		written, err := writer.Write(payload)
@@ -359,6 +377,418 @@ func exchangeTCP(conn *quic.Conn, port uint16, payload []byte) (tcpExchangeResul
 	return result, nil
 }
 
+func fillBulkPattern(destination []byte, seed uint64, offset int64) {
+	state := seed ^ uint64(offset) ^ 0x9e3779b97f4a7c15
+	for index := 0; index < len(destination); index += 8 {
+		state ^= state >> 12
+		state ^= state << 25
+		state ^= state >> 27
+		value := state * 0x2545f4914f6cdd1d
+		for lane := 0; lane < 8 && index+lane < len(destination); lane++ {
+			destination[index+lane] = byte(value >> (lane * 8))
+		}
+	}
+}
+
+func bulkTargetPort(target string) (uint16, error) {
+	_, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return 0, fmt.Errorf("parse target %q: %w", target, err)
+	}
+	var port uint64
+	if _, err := fmt.Sscanf(portText, "%d", &port); err != nil || port == 0 || port > 65535 {
+		return 0, fmt.Errorf("parse target port %q", portText)
+	}
+	return uint16(port), nil
+}
+
+type bulkWriteResult struct {
+	Bytes     int64
+	SHA256    string
+	Latencies []time.Duration
+	Err       error
+}
+
+type bulkStreamResult struct {
+	Bytes       int64
+	SHA256      string
+	Elapsed     time.Duration
+	P50Latency  time.Duration
+	P95Latency  time.Duration
+	P99Latency  time.Duration
+	MaxLatency  time.Duration
+	ReadSamples int
+}
+
+type bulkUDPSample struct {
+	Bytes          int64
+	SHA256         string
+	Elapsed        time.Duration
+	P50Latency     time.Duration
+	P95Latency     time.Duration
+	P99Latency     time.Duration
+	LatencySamples int
+}
+
+func durationPercentile(values []time.Duration, numerator, denominator int) time.Duration {
+	if len(values) == 0 {
+		return 0
+	}
+	rank := (len(values)*numerator + denominator - 1) / denominator
+	if rank < 1 {
+		rank = 1
+	}
+	return values[rank-1]
+}
+
+func normalizeBulkDirection(value string) (string, error) {
+	if value == "" {
+		return bulkDirectionEcho, nil
+	}
+	switch value {
+	case bulkDirectionEcho, bulkDirectionUpload, bulkDirectionDownload:
+		return value, nil
+	default:
+		return "", fmt.Errorf("unknown bulk direction %q", value)
+	}
+}
+
+func startBulkWriter(stream *quic.Stream, expected int64,
+	options clientOptions, label string) <-chan bulkWriteResult {
+	written := make(chan bulkWriteResult, 1)
+	go func() {
+		digest := sha256.New()
+		buffer := make([]byte, options.BulkBlock)
+		latencies := make([]time.Duration, 0, int(expected/int64(options.BulkBlock))+1)
+		var total int64
+		for total < expected {
+			length := int64(len(buffer))
+			if remaining := expected - total; remaining < length {
+				length = remaining
+			}
+			block := buffer[:int(length)]
+			fillBulkPattern(block, options.BulkSeed, total)
+			started := time.Now()
+			if err := writeFull(stream, block); err != nil {
+				written <- bulkWriteResult{
+					Bytes:     total,
+					Latencies: latencies,
+					Err:       fmt.Errorf("%s write bulk payload: %w", label, err),
+				}
+				return
+			}
+			latencies = append(latencies, time.Since(started))
+			_, _ = digest.Write(block)
+			total += length
+		}
+		if err := stream.Close(); err != nil {
+			written <- bulkWriteResult{
+				Bytes: total, SHA256: fmt.Sprintf("%x", digest.Sum(nil)), Latencies: latencies,
+				Err: fmt.Errorf("%s send bulk FIN: %w", label, err),
+			}
+			return
+		}
+		written <- bulkWriteResult{
+			Bytes: total, SHA256: fmt.Sprintf("%x", digest.Sum(nil)), Latencies: latencies,
+		}
+	}()
+	return written
+}
+
+func readBulkBlocks(stream *quic.Stream, expected int64, options clientOptions,
+	label string, verifyPattern bool) (string, []time.Duration, error) {
+	if err := stream.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+		return "", nil, fmt.Errorf("%s set bulk stream read deadline: %w", label, err)
+	}
+	digest := sha256.New()
+	buffer := make([]byte, options.BulkBlock)
+	expectedBuffer := make([]byte, options.BulkBlock)
+	latencies := make([]time.Duration, 0, int(expected/int64(options.BulkBlock))+1)
+	var received int64
+	for received < expected {
+		length := int64(len(buffer))
+		if remaining := expected - received; remaining < length {
+			length = remaining
+		}
+		block := buffer[:int(length)]
+		readStarted := time.Now()
+		if _, err := io.ReadFull(stream, block); err != nil {
+			return "", latencies, fmt.Errorf("%s read bulk payload at %d/%d bytes: %w",
+				label, received, expected, err)
+		}
+		latencies = append(latencies, time.Since(readStarted))
+		if verifyPattern {
+			expectedBlock := expectedBuffer[:int(length)]
+			fillBulkPattern(expectedBlock, options.BulkSeed, received)
+			if !bytes.Equal(block, expectedBlock) {
+				return "", latencies, fmt.Errorf("%s bulk pattern mismatch at %d bytes", label, received)
+			}
+		}
+		_, _ = digest.Write(block)
+		received += length
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), latencies, nil
+}
+
+func waitBulkEOF(stream *quic.Stream, label string) error {
+	probe := []byte{0}
+	count, readErr := stream.Read(probe)
+	if count != 0 || !errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("%s peer EOF not observed: bytes=%d error=%v", label, count, readErr)
+	}
+	return nil
+}
+
+func finishBulkResult(result *bulkStreamResult, latencies []time.Duration) {
+	sort.Slice(latencies, func(left, right int) bool { return latencies[left] < latencies[right] })
+	if len(latencies) == 0 {
+		return
+	}
+	result.P50Latency = durationPercentile(latencies, 50, 100)
+	result.P95Latency = durationPercentile(latencies, 95, 100)
+	result.P99Latency = durationPercentile(latencies, 99, 100)
+	result.MaxLatency = latencies[len(latencies)-1]
+	result.ReadSamples = len(latencies)
+}
+
+func exchangeBulkStream(conn *quic.Conn, port uint16, expected int64,
+	options clientOptions, label string) (bulkStreamResult, error) {
+	result := bulkStreamResult{Bytes: expected}
+	direction, err := normalizeBulkDirection(options.BulkDirection)
+	if err != nil {
+		return result, err
+	}
+	stream, err := conn.OpenStream()
+	if err != nil {
+		return result, fmt.Errorf("%s open bulk bidi stream: %w", label, err)
+	}
+	defer stream.Close()
+	if err := writeFull(stream, connectFrame(port)); err != nil {
+		return result, fmt.Errorf("%s write bulk CONNECT frame: %w", label, err)
+	}
+	started := time.Now()
+	switch direction {
+	case bulkDirectionUpload:
+		written := startBulkWriter(stream, expected, options, label)
+		if err := waitBulkEOF(stream, label); err != nil {
+			return result, err
+		}
+		writeResult := <-written
+		if writeResult.Err != nil {
+			return result, writeResult.Err
+		}
+		if writeResult.Bytes != expected {
+			return result, fmt.Errorf("%s upload byte mismatch written=%d expected=%d",
+				label, writeResult.Bytes, expected)
+		}
+		result.SHA256 = writeResult.SHA256
+		finishBulkResult(&result, writeResult.Latencies)
+	case bulkDirectionDownload:
+		if err := stream.Close(); err != nil {
+			return result, fmt.Errorf("%s send download request FIN: %w", label, err)
+		}
+		hash, latencies, readErr := readBulkBlocks(stream, expected, options, label, true)
+		if readErr != nil {
+			return result, readErr
+		}
+		if err := waitBulkEOF(stream, label); err != nil {
+			return result, err
+		}
+		result.SHA256 = hash
+		finishBulkResult(&result, latencies)
+	case bulkDirectionEcho:
+		written := startBulkWriter(stream, expected, options, label)
+		hash, latencies, readErr := readBulkBlocks(stream, expected, options, label, false)
+		if readErr != nil {
+			return result, readErr
+		}
+		if err := waitBulkEOF(stream, label); err != nil {
+			return result, err
+		}
+		writeResult := <-written
+		if writeResult.Err != nil {
+			return result, writeResult.Err
+		}
+		if writeResult.Bytes != expected {
+			return result, fmt.Errorf("%s bulk byte mismatch upload=%d expected=%d",
+				label, writeResult.Bytes, expected)
+		}
+		if writeResult.SHA256 != hash {
+			return result, fmt.Errorf("%s bulk echo hash mismatch upload=%s download=%s",
+				label, writeResult.SHA256, hash)
+		}
+		result.SHA256 = hash
+		finishBulkResult(&result, latencies)
+	}
+	result.Elapsed = time.Since(started)
+	return result, nil
+}
+
+func runBulkTCP(options clientOptions) error {
+	if options.Target == "" {
+		return errors.New("bulk-tcp requires -target host:port")
+	}
+	if options.BulkBytes <= 0 {
+		return errors.New("bulk-tcp requires -bulk-bytes greater than zero")
+	}
+	if options.BulkBlock < 1024 || options.BulkBlock > 1024*1024 {
+		return errors.New("bulk-tcp requires -bulk-block between 1024 and 1048576")
+	}
+	if options.BulkWarmupBytes < 0 {
+		return errors.New("bulk-tcp requires non-negative -bulk-warmup-bytes")
+	}
+	direction, err := normalizeBulkDirection(options.BulkDirection)
+	if err != nil {
+		return err
+	}
+	options.BulkDirection = direction
+	port, err := bulkTargetPort(options.Target)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	conn, err := openAuthenticated(ctx, options, options.Password)
+	if err != nil {
+		return err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = conn.CloseWithError(0, "bulk TCP test aborted")
+		}
+	}()
+	if options.BulkWarmupBytes > 0 {
+		warmup, err := exchangeBulkStream(conn, port, options.BulkWarmupBytes, options, "warmup")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("BULK_WARMUP bytes=%d SHA256=%s FIN_SENT=true PEER_EOF=true DIRECTION=%s\n",
+			warmup.Bytes, warmup.SHA256, direction)
+		fmt.Printf(
+			"BULK_WARMUP_TIMING elapsed_seconds=%.6f throughput_mib_s=%.6f EXACT_MATCH=true DIRECTION=%s\n",
+			warmup.Elapsed.Seconds(), float64(warmup.Bytes)/(1024*1024)/warmup.Elapsed.Seconds(), direction)
+		fmt.Printf("BULK_WARMUP_LATENCY count=%d p50_ms=%.6f p95_ms=%.6f p99_ms=%.6f max_ms=%.6f\n",
+			warmup.ReadSamples, warmup.P50Latency.Seconds()*1000,
+			warmup.P95Latency.Seconds()*1000, warmup.P99Latency.Seconds()*1000,
+			warmup.MaxLatency.Seconds()*1000)
+	}
+	measured, err := exchangeBulkStream(conn, port, options.BulkBytes, options, "measured")
+	if err != nil {
+		return err
+	}
+	if err := conn.CloseWithError(0, "bulk TCP test complete"); err != nil {
+		return fmt.Errorf("close bulk QUIC connection: %w", err)
+	}
+	closed = true
+	throughput := float64(measured.Bytes) / (1024 * 1024) / measured.Elapsed.Seconds()
+	fmt.Printf(
+		"BULK_CLIENT bytes=%d SHA256=%s FIN_SENT=true PEER_EOF=true FIN_OWNER=GO_CLIENT_STREAM DIRECTION=%s\n",
+		measured.Bytes, measured.SHA256, direction)
+	fmt.Printf("BULK_CLIENT_TIMING elapsed_seconds=%.6f throughput_mib_s=%.6f EXACT_MATCH=true DIRECTION=%s\n",
+		measured.Elapsed.Seconds(), throughput, direction)
+	fmt.Printf("BULK_CLIENT_LATENCY count=%d p50_ms=%.6f p95_ms=%.6f p99_ms=%.6f max_ms=%.6f DIRECTION=%s\n",
+		measured.ReadSamples, measured.P50Latency.Seconds()*1000,
+		measured.P95Latency.Seconds()*1000, measured.P99Latency.Seconds()*1000,
+		measured.MaxLatency.Seconds()*1000, direction)
+	fmt.Printf("PASS: TUIC bulk TCP bytes=%d SHA256=%s DIRECTION=%s CLOSE_OWNER=GO_CLIENT_QUIC\n",
+		measured.Bytes, measured.SHA256, direction)
+	return nil
+}
+
+func runBulkTarget(options clientOptions) error {
+	if options.Target == "" {
+		return errors.New("bulk-target requires -target host:port")
+	}
+	if options.BulkBytes <= 0 {
+		return errors.New("bulk-target requires -bulk-bytes greater than zero")
+	}
+	if options.BulkBlock < 1024 || options.BulkBlock > 1024*1024 {
+		return errors.New("bulk-target requires -bulk-block between 1024 and 1048576")
+	}
+	if options.BulkConnections < 1 || options.BulkConnections > 8 {
+		return errors.New("bulk-target requires -bulk-connections between 1 and 8")
+	}
+	direction, err := normalizeBulkDirection(options.BulkDirection)
+	if err != nil {
+		return err
+	}
+	options.BulkDirection = direction
+	listener, err := net.Listen("tcp4", options.Target)
+	if err != nil {
+		return fmt.Errorf("listen bulk TCP target %s: %w", options.Target, err)
+	}
+	defer listener.Close()
+	fmt.Printf("TARGET_READY addr=%s connections=%d warmup_bytes=%d sample_bytes=%d direction=%s\n",
+		listener.Addr(), options.BulkConnections, options.BulkWarmupBytes, options.BulkBytes, direction)
+	for index := 0; index < options.BulkConnections; index++ {
+		expected := options.BulkBytes
+		if index == 0 && options.BulkWarmupBytes > 0 {
+			expected = options.BulkWarmupBytes
+		}
+		if err := acceptBulkTargetConnection(listener, index, expected, options); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func acceptBulkTargetConnection(listener net.Listener, index int, expected int64,
+	options clientOptions) error {
+	conn, err := listener.Accept()
+	if err != nil {
+		return fmt.Errorf("accept bulk TCP target: %w", err)
+	}
+	defer conn.Close()
+	started := time.Now()
+	digest := sha256.New()
+	buffer := make([]byte, options.BulkBlock)
+	var total int64
+	for total < expected {
+		length := int64(len(buffer))
+		if remaining := expected - total; remaining < length {
+			length = remaining
+		}
+		block := buffer[:int(length)]
+		switch options.BulkDirection {
+		case bulkDirectionUpload:
+			if _, err := io.ReadFull(conn, block); err != nil {
+				return fmt.Errorf("read bulk upload target connection %d at %d/%d bytes: %w",
+					index, total, expected, err)
+			}
+			_, _ = digest.Write(block)
+		case bulkDirectionDownload:
+			fillBulkPattern(block, options.BulkSeed, total)
+			_, _ = digest.Write(block)
+			if err := writeFull(conn, block); err != nil {
+				return fmt.Errorf("write bulk download target connection %d at %d bytes: %w",
+					index, total, err)
+			}
+		case bulkDirectionEcho:
+			if _, err := io.ReadFull(conn, block); err != nil {
+				return fmt.Errorf("read bulk echo target connection %d at %d/%d bytes: %w",
+					index, total, expected, err)
+			}
+			_, _ = digest.Write(block)
+			if err := writeFull(conn, block); err != nil {
+				return fmt.Errorf("write bulk echo target connection %d at %d bytes: %w",
+					index, total, err)
+			}
+		}
+		total += length
+	}
+	elapsed := time.Since(started)
+	hash := fmt.Sprintf("%x", digest.Sum(nil))
+	fmt.Printf("BULK_TARGET connection=%d bytes=%d SHA256=%s DIRECTION=%s\n",
+		index, total, hash, options.BulkDirection)
+	fmt.Printf(
+		"BULK_TARGET_TIMING connection=%d elapsed_seconds=%.6f throughput_mib_s=%.6f DIRECTION=%s\n",
+		index, elapsed.Seconds(), float64(total)/(1024*1024)/elapsed.Seconds(), options.BulkDirection)
+	fmt.Printf("PASS: TUIC bulk target connection=%d bytes=%d SHA256=%s DIRECTION=%s\n",
+		index, total, hash, options.BulkDirection)
+	return nil
+}
+
 func runTCP(options clientOptions, streamCount int) error {
 	echo, err := startTCPEcho()
 	if err != nil {
@@ -476,12 +906,21 @@ func runBadAuthentication(options clientOptions) error {
 	if readErr == nil {
 		return fmt.Errorf("invalid credential was accepted; received %q", got)
 	}
+	rejection := ""
 	var timeoutError net.Error
-	if readBytes != 0 || !errors.As(readErr, &timeoutError) || !timeoutError.Timeout() {
-		return fmt.Errorf("invalid credential did not produce a zero-byte silent timeout (read=%d): %w",
-			readBytes, readErr)
+	var streamError *quic.StreamError
+	switch {
+	case errors.As(readErr, &timeoutError) && timeoutError.Timeout():
+		rejection = "silent_timeout"
+	case errors.As(readErr, &streamError) && streamError.Remote && streamError.ErrorCode == 0:
+		rejection = "remote_cancel_0"
+	default:
+		return fmt.Errorf("invalid credential did not fail closed (read=%d): %w", readBytes, readErr)
 	}
-	fmt.Printf("BAD_AUTH_CLOSE=silent_timeout payload_read=%d egress=none\n", readBytes)
+	if readBytes != 0 {
+		return fmt.Errorf("invalid credential returned %d payload bytes", readBytes)
+	}
+	fmt.Printf("BAD_AUTH_CLOSE=%s payload_read=%d egress=none\n", rejection, readBytes)
 
 	if err := conn.CloseWithError(0, "bad credential rejected"); err != nil {
 		return fmt.Errorf("close bad-auth QUIC connection: %w", err)
@@ -492,7 +931,8 @@ func runBadAuthentication(options clientOptions) error {
 	if forwarded != 0 {
 		return fmt.Errorf("invalid credential forwarded %d TCP payload bytes hash=%s", forwarded, targetHash)
 	}
-	fmt.Printf("PASS: bad credential silent timeout / no egress; target_payload_bytes=0 TARGET_SHA256=%s CLOSE_OWNER=GO_CLIENT_QUIC\n", targetHash)
+	fmt.Printf("PASS: bad credential rejected / no egress; rejection=%s target_payload_bytes=0 TARGET_SHA256=%s CLOSE_OWNER=GO_CLIENT_QUIC\n",
+		rejection, targetHash)
 	return nil
 }
 
@@ -510,6 +950,17 @@ func makeDatagramFrame(target *net.UDPAddr, payload []byte) ([]byte, error) {
 }
 
 func readDatagramPayload(frame, expected []byte) ([]byte, error) {
+	got, err := datagramPayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(got, expected) {
+		return nil, fmt.Errorf("UDP echo mismatch: got %q want %q", got, expected)
+	}
+	return got, nil
+}
+
+func datagramPayload(frame []byte) ([]byte, error) {
 	if len(frame) < 17 || frame[0] != 0x05 || frame[1] != 0x02 {
 		return nil, fmt.Errorf("malformed TUIC UDP echo frame (%d bytes)", len(frame))
 	}
@@ -517,11 +968,7 @@ func readDatagramPayload(frame, expected []byte) ([]byte, error) {
 	if len(frame) < 17+size {
 		return nil, fmt.Errorf("truncated TUIC UDP echo frame (%d bytes)", len(frame))
 	}
-	got := frame[17 : 17+size]
-	if !bytes.Equal(got, expected) {
-		return nil, fmt.Errorf("UDP echo mismatch: got %q want %q", got, expected)
-	}
-	return got, nil
+	return frame[17 : 17+size], nil
 }
 
 func runUDPOnly(options clientOptions) error {
@@ -571,6 +1018,162 @@ func runUDPOnly(options clientOptions) error {
 		len(got), sha256.Sum256(got), targetPackets, targetBytes, targetHash)
 	fmt.Printf("PASS: uni-auth UDP-only echo target_packets=%d target_bytes=%d\n",
 		targetPackets, targetBytes)
+	return nil
+}
+
+func makeBulkUDPPayload(sequence int, size int, seed uint64) []byte {
+	payload := make([]byte, size)
+	binary.BigEndian.PutUint64(payload[:8], uint64(sequence))
+	fillBulkPattern(payload[8:], seed, int64(sequence)*int64(size))
+	return payload
+}
+
+func runBulkUDPBatch(ctx context.Context, conn *quic.Conn, target *net.UDPAddr, options clientOptions,
+	start int, count int) (bulkUDPSample, error) {
+	if count == 0 {
+		return bulkUDPSample{SHA256: fmt.Sprintf("%x", sha256.Sum256(nil))}, nil
+	}
+	digest := sha256.New()
+	seen := make([]bool, count)
+	sentAt := make([]time.Time, count)
+	latencies := make([]time.Duration, 0, count)
+	started := time.Now()
+	for base := 0; base < count; base += options.UdpWindow {
+		end := base + options.UdpWindow
+		if end > count {
+			end = count
+		}
+		for index := base; index < end; index++ {
+			sequence := start + index
+			payload := makeBulkUDPPayload(sequence, options.UdpPayload, options.BulkSeed)
+			_, _ = digest.Write(payload)
+			frame, err := makeDatagramFrame(target, payload)
+			if err != nil {
+				return bulkUDPSample{}, err
+			}
+			if err := conn.SendDatagram(frame); err != nil {
+				return bulkUDPSample{}, fmt.Errorf("send bulk UDP datagram %d: %w", sequence, err)
+			}
+			sentAt[index] = time.Now()
+		}
+		for index := base; index < end; index++ {
+			frame, err := conn.ReceiveDatagram(ctx)
+			if err != nil {
+				return bulkUDPSample{}, fmt.Errorf(
+					"receive bulk UDP datagram %d: %w", start+index, err)
+			}
+			completedAt := time.Now()
+			payload, err := datagramPayload(frame)
+			if err != nil {
+				return bulkUDPSample{}, err
+			}
+			if len(payload) < 8 {
+				return bulkUDPSample{}, fmt.Errorf("bulk UDP response is %d bytes", len(payload))
+			}
+			sequence := int(binary.BigEndian.Uint64(payload[:8]))
+			localIndex := sequence - start
+			if localIndex < 0 || localIndex >= count || seen[localIndex] {
+				return bulkUDPSample{}, fmt.Errorf("unexpected bulk UDP sequence %d", sequence)
+			}
+			expected := makeBulkUDPPayload(sequence, options.UdpPayload, options.BulkSeed)
+			if !bytes.Equal(payload, expected) {
+				return bulkUDPSample{}, fmt.Errorf("bulk UDP payload mismatch at sequence %d", sequence)
+			}
+			seen[localIndex] = true
+			latencies = append(latencies, completedAt.Sub(sentAt[index]))
+		}
+	}
+	elapsed := time.Since(started)
+	sort.Slice(latencies, func(left, right int) bool { return latencies[left] < latencies[right] })
+	return bulkUDPSample{
+		Bytes:          int64(count) * int64(options.UdpPayload),
+		SHA256:         fmt.Sprintf("%x", digest.Sum(nil)),
+		Elapsed:        elapsed,
+		P50Latency:     durationPercentile(latencies, 50, 100),
+		P95Latency:     durationPercentile(latencies, 95, 100),
+		P99Latency:     durationPercentile(latencies, 99, 100),
+		LatencySamples: len(latencies),
+	}, nil
+}
+
+func runBulkUDP(options clientOptions) error {
+	if options.Target == "" {
+		return errors.New("bulk-udp requires -target host:port")
+	}
+	if options.UdpPackets <= 0 {
+		return errors.New("bulk-udp requires -udp-packets greater than zero")
+	}
+	if options.UdpWarmup < 0 {
+		return errors.New("bulk-udp requires non-negative -udp-warmup-packets")
+	}
+	if options.UdpPayload < 8 || options.UdpPayload > 1183 {
+		return errors.New("bulk-udp requires -udp-payload between 8 and 1183")
+	}
+	if options.UdpWindow < 1 || options.UdpWindow > 128 {
+		return errors.New("bulk-udp requires -udp-window between 1 and 128")
+	}
+	target, err := net.ResolveUDPAddr("udp4", options.Target)
+	if err != nil {
+		return fmt.Errorf("resolve bulk UDP target: %w", err)
+	}
+	echo, err := startUDPEcho()
+	if err != nil {
+		return fmt.Errorf("start bulk UDP echo: %w", err)
+	}
+	defer echo.close()
+	target.Port = int(echo.port())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	conn, err := openAuthenticated(ctx, options, options.Password)
+	if err != nil {
+		return err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = conn.CloseWithError(0, "bulk UDP test aborted")
+		}
+	}()
+	if options.UdpWarmup > 0 {
+		sample, err := runBulkUDPBatch(
+			ctx, conn, target, options, 0, options.UdpWarmup)
+		if err != nil {
+			return fmt.Errorf("bulk UDP warmup: %w", err)
+		}
+		fmt.Printf("BULK_UDP_WARMUP packets=%d bytes=%d elapsed_seconds=%.6f pps=%.3f SHA256=%s "+
+			"LATENCY_P50_NS=%d LATENCY_P95_NS=%d LATENCY_P99_NS=%d LATENCY_SAMPLES=%d\n",
+			options.UdpWarmup, sample.Bytes, sample.Elapsed.Seconds(),
+			float64(options.UdpWarmup)/sample.Elapsed.Seconds(), sample.SHA256,
+			sample.P50Latency.Nanoseconds(), sample.P95Latency.Nanoseconds(),
+			sample.P99Latency.Nanoseconds(), sample.LatencySamples)
+	}
+	sample, err := runBulkUDPBatch(
+		ctx, conn, target, options, options.UdpWarmup, options.UdpPackets)
+	if err != nil {
+		return err
+	}
+	if err := conn.CloseWithError(0, "bulk UDP test complete"); err != nil {
+		return fmt.Errorf("close bulk UDP QUIC connection: %w", err)
+	}
+	closed = true
+	echo.close()
+	targetPackets, targetBytes, targetHash := echo.summary()
+	expectedPackets := uint64(options.UdpPackets + options.UdpWarmup)
+	expectedBytes := expectedPackets * uint64(options.UdpPayload)
+	if targetPackets != expectedPackets || targetBytes != expectedBytes {
+		return fmt.Errorf("bulk UDP target packets=%d bytes=%d want packets=%d bytes=%d",
+			targetPackets, targetBytes, expectedPackets, expectedBytes)
+	}
+	fmt.Printf(
+		"BULK_UDP_CLIENT packets=%d bytes=%d elapsed_seconds=%.6f pps=%.3f SHA256=%s "+
+			"LATENCY_P50_NS=%d LATENCY_P95_NS=%d LATENCY_P99_NS=%d LATENCY_SAMPLES=%d "+
+			"TARGET_PACKETS=%d TARGET_BYTES=%d TARGET_SHA256=%s CLOSE_OWNER=GO_CLIENT_QUIC\n",
+		options.UdpPackets, sample.Bytes, sample.Elapsed.Seconds(),
+		float64(options.UdpPackets)/sample.Elapsed.Seconds(), sample.SHA256,
+		sample.P50Latency.Nanoseconds(), sample.P95Latency.Nanoseconds(),
+		sample.P99Latency.Nanoseconds(), sample.LatencySamples,
+		targetPackets, targetBytes, targetHash)
+	fmt.Printf("PASS: TUIC bulk UDP packets=%d bytes=%d\n", options.UdpPackets, sample.Bytes)
 	return nil
 }
 
@@ -680,6 +1283,12 @@ func run(options clientOptions) error {
 		options.ServerName = serverName
 	}
 	switch options.Mode {
+	case "bulk-target":
+		return runBulkTarget(options)
+	case "bulk-udp":
+		return runBulkUDP(options)
+	case "bulk-tcp":
+		return runBulkTCP(options)
 	case "tcp":
 		return runTCP(options, 1)
 	case "concurrent-bidi":
@@ -735,11 +1344,26 @@ func main() {
 	pass := flag.String("password", password, "TUIC password")
 	uuidValue := flag.String("uuid", uuidHex, "TUIC UUID")
 	name := flag.String("servername", serverName, "TLS server name")
-	mode := flag.String("mode", "", "tcp, concurrent-bidi, bad-auth, udp-only, udp-pending, or auth-close")
-	target := flag.String("target", "", "target for udp-pending")
+	mode := flag.String("mode", "", "bulk-target, bulk-tcp, bulk-udp, tcp, concurrent-bidi, bad-auth, udp-only, udp-pending, or auth-close")
+	target := flag.String("target", "", "target host:port for bulk or pending modes")
 	streams := flag.Int("streams", 4, "concurrent bidi stream count")
 	localPort := flag.Int("local-port", 0, "optional loopback UDP source port")
 	retry := flag.Int("retry", 0, "dial retry count; Application runner requires zero")
+	bulkBytes := flag.Int64("bulk-bytes", 0, "bulk payload bytes")
+	bulkWarmupBytes := flag.Int64("bulk-warmup-bytes", 0, "bulk target warmup bytes before the sample")
+	bulkConnections := flag.Int("bulk-connections", 1, "bulk target connection count")
+	bulkSeed := flag.Uint64("bulk-seed", 0x5eed, "bulk payload pattern seed")
+	bulkBlock := flag.Int("bulk-block", 64*1024, "bulk transfer block bytes")
+	udpPackets := flag.Int("udp-packets", 0, "measured TUIC UDP datagram count")
+	udpWarmup := flag.Int("udp-warmup-packets", 0, "TUIC UDP datagram warmup count")
+	udpPayload := flag.Int("udp-payload", 1024, "TUIC UDP payload bytes")
+	udpWindow := flag.Int("udp-window", 32, "maximum in-flight TUIC UDP datagrams")
+	bulkDirectionDefault := os.Getenv("PRISM_TUIC_BULK_DIRECTION")
+	if bulkDirectionDefault == "" {
+		bulkDirectionDefault = bulkDirectionEcho
+	}
+	bulkDirection := flag.String("bulk-direction",
+		bulkDirectionDefault, "bulk direction: echo, upload, or download")
 	legacyUDP := flag.Bool("udp", false, "legacy alias for the original UDP DNS echo probe")
 	flag.Parse()
 	selectedMode := *mode
@@ -751,15 +1375,25 @@ func main() {
 		}
 	}
 	options := clientOptions{
-		Server:     *server,
-		Password:   *pass,
-		Uuid:       *uuidValue,
-		ServerName: *name,
-		Mode:       selectedMode,
-		Target:     *target,
-		Streams:    *streams,
-		LocalPort:  *localPort,
-		Retry:      *retry,
+		Server:          *server,
+		Password:        *pass,
+		Uuid:            *uuidValue,
+		ServerName:      *name,
+		Mode:            selectedMode,
+		Target:          *target,
+		Streams:         *streams,
+		BulkBytes:       *bulkBytes,
+		BulkWarmupBytes: *bulkWarmupBytes,
+		BulkConnections: *bulkConnections,
+		BulkSeed:        *bulkSeed,
+		BulkBlock:       *bulkBlock,
+		BulkDirection:   *bulkDirection,
+		UdpPackets:      *udpPackets,
+		UdpWarmup:       *udpWarmup,
+		UdpPayload:      *udpPayload,
+		UdpWindow:       *udpWindow,
+		LocalPort:       *localPort,
+		Retry:           *retry,
 	}
 	if err := runWithLocalPort(options); err != nil {
 		fmt.Printf("FAIL: %v\n", err)

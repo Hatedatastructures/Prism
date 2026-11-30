@@ -12,3 +12,9 @@ target_link_libraries(TrojanUdpE2ETest PRIVATE
 target_sources(TrojanE2ETest PRIVATE
     TrafficTest.cpp
 )
+
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(T217TrojanDirectRelayPerf.cpp T217TrojanDirectRelayPerf)
+    target_link_libraries(T217TrojanDirectRelayPerf PRIVATE
+        PrismFoundation PrismRuntime PrismTransport PrismProtocolTrojan PrismTestSupport)
+endif()

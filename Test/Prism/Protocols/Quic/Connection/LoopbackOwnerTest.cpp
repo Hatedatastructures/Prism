@@ -3,6 +3,7 @@
  * @brief 原生 QUIC 接收流与共享 socket 所有权测试。
  */
 #include "../Core/LoopbackSupport.hpp"
+#include "../Core/NativeDatagramSendTestAccess.hpp"
 #include <TestSupport/Prism/Quic/StreamActivity.hpp>
 #include <Prism/Protocols/Quic/QuicConnectionLifecycle.hpp>
 
@@ -162,6 +163,12 @@ namespace
         std::exception_ptr Exception{};
     };
 
+    struct CreditWaitWriteCompletion final
+    {
+        std::size_t Bytes{0};
+        std::error_code Error{};
+    };
+
     /** @brief 驱动并取回 native stream 的 ShutdownWrite 回执。 */
     auto RunShutdownWrite(
         const Prism::Quic::SharedStreamProvider &Provider,
@@ -264,7 +271,7 @@ namespace
         }
         auto [ClientStream, ServerStream] = std::move(*OpenedStreams);
 
-        std::vector<std::byte> Message(128U * 1024U, std::byte{0x5A});
+        std::vector<std::byte> Message((1U << 20U) + 1U, std::byte{0x5A});
         auto Started = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(
             Io.get_executor(), 1);
         auto Writer = [&]() -> Net::awaitable<std::pair<std::size_t, std::error_code>>
@@ -281,6 +288,118 @@ namespace
         EXPECT_EQ(WriteResult.second, std::make_error_code(std::errc::broken_pipe));
         Peers.Client->Close();
         Peers.Server->Close();
+    }
+
+    auto RunStreamCreditWaitDoesNotBlockSibling(
+        NativeLoopbackPeers &Peers,
+        Net::io_context &Io) -> Net::awaitable<void>
+    {
+        Peers.Server->Start();
+        Peers.Client->Start();
+        const auto Handshake = co_await (
+            Peers.Client->WaitHandshake() && Peers.Server->WaitHandshake());
+        EXPECT_TRUE(std::get<0>(Handshake));
+        EXPECT_TRUE(std::get<1>(Handshake));
+        if (!std::get<0>(Handshake) || !std::get<1>(Handshake))
+        {
+            Peers.Client->Close();
+            Peers.Server->Close();
+            co_return;
+        }
+
+        auto First = co_await OpenAndAcceptBidirectionalStreams(Peers.Client, Peers.Server);
+        auto Second = co_await OpenAndAcceptBidirectionalStreams(Peers.Client, Peers.Server);
+        EXPECT_TRUE(First);
+        EXPECT_TRUE(Second);
+        if (!First || !Second)
+        {
+            Peers.Client->Close();
+            Peers.Server->Close();
+            co_return;
+        }
+        auto [FirstClient, FirstServer] = std::move(*First);
+        auto [SecondClient, SecondServer] = std::move(*Second);
+
+        using StartedChannel = Net::experimental::channel<void(boost::system::error_code)>;
+        using CompletionChannel =
+            Net::experimental::channel<void(boost::system::error_code, CreditWaitWriteCompletion)>;
+        auto Started = std::make_shared<StartedChannel>(Io.get_executor(), 1);
+        auto Completion = std::make_shared<CompletionChannel>(Io.get_executor(), 1);
+        auto Payload = std::make_shared<std::vector<std::byte>>(128U * 1024U, std::byte{0x5A});
+        Net::co_spawn(
+            Io.get_executor(),
+            [FirstClient, Payload, Started]() -> Net::awaitable<CreditWaitWriteCompletion>
+            {
+                (void)Started->try_send(boost::system::error_code{});
+                CreditWaitWriteCompletion Result;
+                try
+                {
+                    Result.Bytes = co_await FirstClient->Write(*Payload, Result.Error);
+                }
+                catch (...)
+                {
+                    Result.Error = std::make_error_code(std::errc::io_error);
+                }
+                co_return Result;
+            },
+            [Completion](
+                std::exception_ptr Error, CreditWaitWriteCompletion Result)
+            {
+                if (Error)
+                    Result.Error = std::make_error_code(std::errc::io_error);
+                (void)Completion->try_send(boost::system::error_code{}, Result);
+            });
+        boost::system::error_code StartError;
+        co_await Started->async_receive(Net::redirect_error(Net::use_awaitable, StartError));
+        EXPECT_FALSE(StartError);
+        co_await Net::post(Io.get_executor(), Net::use_awaitable);
+
+        auto NativeDatagram = std::dynamic_pointer_cast<Prism::Quic::Detail::NativeDatagram>(
+            Peers.Client->Datagram());
+        auto ClientOwner = NativeDatagram
+            ? Prism::Quic::Detail::NativeDatagramSendTestAccess::Owner(*NativeDatagram)
+            : std::shared_ptr<Prism::Quic::Detail::NativeConnection>{};
+        const bool FirstCompleted = Completion->ready();
+        bool PermitAvailable =
+            ClientOwner && Prism::Quic::Detail::NativeDatagramSendTestAccess::TakeWritePermit(*ClientOwner);
+        const bool ReservationOpen = ClientOwner &&
+            Prism::Quic::Detail::NativeDatagramSendTestAccess::HasOpenOutboundReservation(*ClientOwner);
+        if (PermitAvailable)
+        {
+            EXPECT_TRUE(
+                Prism::Quic::Detail::NativeDatagramSendTestAccess::ReturnWritePermit(*ClientOwner));
+        }
+        EXPECT_TRUE(ClientOwner);
+        EXPECT_FALSE(FirstCompleted);
+        EXPECT_TRUE(PermitAvailable);
+        EXPECT_FALSE(ReservationOpen);
+
+        if (ClientOwner && !FirstCompleted && PermitAvailable && !ReservationOpen)
+        {
+            const std::array<std::byte, 1> SiblingPayload{std::byte{0xA5}};
+            std::error_code WriteError;
+            EXPECT_EQ(co_await SecondClient->Write(SiblingPayload, WriteError), SiblingPayload.size());
+            EXPECT_FALSE(WriteError);
+
+            std::array<std::byte, 2> Received{};
+            const auto Read = co_await ReadExactStream(SecondServer, Received);
+            EXPECT_EQ(Read, Received.size());
+            EXPECT_EQ(Received[0], std::byte{0x5A});
+            EXPECT_EQ(Received[1], std::byte{0xA5});
+        }
+
+        CloseStreamForTest(FirstClient);
+        CloseStreamForTest(FirstServer);
+        CloseStreamForTest(SecondClient);
+        CloseStreamForTest(SecondServer);
+        Peers.Client->Close();
+        Peers.Server->Close();
+        boost::system::error_code CompletionError;
+        (void)co_await Completion->async_receive(
+            Net::redirect_error(Net::use_awaitable, CompletionError));
+        const auto Drained = co_await (Peers.Client->Drain() && Peers.Server->Drain());
+        EXPECT_TRUE(std::get<0>(Drained));
+        EXPECT_TRUE(std::get<1>(Drained));
     }
     /** @brief 验证单流物理回执不等待仍活动的连接收发循环。 */
     auto RunStreamActivityRetiresWhileConnectionRemainsLive(
@@ -560,6 +679,18 @@ TEST(NativeQuicLoopback, PeerStopSendingWakesCreditBlockedWrite)
         LoopbackLifecycle{ClosePeers, ClosePeers, std::chrono::seconds(5)});
 }
 
+TEST(NativeQuicLoopback, StreamCreditWaitDoesNotBlockSiblingStream)
+{
+    Net::io_context Io;
+    NativeLoopbackPeers Peers(Io);
+    const auto ClosePeers = [&Peers]
+    {
+        Peers.Client->Close();
+        Peers.Server->Close();
+    };
+    RunLoopback(Io, RunStreamCreditWaitDoesNotBlockSibling(Peers, Io),
+        LoopbackLifecycle{ClosePeers, ClosePeers, std::chrono::seconds(5)});
+}
 
 TEST(NativeQuicLoopback, BareAcceptedStreamRetainsChannelExecutorAfterNativeRelease)
     {
@@ -612,9 +743,11 @@ TEST(NativeQuicLoopback, BareAcceptedStreamRetainsChannelExecutorAfterNativeRele
         auto ServerSocket = std::make_shared<Net::ip::udp::socket>(
             Ioc, Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0));
 
-        const auto Options = Prism::Quic::ServerOptions{
-            Ioc.get_executor(), ServerSocket, ServerTls,
-            Prism::Testing::Quic::MakeSender(ServerSocket)};
+        Prism::Quic::ServerOptions Options{};
+        Options.Executor = Ioc.get_executor();
+        Options.Socket = ServerSocket;
+        Options.TlsContext = ServerTls;
+        Options.Sender = Prism::Testing::Quic::MakeSender(ServerSocket);
         auto First = std::make_shared<Prism::Quic::Server>(Options);
         auto Second = std::make_shared<Prism::Quic::Server>(Options);
 

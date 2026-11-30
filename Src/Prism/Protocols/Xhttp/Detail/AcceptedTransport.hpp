@@ -7,6 +7,7 @@
 #include <Prism/Contract/Io/CarrierActivity.hpp>
 #include <Prism/Contract/Io/CarrierCloseReceipt.hpp>
 #include <Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -181,6 +182,12 @@ namespace Prism::Xhttp::Detail
         [[nodiscard]] auto IsOpen() const -> bool override
         {
             return Inner_->IsOpen();
+        }
+
+        /** @brief 透传稳态 relay 借用；内层 XhttpTransport 直通流承载实际读写。 */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
+        {
+            return Inner_->AcquireRelayStream();
         }
 
         [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission* override

@@ -173,11 +173,76 @@ namespace
         if (Activity) EXPECT_TRUE(co_await Activity->Drain());
     }
 
+    auto RunDatagramFrameScenario() -> Net::awaitable<void>
+    {
+        const auto Executor = co_await Net::this_coro::executor;
+        auto Raw = std::make_shared<MemoryTransport>(Executor);
+        Vmess::detail::ConnSession<Prism::Memory::SessionResource<1024>> Session({}, {}, {});
+        Session.Reset(Raw, true);
+        Session.Handshaken_ = true;
+        Vmess::detail::ConnIo<Prism::Memory::SessionResource<1024>> Io(Session, Executor);
+        Vmess::detail::ConnChunk<Prism::Memory::SessionResource<1024>> Chunk(Session, Io);
+        std::array<std::uint8_t, 16> Key{};
+        std::array<std::uint8_t, 16> Nonce{};
+        Key.fill(0x51);
+        Nonce.fill(0x31);
+        const auto Options = static_cast<std::uint8_t>(Vmess::Option::AuthenticatedLength);
+        Chunk.Configure({Key, Nonce, Key, Nonce, Options});
+
+        const std::vector<std::uint8_t> Oversized(Vmess::MaxChunkLen + 1U, 0xA5U);
+        const auto Rejected = co_await Chunk.AsyncSendDatagram(Oversized);
+        EXPECT_EQ(Rejected.Failure.Code,
+            Prism::Fault::ToCode(Prism::make_error_code(Prism::Error::BadLength)));
+        EXPECT_EQ(Rejected.PayloadBytes, 0U);
+        EXPECT_EQ(Rejected.WireBytes, 0U);
+        EXPECT_TRUE(Raw->Written().empty());
+
+        const std::array<std::uint8_t, 3> Payload{0x21, 0x22, 0x23};
+        const auto Sent = co_await Chunk.AsyncSendDatagram(Payload);
+        EXPECT_FALSE(Sent.Failure.Failed());
+        EXPECT_EQ(Sent.PayloadBytes, Payload.size());
+        const auto Wire = std::span(Raw->Written());
+        EXPECT_EQ(Wire.size(), Payload.size() + Vmess::ChunkEncryptor::Overhead);
+        EXPECT_EQ(Sent.WireBytes, Wire.size());
+        if (Wire.size() == Payload.size() + Vmess::ChunkEncryptor::Overhead)
+        {
+            Vmess::ChunkDecryptor Decoder(Key, Nonce, Options);
+            const std::span<const std::uint8_t> Header(reinterpret_cast<const std::uint8_t*>(Wire.data()),
+                18U);
+            const auto Length = Decoder.OpenLen(Header);
+            EXPECT_TRUE(Length);
+            if (Length)
+            {
+                std::array<std::uint8_t, 3> Plain{};
+                const std::span<const std::uint8_t> Body(
+                    reinterpret_cast<const std::uint8_t*>(Wire.data() + 18U), Wire.size() - 18U);
+                EXPECT_EQ(Decoder.OpenPayload(Body, Plain), Prism::Error::None);
+                EXPECT_EQ(Plain, Payload);
+            }
+        }
+
+        EXPECT_TRUE(Session.Close());
+        const auto Activity = Raw->Activity();
+        EXPECT_TRUE(Activity);
+        if (Activity)
+            EXPECT_TRUE(co_await Activity->Drain());
+    }
+
     TEST(VmessConnMemory, GrowingRecordsAndSmallWritesUseBoundedReclaimableStorage)
     {
         Net::io_context Io;
         std::exception_ptr Failure;
         Net::co_spawn(Io, RunMemoryScenario(), [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
+        Io.run();
+        EXPECT_FALSE(Failure);
+    }
+
+    TEST(VmessConnChunk, OversizeDatagramPreservesEncoderStateAndWireFraming)
+    {
+        Net::io_context Io;
+        std::exception_ptr Failure;
+        Net::co_spawn(Io, RunDatagramFrameScenario(),
+            [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
         Io.run();
         EXPECT_FALSE(Failure);
     }

@@ -106,7 +106,7 @@ namespace
             ADD_FAILURE() << "HTTP CONNECT accept did not produce a post-dial callback";
             co_return;
         }
-        const auto PostDialFailure = co_await Request.Context->PostDial()(Fault::Failure{});
+        const auto PostDialFailure = co_await Request.Context->PostDial()(Request.Inbound, Fault::Failure{});
         EXPECT_TRUE(PostDialFailure.Succeeded());
         std::array<std::byte, 128> ResponseBuffer{};
         const auto ResponseRead = co_await Request.Client->ReadSome(ResponseBuffer);
@@ -169,7 +169,7 @@ namespace
             ADD_FAILURE() << "HTTP absolute-form accept did not complete";
             co_return;
         }
-        const auto PostDialFailure = co_await Request.Context->PostDial()(Fault::Failure{});
+        const auto PostDialFailure = co_await Request.Context->PostDial()(Request.Inbound, Fault::Failure{});
         EXPECT_TRUE(PostDialFailure.Succeeded());
         EXPECT_EQ(Request.Context->Target().Host, *Prism::Network::ParseHost("example.com"));
         EXPECT_EQ(Request.Context->Target().Port, 80);

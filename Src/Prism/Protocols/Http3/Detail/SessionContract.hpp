@@ -7,9 +7,14 @@
 
 #pragma once
 
+#include <Prism/Foundation/ByteSpan.hpp>
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Protocols/Http3/Auth.hpp>
+#include <Prism/Protocols/Http3/Session.hpp>
+
 #include <algorithm>
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +22,8 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <nghttp3/nghttp3.h>
+#include <ngtcp2/ngtcp2.h>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,14 +32,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-
-#include <nghttp3/nghttp3.h>
-#include <ngtcp2/ngtcp2.h>
-
-#include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Protocols/Http3/Auth.hpp>
-#include <Prism/Protocols/Http3/Session.hpp>
 
 namespace Prism::Http3::Detail
 {
@@ -51,24 +50,19 @@ namespace Prism::Http3::Detail
 
         ~Session() noexcept;
 
-        Session(const Session &) = delete;
-        auto operator=(const Session &) -> Session & = delete;
+        Session(const Session&) = delete;
+        auto operator=(const Session&) -> Session& = delete;
 
         [[nodiscard]] auto Init(std::function<std::int64_t()> OpenUniStream) -> bool;
 
-        [[nodiscard]] auto Feed(
-            std::int64_t StreamId,
-            std::span<const std::byte> Data,
-            bool Fin) -> Fault::Code;
+        [[nodiscard]] auto Feed(std::int64_t StreamId, std::span<const std::byte> Data, bool Fin)
+            -> Fault::Code;
 
-        [[nodiscard]] auto Feed(
-            std::int64_t StreamId,
-            std::vector<std::byte> Data,
-            bool Fin) -> Fault::Code;
+        [[nodiscard]] auto Feed(std::int64_t StreamId, std::vector<std::byte> Data, bool Fin) -> Fault::Code;
 
         [[nodiscard]] auto TakeEvent() -> std::optional<ServerEvent>;
 
-        [[nodiscard]] auto PumpOutput(std::vector<OutPacket> &Output) -> bool;
+        [[nodiscard]] auto PumpOutput(std::vector<OutPacket>& Output) -> bool;
 
         auto AddWriteOffset(std::int64_t StreamId, std::size_t Written) -> void;
 
@@ -81,14 +75,14 @@ namespace Prism::Http3::Detail
             return OpenAtomic_.load(std::memory_order_acquire);
         }
 
-        [[nodiscard]] auto Native() const noexcept -> nghttp3_conn *
+        [[nodiscard]] auto Native() const noexcept -> nghttp3_conn*
         {
             return Conn_;
         }
 
     private:
         template <class EventValue>
-        [[nodiscard]] static auto OwnedBytes(const EventValue &Value) noexcept -> std::size_t
+        [[nodiscard]] static auto OwnedBytes(const EventValue& Value) noexcept -> std::size_t
         {
             if constexpr (requires { Value.Head.Headers.ReservedBytes(); })
             {
@@ -101,7 +95,7 @@ namespace Prism::Http3::Detail
             return 0;
         }
 
-        [[nodiscard]] static auto OwnedEventBytes(const ServerEvent &Event) noexcept -> std::size_t;
+        [[nodiscard]] static auto OwnedEventBytes(const ServerEvent& Event) noexcept -> std::size_t;
 
         [[nodiscard]] auto CanQueueEvent(const std::size_t Bytes) const noexcept -> bool;
 
@@ -117,70 +111,32 @@ namespace Prism::Http3::Detail
             {
             }
 
-            PendingResponse(const PendingResponse &) = delete;
-            auto operator=(const PendingResponse &) -> PendingResponse & = delete;
-            PendingResponse(PendingResponse &&) noexcept = default;
-            auto operator=(PendingResponse &&) noexcept -> PendingResponse & = delete;
+            PendingResponse(const PendingResponse&) = delete;
+            auto operator=(const PendingResponse&) -> PendingResponse& = delete;
+            PendingResponse(PendingResponse&&) noexcept = default;
+            auto operator=(PendingResponse&&) noexcept -> PendingResponse& = delete;
         };
 
-        static auto CbBeginHeaders(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            void *UserData,
-            void *) -> int;
-        static auto CbRecvHeader(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            std::int32_t,
-            nghttp3_rcbuf *Name,
-            nghttp3_rcbuf *Value,
-            std::uint8_t,
-            void *UserData,
-            void *) -> int;
-        static auto CbEndHeaders(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            int Fin,
-            void *UserData,
-            void *) -> int;
-        static auto CbRecvData(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            const std::uint8_t *Data,
-            std::size_t Length,
-            void *UserData,
-            void *) -> int;
-        static auto CbStopSending(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            std::uint64_t,
-            void *UserData,
-            void *) -> int;
-        static auto CbEndStream(
-            nghttp3_conn *,
-            std::int64_t StreamId,
-            void *UserData,
-            void *) -> int;
-        static auto CbRand(std::uint8_t *Destination, std::size_t Length) -> void;
-        static auto ReadResponseBody(
-            nghttp3_conn *,
-            std::int64_t,
-            nghttp3_vec *,
-            std::size_t,
-            std::uint32_t *Flags,
-            void *,
-            void *) -> nghttp3_ssize;
+        static auto CbBeginHeaders(nghttp3_conn*, std::int64_t StreamId, void* UserData, void*) -> int;
+        static auto CbRecvHeader(nghttp3_conn*, std::int64_t StreamId, std::int32_t, nghttp3_rcbuf* Name,
+            nghttp3_rcbuf* Value, std::uint8_t, void* UserData, void*) -> int;
+        static auto CbEndHeaders(nghttp3_conn*, std::int64_t StreamId, int Fin, void* UserData, void*) -> int;
+        static auto CbRecvData(nghttp3_conn*, std::int64_t StreamId, const std::uint8_t* Data,
+            std::size_t Length, void* UserData, void*) -> int;
+        static auto CbStopSending(nghttp3_conn*, std::int64_t StreamId, std::uint64_t, void* UserData, void*)
+            -> int;
+        static auto CbEndStream(nghttp3_conn*, std::int64_t StreamId, void* UserData, void*) -> int;
+        static auto CbRand(std::uint8_t* Destination, std::size_t Length) -> void;
+        static auto ReadResponseBody(nghttp3_conn*, std::int64_t, nghttp3_vec*, std::size_t,
+            std::uint32_t* Flags, void*, void*) -> nghttp3_ssize;
 
         [[nodiscard]] static auto NowTstamp() -> std::uint64_t;
 
-        [[nodiscard]] static auto RcbufView(nghttp3_rcbuf *Buffer) -> std::string_view;
+        [[nodiscard]] static auto RcbufView(nghttp3_rcbuf* Buffer) -> std::string_view;
 
-        [[nodiscard]] auto SubmitResponseHeaders(
-            std::int64_t StreamId,
-            std::uint16_t Status,
-            const PendingResponse &Response) -> Fault::Code;
-
-        nghttp3_conn *Conn_{nullptr};
+        [[nodiscard]] auto SubmitResponseHeaders(std::int64_t StreamId, std::uint16_t Status,
+            const PendingResponse& Response) -> Fault::Code;
+        nghttp3_conn* Conn_{nullptr};
         std::atomic<bool> OpenAtomic_{false};
         Prism::Memory::ResourcePointer Resource_{};
         std::int64_t ControlStream_{-1};
@@ -195,9 +151,9 @@ namespace Prism::Http3::Detail
         std::int64_t PendingStream_{-1};
         std::size_t PendingBytes_{0};
         bool PendingFin_{false};
-        inline static thread_local Session *ActiveRandomOwner_{nullptr};
+        inline static thread_local Session* ActiveRandomOwner_{nullptr};
         std::vector<std::byte> ActiveData_;
-        const std::byte *ActiveDataPointer_{nullptr};
+        const std::byte* ActiveDataPointer_{nullptr};
     };
 
 } // namespace Prism::Http3::Detail

@@ -3,6 +3,7 @@
  * @brief Hysteria2 TCP server 与独立客户端的认证、透明流和 half-close 互操作。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "../Hysteria2/TcpEcho.hpp"
 #include "Hysteria2Support.hpp"
 
@@ -28,7 +29,6 @@
 #include <system_error>
 #include <utility>
 
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Net/Target.hpp>
 #include <Prism/Protocols/Hysteria2/Types.hpp>
 #include <Prism/Protocols/Http3/NativeServer.hpp>
@@ -310,7 +310,7 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
                     "Hysteria2 TCP request target is unsupported");
             }
             const auto Executor = Provider->Executor();
-            Prism::Network::Dialer::Dialer Dialer(Executor);
+            Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect(std::move(*Target));
             if (!Dialed)
             {
@@ -711,7 +711,12 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
         const auto Executor = co_await Net::this_coro::executor;
         auto Socket = std::make_shared<Udp::socket>(Executor, Udp::endpoint(Address, Listen->Port));
         auto QuicServer = std::make_shared<Prism::Quic::Server>(Prism::Quic::ServerOptions{
-            Executor, Socket, Tls, Prism::Testing::Quic::MakeSender(Socket)});
+            .Executor = Executor,
+            .ProtocolExecutor = Executor,
+            .Socket = Socket,
+            .TlsContext = Tls,
+            .Sender = Prism::Testing::Quic::MakeSender(Socket),
+        });
         QuicServer->Start();
         std::printf("READY: Prism Hysteria2 server on %s\n", OptionsValue.Address.c_str());
         std::fflush(stdout);

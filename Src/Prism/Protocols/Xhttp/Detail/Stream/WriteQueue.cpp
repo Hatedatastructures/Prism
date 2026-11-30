@@ -2,12 +2,15 @@
  * @file WriteQueue.cpp
  * @brief XHTTP Stream-one 写队列实现。
  */
+#include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Stream/WriteQueue.hpp>
 
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
-
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -21,52 +24,47 @@
 
 namespace Prism::Xhttp::Detail::Detail
 {
-    StreamWriteQueue::StreamWriteQueue(
-        Net::any_io_executor Executor,
-        WriteCallback Write,
+    StreamWriteQueue::StreamWriteQueue(Net::any_io_executor Executor, WriteCallback Write,
         FinishCallback Finish)
-        : Ex_(std::move(Executor)), Write_(std::move(Write)),
-          Finish_(std::move(Finish)), Idle_(std::make_shared<IdleChannel>(Ex_, 1))
+        : Ex_(std::move(Executor)), Write_(std::move(Write)), Finish_(std::move(Finish)),
+          Idle_(std::make_shared<IdleChannel>(Ex_, 1))
     {
     }
 
     [[nodiscard]] auto StreamWriteQueue::Write(std::span<const std::byte> Data)
-            -> Net::awaitable<std::expected<std::size_t, Prism::Fault::Failure>>
+        -> Net::awaitable<Prism::IoResult>
     {
         if (Data.empty())
-            co_return std::size_t{0};
+            co_return Prism::IoResult{};
         if (Closed_ || Finished_ || !Write_)
-            co_return std::unexpected(NotConnected());
+            co_return Prism::IoResult{0, NotConnected()};
         if (StreamId_ < 0)
         {
             try
             {
                 Pending_.insert(Pending_.end(), Data.begin(), Data.end());
             }
-            catch (const std::bad_alloc &)
+            catch (const std::bad_alloc&)
             {
-                co_return std::unexpected(ExceptionFailure());
+                co_return Prism::IoResult{0, ExceptionFailure()};
             }
-            co_return Data.size();
+            co_return Prism::IoResult{Data.size(), {}};
         }
-        auto Result = co_await Enqueue(
-            WriteCommand{StreamId_, Data, false, true});
-        if (!Result) co_return std::unexpected(Result.error());
-        co_return *Result;
-
+        WriteCommand Command{StreamId_, Data, false, true};
+        if (CanWriteDirect())
+            co_return co_await WriteDirect(Command);
+        co_return co_await Enqueue(Command);
     }
 
-    [[nodiscard]] auto StreamWriteQueue::Finish()
-            -> Net::awaitable<WriteResult>
+    [[nodiscard]] auto StreamWriteQueue::Finish() -> Net::awaitable<WriteResult>
     {
         if (Closed_ || Finished_ || StreamId_ < 0 || !Finish_)
             co_return std::unexpected(NotConnected());
         Finished_ = true;
-        const auto Result = co_await Enqueue(
-            WriteCommand{StreamId_, {}, true, true});
-        if (!Result) co_return std::unexpected(Result.error());
+        const auto Result = co_await Enqueue(WriteCommand{StreamId_, {}, true, true});
+        if (Result.Failure.Failed())
+            co_return std::unexpected(Result.Failure);
         co_return WriteResult{};
-
     }
 
     void StreamWriteQueue::BindStream(std::int32_t StreamId, FailureCallback Failure)
@@ -79,7 +77,6 @@ namespace Prism::Xhttp::Detail::Detail
             return;
         auto Pending = std::move(Pending_);
         QueueWrite(QueuedWrite{StreamId_, std::move(Pending), false, {}});
-
     }
 
     void StreamWriteQueue::Close()
@@ -92,64 +89,57 @@ namespace Prism::Xhttp::Detail::Detail
         }
         RefreshRetired();
         NotifyIdle();
-
     }
 
-    [[nodiscard]] auto StreamWriteQueue::Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto StreamWriteQueue::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         Close();
         while (!IsRetired())
         {
             Idle_->reset();
-            if (IsRetired()) break;
+            if (IsRetired())
+                break;
             boost::system::error_code Error;
-            co_await Idle_->async_receive(
-                Net::redirect_error(Net::use_awaitable, Error));
+            co_await Idle_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
             if (Error)
-                co_return std::unexpected(Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error)));
+                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
         }
         const auto Failure = FirstFailure_.Load();
-        if (Failure.Failed()) co_return std::unexpected(Failure);
+        if (Failure.Failed())
+            co_return std::unexpected(Failure);
         co_return std::expected<void, Prism::Fault::Failure>{};
-
     }
 
     [[nodiscard]] auto StreamWriteQueue::IsRetired() const noexcept -> bool
     {
         return Retired_.load(std::memory_order_acquire);
-
     }
 
-    StreamWriteQueue::WriteRequest::WriteRequest(
-                Net::any_io_executor Executor,
-                WriteCommand Command)
-                : StreamId(Command.StreamId), Data(Command.Data.begin(), Command.Data.end()),
-                  EndStream(Command.EndStream)
+    StreamWriteQueue::WriteRequest::WriteRequest(Net::any_io_executor Executor, WriteCommand Command)
+        : StreamId(Command.StreamId), Data(Command.Data.begin(), Command.Data.end()),
+          EndStream(Command.EndStream)
     {
-            if (Command.AwaitCompletion)
-                Done = std::make_shared<CompletionChannel>(std::move(Executor), 1);
-
+        if (Command.AwaitCompletion)
+            Done = std::make_shared<CompletionChannel>(std::move(Executor), 1);
     }
 
     [[nodiscard]] auto StreamWriteQueue::NotConnected() noexcept -> Prism::Fault::Failure
     {
-        return Prism::Fault::FromNative(
-            std::make_error_code(std::errc::not_connected));
-
+        return Prism::Fault::FromNative(std::make_error_code(std::errc::not_connected));
     }
 
     [[nodiscard]] auto StreamWriteQueue::ExceptionFailure() noexcept -> Prism::Fault::Failure
     {
-        return Prism::Contract::InboundAdmission::ExceptionFailure(
-            std::current_exception());
-
+        return Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
     }
 
-    [[nodiscard]] auto StreamWriteQueue::Enqueue(
-            WriteCommand Command)
-            -> Net::awaitable<std::expected<std::size_t, Prism::Fault::Failure>>
+    [[nodiscard]] auto StreamWriteQueue::CanWriteDirect() const noexcept -> bool
+    {
+        return !WriterRunning_ && WriteQueue_.empty();
+    }
+
+    [[nodiscard]] auto StreamWriteQueue::Enqueue(WriteCommand Command)
+        -> Net::awaitable<Prism::IoResult>
     {
         std::shared_ptr<WriteRequest> Request;
         try
@@ -158,43 +148,156 @@ namespace Prism::Xhttp::Detail::Detail
             WriteQueue_.push_back(Request);
             StartWriter();
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             const auto Failure = ExceptionFailure();
             if (Request && Request->Done)
-                (void)Request->Done->try_send(
-                    boost::system::error_code{}, 0, Failure);
+                (void)Request->Done->try_send(boost::system::error_code{}, 0, Failure);
             FailQueued(Failure);
             Closed_ = true;
             NotifyFailure(Failure);
             RefreshRetired();
             NotifyIdle();
-            co_return std::unexpected(Failure);
+            co_return Prism::IoResult{0, Failure};
         }
         if (!Request->Done)
-            co_return Command.Data.size();
+            co_return Prism::IoResult{Command.Data.size(), {}};
         boost::system::error_code WaitError;
-        const auto [Written, Failure] = co_await Request->Done->async_receive(
-            Net::redirect_error(Net::use_awaitable, WaitError));
+        const auto [Written, Failure] =
+            co_await Request->Done->async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
         if (WaitError)
-            co_return std::unexpected(Prism::Fault::FromNative(
-                static_cast<std::error_code>(WaitError)));
-        if (Failure.Failed()) co_return std::unexpected(Failure);
-        co_return Written;
+            co_return Prism::IoResult{0, Prism::Fault::FromNative(static_cast<std::error_code>(WaitError))};
+        co_return Prism::IoResult{Written, Failure};
+    }
 
+    auto StreamWriteQueue::RunDirectWriter(WriteCommand Command,
+        std::shared_ptr<CompletionChannel> Completion) -> Net::awaitable<void>
+    {
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        Prism::IoResult Result{0, NotConnected()};
+        try
+        {
+            if (!Closed_ && Write_)
+                Result = co_await Write_(Command.StreamId, Command.Data);
+        }
+        catch (...)
+        {
+            Result.Failure = ExceptionFailure();
+        }
+        (void)Completion->try_send(boost::system::error_code{}, Result.Bytes, Result.Failure);
+    }
+
+    [[nodiscard]] auto StreamWriteQueue::WriteDirect(WriteCommand Command)
+        -> Net::awaitable<Prism::IoResult>
+    {
+        WriterRunning_ = true;
+        std::shared_ptr<CompletionChannel> Completion;
+        try
+        {
+            Completion = std::make_shared<CompletionChannel>(Ex_, 1);
+        }
+        catch (...)
+        {
+            WriterRunning_ = false;
+            const auto Failure = ExceptionFailure();
+            Closed_ = true;
+            FailQueued(Failure);
+            NotifyFailure(Failure);
+            RefreshRetired();
+            NotifyIdle();
+            co_return Prism::IoResult{0, Failure};
+        }
+
+        auto Self = shared_from_this();
+        try
+        {
+            Net::co_spawn(
+                Ex_, [Self, Command, Completion]() -> Net::awaitable<void>
+                { return Self->RunDirectWriter(Command, Completion); },
+                [Completion](std::exception_ptr Exception)
+                {
+                    if (Exception)
+                    {
+                        (void)Completion->try_send(boost::system::error_code{}, 0,
+                            Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
+                    }
+                });
+        }
+        catch (...)
+        {
+            WriterRunning_ = false;
+            const auto Failure = ExceptionFailure();
+            Closed_ = true;
+            FailQueued(Failure);
+            NotifyFailure(Failure);
+            RefreshRetired();
+            NotifyIdle();
+            co_return Prism::IoResult{0, Failure};
+        }
+
+        const auto ParentCancellation = co_await Net::this_coro::cancellation_state;
+        (void)co_await Net::this_coro::throw_if_cancelled(false);
+        Net::cancellation_signal Shield;
+        boost::system::error_code WaitError;
+        const auto [Written, PhysicalFailure] = co_await Completion->async_receive(
+            Net::bind_cancellation_slot(Shield.slot(), Net::redirect_error(Net::use_awaitable, WaitError)));
+        if (WaitError)
+        {
+            WriterRunning_ = false;
+            const auto Failure = Prism::Fault::FromNative(static_cast<std::error_code>(WaitError));
+            Closed_ = true;
+            FailQueued(Failure);
+            NotifyFailure(Failure);
+            RefreshRetired();
+            NotifyIdle();
+            co_return Prism::IoResult{0, Failure};
+        }
+
+        WriterRunning_ = false;
+        if (!PhysicalFailure.Failed())
+        {
+            try
+            {
+                StartWriter();
+            }
+            catch (...)
+            {
+                const auto Failure = ExceptionFailure();
+                Closed_ = true;
+                FailQueued(Failure);
+                NotifyFailure(Failure);
+                RefreshRetired();
+                NotifyIdle();
+                co_return Prism::IoResult{Written, Failure};
+            }
+        }
+        if (PhysicalFailure.Failed())
+        {
+            Closed_ = true;
+            FailQueued(PhysicalFailure);
+            NotifyFailure(PhysicalFailure);
+            RefreshRetired();
+            NotifyIdle();
+            co_return Prism::IoResult{Written, PhysicalFailure};
+        }
+        RefreshRetired();
+        NotifyIdle();
+        if (ParentCancellation.cancelled() != Net::cancellation_type::none)
+            co_return Prism::IoResult{Written, {Prism::Fault::Code::Canceled}};
+        co_return Prism::IoResult{Written, {}};
     }
 
     void StreamWriteQueue::QueueWrite(QueuedWrite Value)
     {
         try
         {
-            auto Request = std::make_shared<WriteRequest>(
-                Ex_, WriteCommand{Value.StreamId, Value.Data, Value.EndStream, false});
+            auto Request = std::make_shared<WriteRequest>(Ex_,
+                WriteCommand{Value.StreamId, Value.Data, Value.EndStream, false});
             Request->Done = std::move(Value.Completion);
             WriteQueue_.push_back(std::move(Request));
             StartWriter();
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             const auto Failure = ExceptionFailure();
             FailQueued(Failure);
@@ -203,7 +306,6 @@ namespace Prism::Xhttp::Detail::Detail
             RefreshRetired();
             NotifyIdle();
         }
-
     }
 
     void StreamWriteQueue::StartWriter()
@@ -216,15 +318,13 @@ namespace Prism::Xhttp::Detail::Detail
         {
             Net::co_spawn(
                 Ex_, [Self]() -> Net::awaitable<void> { co_await Self->WriteLoop(); },
-                [Self](std::exception_ptr Exception)
-                { Self->CompleteWriteLoop(std::move(Exception)); });
+                [Self](std::exception_ptr Exception) { Self->CompleteWriteLoop(std::move(Exception)); });
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             WriterRunning_ = false;
             throw;
         }
-
     }
 
     void StreamWriteQueue::FailQueued(Prism::Fault::Failure Failure)
@@ -234,17 +334,17 @@ namespace Prism::Xhttp::Detail::Detail
             auto Request = std::move(WriteQueue_.front());
             WriteQueue_.pop_front();
             if (Request->Done)
-                (void)Request->Done->try_send(
-                    boost::system::error_code{}, 0, Failure);
+                (void)Request->Done->try_send(boost::system::error_code{}, 0, Failure);
         }
-
     }
 
     void StreamWriteQueue::NotifyFailure(Prism::Fault::Failure Failure) noexcept
     {
-        if (!Failure.Failed()) return;
+        if (!Failure.Failed())
+            return;
         (void)FirstFailure_.TrySet(Failure);
-        if (!Failure_) return;
+        if (!Failure_)
+            return;
         auto Callback = std::move(Failure_);
         try
         {
@@ -253,10 +353,8 @@ namespace Prism::Xhttp::Detail::Detail
         catch (...)
         {
             (void)FirstFailure_.TrySet(
-                Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception()));
+                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
         }
-
     }
 
     auto StreamWriteQueue::WriteLoop() -> Net::awaitable<void>
@@ -273,7 +371,8 @@ namespace Prism::Xhttp::Detail::Detail
                 if (Finish_)
                 {
                     const auto Result = co_await Finish_(Request->StreamId);
-                    if (!Result) Failure = Result.error();
+                    if (!Result)
+                        Failure = Result.error();
                 }
                 else
                 {
@@ -282,18 +381,17 @@ namespace Prism::Xhttp::Detail::Detail
             }
             else if (!Closed_ && Write_ && !Request->EndStream)
             {
-                const auto Result = co_await Write_(
-                    Request->StreamId, std::span<const std::byte>(Request->Data));
-                if (!Result) Failure = Result.error();
-                if (!Failure.Failed()) Written = Request->Data.size();
+                const auto Result =
+                    co_await Write_(Request->StreamId, std::span<const std::byte>(Request->Data));
+                Failure = Result.Failure;
+                Written = Result.Bytes;
             }
             else
             {
                 Failure = NotConnected();
             }
             if (Request->Done)
-                (void)Request->Done->try_send(
-                    boost::system::error_code{}, Written, Failure);
+                (void)Request->Done->try_send(boost::system::error_code{}, Written, Failure);
             ActiveRequest_.reset();
             if (!Failure.Failed())
                 continue;
@@ -303,18 +401,15 @@ namespace Prism::Xhttp::Detail::Detail
             break;
         }
         co_return;
-
     }
 
     auto StreamWriteQueue::CompleteWriteLoop(std::exception_ptr Exception) noexcept -> void
     {
         if (Exception)
         {
-            const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(
-                std::move(Exception));
+            const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception));
             if (ActiveRequest_ && ActiveRequest_->Done)
-                (void)ActiveRequest_->Done->try_send(
-                    boost::system::error_code{}, 0, Failure);
+                (void)ActiveRequest_->Done->try_send(boost::system::error_code{}, 0, Failure);
             ActiveRequest_.reset();
             Closed_ = true;
             FailQueued(Failure);
@@ -323,20 +418,17 @@ namespace Prism::Xhttp::Detail::Detail
         WriterRunning_ = false;
         RefreshRetired();
         NotifyIdle();
-
     }
 
     auto StreamWriteQueue::RefreshRetired() noexcept -> void
     {
-        Retired_.store(
-            Closed_ && Pending_.empty() && !WriterRunning_ && WriteQueue_.empty() && !ActiveRequest_,
+        Retired_.store(Closed_ && Pending_.empty() && !WriterRunning_ && WriteQueue_.empty() &&
+                !ActiveRequest_,
             std::memory_order_release);
-
     }
 
     auto StreamWriteQueue::NotifyIdle() noexcept -> void
     {
         (void)Idle_->try_send(boost::system::error_code{});
-
     }
 } // namespace Prism::Xhttp::Detail::Detail

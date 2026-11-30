@@ -111,7 +111,7 @@ namespace Prism::Ws
         Impl(SessionSetup Setup, Prism::Transmission &Owner)
             : Session_(std::move(Setup.Upstream), std::move(Setup.Bytes), Setup.Client),
               Transport_(Session_),
-              Close_(Session_, Owner),
+              Close_(Session_, Transport_, Owner),
               Frame_(Session_, Transport_, Close_),
               Stream_(Session_, Frame_, Close_),
               Handshake_(Session_, Transport_)
@@ -250,6 +250,87 @@ namespace Prism::Ws
     auto StreamTransport::StartWriteShutdown(Completion Handler) -> void
     {
         Impl_->Close_.WriteShutdown(std::move(Handler));
+    }
+
+    namespace
+    {
+        /**
+         * @brief WebSocket 稳态 relay 直通流；读写绕过 Transmission 前门直接驱动帧层。
+         * @details 所有权：借用 StreamTransport 的 Impl，生存期由 relay 在 drain 前归还保证；
+         *          读路径保留重组缓冲与终态语义，写路径每调用编码一帧并经数据面或底层透传；
+         *          半关闭发送 WebSocket close 帧（RFC 6455 握手语义），由帧写门保序；
+         *          绝不降级为裸 TLS close_notify——那会让对端把会话内后续数据视为截断。
+         */
+        class WsRelayByteStream final : public Prism::Transport::IByteStream
+        {
+        public:
+            WsRelayByteStream(
+                std::shared_ptr<StreamTransport> Owner,
+                StreamTransport::Impl *State) noexcept
+                : Owner_(std::move(Owner)), State_(State)
+            {
+            }
+
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_return co_await State_->Stream_.ReadPartial(Buffer);
+            }
+
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                std::error_code Error;
+                const auto Count = co_await State_->Stream_.WritePartial(Buffer, Error);
+                co_return Prism::IoResult{Count, Prism::Fault::FromNative(Error)};
+            }
+
+            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+            {
+                if (State_->Close_.CloseSent())
+                {
+                    co_return ControlResult{};
+                }
+                State_->Close_.MarkCloseSent();
+                std::error_code Error;
+                const auto Failed = co_await State_->Frame_.SendFrame(
+                    Detail::Opcode::Close, std::span<const std::byte>{}, Error);
+                if (Failed || Error)
+                {
+                    co_return std::unexpected(Prism::Fault::FromNative(
+                        Error ? Error : std::make_error_code(std::errc::io_error)));
+                }
+                co_return ControlResult{};
+            }
+
+            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            {
+                return Owner_->Executor();
+            }
+
+        private:
+            std::shared_ptr<StreamTransport> Owner_;
+            StreamTransport::Impl *State_;
+        };
+    } // namespace
+
+    auto StreamTransport::AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream>
+    {
+        try
+        {
+            if (!Impl_->Session_.IsHandshaken() || Impl_->Session_.IsClosed())
+            {
+                return {};
+            }
+            Impl_->Session_.TryAttachDataPlane();
+            auto Owner =
+                std::static_pointer_cast<StreamTransport>(Prism::Transmission::shared_from_this());
+            return std::make_unique<WsRelayByteStream>(std::move(Owner), Impl_.get());
+        }
+        catch (...)
+        {
+            return {};
+        }
     }
 
     auto StreamTransport::OnClose() -> ControlResult

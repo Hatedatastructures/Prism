@@ -3,7 +3,6 @@
  * @brief HTTP/3 nghttp3 会话的建立和关闭职责。
  */
 
-
 #include <Prism/Protocols/Http3/Detail/SessionContract.hpp>
 #include <Prism/Protocols/Http3/HeaderLimits.hpp>
 
@@ -42,8 +41,7 @@ namespace Prism::Http3::Detail
         nghttp3_settings_default_versioned(NGHTTP3_SETTINGS_VERSION, &Settings);
         Settings.max_field_section_size = HeaderLimits::MaxHeaderSectionBytes;
         ActiveRandomOwner_ = this;
-        const auto Result = nghttp3_conn_server_new_versioned(
-            &Conn_, NGHTTP3_CALLBACKS_VERSION, &Callbacks,
+        const auto Result = nghttp3_conn_server_new_versioned(&Conn_, NGHTTP3_CALLBACKS_VERSION, &Callbacks,
             NGHTTP3_SETTINGS_VERSION, &Settings, nghttp3_mem_default(), this);
         ActiveRandomOwner_ = nullptr;
         if (Result != 0 || !Conn_)

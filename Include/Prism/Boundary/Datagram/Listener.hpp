@@ -2,7 +2,7 @@
  * @file Listener.hpp
  * @brief Prism 唯一 UDP socket 的接收、停止和排空生命周期。
  * @details 该 listener 只拥有 socket 和 packet pump，不知道协议 handler、
- *          Worker session map 或 DNS。所有数据以 owner-held BoundaryPacket 交给
+ *          Worker session map 或 DNS。接收缓冲以同步借用视图交给
  *          BoundaryDispatcher，QUIC 与普通 UDP 不创建第二个 socket。
  */
 #pragma once
@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace Prism::Boundary
 {
@@ -34,6 +35,13 @@ namespace Prism::Boundary
         /** @brief 接管数据报到发送完成；底层 socket 由弱引用临时 pin，取消向发送操作传递。 */
         [[nodiscard]] auto Send(Prism::Contract::DatagramPacket Packet)
             -> Net::awaitable<boost::system::error_code> override;
+
+        /**
+         * @brief 在调用线程用原生句柄直发，消除跨 executor 往返。
+         * @details 同步 WSASendTo/sendto 不触碰 asio 反应器状态；内核 socket 对象并发安全，
+         *          与 Go 运行时跨线程共享 UDP socket 的模型一致。仅内核缓冲满或 socket 已死回退。
+         */
+        [[nodiscard]] auto TryDirect(Prism::Contract::DatagramPacket& Packet) -> std::optional<bool> override;
 
     private:
         [[nodiscard]] static auto SendOnExecutor(
@@ -92,7 +100,8 @@ namespace Prism::Boundary
     class DatagramListener final
     {
     public:
-        using PacketHandler = std::function<void(BoundaryPacket)>;
+        /** @brief 仅在回调期间借用接收数据，回调不得保存视图或其引用。 */
+        using PacketHandler = std::function<void(const BoundaryPacketView&)>;
         using ErrorHandler = std::function<void(boost::system::error_code)>;
 
         struct StartRequest final

@@ -260,6 +260,8 @@ if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
 FetchContent_Populate(boringssl)
+include("${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchBoringSslMingw.cmake")
+PrismPatchBoringSslMingw("${boringssl_SOURCE_DIR}")
 
 # MinGW patch: 从 BCM_SOURCES_ASM 中移除 fiat_p256_adx 文件
 # 这两个 .S 文件只支持 Apple 和 ELF 格式，不支持 Windows PE/COFF

@@ -22,3 +22,17 @@ target_include_directories(SessionHeaderContractTest PRIVATE
 target_link_libraries(SessionHeaderContractTest PRIVATE PrismFoundation PrismProtocolHttp3)
 AddPrismTest(Codec/QpackFuzzTest.cpp Http3QpackFuzzTest)
 target_link_libraries(Http3QpackFuzzTest PRIVATE PrismProtocolHttp3Core PrismProtocolHttpCompression)
+
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(Performance/Http3RequestPerf.cpp Http3RequestPerf)
+    target_sources(Http3RequestPerf PRIVATE
+        ../Quic/Core/LoopbackSupport.hpp
+        Performance/Http3BenchmarkSupport.hpp)
+    target_include_directories(Http3RequestPerf PRIVATE
+        ${PROJECT_SOURCE_DIR}/Src
+        "${nghttp3_SOURCE_DIR}/lib/includes")
+    target_link_libraries(Http3RequestPerf PRIVATE
+        PrismFoundation PrismIngressContract PrismTransport PrismProtocolHttp3
+        PrismProtocolQuic PrismProtocolQuicNative PrismTestSupport
+        OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+endif()

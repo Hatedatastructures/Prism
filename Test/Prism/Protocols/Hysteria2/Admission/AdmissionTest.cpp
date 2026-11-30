@@ -3,10 +3,20 @@
  * @brief Hysteria2 admission、stream 子 owner 与 datagram 子 owner 生命周期测试。
  */
 
-#include <gtest/gtest.h>
+#include <Prism/Account/Account.hpp>
+#include <Prism/Account/Authenticator.hpp>
+#include <Prism/Foundation/Error.hpp>
+#include <Prism/Protocols/Hysteria2/Admission.hpp>
+#include <Prism/Protocols/Hysteria2/Codec.hpp>
+#include <Prism/Protocols/Hysteria2/Datagram/Session.hpp>
+#include <Prism/Protocols/Hysteria2/Datagram/Fragments.hpp>
+#include <Prism/Protocols/Hysteria2/Http3Auth.hpp>
+#include <Prism/Protocols/Hysteria2/StreamSession.hpp>
+#include <Prism/Transport/MemoryStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -14,22 +24,16 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <TestSupport/Prism/Quic/StreamActivity.hpp>
 #include <utility>
 #include <vector>
 
-#include <Prism/Account/Account.hpp>
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Protocols/Hysteria2/Admission.hpp>
-#include <Prism/Protocols/Hysteria2/Codec.hpp>
-#include <Prism/Protocols/Hysteria2/Datagram/Session.hpp>
-#include <Prism/Protocols/Hysteria2/Http3Auth.hpp>
-#include <Prism/Protocols/Hysteria2/StreamSession.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
-#include <TestSupport/Prism/Quic/StreamActivity.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include "../Datagram/AssociationSupport.hpp"
 
 namespace
 {
@@ -56,9 +60,8 @@ namespace
             return Activity_;
         }
 
-        [[nodiscard]] auto Read(
-            std::span<std::byte> Buffer,
-            std::error_code &Error) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Read(std::span<std::byte> Buffer, std::error_code& Error)
+            -> Net::awaitable<std::size_t> override
         {
             Error.clear();
             if (Chunks_.empty() || Closed_)
@@ -73,8 +76,7 @@ namespace
             }
             const auto Count = (std::min)(Buffer.size(), Chunks_.front().size());
             std::copy_n(Chunks_.front().begin(), Count, Buffer.begin());
-            Chunks_.front().erase(
-                Chunks_.front().begin(),
+            Chunks_.front().erase(Chunks_.front().begin(),
                 Chunks_.front().begin() + static_cast<std::ptrdiff_t>(Count));
             if (Chunks_.front().empty())
             {
@@ -83,9 +85,8 @@ namespace
             co_return Count;
         }
 
-        [[nodiscard]] auto Write(
-            std::span<const std::byte> Buffer,
-            std::error_code &Error) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Write(std::span<const std::byte> Buffer, std::error_code& Error)
+            -> Net::awaitable<std::size_t> override
         {
             Error.clear();
             const auto Operation = Activity_->BeginOperation();
@@ -104,8 +105,7 @@ namespace
             Activity_->CompleteClose();
             return {};
         }
-        auto ShutdownWrite()
-            -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
+        auto ShutdownWrite() -> Net::awaitable<Prism::Quic::StreamProvider::ShutdownResult> override
         {
             const auto Operation = Activity_->BeginOperation();
             if (!Operation)
@@ -125,8 +125,7 @@ namespace
             }
             if (!WriteShutdown_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             co_return Prism::Quic::StreamProvider::ShutdownResult{};
         }
@@ -155,8 +154,8 @@ namespace
     class ScriptedDatagramProvider final : public Prism::Quic::DatagramProvider
     {
     public:
-        explicit ScriptedDatagramProvider(Net::any_io_executor Executor)
-            : Executor_(std::move(Executor))
+        explicit ScriptedDatagramProvider(Net::any_io_executor Executor, std::error_code Terminal = {})
+            : Executor_(std::move(Executor)), Terminal_(Terminal)
         {
         }
 
@@ -165,19 +164,18 @@ namespace
             return Executor_;
         }
 
-        [[nodiscard]] auto Receive(
-            std::span<std::byte> Buffer,
-            std::error_code &Error) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Receive(std::span<std::byte> Buffer, std::error_code& Error)
+            -> Net::awaitable<std::size_t> override
         {
             Error.clear();
             if (Closed_ || Chunks_.empty())
             {
+                Error = Terminal_;
                 co_return 0;
             }
             const auto Count = (std::min)(Buffer.size(), Chunks_.front().size());
             std::copy_n(Chunks_.front().begin(), Count, Buffer.begin());
-            Chunks_.front().erase(
-                Chunks_.front().begin(),
+            Chunks_.front().erase(Chunks_.front().begin(),
                 Chunks_.front().begin() + static_cast<std::ptrdiff_t>(Count));
             if (Chunks_.front().empty())
             {
@@ -186,17 +184,24 @@ namespace
             co_return Count;
         }
 
-        [[nodiscard]] auto Send(
-            std::span<const std::byte> Buffer,
-            std::error_code &Error) -> Net::awaitable<std::size_t> override
+        [[nodiscard]] auto Send(std::span<const std::byte> Buffer, std::error_code& Error)
+            -> Net::awaitable<std::size_t> override
         {
-            Error.clear();
+            Error = SendFailure_;
+            if (Error)
+                co_return 0;
             Sends_.emplace_back(Buffer.begin(), Buffer.end());
             co_return Buffer.size();
         }
 
-        auto Close() -> void override { Closed_ = true; }
-        auto Cancel() -> void override { Canceled_ = true; }
+        auto Close() -> void override
+        {
+            Closed_ = true;
+        }
+        auto Cancel() -> void override
+        {
+            Canceled_ = true;
+        }
 
         [[nodiscard]] auto IsClosed() const noexcept -> bool override
         {
@@ -204,6 +209,8 @@ namespace
         }
 
         Net::any_io_executor Executor_;
+        std::error_code Terminal_;
+        std::error_code SendFailure_;
         std::vector<std::vector<std::byte>> Chunks_;
         std::vector<std::vector<std::byte>> Sends_;
         bool Closed_{false};
@@ -219,22 +226,19 @@ namespace
 
     auto MakeAuthFixture(Net::any_io_executor Executor) -> AuthFixture
     {
-        auto Directory = Prism::Testing::ProviderAccount(
-            Prism::Account::Credential::Token("secret"), Prism::AccountId{42},
-            {.MaxConnections = 1, .MaxStreams = 1});
+        auto Directory = Prism::Testing::ProviderAccount(Prism::Account::Credential::Token("secret"),
+            Prism::AccountId{42}, {.MaxConnections = 1, .MaxStreams = 1});
         auto Record = Directory->Store->FindById(Prism::AccountId{42});
         EXPECT_TRUE(Record);
         auto Authenticator = Directory->Authenticator;
-        return {
-            Directory,
+        return {Directory,
             std::make_shared<Prism::Hysteria2::Http3AuthSession>(
                 Prism::Hysteria2::Http3AuthSessionOptions{Executor, Authenticator}),
             Record};
     }
 
-    auto MakeAuthRequest(
-        std::string_view Secret = "secret",
-        const bool Fin = true) -> Prism::Http3::RequestEvent
+    auto MakeAuthRequest(std::string_view Secret = "secret", const bool Fin = true)
+        -> Prism::Http3::RequestEvent
     {
         auto Owner = std::make_shared<Prism::Memory::SessionResource<>>();
         Prism::Http3::HeaderBlock Headers(Owner);
@@ -244,11 +248,10 @@ namespace
         Headers.Fields.push_back({":path", "/auth"});
         Headers.Fields.push_back({"hysteria-auth", std::string(Secret)});
         Headers.Fields.push_back({"hysteria-cc-rx", "0"});
-        return Prism::Http3::RequestEvent{
-            0, Prism::Http3::RequestHead{std::move(Headers), Fin}};
+        return Prism::Http3::RequestEvent{0, Prism::Http3::RequestHead{std::move(Headers), Fin}};
     }
 
-    auto AppendVarint(std::vector<std::byte> &Output, const std::uint64_t Value) -> void
+    auto AppendVarint(std::vector<std::byte>& Output, const std::uint64_t Value) -> void
     {
         if (Value <= 63)
         {
@@ -275,13 +278,11 @@ namespace
     }
 
     template <typename Operation>
-    auto RunIo(Net::io_context &Io, Operation OperationValue) -> void
+    auto RunIo(Net::io_context& Io, Operation OperationValue) -> void
     {
         std::exception_ptr Failure;
         Io.restart();
-        Net::co_spawn(
-            Io,
-            std::move(OperationValue),
+        Net::co_spawn(Io, std::move(OperationValue),
             [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
         Io.run();
         if (Failure)
@@ -291,13 +292,123 @@ namespace
     }
 
     /** @brief 等待 admission 子任务退栈并断言 typed drain 成功。 */
-    auto DrainAdmission(
-        const std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> &Admission)
+    auto DrainAdmission(const std::shared_ptr<Prism::Hysteria2::ConnectionAdmission>& Admission)
         -> Net::awaitable<void>
     {
         const auto Result = co_await Admission->Drain();
         EXPECT_TRUE(Result.has_value());
         co_return;
+    }
+
+    auto AuthenticateDatagramAdmission(std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> Admission)
+        -> Net::awaitable<void>
+    {
+        const auto Action = co_await Admission->HandleEvent(MakeAuthRequest());
+        EXPECT_TRUE(Action.Response.has_value());
+    }
+
+    struct DatagramTerminalOutcome final
+    {
+        std::optional<Prism::Fault::Failure> DrainFailure;
+        std::optional<Prism::Fault::Failure> ReportFailure;
+        std::size_t CompletedReports{0};
+        std::size_t CloseCalls{0};
+        bool ProviderClosed{false};
+    };
+
+    auto RunAdmissionDatagramTerminal(const std::error_code Terminal, const std::error_code SendFailure = {})
+        -> DatagramTerminalOutcome
+    {
+        Net::io_context Io;
+        auto Fixture = MakeAuthFixture(Io.get_executor());
+        DatagramTerminalOutcome Outcome;
+        Prism::Hysteria2::AdmissionServices Services;
+        auto Probe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+        Services.Associations = std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(Probe);
+        Services.ReportDatagram = [&Outcome](Prism::Hysteria2::DatagramSessionReport Report)
+        {
+            if (Report.Kind == Prism::Foundation::TrafficEventKind::Completed)
+            {
+                ++Outcome.CompletedReports;
+                if (Report.Failure.Failed()) Outcome.ReportFailure = Report.Failure;
+            }
+        };
+        auto Options = Prism::Hysteria2::AdmissionOptions{Io.get_executor(), Fixture.Session, 4U, 1U, {}};
+        Options.CloseOwner = [&Outcome]() -> std::expected<void, Prism::Fault::Failure>
+        {
+            ++Outcome.CloseCalls;
+            return {};
+        };
+        auto Created = Prism::Hysteria2::ConnectionAdmission::Create(std::move(Options), std::move(Services));
+        EXPECT_TRUE(Created.has_value());
+        if (!Created) return Outcome;
+        auto Admission = std::move(*Created);
+        RunIo(Io, AuthenticateDatagramAdmission(Admission));
+        auto Provider = std::make_shared<ScriptedDatagramProvider>(Io.get_executor(), Terminal);
+        if (SendFailure)
+        {
+            const std::array<std::uint8_t, 1> Payload{1U};
+            std::vector<std::uint8_t> Wire;
+            const Prism::Hysteria2::Detail::ReferenceUdpBuildInput Input{
+                .SessionId = 7U, .PacketId = 9U, .FragmentId = 0U, .FragmentCount = 1U,
+                .Address = "127.0.0.1:443", .Payload = Payload};
+            EXPECT_TRUE(Prism::Hysteria2::Detail::BuildReferenceUdpFragment(Input, Wire));
+            Provider->Chunks_.emplace_back();
+            for (const auto Value : Wire)
+                Provider->Chunks_.back().push_back(static_cast<std::byte>(Value));
+            Provider->SendFailure_ = SendFailure;
+        }
+        EXPECT_TRUE(Admission->OnDatagram(Provider).has_value());
+        Io.restart();
+        Io.run();
+        std::exception_ptr Error;
+        Io.restart();
+        Net::co_spawn(Io, Admission->Drain(),
+            [&Outcome, &Error](std::exception_ptr Exception, std::expected<void, Prism::Fault::Failure> Result)
+            {
+                Error = std::move(Exception);
+                if (!Error && !Result) Outcome.DrainFailure = Result.error();
+            });
+        Io.run();
+        EXPECT_FALSE(Error);
+        Outcome.ProviderClosed = Provider->IsClosed();
+        return Outcome;
+    }
+
+    TEST(Hysteria2Admission, DatagramPeerCloseDrainsWithoutPoisoningAdmission)
+    {
+        const auto Terminal = static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe));
+        const auto Outcome = RunAdmissionDatagramTerminal(Terminal);
+        EXPECT_FALSE(Outcome.DrainFailure);
+        ASSERT_TRUE(Outcome.ReportFailure);
+        EXPECT_EQ(Outcome.ReportFailure->Native, Terminal);
+        EXPECT_EQ(Outcome.CompletedReports, 1U);
+        EXPECT_EQ(Outcome.CloseCalls, 1U);
+        EXPECT_TRUE(Outcome.ProviderClosed);
+    }
+
+    TEST(Hysteria2Admission, DatagramUnexpectedFailureStillPropagates)
+    {
+        const auto Terminal = std::make_error_code(std::errc::connection_reset);
+        const auto Outcome = RunAdmissionDatagramTerminal(Terminal);
+        ASSERT_TRUE(Outcome.DrainFailure);
+        EXPECT_EQ(Outcome.DrainFailure->Native, Terminal);
+        ASSERT_TRUE(Outcome.ReportFailure);
+        EXPECT_EQ(Outcome.ReportFailure->Native, Terminal);
+        EXPECT_TRUE(Outcome.ProviderClosed);
+    }
+
+    TEST(Hysteria2Admission, DatagramPeerCloseDoesNotMaskSubsequentReplyFailure)
+    {
+        const auto Terminal = static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe));
+        const auto ReplyFailure = std::make_error_code(std::errc::permission_denied);
+        const auto Outcome = RunAdmissionDatagramTerminal(Terminal, ReplyFailure);
+        ASSERT_TRUE(Outcome.DrainFailure);
+        EXPECT_EQ(Outcome.DrainFailure->Native, ReplyFailure);
+        ASSERT_TRUE(Outcome.ReportFailure);
+        EXPECT_EQ(Outcome.ReportFailure->Native, Terminal);
+        EXPECT_EQ(Outcome.CompletedReports, 1U);
+        EXPECT_TRUE(Outcome.ProviderClosed);
     }
 
     struct RawAdmissionRequest final
@@ -317,18 +428,15 @@ namespace
             co_return;
         }
         auto RawAction = co_await Request.Admission->HandleEvent(
-            Prism::Http3::RawStreamEvent{
-                1, Prism::Http3::StreamDirection::Inbound, Request.Provider});
+            Prism::Http3::RawStreamEvent{1, Prism::Http3::StreamDirection::Inbound, Request.Provider});
         EXPECT_EQ(RawAction.Mode, Prism::Http3::StreamMode::Opaque);
     }
 
     /** @brief 驱动仅 header 认证并发送后续空 FIN。 */
-    auto RunHeadersOnly(
-        std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> Admission)
+    auto RunHeadersOnly(std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> Admission)
         -> Net::awaitable<void>
     {
-        auto AuthAction = co_await Admission->HandleEvent(
-            MakeAuthRequest("secret", false));
+        auto AuthAction = co_await Admission->HandleEvent(MakeAuthRequest("secret", false));
         EXPECT_TRUE(AuthAction.Response.has_value());
         if (!AuthAction.Response)
         {
@@ -336,19 +444,16 @@ namespace
         }
         EXPECT_FALSE(AuthAction.Response->Fin);
         EXPECT_TRUE(Admission->Authenticated());
-        auto EmptyFin = co_await Admission->HandleEvent(
-            Prism::Http3::DataEvent{0, {}, true});
+        auto EmptyFin = co_await Admission->HandleEvent(Prism::Http3::DataEvent{0, {}, true});
         EXPECT_FALSE(EmptyFin.Response.has_value());
         EXPECT_FALSE(Admission->LastError().has_value());
     }
 
     /** @brief 驱动错误凭据并验证 unauthorized response。 */
-    auto RunBadCredential(
-        std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> Admission)
+    auto RunBadCredential(std::shared_ptr<Prism::Hysteria2::ConnectionAdmission> Admission)
         -> Net::awaitable<void>
     {
-        auto Action = co_await Admission->HandleEvent(
-            MakeAuthRequest("wrong", false));
+        auto Action = co_await Admission->HandleEvent(MakeAuthRequest("wrong", false));
         EXPECT_TRUE(Action.Response.has_value());
         if (Action.Response)
         {
@@ -357,8 +462,8 @@ namespace
         }
         EXPECT_FALSE(Admission->Authenticated());
         EXPECT_EQ(Admission->LastError(),
-                  std::optional<Prism::Hysteria2::AdmissionError>{
-                      Prism::Hysteria2::AdmissionError::AuthenticationRequired});
+            std::optional<Prism::Hysteria2::AdmissionError>{
+                Prism::Hysteria2::AdmissionError::AuthenticationRequired});
     }
 
     TEST(Hysteria2Admission, AuthLeaseAndStreamQuotaReleaseOnClose)
@@ -384,58 +489,99 @@ namespace
     TEST(Hysteria2Admission, RetainsFirstRejectedOwnerCloseReceiptUntilRetryAccepted)
     {
         Net::io_context Io;
-        auto Fixture=MakeAuthFixture(Io.get_executor());
-        const Prism::Fault::Failure OriginalFailure{
-            Prism::Fault::Code::Blocked,
+        auto Fixture = MakeAuthFixture(Io.get_executor());
+        const Prism::Fault::Failure OriginalFailure{Prism::Fault::Code::Blocked,
             std::make_error_code(std::errc::operation_not_permitted)};
-        const Prism::Fault::Failure LaterFailure{
-            Prism::Fault::Code::IoError,
+        const Prism::Fault::Failure LaterFailure{Prism::Fault::Code::IoError,
             std::make_error_code(std::errc::io_error)};
-        std::size_t CloseCalls=0;
-        auto Options=Prism::Hysteria2::AdmissionOptions{
-            Io.get_executor(),Fixture.Session,4U,1U,{}};
-        Options.CloseOwner=[&CloseCalls,OriginalFailure,LaterFailure]()
-            ->std::expected<void,Prism::Fault::Failure>
+        std::size_t CloseCalls = 0;
+        auto Options = Prism::Hysteria2::AdmissionOptions{Io.get_executor(), Fixture.Session, 4U, 1U, {}};
+        Options.CloseOwner = [&CloseCalls, OriginalFailure,
+                                 LaterFailure]() -> std::expected<void, Prism::Fault::Failure>
         {
             ++CloseCalls;
-            if(CloseCalls==1U)return std::unexpected(OriginalFailure);
-            if(CloseCalls==2U)return std::unexpected(LaterFailure);
+            if (CloseCalls == 1U)
+                return std::unexpected(OriginalFailure);
+            if (CloseCalls == 2U)
+                return std::unexpected(LaterFailure);
             return {};
         };
-        auto Created=Prism::Hysteria2::ConnectionAdmission::Create(
-            std::move(Options),Prism::Hysteria2::AdmissionServices{});
+        auto Created = Prism::Hysteria2::ConnectionAdmission::Create(std::move(Options),
+            Prism::Hysteria2::AdmissionServices{});
         ASSERT_TRUE(Created);
-        auto Admission=std::move(*Created);
+        auto Admission = std::move(*Created);
         Admission->Close();
         Io.run();
-        ASSERT_EQ(CloseCalls,1U);
+        ASSERT_EQ(CloseCalls, 1U);
 
         std::optional<Prism::Fault::Failure> DrainFailure;
         std::exception_ptr DrainException;
         Io.restart();
-        Net::co_spawn(Io,Admission->Drain(),
-            [&DrainFailure,&DrainException](std::exception_ptr Error,
-                std::expected<void,Prism::Fault::Failure> Result)
+        Net::co_spawn(Io, Admission->Drain(),
+            [&DrainFailure, &DrainException](std::exception_ptr Error,
+                std::expected<void, Prism::Fault::Failure> Result)
             {
-                DrainException=std::move(Error);
-                if(!DrainException && !Result)DrainFailure=Result.error();
+                DrainException = std::move(Error);
+                if (!DrainException && !Result)
+                    DrainFailure = Result.error();
             });
         Io.run();
         ASSERT_FALSE(DrainException);
         ASSERT_TRUE(DrainFailure);
-        EXPECT_EQ(DrainFailure->Code,OriginalFailure.Code);
-        EXPECT_EQ(DrainFailure->Native,OriginalFailure.Native);
-        EXPECT_EQ(CloseCalls,2U);
+        EXPECT_EQ(DrainFailure->Code, OriginalFailure.Code);
+        EXPECT_EQ(DrainFailure->Native, OriginalFailure.Native);
+        EXPECT_EQ(CloseCalls, 2U);
 
         Io.restart();
-        bool RetrySucceeded=false;
-        Net::co_spawn(Io,Admission->Drain(),
-            [&RetrySucceeded](std::exception_ptr Error,
-                std::expected<void,Prism::Fault::Failure> Result)
-            {RetrySucceeded=!Error && static_cast<bool>(Result);});
+        bool RetrySucceeded = false;
+        Net::co_spawn(Io, Admission->Drain(),
+            [&RetrySucceeded](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
+            { RetrySucceeded = !Error && static_cast<bool>(Result); });
         Io.run();
         EXPECT_TRUE(RetrySucceeded);
-        EXPECT_EQ(CloseCalls,3U);
+        EXPECT_EQ(CloseCalls, 3U);
+    }
+
+    TEST(Hysteria2Admission, RetriesWouldBlockOwnerCloseWithoutPersistentFailure)
+    {
+        Net::io_context Io;
+        auto Fixture = MakeAuthFixture(Io.get_executor());
+        std::size_t CloseCalls = 0U;
+        auto Options = Prism::Hysteria2::AdmissionOptions{Io.get_executor(), Fixture.Session, 4U, 1U, {}};
+        Options.CloseOwner = [&CloseCalls]() -> std::expected<void, Prism::Fault::Failure>
+        {
+            ++CloseCalls;
+            if (CloseCalls == 1U)
+            {
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+            }
+            return {};
+        };
+        auto Created = Prism::Hysteria2::ConnectionAdmission::Create(std::move(Options),
+            Prism::Hysteria2::AdmissionServices{});
+        ASSERT_TRUE(Created);
+        auto Admission = std::move(*Created);
+
+        Admission->Close();
+        Io.run();
+        ASSERT_EQ(CloseCalls, 1U);
+
+        std::optional<std::expected<void, Prism::Fault::Failure>> DrainResult;
+        std::exception_ptr DrainException;
+        Io.restart();
+        Net::co_spawn(Io, Admission->Drain(),
+            [&DrainResult, &DrainException](std::exception_ptr Error,
+                std::expected<void, Prism::Fault::Failure> Result)
+            {
+                DrainException = std::move(Error);
+                DrainResult.emplace(std::move(Result));
+            });
+        Io.run();
+
+        ASSERT_FALSE(DrainException);
+        ASSERT_TRUE(DrainResult.has_value());
+        EXPECT_TRUE(*DrainResult);
+        EXPECT_EQ(CloseCalls, 2U);
     }
 
     TEST(Hysteria2Admission, AuthRawAdmissionClosesChildrenBeforeOwner)
@@ -445,13 +591,9 @@ namespace
         auto CloseCalls = std::make_shared<std::size_t>(0);
         auto StreamReports = std::make_shared<std::size_t>(0);
         Prism::Hysteria2::AdmissionServices Services;
-        Services.ReportStream = [StreamReports](Prism::Hysteria2::StreamReport)
-        {
-            ++*StreamReports;
-        };
+        Services.ReportStream = [StreamReports](Prism::Hysteria2::StreamReport) { ++*StreamReports; };
         auto Admission = Prism::Hysteria2::ConnectionAdmission::Create(
-            Prism::Hysteria2::AdmissionOptions{
-                Io.get_executor(), Fixture.Session, 4, 1,
+            Prism::Hysteria2::AdmissionOptions{Io.get_executor(), Fixture.Session, 4, 1,
                 [CloseCalls]
                 {
                     ++*CloseCalls;
@@ -461,8 +603,7 @@ namespace
         ASSERT_TRUE(Admission);
         auto Owner = std::move(*Admission);
 
-        auto Provider = std::make_shared<ScriptedStreamProvider>(
-            Io.get_executor(), std::vector<std::byte>{});
+        auto Provider = std::make_shared<ScriptedStreamProvider>(Io.get_executor(), std::vector<std::byte>{});
         RunIo(Io, RunRawAdmission(RawAdmissionRequest{Owner, Provider}));
         EXPECT_EQ(*StreamReports, 1U);
         Owner->Close();
@@ -509,10 +650,9 @@ namespace
         auto Lease = Fixture.Session->AcquireStream();
         ASSERT_TRUE(Lease.has_value());
 
-        const std::array<std::byte, 4> Tail{
-            std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}};
-        auto Provider = std::make_shared<ScriptedStreamProvider>(
-            Io.get_executor(), MakeRawRequest(Tail));
+        const std::array<std::byte, 4> Tail{std::byte{0x01}, std::byte{0x02}, std::byte{0x03},
+            std::byte{0x04}};
+        auto Provider = std::make_shared<ScriptedStreamProvider>(Io.get_executor(), MakeRawRequest(Tail));
         auto MemoryPair = Prism::MakeMemoryPair(Io.get_executor());
         auto OutboundB = std::move(MemoryPair.second);
         auto Outbound = std::make_shared<Prism::MemoryStream>(std::move(OutboundB));
@@ -528,32 +668,19 @@ namespace
             co_return std::expected<void, Prism::Fault::Failure>{};
         };
         Prism::Hysteria2::AdmissionServices Services;
-        Services.Dial = [Outbound](
-                            Prism::Hysteria2::DialRequest)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission,
-                Prism::Fault::Failure>>
-        {
-            co_return Prism::SharedTransmission{Outbound};
-        };
+        Services.Dial = [Outbound](Prism::Hysteria2::DialRequest)
+            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+        { co_return Prism::SharedTransmission{Outbound}; };
         Services.RelayStream = std::move(Relay);
-        Services.ReportStream = [Reports](Prism::Hysteria2::StreamReport)
-        {
-            ++*Reports;
-        };
-        auto Child = Prism::Hysteria2::StreamSession::Create({
-            Io.get_executor(),
-            1,
-            Provider,
-            Fixture.Session->AccountId(),
-            std::string(Fixture.Session->Identity()),
-            std::move(*Lease),
-            std::move(Services),
-            [&CompletionCalls, &CompletionStatus](
-                std::uint64_t, Prism::Fault::Code Status)
-            {
-                ++CompletionCalls;
-                CompletionStatus = Status;
-            }});
+        Services.ReportStream = [Reports](Prism::Hysteria2::StreamReport) { ++*Reports; };
+        auto Child = Prism::Hysteria2::StreamSession::Create(
+            {Io.get_executor(), 1, Provider, Fixture.Session->AccountId(),
+                std::string(Fixture.Session->Identity()), std::move(*Lease), std::move(Services),
+                [&CompletionCalls, &CompletionStatus](std::uint64_t, Prism::Fault::Code Status)
+                {
+                    ++CompletionCalls;
+                    CompletionStatus = Status;
+                }});
         ASSERT_TRUE(Child);
         Child->Start();
         RunIo(Io, []() -> Net::awaitable<void> { co_return; });
@@ -564,12 +691,13 @@ namespace
         EXPECT_EQ(CompletionCalls, 1U);
         EXPECT_EQ(CompletionStatus, Prism::Fault::Code::Success);
         EXPECT_EQ(Fixture.Record->Runtime()->ActiveStreams(), 0U);
-        RunIo(Io, [Outbound]() -> Net::awaitable<void>
-        {
-            const auto DrainResult = co_await Outbound->Activity()->Drain();
-            EXPECT_TRUE(DrainResult.has_value());
-            co_return;
-        });
+        RunIo(Io,
+            [Outbound]() -> Net::awaitable<void>
+            {
+                const auto DrainResult = co_await Outbound->Activity()->Drain();
+                EXPECT_TRUE(DrainResult.has_value());
+                co_return;
+            });
         Fixture.Session->Close();
         EXPECT_EQ(Fixture.Record->Runtime()->ActiveConnections(), 0U);
     }
@@ -583,14 +711,12 @@ namespace
         ASSERT_TRUE(Lease.has_value());
 
         const std::string EndpointText = "example.com:443";
-        std::vector<std::byte> Valid{
-            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
-            std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+        std::vector<std::byte> Valid{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+            std::byte{0}, std::byte{0}, std::byte{1}};
         Valid.push_back(static_cast<std::byte>(EndpointText.size()));
         for (const auto Character : EndpointText)
         {
-            Valid.push_back(static_cast<std::byte>(
-                static_cast<unsigned char>(Character)));
+            Valid.push_back(static_cast<std::byte>(static_cast<unsigned char>(Character)));
         }
         auto Provider = std::make_shared<ScriptedDatagramProvider>(Io.get_executor());
         Provider->Chunks_.push_back({std::byte{0xFF}});
@@ -601,38 +727,35 @@ namespace
         bool Completed = false;
         std::exception_ptr CompletionError;
         Prism::Hysteria2::AdmissionServices Services;
-        Services.Resolve = [](Prism::Hysteria2::ResolveRequest Request)
-            -> Net::awaitable<Prism::Hysteria2::ResolveResult>
-        {
-            co_return Prism::Hysteria2::ResolveResult{
-                Prism::Fault::Code::Success, {Request.Target}};
-        };
-        Services.ExchangeDatagram = [](Prism::Hysteria2::DatagramRequest Request)
-            -> Net::awaitable<Prism::Hysteria2::DatagramResult>
-        {
-            co_return Prism::Hysteria2::DatagramResult{
-                Prism::Fault::Code::Success,
-                Request.Target,
-                {std::uint8_t{0xAA}},
-                Request.Payload.size(),
-                1};
-        };
+        auto AssociationProbe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+        AssociationProbe->Reply = [](std::span<const std::uint8_t>)
+        { return std::vector<std::uint8_t>{0xAA}; };
+        Services.Associations =
+            std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(AssociationProbe);
         Services.ReportDatagram = [Reports, &ByteUploaded, &ByteDownloaded](
                                       Prism::Hysteria2::DatagramSessionReport Report)
         {
-            if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes) { ByteUploaded += Report.UploadedBytes; ByteDownloaded += Report.DownloadedBytes; } else { Reports->push_back(Report); }
-        };
-        auto Child = Prism::Hysteria2::DatagramSession::Create({
-            Io.get_executor(), Provider, std::move(*Lease), Fixture.Session->AccountId(),
-            std::move(Services), [&Completed, &CompletionError](std::exception_ptr Error)
+            if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes)
             {
-                Completed = true;
-                CompletionError = std::move(Error);
-            }});
+                ByteUploaded += Report.UploadedBytes;
+                ByteDownloaded += Report.DownloadedBytes;
+            }
+            else
+            {
+                Reports->push_back(Report);
+            }
+        };
+        auto Child = Prism::Hysteria2::DatagramSession::Create(
+            {Io.get_executor(), Provider, std::move(*Lease), Fixture.Session->AccountId(),
+                std::move(Services), [&Completed, &CompletionError](std::exception_ptr Error)
+                {
+                    Completed = true;
+                    CompletionError = std::move(Error);
+                }});
         ASSERT_TRUE(Child);
         Child->Start();
         RunIo(Io, []() -> Net::awaitable<void> { co_return; });
-        Child->Close();
+        EXPECT_TRUE(Child->Close());
         RunIo(Io, []() -> Net::awaitable<void> { co_return; });
         EXPECT_TRUE(Completed);
         EXPECT_FALSE(CompletionError);

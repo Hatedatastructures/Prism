@@ -7,6 +7,7 @@
 #include <Prism/Contract/Ingress/MuxSession.hpp>
 #include <Prism/Contract/Services/Stream.hpp>
 #include <Prism/Lifecycle/DrainBarrier.hpp>
+#include <Prism/Transport/BufferPool.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -19,6 +20,15 @@
 
 namespace Prism::Anytls::Detail
 {
+    /** @brief 底层已串行时复用原 strand，避免 AnyTLS 帧与 TLS engine 之间逐帧跨域调度。 */
+    [[nodiscard]] inline auto MakeStateExecutor(Net::any_io_executor Value)
+        -> Net::any_io_executor
+    {
+        if (Value.target<Net::strand<Net::any_io_executor>>())
+            return Value;
+        return Net::make_strand(std::move(Value));
+    }
+
     /** @brief 保留工厂/会话边界异常的 typed 分类与原生 cause。 */
     [[nodiscard]] inline auto FailureFromException(std::exception_ptr Exception) noexcept
         -> Prism::Fault::Failure
@@ -73,15 +83,21 @@ namespace Prism::Anytls::Detail
 
     struct StreamState final
     {
-        enum class InputTermination : std::uint8_t { None, PeerFin, QueueOverflow };
+        enum class InputTermination : std::uint8_t { None, PeerFin };
         using DataChannel = Net::experimental::channel<void(boost::system::error_code, std::vector<std::byte>)>;
         StreamState(Net::any_io_executor Ex, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Scope)
             : Data(std::make_shared<DataChannel>(Ex, 32)), Tasks(std::move(Scope)) {}
+        /** @brief 取消等待者后关闭，确保满队列的发送者也能退出。 */
+        auto CloseInput() -> void
+        {
+            Data->cancel();
+            Data->close();
+        }
         auto Cancel() noexcept -> void
         {
             try { Cancellation.emit(Net::cancellation_type::all); }
             catch (...) { SaveCloseFailure(std::current_exception()); }
-            try { Data->close(); }
+            try { CloseInput(); }
             catch (...) { SaveCloseFailure(std::current_exception()); }
             if (Nested)
             {
@@ -121,7 +137,7 @@ namespace Prism::Anytls::Detail
         InputTermination InputTermination_{InputTermination::None};
         bool FinSent{false};
 
-        /** @brief 仅根停机或真实 peer FIN 的取消是正常收尾；队列溢出仍保留失败。 */
+        /** @brief 仅根停机或真实 peer FIN 的取消是正常收尾。 */
         auto MarkInputTermination(const InputTermination Reason) noexcept -> void
         {
             if (InputTermination_ == InputTermination::None) InputTermination_ = Reason;
@@ -146,12 +162,13 @@ namespace Prism::Anytls::Detail
             std::shared_ptr<Prism::Foundation::GenerationUseState> UseState)
             : Connection(std::move(Value)), Services(std::move(ServicesValue)),
               GenerationUseState(std::move(UseState)),
-              Executor(Net::make_strand(Connection->Executor())),
+              Executor(MakeStateExecutor(Connection->Executor())),
               Loops(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
               Children(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
               Writes(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
               Lifetime(Loops->Reclaimer()),
-              Writer(std::make_shared<FrameWriter>(Connection, Writes)) {}
+              Writer(std::make_shared<FrameWriter>(Connection, Writes)),
+              RelayBuffers(std::make_shared<Prism::Transport::BufferPool>(Services.Bytes, Executor)) {}
         auto Stop() noexcept -> void
         {
             if (Stopping.exchange(true)) return;
@@ -250,7 +267,6 @@ namespace Prism::Anytls::Detail
             catch (...)
             {
                 Result = std::unexpected(StateFailureFromException(std::current_exception()));
-                Stream->Retirement->RequestRetirement();
             }
             co_await Net::dispatch(Executor, Net::use_awaitable);
             const auto Current = Streams.find(Id);
@@ -262,7 +278,6 @@ namespace Prism::Anytls::Detail
                 if (Result)
                     RecordChildDrainFailure(Progress,
                         Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-                Stream->Retirement->RequestRetirement();
             }
         }
         auto DrainStreamTasks(const std::shared_ptr<StreamState> &Stream,
@@ -338,16 +353,18 @@ namespace Prism::Anytls::Detail
             GenerationUseState.reset();
             Connection.reset();
             Writer.reset();
+            RelayBuffers.reset();
             GenerationLease = {};
             ParentStreamLease.Release();
             ResourcesRetired.store(true, std::memory_order_release);
         }
         SharedConn Connection;
         Prism::Contract::StreamServices Services;
-        Net::strand<Net::any_io_executor> Executor;
+        Net::any_io_executor Executor;
         std::shared_ptr<Prism::Lifecycle::TaskRegistry> Loops, Children, Writes;
         Prism::Lifecycle::DrainBarrier Lifetime;
         std::shared_ptr<FrameWriter> Writer;
+        std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers;
         Prism::Account::AccountLease Lease;
         Prism::Account::StreamLease ParentStreamLease;
         Prism::Account::StreamAdmission Admission;

@@ -52,8 +52,9 @@ TEST(TuicCodecDeep, ParseAddressBranches)
         V6.push_back(0x00);
         V6.push_back(0x50);
         EXPECT_EQ(Tuic::ParseAddress(V6, Address, Consumed), Error::None);
-        EXPECT_EQ(Address.Host, std::string(16, '\x42'));
+        EXPECT_EQ(Address.Host, "4242:4242:4242:4242:4242:4242:4242:4242");
         EXPECT_EQ(Address.Port, 80u);
+        EXPECT_EQ(Tuic::EncodeAddress(Address), V6);
         // domain 缺长度
         EXPECT_EQ(Tuic::ParseAddress(std::span<const std::uint8_t>(MakeBytes({0x00})), Address, Consumed),
                   Error::NeedMore);

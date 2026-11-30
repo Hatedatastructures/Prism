@@ -1,3 +1,4 @@
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file TcpE2ETest.cpp
@@ -30,7 +31,6 @@
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Anytls/IngressFactory.hpp>
 #include <Prism/Protocols/Vless/IngressFactory.hpp>
 #include <Prism/Protocols/Trojan/IngressFactory.hpp>
@@ -112,7 +112,8 @@ namespace
         bool Refused;
 
         auto operator()(const Prism::Network::Target &Target) const
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             EXPECT_EQ(Target.Host, *Prism::Network::ParseHost("example.com"));
             EXPECT_EQ(Target.Port, 443);
@@ -121,7 +122,7 @@ namespace
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionRefused});
             }
             std::error_code ErrorCode;
-            Prism::Network::Dialer::Dialer Dialer(Executor);
+            Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), EchoPort});
             Prism::SharedTransmission Connection;
             if (Dialed)
@@ -137,7 +138,7 @@ namespace
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable});
             }
-            co_return std::move(Connection);
+            co_return Prism::Middleware::Context::DialStream{std::move(Connection)};
         }
     };
 
@@ -275,7 +276,7 @@ namespace
             co_return;
         }
         std::error_code ErrorCode;
-        Prism::Network::Dialer::Dialer Dialer(Flow.Io.get_executor());
+        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         Prism::SharedTransmission Connection;
         if (Dialed)
@@ -361,7 +362,8 @@ namespace
         std::uint16_t EchoPort;
 
         auto operator()(const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
             Net::steady_timer Delay(Executor);
             Delay.expires_after(std::chrono::milliseconds(200));
@@ -369,7 +371,7 @@ namespace
             co_await Delay.async_wait(
                 Net::redirect_error(Net::use_awaitable, DelayError));
             std::error_code ConnectError;
-            Prism::Network::Dialer::Dialer Dialer(Executor);
+            Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), EchoPort});
             Prism::SharedTransmission Connection;
             if (Dialed)
@@ -385,7 +387,7 @@ namespace
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable});
             }
-            co_return std::move(Connection);
+            co_return Prism::Middleware::Context::DialStream{std::move(Connection)};
         }
     };
 
@@ -512,7 +514,7 @@ namespace
                      const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
 
                      std::error_code ErrorCode;
-                     Prism::Network::Dialer::Dialer Dialer(Scenario.Ioc.get_executor());
+                     Prism::Network::StreamEgress Dialer({Scenario.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                      auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                      Prism::SharedTransmission Conn;
                      if (Dialed)

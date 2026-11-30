@@ -12,8 +12,10 @@
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Compatible.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
+#include <Prism/Foundation/Fault/Failure.hpp>
 
 #include <boost/asio/error.hpp>
+#include <boost/asio/experimental/channel_error.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <cstdint>
@@ -238,6 +240,22 @@ namespace
                                            boost::system::generic_category()};
         EXPECT_EQ(Prism::Fault::ToCode(ErrorCode), Prism::Fault::Code::IoError);
         EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::broken_pipe), Prism::Fault::Code::IoError);
+    }
+
+    TEST(CoreFault, ChannelCancellationPreservesCategoryAndNativeError)
+    {
+        const auto Canceled = boost::asio::experimental::error::make_error_code(
+            boost::asio::experimental::error::channel_cancelled);
+        const auto Closed = boost::asio::experimental::error::make_error_code(
+            boost::asio::experimental::error::channel_closed);
+        const auto Native = static_cast<std::error_code>(Canceled);
+        const auto Failure = Prism::Fault::FromNative(Native);
+        EXPECT_EQ(Prism::Fault::ToCode(Canceled), Prism::Fault::Code::Canceled);
+        EXPECT_EQ(Prism::Fault::ToCode(Native), Prism::Fault::Code::Canceled);
+        EXPECT_EQ(Failure.Code, Prism::Fault::Code::Canceled);
+        EXPECT_EQ(Failure.Native, Native);
+        EXPECT_EQ(Prism::Fault::ToCode(Closed), Prism::Fault::Code::IoError);
+        EXPECT_EQ(Prism::Fault::ToCode(static_cast<std::error_code>(Closed)), Prism::Fault::Code::IoError);
     }
 
     TEST(CoreFault, ToCodeStdSuccess)

@@ -9,6 +9,7 @@
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -282,42 +283,49 @@ namespace Prism::Shadowsocks2022::detail
             co_return Prism::Fault::Failure{};
         }
 
-        [[nodiscard]] auto ReadRequest()
-            -> Net::awaitable<std::expected<ss::Message, Prism::Fault::Failure>>
+        [[nodiscard]] auto ReadRequest() -> Net::awaitable<std::expected<ss::Message, Prism::Fault::Failure>>
         {
-            std::array<std::uint8_t, 16> Salt{};
-            const auto SaltRead = co_await Record_.ReadExact(Salt);
-            if (SaltRead.Failure.Failed())
+            std::array<std::uint8_t, 16U + ss::FixedHdrSize> FixedWire{};
+            const auto FixedRead = co_await Record_.ReadExact(FixedWire);
+            if (FixedRead.Failure.Failed())
             {
-                co_return std::unexpected(SaltRead.Failure);
+                co_return std::unexpected(FixedRead.Failure);
             }
             ss::Parser RequestParser(Session_.Psk_);
             std::error_code ParseError;
-            RequestParser.Put(Net::const_buffer(Salt.data(), Salt.size()), ParseError);
+            RequestParser.Put(Net::const_buffer(FixedWire.data(), FixedWire.size()), ParseError);
             const auto NeedMore = make_error_code(Error::NeedMore);
             if (ParseError && ParseError != NeedMore)
             {
-                co_return std::unexpected(ProtocolFailure(Error::BadAuth));
+                co_return std::unexpected(Prism::Fault::FromNative(ParseError));
             }
+            std::array<std::uint8_t, 1024> Chunk{};
             while (!RequestParser.IsDone())
             {
-                std::array<std::uint8_t, 1> Byte{};
-                const auto ByteRead = co_await Record_.ReadExact(Byte);
-                if (ByteRead.Failure.Failed())
+                const auto Count = RequestParser.NextInputSize();
+                if (Count == 0U)
                 {
-                    co_return std::unexpected(ByteRead.Failure);
+                    co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+                }
+                auto LargeChunk = Session_.Mem_.template MakeBuffer<std::uint8_t>(
+                    Count > Chunk.size() ? Count : 0U);
+                auto Input = Count > Chunk.size() ? std::span<std::uint8_t>(LargeChunk)
+                                                  : std::span<std::uint8_t>(Chunk).first(Count);
+                const auto Read = co_await Record_.ReadExact(Input);
+                if (Read.Failure.Failed())
+                {
+                    co_return std::unexpected(Read.Failure);
                 }
                 ParseError.clear();
-                RequestParser.Put(Net::const_buffer(Byte.data(), Byte.size()), ParseError);
+                RequestParser.Put(Net::const_buffer(Input.data(), Input.size()), ParseError);
                 if (ParseError && ParseError != NeedMore)
                 {
-                    co_return std::unexpected(ProtocolFailure(Error::BadAuth));
+                    co_return std::unexpected(Prism::Fault::FromNative(ParseError));
                 }
             }
 
-            const auto Now = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch())
+            const auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
                     .count());
             const auto Timestamp = RequestParser.TimeSec();
             const auto Difference = Now >= Timestamp ? Now - Timestamp : Timestamp - Now;
@@ -327,6 +335,7 @@ namespace Prism::Shadowsocks2022::detail
             }
 
             auto Output = RequestParser.Get();
+            const auto Salt = std::span<const std::uint8_t>(FixedWire).first(16);
             const auto Key = ss::SessionKey(Session_.Psk_, Salt, 16);
             std::memcpy(Session_.ClientSalt_.data(), Salt.data(), Salt.size());
             std::memcpy(Session_.SessionKey_.data(), Key.data(), Key.size());
@@ -334,8 +343,7 @@ namespace Prism::Shadowsocks2022::detail
             co_return Output;
         }
 
-        [[nodiscard]] static auto ProtocolFailure(const Error Value) noexcept
-            -> Prism::Fault::Failure
+        [[nodiscard]] static auto ProtocolFailure(const Error Value) noexcept -> Prism::Fault::Failure
         {
             return {Prism::Fault::Detail::MapProtocolCategoryValue(static_cast<int>(Value)), {}};
         }

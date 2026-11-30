@@ -51,7 +51,7 @@ namespace
     using ServerConfig = Tuic::ServerConfig;
     using SharedTask = std::shared_ptr<struct TaskResult>;
 
-    using Prism::BenchThroughputTx;
+    using Prism::BenchPrismThroughput;
     using Prism::MakeMemoryPair;
 
     struct ServerOptions
@@ -193,11 +193,11 @@ namespace
     {
         if (Stream)
         {
-            Stream->Close();
+            (void)Stream->Close();
         }
         if (AuthStream)
         {
-            AuthStream->Close();
+            (void)AuthStream->Close();
         }
     }
 
@@ -273,14 +273,13 @@ namespace
                 ReadSize = std::min(ReadSize, Remaining);
             }
             const std::span<std::byte> ReadWindow(Buffer.data(), ReadSize);
-            std::error_code ReadError;
-            const auto Count = co_await Connection->async_read_some(
-                ReadWindow,
-                ReadError);
-            if (ReadError)
+            const auto Read = co_await Connection->ReadSome(ReadWindow);
+            if (Read.Failure.Failed() &&
+                Read.Failure.Code != Prism::Fault::Code::Eof)
             {
                 throw std::runtime_error("TUIC server read failed");
             }
+            const auto Count = Read.Bytes;
             if (Count == 0)
             {
                 if (Options.ExpectedBytes > 0 && Received < Options.ExpectedBytes)
@@ -303,21 +302,18 @@ namespace
                 while (Written < EchoWindow.size())
                 {
                     const auto WriteWindow = EchoWindow.subspan(Written);
-                    std::error_code WriteError;
-                    const auto WriteCount = co_await Connection->async_write_some(
-                        WriteWindow,
-                        WriteError);
-                    if (WriteError || WriteCount == 0 ||
-                        WriteCount > EchoWindow.size() - Written)
+                    const auto Write = co_await Connection->WriteSome(WriteWindow);
+                    if (Write.Failure.Failed() || Write.Bytes == 0 ||
+                        Write.Bytes > EchoWindow.size() - Written)
                     {
                         throw std::runtime_error("TUIC server echo failed");
                     }
-                    Written += WriteCount;
+                    Written += Write.Bytes;
                 }
             }
             Received += Count;
         }
-        Connection->Close();
+        (void)Connection->Close();
         if (Options.ExpectedBytes > 0 && Received != Options.ExpectedBytes)
         {
             throw std::runtime_error("TUIC server received incomplete data");
@@ -342,34 +338,29 @@ namespace
             throw std::runtime_error("TUIC UDP server target mismatch");
         }
 
-        Address Source;
-        std::vector<std::uint8_t> Payload;
-        const auto ReceiveError = co_await Connection->AsyncReceiveDatagram(
-            Source,
-            Payload);
+        Tuic::ReceivedDatagram Packet;
+        const auto ReceiveError = co_await Connection->AsyncReceiveDatagram(Packet);
         EXPECT_EQ(ReceiveError, Error::None);
         if (ReceiveError != Error::None)
         {
             throw std::runtime_error("TUIC UDP server receive failed");
         }
-        const std::string ReceivedPayload(Payload.begin(), Payload.end());
+        const std::string ReceivedPayload(Packet.Payload.begin(), Packet.Payload.end());
         EXPECT_EQ(ReceivedPayload, "hello udp");
         if (ReceivedPayload != "hello udp")
         {
             throw std::runtime_error("TUIC UDP server payload mismatch");
         }
 
-        std::vector<std::uint8_t> Response(Payload.rbegin(), Payload.rend());
-        const std::span<const std::uint8_t> ResponseSpan(Response);
-        const auto SendError = co_await Connection->AsyncSendDatagram(
-            Source,
-            ResponseSpan);
+        std::vector<std::uint8_t> Response(Packet.Payload.rbegin(), Packet.Payload.rend());
+        Tuic::DatagramSendRequest Reply{Packet.AssocId, std::move(Packet.Target), std::move(Response)};
+        const auto SendError = co_await Connection->AsyncSendDatagram(std::move(Reply));
         EXPECT_EQ(SendError, Error::None);
         if (SendError != Error::None)
         {
             throw std::runtime_error("TUIC UDP server send failed");
         }
-        Connection->Close();
+        (void)Connection->Close();
     }
 
     auto RunTransferScenario(TuicTransferScenarioRequest Request)
@@ -429,16 +420,13 @@ namespace
             while (Written < Chunk)
             {
                 const auto Remaining = WriteWindow.subspan(Written);
-                std::error_code WriteError;
-                const auto WriteCount = co_await Client->async_write_some(
-                    Remaining,
-                    WriteError);
-                if (WriteError || WriteCount == 0 ||
-                    WriteCount > Chunk - Written)
+                const auto Write = co_await Client->WriteSome(Remaining);
+                if (Write.Failure.Failed() || Write.Bytes == 0 ||
+                    Write.Bytes > Chunk - Written)
                 {
                     break;
                 }
-                Written += WriteCount;
+                Written += Write.Bytes;
             }
             if (Written < Chunk)
             {
@@ -447,7 +435,7 @@ namespace
             Sent += Chunk;
         }
         EXPECT_EQ(Sent, Request.TotalBytes);
-        Client->Close();
+        (void)Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
     }
@@ -506,15 +494,18 @@ namespace
             co_return BenchReport{};
         }
 
-        const auto Report = co_await BenchThroughputTx(
+        const auto Result = co_await BenchPrismThroughput(
             *Client,
             *Client,
             Options);
-        EXPECT_EQ(Report.Bytes, Options.Total);
-        Client->Close();
+        EXPECT_TRUE(Result.Failure.Succeeded());
+        EXPECT_EQ(Result.BytesWritten, Options.Total);
+        EXPECT_EQ(Result.BytesRead, Options.Total);
+        EXPECT_EQ(Result.Report.Bytes, Options.Total);
+        (void)Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
-        co_return Report;
+        co_return Result.Report;
     }
 
     auto RunBenchmarks(
@@ -603,33 +594,28 @@ namespace
         }
 
         const std::string Payload = "hello udp";
-        const std::span<const std::uint8_t> PayloadSpan(
-            reinterpret_cast<const std::uint8_t *>(Payload.data()),
-            Payload.size());
-        const auto SendError = co_await Client->AsyncSendDatagram(
-            Destination,
-            PayloadSpan);
+        Tuic::DatagramSendRequest RequestPacket{
+            0U, Destination, std::vector<std::uint8_t>(Payload.begin(), Payload.end())};
+        const auto SendError = co_await Client->AsyncSendDatagram(std::move(RequestPacket));
         EXPECT_EQ(SendError, Error::None);
         if (SendError != Error::None)
         {
-            Client->Close();
+            (void)Client->Close();
             CloseStreams(ServerStream, ServerAuthStream);
             const auto ServerCompleted = co_await WaitTask(ServerTask);
             EXPECT_TRUE(ServerCompleted);
             co_return;
         }
 
-        Address Source;
-        std::vector<std::uint8_t> Response;
-        const auto ReceiveError = co_await Client->AsyncReceiveDatagram(
-            Source,
-            Response);
+        Tuic::ReceivedDatagram Response;
+        const auto ReceiveError = co_await Client->AsyncReceiveDatagram(Response);
         EXPECT_EQ(ReceiveError, Error::None);
+        EXPECT_EQ(Response.AssocId, 0U);
         const std::string ReceivedPayload(
-            Response.begin(),
-            Response.end());
+            Response.Payload.begin(),
+            Response.Payload.end());
         EXPECT_EQ(ReceivedPayload, "pdu olleh");
-        Client->Close();
+        (void)Client->Close();
         const auto ServerCompleted = co_await WaitTask(ServerTask);
         EXPECT_TRUE(ServerCompleted);
     }

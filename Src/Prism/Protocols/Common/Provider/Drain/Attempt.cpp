@@ -14,25 +14,65 @@
 
 namespace Prism::Protocols::Detail
 {
-    auto PreserveProviderDrainFailure(
-        Prism::Fault::Failure& Primary,
+    [[nodiscard]] auto IsRetryableProviderDrainFailure(const Prism::Fault::Failure Failure) noexcept -> bool
+    {
+        return Failure.Failed() &&
+            (Failure.Code == Prism::Fault::Code::Canceled || Failure.Code == Prism::Fault::Code::WouldBlock);
+    }
+
+    [[nodiscard]] auto ClassifyProviderDrainAttempt(const Prism::Fault::Failure AttemptFailure,
+        const bool PhysicallyRetired, const bool DispatchUnavailable) noexcept -> ProviderDrainOutcome
+    {
+        if (AttemptFailure.Succeeded())
+        {
+            if (PhysicallyRetired)
+                return ProviderDrainOutcome::Retired();
+            return ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
+        const bool RetryableAttempt = IsRetryableProviderDrainFailure(AttemptFailure);
+        if (PhysicallyRetired && RetryableAttempt)
+            return ProviderDrainOutcome::Retired();
+        if (PhysicallyRetired || DispatchUnavailable)
+        {
+            return ProviderDrainOutcome::Failed(AttemptFailure);
+        }
+        if (AttemptFailure.Code == Prism::Fault::Code::Blocked)
+        {
+            return ProviderDrainOutcome::Retryable(AttemptFailure);
+        }
+        if (RetryableAttempt)
+        {
+            return ProviderDrainOutcome::Retryable(AttemptFailure);
+        }
+        return ProviderDrainOutcome::Failed(AttemptFailure);
+    }
+
+    [[nodiscard]] auto ProviderRetirementResultOf(const ProviderDrainOutcome& Outcome) noexcept
+        -> std::expected<void, Prism::Fault::Failure>
+    {
+        if (Outcome.State == ProviderDrainState::Retired)
+            return {};
+        if (Outcome.Cause.Failed())
+            return std::unexpected(Outcome.Cause);
+        return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+    }
+
+    auto PreserveProviderDrainFailure(Prism::Fault::Failure& Primary,
         const Prism::Fault::Failure& Secondary) noexcept -> void
     {
-        if (Secondary.Succeeded()) return;
-        const bool PrimaryIsRetryableCancellation =
-            Primary.Code == Prism::Fault::Code::Canceled;
-        const bool SecondaryIsDurable =
-            Secondary.Code != Prism::Fault::Code::Canceled;
-        if (Primary.Succeeded() || (PrimaryIsRetryableCancellation && SecondaryIsDurable))
+        if (Secondary.Succeeded())
+            return;
+        if (Primary.Succeeded() || IsRetryableProviderDrainFailure(Primary))
             Primary = Secondary;
     }
 
-    [[nodiscard]] auto ProviderDrainAwaitFailure(
-        const std::exception_ptr& Exception) noexcept -> Prism::Fault::Failure
+    [[nodiscard]] auto ProviderDrainAwaitFailure(const std::exception_ptr& Exception) noexcept
+        -> Prism::Fault::Failure
     {
         try
         {
-            if (Exception) std::rethrow_exception(Exception);
+            if (Exception)
+                std::rethrow_exception(Exception);
         }
         catch (const boost::system::system_error& Failure)
         {
@@ -57,14 +97,17 @@ namespace Prism::Protocols::Detail
     auto ProviderSessionDrainAttempt::Publish(Result Value) noexcept -> void
     {
         bool Idle = false;
-        if (!Publishing_.compare_exchange_strong(
-                Idle, true, std::memory_order_acq_rel, std::memory_order_acquire)) return;
+        if (!Publishing_.compare_exchange_strong(Idle, true, std::memory_order_acq_rel,
+                std::memory_order_acquire))
+            return;
         Result_ = std::move(Value);
         auto Current = Waiters_.exchange(ClosedSentinel_, std::memory_order_acq_rel);
-        if (Current == ClosedSentinel_) return;
+        if (Current == ClosedSentinel_)
+            return;
         while (Current)
         {
-            if (const auto Value = Current->Value.lock()) Notify(Value);
+            if (const auto Value = Current->Value.lock())
+                Notify(Value);
             Current = std::move(Current->Next);
         }
     }
@@ -73,14 +116,12 @@ namespace Prism::Protocols::Detail
     {
         if (!IsPublished())
         {
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            return ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         return Result_;
     }
 
-    auto ProviderSessionDrainAttempt::RegisterWaiter(
-        const std::shared_ptr<Waiter>& Value) -> bool
+    auto ProviderSessionDrainAttempt::RegisterWaiter(const std::shared_ptr<Waiter>& Value) -> bool
     {
         auto Current = Waiters_.load(std::memory_order_acquire);
         auto Node = std::make_shared<WaiterNode>();
@@ -88,8 +129,8 @@ namespace Prism::Protocols::Detail
         while (Current != ClosedSentinel_)
         {
             Node->Next = Current;
-            if (Waiters_.compare_exchange_weak(Current, Node,
-                    std::memory_order_acq_rel, std::memory_order_acquire))
+            if (Waiters_.compare_exchange_weak(Current, Node, std::memory_order_acq_rel,
+                    std::memory_order_acquire))
             {
                 return true;
             }
@@ -107,71 +148,83 @@ namespace Prism::Protocols::Detail
         }
         catch (...)
         {
-            if (Self->IsPublished()) co_return Self->PublishedResult();
-            co_return std::unexpected(ProviderDrainAwaitFailure(std::current_exception()));
+            if (Self->IsPublished())
+                co_return Self->PublishedResult();
+            co_return ProviderDrainOutcome::Retryable(ProviderDrainAwaitFailure(std::current_exception()));
         }
         std::shared_ptr<Waiter> Waiting;
         try
         {
             const auto Executor = co_await Net::this_coro::executor;
             Waiting = std::make_shared<Waiter>(Executor);
-            if (!Self->RegisterWaiter(Waiting)) co_return Self->PublishedResult();
+            if (!Self->RegisterWaiter(Waiting))
+                co_return Self->PublishedResult();
         }
         catch (...)
         {
-            if (Self->IsPublished()) co_return Self->PublishedResult();
-            co_return std::unexpected(
+            if (Self->IsPublished())
+                co_return Self->PublishedResult();
+            co_return ProviderDrainOutcome::Retryable(
                 Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
 
         boost::system::error_code Error;
         try
         {
-            co_await Waiting->Events.async_receive(
-                Net::redirect_error(Net::use_awaitable, Error));
+            co_await Waiting->Events.async_receive(Net::redirect_error(Net::use_awaitable, Error));
         }
         catch (const boost::system::system_error& Failure)
         {
-            if (Self->IsPublished()) co_return Self->PublishedResult();
-            co_return std::unexpected(Prism::Fault::FromNative(
-                static_cast<std::error_code>(Failure.code())));
+            if (Self->IsPublished())
+                co_return Self->PublishedResult();
+            co_return ProviderDrainOutcome::Retryable(
+                Prism::Fault::FromNative(static_cast<std::error_code>(Failure.code())));
         }
         catch (const std::system_error& Failure)
         {
-            if (Self->IsPublished()) co_return Self->PublishedResult();
-            co_return std::unexpected(Prism::Fault::FromNative(Failure.code()));
+            if (Self->IsPublished())
+                co_return Self->PublishedResult();
+            co_return ProviderDrainOutcome::Retryable(Prism::Fault::FromNative(Failure.code()));
         }
         catch (...)
         {
-            if (Self->IsPublished()) co_return Self->PublishedResult();
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            if (Self->IsPublished())
+                co_return Self->PublishedResult();
+            co_return ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         if (Error && !Self->IsPublished())
         {
-            co_return std::unexpected(Prism::Fault::FromNative(
-                static_cast<std::error_code>(Error)));
+            co_return ProviderDrainOutcome::Retryable(
+                Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
         }
         co_return Self->PublishedResult();
     }
 
-    auto ProviderSessionDrainAttempt::Notify(
-        const std::shared_ptr<Waiter>& Value) noexcept -> void
+    auto ProviderSessionDrainAttempt::Notify(const std::shared_ptr<Waiter>& Value) noexcept -> void
     {
-        try { (void)Value->Events.try_send(boost::system::error_code{}); }
-        catch (...) { try { Value->Events.close(); } catch (...) {} }
+        try
+        {
+            (void)Value->Events.try_send(boost::system::error_code{});
+        }
+        catch (...)
+        {
+            try
+            {
+                Value->Events.close();
+            }
+            catch (...)
+            {
+            }
+        }
     }
 
-    ProviderSessionDrainCoordinator::DrainTurn::DrainTurn(
-        std::shared_ptr<ProviderSessionDrainAttempt> Value,
-        const bool Owner,
-        ProviderSessionDrainAttempt::Result ResultValue) noexcept
+    ProviderSessionDrainCoordinator::DrainTurn::DrainTurn(std::shared_ptr<ProviderSessionDrainAttempt> Value,
+        const bool Owner, ProviderSessionDrainAttempt::Result ResultValue) noexcept
         : Value_(std::move(Value)), Result_(std::move(ResultValue)), Owner_(Owner)
     {
     }
 
-    ProviderSessionDrainCoordinator::DrainTurn::DrainTurn(
-        DrainTurn&& Other) noexcept
+    ProviderSessionDrainCoordinator::DrainTurn::DrainTurn(DrainTurn&& Other) noexcept
         : Value_(std::move(Other.Value_)), Result_(std::move(Other.Result_)),
           Owner_(std::exchange(Other.Owner_, false))
     {
@@ -226,22 +279,22 @@ namespace Prism::Protocols::Detail
                 if (Current && !Current->IsPublished())
                 {
                     const auto Waited = co_await Current->Wait();
-                    if (!Waited) co_return std::unexpected(Waited.error());
                     co_return DrainTurn{std::move(Current), false, Waited};
                 }
                 std::shared_ptr<ProviderSessionDrainAttempt> Candidate;
-                try { Candidate = std::make_shared<ProviderSessionDrainAttempt>(); }
+                try
+                {
+                    Candidate = std::make_shared<ProviderSessionDrainAttempt>();
+                }
                 catch (...)
                 {
-                    co_return std::unexpected(
-                        Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
                 }
-                if (Current_.compare_exchange_weak(Current, Candidate,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                if (Current_.compare_exchange_weak(Current, Candidate, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
                 {
                     co_return DrainTurn{std::move(Candidate), true,
-                        std::unexpected(
-                            Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
+                        ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
                 }
             }
         }
@@ -251,8 +304,7 @@ namespace Prism::Protocols::Detail
         }
     }
 
-    auto ProviderSessionDrainCoordinator::Signal(
-        const std::uint8_t Bit,
+    auto ProviderSessionDrainCoordinator::Signal(const std::uint8_t Bit,
         const std::uint8_t TriggerMask) noexcept -> bool
     {
         const auto Previous = RetirementSignals_.fetch_or(Bit, std::memory_order_acq_rel);

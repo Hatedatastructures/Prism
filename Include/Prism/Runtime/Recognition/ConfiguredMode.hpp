@@ -72,6 +72,7 @@ namespace Prism::Recognition
             RecognitionControl Control;
             RecognitionControl::Clock::time_point Deadline{};
             std::size_t Required{0};
+            bool HasPrepareBoundary{false};
         };
 
         struct PreparedProbeResult final

@@ -159,6 +159,9 @@ namespace Prism::Mux::Yamux::Detail
         /// 初始流窗口
         static inline constexpr std::uint32_t InitialWindow = DefaultWindow;
 
+        /// 接收消费累计达到该值时归还一次流级 credit。
+        static inline constexpr std::uint32_t ReceiveCreditBatch = 64 * 1024;
+
         /**
          * @brief 由帧头计算负载长度
          * @param Frame 帧头

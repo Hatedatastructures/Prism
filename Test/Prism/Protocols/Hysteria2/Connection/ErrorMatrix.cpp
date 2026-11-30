@@ -387,14 +387,11 @@ namespace
 
     auto RunDgramCase(DgramCase Request) -> Net::awaitable<void>
     {
-        auto Raw = std::make_shared<ScriptedTransmission>(
-            Request.IoContext.get_executor());
+        auto Raw = std::make_shared<ScriptedTransmission>(Request.IoContext.get_executor());
         Raw->ToRead = std::move(Request.Wire);
         Raw->OverreportRead = Request.OverreportRead;
         Raw->OverreportWrite = Request.OverreportWrite;
-        Raw->ReadFailAt = Request.FailRead
-                              ? 1
-                              : std::numeric_limits<std::size_t>::max();
+        Raw->ReadFailAt = Request.FailRead ? 1 : std::numeric_limits<std::size_t>::max();
         Raw->WriteFail = Request.FailWrite;
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         if (Request.Mode == DatagramMode::Send)
@@ -409,18 +406,19 @@ namespace
                 EXPECT_EQ(Result.Failure.Code, Prism::Fault::Code::IoError);
                 co_return;
             }
-            const auto Target = MakeAddress(
-                Hysteria2::AddressType::Ipv4, "1.2.3.4", 80);
+            const auto Target = MakeAddress(Hysteria2::AddressType::Ipv4, "1.2.3.4", 80);
             const auto Payload = std::span<const std::uint8_t>(
                 reinterpret_cast<const std::uint8_t *>(Text.data()), Text.size());
-            EXPECT_EQ(co_await Datagram->AsyncSendTo(Target, Payload),
-                      Request.Expected);
+            const auto Failure = co_await Datagram->AsyncSendTo(Target, Payload, 0);
+            EXPECT_EQ(Failure.Code, Prism::Fault::ToCode(Prism::make_error_code(Request.Expected)));
+            if (Request.Expected == Prism::Error::BadLength)
+                EXPECT_EQ(Failure.Native, static_cast<std::error_code>(Prism::make_error_code(Request.Expected)));
             co_return;
         }
         Hysteria2::Address Source;
         std::vector<std::uint8_t> Payload;
-        EXPECT_EQ(co_await Datagram->AsyncReceiveFrom(Source, Payload),
-                  Request.Expected);
+        std::uint32_t SessionId = 0;
+        EXPECT_EQ(co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId), Request.Expected);
     }
 
     auto RunPassthrough(Net::io_context &IoContext) -> Net::awaitable<void>
@@ -750,9 +748,11 @@ namespace
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         Hysteria2::Address Source;
         std::vector<std::uint8_t> Received;
+        std::uint32_t SessionId = 0;
 
-        const auto ErrorValue = co_await Datagram->AsyncReceiveFrom(Source, Received);
+        const auto ErrorValue = co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId);
         EXPECT_EQ(ErrorValue, Prism::Error::None);
+        EXPECT_EQ(SessionId, 9U);
         EXPECT_EQ(Source.Type, Target.Type);
         EXPECT_EQ(Source.Host, Target.Host);
         EXPECT_EQ(Source.Port, Target.Port);
@@ -760,10 +760,10 @@ namespace
         EXPECT_EQ(Raw->ReadPosition(), Wire.size());
         const auto Reads = Raw->ReadsDone;
         EXPECT_EQ(
-            co_await Datagram->AsyncReceiveFrom(Source, Received),
+            co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId),
             Prism::Error::IoError);
         EXPECT_EQ(
-            co_await Datagram->AsyncReceiveFrom(Source, Received),
+            co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId),
             Prism::Error::IoError);
         EXPECT_EQ(Raw->ReadsDone, Reads);
         co_await CloseAndDrain(*Datagram);

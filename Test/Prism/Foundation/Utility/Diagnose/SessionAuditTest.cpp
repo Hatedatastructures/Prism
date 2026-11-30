@@ -224,9 +224,10 @@ namespace
         Options.Services->AcceptProtocol =
             std::make_shared<Prism::Testing::StreamFactory>(std::move(Accept));
         Options.Services->Dial = [Outbound](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
-            co_return Outbound;
+            co_return Prism::Middleware::Context::DialStream{Outbound};
         };
         Prism::Runtime::Session Session(std::move(Options));
 

@@ -3,6 +3,71 @@
  * @brief 保留 Prism 的唯一 Palette 所有权，将参考项目的语义色名映射到代理运维界面。
  * @note 主题结构参考 satnaing/shadcn-admin（MIT）：src/styles/theme.css。
  */
+
+.prism-shell {
+    background: var(--nav-bg);
+}
+
+.prism-frame,
+.prism-topbar {
+    background: var(--frame-surface);
+}
+
+@media (min-width: 1024px) {
+    .prism-frame {
+        margin: 10px 10px 10px 0;
+        overflow: clip;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        box-shadow: var(--shadow-soft);
+    }
+}
+
+.page-title {
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: clamp(1.75rem, 2.6vw, 2.375rem);
+    font-weight: 650;
+    letter-spacing: -.043em;
+    line-height: 1.16;
+}
+
+.overview-workspace > .page-header,
+.access-page > .page-header,
+.configuration-page > .page-header {
+    margin-block-end: 0;
+}
+
+.prism-nav-link {
+    border-radius: var(--radius);
+    transition: background-color var(--motion-quick), color var(--motion-quick);
+}
+
+.prism-nav-link:not([data-active='true']):hover {
+    background: var(--nav-hover);
+    color: var(--nav-ink);
+}
+
+.prism-nav-link[data-active='true']::before {
+    position: absolute;
+    inset-block: 11px;
+    inset-inline-start: 2px;
+    width: 2px;
+    border-radius: 4px;
+    background: var(--nav-brand);
+    content: '';
+}
+
+.prism-instance {
+    border: 1px solid var(--nav-line);
+    border-radius: var(--radius);
+    background: var(--nav-control);
+}
+
+.table-scroll-shell thead {
+    background: var(--surface-subtle);
+}
+
 /** @brief 为资源监控的键盘可操作时序图提供尺寸、坐标轴及读数样式。 */
 .time-series-chart { position: relative; width: 100%; height: 100%; touch-action: pan-y; user-select: none; }
 .time-series-chart:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -308,18 +308,18 @@ namespace
         }
     }
 
-    [[nodiscard]] auto MakeMemoryDial(Net::any_io_executor Executor,
-                                      std::shared_ptr<CompletionSink> Sink)
+    [[nodiscard]] auto MakeMemoryDial(Net::any_io_executor Executor, std::shared_ptr<CompletionSink> Sink)
         -> Prism::Middleware::Builtin::DialMiddleware::DialFn
     {
-        return [Executor, Sink = std::move(Sink)](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+        using Result = std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>;
+        return [Executor, Sink = std::move(Sink)](const Prism::Network::Target&) -> Net::awaitable<Result>
         {
             auto [UpstreamValue, PeerValue] = Prism::MakeMemoryPair(Executor);
             auto Upstream = std::make_shared<Prism::MemoryStream>(std::move(UpstreamValue));
             auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
             Sink->StartEcho(Executor, std::move(Peer));
-            co_return std::static_pointer_cast<Prism::Transmission>(Upstream);
+            co_return Prism::Middleware::Context::DialStream{
+                std::static_pointer_cast<Prism::Transmission>(Upstream)};
         };
     }
 

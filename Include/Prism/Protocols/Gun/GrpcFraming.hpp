@@ -39,12 +39,16 @@ namespace Prism::Gun::Grpc
 
         [[nodiscard]] auto Empty() const noexcept -> bool
         {
-            return Buffer_.empty();
+            return HeaderBytes_ == 0U && !HasExpectedLength_ && Payload_.empty();
         }
 
     private:
         std::size_t MaxMessageBytes_;
-        std::vector<std::byte> Buffer_;
+        std::array<std::byte, 5> Header_{};
+        std::size_t HeaderBytes_{0};
+        std::size_t ExpectedLength_{0};
+        bool HasExpectedLength_{false};
+        std::vector<std::byte> Payload_;
     };
 
 } // namespace Prism::Gun::Grpc

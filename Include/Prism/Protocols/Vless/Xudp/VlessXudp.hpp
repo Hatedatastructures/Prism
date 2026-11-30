@@ -83,14 +83,14 @@ namespace Prism::Vless::Xudp
     [[nodiscard]] auto ReadFrame(Prism::SharedTransmission Inbound)
         -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>;
 
-    /** @brief 一条完整回包的 owning wire 请求，编码不执行 I/O。 */
+    /** @brief 一条完整回包；Payload 只借用到同步编码返回。 */
     struct Reply final
     {
         std::uint16_t SessionId;
         Net::ip::udp::endpoint Source;
-        std::vector<std::uint8_t> Payload;
+        std::span<const std::uint8_t> Payload;
     };
-    /** @brief 编码一条 XUDP UDP 回包 wire，不执行 I/O。 */
+    /** @brief 同步编码一条 XUDP UDP 回包并复制到 owning wire，不执行 I/O。 */
     [[nodiscard]] auto EncodeReply(Reply Value) -> std::vector<std::byte>;
     /** @brief 编码指定会话的 XUDP End 控制帧。 */
     [[nodiscard]] auto EncodeEnd(std::uint16_t Id) -> std::vector<std::byte>;

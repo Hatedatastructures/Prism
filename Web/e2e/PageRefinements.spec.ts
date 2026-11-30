@@ -66,7 +66,8 @@ test('低计数任务趋势使用不重复的整数刻度', async ({ page }) => 
     const WorkerTable = Records(WorkerDirectory, 'Worker 列表');
     if ((page.viewportSize()?.width ?? 0) <= 767) await RecordRows(WorkerTable).first().getByRole('button').first().click();
     const WorkerDetail = page.getByRole('region', { name: 'Worker 详情', exact: true });
-    await WorkerDetail.getByRole('tab', { name: '连接与账户', exact: true }).click();
+    await WorkerDetail.getByRole('combobox', { name: 'Worker 趋势类型', exact: true }).click();
+    await page.getByRole('option', { name: '连接与账户', exact: true }).click();
     const WorkerChart = page.getByRole('group', { name: /演示模拟的 Worker 活动连接与唯一账户趋势/ });
     const Labels = WorkerChart.locator('.time-series-chart__axis > text[text-anchor="end"]');
     await expect(Labels.nth(0)).toHaveText('0');

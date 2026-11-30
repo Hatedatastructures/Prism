@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -220,7 +221,7 @@ namespace
     {
         using AddressType = Prism::Tuic::AddressType;
         using Message = Prism::Tuic::Message;
-        using Prism::Tuic::Build;
+        using Prism::Tuic::BuildInto;
 
         Message MessageValue;
         MessageValue.Cmd = Prism::Tuic::CmdPacket;
@@ -230,11 +231,13 @@ namespace
         MessageValue.dst.Host = "example.com";
         MessageValue.dst.Port = 443;
         MessageValue.payload.assign(128, static_cast<char>(0xCD));
+        const auto Payload = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(MessageValue.payload.data()), MessageValue.payload.size());
         std::vector<std::uint8_t> Buffer;
         auto BuildPacketOperation = [&]() -> std::size_t
         {
             Buffer.clear();
-            Build(MessageValue, Buffer);
+            BuildInto(MessageValue, Payload, Buffer);
             return Buffer.size();
         };
         return Bench("tuic Build packet", 100000, BuildPacketOperation);

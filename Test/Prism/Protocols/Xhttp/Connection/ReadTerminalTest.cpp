@@ -3,8 +3,6 @@
  * @brief XHTTP HTTP/2 部分 DATA 与输出失败顺序测试。
  */
 
-#include "../Core/ErrorMatrixSupport.hpp"
-
 #include <Prism/Contract/Io/IoResult.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
@@ -16,7 +14,6 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/io_context.hpp>
-
 #include <gtest/gtest.h>
 
 #include <array>
@@ -28,6 +25,8 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+
+#include "../Core/ErrorMatrixSupport.hpp"
 
 namespace
 {
@@ -46,18 +45,19 @@ namespace
                 (static_cast<std::size_t>(std::to_integer<std::uint8_t>(Wire[Offset])) << 16U) |
                 (static_cast<std::size_t>(std::to_integer<std::uint8_t>(Wire[Offset + 1U])) << 8U) |
                 static_cast<std::size_t>(std::to_integer<std::uint8_t>(Wire[Offset + 2U]));
-            if (Length > Wire.size() - Offset - 9U) return false;
+            if (Length > Wire.size() - Offset - 9U)
+                return false;
             const auto Type = std::to_integer<std::uint8_t>(Wire[Offset + 3U]);
             const auto Flags = std::to_integer<std::uint8_t>(Wire[Offset + 4U]);
-            if (Type == 4U && Flags == 1U && Length == 0U) return true;
+            if (Type == 4U && Flags == 1U && Length == 0U)
+                return true;
             Offset += 9U + Length;
         }
         return false;
     }
 
     template <typename Transport>
-    auto VerifyQueuedDataBeforeAckFailure(
-        boost::asio::any_io_executor Executor,
+    auto VerifyQueuedDataBeforeAckFailure(boost::asio::any_io_executor Executor,
         std::shared_ptr<Transport> Carrier,
         Prism::Xhttp::Detail::WireWriter::FailureCallback FailureCallback = {})
         -> boost::asio::awaitable<void>
@@ -66,24 +66,22 @@ namespace
         namespace Xhttp = Prism::Xhttp::Detail;
         H2::Session Sender(Executor, false);
         Sender.SendSettings();
-        const auto Stream = Sender.OpenStream(
-            {{":method", "POST"}, {":path", "/"}}, false);
+        const auto Stream = Sender.OpenStream({{":method", "POST"}, {":path", "/"}}, false);
         EXPECT_TRUE(Stream.has_value());
-        if (!Stream) co_return;
-        const std::array<std::byte, 7> Payload{
-            std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
+        if (!Stream)
+            co_return;
+        const std::array<std::byte, 7> Payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
             std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
         EXPECT_EQ(Sender.SubmitData(*Stream, Payload, true), H2::SubmitDataStatus::Accepted);
         std::vector<std::byte> Input;
         EXPECT_TRUE(Sender.Collect(Input));
-        if (Input.empty()) co_return;
+        if (Input.empty())
+            co_return;
 
         H2::Session Receiver(Executor, true);
-        Receiver.OnData = [Carrier](
-            std::int32_t, const std::span<const std::byte> Data)
+        Receiver.OnData = [Carrier](std::int32_t, const std::span<const std::byte> Data)
         { Carrier->Push(Data); };
-        const auto Read = Prism::IoResult{
-            Input.size(), Prism::Fault::Failure{Prism::Fault::Code::Eof}};
+        const auto Read = Prism::IoResult{Input.size(), Prism::Fault::Failure{Prism::Fault::Code::Eof}};
         if constexpr (requires { Carrier->PreserveAcceptedDataForOutputFailure(); })
         {
             Carrier->PreserveAcceptedDataForOutputFailure();
@@ -91,16 +89,17 @@ namespace
         const auto Step = Xhttp::ProcessHttp2ReadCompletion(Receiver, Input, Read);
         EXPECT_TRUE(Step.ReadTerminal);
         EXPECT_EQ(Step.Failure.Code, Prism::Fault::Code::Eof);
-        if (!Step.ReadTerminal) co_return;
+        if (!Step.ReadTerminal)
+            co_return;
 
         std::vector<std::byte> Ack;
         EXPECT_TRUE(Receiver.Collect(Ack));
         EXPECT_FALSE(Ack.empty());
-        if (Ack.empty()) co_return;
+        if (Ack.empty())
+            co_return;
         EXPECT_TRUE(HasSettingsAck(Ack));
-        const auto WriteFailure = Prism::Fault::Failure{
-            Prism::Fault::Code::IoError,
-            std::make_error_code(std::errc::broken_pipe)};
+        const auto WriteFailure =
+            Prism::Fault::Failure{Prism::Fault::Code::IoError, std::make_error_code(std::errc::broken_pipe)};
         auto Attempt = std::make_shared<WireAttempt>();
         auto Writer = std::make_shared<Xhttp::WireWriter>(
             Executor,
@@ -114,17 +113,13 @@ namespace
             std::move(FailureCallback));
         const auto Written = co_await Writer->Write(Ack);
         EXPECT_FALSE(Written);
-        const auto ObservedWriteFailure = Written
-            ? WriteFailure
-            : Written.error();
+        const auto ObservedWriteFailure = Written ? WriteFailure : Written.error();
         Xhttp::NotifyHttp2OutputFailure(*Carrier, Step, ObservedWriteFailure);
         EXPECT_TRUE(Carrier->DrainTerminalPending());
         Writer->Close();
         const auto WriterDrain = co_await Writer->Drain();
         EXPECT_FALSE(WriterDrain);
-        const auto WriterDrainFailure = WriterDrain
-            ? Prism::Fault::Failure{}
-            : WriterDrain.error();
+        const auto WriterDrainFailure = WriterDrain ? Prism::Fault::Failure{} : WriterDrain.error();
         EXPECT_EQ(WriterDrainFailure.Native, WriteFailure.Native);
         EXPECT_TRUE(Writer->IsRetired());
         EXPECT_EQ(Attempt->Calls, 1U);
@@ -152,7 +147,8 @@ namespace
         EXPECT_TRUE(Closed);
         const auto Activity = Carrier->Activity();
         EXPECT_TRUE(Activity);
-        if (!Activity) co_return;
+        if (!Activity)
+            co_return;
         const auto Drained = co_await Activity->Drain();
         EXPECT_TRUE(Drained);
         EXPECT_TRUE(Activity->IsRetired());
@@ -162,11 +158,11 @@ namespace
         -> std::shared_ptr<Prism::Xhttp::Detail::SplitTransport>
     {
         namespace Xhttp = Prism::Xhttp::Detail;
-        return std::make_shared<Xhttp::SplitTransport>(
-            std::move(Executor), Xhttp::SplitTransport::WriteCb(DiscardWire),
-            Xhttp::SplitTransport::CloseCb{});
+        return std::make_shared<Xhttp::SplitTransport>(std::move(Executor),
+            Xhttp::SplitTransport::WriteCb(DiscardWire), Xhttp::SplitTransport::CloseCb{});
     }
-}
+
+} // namespace
 
 TEST(XhttpErrorMatrix, ReadCompletionPreservesPartialDataBeforeEof)
 {
@@ -177,10 +173,9 @@ TEST(XhttpErrorMatrix, ReadCompletionPreservesPartialDataBeforeEof)
     Sender.SendSettings();
     const auto Stream = Sender.OpenStream({{":method", "POST"}, {":path", "/"}}, false);
     ASSERT_TRUE(Stream);
-    const std::array<std::byte, 3> CompletePayload{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
-    const std::array<std::byte, 4> PartialPayload{
-        std::byte{'d'}, std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 3> CompletePayload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    const std::array<std::byte, 4> PartialPayload{std::byte{'d'}, std::byte{'e'}, std::byte{'f'},
+        std::byte{'g'}};
     ASSERT_EQ(Sender.SubmitData(*Stream, CompletePayload, false), H2::SubmitDataStatus::Accepted);
     ASSERT_EQ(Sender.SubmitData(*Stream, PartialPayload, true), H2::SubmitDataStatus::Accepted);
     std::vector<std::byte> Wire;
@@ -192,8 +187,8 @@ TEST(XhttpErrorMatrix, ReadCompletionPreservesPartialDataBeforeEof)
     std::vector<std::byte> Received;
     Receiver.OnData = [&Received](std::int32_t, const std::span<const std::byte> Data)
     { Received.insert(Received.end(), Data.begin(), Data.end()); };
-    const auto Step = Prism::Xhttp::Detail::ProcessHttp2ReadCompletion(
-        Receiver, Wire, Prism::IoResult{Wire.size(), {Prism::Fault::Code::Eof}});
+    const auto Step = Prism::Xhttp::Detail::ProcessHttp2ReadCompletion(Receiver, Wire,
+        Prism::IoResult{Wire.size(), {Prism::Fault::Code::Eof}});
 
     EXPECT_TRUE(Step.ReadTerminal);
     EXPECT_EQ(Step.Failure.Code, Prism::Fault::Code::Eof);
@@ -208,14 +203,16 @@ TEST(XhttpErrorMatrix, StreamTransportDrainsDataBeforeEofAckWriteFailure)
     const Prism::Xhttp::Detail::WireWriter::FailureCallback FailureCallback{
         [Transport, &CallbackObservedDrainTerminal](const Prism::Fault::Failure Failure)
         {
-            Transport->HandleOutputFailure(Failure, [Transport, &CallbackObservedDrainTerminal]
-            {
-                CallbackObservedDrainTerminal = Transport->DrainTerminalPending();
-                if (!Transport->DrainTerminalPending()) (void)Transport->Close();
-            });
+            Transport->HandleOutputFailure(Failure,
+                [Transport, &CallbackObservedDrainTerminal]
+                {
+                    CallbackObservedDrainTerminal = Transport->DrainTerminalPending();
+                    if (!Transport->DrainTerminalPending())
+                        (void)Transport->Close();
+                });
         }};
-    RunCoroutine(IoContext, VerifyQueuedDataBeforeAckFailure(
-        IoContext.get_executor(), std::move(Transport), FailureCallback));
+    RunCoroutine(IoContext,
+        VerifyQueuedDataBeforeAckFailure(IoContext.get_executor(), std::move(Transport), FailureCallback));
     EXPECT_TRUE(CallbackObservedDrainTerminal);
 }
 
@@ -223,6 +220,5 @@ TEST(XhttpErrorMatrix, SplitTransportDrainsDataBeforeEofAckWriteFailure)
 {
     boost::asio::io_context IoContext;
     auto Transport = MakeSplitTransport(IoContext.get_executor());
-    RunCoroutine(IoContext, VerifyQueuedDataBeforeAckFailure(
-        IoContext.get_executor(), std::move(Transport)));
+    RunCoroutine(IoContext, VerifyQueuedDataBeforeAckFailure(IoContext.get_executor(), std::move(Transport)));
 }

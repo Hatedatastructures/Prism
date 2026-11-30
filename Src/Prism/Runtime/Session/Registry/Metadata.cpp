@@ -15,7 +15,7 @@ namespace Prism::Runtime
         }
         const auto Current = State_->Records.load(std::memory_order_acquire);
         const auto It = Current->Find(Id.Value());
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        if (It == Current->end() || !Storage::IsPublished(It->second.Entry))
         {
             return std::nullopt;
         }
@@ -25,7 +25,7 @@ namespace Prism::Runtime
             return std::nullopt;
         }
         const auto Active = Control->Metrics().Active;
-        if (It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        if (!Storage::IsPublished(It->second.Entry))
         {
             return std::nullopt;
         }

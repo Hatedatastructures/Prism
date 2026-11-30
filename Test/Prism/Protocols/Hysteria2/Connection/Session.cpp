@@ -12,10 +12,12 @@ namespace
     {
         Address Source;
         std::vector<std::uint8_t> Payload;
-        EXPECT_EQ(co_await Request.Connection->AsyncReceiveFrom(Source, Payload), Error::Unsupported);
-        EXPECT_EQ(co_await Request.Connection->AsyncSendTo(
+        std::uint32_t SessionId = 0;
+        EXPECT_EQ(co_await Request.Connection->AsyncReceiveFrom(Source, Payload, SessionId), Error::Unsupported);
+        EXPECT_EQ((co_await Request.Connection->AsyncSendTo(
             MakeAddress(AddressType::Ipv4, "127.0.0.1", 53),
-            AsU8Span(std::string_view{"payload"})), Error::Unsupported);
+            AsU8Span(std::string_view{"payload"}), 0)).Native,
+            static_cast<std::error_code>(Prism::make_error_code(Error::Unsupported)));
         Request.Connection->Close();
         Request.Peer->Close();
     }
@@ -53,14 +55,17 @@ namespace
     auto RunProviderRoundtrip(ProviderRoundtripRequest Request) -> Net::awaitable<void>
     {
         const auto Payload = AsU8Span(std::string_view(Request.Payload));
-        EXPECT_EQ(co_await Request.Client->AsyncSendTo(Request.Target, Payload), Error::None);
+        constexpr std::uint32_t SentSessionId = 17;
+        EXPECT_TRUE((co_await Request.Client->AsyncSendTo(Request.Target, Payload, SentSessionId)).Succeeded());
+        std::uint32_t SessionId = 0;
         const auto ReceiveError = co_await Request.Server->AsyncReceiveFrom(
-            *Request.ReceivedTarget, *Request.ReceivedPayload);
+            *Request.ReceivedTarget, *Request.ReceivedPayload, SessionId);
         EXPECT_EQ(ReceiveError, Error::None);
+        EXPECT_EQ(SessionId, SentSessionId);
         if (ReceiveError == Error::None)
         {
-            EXPECT_EQ(co_await Request.Server->AsyncSendTo(
-                *Request.ReceivedTarget, *Request.ReceivedPayload), Error::None);
+            EXPECT_TRUE((co_await Request.Server->AsyncSendTo(
+                *Request.ReceivedTarget, *Request.ReceivedPayload, SessionId)).Succeeded());
         }
         Request.Client->Close();
         Request.Server->Close();
@@ -77,8 +82,8 @@ namespace
     auto RunProviderShortWrite(ProviderShortWriteRequest Request) -> Net::awaitable<void>
     {
         Request.ClientProvider->MaxSend = 2;
-        EXPECT_EQ(co_await Request.Client->AsyncSendTo(
-            Request.Target, AsU8Span(std::string_view{"short"})), Error::IoError);
+        EXPECT_EQ((co_await Request.Client->AsyncSendTo(
+            Request.Target, AsU8Span(std::string_view{"short"}), 0)).Code, Prism::Fault::Code::IoError);
         Request.ClientProvider->MaxSend = 0;
         const auto Closed = Request.Server->Close();
         EXPECT_TRUE(Closed);
@@ -89,8 +94,8 @@ namespace
         EXPECT_TRUE(Drained);
         EXPECT_TRUE(Activity->IsRetired());
         if (!Drained) co_return;
-        EXPECT_EQ(co_await Request.Client->AsyncSendTo(
-            Request.Target, AsU8Span(std::string_view{"closed"})), Error::IoError);
+        EXPECT_EQ((co_await Request.Client->AsyncSendTo(
+            Request.Target, AsU8Span(std::string_view{"closed"}), 0)).Code, Prism::Fault::Code::IoError);
         Request.Client->Close();
     }
 
@@ -506,17 +511,20 @@ namespace
     auto RunReferenceUdpRoundtrip(
         std::shared_ptr<ReferenceUdpRoundtripState> State) -> Net::awaitable<void>
     {
-        const auto Send = co_await State->Client->AsyncSendTo(State->Target, State->Payload);
-        EXPECT_EQ(Send, Error::None);
-        if (Send != Error::None)
+        constexpr std::uint32_t SentSessionId = 29;
+        const auto Send = co_await State->Client->AsyncSendTo(State->Target, State->Payload, SentSessionId);
+        EXPECT_TRUE(Send.Succeeded());
+        if (Send.Failed())
         {
             State->Client->Close();
             State->Server->Close();
             co_return;
         }
+        std::uint32_t SessionId = 0;
         const auto Receive = co_await State->Server->AsyncReceiveFrom(
-            State->ReceivedTarget, State->ReceivedPayload);
+            State->ReceivedTarget, State->ReceivedPayload, SessionId);
         EXPECT_EQ(Receive, Error::None);
+        EXPECT_EQ(SessionId, SentSessionId);
         if (Receive != Error::None)
         {
             State->Client->Close();
@@ -527,17 +535,18 @@ namespace
         EXPECT_EQ(State->ReceivedTarget.Port, State->Target.Port);
         EXPECT_EQ(State->ReceivedPayload, State->Payload);
         const auto Reply = co_await State->Server->AsyncSendTo(
-            State->ReceivedTarget, State->ReceivedPayload);
-        EXPECT_EQ(Reply, Error::None);
-        if (Reply != Error::None)
+            State->ReceivedTarget, State->ReceivedPayload, SessionId);
+        EXPECT_TRUE(Reply.Succeeded());
+        if (Reply.Failed())
         {
             State->Client->Close();
             State->Server->Close();
             co_return;
         }
         const auto Echo = co_await State->Client->AsyncReceiveFrom(
-            State->EchoTarget, State->EchoPayload);
+            State->EchoTarget, State->EchoPayload, SessionId);
         EXPECT_EQ(Echo, Error::None);
+        EXPECT_EQ(SessionId, SentSessionId);
         EXPECT_EQ(State->EchoTarget.Host, State->Target.Host);
         EXPECT_EQ(State->EchoTarget.Port, State->Target.Port);
         EXPECT_EQ(State->EchoPayload, State->Payload);

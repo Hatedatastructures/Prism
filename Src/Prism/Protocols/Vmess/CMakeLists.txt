@@ -16,6 +16,7 @@ PrismAddStaticTarget(PrismProtocolVmess
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ChunkCodec.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ChunkMask.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Activity.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Connection.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Chunk.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Handshake.hpp

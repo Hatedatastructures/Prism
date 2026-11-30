@@ -2,6 +2,18 @@
 if(PRISM_ENABLE_BENCHMARK)
     AddPrismTest(Performance/ClientServerPerf.cpp TuicClientServerPerf)
     target_link_libraries(TuicClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolTuic PrismTestSupport)
+    AddPrismTest(Performance/DatagramAllocationProbe.cpp TuicDatagramAllocationProbe)
+    target_sources(TuicDatagramAllocationProbe PRIVATE
+        ../Mux/Performance/PerfAllocation.cpp
+        ../Mux/Performance/PerfAllocation.hpp)
+    target_link_libraries(TuicDatagramAllocationProbe PRIVATE
+        PrismFoundation PrismIoContracts PrismTransport PrismProtocolTuic PrismTestSupport)
+    AddPrismTest(Performance/ReplyEndpointRouteProbe.cpp TuicReplyEndpointRouteProbe)
+    target_sources(TuicReplyEndpointRouteProbe PRIVATE
+        ../Mux/Performance/PerfAllocation.cpp
+        ../Mux/Performance/PerfAllocation.hpp)
+    target_link_libraries(TuicReplyEndpointRouteProbe PRIVATE
+        PrismFoundation PrismProtocolTuic PrismTestSupport)
 endif()
 AddPrismTest(Connection/ErrorMatrix.cpp TuicConnErrorMatrix)
 target_link_libraries(TuicConnErrorMatrix PRIVATE PrismTransport PrismProtocolTuic PrismTestSupport)
@@ -47,6 +59,13 @@ target_link_libraries(TuicAdmissionCloseTest PRIVATE
     PrismAccount PrismFoundation PrismIoContracts PrismLifecycle PrismProtocolsCommon
     PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismRuntime
     PrismTransport PrismProtocolTuic PrismTestSupport)
+
+AddPrismTest(Admission/PersistentAssociationTest.cpp TuicPersistentAssociationTest)
+target_sources(TuicPersistentAssociationTest PRIVATE Admission/AssociationSupport.hpp)
+target_link_libraries(TuicPersistentAssociationTest PRIVATE
+    PrismAccount PrismFoundation PrismIoContracts PrismLifecycle PrismProtocolsCommon
+    PrismNet PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismRuntime
+    PrismTransport PrismProtocolQuic PrismProtocolTuic PrismTestSupport)
 
 AddPrismTest(Admission/FactoryTest.cpp TuicFactoryTest)
 target_sources(TuicFactoryTest PRIVATE

@@ -1,17 +1,16 @@
 /** @file GenerationBindingTest.cpp @brief 验证 QUIC 新 CID 按发布代次选择 factory。 */
-#include <gtest/gtest.h>
+#include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
+#include <Prism/Boundary/Quic/Connection/Registry.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
-
-#include <Prism/Boundary/Quic/Connection/Registry.hpp>
-#include <Prism/Boundary/Contract/BoundaryDispatcher.hpp>
-#include <TestSupport/Prism/QuicFactory.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <functional>
 #include <memory>
 #include <span>
+#include <TestSupport/Prism/QuicFactory.hpp>
 #include <utility>
 #include <vector>
 
@@ -29,17 +28,20 @@ namespace
         {
         }
 
-        auto Start() -> void override { HandshakeReady_ = true; }
+        auto Start() -> void override
+        {
+            HandshakeReady_ = true;
+        }
 
         [[nodiscard]] auto ReceivePacket(std::span<const std::byte>, const Udp::endpoint&) -> bool override
         {
-            if (Closed_) return false;
+            if (Closed_)
+                return false;
             ++ReceivedPackets_;
             return true;
         }
 
-        [[nodiscard]] auto State() const noexcept
-            -> Prism::Contract::QuicConnectionState override
+        [[nodiscard]] auto State() const noexcept -> Prism::Contract::QuicConnectionState override
         {
             return {HandshakeReady_, Closed_};
         }
@@ -50,18 +52,24 @@ namespace
             return {};
         }
 
-        [[nodiscard]] auto Drain()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
             Closed_ = true;
             auto OnClosed = std::move(OnClosed_);
-            if (OnClosed) OnClosed();
+            if (OnClosed)
+                OnClosed();
             GenerationUse_ = {};
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        [[nodiscard]] auto ReceivedPackets() const noexcept -> std::size_t { return ReceivedPackets_; }
-        [[nodiscard]] auto CloseRequests() const noexcept -> std::size_t { return CloseRequests_; }
+        [[nodiscard]] auto ReceivedPackets() const noexcept -> std::size_t
+        {
+            return ReceivedPackets_;
+        }
+        [[nodiscard]] auto CloseRequests() const noexcept -> std::size_t
+        {
+            return CloseRequests_;
+        }
 
     private:
         Prism::Contract::QuicConnectionGenerationLease GenerationUse_;
@@ -81,8 +89,7 @@ namespace
         }
 
         [[nodiscard]] auto Create(Prism::Contract::QuicAcceptRequest Request)
-            -> std::expected<Prism::Contract::QuicConnectionLease,
-                Prism::Contract::ProviderFailure> override
+            -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure> override
         {
             if (!Request.GenerationUse || Request.GenerationUse.Generation() != Generation_ ||
                 Request.GenerationUse.BindingId() != BindingId_ ||
@@ -92,15 +99,27 @@ namespace
                     Prism::Contract::ProviderError::GenerationMismatch, BindingId_, "Quic.Generation"});
             }
             ++Calls_;
-            Owner_ = std::make_shared<GenerationOwner>(
-                std::move(Request.GenerationUse), std::move(Request.OnClosed));
+            Owner_ = std::make_shared<GenerationOwner>(std::move(Request.GenerationUse),
+                std::move(Request.OnClosed));
             return Prism::Contract::QuicConnectionLease{Owner_};
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return false; }
-        [[nodiscard]] auto Calls() const noexcept -> std::size_t { return Calls_; }
-        [[nodiscard]] auto Owner() const noexcept -> std::shared_ptr<GenerationOwner> { return Owner_; }
-        auto ReleaseOwner() noexcept -> void { Owner_.reset(); }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return false;
+        }
+        [[nodiscard]] auto Calls() const noexcept -> std::size_t
+        {
+            return Calls_;
+        }
+        [[nodiscard]] auto Owner() const noexcept -> std::shared_ptr<GenerationOwner>
+        {
+            return Owner_;
+        }
+        auto ReleaseOwner() noexcept -> void
+        {
+            Owner_.reset();
+        }
 
     private:
         Prism::GenerationId Generation_;
@@ -118,10 +137,10 @@ namespace
         Packet.Payload = {std::byte{0xC0}};
         Packet.Classification.Kind = Prism::Boundary::DatagramKind::Quic;
         Packet.Classification.Route = Prism::Boundary::DatagramRoute::UnknownCid;
-        Packet.Classification.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
+        (void)Packet.Classification.ConnectionIdBytes.assign(Cid.begin(), Cid.end());
         return Packet;
     }
-}
+} // namespace
 
 TEST(QuicGenerationBinding, NewCidUsesCurrentFactoryAndExistingCidKeepsOldOwner)
 {
@@ -132,18 +151,13 @@ TEST(QuicGenerationBinding, NewCidUsesCurrentFactoryAndExistingCidKeepsOldOwner)
         Prism::Boundary::QuicConnectionRegistry::Options{.AdmissionBudget = Budget});
     const auto PeerA = Udp::endpoint(Net::ip::address_v4::loopback(), 4433);
     const auto PeerB = Udp::endpoint(Net::ip::address_v4::loopback(), 4434);
-    const std::array<std::byte, 4> CidA{
-        std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
-    const std::array<std::byte, 4> CidAliasA{
-        std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
-    const std::array<std::byte, 4> CidB{
-        std::byte{9}, std::byte{10}, std::byte{11}, std::byte{12}};
+    const std::array<std::byte, 4> CidA{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
+    const std::array<std::byte, 4> CidAliasA{std::byte{5}, std::byte{6}, std::byte{7}, std::byte{8}};
+    const std::array<std::byte, 4> CidB{std::byte{9}, std::byte{10}, std::byte{11}, std::byte{12}};
     auto FactoryA = std::make_shared<GenerationFactory>(Prism::GenerationId{31}, "quic-a");
     auto FactoryB = std::make_shared<GenerationFactory>(Prism::GenerationId{32}, "quic-b");
-    const auto SnapshotA = Prism::Testing::Quic::MakeIngress(
-        FactoryA, Prism::GenerationId{31}, "quic-a");
-    const auto SnapshotB = Prism::Testing::Quic::MakeIngress(
-        FactoryB, Prism::GenerationId{32}, "quic-b");
+    const auto SnapshotA = Prism::Testing::Quic::MakeIngress(FactoryA, Prism::GenerationId{31}, "quic-a");
+    const auto SnapshotB = Prism::Testing::Quic::MakeIngress(FactoryB, Prism::GenerationId{32}, "quic-b");
     const auto SelectionA = Prism::Testing::Quic::MakeSelection(SnapshotA);
     ASSERT_TRUE(SelectionA->Matches(SnapshotA->GenerationOwner(), SnapshotA->UseState()));
     EXPECT_FALSE(SelectionA->Matches(SnapshotB->GenerationOwner(), SnapshotB->UseState()));
@@ -171,14 +185,34 @@ TEST(QuicGenerationBinding, NewCidUsesCurrentFactoryAndExistingCidKeepsOldOwner)
     EXPECT_EQ(SnapshotB->UseState()->Outstanding(), 0U);
 
     auto AliasLease = std::make_shared<Prism::Contract::QuicConnectionLease>(OwnerA);
-    ASSERT_TRUE(Registry->Register({
-        Prism::Boundary::QuicConnectionRegistry::Cid(CidAliasA.begin(), CidAliasA.end()),
-        AliasLease, PeerA}));
+    ASSERT_TRUE(
+        Registry->Register({Prism::Boundary::QuicConnectionRegistry::Cid(CidAliasA.begin(), CidAliasA.end()),
+            AliasLease, PeerA}));
     EXPECT_EQ(Registry->ActiveConnectionCount(), 1U);
     EXPECT_EQ(Registry->Handle(MakePacket(CidAliasA, PeerA), SnapshotB),
         Prism::Boundary::QuicAdmissionDisposition::Accepted);
     EXPECT_EQ(FactoryA->Calls(), 1U);
     EXPECT_EQ(SnapshotA->UseState()->Outstanding(), 1U);
+
+    const auto SelectionB = Prism::Testing::Quic::MakeSelection(SnapshotB);
+    std::size_t AdmissionCalls = 0U;
+    Prism::Boundary::BoundaryDispatcher KnownFirst(Prism::Boundary::BoundaryDispatcher::Options{
+        .QuicAdmission =
+            [&AdmissionCalls, Registry](const Prism::Boundary::BoundaryPacketView& Packet,
+                const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Snapshot)
+        {
+            ++AdmissionCalls;
+            return Registry->Handle(Packet, Snapshot);
+        },
+        .QuicKnown = [Registry](const Prism::Boundary::BoundaryPacketView& Packet)
+        { return Registry->TryHandleKnown(Packet); }});
+    const auto ReceivedBeforeKnown = OwnerA->ReceivedPackets();
+    KnownFirst.Dispatch(MakePacket(CidA, PeerA), SelectionB);
+    EXPECT_EQ(OwnerA->ReceivedPackets(), ReceivedBeforeKnown + 1U);
+    EXPECT_EQ(AdmissionCalls, 0U);
+    EXPECT_EQ(FactoryA->Calls(), 1U);
+    EXPECT_EQ(FactoryB->Calls(), 0U);
+    EXPECT_EQ(SnapshotB->UseState()->Outstanding(), 0U);
 
     EXPECT_EQ(Registry->Handle(MakePacket(CidB, PeerB), SnapshotB),
         Prism::Boundary::QuicAdmissionDisposition::Accepted);
@@ -192,12 +226,12 @@ TEST(QuicGenerationBinding, NewCidUsesCurrentFactoryAndExistingCidKeepsOldOwner)
     EXPECT_FALSE(Registry->IsRetired());
     bool DrainA = false;
     bool DrainB = false;
-    Net::co_spawn(Io, OwnerA->Drain(), [&DrainA](std::exception_ptr Error,
-        std::expected<void, Prism::Fault::Failure> Result)
-    { DrainA = !Error && static_cast<bool>(Result); });
-    Net::co_spawn(Io, OwnerB->Drain(), [&DrainB](std::exception_ptr Error,
-        std::expected<void, Prism::Fault::Failure> Result)
-    { DrainB = !Error && static_cast<bool>(Result); });
+    Net::co_spawn(Io, OwnerA->Drain(),
+        [&DrainA](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
+        { DrainA = !Error && static_cast<bool>(Result); });
+    Net::co_spawn(Io, OwnerB->Drain(),
+        [&DrainB](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
+        { DrainB = !Error && static_cast<bool>(Result); });
     Io.run();
 
     EXPECT_TRUE(DrainA);
@@ -219,31 +253,26 @@ TEST(QuicGenerationBinding, DispatcherRejectsRawAndQuicSnapshotsFromDifferentGen
 {
     auto FactoryA = std::make_shared<GenerationFactory>(Prism::GenerationId{41}, "quic-a");
     auto FactoryB = std::make_shared<GenerationFactory>(Prism::GenerationId{42}, "quic-b");
-    const auto SnapshotA = Prism::Testing::Quic::MakeIngress(
-        FactoryA, Prism::GenerationId{41}, "quic-a");
-    const auto SnapshotB = Prism::Testing::Quic::MakeIngress(
-        FactoryB, Prism::GenerationId{42}, "quic-b");
+    const auto SnapshotA = Prism::Testing::Quic::MakeIngress(FactoryA, Prism::GenerationId{41}, "quic-a");
+    const auto SnapshotB = Prism::Testing::Quic::MakeIngress(FactoryB, Prism::GenerationId{42}, "quic-b");
     const auto RawB = std::make_shared<const Prism::Contract::RawDatagramIngressSnapshot>(
-        Prism::Contract::RawDatagramIngressSnapshot::Options{
-            SnapshotA->Generation(), SnapshotB->UseState(), {}, {}});
-    const auto Mismatched =
-        std::make_shared<const Prism::Contract::DatagramIngressSelection>(
-            Prism::Contract::DatagramIngressSelection::Options{
-                SnapshotA->GenerationOwner(), SnapshotA->UseState(), RawB, SnapshotA});
+        Prism::Contract::RawDatagramIngressSnapshot::Options{SnapshotA->Generation(), SnapshotB->UseState(),
+            {}, {}});
+    const auto Mismatched = std::make_shared<const Prism::Contract::DatagramIngressSelection>(
+        Prism::Contract::DatagramIngressSelection::Options{SnapshotA->GenerationOwner(),
+            SnapshotA->UseState(), RawB, SnapshotA});
     std::size_t AdmissionCalls = 0;
-    Prism::Boundary::BoundaryDispatcher Dispatcher({
-        nullptr,
-        {},
-        [&AdmissionCalls](Prism::Boundary::BoundaryPacket,
-            std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>)
+    Prism::Boundary::BoundaryDispatcher Dispatcher(Prism::Boundary::BoundaryDispatcher::Options{
+        .QuicAdmission = [&AdmissionCalls](const Prism::Boundary::BoundaryPacketView&,
+                             const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>&)
         {
             ++AdmissionCalls;
             return Prism::Boundary::QuicAdmissionDisposition::Accepted;
         }});
 
-    Dispatcher.Dispatch(MakePacket(
-        {std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}},
-        Udp::endpoint(Net::ip::address_v4::loopback(), 4433)), Mismatched);
+    Dispatcher.Dispatch(MakePacket({std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}},
+                            Udp::endpoint(Net::ip::address_v4::loopback(), 4433)),
+        Mismatched);
 
     EXPECT_EQ(AdmissionCalls, 0U);
     EXPECT_EQ(Dispatcher.Snapshot().RejectedPackets, 1U);

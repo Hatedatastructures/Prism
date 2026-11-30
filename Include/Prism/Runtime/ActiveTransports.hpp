@@ -113,10 +113,18 @@ namespace Prism::Runtime
             std::atomic<bool> Queued{false}, Closing{false}, Releasing{false}, Retiring{false}, Retired{false};
             std::atomic<bool> Rejecting{false};
             std::atomic<bool> CancelRequested{false};
+            std::atomic<bool> CloseRedeliveryRequested{false};
             /** @brief 以下投递状态只由 Reclaimer 的 owner strand 访问。 */
             bool CancelDelivered{false};
             bool InboundCancelDelivered{false}, OutboundCancelDelivered{false};
+            bool CloseDelivered{false};
             std::atomic<bool> ExecutionProhibited{false}, ContentsReleased{false};
+            /** @brief 最近一次退休尝试保留了失败 owner，等待 ClosingStorage 显式重试。 */
+            std::atomic<bool> RetirementHeld{false};
+            /** @brief 本次退休实际释放前已经存在历史失败，需等待一次显式重试。 */
+            std::atomic<bool> HistoricalRetirementFailure{false};
+            /** @brief ClosingStorage 对 RetirementHeld owner 发出了显式重试。 */
+            std::atomic<bool> RetirementRetryRequested{false};
             std::atomic<bool> DispatchUnavailable{false};
             Prism::Fault::FailureState FailureState;
         };

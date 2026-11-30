@@ -75,7 +75,7 @@ namespace
     {
         Prism::Middleware::Context Context;
         Context.Inbound() = Request.Inbound;
-        Context.Outbound = Request.Outbound;
+        Context.Outbound = Prism::Middleware::Context::DialStream{Request.Outbound};
         Context.Timeout = Request.ContextTimeout;
         Context.Bytes = Request.State->Bytes;
         Prism::Middleware::Builtin::RelayMiddleware Relay(nullptr, Request.IdleTimeout);
@@ -339,7 +339,7 @@ namespace
                       { Inbound->InjectRead({0x01U, 0x02U, 0x03U}); });
             Prism::Middleware::Context Context;
             Context.Inbound() = Inbound;
-            Context.Outbound = Outbound;
+            Context.Outbound = Prism::Middleware::Context::DialStream{Outbound};
             Context.Bytes = RelayFixture.State->Bytes;
             Prism::Middleware::Builtin::RelayMiddleware Relay(
                 nullptr, std::chrono::milliseconds(0));
@@ -361,7 +361,7 @@ namespace
 
             Prism::Middleware::Context Context;
             Context.Inbound() = Inbound;
-            Context.Outbound = Outbound;
+            Context.Outbound = Prism::Middleware::Context::DialStream{Outbound};
             Context.Bytes = RelayFixture.State->Bytes;
             Prism::Middleware::Builtin::RelayMiddleware Relay(
                 nullptr, std::chrono::milliseconds(0));
@@ -385,7 +385,7 @@ namespace
 
             Prism::Middleware::Context Context;
             Context.Inbound() = Inbound;
-            Context.Outbound = Outbound;
+            Context.Outbound = Prism::Middleware::Context::DialStream{Outbound};
             Context.Bytes = RelayFixture.State->Bytes;
             Prism::Middleware::Builtin::RelayMiddleware Relay(
                 nullptr, std::chrono::milliseconds(0));

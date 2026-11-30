@@ -3,13 +3,13 @@
  * @brief HTTP/1.1 CONNECT 认证、握手与隧道行为测试。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <Prism/Account/Authenticator.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Protocols/Http1/Conn.hpp>
 #include <Prism/Protocols/Http1/IngressFactory.hpp>
 #include <Prism/Protocols/Http1/Forward/Request.hpp>
 #include <Prism/Protocols/Http1/Parser.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Transport/Reliable.hpp>
 #include <TestSupport/Prism/MockTransport.hpp>
 #include "../Core/HttpTestSupport.hpp"
@@ -65,7 +65,7 @@ namespace
     auto ConnectAndStore(LoopbackConnectRequest Request) -> Net::awaitable<bool>
     {
         const auto Host = *Prism::Network::ParseHost("127.0.0.1");
-        Prism::Network::Dialer::Dialer Dialer(std::move(Request.Executor));
+        Prism::Network::StreamEgress Dialer({std::move(Request.Executor), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({Host, Request.Port});
         if (!Dialed)
         {
@@ -154,7 +154,8 @@ namespace
                 Prism::Contract::StreamAcceptInput{Transport, {}, MakeBytePool()});
             if (Outcome && Outcome->PostDial)
             {
-                const auto PostDial = co_await Outcome->PostDial(Prism::Fault::Failure{});
+                const auto PostDial =
+                    co_await Outcome->PostDial(Outcome->Transport(), Prism::Fault::Failure{});
                 EXPECT_TRUE(PostDial.Succeeded());
                 if (const auto Carrier = Outcome->Transport())
                 {

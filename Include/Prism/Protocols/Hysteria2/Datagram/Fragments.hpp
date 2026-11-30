@@ -159,6 +159,9 @@ namespace Prism::Hysteria2::Detail
         using PendingMap = std::unordered_map<Key, PendingPacket, KeyHash>;
 
     public:
+        /** @brief 当前是否有等待重组的分片；仅限所属数据报执行域读取。 */
+        [[nodiscard]] auto HasPending() const noexcept -> bool { return !Pending_.empty(); }
+
         /**
          * @brief 接受借用片段并按 Session/Packet/Fragment ID 重组。
          * @param Fragment 从当前 QUIC datagram 解析出的短期借用视图。

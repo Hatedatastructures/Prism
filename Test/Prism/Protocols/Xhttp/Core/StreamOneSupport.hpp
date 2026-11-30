@@ -13,11 +13,11 @@
  * @note 使用自包含 Http2 实现（非 nghttp2）；本头不承载 TEST 宏。
  */
 
-#include <Prism/Protocols/Http2/Session.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Protocols/Xhttp/Xhttp.hpp>
+#include <Prism/Protocols/Http2/Session.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Stream/Transport.hpp>
+#include <Prism/Protocols/Xhttp/Xhttp.hpp>
+#include <Prism/Transport/MemoryStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -28,7 +28,7 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
-
+#include <gtest/gtest.h>
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -39,14 +39,13 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#include <gtest/gtest.h>
 
 namespace
 {
@@ -67,11 +66,11 @@ namespace
     {
         std::shared_ptr<bool> HeadersValid;
 
-        auto operator()(std::int32_t, const Http2::HeaderList &Headers, bool) const -> void
+        auto operator()(std::int32_t, const Http2::HeaderList& Headers, bool) const -> void
         {
             bool HasStatus = false;
             bool HasContentType = false;
-            for (const auto &Header : Headers)
+            for (const auto& Header : Headers)
             {
                 if (Header.Name == ":status")
                 {
@@ -90,12 +89,9 @@ namespace
         }
     };
 
-
-    [[nodiscard]] inline auto MakeXhttpFactoryBytes()
-        -> std::shared_ptr<Prism::Memory::BytePool>
+    [[nodiscard]] inline auto MakeXhttpFactoryBytes() -> std::shared_ptr<Prism::Memory::BytePool>
     {
-        return std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockCount = 8});
+        return std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
     }
 
     struct EchoRequest final
@@ -104,6 +100,7 @@ namespace
         SharedSslContext Context;
         std::string Payload;
         std::shared_ptr<bool> Succeeded;
+        std::optional<std::uint32_t> ReceiveWindow;
     };
 
     struct StreamOneScenarioRequest final
@@ -142,17 +139,17 @@ namespace
         std::shared_ptr<SplitTrace> Trace{};
     };
 
-    auto ErrorText(const std::error_code &Error) -> std::string
+    auto ErrorText(const std::error_code& Error) -> std::string
     {
         if (!Error)
         {
             return {};
         }
         return std::string(Error.category().name()) + ":" + std::to_string(Error.value()) + ":" +
-               Error.message();
+            Error.message();
     }
 
-    auto HashBytes(std::uint64_t &Hash, std::span<const std::byte> Data) -> void
+    auto HashBytes(std::uint64_t& Hash, std::span<const std::byte> Data) -> void
     {
         for (const auto Byte : Data)
         {
@@ -161,10 +158,10 @@ namespace
         }
     }
 
-    auto LoadSelfSigned(SSL::context &Context) -> void
+    auto LoadSelfSigned(SSL::context& Context) -> void
     {
-        auto *PkeyContext = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
-        EVP_PKEY *PrivateKey = nullptr;
+        auto* PkeyContext = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+        EVP_PKEY* PrivateKey = nullptr;
         if (PkeyContext && EVP_PKEY_keygen_init(PkeyContext) > 0 &&
             EVP_PKEY_CTX_set_rsa_keygen_bits(PkeyContext, 2048) > 0)
         {
@@ -173,15 +170,15 @@ namespace
         EVP_PKEY_CTX_free(PkeyContext);
         ASSERT_NE(PrivateKey, nullptr);
 
-        auto *Certificate = X509_new();
+        auto* Certificate = X509_new();
         X509_set_version(Certificate, 2);
         ASN1_INTEGER_set(X509_get_serialNumber(Certificate), 1);
         X509_gmtime_adj(X509_get_notBefore(Certificate), 0);
         X509_gmtime_adj(X509_get_notAfter(Certificate), 3600 * 24);
 
-        auto *Name = X509_NAME_new();
+        auto* Name = X509_NAME_new();
         X509_NAME_add_entry_by_txt(Name, "CN", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char *>("xhttp-test"), -1, -1, 0);
+            reinterpret_cast<const unsigned char*>("xhttp-test"), -1, -1, 0);
         X509_set_subject_name(Certificate, Name);
         X509_set_issuer_name(Certificate, Name);
         X509_NAME_free(Name);
@@ -202,16 +199,14 @@ namespace
         {
             return false;
         }
-        const auto ReceivedView = std::string_view(
-            reinterpret_cast<const char *>(Received.data()), Expected.size());
+        const auto ReceivedView =
+            std::string_view(reinterpret_cast<const char*>(Received.data()), Expected.size());
         return ReceivedView == Expected;
     }
 
     template <typename Stream>
-    auto WriteHttp2Wire(
-        Stream &StreamValue,
-        std::vector<std::byte> &Wire,
-        boost::system::error_code &ErrorCode) -> Net::awaitable<bool>
+    auto WriteHttp2Wire(Stream& StreamValue, std::vector<std::byte>& Wire,
+        boost::system::error_code& ErrorCode) -> Net::awaitable<bool>
     {
         if (Wire.empty())
         {
@@ -220,8 +215,8 @@ namespace
         auto Output = std::move(Wire);
         Wire.clear();
         const auto OutputBuffer = Net::buffer(Output.data(), Output.size());
-        auto WriteOperation = StreamValue.async_write_some(
-            OutputBuffer, Net::redirect_error(Net::use_awaitable, ErrorCode));
+        auto WriteOperation =
+            StreamValue.async_write_some(OutputBuffer, Net::redirect_error(Net::use_awaitable, ErrorCode));
         const auto Written = co_await std::move(WriteOperation);
         co_return !ErrorCode && Written == Output.size();
     }
@@ -231,12 +226,11 @@ namespace
     {
         *Request.Succeeded = false;
         Prism::Transport::Connector Connector(std::move(Request.Raw));
-        auto Stream = std::make_shared<SSL::stream<Prism::Transport::Connector>>(
-            std::move(Connector), *Request.Context);
+        auto Stream = std::make_shared<SSL::stream<Prism::Transport::Connector>>(std::move(Connector),
+            *Request.Context);
 
         boost::system::error_code HandshakeError;
-        auto HandshakeOperation = Stream->async_handshake(
-            SSL::stream_base::client,
+        auto HandshakeOperation = Stream->async_handshake(SSL::stream_base::client,
             Net::redirect_error(Net::use_awaitable, HandshakeError));
         co_await std::move(HandshakeOperation);
         if (HandshakeError)
@@ -245,7 +239,15 @@ namespace
         }
 
         auto Session = std::make_shared<Http2::Session>(Stream->get_executor(), false);
-        Session->SendSettings();
+        if (Request.ReceiveWindow)
+        {
+            const Http2::SettingsEntry Window{Http2::SettingsInitialWindowSize, *Request.ReceiveWindow};
+            Session->SendSettings(std::span{&Window, 1U});
+        }
+        else
+        {
+            Session->SendSettings();
+        }
 
         Http2::HeaderList Headers = {
             {":method", "POST"},
@@ -261,7 +263,7 @@ namespace
         const auto Http2StreamId = *StreamId;
 
         const auto PayloadBytes = std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(Request.Payload.data()), Request.Payload.size());
+            reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size());
         if (Session->SubmitData(Http2StreamId, PayloadBytes, true) !=
             Prism::Http2::SubmitDataStatus::Accepted)
         {
@@ -274,9 +276,7 @@ namespace
         auto Received = std::make_shared<std::vector<std::byte>>();
         Session->OnHeaders = XhttpResponseHeaderValidator{HeadersValid};
         Session->OnData = [Received](std::int32_t, std::span<const std::byte> Data)
-        {
-            Received->insert(Received->end(), Data.begin(), Data.end());
-        };
+        { Received->insert(Received->end(), Data.begin(), Data.end()); };
 
         boost::system::error_code WriteError;
         auto InitialWrite = WriteHttp2Wire(*Stream, Wire, WriteError);
@@ -289,12 +289,11 @@ namespace
         std::array<std::byte, 8192> Buffer{};
         boost::system::error_code ReadError;
         const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (Received->size() < Request.Payload.size() &&
-               std::chrono::steady_clock::now() < Deadline)
+        while (Received->size() < Request.Payload.size() && std::chrono::steady_clock::now() < Deadline)
         {
             const auto ReadBuffer = Net::buffer(Buffer.data(), Buffer.size());
-            auto ReadOperation = Stream->async_read_some(
-                ReadBuffer, Net::redirect_error(Net::use_awaitable, ReadError));
+            auto ReadOperation =
+                Stream->async_read_some(ReadBuffer, Net::redirect_error(Net::use_awaitable, ReadError));
             const auto BytesRead = co_await std::move(ReadOperation);
             if (ReadError || BytesRead == 0)
             {
@@ -320,7 +319,8 @@ namespace
         }
 
         const auto ReceivedBytes = std::span<const std::byte>(*Received);
-        *Request.Succeeded = *HeadersValid && HasPayload(ReceivedBytes, Request.Payload);
+        *Request.Succeeded = *HeadersValid && ReceivedBytes.size() == Request.Payload.size() &&
+            HasPayload(ReceivedBytes, Request.Payload);
         co_return;
     }
 
@@ -329,8 +329,8 @@ namespace
     {
         *Request.Succeeded = false;
         Xhttp::Config Config;
-        auto Accepted = co_await Xhttp::Accept(Xhttp::AcceptRequest{
-            std::move(Request.Raw), *Request.Context, Config, MakeXhttpFactoryBytes()});
+        auto Accepted = co_await Xhttp::Accept(
+            Xhttp::AcceptRequest{std::move(Request.Raw), *Request.Context, Config, MakeXhttpFactoryBytes()});
         if (!Accepted)
         {
             co_return;
@@ -350,7 +350,8 @@ namespace
             if (ReadRace.index() == 1)
             {
                 const auto Retirement = co_await CloseAndDrainXhttp(Transport);
-                if (!Retirement) *Request.Succeeded = false;
+                if (!Retirement)
+                    *Request.Succeeded = false;
                 co_return;
             }
 
@@ -371,7 +372,8 @@ namespace
             if (WriteError || BytesWritten != EchoSpan.size())
             {
                 const auto Retirement = co_await CloseAndDrainXhttp(Transport);
-                if (!Retirement) *Request.Succeeded = false;
+                if (!Retirement)
+                    *Request.Succeeded = false;
                 co_return;
             }
             if (Total >= Request.Payload.size())
@@ -386,10 +388,8 @@ namespace
         co_return;
     }
 
-    auto RunWatchdog(
-        Net::any_io_executor Executor,
-        std::chrono::seconds Timeout,
-        const std::shared_ptr<bool> &TimedOut) -> Net::awaitable<void>
+    auto RunWatchdog(Net::any_io_executor Executor, std::chrono::seconds Timeout,
+        const std::shared_ptr<bool>& TimedOut) -> Net::awaitable<void>
     {
         Net::steady_timer Timer(Executor);
         Timer.expires_after(Timeout);
@@ -405,22 +405,19 @@ namespace
 
     auto RunStreamOnePair(StreamOneScenarioRequest Request) -> Net::awaitable<void>
     {
-        auto ClientOperation = Net::co_spawn(
-            Request.Executor, RunHttp2Client(Request.Client), Net::use_awaitable);
-        auto ServerOperation = Net::co_spawn(
-            Request.Executor, RunXhttpServer(Request.Server), Net::use_awaitable);
+        auto ClientOperation =
+            Net::co_spawn(Request.Executor, RunHttp2Client(Request.Client), Net::use_awaitable);
+        auto ServerOperation =
+            Net::co_spawn(Request.Executor, RunXhttpServer(Request.Server), Net::use_awaitable);
         co_await (std::move(ClientOperation) && std::move(ServerOperation));
         co_return;
     }
 
     auto RunStreamOneScenario(StreamOneScenarioRequest Request) -> Net::awaitable<void>
     {
-        auto PairOperation = Net::co_spawn(
-            Request.Executor, RunStreamOnePair(Request), Net::use_awaitable);
-        auto WatchdogOperation = Net::co_spawn(
-            Request.Executor,
-            RunWatchdog(Request.Executor, std::chrono::seconds(5), Request.TimedOut),
-            Net::use_awaitable);
+        auto PairOperation = Net::co_spawn(Request.Executor, RunStreamOnePair(Request), Net::use_awaitable);
+        auto WatchdogOperation = Net::co_spawn(Request.Executor,
+            RunWatchdog(Request.Executor, std::chrono::seconds(5), Request.TimedOut), Net::use_awaitable);
         try
         {
             auto RaceResult = co_await (std::move(PairOperation) || std::move(WatchdogOperation));
@@ -434,12 +431,14 @@ namespace
         if (Request.Client.Raw)
         {
             const auto Retirement = co_await CloseAndDrainXhttp(Request.Client.Raw);
-            if (!Retirement) *Request.Client.Succeeded = false;
+            if (!Retirement)
+                *Request.Client.Succeeded = false;
         }
         if (Request.Server.Raw)
         {
             const auto Retirement = co_await CloseAndDrainXhttp(Request.Server.Raw);
-            if (!Retirement) *Request.Server.Succeeded = false;
+            if (!Retirement)
+                *Request.Server.Succeeded = false;
         }
         co_return;
     }
@@ -447,21 +446,24 @@ namespace
     auto RunSplitClient(FactoryScenarioRequest Request) -> Net::awaitable<void>
     {
         *Request.ClientSucceeded = false;
-        if (Request.Trace) Request.Trace->ClientStage = "connect:start";
-        auto Connected = co_await Xhttp::Connect(Xhttp::ClientConnectRequest{
-            std::move(Request.ClientRaw), Request.ClientContext.get(), Request.Config,
-            "example.com", MakeXhttpFactoryBytes()});
+        if (Request.Trace)
+            Request.Trace->ClientStage = "connect:start";
+        auto Connected = co_await Xhttp::Connect(Xhttp::ClientConnectRequest{std::move(Request.ClientRaw),
+            Request.ClientContext.get(), Request.Config, "example.com", MakeXhttpFactoryBytes()});
         if (!Connected)
         {
-            if (Request.Trace) Request.Trace->ClientStage = "connect:null";
+            if (Request.Trace)
+                Request.Trace->ClientStage = "connect:null";
             co_return;
         }
         auto Transport = std::move(*Connected);
-        if (Request.Trace) Request.Trace->ClientStage = "connect:ok";
+        if (Request.Trace)
+            Request.Trace->ClientStage = "connect:ok";
         const auto PayloadBytes = std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(Request.Payload.data()), Request.Payload.size());
+            reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size());
         std::error_code WriteError;
-        if (Request.Trace) Request.Trace->ClientStage = "write:start";
+        if (Request.Trace)
+            Request.Trace->ClientStage = "write:start";
         const auto Write = co_await Transport->WriteExact(PayloadBytes);
         WriteError = Prism::Fault::ToNative(Write.Failure);
         const auto Written = Write.Bytes;
@@ -472,15 +474,19 @@ namespace
         }
         if (WriteError || Written != PayloadBytes.size())
         {
-            if (Request.Trace) Request.Trace->ClientStage = "write:fail";
+            if (Request.Trace)
+                Request.Trace->ClientStage = "write:fail";
             const auto Retirement = co_await CloseAndDrainXhttp(Transport);
-            if (!Retirement) *Request.ClientSucceeded = false;
+            if (!Retirement)
+                *Request.ClientSucceeded = false;
             co_return;
         }
-        if (Request.Trace) Request.Trace->ClientStage = "write:ok";
+        if (Request.Trace)
+            Request.Trace->ClientStage = "write:ok";
         std::vector<std::byte> Received(Request.Payload.size());
         std::error_code ReadError;
-        if (Request.Trace) Request.Trace->ClientStage = "read:start";
+        if (Request.Trace)
+            Request.Trace->ClientStage = "read:start";
         const auto ReadResult = co_await Transport->ReadExact(Received);
         ReadError = Prism::Fault::ToNative(ReadResult.Failure);
         const auto Read = ReadResult.Bytes;
@@ -489,10 +495,10 @@ namespace
             Request.Trace->ClientBytes = Read;
             Request.Trace->ClientError = ErrorText(ReadError);
             HashBytes(Request.Trace->ClientHash,
-                      std::span<const std::byte>(Received).first((std::min)(Read, Received.size())));
+                std::span<const std::byte>(Received).first((std::min)(Read, Received.size())));
         }
         *Request.ClientSucceeded = !ReadError && Read == Received.size() &&
-                                   std::equal(Received.begin(), Received.end(), PayloadBytes.begin());
+            std::equal(Received.begin(), Received.end(), PayloadBytes.begin());
         const auto Retirement = co_await CloseAndDrainXhttp(Transport);
         *Request.ClientSucceeded = *Request.ClientSucceeded && Retirement.has_value();
         if (Request.Trace)
@@ -506,20 +512,23 @@ namespace
     auto RunSplitServer(FactoryScenarioRequest Request) -> Net::awaitable<void>
     {
         *Request.ServerSucceeded = false;
-        if (Request.Trace) Request.Trace->ServerStage = "accept:start";
-        auto Accepted = co_await Xhttp::Accept(Xhttp::AcceptRequest{
-            std::move(Request.ServerRaw), *Request.ServerContext, Request.Config,
-            MakeXhttpFactoryBytes()});
+        if (Request.Trace)
+            Request.Trace->ServerStage = "accept:start";
+        auto Accepted = co_await Xhttp::Accept(Xhttp::AcceptRequest{std::move(Request.ServerRaw),
+            *Request.ServerContext, Request.Config, MakeXhttpFactoryBytes()});
         if (!Accepted)
         {
-            if (Request.Trace) Request.Trace->ServerStage = "accept:null";
+            if (Request.Trace)
+                Request.Trace->ServerStage = "accept:null";
             co_return;
         }
         auto Transport = std::move(Accepted->Transport);
-        if (Request.Trace) Request.Trace->ServerStage = "accept:ok";
+        if (Request.Trace)
+            Request.Trace->ServerStage = "accept:ok";
         std::vector<std::byte> Received(Request.Payload.size());
         std::error_code ReadError;
-        if (Request.Trace) Request.Trace->ServerStage = "read:start";
+        if (Request.Trace)
+            Request.Trace->ServerStage = "read:start";
         const auto ReadResult = co_await Transport->ReadExact(Received);
         ReadError = Prism::Fault::ToNative(ReadResult.Failure);
         const auto Read = ReadResult.Bytes;
@@ -528,17 +537,20 @@ namespace
             Request.Trace->ServerBytes = Read;
             Request.Trace->ServerError = ErrorText(ReadError);
             HashBytes(Request.Trace->ServerHash,
-                      std::span<const std::byte>(Received).first((std::min)(Read, Received.size())));
+                std::span<const std::byte>(Received).first((std::min)(Read, Received.size())));
         }
         if (ReadError || Read != Received.size())
         {
-            if (Request.Trace) Request.Trace->ServerStage = "read:fail";
+            if (Request.Trace)
+                Request.Trace->ServerStage = "read:fail";
             const auto Retirement = co_await CloseAndDrainXhttp(Transport);
-            if (!Retirement) *Request.ServerSucceeded = false;
+            if (!Retirement)
+                *Request.ServerSucceeded = false;
             co_return;
         }
         std::error_code WriteError;
-        if (Request.Trace) Request.Trace->ServerStage = "write:start";
+        if (Request.Trace)
+            Request.Trace->ServerStage = "write:start";
         const auto Write = co_await Transport->WriteExact(Received);
         WriteError = Prism::Fault::ToNative(Write.Failure);
         const auto Written = Write.Bytes;
@@ -560,22 +572,17 @@ namespace
 
     auto RunSplitPair(FactoryScenarioRequest Request) -> Net::awaitable<void>
     {
-        auto ClientOperation = Net::co_spawn(
-            Request.Executor, RunSplitClient(Request), Net::use_awaitable);
-        auto ServerOperation = Net::co_spawn(
-            Request.Executor, RunSplitServer(Request), Net::use_awaitable);
+        auto ClientOperation = Net::co_spawn(Request.Executor, RunSplitClient(Request), Net::use_awaitable);
+        auto ServerOperation = Net::co_spawn(Request.Executor, RunSplitServer(Request), Net::use_awaitable);
         co_await (std::move(ClientOperation) && std::move(ServerOperation));
         co_return;
     }
 
     auto RunSplitScenario(FactoryScenarioRequest Request) -> Net::awaitable<void>
     {
-        auto PairOperation = Net::co_spawn(
-            Request.Executor, RunSplitPair(Request), Net::use_awaitable);
-        auto WatchdogOperation = Net::co_spawn(
-            Request.Executor,
-            RunWatchdog(Request.Executor, std::chrono::seconds(5), Request.TimedOut),
-            Net::use_awaitable);
+        auto PairOperation = Net::co_spawn(Request.Executor, RunSplitPair(Request), Net::use_awaitable);
+        auto WatchdogOperation = Net::co_spawn(Request.Executor,
+            RunWatchdog(Request.Executor, std::chrono::seconds(5), Request.TimedOut), Net::use_awaitable);
         try
         {
             auto RaceResult = co_await (std::move(PairOperation) || std::move(WatchdogOperation));
@@ -585,32 +592,30 @@ namespace
         {
             *Request.ClientSucceeded = false;
             *Request.ServerSucceeded = false;
-            if (Request.Trace) Request.Trace->Exception = "pair:exception";
+            if (Request.Trace)
+                Request.Trace->Exception = "pair:exception";
         }
         if (Request.ClientRaw)
         {
             const auto Retirement = co_await CloseAndDrainXhttp(Request.ClientRaw);
-            if (!Retirement) *Request.ClientSucceeded = false;
+            if (!Retirement)
+                *Request.ClientSucceeded = false;
         }
         if (Request.ServerRaw)
         {
             const auto Retirement = co_await CloseAndDrainXhttp(Request.ServerRaw);
-            if (!Retirement) *Request.ServerSucceeded = false;
+            if (!Retirement)
+                *Request.ServerSucceeded = false;
         }
         co_return;
     }
 
     template <typename Awaitable>
-    auto RunCoroutine(
-        const std::shared_ptr<Net::io_context> &IoContext,
-        Awaitable Coroutine) -> void
+    auto RunCoroutine(const std::shared_ptr<Net::io_context>& IoContext, Awaitable Coroutine) -> void
     {
         IoContext->restart();
         auto Exception = std::make_shared<std::exception_ptr>();
-        auto Completion = [Exception](std::exception_ptr Error) -> void
-        {
-            *Exception = Error;
-        };
+        auto Completion = [Exception](std::exception_ptr Error) -> void { *Exception = Error; };
         Net::co_spawn(*IoContext, std::move(Coroutine), std::move(Completion));
         IoContext->run();
         if (*Exception)

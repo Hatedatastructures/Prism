@@ -186,21 +186,28 @@ namespace Prism::Runtime
 
     auto SessionControl::CloseOnce() -> std::expected<void, Failure>
     {
-        State_->Sealed.store(true);
-        auto Action = State_->CloseAction.load();
+        State_->CloseScheduled.store(true, std::memory_order_release);
+        return Close(State_);
+    }
+
+    auto SessionControl::Close(const std::shared_ptr<State>& Value)
+        -> std::expected<void, Failure>
+    {
+        Value->Sealed.store(true);
+        auto Action = Value->CloseAction.load();
         if (!Action)
         {
-            MarkBlocked(State_);
+            MarkBlocked(Value);
             return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         }
-        if (auto Bound = State_->Bound.load()) Bound->Tasks->Seal();
+        if (auto Bound = Value->Bound.load()) Bound->Tasks->Seal();
         auto Result = Action->Submit();
-        if (!State_->Closed.exchange(true)) State_->CloseCalls.fetch_add(1);
+        if (!Value->Closed.exchange(true)) Value->CloseCalls.fetch_add(1);
         if (!Result)
         {
-            (void)State_->ControlFailure.TrySet(Result.error());
-            State_->CloseDispatchFailed.store(true);
-            MarkBlocked(State_);
+            (void)Value->ControlFailure.TrySet(Result.error());
+            Value->CloseDispatchFailed.store(true);
+            MarkBlocked(Value);
         }
         return Result;
     }
@@ -400,6 +407,18 @@ namespace Prism::Runtime
             (void)State_->ControlFailure.TrySet(Delivered.error());
             MarkBlocked(State_);
             return Delivered;
+        }
+        if (State_->CloseAction.load(std::memory_order_acquire) &&
+            !State_->CloseScheduled.exchange(true, std::memory_order_acq_rel))
+        {
+            const auto Submitted = State_->CloseAction.load(std::memory_order_acquire)->Submit();
+            if (!Submitted)
+            {
+                State_->CloseScheduled.store(false, std::memory_order_release);
+                (void)State_->ControlFailure.TrySet(Submitted.error());
+                MarkBlocked(State_);
+                return Submitted;
+            }
         }
         return {};
     }

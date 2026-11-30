@@ -6,6 +6,8 @@
 
 #include <Prism/Protocols/Tuic/Codec.hpp>
 
+#include <boost/container/small_vector.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -19,13 +21,15 @@
 namespace Prism::Tuic::Detail
 {
     inline constexpr std::size_t MaxDatagramFrameSize{1200};
+    inline constexpr std::size_t MaxAddressWireSize{1U + 1U + 0xFFU + 2U};
     inline constexpr std::size_t MaxUdpPayloadSize{65507};
+    inline constexpr std::size_t MaxWirePayloadSize{65535};
     inline constexpr std::size_t MaxPendingUdpPackets{64};
     inline constexpr std::size_t MaxPendingUdpBytes{1024U * 1024U};
     inline constexpr std::chrono::seconds UdpFragmentLifetime{3};
     inline constexpr std::size_t PacketHeaderSize{2U + 8U};
 
-    /** @brief 一次 TUIC packet 的分片计划；发送缓冲由调用方复用。 */
+    /** @brief 一次 TUIC packet 的分片计划；发送协程拥有本次地址与 wire 缓冲。 */
     struct DatagramFragmentPlan final
     {
         std::uint8_t FragTotal{1};
@@ -43,23 +47,23 @@ namespace Prism::Tuic::Detail
         bool LimitFrameSize{false};
     };
 
-    /** @brief 按实际地址头长度规划至多 1200 字节的 TUIC QUIC datagram 分片。 */
+    /** @brief 编码一次目标地址，并规划至多 1200 字节的 TUIC QUIC datagram 分片。 */
     template <typename Alloc>
     [[nodiscard]] inline auto BuildDatagramPlan(
         const DatagramBuildRequest &Request,
-        std::vector<std::uint8_t, Alloc> &Scratch)
+        std::vector<std::uint8_t, Alloc> &AddressWire)
         -> std::expected<DatagramFragmentPlan, Error>
     {
         if (Request.PayloadSize > MaxUdpPayloadSize)
         {
             return std::unexpected(Error::BadLength);
         }
-        Scratch.clear();
-        if (!EncodeAddress(Request.Destination, Scratch))
+        AddressWire.clear();
+        if (!EncodeAddress(Request.Destination, AddressWire))
         {
             return std::unexpected(Error::BadAddress);
         }
-        const auto FirstHeaderSize = PacketHeaderSize + Scratch.size();
+        const auto FirstHeaderSize = PacketHeaderSize + AddressWire.size();
         if (!Request.LimitFrameSize)
         {
             return DatagramFragmentPlan{};
@@ -73,7 +77,6 @@ namespace Prism::Tuic::Detail
         {
             return DatagramFragmentPlan{1, FirstPayloadSize, FirstPayloadSize};
         }
-
         const auto FragmentZeroPayloadSize = FirstPayloadSize;
         const auto LaterHeaderSize = PacketHeaderSize + 1U;
         const auto LaterPayloadSize = MaxDatagramFrameSize - LaterHeaderSize;
@@ -116,15 +119,23 @@ namespace Prism::Tuic::Detail
             std::uint64_t LatestSequence{0};
         };
 
+        /** @brief 在按到达顺序存放的载荷中标识一个非空分片。 */
+        struct FragmentSlot final
+        {
+            std::uint16_t Offset{0};
+            std::uint16_t Length{0};
+        };
+
         struct PendingPacket final
         {
             std::uint8_t FragTotal{0};
             std::optional<Address> Destination;
-            std::vector<std::string> Fragments;
-            std::vector<std::uint8_t> Received;
+            boost::container::small_vector<FragmentSlot, 4> Fragments;
+            DatagramPayload Payload;
             std::size_t ReceivedCount{0};
             std::size_t PayloadSize{0};
             std::chrono::steady_clock::time_point LastSeen{};
+            bool Ordered{true};
         };
 
         using PendingMap = std::unordered_map<Key, PendingPacket, KeyHash>;
@@ -136,6 +147,9 @@ namespace Prism::Tuic::Detail
 
     private:
         [[nodiscard]] static auto Validate(const Message &Fragment) noexcept -> Error;
+
+        /** @brief 无任何重组或序号状态时，单片包可直接交付。 */
+        [[nodiscard]] auto CanPassSingle(const Message &Fragment) const noexcept -> bool;
 
         /** @brief 按半序空间展开 ID，容纳回绕及窗口内乱序分片。 */
         [[nodiscard]] auto ExtendPacketId(

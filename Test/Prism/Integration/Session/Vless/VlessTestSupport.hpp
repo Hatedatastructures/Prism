@@ -33,6 +33,7 @@
 #include <Prism/Protocols/Vless/Vless.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Prism/Runtime/Session.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/Transmission.hpp>
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
@@ -170,8 +171,15 @@ namespace Prism::Testing::VlessE2E
         -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
-        co_return co_await Dialer.Connect(
+        auto Dialed = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), Listener.LocalEndpoint().port()});
+        if (!Dialed)
+        {
+            co_return std::unexpected(Dialed.error());
+        }
+        SharedTransmission Connection =
+            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        co_return Connection;
     }
 
     /** @brief 关闭 VLESS client transmission，并保存首个关闭异常。 */
@@ -253,15 +261,21 @@ namespace Prism::Testing::VlessE2E
             if (RejectDial)
             {
                 Options.Services->Dial = [](const Network::Target &)
-                    -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+                    -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                        Fault::Failure>>
                 { co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused}); };
             }
             else
             {
                 const auto ChainValue = Chain;
                 Options.Services->Dial = [ChainValue](const Network::Target &Target)
-                    -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
-                { co_return co_await DialVlessUpstream(ChainValue, Target); };
+                    -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                        Fault::Failure>>
+                {
+                    auto Dialed = co_await DialVlessUpstream(ChainValue, Target);
+                    if (!Dialed) co_return std::unexpected(Dialed.error());
+                    co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+                };
             }
             if (RelayIdleTimeout.count() != 0)
             {

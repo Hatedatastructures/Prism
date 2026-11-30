@@ -20,6 +20,30 @@
 #include <utility>
 #include <variant>
 
+namespace
+{
+    template<class Queue, class Handler>
+    auto DrainBounded(Queue& Source, const std::size_t Limit, Handler HandlerValue) noexcept -> void
+    {
+        Prism::Foundation::TrafficEvent Event;
+        for (std::size_t Count = 0; Count < Limit && Source.pop(Event); ++Count)
+            HandlerValue(Event);
+    }
+
+    [[nodiscard]] auto ReserveLane(std::atomic<std::size_t>& Outstanding,
+        const std::size_t Capacity) noexcept -> bool
+    {
+        auto Current = Outstanding.load(std::memory_order_relaxed);
+        while (Current < Capacity)
+        {
+            if (Outstanding.compare_exchange_weak(Current, Current + 1U,
+                    std::memory_order_acq_rel, std::memory_order_relaxed))
+                return true;
+        }
+        return false;
+    }
+} // namespace
+
 namespace Prism::Runtime::Detail
 {
     auto HistoryCollector::Configure(Prism::Statistics::HistoryCatalog Catalog) -> void
@@ -302,7 +326,7 @@ namespace Prism::Runtime
           Generation_(Configuration.Generation),
           Publication_(std::move(Configuration.Publication)),
           RecognitionLatency_(Publication_),
-          ControlReclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(
+          ControlReclaimer_(Prism::Executor::ExecutorReclaimer::Create(
               std::move(ControlExecutor))),
           Counters_(Prism::Statistics::SparseCounters::Options{Configuration.MaxCounterEntries})
     {
@@ -327,10 +351,29 @@ namespace Prism::Runtime
             ? Publication_->Contains(Event.Generation)
             : Event.Generation == Generation_;
         const auto WorkerOwnedStage = Event.Kind == Prism::Foundation::TrafficEventKind::NetworkLatency;
-        if (Sealed_.load(std::memory_order_acquire) || (!GenerationRetained && !WorkerOwnedStage) ||
-            !Queue.Events.bounded_push(Event))
+        if (Sealed_.load(std::memory_order_acquire) || (!GenerationRetained && !WorkerOwnedStage))
         {
             Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
+            RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
+            return;
+        }
+        const auto Terminal = Event.Kind == Prism::Foundation::TrafficEventKind::Completed;
+        auto& Outstanding = Terminal ? Queue.TerminalOutstanding : Queue.EventOutstanding;
+        const auto Capacity = Terminal ? WorkerQueue::TerminalCapacity : WorkerQueue::EventCapacity;
+        if (!ReserveLane(Outstanding, Capacity))
+        {
+            Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
+            if (Terminal)
+                Queue.TerminalDropped.fetch_add(1U, std::memory_order_relaxed);
+            RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
+            return;
+        }
+        if (!Queue.Events.bounded_push(Event))
+        {
+            Outstanding.fetch_sub(1U, std::memory_order_acq_rel);
+            Queue.Dropped.fetch_add(1U, std::memory_order_relaxed);
+            if (Terminal)
+                Queue.TerminalDropped.fetch_add(1U, std::memory_order_relaxed);
             RecordRecognitionLatencyQueueDrop(IsRecognitionLatency);
             return;
         }
@@ -390,16 +433,20 @@ namespace Prism::Runtime
     {
         for (const auto& Queue : Queues_)
         {
-            Prism::Foundation::TrafficEvent Event;
-            for (std::size_t Count = 0; Count < 1024U && Queue->Events.pop(Event); ++Count)
+            const auto Handle = [this, &Queue](const Prism::Foundation::TrafficEvent& Event)
             {
+                auto& Outstanding = Event.Kind == Prism::Foundation::TrafficEventKind::Completed
+                    ? Queue->TerminalOutstanding : Queue->EventOutstanding;
+                Outstanding.fetch_sub(1U, std::memory_order_acq_rel);
                 if (!Accumulate(Event))
                 {
                     Queue->AggregationFailures.fetch_add(1U, std::memory_order_relaxed);
                     RecordRecognitionLatencyAggregationFailure(Event);
                 }
                 ConsumedObservations_.fetch_add(1U, std::memory_order_relaxed);
-            }
+            };
+            DrainBounded(Queue->Events, WorkerQueue::EventCapacity + WorkerQueue::TerminalCapacity,
+                Handle);
         }
     }
 
@@ -449,6 +496,14 @@ namespace Prism::Runtime
         auto Result = UnassignedDrops_.load(std::memory_order_relaxed);
         for (const auto& Queue : Queues_)
             Result += Queue->Dropped.load(std::memory_order_relaxed);
+        return Result;
+    }
+
+    auto TrafficCounter::TerminalDropped() const noexcept -> std::uint64_t
+    {
+        std::uint64_t Result = 0;
+        for (const auto& Queue : Queues_)
+            Result += Queue->TerminalDropped.load(std::memory_order_relaxed);
         return Result;
     }
 
@@ -575,9 +630,12 @@ namespace Prism::Runtime
         for (std::size_t Index = 0; Index < Queues_.size(); ++Index)
         {
             const auto& Queue = Queues_[Index];
-            Prism::Foundation::TrafficEvent Event;
-            for (std::size_t Count = 0; Count < 1024U && Queue->Events.pop(Event); ++Count)
+            const auto Handle = [this, &Queue, Scope, Worker, Index, &ScopeComplete](
+                                    const Prism::Foundation::TrafficEvent& Event)
             {
+                auto& Outstanding = Event.Kind == Prism::Foundation::TrafficEventKind::Completed
+                    ? Queue->TerminalOutstanding : Queue->EventOutstanding;
+                Outstanding.fetch_sub(1U, std::memory_order_acq_rel);
                 if (!Accumulate(Event))
                 {
                     Queue->AggregationFailures.fetch_add(1U, std::memory_order_relaxed);
@@ -587,7 +645,9 @@ namespace Prism::Runtime
                         ScopeComplete = false;
                 }
                 ConsumedObservations_.fetch_add(1U, std::memory_order_relaxed);
-            }
+            };
+            DrainBounded(Queue->Events, WorkerQueue::EventCapacity + WorkerQueue::TerminalCapacity,
+                Handle);
         }
         return ScopeComplete;
     }

@@ -282,8 +282,12 @@ namespace
         BenchOptions ThroughputOptions;
         ThroughputOptions.Total = ThroughputTotal;
         ThroughputOptions.Block = 64 * 1024;
-        *Request.ThroughputReport = co_await Prism::BenchThroughputTx(
+        const auto ThroughputBench = co_await Prism::BenchPrismThroughput(
             *ThroughputClient, *ThroughputClient, ThroughputOptions);
+        *Request.ThroughputReport = ThroughputBench.Report;
+        EXPECT_TRUE(ThroughputBench.Failure.Succeeded());
+        EXPECT_EQ(ThroughputBench.BytesWritten, ThroughputOptions.Total);
+        EXPECT_EQ(ThroughputBench.BytesRead, ThroughputOptions.Total);
         EXPECT_EQ(Request.ThroughputReport->Bytes, ThroughputOptions.Total);
         const auto ThroughputClose = ThroughputClient->Close();
         EXPECT_TRUE(ThroughputClose);
@@ -318,8 +322,12 @@ namespace
         BenchOptions LatencyOptions;
         LatencyOptions.Total = LatencyTotal;
         LatencyOptions.Block = 4 * 1024;
-        *Request.LatencyReport = co_await Prism::BenchThroughputTx(
+        const auto LatencyBench = co_await Prism::BenchPrismThroughput(
             *LatencyClient, *LatencyClient, LatencyOptions);
+        *Request.LatencyReport = LatencyBench.Report;
+        EXPECT_TRUE(LatencyBench.Failure.Succeeded());
+        EXPECT_EQ(LatencyBench.BytesWritten, LatencyOptions.Total);
+        EXPECT_EQ(LatencyBench.BytesRead, LatencyOptions.Total);
         EXPECT_EQ(Request.LatencyReport->Bytes, LatencyOptions.Total);
         const auto LatencyClose = LatencyClient->Close();
         EXPECT_TRUE(LatencyClose);

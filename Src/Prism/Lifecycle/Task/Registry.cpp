@@ -38,12 +38,16 @@ namespace Prism::Lifecycle
     auto TaskRegistry::CancelOnExecutor(const std::shared_ptr<State>& Value) -> void
     {
         (void)Value->Domain->Cancel();
-        for (const auto &Entry : Value->Pool->Segments)
+        if (Value->Barrier.IsSealed() && Value->Barrier.Active() == 0U)
+            return;
+        for (const auto& Entry : Value->Pool->Segments)
         {
-            const auto *Segment = Entry.load(std::memory_order_acquire);
-            if (!Segment) continue;
-            for (const auto &Slot : Segment->Slots)
-                if (Slot.Scope.load() == Value.get()) Detail::RequestTaskCancel(Value, Slot.Task);
+            const auto* Segment = Entry.load(std::memory_order_acquire);
+            if (!Segment)
+                continue;
+            for (const auto& Slot : Segment->Slots)
+                if (Slot.Scope.load() == Value.get())
+                    Detail::RequestTaskCancel(Value, Slot.Task);
         }
     }
 
@@ -192,16 +196,23 @@ namespace Prism::Lifecycle
     }
 
     TaskRegistry::TaskRegistry(Net::any_io_executor Executor, FailureHandler Failure)
-        : State_(std::make_shared<State>(std::move(Executor), std::move(Failure))) {}
+        : State_(std::make_shared<State>(std::move(Executor), std::move(Failure)))
+    {
+    }
 
     TaskRegistry::TaskRegistry(std::shared_ptr<State> Parent, FailureHandler Failure)
-        : State_(std::make_shared<State>(Parent->Executor, std::move(Failure), Parent)) {}
+        : State_(std::make_shared<State>(Parent->Executor, std::move(Failure), Parent))
+    {
+    }
 
     TaskRegistry::~TaskRegistry()
     {
+        const bool SealedBeforeDestruction = State_->Barrier.IsSealed();
         Seal();
         State_->CancelRequested.store(true, std::memory_order_release);
         State_->TearingDown.store(true, std::memory_order_release);
+        if (SealedBeforeDestruction && State_->IsRetired())
+            return;
         State_->RetainClosing();
         const auto Self = State_;
         if (!State_->Reclaimer->Post(Detail::TaskRegistryRetirementCommand(Self)))

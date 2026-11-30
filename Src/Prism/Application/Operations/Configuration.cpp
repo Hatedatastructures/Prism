@@ -107,7 +107,8 @@ namespace Prism::Application::OperationsConfiguration
                 const auto &Quic = *Protocol.Quic;
                 Item.Quic = QuicReference{
                     Quic.Alpn, Quic.ServerName, Quic.CredentialSecretRef,
-                    Quic.MaxStreams, Quic.MaxDatagrams};
+                    Quic.MaxStreams, Quic.MaxDatagrams,
+                    Quic.HandshakeTimeoutMs, Quic.IdleTimeoutMs};
             }
             Result.Protocols.push_back(std::move(Item));
         }

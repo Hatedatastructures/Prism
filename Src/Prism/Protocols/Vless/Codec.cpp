@@ -177,6 +177,28 @@ namespace Prism::Vless
         return Output;
     }
 
+    [[nodiscard]] auto NextRequestBoundary(const std::span<const std::uint8_t> Data) noexcept -> std::size_t
+    {
+        if (Data.size() < 18U) return 18U;
+        if (Data[0] != ProtocolVersion) return 0U;
+        const auto CommandOffset = 18U + static_cast<std::size_t>(Data[17]);
+        if (Data.size() <= CommandOffset) return CommandOffset + 1U;
+        const auto Cmd = static_cast<Command>(Data[CommandOffset]);
+        if (Cmd == Command::Mux || (Cmd != Command::Tcp && Cmd != Command::Udp)) return 0U;
+        const auto AddressOffset = CommandOffset + 4U;
+        if (Data.size() < AddressOffset) return AddressOffset;
+        const auto Type = static_cast<AddressType>(Data[CommandOffset + 3U]);
+        std::size_t Required = 0U;
+        if (Type == AddressType::Ipv4) Required = AddressOffset + 4U;
+        else if (Type == AddressType::Ipv6) Required = AddressOffset + 16U;
+        else if (Type == AddressType::Domain)
+        {
+            if (Data.size() <= AddressOffset) return AddressOffset + 1U;
+            Required = AddressOffset + 1U + static_cast<std::size_t>(Data[AddressOffset]);
+        }
+        return Required > Data.size() ? Required : 0U;
+    }
+
     [[nodiscard]] auto ParseRequest(std::span<const std::uint8_t> Data, RequestHeader& Output,
         std::size_t& Consumed) -> Error
     {

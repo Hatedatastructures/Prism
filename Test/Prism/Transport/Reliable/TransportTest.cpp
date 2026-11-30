@@ -3,10 +3,18 @@
  * @brief 按功能拆分的 GoogleTest 行为契约。
  */
 
+#include <Prism/Transport/RelaySession.hpp>
+
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/strand.hpp>
+
+#include <chrono>
+#include <exception>
+#include <variant>
+
 #include "../Core/DecoratorSupport.hpp"
 #include "../Core/Resources.hpp"
-
-#include <boost/asio/experimental/channel.hpp>
 
 namespace
 {
@@ -19,8 +27,7 @@ namespace
         std::shared_ptr<AcceptCompletion> Done;
     };
 
-    auto StartTcpAccept(Net::ip::tcp::acceptor &Acceptor)
-        -> std::shared_ptr<TcpAcceptState>
+    auto StartTcpAccept(Net::ip::tcp::acceptor& Acceptor) -> std::shared_ptr<TcpAcceptState>
     {
         const auto State = std::make_shared<TcpAcceptState>();
         State->Done = std::make_shared<AcceptCompletion>(Acceptor.get_executor(), 1);
@@ -39,19 +46,18 @@ namespace
         return State;
     }
 
-    auto WaitTcpAccept(const std::shared_ptr<TcpAcceptState> &State) -> Net::awaitable<bool>
+    auto WaitTcpAccept(const std::shared_ptr<TcpAcceptState>& State) -> Net::awaitable<bool>
     {
         co_await State->Done->async_receive(Net::use_awaitable);
         EXPECT_FALSE(State->Failure);
         co_return !State->Failure && State->Server != nullptr;
     }
 
-    auto RunReliableLoopbackReadWrite(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReliableLoopbackReadWrite(Net::io_context& IoContext) -> Net::awaitable<void>
     {
         Net::ip::tcp::acceptor Acceptor(IoContext, {Net::ip::tcp::v4(), 0});
         const auto Endpoint = Acceptor.local_endpoint();
-        const auto ConnectEndpoint = Net::ip::tcp::endpoint(
-            Net::ip::address_v4::loopback(), Endpoint.port());
+        const auto ConnectEndpoint = Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Endpoint.port());
         auto TransportOwner46 = std::make_shared<Prism::Transport::Reliable>(IoContext.get_executor());
         auto& Client = *TransportOwner46;
         boost::system::error_code OpenError;
@@ -64,7 +70,7 @@ namespace
             co_return;
         }
         const auto Accept = StartTcpAccept(Acceptor);
-        auto &Server = Accept->Server;
+        auto& Server = Accept->Server;
         co_await Client.NativeSocket().async_connect(ConnectEndpoint, Net::use_awaitable);
         if (!co_await WaitTcpAccept(Accept))
         {
@@ -81,26 +87,23 @@ namespace
         const auto ReadCount = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await Server->ReadSome(std::span<std::byte>(Buffer)));
         EXPECT_EQ(ReadCount, 5u);
         EXPECT_TRUE(ErrorCode.Succeeded());
-        EXPECT_EQ(Prism::AsStrView(
-                      Prism::AsU8(std::span<std::byte>(Buffer).first(5))), "hello");
+        EXPECT_EQ(Prism::AsStrView(Prism::AsU8(std::span<std::byte>(Buffer).first(5))), "hello");
         const auto ReverseWritten = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await Server->WriteExact(SvBytes("xyz")));
         EXPECT_EQ(ReverseWritten, 3u);
         const auto ReverseRead = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await Client.ReadSome(std::span<std::byte>(Buffer)));
         EXPECT_EQ(ReverseRead, 3u);
-        EXPECT_EQ(Prism::AsStrView(
-                      Prism::AsU8(std::span<std::byte>(Buffer).first(3))), "xyz");
+        EXPECT_EQ(Prism::AsStrView(Prism::AsU8(std::span<std::byte>(Buffer).first(3))), "xyz");
         const auto ClientReceipt = co_await Prism::Testing::CloseFixture(TransportOwner46);
         const auto ServerReceipt = co_await Prism::Testing::CloseFixture(Server);
         Prism::Testing::ExpectFixtureCloseReceipt(ClientReceipt);
         Prism::Testing::ExpectFixtureCloseReceipt(ServerReceipt);
     }
 
-    auto RunReliableReadEof(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReliableReadEof(Net::io_context& IoContext) -> Net::awaitable<void>
     {
         Net::ip::tcp::acceptor Acceptor(IoContext, {Net::ip::tcp::v4(), 0});
         const auto Endpoint = Acceptor.local_endpoint();
-        const auto ConnectEndpoint = Net::ip::tcp::endpoint(
-            Net::ip::address_v4::loopback(), Endpoint.port());
+        const auto ConnectEndpoint = Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Endpoint.port());
         auto TransportOwner45 = std::make_shared<Prism::Transport::Reliable>(IoContext.get_executor());
         auto& Client = *TransportOwner45;
         boost::system::error_code OpenError;
@@ -113,7 +116,7 @@ namespace
             co_return;
         }
         const auto Accept = StartTcpAccept(Acceptor);
-        auto &Server = Accept->Server;
+        auto& Server = Accept->Server;
         co_await Client.NativeSocket().async_connect(ConnectEndpoint, Net::use_awaitable);
         if (!co_await WaitTcpAccept(Accept))
         {
@@ -135,12 +138,11 @@ namespace
         Prism::Testing::ExpectFixtureCloseReceipt(ServerReceipt);
     }
 
-    auto RunReliableBrokenPipe(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReliableBrokenPipe(Net::io_context& IoContext) -> Net::awaitable<void>
     {
         Net::ip::tcp::acceptor Acceptor(IoContext, {Net::ip::tcp::v4(), 0});
         const auto Endpoint = Acceptor.local_endpoint();
-        const auto ConnectEndpoint = Net::ip::tcp::endpoint(
-            Net::ip::address_v4::loopback(), Endpoint.port());
+        const auto ConnectEndpoint = Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Endpoint.port());
         auto TransportOwner44 = std::make_shared<Prism::Transport::Reliable>(IoContext.get_executor());
         auto& Client = *TransportOwner44;
         boost::system::error_code OpenError;
@@ -153,7 +155,7 @@ namespace
             co_return;
         }
         const auto Accept = StartTcpAccept(Acceptor);
-        auto &Server = Accept->Server;
+        auto& Server = Accept->Server;
         co_await Client.NativeSocket().async_connect(ConnectEndpoint, Net::use_awaitable);
         if (!co_await WaitTcpAccept(Accept))
         {
@@ -186,104 +188,318 @@ namespace
         const auto ClientReceipt = co_await Prism::Testing::CloseFixture(TransportOwner44);
         Prism::Testing::ExpectFixtureCloseReceipt(ClientReceipt);
     }
+
+    struct ReliableLoopbackPair final
+    {
+        std::shared_ptr<Prism::Transport::Reliable> First;
+        std::shared_ptr<Prism::Transport::Reliable> Second;
+    };
+
+    [[nodiscard]] auto MakeReliableLoopbackPair(Net::any_io_executor Executor) -> ReliableLoopbackPair
+    {
+        Net::ip::tcp::acceptor Acceptor(Executor, {Net::ip::tcp::v4(), 0});
+        const auto Endpoint =
+            Net::ip::tcp::endpoint(Net::ip::address_v4::loopback(), Acceptor.local_endpoint().port());
+        Net::ip::tcp::socket Peer(Executor);
+        boost::system::error_code Error;
+        Peer.connect(Endpoint, Error);
+        if (Error)
+            throw boost::system::system_error(Error);
+        auto Accepted = Acceptor.accept(Error);
+        if (Error)
+            throw boost::system::system_error(Error);
+        return {std::make_shared<Prism::Transport::Reliable>(std::move(Accepted)),
+            std::make_shared<Prism::Transport::Reliable>(std::move(Peer))};
+    }
+
+    auto CloseReliableLoopbackPair(ReliableLoopbackPair Pair) -> Net::awaitable<void>
+    {
+        const auto First = co_await Prism::Testing::CloseFixture(Pair.First);
+        const auto Second = co_await Prism::Testing::CloseFixture(Pair.Second);
+        Prism::Testing::ExpectFixtureCloseReceipt(First);
+        Prism::Testing::ExpectFixtureCloseReceipt(Second);
+    }
+
+    auto RunReliableImmediateWriteRemainsAsynchronous(Net::strand<Net::any_io_executor> Strand)
+        -> Net::awaitable<void>
+    {
+        auto Pair = MakeReliableLoopbackPair(Strand);
+        auto Done = std::make_shared<AcceptCompletion>(Strand, 1);
+        const std::array<std::byte, 8> Payload{};
+        bool InitiationReturned{false};
+        bool Completed{false};
+        Prism::IoResult WriteResult;
+
+        Pair.First->WriteSome(Payload,
+            [&, Done](Prism::IoResult Result)
+            {
+                EXPECT_TRUE(InitiationReturned);
+                WriteResult = Result;
+                Completed = true;
+                (void)Done->try_send(boost::system::error_code{});
+            });
+        EXPECT_FALSE(Completed);
+        InitiationReturned = true;
+
+        co_await Done->async_receive(Net::use_awaitable);
+        EXPECT_TRUE(Completed);
+        EXPECT_TRUE(WriteResult.Failure.Succeeded());
+        EXPECT_EQ(WriteResult.Bytes, Payload.size());
+
+        std::array<std::byte, 8> Received{};
+        const auto Read = co_await Pair.Second->ReadExact(Received);
+        EXPECT_TRUE(Read.Failure.Succeeded());
+        EXPECT_EQ(Read.Bytes, Payload.size());
+        EXPECT_EQ(Received, Payload);
+        co_await CloseReliableLoopbackPair(Pair);
+    }
+
+    auto RunReliableImmediateReadRemainsAsynchronous(Net::strand<Net::any_io_executor> Strand)
+        -> Net::awaitable<void>
+    {
+        auto Pair = MakeReliableLoopbackPair(Strand);
+        const std::array<std::byte, 8> Payload{std::byte{0x10}, std::byte{0x11}, std::byte{0x12},
+            std::byte{0x13}, std::byte{0x14}, std::byte{0x15}, std::byte{0x16}, std::byte{0x17}};
+        const auto Written = co_await Pair.Second->WriteExact(Payload);
+        EXPECT_TRUE(Written.Failure.Succeeded());
+        EXPECT_EQ(Written.Bytes, Payload.size());
+
+        auto Done = std::make_shared<AcceptCompletion>(Strand, 1);
+        std::array<std::byte, 8> Received{};
+        bool InitiationReturned{false};
+        bool Completed{false};
+        Prism::IoResult ReadResult;
+        Pair.First->ReadSome(Received,
+            [&, Done](Prism::IoResult Result)
+            {
+                EXPECT_TRUE(InitiationReturned);
+                ReadResult = Result;
+                Completed = true;
+                (void)Done->try_send(boost::system::error_code{});
+            });
+        EXPECT_FALSE(Completed);
+        InitiationReturned = true;
+
+        co_await Done->async_receive(Net::use_awaitable);
+        EXPECT_TRUE(Completed);
+        EXPECT_TRUE(ReadResult.Failure.Succeeded());
+        EXPECT_EQ(ReadResult.Bytes, Payload.size());
+        EXPECT_EQ(Received, Payload);
+        co_await CloseReliableLoopbackPair(Pair);
+    }
+
+    template <typename A>
+    auto RunCoroOnStrand(Net::io_context& IoContext, Net::strand<Net::any_io_executor> Strand, A Coro) -> void
+    {
+        IoContext.restart();
+        std::exception_ptr Failure;
+        Net::co_spawn(Strand, std::move(Coro),
+            [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
+        IoContext.run();
+        if (Failure)
+            std::rethrow_exception(Failure);
+    }
+
+    auto RunReliableDirectOperationRejectsRelayOpen(Net::strand<Net::any_io_executor> Strand)
+        -> Net::awaitable<void>
+    {
+        auto Pair = MakeReliableLoopbackPair(Strand);
+        auto Operation = Pair.First->AcquireDirectOperation();
+        EXPECT_TRUE(Operation);
+        if (!Operation)
+        {
+            co_await CloseReliableLoopbackPair(Pair);
+            co_return;
+        }
+
+        std::exception_ptr Failure;
+        try
+        {
+            Net::steady_timer Guard(Strand);
+            Guard.expires_after(std::chrono::seconds(2));
+            auto Race = co_await Net::experimental::awaitable_operators::operator||(
+                Prism::Transport::RelaySession::Open(Pair.First, Strand),
+                Guard.async_wait(Net::use_awaitable));
+            Guard.cancel();
+            EXPECT_EQ(Race.index(), 0U) << "RelaySession::Open did not reject an active direct token";
+            if (Race.index() == 0U)
+            {
+                auto Session = std::move(std::get<0>(Race));
+                EXPECT_FALSE(Session) << "RelaySession::Open accepted a direct token";
+                EXPECT_TRUE(Pair.First->IsOpen());
+                if (Session)
+                {
+                    (void)Session->Finish();
+                    Session.reset();
+                }
+                Operation.reset();
+                auto Reopened = co_await Prism::Transport::RelaySession::Open(Pair.First, Strand);
+                EXPECT_TRUE(Reopened) << "RelaySession::Open failed after direct token release";
+                if (Reopened)
+                {
+                    EXPECT_TRUE(Reopened->Finish());
+                    Reopened.reset();
+                }
+            }
+        }
+        catch (...)
+        {
+            Failure = std::current_exception();
+        }
+        Operation.reset();
+        (void)Pair.First->Close();
+        (void)co_await Pair.First->Activity()->Drain();
+        co_await CloseReliableLoopbackPair(Pair);
+        if (Failure)
+            std::rethrow_exception(Failure);
+    }
+
+    auto RunReliableDirectOperationBlocksColdSocketTransfer(Net::strand<Net::any_io_executor> Strand)
+        -> Net::awaitable<void>
+    {
+        auto Pair = MakeReliableLoopbackPair(Strand);
+        auto Operation = Pair.First->AcquireDirectOperation();
+        EXPECT_TRUE(Operation);
+        if (!Operation)
+        {
+            co_await CloseReliableLoopbackPair(Pair);
+            co_return;
+        }
+
+        auto Transferred = Pair.First->ReleaseSocket();
+        EXPECT_FALSE(Transferred.has_value())
+            << "ReleaseSocket transferred the leaf during a direct operation";
+        if (Transferred)
+        {
+            boost::system::error_code Error;
+            Transferred->close(Error);
+        }
+        Operation.reset();
+        co_await CloseReliableLoopbackPair(Pair);
+    }
 } // namespace
 
 TEST(Reliable, LoopbackReadWriteFull)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, RunReliableLoopbackReadWrite(Ioc));
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunReliableLoopbackReadWrite(Ioc));
+}
 
 TEST(Reliable, ReadEofOnShutdown)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, RunReliableReadEof(Ioc));
-    }
-
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunReliableReadEof(Ioc));
+}
 
 TEST(Reliable, BrokenPipeOnPeerClose)
-    {
-        Net::io_context Ioc;
-        RunCoro(Ioc, RunReliableBrokenPipe(Ioc));
-    }
+{
+    Net::io_context Ioc;
+    RunCoro(Ioc, RunReliableBrokenPipe(Ioc));
+}
 
+TEST(Reliable, DirectOperationRejectsRelayOpen)
+{
+    Net::io_context Ioc;
+    const Net::strand<Net::any_io_executor> Strand(Ioc.get_executor());
+    RunCoroOnStrand(Ioc, Strand, RunReliableDirectOperationRejectsRelayOpen(Strand));
+}
+
+TEST(Reliable, DirectOperationBlocksColdSocketTransfer)
+{
+    Net::io_context Ioc;
+    const Net::strand<Net::any_io_executor> Strand(Ioc.get_executor());
+    RunCoroOnStrand(Ioc, Strand, RunReliableDirectOperationBlocksColdSocketTransfer(Strand));
+}
+
+TEST(Reliable, ImmediateWriteRemainsAsynchronous)
+{
+    Net::io_context Ioc;
+    const Net::strand<Net::any_io_executor> Strand(Ioc.get_executor());
+    RunCoroOnStrand(Ioc, Strand, RunReliableImmediateWriteRemainsAsynchronous(Strand));
+}
+
+TEST(Reliable, ImmediateReadRemainsAsynchronous)
+{
+    Net::io_context Ioc;
+    const Net::strand<Net::any_io_executor> Strand(Ioc.get_executor());
+    RunCoroOnStrand(Ioc, Strand, RunReliableImmediateReadRemainsAsynchronous(Strand));
+}
 
 TEST(Reliable, ErrorInterruptReturnsPartial)
-    {
-        // 组合操作：先读 3 字节，再遇错误 → 返回已读字节
-        Net::io_context Loop;
-        auto Mock = std::make_shared<ProgrammableMock>(Loop.get_executor());
-        Mock->ReadFirstN_ = 3;
-        Mock->ReadEc_ = std::make_error_code(std::errc::io_error);
+{
+    // 组合操作：先读 3 字节，再遇错误 → 返回已读字节
+    Net::io_context Loop;
+    auto Mock = std::make_shared<ProgrammableMock>(Loop.get_executor());
+    Mock->ReadFirstN_ = 3;
+    Mock->ReadEc_ = std::make_error_code(std::errc::io_error);
 
-        Prism::Fault::Failure OperationFailure;
-        std::size_t ReceivedCount = 0;
-        Net::co_spawn(
-            Loop,
-                 [&]() -> Net::awaitable<void>
-            {
-                std::array<std::byte, 8> IoBuffer{};
-                ReceivedCount = ([&](Prism::IoResult Result) { OperationFailure = Result.Failure; return Result.Bytes; })(co_await Mock->ReadExact(std::span<std::byte>(IoBuffer)));
-            },
-            Net::detached);
-        Loop.run();
-        EXPECT_EQ(ReceivedCount, 3u);
-        EXPECT_TRUE(OperationFailure.Failed());
-        Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, Mock));
-    }
+    Prism::Fault::Failure OperationFailure;
+    std::size_t ReceivedCount = 0;
+    Net::co_spawn(
+        Loop,
+        [&]() -> Net::awaitable<void>
+        {
+            std::array<std::byte, 8> IoBuffer{};
+            ReceivedCount = ([&](Prism::IoResult Result) { OperationFailure = Result.Failure; return Result.Bytes; })(co_await Mock->ReadExact(std::span<std::byte>(IoBuffer)));
+        },
+        Net::detached);
+    Loop.run();
+    EXPECT_EQ(ReceivedCount, 3u);
+    EXPECT_TRUE(OperationFailure.Failed());
+    Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, Mock));
+}
 
 TEST(Reliable, WriteZeroMeansBrokenPipe)
-    {
-        // 完整写收到零进度成功时明确返回 WouldBlock，不能猜测原生 broken_pipe。
-        Net::io_context Loop;
-        auto Mock = std::make_shared<ProgrammableMock>(Loop.get_executor());
-        Mock->WriteN_ = 0;
+{
+    // 完整写收到零进度成功时明确返回 WouldBlock，不能猜测原生 broken_pipe。
+    Net::io_context Loop;
+    auto Mock = std::make_shared<ProgrammableMock>(Loop.get_executor());
+    Mock->WriteN_ = 0;
 
-        Prism::Fault::Failure OperationFailure;
-        std::size_t ReceivedCount = 0;
-        Net::co_spawn(
-            Loop,
-                 [&]() -> Net::awaitable<void>
-            {
-                std::array<std::byte, 8> IoBuffer{};
-                ReceivedCount = ([&](Prism::IoResult Result) { OperationFailure = Result.Failure; return Result.Bytes; })(co_await Mock->WriteExact(std::span<const std::byte>(IoBuffer)));
-            },
-            Net::detached);
-        Loop.run();
-        EXPECT_EQ(ReceivedCount, 0u);
-        ASSERT_TRUE(OperationFailure.Failed());
-        EXPECT_EQ(OperationFailure.Code, Prism::Fault::Code::WouldBlock);
-        Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, Mock));
-    }
+    Prism::Fault::Failure OperationFailure;
+    std::size_t ReceivedCount = 0;
+    Net::co_spawn(
+        Loop,
+        [&]() -> Net::awaitable<void>
+        {
+            std::array<std::byte, 8> IoBuffer{};
+            ReceivedCount = ([&](Prism::IoResult Result) { OperationFailure = Result.Failure; return Result.Bytes; })(co_await Mock->WriteExact(std::span<const std::byte>(IoBuffer)));
+        },
+        Net::detached);
+    Loop.run();
+    EXPECT_EQ(ReceivedCount, 0u);
+    ASSERT_TRUE(OperationFailure.Failed());
+    EXPECT_EQ(OperationFailure.Code, Prism::Fault::Code::WouldBlock);
+    Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, Mock));
+}
 
 TEST(Reliable, AccessorsAndRelease)
-    {
-        Net::io_context Loop;
-        auto TransportOwner43 = std::make_shared<Prism::Transport::Reliable>(Loop.get_executor());
-        auto& TransportObject = *TransportOwner43;
+{
+    Net::io_context Loop;
+    auto TransportOwner43 = std::make_shared<Prism::Transport::Reliable>(Loop.get_executor());
+    auto& TransportObject = *TransportOwner43;
 
-        EXPECT_EQ(TransportObject.TransportType(), Prism::Transmission::Type::Tcp);
-        EXPECT_EQ(TransportObject.NextLayer(), nullptr);
-        EXPECT_EQ(TransportObject.lowest_layer<Prism::Transport::Reliable>(), &TransportObject);
-        EXPECT_NO_THROW((void)TransportObject.Executor());
+    EXPECT_EQ(TransportObject.TransportType(), Prism::Transmission::Type::Tcp);
+    EXPECT_EQ(TransportObject.NextLayer(), nullptr);
+    EXPECT_EQ(TransportObject.lowest_layer<Prism::Transport::Reliable>(), &TransportObject);
+    EXPECT_NO_THROW((void)TransportObject.Executor());
 
-        // 构造后 socket 未打开：Release 返回未打开的 socket
-        auto Sock = TransportObject.ReleaseSocket();
-        ASSERT_TRUE(Sock.has_value());
-        EXPECT_FALSE(Sock->is_open());
-        // 二次 Release：无 socket → nullopt
-        EXPECT_FALSE(TransportObject.ReleaseSocket().has_value());
+    // 构造后 socket 未打开：Release 返回未打开的 socket
+    auto Sock = TransportObject.ReleaseSocket();
+    ASSERT_TRUE(Sock.has_value());
+    EXPECT_FALSE(Sock->is_open());
+    // 二次 Release：无 socket → nullopt
+    EXPECT_FALSE(TransportObject.ReleaseSocket().has_value());
 
-        auto TransportOwner42 = std::make_shared<Prism::Transport::Reliable>(Loop.get_executor());
-        auto& SecondTransport = *TransportOwner42;
-        Prism::Transmission::ControlResult CloseResult;
-        EXPECT_NO_THROW(CloseResult = SecondTransport.Close());
-        EXPECT_TRUE(CloseResult.has_value());
-        Prism::Transmission::ControlResult CancelResult;
-        EXPECT_NO_THROW(CancelResult = SecondTransport.Cancel());
-        EXPECT_TRUE(CancelResult.has_value());
-        Loop.run();
-        EXPECT_TRUE(Prism::Testing::DriveDrain(Loop, TransportOwner42).has_value());
-        Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, TransportOwner43));
-    }
+    auto TransportOwner42 = std::make_shared<Prism::Transport::Reliable>(Loop.get_executor());
+    auto& SecondTransport = *TransportOwner42;
+    Prism::Transmission::ControlResult CloseResult;
+    EXPECT_NO_THROW(CloseResult = SecondTransport.Close());
+    EXPECT_TRUE(CloseResult.has_value());
+    Prism::Transmission::ControlResult CancelResult;
+    EXPECT_NO_THROW(CancelResult = SecondTransport.Cancel());
+    EXPECT_TRUE(CancelResult.has_value());
+    Loop.run();
+    EXPECT_TRUE(Prism::Testing::DriveDrain(Loop, TransportOwner42).has_value());
+    Prism::Testing::ExpectFixtureCloseReceipt(Prism::Testing::DriveClose(Loop, TransportOwner43));
+}

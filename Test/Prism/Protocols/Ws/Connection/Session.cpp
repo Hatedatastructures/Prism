@@ -99,10 +99,13 @@ namespace
                         Request.Payload.size()));
                 ErrorCode = Prism::Fault::ToNative(Write.Failure);
                 EXPECT_FALSE(ErrorCode);
-                EXPECT_EQ(ClientBytes->AvailableBlocks(), 64U);
+                EXPECT_GT(ClientBytes->CapacityBytes(), 0U);
+                EXPECT_EQ(ClientBytes->AvailableBlocks(),
+                          ClientBytes->CapacityBytes() / ClientBytes->BlockSize());
                 const auto ShutdownResult = co_await Connection->WriteShutdown();
                 EXPECT_TRUE(ShutdownResult);
-                EXPECT_EQ(ClientBytes->AvailableBlocks(), 64U);
+                EXPECT_EQ(ClientBytes->AvailableBlocks(),
+                          ClientBytes->CapacityBytes() / ClientBytes->BlockSize());
                 std::array<std::byte, 1024> Buffer{};
                 const auto Read = co_await Connection->ReadSome(Buffer);
                 ErrorCode = Prism::Fault::ToNative(Read.Failure);

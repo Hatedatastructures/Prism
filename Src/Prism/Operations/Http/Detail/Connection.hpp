@@ -233,10 +233,12 @@ namespace Prism::Operations::HttpConnection
         }
         boost::system::error_code Error;
         State->Acceptor.open(State->BindEndpoint.protocol(), Error);
+#if !defined(_WIN32)
         if (!Error)
         {
             State->Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
         }
+#endif
         if (!Error)
         {
             State->Acceptor.bind(State->BindEndpoint, Error);

@@ -32,7 +32,7 @@ namespace Prism::Runtime::Detail
         {
             if (const auto Activity = Transport_->Activity())
             {
-                Reclaimer_ = std::make_shared<Prism::Executor::ExecutorReclaimer>(
+                Reclaimer_ = Prism::Executor::ExecutorReclaimer::Create(
                     Activity->Executor());
             }
         }

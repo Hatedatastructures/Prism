@@ -15,10 +15,8 @@ set(PrismProtocolTrusttunnelHeaders
 PrismAddStaticTarget(PrismProtocolTrusttunnel
     SOURCES
         Http2/Accept.cpp
-        Detail/Http2/ReadCompletion.cpp
         Dgram.cpp
         Http2/Transport.cpp
-        Http2/WireWriter.cpp
         IngressFactory.cpp
         Trusttunnel.cpp
         Http2/Client.cpp
@@ -32,7 +30,6 @@ PrismAddStaticTarget(PrismProtocolTrusttunnel
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/ClientDriver.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/DataSubmitter.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/Client.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/Http2/ReadCompletion.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Trusttunnel/Detail/WireAuthBinding.hpp"

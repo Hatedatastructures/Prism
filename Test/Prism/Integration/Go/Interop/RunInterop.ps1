@@ -5,13 +5,43 @@ param(
     [Parameter(Mandatory = $true)][string]$CppClient,
     [Parameter(Mandatory = $true)][string]$CppServer,
     [Parameter(Mandatory = $true)][string]$GoServer,
-    [Parameter(Mandatory = $true)][string]$GoClient
+    [Parameter(Mandatory = $true)][string]$GoClient,
+    [string]$RepoRoot = ''
 )
 
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+    $RepoRoot = [System.IO.Path]::GetFullPath(
+        (Join-Path $PSScriptRoot '../../../../..'))
+}
+$InteropLibrary = Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1'
+. $InteropLibrary -LibraryOnly
+
 function Stop-Proc([System.Diagnostics.Process]$p) {
-    if ($p -and -not $p.HasExited) {
-        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    if ($p) {
+        Stop-InteropProcessTree -Process $p | Out-Null
     }
+}
+
+function Wait-OwnedTcpListener {
+    param(
+        [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory = $true)][int]$Port,
+        [ValidateRange(1, 60)][int]$TimeoutSeconds = 10
+    )
+
+    $Deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $Deadline) {
+        if ($Process.HasExited) {
+            return $false
+        }
+        if ((Test-InteropOwnedTcpPort -ProcessId $Process.Id -Port $Port) -eq $true) {
+            return $true
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
 }
 
 function Wait-ProcessExit {
@@ -34,23 +64,33 @@ function Wait-ProcessExit {
 
 $goServerProc = $null
 $cppServerProc = $null
+$goServerPort = Get-FreeInteropPort
+$cppServerPort = Get-FreeInteropPort
+while ($cppServerPort -eq $goServerPort) {
+    $cppServerPort = Get-FreeInteropPort
+}
+$goServerAddress = '127.0.0.1:' + $goServerPort
+$cppServerAddress = '127.0.0.1:' + $cppServerPort
 try {
     # Direction A: Go server + C++ client
-    $goServerProc = Start-Process -FilePath $GoServer -ArgumentList "127.0.0.1:19080" -PassThru -WindowStyle Hidden
-    Start-Sleep -Milliseconds 800
-    & $CppClient "127.0.0.1:19080"
+    $goServerProc = Start-Process -FilePath $GoServer -ArgumentList $goServerAddress -PassThru -WindowStyle Hidden
+    if (-not (Wait-OwnedTcpListener -Process $goServerProc -Port $goServerPort)) {
+        throw 'Go SS2022 server did not own its allocated loopback port'
+    }
+    & $CppClient $goServerAddress
     if ($LASTEXITCODE -ne 0) {
         Write-Error "interop A (Go server <- C++ client) failed"
         exit 1
     }
     Stop-Proc $goServerProc
     $goServerProc = $null
-    Start-Sleep -Milliseconds 300
 
     # Direction B: C++ server + Go client
-    $cppServerProc = Start-Process -FilePath $CppServer -ArgumentList "127.0.0.1:19080" -PassThru -WindowStyle Hidden
-    Start-Sleep -Milliseconds 800
-    & $GoClient "127.0.0.1:19080"
+    $cppServerProc = Start-Process -FilePath $CppServer -ArgumentList $cppServerAddress -PassThru -WindowStyle Hidden
+    if (-not (Wait-OwnedTcpListener -Process $cppServerProc -Port $cppServerPort)) {
+        throw 'Prism SS2022 server did not own its allocated loopback port'
+    }
+    & $GoClient $cppServerAddress
     $goClientExitCode = $LASTEXITCODE
     $cppServerExit = Wait-ProcessExit -Process $cppServerProc
     if ($goClientExitCode -ne 0 -or -not $cppServerExit.exited -or $cppServerExit.exit_code -ne 0) {
@@ -70,4 +110,5 @@ try {
 finally {
     Stop-Proc $goServerProc
     Stop-Proc $cppServerProc
+    Complete-InteropPortCleanup -Ports @($goServerPort, $cppServerPort) -TimeoutSeconds 10
 }

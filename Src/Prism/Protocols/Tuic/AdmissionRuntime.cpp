@@ -2,16 +2,19 @@
  * @file AdmissionRuntime.cpp
  * @brief TUIC admission 认证、stream 与 datagram 运行实现。
  */
-#include <Prism/Protocols/Tuic/Admission.hpp>
-
 #include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Protocols/Common/QuicPreparation.hpp>
+#include <Prism/Protocols/Tuic/Admission.hpp>
 #include <Prism/Protocols/Tuic/Connection/Connection.hpp>
+#include <Prism/Protocols/Tuic/Detail/DatagramSession.hpp>
 #include <Prism/Protocols/Tuic/Dgram.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/strand.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <cstdint>
@@ -31,9 +34,7 @@ namespace Prism::Tuic
     namespace
     {
         /** @brief 在 connection strand 上删除 admission，并交付一次最终化通知。 */
-        auto FinalizeAdmission(
-            Net::any_io_executor Executor,
-            ConnectionAdmission *Value,
+        auto FinalizeAdmission(Net::any_io_executor Executor, ConnectionAdmission* Value,
             std::function<void()> Finalized) noexcept -> void
         {
             try
@@ -42,53 +43,69 @@ namespace Prism::Tuic
                     [Value, Finalized = std::move(Finalized)]() mutable
                     {
                         delete Value;
-                        if (Finalized) Finalized();
+                        if (Finalized)
+                            Finalized();
                     });
             }
             catch (...)
             {
                 delete Value;
-                if (Finalized) Finalized();
+                if (Finalized)
+                    Finalized();
             }
         }
-    }
+    } // namespace
 
-    auto ConnectionAdmission::CloseAndDrainAuthenticationConnection(
-        std::shared_ptr<Conn<>> Connection)
+    auto ConnectionAdmission::CloseAndDrainAuthenticationConnection(std::shared_ptr<Conn<>> Connection)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         auto FirstFailure = std::expected<void, Prism::Fault::Failure>{};
         if (!Connection)
         {
-            FirstFailure = std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            FirstFailure = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         else
         {
             const auto Closed = Connection->Close();
             const auto Activity = Connection->Activity();
-            if (!Closed && !(Closed.error().Code == Prism::Fault::Code::Canceled &&
-                Activity && Activity->IsRetired()))
-                FirstFailure = std::unexpected(Closed.error());
             if (!Activity)
             {
-                if (!FirstFailure) FirstFailure = std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                if (!Closed)
+                    PreserveLifecycleFailure(FirstFailure, Closed.error());
+                if (!FirstFailure)
+                {
+                    FirstFailure =
+                        std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                }
             }
             else
             {
                 Activity->Seal();
                 const auto Drained = co_await Activity->Drain();
-                if (!Drained && !FirstFailure &&
-                    !(Drained.error().Code == Prism::Fault::Code::Canceled &&
-                        Activity->IsRetired()))
-                    FirstFailure = std::unexpected(Drained.error());
+                const auto Retired = Activity->IsRetired();
+                const auto Observe = [&FirstFailure, Retired](
+                                         const std::expected<void, Prism::Fault::Failure>& Result) -> void
+                {
+                    if (!Result && !(Retired && IsRetryableLifecycleFailure(Result.error())))
+                    {
+                        PreserveLifecycleFailure(FirstFailure, Result.error());
+                    }
+                };
+                Observe(Closed);
+                Observe(Drained);
+                if (!Retired && FirstFailure)
+                {
+                    FirstFailure = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                }
             }
         }
         const auto AuthStreamDrained = co_await DrainTransmission(AuthStream_);
-        if (!AuthStreamDrained && !FirstFailure)
-            FirstFailure = std::unexpected(AuthStreamDrained.error());
-        if (!FirstFailure) co_return std::unexpected(FirstFailure.error());
+        if (!AuthStreamDrained)
+        {
+            PreserveLifecycleFailure(FirstFailure, AuthStreamDrained.error());
+        }
+        if (!FirstFailure)
+            co_return std::unexpected(FirstFailure.error());
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
@@ -96,8 +113,7 @@ namespace Prism::Tuic
         -> std::expected<std::shared_ptr<ConnectionAdmission>, Prism::Fault::Failure>
     {
         const auto HasAuthenticator = static_cast<bool>(Options.AuthenticatorOwner);
-        if (!Options.Executor || !HasAuthenticator || !Options.Credential ||
-            !Options.Credential->IsValid())
+        if (!Options.Executor || !HasAuthenticator || !Options.Credential || !Options.Credential->IsValid())
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
@@ -106,19 +122,17 @@ namespace Prism::Tuic
             Options.MaxPendingBidiStreams > InputEventLimit - MaxPendingInputs - 4U ||
             Options.MaxPendingBidiStreams > std::vector<Prism::SharedTransmission>{}.max_size())
         {
-            return std::unexpected(Prism::Fault::Failure{
-                Prism::Fault::Code::ResourceUnavailable,
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable,
                 std::make_error_code(std::errc::value_too_large)});
         }
-        ConnectionAdmission *Admission = nullptr;
+        ConnectionAdmission* Admission = nullptr;
         try
         {
             Admission = new ConnectionAdmission(std::move(Options), std::move(Services));
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
-            return std::unexpected(Prism::Fault::Failure{
-                Prism::Fault::Code::ResourceUnavailable,
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable,
                 std::make_error_code(std::errc::not_enough_memory)});
         }
         auto Executor = Admission->Executor_;
@@ -127,29 +141,23 @@ namespace Prism::Tuic
         {
             return std::shared_ptr<ConnectionAdmission>(Admission,
                 [Executor = std::move(Executor), Finalized = std::move(Finalized)](
-                    ConnectionAdmission *Value) mutable
-                {
-                    FinalizeAdmission(
-                        std::move(Executor), Value, std::move(Finalized));
-                });
+                    ConnectionAdmission* Value) mutable
+                { FinalizeAdmission(std::move(Executor), Value, std::move(Finalized)); });
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
-            return std::unexpected(Prism::Fault::Failure{
-                Prism::Fault::Code::ResourceUnavailable,
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable,
                 std::make_error_code(std::errc::not_enough_memory)});
         }
     }
 
     ConnectionAdmission::ConnectionAdmission(AdmissionOptions Options, AdmissionServices Services)
-        : Executor_(Net::make_strand(Options.Executor)),
-          Options_(std::move(Options)),
-          Services_(std::move(Services)),
-          Fatal_(Prism::Executor::FatalState::For(Executor_)),
+        : Executor_(Net::make_strand(Options.Executor)), Options_(std::move(Options)),
+          Services_(std::move(Services)), Fatal_(Prism::Executor::FatalState::For(Executor_)),
           Storage_(Prism::Executor::ContextOwner::Storage(Executor_)),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor_)),
-          Inputs_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor_)),
-          Children_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Executor_))
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Executor_)),
+          Inputs_(Prism::Executor::ExecutorReclaimer::Create(Executor_)),
+          Children_(Prism::Executor::ExecutorReclaimer::Create(Executor_))
     {
         FailedInputCapacity_ = Options_.MaxPendingBidiStreams + MaxPendingInputs + 3U;
         FailedInputs_ = std::make_unique<InputEvent[]>(FailedInputCapacity_);
@@ -184,10 +192,7 @@ namespace Prism::Tuic
         try
         {
             Net::co_spawn(Executor_, Self->Authenticate(),
-                [Self](const std::exception_ptr &Error)
-                {
-                    Self->FinishAuthentication(Error);
-                });
+                [Self](const std::exception_ptr& Error) { Self->FinishAuthentication(Error); });
         }
         catch (...)
         {
@@ -212,37 +217,33 @@ namespace Prism::Tuic
 
     auto ConnectionAdmission::Authenticate() -> Net::awaitable<void>
     {
-        auto AuthenticationConnection = std::make_shared<Conn<>>(
-            AuthStream_, Options_.Uuid,
-            Options_.AuthenticatorOwner);
-        ServerAuthenticationMaterial Material{
-            .Exporter = Exporter_,
+        auto AuthenticationConnection =
+            std::make_shared<Conn<>>(AuthStream_, Options_.Uuid, Options_.AuthenticatorOwner);
+        ServerAuthenticationMaterial Material{.Exporter = Exporter_,
             .ExporterContext = Options_.ExporterContext,
             .Credential = Options_.Credential};
-        const auto Authentication = co_await AuthenticationConnection->ReadAuthentication(
-            AuthStream_, std::move(Material));
+        const auto Authentication =
+            co_await AuthenticationConnection->ReadAuthentication(AuthStream_, std::move(Material));
         if (Authentication.Terminal &&
             (Authentication.Status == Error::UnexpectedEof ||
-             Authentication.Terminal->Code != Prism::Fault::Code::Eof))
+                Authentication.Terminal->Code != Prism::Fault::Code::Eof))
         {
-            if (!(Closed_ &&
-                Authentication.Terminal->Code == Prism::Fault::Code::Canceled))
+            if (!(Closed_ && IsRetryableLifecycleFailure(*Authentication.Terminal)))
                 RecordFailure(*Authentication.Terminal);
         }
         const auto Status = Authentication.EffectiveStatus();
         if (Closed_)
         {
-            const auto Drained = co_await CloseAndDrainAuthenticationConnection(
-                AuthenticationConnection);
-            if (!Drained && Drained.error().Code != Prism::Fault::Code::Canceled)
+            const auto Drained = co_await CloseAndDrainAuthenticationConnection(AuthenticationConnection);
+            if (!Drained && !IsRetryableLifecycleFailure(Drained.error()))
                 RecordFailure(Drained.error());
             co_return;
         }
         if (Status != Error::None)
         {
-            const auto Drained = co_await CloseAndDrainAuthenticationConnection(
-                AuthenticationConnection);
-            if (!Drained) RecordFailure(Drained.error());
+            const auto Drained = co_await CloseAndDrainAuthenticationConnection(AuthenticationConnection);
+            if (!Drained && !IsRetryableLifecycleFailure(Drained.error()))
+                RecordFailure(Drained.error());
             CloseOnExecutor();
             co_return;
         }
@@ -250,11 +251,10 @@ namespace Prism::Tuic
         AccountId_ = AuthenticationConnection->AccountId();
         Identity_ = std::string(AuthenticationConnection->Identity());
         AccountLease_ = AuthenticationConnection->TakeAuthLease();
-        const auto Drained = co_await CloseAndDrainAuthenticationConnection(
-            AuthenticationConnection);
+        const auto Drained = co_await CloseAndDrainAuthenticationConnection(AuthenticationConnection);
         if (!Drained)
         {
-            if (Drained.error().Code != Prism::Fault::Code::Canceled)
+            if (!IsRetryableLifecycleFailure(Drained.error()))
             {
                 RecordFailure(Drained.error());
                 CloseOnExecutor();
@@ -272,10 +272,12 @@ namespace Prism::Tuic
         }
 
         Authenticated_ = true;
-        for (auto &Stream : PendingStreams_)
+        for (auto& Stream : PendingStreams_)
         {
-            if (Failure_.Load().Failed()) RetainFailedCarrier(std::move(Stream));
-            else StartStream(std::move(Stream), std::nullopt);
+            if (Failure_.Load().Failed())
+                RetainFailedCarrier(std::move(Stream));
+            else
+                StartStream(std::move(Stream), std::nullopt);
         }
         PendingStreams_.clear();
         if (PendingDatagram_ && !Failure_.Load().Failed())
@@ -284,22 +286,26 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::StartStream(
-        Prism::SharedTransmission Stream,
+    auto ConnectionAdmission::StartStream(Prism::SharedTransmission Stream,
         std::optional<InputReservation> Input) -> void
     {
-        if (!Stream) return;
+        if (!Stream)
+            return;
         if (Closed_ || !Authenticated_)
         {
-            if (Input) QueueRejectedTransmission(std::move(Stream), std::move(*Input));
-            else QueueRejectedTransmission(std::move(Stream));
+            if (Input)
+                QueueRejectedTransmission(std::move(Stream), std::move(*Input));
+            else
+                QueueRejectedTransmission(std::move(Stream));
             return;
         }
         auto StreamLease = AccountLease_.TryAcquireStream();
         if (!StreamLease)
         {
-            if (Input) QueueRejectedTransmission(std::move(Stream), std::move(*Input));
-            else QueueRejectedTransmission(std::move(Stream));
+            if (Input)
+                QueueRejectedTransmission(std::move(Stream), std::move(*Input));
+            else
+                QueueRejectedTransmission(std::move(Stream));
             return;
         }
         const auto Id = NextStreamId_++;
@@ -323,7 +329,8 @@ namespace Prism::Tuic
                 Event.Reservation.emplace(std::move(*Input));
                 StoreFailedInput(std::move(Event));
             }
-            else RetainFailedCarrier(std::move(Stream));
+            else
+                RetainFailedCarrier(std::move(Stream));
             return;
         }
         if (!Children_.Enter())
@@ -356,12 +363,13 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::StartDatagram(
-        Prism::Quic::SharedDatagramProvider Provider,
+    auto ConnectionAdmission::StartDatagram(Prism::Quic::SharedDatagramProvider Provider,
         Prism::SharedTransmission Transport) -> void
     {
-        if (!Provider) return;
-        if (!Transport) Transport = std::make_shared<Prism::Quic::DatagramAdapter>(Provider);
+        if (!Provider)
+            return;
+        if (!Transport)
+            Transport = std::make_shared<Prism::Quic::DatagramAdapter>(Provider);
         if (Closed_ || !Authenticated_ || ActiveDatagram_)
         {
             QueueRejectedTransmission(std::move(Transport));
@@ -379,6 +387,7 @@ namespace Prism::Tuic
         }
         ActiveDatagram_ = Provider;
         ActiveDatagramTransport_ = Transport;
+        DatagramTaskFinished_ = false;
         PendingDatagram_.reset();
         PendingDatagramTransport_.reset();
         auto Cancellation = std::make_shared<Net::cancellation_signal>();
@@ -387,11 +396,8 @@ namespace Prism::Tuic
         try
         {
             Net::co_spawn(Executor_, Self->ServeDatagrams(Provider, Transport, Cancellation),
-                [Self, Provider](std::exception_ptr Error,
-                    std::expected<void, Prism::Fault::Failure> Result)
-                {
-                    Self->CompleteDatagram(Provider, std::move(Error), std::move(Result));
-                });
+                [Self, Provider](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
+                { Self->CompleteDatagram(Provider, std::move(Error), std::move(Result)); });
         }
         catch (...)
         {
@@ -400,24 +406,14 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::CompleteDatagram(
-        Prism::Quic::SharedDatagramProvider Provider,
-        std::exception_ptr Error,
-        std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
+    auto ConnectionAdmission::CompleteDatagram(Prism::Quic::SharedDatagramProvider Provider,
+        std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
     {
-        if (Error)
-        {
-            RecordFatal(std::move(Error));
-            Children_.Block();
-            return;
-        }
-        FinishDatagram(Provider, {}, std::move(Result));
+        FinishDatagram(Provider, std::move(Error), std::move(Result));
     }
 
-    auto ConnectionAdmission::RunStream(
-        std::uint64_t Id,
-        SharedConn Connection,
-        Prism::Account::StreamLease &StreamLease)
+    auto ConnectionAdmission::RunStream(std::uint64_t Id, SharedConn Connection,
+        Prism::Account::StreamLease& StreamLease)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Active = ActiveStreams_.find(Id);
@@ -440,8 +436,7 @@ namespace Prism::Tuic
         {
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
-        auto Dialed = co_await Net::co_spawn(Executor_,
-            Services_.Dial(DialRequest{Request.dst}),
+        auto Dialed = co_await Net::co_spawn(Executor_, Services_.Dial(DialRequest{Request.dst}),
             Net::bind_cancellation_slot(Cancellation->slot(), Net::use_awaitable));
         if (!Dialed)
         {
@@ -462,114 +457,53 @@ namespace Prism::Tuic
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        StreamRelayRequest RelayRequest{
-            .Request = Request,
+        StreamRelayRequest RelayRequest{.Request = Request,
             .Inbound = Connection,
             .Outbound = *Dialed,
             .AccountId = AccountId_,
             .Identity = Identity_,
             .Lease = std::move(StreamLease),
             .Metadata = Options_.Metadata};
-        const auto Relayed = co_await Net::co_spawn(Executor_,
-            Services_.RelayStream(std::move(RelayRequest)),
+        const auto Relayed = co_await Net::co_spawn(Executor_, Services_.RelayStream(std::move(RelayRequest)),
             Net::bind_cancellation_slot(Cancellation->slot(), Net::use_awaitable));
         if (!Relayed && Closed_ && Relayed.error().Code == Prism::Fault::Code::Canceled)
             co_return std::expected<void, Prism::Fault::Failure>{};
         co_return Relayed;
     }
 
-    namespace
+    auto ConnectionAdmission::RunDatagrams(Prism::Quic::SharedDatagramProvider Provider,
+        Prism::SharedTransmission Transport) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        auto ReportDatagramBytes(
-            const AdmissionServices &Services,
-            DatagramSessionReport Report) noexcept -> void
-        {
-            if ((!Report.UploadedBytes && !Report.DownloadedBytes) ||
-                !Services.ReportDatagramSession)
-            {
-                return;
-            }
-            Report.Kind = Prism::Foundation::TrafficEventKind::Bytes;
-            try
-            {
-                Services.ReportDatagramSession(std::move(Report));
-            }
-            catch (...)
-            {
-            }
-        }
+        if (Closed_)
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        if (!Services_.Associations)
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+        const auto DatagramExecutor = Provider && Provider->Executor() ? Provider->Executor() : Executor_;
+        const auto Placement = Prism::Protocols::PlaceQuicExecutor(Services_.AssociationExecutors,
+            Options_.Metadata.TaskIdentity.SessionId, Executor_);
+        DatagramSession_ =
+            std::make_shared<DatagramSession>(DatagramSession::Options{.Executor = DatagramExecutor,
+                .Transport = std::move(Transport),
+                .Provider = std::move(Provider),
+                .Associations = Services_.Associations,
+                .Report = Services_.ReportDatagramSession,
+                .AccountId = AccountId_,
+                .Metadata = Options_.Metadata,
+                .AssociationExecutors = Services_.AssociationExecutors,
+                .AssociationExecutorOffset = Placement ? Placement->Offset : 0});
+        const auto Result =
+            co_await Net::co_spawn(DatagramExecutor, DatagramSession_->Run(), Net::use_awaitable);
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        const auto Drained = co_await DatagramSession_->Drain();
+        if (!Drained)
+            co_return std::unexpected(Drained.error());
+        if (!Result)
+            co_return std::unexpected(Result.error());
+        co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto ConnectionAdmission::RunDatagrams(Prism::SharedTransmission Transport)
-        -> Net::awaitable<void>
-    {
-        const auto SessionAccountId = AccountId_;
-        auto Datagram = std::make_shared<Dgram<>>(std::move(Transport));
-        std::uint64_t DatagramCount = 0;
-        std::uint64_t UploadedBytes = 0;
-        std::uint64_t DownloadedBytes = 0;
-        while (!Closed_)
-        {
-            Address Target;
-            std::vector<std::uint8_t> Payload;
-            const auto ReceiveStatus = co_await Datagram->AsyncReceiveFrom(Target, Payload);
-            if (Closed_ || ReceiveStatus != Error::None)
-            {
-                break;
-            }
-            ++DatagramCount;
-            if (!Services_.Resolve || !Services_.ExchangeDatagram)
-            {
-                continue;
-            }
-
-            auto Resolution = co_await Services_.Resolve(ResolveRequest{Target});
-            if (Closed_ || Resolution.Status != Error::None || Resolution.Endpoints.empty())
-            {
-                continue;
-            }
-            auto Exchange = co_await Services_.ExchangeDatagram(DatagramRequest{
-                .Target = Resolution.Endpoints.front(),
-                .Payload = std::move(Payload),
-                .AccountId = SessionAccountId});
-            UploadedBytes += Exchange.UploadedBytes;
-            ReportDatagramBytes(Services_, DatagramSessionReport{
-                .AccountId = SessionAccountId,
-                .UploadedBytes = Exchange.UploadedBytes,
-                .Metadata = Options_.Metadata});
-            if (Closed_) break;
-            if (Exchange.Status != Error::None) continue;
-            const auto SendStatus = co_await Datagram->AsyncSendTo(
-                Exchange.Source, std::span<const std::uint8_t>(Exchange.Payload));
-            if (SendStatus != Error::None) break;
-            DownloadedBytes += Exchange.DownloadedBytes;
-            ReportDatagramBytes(Services_, DatagramSessionReport{
-                .AccountId = SessionAccountId,
-                .DownloadedBytes = Exchange.DownloadedBytes,
-                .Metadata = Options_.Metadata});
-        }
-
-        if (Services_.ReportDatagramSession)
-        {
-            try
-            {
-                Services_.ReportDatagramSession(DatagramSessionReport{
-                    .AccountId = SessionAccountId,
-                    .DatagramCount = DatagramCount,
-                    .UploadedBytes = UploadedBytes,
-                    .DownloadedBytes = DownloadedBytes,
-                    .Metadata = Options_.Metadata,
-                    .Kind = Prism::Foundation::TrafficEventKind::Completed});
-            }
-            catch (...)
-            {
-            }
-        }
-    }
-
-    auto ConnectionAdmission::FinishStream(
-        std::uint64_t Id,
-        std::exception_ptr Exception,
+    auto ConnectionAdmission::FinishStream(std::uint64_t Id, std::exception_ptr Exception,
         StreamTaskResult Result) noexcept -> void
     {
         if (Exception)
@@ -586,11 +520,15 @@ namespace Prism::Tuic
             return;
         }
         if (Result.CleanupFailure)
-            RecordFailure(*Result.CleanupFailure);
+        {
+            if (!IsRetryableLifecycleFailure(*Result.CleanupFailure))
+            {
+                RecordFailure(*Result.CleanupFailure);
+            }
+        }
         if (Result.OperationFailure)
         {
-            ObserveStreamFailure(StreamFailureReport{
-                .ConnectionStreamId = Id,
+            ObserveStreamFailure(StreamFailureReport{.ConnectionStreamId = Id,
                 .TaskIdentity = Options_.Metadata.TaskIdentity,
                 .Failure = *Result.OperationFailure});
         }
@@ -607,37 +545,29 @@ namespace Prism::Tuic
 
     auto ConnectionAdmission::ObserveStreamFailure(StreamFailureReport Report) noexcept -> void
     {
-        if (!Services_.ReportStreamFailure) return;
+        if (!Services_.ReportStreamFailure)
+            return;
         try
         {
             Services_.ReportStreamFailure(std::move(Report));
         }
         catch (...)
         {
-            RecordFatal(std::current_exception());
-            CloseOnExecutor();
         }
     }
 
-    auto ConnectionAdmission::FinishDatagram(
-        const Prism::Quic::SharedDatagramProvider &Provider,
-        std::exception_ptr Exception,
-        std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
+    auto ConnectionAdmission::FinishDatagram(const Prism::Quic::SharedDatagramProvider& Provider,
+        std::exception_ptr Exception, std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
     {
         if (Exception)
         {
             RecordFatal(std::move(Exception));
-            Children_.Block();
-            return;
+            Result = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        if (!Result)
+        DatagramTaskFinished_ = true;
+        if (!Result && !IsRetryableLifecycleFailure(Result.error()))
         {
-            if (!(Closed_ && Result.error().Code == Prism::Fault::Code::Canceled))
-            {
-                RecordFailure(Result.error());
-                Children_.Block();
-                return;
-            }
+            RecordFailure(Result.error());
         }
         if (ActiveDatagram_ != Provider)
         {
@@ -645,10 +575,20 @@ namespace Prism::Tuic
             Children_.Block();
             return;
         }
-        ActiveDatagram_.reset();
-        ActiveDatagramTransport_.reset();
-        DatagramCancellation_.reset();
+        const bool PhysicallyRetired = DatagramSession_ && DatagramSession_->IsRetired();
+        if ((Result || PhysicallyRetired) && (!DatagramSession_ || DatagramSession_->IsRetired()))
+        {
+            DatagramSession_.reset();
+            ActiveDatagram_.reset();
+            ActiveDatagramTransport_.reset();
+            DatagramCancellation_.reset();
+        }
         Children_.Leave();
+        if (!Result && !PhysicallyRetired)
+        {
+            CloseOnExecutor();
+            (void)RequestOwnerClose();
+        }
         MaybeFinishClose();
     }
-}
+} // namespace Prism::Tuic

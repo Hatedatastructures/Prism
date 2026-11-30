@@ -43,7 +43,30 @@ namespace
         }
         const auto End = co_await Stream->ReadSome(Buffer);
         Eof = End.Bytes;
-        EXPECT_FALSE(End.Failure.Failed());
+        EXPECT_EQ(End.Failure.Code, Prism::Fault::Code::Eof);
+    }
+
+    auto ReadManyFrames(const std::shared_ptr<Transport> &Stream) -> Net::awaitable<void>
+    {
+        std::array<std::byte, 1> Buffer{};
+        for (std::size_t Index = 0; Index < 80; ++Index)
+        {
+            const auto Part = co_await Stream->ReadSome(Buffer);
+            EXPECT_EQ(Part.Bytes, 1U);
+            EXPECT_FALSE(Part.Failure.Failed());
+            if (Part.Bytes != 1U || Part.Failure.Failed()) co_return;
+            EXPECT_EQ(Buffer[0], static_cast<std::byte>(Index));
+        }
+        const auto End = co_await Stream->ReadSome(Buffer);
+        EXPECT_EQ(End.Bytes, 0U);
+        EXPECT_EQ(End.Failure.Code, Prism::Fault::Code::Eof);
+        const auto Written = co_await Stream->WriteSome(Buffer);
+        EXPECT_EQ(Written.Bytes, 1U);
+        EXPECT_FALSE(Written.Failure.Failed());
+        EXPECT_TRUE(Stream->Close());
+        const auto Drained = co_await Stream->Activity()->Drain();
+        EXPECT_TRUE(Drained);
+        EXPECT_TRUE(Stream->Activity()->IsRetired());
     }
 
     struct OrderedWrite final
@@ -132,11 +155,16 @@ namespace
         while (true)
         {
             const auto Part = co_await Stream->ReadSome(Buffer);
+            if (Part.Bytes == 0)
+            {
+                EXPECT_EQ(Part.Failure.Code, Prism::Fault::Code::Eof);
+                co_return;
+            }
             EXPECT_FALSE(Part.Failure.Failed());
             if (Part.Bytes > Buffer.size()) co_return;
             const auto End = Buffer.begin() + static_cast<std::ptrdiff_t>(Part.Bytes);
             Received.insert(Received.end(), Buffer.begin(), End);
-            if (Part.Failure.Failed() || Part.Bytes == 0) co_return;
+            if (Part.Failure.Failed()) co_return;
         }
     }
 
@@ -165,6 +193,22 @@ namespace
             if (Index < 4) EXPECT_FALSE(Part.Failure.Failed());
         }
     }
+}
+
+TEST(TrusttunnelHttp2Transport, ManySmallFramesPreserveDataAndReadHalfClose)
+{
+    Net::io_context IoContext;
+    const auto Stream = std::make_shared<Transport>(Transport::Options{
+        IoContext.get_executor(), Transport::WriteCb{NoopHttp2Write},
+        Transport::FinishCb{}, Transport::CloseCb{}});
+    Stream->BindStream(1);
+    for (std::size_t Index = 0; Index < 80; ++Index)
+    {
+        const std::array<std::byte, 1> Data{static_cast<std::byte>(Index)};
+        Stream->Push(Data);
+    }
+    Stream->NotifyEof();
+    RunCoro(IoContext, ReadManyFrames(Stream));
 }
 
 TEST(TrusttunnelHttp2Transport, EofSurvivesFullReceiveQueue)

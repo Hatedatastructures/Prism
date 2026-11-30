@@ -29,30 +29,30 @@ namespace Prism::Boundary
         -> std::shared_ptr<Owner>
     {
         const auto It = std::find_if(Owners_.begin(), Owners_.end(),
-            [Value](const auto& Pair)
-            {
-                return Pair.second->Admission.get() == Value;
-            });
+            [Value](const auto& Pair) { return Pair.second->Admission.get() == Value; });
         return It == Owners_.end() ? std::shared_ptr<Owner>{} : It->second;
     }
 
     auto QuicConnectionRegistryCloseOwner::Retain(Admission Input) -> std::shared_ptr<Owner>
     {
-        if (!Input.LeaseValue || !Input.ReservationValue ||
-            !Input.LeaseValue->Identity())
+        if (!Input.LeaseValue || !Input.ReservationValue || !Input.LeaseValue->Identity())
         {
             return {};
         }
-        auto Value = std::make_shared<Owner>(Owner{
-            std::move(Input.LeaseValue), std::move(Input.ReservationValue),
-            {std::move(Input.ConnectionId)}, {}, false});
-        const auto Identity = Value->LeaseValue->Identity();
+        const auto Identity = Input.LeaseValue->Identity();
+        const auto CidOwner = FindByConnectionId(Input.ConnectionId);
+        if (CidOwner && CidOwner->LeaseValue->Identity() != Identity)
+        {
+            return {};
+        }
+        auto Value = std::make_shared<Owner>(Owner{std::move(Input.LeaseValue),
+            std::move(Input.ReservationValue), {std::move(Input.ConnectionId)}, {}, false});
         const auto [It, Inserted] = Owners_.emplace(Identity, Value);
         return Inserted ? Value : It->second;
     }
 
-    auto QuicConnectionRegistryCloseOwner::AddConnectionId(
-        Owner& Value, QuicConnectionId ConnectionId) -> void
+    auto QuicConnectionRegistryCloseOwner::AddConnectionId(Owner& Value, QuicConnectionId ConnectionId)
+        -> void
     {
         if (std::find(Value.ConnectionIds.begin(), Value.ConnectionIds.end(), ConnectionId) ==
             Value.ConnectionIds.end())
@@ -64,21 +64,26 @@ namespace Prism::Boundary
     auto QuicConnectionRegistryCloseOwner::FindByConnectionId(
         const std::span<const std::byte> ConnectionId) const -> std::shared_ptr<Owner>
     {
+        std::shared_ptr<Owner> MatchOwner;
         for (const auto& Pair : Owners_)
         {
-            const auto Match = std::find_if(Pair.second->ConnectionIds.begin(),
-                Pair.second->ConnectionIds.end(),
-                [ConnectionId](const QuicConnectionId& Candidate)
-                {
-                    return Candidate.size() == ConnectionId.size() &&
-                        std::equal(Candidate.begin(), Candidate.end(), ConnectionId.begin());
-                });
+            const auto Match =
+                std::find_if(Pair.second->ConnectionIds.begin(), Pair.second->ConnectionIds.end(),
+                    [ConnectionId](const QuicConnectionId& Candidate)
+                    {
+                        return Candidate.size() == ConnectionId.size() &&
+                            std::equal(Candidate.begin(), Candidate.end(), ConnectionId.begin());
+                    });
             if (Match != Pair.second->ConnectionIds.end())
             {
-                return Pair.second;
+                if (MatchOwner)
+                {
+                    return {};
+                }
+                MatchOwner = Pair.second;
             }
         }
-        return {};
+        return MatchOwner;
     }
 
     auto QuicConnectionRegistryCloseOwner::Retire(const OwnerIdentity Identity) -> void
@@ -104,8 +109,7 @@ namespace Prism::Boundary
         return std::unexpected(*Value.CloseFailure);
     }
 
-    auto QuicConnectionRegistryCloseOwner::RequestCloseAll()
-        -> std::expected<void, Prism::Fault::Failure>
+    auto QuicConnectionRegistryCloseOwner::RequestCloseAll() -> std::expected<void, Prism::Fault::Failure>
     {
         const auto Snapshot = Owners_;
         auto FirstFailure = std::optional<Prism::Fault::Failure>{};
@@ -127,14 +131,11 @@ namespace Prism::Boundary
     auto QuicConnectionRegistryCloseOwner::HasPendingClose() const noexcept -> bool
     {
         return std::any_of(Owners_.begin(), Owners_.end(),
-            [](const auto& Pair)
-            {
-                return Pair.second->CloseFailure.has_value();
-            });
+            [](const auto& Pair) { return Pair.second->CloseFailure.has_value(); });
     }
 
     auto QuicConnectionRegistryCloseOwner::Size() const noexcept -> std::size_t
     {
         return Owners_.size();
     }
-}
+} // namespace Prism::Boundary

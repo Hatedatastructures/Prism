@@ -37,12 +37,18 @@ namespace Prism::Gun::Grpc::Detail
         [[nodiscard]] auto Run() -> Net::awaitable<Prism::Fault::Failure>;
 
     private:
+        struct PendingResponse final
+        {
+            std::array<std::byte, 5> Prefix{};
+            std::vector<std::byte> Payload;
+        };
+
         struct StreamState final
         {
             bool Accepted{false};
             bool ResponseStarted{false};
             bool TrailersPending{false};
-            std::deque<std::vector<std::byte>> PendingResponses;
+            std::deque<PendingResponse> PendingResponses;
             std::size_t PendingOffset{0};
             MessageDecoder Decoder;
 
@@ -119,9 +125,16 @@ namespace Prism::Gun::Grpc::Detail
                 Failed_ = true;
                 return;
             }
-            for (const auto &Message : Messages)
+            for (auto &Message : Messages)
             {
-                Payload_.insert(Payload_.end(), Message.begin(), Message.end());
+                if (Payload_.empty())
+                {
+                    Payload_ = std::move(Message);
+                }
+                else
+                {
+                    Payload_.insert(Payload_.end(), Message.begin(), Message.end());
+                }
             }
         }
 
@@ -156,7 +169,7 @@ namespace Prism::Gun::Grpc::Detail
             std::size_t Offset = 0;
             while (Offset < Wire.size())
             {
-                const auto Count = (std::min)(std::size_t{16U * 1024U}, Wire.size() - Offset);
+                const auto Count = (std::min)(std::size_t{32U * 1024U}, Wire.size() - Offset);
                 const auto Last = Offset + Count == Wire.size();
                 const auto Chunk = std::span<const std::byte>(Wire).subspan(Offset, Count);
                 auto Status = Session_->SubmitData(StreamId_, Chunk, Last);
@@ -194,7 +207,7 @@ namespace Prism::Gun::Grpc::Detail
 
         [[nodiscard]] auto ReadResponse() -> Net::awaitable<ClientOutcome>;
 
-        [[nodiscard]] auto BuildResponse() const -> std::optional<ClientResponse>;
+        [[nodiscard]] auto BuildResponse() -> std::optional<ClientResponse>;
 
         [[nodiscard]] auto Flush()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>

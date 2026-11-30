@@ -11,9 +11,9 @@
 #include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Protocols/Common/ProviderMuxRootState.hpp>
 #include <Prism/Protocols/Common/Provider/Drain/Attempt.hpp>
 #include <Prism/Protocols/Common/Provider/Session/Resources.hpp>
+#include <Prism/Protocols/Common/ProviderMuxRootState.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -42,7 +42,7 @@ namespace Prism::Protocols
      *          executor 重试。业务 SessionFailure、DrainFailure 与物理 IsRetired 分开保存，
      *          坏凭据不会污染后续准入或把已完成的物理退休变成失败。
      */
-    template<class Material>
+    template <class Material>
     class ProviderSessionRetirement final
         : public Prism::Executor::ClosingResource,
           public ProviderMuxRootState,
@@ -53,13 +53,11 @@ namespace Prism::Protocols
         using Pointer = std::shared_ptr<ProviderSessionRetirement>;
 
         ProviderSessionRetirement(Prism::SharedTransmission Inbound,
-            std::shared_ptr<const Material> MaterialValue,
-            Prism::Foundation::GenerationUseLease UseLease)
+            std::shared_ptr<const Material> MaterialValue, Prism::Foundation::GenerationUseLease UseLease)
             : Resources_(Inbound), Material_(std::move(MaterialValue)), UseLease_(std::move(UseLease)),
               Executor_(Inbound->Executor()), Context_(Prism::Executor::ContextOwner::Find(Executor_)),
               Storage_(Prism::Executor::ContextOwner::Storage(Executor_)),
-              Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(
-                  Net::make_strand(Executor_)))
+              Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Net::make_strand(Executor_)))
         {
         }
 
@@ -72,11 +70,11 @@ namespace Prism::Protocols
         {
             if (!Transport)
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             const auto Tracked = Resources_.Track(Transport);
-            if (!Tracked) return std::unexpected(Tracked.error());
+            if (!Tracked)
+                return std::unexpected(Tracked.error());
             if (CloseRequested_.load(std::memory_order_acquire))
             {
                 RecordDrainAttemptFailure(Resources_.CloseTransport(Transport, true));
@@ -129,16 +127,18 @@ namespace Prism::Protocols
         /** @brief 只记录关闭、排空或 executor 退休本身的失败。 */
         auto RecordDrainFailure(Prism::Fault::Failure Failure) noexcept -> void
         {
-            if (Failure.Failed()) (void)DrainFailure_.TrySet(std::move(Failure));
+            if (!Failure.Failed() || Failure.Code == Prism::Fault::Code::Canceled ||
+                Failure.Code == Prism::Fault::Code::WouldBlock)
+            {
+                return;
+            }
+            (void)DrainFailure_.TrySet(std::move(Failure));
         }
 
         /** @brief 取消 attempt 可重试；最终退休回执决定是否可作为正常 close。 */
         auto RecordDrainAttemptFailure(Prism::Fault::Failure Failure) noexcept -> void
         {
-            if (Failure.Code != Prism::Fault::Code::Canceled)
-            {
-                RecordDrainFailure(std::move(Failure));
-            }
+            RecordDrainFailure(std::move(Failure));
         }
 
         /** @brief 绑定唯一 generation-use lease；只在协议 I/O 前调用一次。 */
@@ -147,8 +147,8 @@ namespace Prism::Protocols
             UseLease_ = std::move(Lease);
         }
 
-        auto AttachMuxRootGenerationLease(
-            Prism::Foundation::GenerationUseLease &&Lease) noexcept -> void override
+        auto AttachMuxRootGenerationLease(Prism::Foundation::GenerationUseLease&& Lease) noexcept
+            -> void override
         {
             RootGenerationUseLease_ = std::move(Lease);
         }
@@ -165,20 +165,24 @@ namespace Prism::Protocols
 
         /** @brief Accept 返回前标记握手与发布代码已退栈。 */
         auto FinishAccept() noexcept -> void
-        { AcceptFinished_.store(true, std::memory_order_release); }
+        {
+            AcceptFinished_.store(true, std::memory_order_release);
+        }
 
         /** @brief binding owner 请求关闭；只有 AcceptAttempt 终态后才安排退休。 */
         auto RequestOwnerRetirement() noexcept -> void
         {
             const auto Ready = DrainCoordinator_.SignalOwnerClose();
-            if (Ready) RequestRetirement();
+            if (Ready)
+                RequestRetirement();
         }
 
         /** @brief 协议完成发布或显式 drain 后标记 AcceptAttempt 终态。 */
         auto CompleteAcceptAttempt() noexcept -> void
         {
             const auto Ready = DrainCoordinator_.SignalAcceptAttemptComplete();
-            if (Ready) RequestRetirement();
+            if (Ready)
+                RequestRetirement();
         }
 
         /** @brief 任意线程请求协议根和 tracked carriers 关闭；不等待或清除实物。 */
@@ -208,20 +212,23 @@ namespace Prism::Protocols
         /** @brief 原 executor 重试入口；一次失败不会在协程内无界循环。 */
         auto RequestRetirement() noexcept -> void override
         {
-            if (Retired_.load(std::memory_order_acquire)) return;
+            if (Retired_.load(std::memory_order_acquire))
+                return;
             auto State = RetrySchedule_.load(std::memory_order_acquire);
             for (;;)
             {
-                if (Retired_.load(std::memory_order_acquire)) return;
+                if (Retired_.load(std::memory_order_acquire))
+                    return;
                 const bool AlreadyScheduled = (State & RetryScheduledFlag) != 0U;
-                const auto Desired = AlreadyScheduled
-                    ? static_cast<std::uint8_t>(State | RetryRequestedFlag)
-                    : RetryScheduledFlag;
-                if (Desired == State) return;
-                if (RetrySchedule_.compare_exchange_weak(State, Desired,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                const auto Desired = AlreadyScheduled ? static_cast<std::uint8_t>(State | RetryRequestedFlag)
+                                                      : RetryScheduledFlag;
+                if (Desired == State)
+                    return;
+                if (RetrySchedule_.compare_exchange_weak(State, Desired, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
                 {
-                    if (!AlreadyScheduled) PostRetryCommand();
+                    if (!AlreadyScheduled)
+                        PostRetryCommand();
                     return;
                 }
             }
@@ -250,25 +257,27 @@ namespace Prism::Protocols
             if (Retired_.load(std::memory_order_acquire))
             {
                 const auto Failure = DrainFailure_.Load();
-                if (Failure.Failed()) co_return std::unexpected(Failure);
+                if (Failure.Failed())
+                    co_return std::unexpected(Failure);
                 co_return ProviderRetirementResult{};
             }
             std::optional<Detail::ProviderSessionDrainCoordinator::DrainTurn> DrainOwner;
             while (!DrainOwner)
             {
                 auto Acquired = co_await DrainCoordinator_.Acquire();
-                if (!Acquired) co_return std::unexpected(Acquired.error());
-                if (Acquired->IsOwner()) DrainOwner.emplace(std::move(*Acquired));
+                if (!Acquired)
+                    co_return std::unexpected(Acquired.error());
+                if (Acquired->IsOwner())
+                    DrainOwner.emplace(std::move(*Acquired));
                 else
                 {
                     const auto Joined = Acquired->Outcome();
-                    if (!Joined) co_return std::unexpected(Joined.error());
-                    if (Retired_.load(std::memory_order_acquire))
-                        co_return ProviderRetirementResult{};
+                    co_return Detail::ProviderRetirementResultOf(Joined);
                 }
             }
 
-            ProviderRetirementResult Outcome;
+            auto DrainOutcome =
+                Detail::ProviderDrainOutcome::Retryable(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             try
             {
                 co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -277,10 +286,12 @@ namespace Prism::Protocols
                 const auto Result = co_await Resources_.Drain(Root, Executor_);
                 RecordDrainAttemptFailure(Result.Error);
                 const bool PhysicallyReady = Result.Complete && PhysicalRetirementReady();
-                if (PhysicallyReady) ReleaseResources();
-                else if (Result.Error.Code != Prism::Fault::Code::Canceled)
+                if (PhysicallyReady)
+                    ReleaseResources();
+                else if (!Detail::IsRetryableProviderDrainFailure(Result.Error))
                     RecordDrainFailure({Prism::Fault::Code::Blocked});
-                if (Retired_.load(std::memory_order_acquire)) Storage_->Collect();
+                if (Retired_.load(std::memory_order_acquire))
+                    Storage_->Collect();
                 else
                 {
                     Storage_->Retain(Self);
@@ -289,23 +300,26 @@ namespace Prism::Protocols
                         RequestRetirement();
                     }
                 }
-                const auto Failure = DrainFailure_.Load();
-                if (Failure.Failed()) Outcome = std::unexpected(Failure);
-                else if (Result.Error.Failed() &&
-                    !(Result.Error.Code == Prism::Fault::Code::Canceled && PhysicallyReady))
+                const auto DurableFailure = DrainFailure_.Load();
+                DrainOutcome = DurableFailure.Failed() ? Detail::ProviderDrainOutcome::Failed(DurableFailure)
+                                                       : Detail::ClassifyProviderDrainAttempt(Result.Error,
+                                                             PhysicallyReady, IsDispatchUnavailable());
+                if (DrainOutcome.State == Detail::ProviderDrainState::Failed)
                 {
-                    Outcome = std::unexpected(Result.Error);
+                    (void)DrainFailure_.TrySet(DrainOutcome.Cause);
                 }
             }
             catch (...)
             {
-                const auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception());
+                const auto Failure =
+                    Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
                 RecordDrainFailure(Failure);
-                Outcome = std::unexpected(DrainFailure_.Load());
+                const auto DurableFailure = DrainFailure_.Load();
+                DrainOutcome =
+                    Detail::ProviderDrainOutcome::Failed(DurableFailure.Failed() ? DurableFailure : Failure);
             }
-            DrainOwner->SetResult(Outcome);
-            co_return Outcome;
+            DrainOwner->SetResult(DrainOutcome);
+            co_return Detail::ProviderRetirementResultOf(DrainOutcome);
         }
 
         /** @brief 清理之前同时核验 root 与每个真实 transmission 的物理 receipt。 */
@@ -331,27 +345,28 @@ namespace Prism::Protocols
         {
             RequestClose();
             Storage_->Retain(this->shared_from_this());
-            if (DrainCoordinator_.SignalMuxRootRetirement()) RequestRetirement();
+            if (DrainCoordinator_.SignalMuxRootRetirement())
+                RequestRetirement();
         }
-
-
 
         struct RetryCommand final
         {
             Pointer Owner;
-            auto operator()() noexcept -> void { Owner->StartRetry(); }
+            auto operator()() noexcept -> void
+            {
+                Owner->StartRetry();
+            }
         };
 
         struct RetryCompletion final
         {
             Pointer Owner;
-            auto operator()(std::exception_ptr Exception,
-                ProviderRetirementResult Result) noexcept -> void
+            auto operator()(std::exception_ptr Exception, ProviderRetirementResult Result) noexcept -> void
             {
                 if (Exception)
                 {
-                    Owner->RecordDrainFailure(Prism::Contract::InboundAdmission::ExceptionFailure(
-                        std::move(Exception)));
+                    Owner->RecordDrainFailure(
+                        Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
                 }
                 else if (!Result)
                 {
@@ -396,8 +411,8 @@ namespace Prism::Protocols
             while ((State & RetryScheduledFlag) != 0U)
             {
                 const auto Desired = static_cast<std::uint8_t>(State & ~RetryScheduledFlag);
-                if (RetrySchedule_.compare_exchange_weak(State, Desired,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                if (RetrySchedule_.compare_exchange_weak(State, Desired, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
                 {
                     return;
                 }
@@ -410,13 +425,14 @@ namespace Prism::Protocols
             auto State = RetrySchedule_.load(std::memory_order_acquire);
             for (;;)
             {
-                const bool Retry = !Retired_.load(std::memory_order_acquire) &&
-                    (State & RetryRequestedFlag) != 0U;
+                const bool Retry =
+                    !Retired_.load(std::memory_order_acquire) && (State & RetryRequestedFlag) != 0U;
                 const auto Desired = Retry ? RetryScheduledFlag : std::uint8_t{0U};
-                if (RetrySchedule_.compare_exchange_weak(State, Desired,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                if (RetrySchedule_.compare_exchange_weak(State, Desired, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
                 {
-                    if (Retry) PostRetryCommand();
+                    if (Retry)
+                        PostRetryCommand();
                     return;
                 }
             }
@@ -453,8 +469,8 @@ namespace Prism::Protocols
             catch (...)
             {
                 ClearRetrySchedule();
-                RecordDrainFailure(Prism::Contract::InboundAdmission::ExceptionFailure(
-                    std::current_exception()));
+                RecordDrainFailure(
+                    Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
                 Storage_->Retain(Self);
             }
         }
@@ -474,4 +490,4 @@ namespace Prism::Protocols
         std::atomic<bool> Releasing_{false};
         std::atomic<bool> Retired_{false};
     };
-}
+} // namespace Prism::Protocols

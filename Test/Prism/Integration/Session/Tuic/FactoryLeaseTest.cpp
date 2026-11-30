@@ -35,15 +35,14 @@ TEST(TuicFactory, AuthenticatesUdpOnlyUniBeforeDatagramWithoutBidi)
     ASSERT_TRUE(Harness.Installed());
     std::size_t ExchangeCalls = 0;
     std::string ReceivedPayload;
-    Harness.Binding().Services.ExchangeDatagram = [&ExchangeCalls, &ReceivedPayload](
-                                                       Prism::Tuic::DatagramRequest Request)
-        -> Net::awaitable<Prism::Tuic::DatagramResult>
+    auto AssociationProbe = std::make_shared<Prism::Testing::TuicAssociation::Probe>();
+    AssociationProbe->OnSend = [&ExchangeCalls, &ReceivedPayload](auto, auto Payload)
     {
         ++ExchangeCalls;
-        ReceivedPayload.assign(Request.Payload.begin(), Request.Payload.end());
-        co_return Prism::Tuic::DatagramResult{
-            Prism::Error::None, std::move(Request.Target), std::move(Request.Payload)};
+        ReceivedPayload.assign(Payload.begin(), Payload.end());
     };
+    Harness.Binding().Services.Associations =
+        std::make_shared<Prism::Testing::TuicAssociation::Factory>(AssociationProbe);
     auto Options = Harness.Configure();
     auto AuthProvider = std::make_shared<ScriptedStreamProvider>(
         Harness.Io.get_executor(), Harness.ValidAuthWire());

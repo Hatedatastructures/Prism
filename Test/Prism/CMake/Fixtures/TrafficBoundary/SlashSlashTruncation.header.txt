@@ -1,0 +1,6 @@
+#pragma once
+
+inline const char* Url = "http://example.invalid"; static constexpr std::size_t EventCapacity = 768;
+static constexpr std::size_t TerminalCapacity = 256;
+boost::lockfree::queue<Prism::Foundation::TrafficEvent,
+    boost::lockfree::capacity<EventCapacity + TerminalCapacity>> Events;

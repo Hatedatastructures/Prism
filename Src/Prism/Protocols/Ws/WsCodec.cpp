@@ -131,17 +131,66 @@ namespace Prism::Ws::Detail
         return true;
     }
 
-    /**
-     * @brief 应用掩码（32bit 循环 XOR）
-     * @param Data 载荷（原地）
-     * @param Key 4 字节掩码键
-     */
+    namespace
+    {
+        /**
+         * @brief 按 4-byte 周期执行宽掩码，支持独立输出和合法的原地输入。
+         * @details 先补齐 mask 相位，再使用 8/4-byte word，最后处理尾部。
+         */
+        auto ApplyMaskBytes(MaskCopyInput Input) noexcept -> void
+        {
+            if (Input.Destination.size() < Input.Source.size())
+            {
+                return;
+            }
+            std::size_t Index = 0;
+            const auto ApplyByte = [&](const std::size_t Position)
+            {
+                Input.Destination[Position] =
+                    static_cast<std::byte>(static_cast<std::uint8_t>(Input.Source[Position]) ^
+                        Input.Key[(Input.MaskOffset + Position) & (MaskLen - 1U)]);
+            };
+            while (Index < Input.Source.size() && ((Input.MaskOffset + Index) & (MaskLen - 1U)) != 0U)
+            {
+                ApplyByte(Index);
+                ++Index;
+            }
+
+            std::uint32_t MaskWord = 0;
+            std::memcpy(&MaskWord, Input.Key.data(), sizeof(MaskWord));
+            const auto WideMask =
+                static_cast<std::uint64_t>(MaskWord) | (static_cast<std::uint64_t>(MaskWord) << 32U);
+            for (; Index + sizeof(std::uint64_t) <= Input.Source.size(); Index += sizeof(std::uint64_t))
+            {
+                std::uint64_t Word = 0;
+                std::memcpy(&Word, Input.Source.data() + Index, sizeof(Word));
+                Word ^= WideMask;
+                std::memcpy(Input.Destination.data() + Index, &Word, sizeof(Word));
+            }
+            for (; Index + sizeof(std::uint32_t) <= Input.Source.size(); Index += sizeof(std::uint32_t))
+            {
+                std::uint32_t Word = 0;
+                std::memcpy(&Word, Input.Source.data() + Index, sizeof(Word));
+                Word ^= MaskWord;
+                std::memcpy(Input.Destination.data() + Index, &Word, sizeof(Word));
+            }
+            for (; Index < Input.Source.size(); ++Index)
+            {
+                ApplyByte(Index);
+            }
+        }
+    } // namespace
+
+    /** @brief 应用 4-byte 循环 XOR 掩码。 */
     auto ApplyMask(std::span<std::byte> Data, std::span<const std::uint8_t, MaskLen> Key) -> void
     {
-        for (std::size_t I = 0; I < Data.size(); ++I)
-        {
-            Data[I] = static_cast<std::byte>(static_cast<std::uint8_t>(Data[I]) ^ Key[I % MaskLen]);
-        }
+        ApplyMaskBytes(MaskCopyInput{Data, Data, Key, 0});
+    }
+
+    /** @brief 在独立输出缓冲中复制并应用带起始相位的 4-byte 循环掩码。 */
+    auto ApplyMaskCopy(MaskCopyInput Input) -> void
+    {
+        ApplyMaskBytes(Input);
     }
 
     /**

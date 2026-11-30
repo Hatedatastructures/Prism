@@ -16,6 +16,8 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <algorithm>
+#include <span>
 #include <string_view>
 
 #include <gtest/gtest.h>
@@ -146,6 +148,52 @@ namespace
         EXPECT_EQ((*Decoded)[2].Value, "example.com");
         EXPECT_EQ((*Decoded)[3].Name, "custom-Header");
         EXPECT_EQ((*Decoded)[3].Value, "custom-value");
+    }
+
+    TEST(H2Session, MultiFrameDataReservationPreservesWireWindowAndEndStream)
+    {
+        Net::io_context IoContext;
+        auto Client = std::make_shared<H2::Session>(IoContext.get_executor(), false);
+        const auto Opened = Client->OpenStream({{":method", "POST"}, {":path", "/"}}, false);
+        ASSERT_TRUE(Opened);
+        const auto StreamId = *Opened;
+        const auto ProbeOpened = Client->OpenStream({{":method", "GET"}, {":path", "/probe"}}, false);
+        ASSERT_TRUE(ProbeOpened);
+        const auto ProbeStreamId = *ProbeOpened;
+
+        std::vector<std::byte> InitialWire;
+        ASSERT_TRUE(Client->Collect(InitialWire));
+        constexpr auto FirstFramePayload = H2::Detail::DefaultFramePayload;
+        std::vector<std::byte> Data(FirstFramePayload + 1U);
+        for (std::size_t Index = 0; Index < Data.size(); ++Index)
+            Data[Index] = static_cast<std::byte>(Index & 0xFFU);
+
+        EXPECT_EQ(Client->SubmitData(StreamId, Data, true), H2::SubmitDataStatus::Accepted);
+        EXPECT_EQ(Client->WritableBytes(StreamId), 0U);
+        EXPECT_EQ(Client->WritableBytes(ProbeStreamId),
+            static_cast<std::size_t>(H2::Detail::DefaultInitialWindow) - Data.size());
+
+        std::vector<std::byte> Wire;
+        ASSERT_TRUE(Client->Collect(Wire));
+        ASSERT_EQ(Wire.size(), 2U * H2::Detail::FrameHeaderSize + Data.size());
+        const auto Output = std::span<const std::byte>(Wire);
+        const auto First = H2::Detail::ParseFrameHeader(Output);
+        ASSERT_TRUE(First.has_value());
+        EXPECT_EQ(First->Type, FrameType::Data);
+        EXPECT_EQ(First->Flags, H2::Detail::FlagNone);
+        EXPECT_EQ(First->StreamId, static_cast<std::uint32_t>(StreamId));
+        ASSERT_EQ(First->Length, FirstFramePayload);
+        const auto FirstPayload = Output.subspan(H2::Detail::FrameHeaderSize, FirstFramePayload);
+        EXPECT_TRUE(std::equal(Data.begin(), Data.end() - 1, FirstPayload.begin()));
+
+        const auto SecondOffset = H2::Detail::FrameHeaderSize + First->Length;
+        const auto Second = H2::Detail::ParseFrameHeader(Output.subspan(SecondOffset));
+        ASSERT_TRUE(Second.has_value());
+        EXPECT_EQ(Second->Type, FrameType::Data);
+        EXPECT_EQ(Second->Flags, H2::Detail::FlagEndStream);
+        EXPECT_EQ(Second->StreamId, static_cast<std::uint32_t>(StreamId));
+        EXPECT_EQ(Second->Length, 1U);
+        EXPECT_EQ(Output[SecondOffset + H2::Detail::FrameHeaderSize], Data.back());
     }
 
     TEST(H2Hpack, StaticTableLookup)

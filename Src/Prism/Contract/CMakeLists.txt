@@ -3,6 +3,7 @@ PrismAddInterfaceTarget(PrismIoContracts HEADERS
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/CarrierCloseReceipt.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/IoResult.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/PacketTransferResult.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/FirstTransferObserver.hpp"
 )
 
 PrismAddInterfaceTarget(PrismIngressModel HEADERS
@@ -19,11 +20,11 @@ PrismAddStaticTarget(PrismDatagramContract
     HEADERS
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/Raw.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram/Association.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram/Egress.hpp"
 )
 
 PrismAddInterfaceTarget(PrismStreamContract HEADERS
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/FirstTransferObserver.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Stream.hpp"
 )
 

@@ -305,11 +305,11 @@ namespace Prism::Socks5
         else
         {
             Plane.Root = Prism::Contract::StreamDataPlane{Connection};
-            Plane.PostDial = [Connection, Trace = Accepted.Metadata.Trace](
-                Prism::Fault::Failure Status)
+            Plane.PostDial = [Trace = Accepted.Metadata.Trace](
+                Prism::SharedTransmission Carrier, Prism::Fault::Failure Status)
                 -> Net::awaitable<Prism::Fault::Failure>
             {
-                co_return co_await SendConnectDeferredReply(Connection, Trace, Status);
+                co_return co_await SendConnectDeferredReply(std::move(Carrier), Trace, Status);
             };
         }
         co_return co_await Admission.Admit(std::move(Plane));

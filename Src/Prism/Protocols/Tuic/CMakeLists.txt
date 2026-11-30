@@ -23,7 +23,9 @@ PrismAddStaticTarget(PrismProtocolTuic
         AdmissionInputDelivery.cpp
         Binding.cpp
         Codec.cpp
+        Control.cpp
         DatagramPackets.cpp
+        DatagramSession.cpp
         DgramPacketReceiver.cpp
         Tuic.cpp
         ServiceBinding.cpp
@@ -33,4 +35,5 @@ PrismAddStaticTarget(PrismProtocolTuic
         Detail/Admission.hpp
         Detail/Session.hpp
         Detail/Binding.hpp
+        Detail/DatagramSession.hpp
 )

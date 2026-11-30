@@ -25,6 +25,7 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Contract/Services/Datagram.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <TestSupport/Prism/MockTransport.hpp>
 #include <Prism/Protocols/Vless/Vless.hpp>
 #include <gtest/gtest.h>
@@ -172,6 +173,7 @@ namespace
         std::shared_ptr<Vless::UdpTunnel> Tunnel;
         MemoryStream PeerMemory;
         std::error_code Native;
+        std::shared_ptr<Prism::Testing::TrafficRecorder> Traffic;
     };
 
     auto RunUdpTunnelResolverFailure(UdpTunnelResolverFailureRequest Request)
@@ -187,6 +189,9 @@ namespace
             EXPECT_EQ(Drained.error().Code, Fault::Code::ConnectionReset);
             EXPECT_EQ(Drained.error().Native, Request.Native);
         }
+        EXPECT_EQ(Request.Traffic->Calls, 1);
+        EXPECT_EQ(Request.Traffic->LastEvent.Failure.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(Request.Traffic->LastEvent.Failure.Native, Request.Native);
         (void)Request.PeerMemory.Close();
     }
 
@@ -311,6 +316,8 @@ TEST(VlessDgramErr, UdpTunnelResolverFailurePreservesNativeThroughDrain)
         std::make_shared<MemoryStream>(std::move(ClientMemory)),
         std::array<std::uint8_t, Vless::UuidLen>{});
     Vless::UdpTunnelOptions Options;
+    auto Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();
+    Options.Services.Traffic = Traffic;
     Options.Target = Vless::Address{
         Vless::AddressType::Domain, "resolver.invalid", 53};
     const auto Native = std::make_error_code(std::errc::connection_reset);
@@ -323,6 +330,7 @@ TEST(VlessDgramErr, UdpTunnelResolverFailurePreservesNativeThroughDrain)
         std::move(Connection), std::move(Options));
 
     RunCoroutine(Ioc, RunUdpTunnelResolverFailure(
-        UdpTunnelResolverFailureRequest{Tunnel, std::move(PeerMemory), Native}));
+        UdpTunnelResolverFailureRequest{
+            Tunnel, std::move(PeerMemory), Native, Traffic}));
 }
 

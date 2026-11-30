@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <Prism/Protocols/Http3/HeaderLimits.hpp>
+
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -16,8 +18,6 @@
 #include <memory>
 #include <utility>
 #include <vector>
-
-#include <Prism/Protocols/Http3/HeaderLimits.hpp>
 
 namespace Prism::Http3::Detail
 {
@@ -33,15 +33,19 @@ namespace Prism::Http3::Detail
         class Reservation final
         {
         public:
-            Reservation(BoundedEventQueue &Queue, Event &Value) noexcept
-                : Queue_(Queue), Value_(Value) {}
-            ~Reservation() { Queue_.Release(Value_); }
-            Reservation(const Reservation &) = delete;
-            auto operator=(const Reservation &) -> Reservation & = delete;
+            Reservation(BoundedEventQueue& Queue, Event& Value) noexcept : Queue_(Queue), Value_(Value)
+            {
+            }
+            ~Reservation()
+            {
+                Queue_.Release(Value_);
+            }
+            Reservation(const Reservation&) = delete;
+            auto operator=(const Reservation&) -> Reservation& = delete;
 
         private:
-            BoundedEventQueue &Queue_;
-            Event &Value_;
+            BoundedEventQueue& Queue_;
+            Event& Value_;
         };
 
         explicit BoundedEventQueue(Net::any_io_executor Executor)
@@ -49,7 +53,7 @@ namespace Prism::Http3::Detail
         {
         }
 
-        [[nodiscard]] auto Reserve(Event &Value, const std::size_t Bytes) noexcept -> bool
+        [[nodiscard]] auto Reserve(Event& Value, const std::size_t Bytes) noexcept -> bool
         {
             if (PendingCount_ >= HeaderLimits::MaxPendingEvents ||
                 PendingBytes_ > HeaderLimits::MaxPendingEventBytes ||
@@ -64,7 +68,7 @@ namespace Prism::Http3::Detail
             return true;
         }
 
-        auto Release(Event &Value) noexcept -> void
+        auto Release(Event& Value) noexcept -> void
         {
             if (!Value.BudgetReserved)
             {
@@ -111,8 +115,7 @@ namespace Prism::Http3::Detail
                 co_return nullptr;
             }
             boost::system::error_code Error;
-            auto Value = co_await Channel_->async_receive(
-                Net::redirect_error(Net::use_awaitable, Error));
+            auto Value = co_await Channel_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
             if (Error)
             {
                 co_return nullptr;
@@ -140,4 +143,4 @@ namespace Prism::Http3::Detail
         std::size_t PendingCount_{0};
         std::size_t PendingBytes_{0};
     };
-}
+} // namespace Prism::Http3::Detail

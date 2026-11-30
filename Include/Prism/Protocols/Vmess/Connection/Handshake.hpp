@@ -108,7 +108,8 @@ namespace Prism::Vmess::detail
             RequestValue.Version = ProtocolVersion;
             RequestValue.Cmd = CommandValue;
             RequestValue.opt = static_cast<std::uint8_t>(Option::ChunkStream) |
-                               static_cast<std::uint8_t>(Option::ChunkMasking);
+                               static_cast<std::uint8_t>(Option::ChunkMasking) |
+                               static_cast<std::uint8_t>(Option::AuthenticatedLength);
             RequestValue.sec = Security::Aes128Gcm;
             RequestValue.Target = Target;
             const auto Plain = BuildRequestHeader(

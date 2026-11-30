@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <TestSupport/Fixtures/PortReservation.hpp>
 #include <TestSupport/Fixtures/StreamFactory.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 /**
@@ -35,6 +36,7 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -167,7 +169,8 @@ namespace
         std::string_view StorageDirectory{};
         std::string_view Recognition{R"({"Mode":"MixedTrial"})"};
         std::string_view TcpListeners{};
-        std::uint16_t OperationsPort{9090};
+        // 默认让操作系统选择端口；固定 9090 会让并行 CTest 用例争用同一管理端点。
+        std::uint16_t OperationsPort{0};
         std::string_view OperationsWebDirectoryJson{};
         std::uint32_t ShutdownTimeout{5000};
         bool StatisticsEnabled{true};
@@ -299,9 +302,12 @@ namespace
 
     [[nodiscard]] auto FindFreePort() -> std::uint16_t
     {
-        Net::io_context Io;
-        Tcp::acceptor Acceptor(Io, Tcp::endpoint(Tcp::v4(), 0));
-        return Acceptor.local_endpoint().port();
+        return Prism::Testing::PortReservation::ReserveTcpPort();
+    }
+
+    [[nodiscard]] auto FindFreeUdpPort() -> std::uint16_t
+    {
+        return Prism::Testing::PortReservation::ReserveUdpPort();
     }
 
     auto MakeUnsupportedCipherClientHello() -> std::vector<std::uint8_t>

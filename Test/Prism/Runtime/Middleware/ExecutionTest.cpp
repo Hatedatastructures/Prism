@@ -16,6 +16,7 @@
 #include <boost/asio/io_context.hpp>
 
 #include <chrono>
+#include <variant>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -253,7 +254,9 @@ namespace
     {
         MiddlewareNamespace::Context MiddlewareContext;
         EXPECT_EQ(MiddlewareContext.Inbound(), nullptr);
-        EXPECT_EQ(MiddlewareContext.Outbound, nullptr);
+        const auto *Outbound = std::get_if<Prism::SharedTransmission>(&MiddlewareContext.Outbound);
+        EXPECT_NE(Outbound, nullptr);
+        EXPECT_EQ(Outbound != nullptr ? Outbound->get() : nullptr, nullptr);
         EXPECT_EQ(static_cast<std::uint16_t>(MiddlewareContext.DataPlane.Protocol), 0U);
         EXPECT_TRUE(MiddlewareContext.Identity().empty());
         EXPECT_EQ(MiddlewareContext.BufferSize, 16384U);

@@ -179,5 +179,7 @@ namespace Prism::Account::Detail
         }
         Owner_->TotalUnits_.fetch_add(Request_.Units, std::memory_order_relaxed);
         Committed_ = true;
+        Owner_->Release();
+        Owner_.reset();
     }
 }

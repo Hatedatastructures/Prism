@@ -1,16 +1,21 @@
-/** @file Writer.hpp @brief 64请求及4MiB自有分段缓冲writer，真实完成后归还租约。 */
+/** @file Writer.hpp @brief 64请求串行 writer；支持复制小写入或显式借用调用方缓冲。 */
 #pragma once
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Transport/Io/Completion.hpp>
-#include <Prism/Transport/WriteDriver.hpp>
-#include <Prism/Foundation/Fault/FailureState.hpp>
+#include <Prism/Contract/Io/CarrierActivity.hpp>
 #include <Prism/Foundation/Executor/FatalState.hpp>
+#include <Prism/Foundation/Fault/FailureState.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Lifecycle/DrainBarrier.hpp>
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Transport/Io/Completion.hpp>
+#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/WriteDriver.hpp>
+
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/system/error_code.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,23 +24,21 @@
 #include <cstring>
 #include <exception>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
-#include <limits>
 #include <span>
-#include <boost/asio/strand.hpp>
-#include <boost/asio/bind_executor.hpp>
-#include <boost/asio/co_spawn.hpp>
 namespace Prism::Transport
 {
-    /** @brief Input借用到completion返回；一次大请求只拥有一个64KiB块，保持请求之间的完整顺序。
-     * @details 4MiB仅限制writer追加拥有的64块。完整借用源由调用者真实池预算与owner覆盖；
-     * 合法16MiB输入逐块重填，不伪称首块预算已覆盖整个源，也不复制完整大消息。
-     * Completion 按值转移进槽并持有到唯一一次交付；池租约（OwnedBytes）由该槽拥有，
-     * 归还通知晚于用户 handler，块与槽在 native 回调对象真正退出后才释放。
+    /** @brief 按 ticket 串行交付最多64个数据请求，并独立序列化一个写半关闭请求。
+     * @details 不超过64KiB的小输入在提交时复制到紧凑 OwnedBytes；大输入不复制，按不超过64KiB的 span
+     * 直接交给 WriteDriver。大输入源由调用方拥有，必须至少保持有效到关联用户 completion 开始调用；active
+     * 取消仍等待 driver completion handler 返回后才交付用户 completion，排队取消不读取输入。WriteDriver
+     * 对每个 span 的借用仅持续到该次 native handler 返回。每槽的小输入池租约由槽拥有；槽及租约在用户
+     * handler 返回、native completion 已退栈后归还。
      * 输出与错误：结果只有 IoResult{Bytes, Failure}，Bytes 是已真实交付的累计字节；
      * 封止后新请求与准入拒绝为 Canceled，64 数据槽耗尽为 ResourceUnavailable，关闭槽被
-     * 占用为 WouldBlock，零进度为 WouldBlock，池租约失败原样保留其 Failure，driver 的原生
+     * 占用为 WouldBlock，零进度为 WouldBlock，小输入池租约失败原样保留其 Failure，driver 的原生
      * 错误保留首个 Terminal 及其 Native。取消、EOF、本地封止与底层错误四类不合并。
      * 取消：Cancel() 先封止整个写序列，再投递一次取消动作；它只 emit 当前 active 槽的
      * cancellation_signal，pending 槽随后各自完成一次 Canceled。Cancel 不关闭 driver，
@@ -57,12 +60,21 @@ namespace Prism::Transport
     public:
         using Completion = Prism::Transmission::Completion;
         using ControlResult = std::expected<void, Fault::Failure>;
+
     private:
         static constexpr std::size_t Capacity = 64, ChunkSize = 64U * 1024U;
+        enum class SubmissionKind
+        {
+            Copied,
+            Borrowed,
+            Shutdown,
+        };
         using ReturnSignal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
         struct Slot final
         {
-            explicit Slot(Net::any_io_executor Executor) : Returned(std::move(Executor), 1) {}
+            explicit Slot(Net::any_io_executor Executor) : Returned(std::move(Executor), 1)
+            {
+            }
             std::atomic<bool> Ready{false}, Completed{false}, NativeActive{false};
             std::atomic<std::uint64_t> Ticket{0};
             std::span<const std::byte> Input;
@@ -114,12 +126,18 @@ namespace Prism::Transport
             CompletionDelivery(CompletionDelivery&& Other) noexcept;
             ~CompletionDelivery();
             auto operator()(IoResult Result) -> void;
+
         private:
             std::shared_ptr<State> Owner_;
             std::size_t Index_;
             bool Returned_{false};
         };
-        enum class WakeKind { Pump, StopClose, StopCancel };
+        enum class WakeKind
+        {
+            Pump,
+            StopClose,
+            StopCancel
+        };
         struct Wake final
         {
             std::shared_ptr<State> Owner;
@@ -162,12 +180,15 @@ namespace Prism::Transport
             [[nodiscard]] auto get_allocator() const noexcept -> allocator_type;
             [[nodiscard]] auto get_cancellation_slot() const noexcept -> cancellation_slot_type;
             auto operator()(IoResult Result) -> void;
+
         private:
             std::shared_ptr<State> Owner_;
             std::size_t Index_;
             bool Returned_{false};
         };
-        struct State final : Prism::Executor::ClosingResource, Prism::Contract::CarrierActivity, std::enable_shared_from_this<State>
+        struct State final : Prism::Executor::ClosingResource,
+                             Prism::Contract::CarrierActivity,
+                             std::enable_shared_from_this<State>
         {
             State(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Port);
             ~State() override;
@@ -190,6 +211,8 @@ namespace Prism::Transport
             std::optional<std::size_t> Active;
             Fault::Failure Terminal;
             std::atomic<bool> CloseEntered{false};
+            /** @brief Stop 已在 writer strand 完成 Terminal/Cancel；Pump 只能在此后关闭 driver。 */
+            bool StopHandled{false};
             std::atomic<bool> CloseIssued{false}, CloseConfirmed{false};
             Fault::FailureState RetainedFailure;
             [[nodiscard]] auto FindSlot(std::size_t Index) const noexcept -> Slot*;
@@ -197,7 +220,7 @@ namespace Prism::Transport
             auto Fail(Fault::Failure Error = {Fault::Code::Blocked}) noexcept -> void;
             [[nodiscard]] auto PostWake(WakeKind Kind) -> ControlResult;
             auto Notify() -> void;
-            auto Submit(std::span<const std::byte> Input, Completion Handler, bool Shutdown) -> void;
+            auto Submit(std::span<const std::byte> Input, Completion Handler, SubmissionKind Kind) -> void;
             auto Pump() -> void;
             /** @brief Close受理后持有关闭预约，等待真实driver活动；归还通知不借用户allocator。 */
             auto BeginCloseDrain() -> void;
@@ -218,20 +241,33 @@ namespace Prism::Transport
             [[nodiscard]] auto IsRetired() const noexcept -> bool override;
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept -> bool override;
         };
+
     public:
-        /** @brief 显式注入共享池；普通写入槽按需构造，关闭槽始终预留。 */
+        /** @brief 注入小写入的紧凑暂存池；普通写入槽按需构造，关闭槽始终预留。 */
         Writer(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Driver);
-        /** @brief 大输入借用到completion，已交付字节在错误时保留；每请求只占一个64KiB块。 */
+        /**
+         * @brief 串行提交一个字节写入；小输入复制到池租约，大输入按64KiB上限借用源缓冲直接写入。
+         * @details 大输入源必须保持有效直到关联 completion 被调用，包括取消路径；active 取消的 completion
+         *          仅在 WriteDriver 的 native handler 返回后交付，调用方可在用户 handler 中释放源缓冲。
+         *          排队取消不访问源缓冲；返回的 Bytes 始终是实际交付的累计数。
+         */
         auto Write(std::span<const std::byte> Input, Completion Handler) -> void;
+        /**
+         * @brief 串行提交一个借用源缓冲的写入，不复制或取得池租约。
+         * @details Input 必须保持不变且有效，直到关联 completion 开始调用；active 取消或部分写也遵守该期限。
+         *          其他顺序、取消、背压和槽上限语义与 Write() 相同。
+         */
+        auto WriteBorrowed(std::span<const std::byte> Input, Completion Handler) -> void;
         auto WriteShutdown(Completion Handler) -> void;
-        /** @brief 封止并请求取消真实driver；实际active回调退出前不归还块或槽。 */
+        /** @brief 封止并请求取消真实driver；active回调退出前不归还池租约或槽。 */
         [[nodiscard]] auto Close() -> ControlResult;
         [[nodiscard]] auto Cancel() -> ControlResult;
         [[nodiscard]] auto Drain() -> Net::awaitable<ControlResult>;
         [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>;
         /** @brief 原域排他冷移交使用真实预约计数，不能据此推断并发发起安全。 */
         [[nodiscard]] auto IsIdle() const noexcept -> bool;
+
     private:
         std::shared_ptr<State> State_;
     };
-}
+} // namespace Prism::Transport

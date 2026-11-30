@@ -19,6 +19,7 @@ set(PrismProtocolXhttpPrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/Transport.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Client.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/ClientState.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/DataWriter.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Server.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Transport.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/WriteQueue.hpp"

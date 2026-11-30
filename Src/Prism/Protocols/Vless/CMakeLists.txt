@@ -15,6 +15,7 @@ PrismAddStaticTarget(PrismProtocolVless
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Dgram.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/IngressFactory.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/RequestCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/ServerHandshake.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Types.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpCodec.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpTunnel.hpp

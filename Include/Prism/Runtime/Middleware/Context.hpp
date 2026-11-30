@@ -15,8 +15,10 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/ip/tcp.hpp>
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
@@ -37,6 +39,11 @@ namespace Prism::Runtime
 
 } // namespace Prism::Runtime
 
+namespace Prism::Transport
+{
+    class BufferPool;
+}
+
 namespace Prism::Middleware
 {
 
@@ -49,28 +56,29 @@ namespace Prism::Middleware
     class Context
     {
     public:
+        /// 拨号结果唯一拥有原生 socket 或尚未迁移协议使用的传输。
+        using DialStream = std::variant<Prism::SharedTransmission, boost::asio::ip::tcp::socket>;
+        using DialFn = std::function<boost::asio::awaitable<
+            std::expected<DialStream, Prism::Fault::Failure>>(const Prism::Network::Target&)>;
         /// 协议握手后的 typed 数据面；Session 只消费该字段进行分派。
         Prism::Contract::ProtocolDataPlane DataPlane{};
         /// listener 提交的稳定任务身份（值语义，不持有 registry）。
         Prism::Lifecycle::TaskIdentity TaskIdentity{};
         std::shared_ptr<Prism::Runtime::SessionControl> Control{};
         /// 上游传输（Dial 中间件产出，relay 中间件消费）
-        Prism::SharedTransmission Outbound;
+        DialStream Outbound{};
         /// 入站 peer IP；按会话拥有，不放入共享服务配置。
         std::string SourceIp;
         /// 协议专用接入回调的受控名称，供识别结果为 Unknown 时记录 Accept 失败。
         std::string ProtocolNameForLog{};
-        /// 拨号函数签名：成功交出 owning 传输（非空），失败保留领域码与原生 cause。
-        using DialFn = std::function<boost::asio::awaitable<
-            std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>(
-                const Prism::Network::Target &)>;
-
         /// 流量统计 owner；relay 与 detached 数据面只消费这一份 shared sink。
         std::shared_ptr<Prism::Foundation::TrafficSink> Traffic{};
         /// Session 生命周期轨迹观察者；Net relay 每方向首次写出有效数据时最多通知一次。
         std::shared_ptr<Prism::Contract::Services::FirstTransferObserver> FirstTransfer{};
         /// Process 创建并共享给所有 Worker 的运行时池；装饰器不创建会话局部预算池。
         std::shared_ptr<Prism::Memory::BytePool> Bytes{};
+        /// 所属 worker 的 relay 字节租约池；池状态只在该 worker 的 executor 使用。
+        std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers{};
         /// 当前 Session 的 worker-owned 出站拨号函数；mux 子流必须继承该 owner。
         DialFn Dial{};
         /// 填充配置（可选，pad 中间件消费）

@@ -1,21 +1,25 @@
-#include "StartupSupport.hpp"
+#include <Prism/Application/RuntimeGenerationSnapshot.hpp>
 #include <Prism/Application/Shutdown/Detail/DrainStages.hpp>
 #include <Prism/Application/Shutdown/Detail/GenerationRetirement.hpp>
 #include <Prism/Composition/Provider/ProviderCatalog.hpp>
 #include <Prism/Contract/Ingress/CarrierCatalogOwner.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Application/RuntimeGenerationSnapshot.hpp>
 #include <Prism/Transport/Transmission.hpp>
-#include <boost/asio/experimental/channel.hpp>
-#include <boost/asio/deferred.hpp>
+
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/deferred.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
+
+#include <array>
 #include <atomic>
 #include <exception>
 #include <expected>
 #include <memory>
 #include <optional>
 #include <utility>
+
+#include "StartupSupport.hpp"
 
 namespace
 {
@@ -29,26 +33,39 @@ namespace
         using Result = std::expected<void, Prism::Fault::Failure>;
 
         explicit LeaseReleasingProviderOwner(Prism::Foundation::GenerationUseLease Lease)
-            : Lease_(std::move(Lease)) {}
+            : Lease_(std::move(Lease))
+        {
+        }
 
-        auto Close() noexcept -> void override { Closed_ = true; }
+        auto Close() noexcept -> void override
+        {
+            Closed_ = true;
+        }
 
         [[nodiscard]] auto Drain() -> boost::asio::awaitable<Result> override
         {
             DrainCalled_ = true;
             if (!Closed_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
             Lease_.reset();
             Retired_ = true;
             co_return Result{};
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return Retired_; }
-        [[nodiscard]] auto CloseCalled() const noexcept -> bool { return Closed_; }
-        [[nodiscard]] auto DrainCalled() const noexcept -> bool { return DrainCalled_; }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return Retired_;
+        }
+        [[nodiscard]] auto CloseCalled() const noexcept -> bool
+        {
+            return Closed_;
+        }
+        [[nodiscard]] auto DrainCalled() const noexcept -> bool
+        {
+            return DrainCalled_;
+        }
 
     private:
         std::optional<Prism::Foundation::GenerationUseLease> Lease_;
@@ -57,32 +74,90 @@ namespace
         bool Retired_{false};
     };
 
-    class RetryableCancellationProviderOwner final : public Prism::Contract::CarrierCatalogOwner
+    class RetryableProviderOwner final : public Prism::Contract::CarrierCatalogOwner
     {
     public:
         using Result = std::expected<void, Prism::Fault::Failure>;
 
-        auto Close() noexcept -> void override { Closed_ = true; }
+        explicit RetryableProviderOwner(const Prism::Fault::Code FirstFailure = Prism::Fault::Code::Canceled)
+            : FirstFailure_(FirstFailure)
+        {
+        }
+
+        auto Close() noexcept -> void override
+        {
+            Closed_ = true;
+        }
 
         [[nodiscard]] auto Drain() -> boost::asio::awaitable<Result> override
         {
             ++DrainCalls_;
             if (!Closed_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
             if (DrainCalls_ == 1U)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                co_return std::unexpected(Prism::Fault::Failure{FirstFailure_});
             }
             Retired_ = true;
             co_return Result{};
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override { return Retired_; }
-        [[nodiscard]] auto DrainCalls() const noexcept -> std::size_t { return DrainCalls_; }
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return Retired_;
+        }
+        [[nodiscard]] auto DrainCalls() const noexcept -> std::size_t
+        {
+            return DrainCalls_;
+        }
+
+    private:
+        Prism::Fault::Code FirstFailure_;
+        std::size_t DrainCalls_{0U};
+        bool Closed_{false};
+        bool Retired_{false};
+    };
+
+    class BlockingProviderOwner final : public Prism::Contract::CarrierCatalogOwner
+    {
+    public:
+        explicit BlockingProviderOwner(Net::any_io_executor Executor)
+            : Entered(Executor, 1U), Released(std::move(Executor), 1U)
+        {
+        }
+
+        auto Close() noexcept -> void override
+        {
+            Closed_ = true;
+        }
+
+        [[nodiscard]] auto Drain()
+            -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> override
+        {
+            ++DrainCalls_;
+            if (!Closed_)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            }
+            (void)Entered.try_send(boost::system::error_code{});
+            co_await Released.async_receive(boost::asio::use_awaitable);
+            Retired_ = true;
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+
+        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        {
+            return Retired_;
+        }
+        [[nodiscard]] auto DrainCalls() const noexcept -> std::size_t
+        {
+            return DrainCalls_;
+        }
+
+        AdmissionSignal Entered;
+        AdmissionSignal Released;
 
     private:
         std::size_t DrainCalls_{0U};
@@ -93,7 +168,9 @@ namespace
     struct PendingAdmission final
     {
         explicit PendingAdmission(Net::any_io_executor Executor)
-            : Entered(Executor, 1), Released(Executor, 1), CloseRetryCompleted(Executor, 1) {}
+            : Entered(Executor, 1), Released(Executor, 1), CloseRetryCompleted(Executor, 1)
+        {
+        }
         AdmissionSignal Entered;
         AdmissionSignal Released;
         AdmissionSignal CloseRetryCompleted;
@@ -103,30 +180,32 @@ namespace
     class FailingAdmissionTransport final : public Prism::Transmission
     {
     public:
-        FailingAdmissionTransport(
-            Net::any_io_executor Executor,
-            std::shared_ptr<PendingAdmission> Pending)
-            : Prism::Transmission(Executor), Executor_(std::move(Executor)),
-              Pending_(std::move(Pending)) {}
+        FailingAdmissionTransport(Net::any_io_executor Executor, std::shared_ptr<PendingAdmission> Pending)
+            : Prism::Transmission(Executor), Executor_(std::move(Executor)), Pending_(std::move(Pending))
+        {
+        }
 
-        auto Executor() const -> ExecutorType override { return Executor_; }
-        auto IsOpen() const -> bool override { return Open_; }
+        auto Executor() const -> ExecutorType override
+        {
+            return Executor_;
+        }
+        auto IsOpen() const -> bool override
+        {
+            return Open_;
+        }
 
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(ReadOperation{}, Executor_),
-                Handler,
-                ReadInput{
-                    std::static_pointer_cast<FailingAdmissionTransport>(
-                        Prism::Transmission::shared_from_this()),
+                Net::co_composed<void(Prism::IoResult)>(ReadOperation{}, Executor_), Handler,
+                ReadInput{std::static_pointer_cast<FailingAdmissionTransport>(
+                              Prism::Transmission::shared_from_this()),
                     Buffer});
         }
 
         auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor_, std::move(Handler),
+            Prism::Transmission::PostResult(Executor_, std::move(Handler),
                 Prism::IoResult{0, {Prism::Fault::Code::IoError}});
         }
 
@@ -140,8 +219,7 @@ namespace
             const auto Attempt = Pending_->CloseAttempts.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (Attempt == 1)
             {
-                return std::unexpected(Prism::Fault::Failure{
-                    Prism::Fault::Code::IoError,
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError,
                     std::make_error_code(std::errc::connection_reset)});
             }
             Open_ = false;
@@ -168,20 +246,19 @@ namespace
             auto operator()(OperationState Operation, ReadInput Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                const auto Result = co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->ReadPartial(Input.Buffer), Net::deferred);
+                const auto Result = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->ReadPartial(Input.Buffer), Net::deferred);
                 co_return std::tuple{Result};
             }
         };
 
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
-            -> Net::awaitable<Prism::IoResult>
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
         {
             (void)Buffer;
             (void)Pending_->Entered.try_send(boost::system::error_code{});
             co_await Pending_->Released.async_receive(Net::use_awaitable);
-            co_return Prism::IoResult{
-                0, Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::NotOpen))};
+            co_return Prism::IoResult{0,
+                Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::NotOpen))};
         }
 
         Net::any_io_executor Executor_;
@@ -194,22 +271,24 @@ namespace
         ProviderOwnerFixture()
             : Pin(Prism::Testing::ProviderPin()),
               UseState(std::make_shared<Prism::Foundation::GenerationUseState>()),
-              Accounts(Prism::Testing::ProviderAccount(
-                  Prism::Account::Credential::Password("provider-password"))) {}
+              Accounts(
+                  Prism::Testing::ProviderAccount(Prism::Account::Credential::Password("provider-password")))
+        {
+        }
 
         [[nodiscard]] auto PrepareInput() const -> Provider::Preparation
         {
-            const Prism::Contract::ProtocolConfiguration ProtocolValue{
-                "socks-instance", "socks5", "socks5", {}, {}};
-            return {Pin, UseState, {{ProtocolValue, true, false,
-                {Pin, Accounts->Credentials, Accounts->Authenticator}}}, {}};
+            const Prism::Contract::ProtocolConfiguration ProtocolValue{"socks-instance", "socks5", "socks5",
+                {}, {}};
+            return {Pin, UseState,
+                {{ProtocolValue, true, false, {Pin, Accounts->Credentials, Accounts->Authenticator}}}, {}};
         }
 
         [[nodiscard]] auto Bind(Net::any_io_executor Executor)
             -> std::expected<void, Prism::Contract::ProviderFailure>
         {
-            auto Prepared = Provider::ProviderCatalog::Prepare(
-                PrepareInput(), Provider::BindingServices{std::move(Executor), {}, {}, {}});
+            auto Prepared = Provider::ProviderCatalog::Prepare(PrepareInput(),
+                Provider::BindingServices{std::move(Executor), {}, {}, {}});
             if (!Prepared)
             {
                 return std::unexpected(Prepared.error());
@@ -236,8 +315,8 @@ namespace
             Prism::Application::RuntimeGenerationServices Services;
             Services.Providers = Catalog;
             Services.UseState = UseState;
-            return std::make_shared<Prism::Application::RuntimeGenerationSnapshot>(
-                std::move(Generation), std::move(AccountsValue), std::move(Services));
+            return std::make_shared<Prism::Application::RuntimeGenerationSnapshot>(std::move(Generation),
+                std::move(AccountsValue), std::move(Services));
         }
 
         Prism::Foundation::GenerationPin Pin;
@@ -250,7 +329,9 @@ namespace
     {
         explicit HistoricalFailureProbe(Net::any_io_executor ExecutorValue)
             : Executor(std::move(ExecutorValue)), Pending(std::make_shared<PendingAdmission>(Executor)),
-              AcceptFinished(Executor, 1) {}
+              AcceptFinished(Executor, 1)
+        {
+        }
 
         Net::any_io_executor Executor;
         std::shared_ptr<PendingAdmission> Pending;
@@ -277,13 +358,10 @@ namespace
         std::exception_ptr Unexpected;
     };
 
-    auto AcceptPendingSocks(const std::shared_ptr<HistoricalFailureProbe> &Probe)
-        -> Net::awaitable<void>
+    auto AcceptPendingSocks(const std::shared_ptr<HistoricalFailureProbe>& Probe) -> Net::awaitable<void>
     {
-        Prism::Contract::StreamAcceptInput Input{
-            Probe->Carrier, {},
-            std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8})};
+        Prism::Contract::StreamAcceptInput Input{Probe->Carrier, {},
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8})};
         auto Accepted = co_await Probe->Factory->Accept(std::move(Input));
         Probe->AcceptReturned = true;
         Probe->AcceptSucceeded = static_cast<bool>(Accepted);
@@ -294,16 +372,15 @@ namespace
         }
     }
 
-    auto CompletePendingSocks(
-        const std::shared_ptr<HistoricalFailureProbe> &Probe,
-        std::exception_ptr Error) -> void
+    auto CompletePendingSocks(const std::shared_ptr<HistoricalFailureProbe>& Probe, std::exception_ptr Error)
+        -> void
     {
         Probe->Unexpected = std::move(Error);
         (void)Probe->AcceptFinished.try_send(boost::system::error_code{});
     }
 
-    auto CreateHistoricalProviderFailure(
-        const std::shared_ptr<HistoricalFailureProbe> &Probe) -> Net::awaitable<void>
+    auto CreateHistoricalProviderFailure(const std::shared_ptr<HistoricalFailureProbe>& Probe)
+        -> Net::awaitable<void>
     {
         Net::co_spawn(Probe->Executor, AcceptPendingSocks(Probe),
             [Probe](std::exception_ptr Error) { CompletePendingSocks(Probe, std::move(Error)); });
@@ -315,13 +392,10 @@ namespace
         {
             Probe->HistoricalFailure = Initial.error();
         }
-        Probe->CloseAttemptsAfterInitialDrain =
-            Probe->Pending->CloseAttempts.load(std::memory_order_acquire);
+        Probe->CloseAttemptsAfterInitialDrain = Probe->Pending->CloseAttempts.load(std::memory_order_acquire);
         Probe->CarrierOpenAfterInitialDrain = Probe->Carrier->IsOpen();
-        Probe->CarrierActivityRetiredAfterInitialDrain =
-            Probe->Carrier->Activity()->IsRetired();
-        Probe->PhysicallyRetiredAfterInitialDrain =
-            Probe->Catalog->PhysicalRetirement().Complete();
+        Probe->CarrierActivityRetiredAfterInitialDrain = Probe->Carrier->Activity()->IsRetired();
+        Probe->PhysicallyRetiredAfterInitialDrain = Probe->Catalog->PhysicalRetirement().Complete();
         Probe->BoundGenerationAliveAfterInitialDrain = !Probe->BoundGeneration.expired();
 
         Probe->Carrier.reset();
@@ -355,9 +429,10 @@ namespace
         *MoveAssigned = std::move(*MoveConstructed);
         Probe->Catalog = std::move(MoveAssigned);
         const auto AfterMove = co_await Probe->Catalog->Drain();
-        if (!AfterMove) Probe->DrainFailureAfterMove = AfterMove.error();
+        if (!AfterMove)
+            Probe->DrainFailureAfterMove = AfterMove.error();
     }
-}
+} // namespace
 
 /** @brief 代次 admission 关闭前先排空 provider 并释放活动 lease。 */
 TEST(PrismApplicationShutdown, DrainsProviderLeaseBeforeClosingGenerationAdmission)
@@ -376,8 +451,7 @@ TEST(PrismApplicationShutdown, DrainsProviderLeaseBeforeClosingGenerationAdmissi
     std::optional<std::expected<void, Prism::Fault::Failure>> Outcome;
     std::exception_ptr Exception;
     boost::asio::co_spawn(Io, Services.DrainOwnedServices(),
-        [&Outcome, &Exception](std::exception_ptr Error,
-            std::expected<void, Prism::Fault::Failure> Value)
+        [&Outcome, &Exception](std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Value)
         {
             Exception = std::move(Error);
             Outcome.emplace(std::move(Value));
@@ -395,26 +469,70 @@ TEST(PrismApplicationShutdown, DrainsProviderLeaseBeforeClosingGenerationAdmissi
     EXPECT_TRUE(Services.PhysicalRetirementComplete());
 }
 
+TEST(PrismApplicationShutdown, ConcurrentGenerationDrainsJoinOneAttempt)
+{
+    boost::asio::io_context Io;
+    auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+    auto Providers = std::make_shared<Provider::BoundCatalog>();
+    auto Owner = std::make_shared<BlockingProviderOwner>(Io.get_executor());
+    ASSERT_TRUE(Providers->AdoptCarrierOwner("blocking-owner", Owner));
+
+    Prism::Application::RuntimeGenerationServices Services;
+    Services.Providers = Providers;
+    Services.UseState = UseState;
+    std::array<std::optional<std::expected<void, Prism::Fault::Failure>>, 2U> Outcomes;
+    std::array<std::exception_ptr, 2U> Exceptions;
+    for (std::size_t Index = 0U; Index < Outcomes.size(); ++Index)
+    {
+        boost::asio::co_spawn(Io, Services.DrainOwnedServices(),
+            [&Outcomes, &Exceptions, Index](std::exception_ptr Error,
+                std::expected<void, Prism::Fault::Failure> Result)
+            {
+                Exceptions[Index] = std::move(Error);
+                if (!Exceptions[Index])
+                    Outcomes[Index].emplace(std::move(Result));
+            });
+    }
+
+    ASSERT_EQ(Io.run_one(), 1U);
+    ASSERT_EQ(Owner->DrainCalls(), 1U);
+    EXPECT_FALSE(Outcomes[0].has_value());
+    ASSERT_EQ(Io.run_one(), 1U);
+    EXPECT_FALSE(Outcomes[0].has_value());
+    EXPECT_FALSE(Outcomes[1].has_value());
+    EXPECT_EQ(Owner->DrainCalls(), 1U);
+    (void)Owner->Released.try_send(boost::system::error_code{});
+    Io.run();
+
+    for (std::size_t Index = 0U; Index < Outcomes.size(); ++Index)
+    {
+        EXPECT_FALSE(Exceptions[Index]);
+        ASSERT_TRUE(Outcomes[Index].has_value());
+        EXPECT_TRUE(*Outcomes[Index]);
+    }
+    EXPECT_EQ(Owner->DrainCalls(), 1U);
+    EXPECT_TRUE(Services.PhysicalRetirementComplete());
+}
+
 TEST(PrismApplicationShutdown, RetriesProviderCancellationUntilPhysicalRetirement)
 {
     TemporaryConfiguration Configuration(FindFreePort());
-    const auto Phase = Prism::Application::Startup::GenerationPhase::Build(
-        {Configuration.Path(), {}});
+    const auto Phase = Prism::Application::Startup::GenerationPhase::Build({Configuration.Path(), {}});
     ASSERT_TRUE(Phase);
 
     auto Runtime = std::make_shared<ShutdownRuntime>(
-        1, Phase->Generation->Id(), Prism::Network::Dns::Config{});
+        ShutdownRuntime::Options{1, Phase->Generation->Id(), Prism::Network::Dns::Config{}});
     Runtime->Generation = Phase->Generation;
     Runtime->Accounts = Phase->Accounts;
 
     auto Providers = std::make_shared<Provider::BoundCatalog>();
-    auto Owner = std::make_shared<RetryableCancellationProviderOwner>();
+    auto Owner = std::make_shared<RetryableProviderOwner>();
     ASSERT_TRUE(Providers->AdoptCarrierOwner("retryable-owner", Owner));
     Prism::Application::RuntimeGenerationServices Services;
     Services.Providers = Providers;
     Services.UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-    auto Snapshot = std::make_shared<Prism::Application::RuntimeGenerationSnapshot>(
-        Phase->Generation, Phase->Accounts, std::move(Services));
+    auto Snapshot = std::make_shared<Prism::Application::RuntimeGenerationSnapshot>(Phase->Generation,
+        Phase->Accounts, std::move(Services));
     auto Token = Runtime->GenerationPublisher->Prepare({}, Snapshot, {});
     ASSERT_TRUE(Token);
     ASSERT_TRUE(Runtime->GenerationPublisher->Publish(*Token));
@@ -423,13 +541,61 @@ TEST(PrismApplicationShutdown, RetriesProviderCancellationUntilPhysicalRetiremen
     std::exception_ptr DrainException;
     const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
     Net::co_spawn(Runtime->Io,
-        Prism::Application::Shutdown::GenerationRetirement::DrainGenerationSnapshots(
-            Runtime, Deadline),
+        Prism::Application::Shutdown::GenerationRetirement::DrainGenerationSnapshots(Runtime, Deadline),
         [&Outcome, &DrainException](std::exception_ptr Error,
             Prism::Application::Shutdown::ShutdownOutcome Result)
         {
             DrainException = std::move(Error);
-            if (!DrainException) Outcome.emplace(std::move(Result));
+            if (!DrainException)
+                Outcome.emplace(std::move(Result));
+        });
+    Runtime->Io.run();
+
+    EXPECT_FALSE(DrainException);
+    ASSERT_TRUE(Outcome);
+    EXPECT_TRUE(*Outcome);
+    EXPECT_GE(Owner->DrainCalls(), 2U);
+    EXPECT_TRUE(Owner->IsRetired());
+    EXPECT_FALSE(Snapshot->FirstDrainFailure());
+    EXPECT_TRUE(Snapshot->PhysicalRetirementComplete());
+    EXPECT_FALSE(Runtime->ActiveGenerationSnapshot());
+    EXPECT_EQ(Runtime->GenerationPublisher->RetainedCount(), 0U);
+}
+
+TEST(PrismApplicationShutdown, RetriesProviderWouldBlockUntilPhysicalRetirement)
+{
+    TemporaryConfiguration Configuration(FindFreePort());
+    const auto Phase = Prism::Application::Startup::GenerationPhase::Build({Configuration.Path(), {}});
+    ASSERT_TRUE(Phase);
+
+    auto Runtime = std::make_shared<ShutdownRuntime>(
+        ShutdownRuntime::Options{1, Phase->Generation->Id(), Prism::Network::Dns::Config{}});
+    Runtime->Generation = Phase->Generation;
+    Runtime->Accounts = Phase->Accounts;
+
+    auto Providers = std::make_shared<Provider::BoundCatalog>();
+    auto Owner = std::make_shared<RetryableProviderOwner>(Prism::Fault::Code::WouldBlock);
+    ASSERT_TRUE(Providers->AdoptCarrierOwner("would-block-owner", Owner));
+    Prism::Application::RuntimeGenerationServices Services;
+    Services.Providers = Providers;
+    Services.UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+    auto Snapshot = std::make_shared<Prism::Application::RuntimeGenerationSnapshot>(Phase->Generation,
+        Phase->Accounts, std::move(Services));
+    auto Token = Runtime->GenerationPublisher->Prepare({}, Snapshot, {});
+    ASSERT_TRUE(Token);
+    ASSERT_TRUE(Runtime->GenerationPublisher->Publish(*Token));
+
+    std::optional<Prism::Application::Shutdown::ShutdownOutcome> Outcome;
+    std::exception_ptr DrainException;
+    const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+    Net::co_spawn(Runtime->Io,
+        Prism::Application::Shutdown::GenerationRetirement::DrainGenerationSnapshots(Runtime, Deadline),
+        [&Outcome, &DrainException](std::exception_ptr Error,
+            Prism::Application::Shutdown::ShutdownOutcome Result)
+        {
+            DrainException = std::move(Error);
+            if (!DrainException)
+                Outcome.emplace(std::move(Result));
         });
     Runtime->Io.run();
 
@@ -447,12 +613,11 @@ TEST(PrismApplicationShutdown, RetriesProviderCancellationUntilPhysicalRetiremen
 TEST(PrismApplicationShutdown, ReleasesRetiredGenerationAfterPhysicalReceiptAndKeepsFailure)
 {
     TemporaryConfiguration Configuration(FindFreePort());
-    const auto Phase = Prism::Application::Startup::GenerationPhase::Build(
-        {Configuration.Path(), {}});
+    const auto Phase = Prism::Application::Startup::GenerationPhase::Build({Configuration.Path(), {}});
     ASSERT_TRUE(Phase);
 
     auto Runtime = std::make_shared<ShutdownRuntime>(
-        1, Phase->Generation->Id(), Prism::Network::Dns::Config{});
+        ShutdownRuntime::Options{1, Phase->Generation->Id(), Prism::Network::Dns::Config{}});
     Runtime->Generation = Phase->Generation;
     Runtime->Accounts = Phase->Accounts;
 
@@ -479,8 +644,7 @@ TEST(PrismApplicationShutdown, ReleasesRetiredGenerationAfterPhysicalReceiptAndK
     EXPECT_FALSE(Probe->PhysicallyRetiredAfterInitialDrain);
     ASSERT_TRUE(Probe->HistoricalFailure);
     EXPECT_EQ(Probe->HistoricalFailure->Code, Prism::Fault::Code::IoError);
-    EXPECT_EQ(Probe->HistoricalFailure->Native,
-        std::make_error_code(std::errc::connection_reset));
+    EXPECT_EQ(Probe->HistoricalFailure->Native, std::make_error_code(std::errc::connection_reset));
     EXPECT_EQ(Probe->CloseAttemptsAfterInitialDrain, 1U);
     EXPECT_TRUE(Probe->CarrierOpenAfterInitialDrain);
     EXPECT_FALSE(Probe->CarrierActivityRetiredAfterInitialDrain);

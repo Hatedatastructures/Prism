@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <boost/container/small_vector.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -16,9 +18,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace Prism::Tuic
 {
+
+    /** @brief 常见数据报内联到协议 owner 中，超出 2 KiB 时回退堆存储。 */
+    using DatagramPayload = boost::container::small_vector<std::uint8_t, 2048>;
 
     /// 协议版本
     inline constexpr std::uint8_t ProtocolVersion = 0x05;
@@ -77,10 +84,38 @@ namespace Prism::Tuic
     {
         /// 地址类型
         AddressType Type{AddressType::Domain};
-        /// 主机
+        /// 主机；解析出的 IPv4/IPv6 使用数值文本，域名保留协议文本。
         std::string Host;
         /// 端口
         std::uint16_t Port{0};
+    };
+
+    /** @brief 一个完整接收包；association、地址和载荷均由结果拥有。 */
+    struct ReceivedDatagram final
+    {
+        std::uint16_t AssocId{0};
+        Address Target{};
+        DatagramPayload Payload{};
+    };
+
+    /** @brief 一个拥有型发送请求；调用方显式指定 association、地址和载荷。 */
+    struct DatagramSendRequest final
+    {
+        DatagramSendRequest(std::uint16_t Association, Address Target, DatagramPayload Bytes)
+            : AssocId(Association), Destination(std::move(Target)), Payload(std::move(Bytes))
+        {
+        }
+
+        DatagramSendRequest(std::uint16_t Association, Address Target,
+            const std::vector<std::uint8_t>& Bytes)
+            : AssocId(Association), Destination(std::move(Target)),
+              Payload(Bytes.begin(), Bytes.end())
+        {
+        }
+
+        std::uint16_t AssocId;
+        Address Destination;
+        DatagramPayload Payload;
     };
 
     /// Tuic 消息
@@ -101,7 +136,7 @@ namespace Prism::Tuic
         /// 目标地址
         Address dst;
         /// 载荷
-        std::string payload;
+        DatagramPayload payload;
     };
 
 } // namespace Prism::Tuic

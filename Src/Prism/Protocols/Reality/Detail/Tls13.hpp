@@ -55,6 +55,13 @@ namespace Prism::Reality::Detail
         std::vector<std::uint8_t> Data;
     };
 
+    /// 解密后的 TLS 1.3 record 内容借用调用者缓冲区。
+    struct Tls13PlaintextView final
+    {
+        std::uint8_t ContentType{0};
+        std::span<const std::uint8_t> Data;
+    };
+
     /// TLS 1.3 密钥调度输入；所有 span 仅借用至同步返回。
     struct Tls13KeyScheduleInput final
     {
@@ -107,21 +114,29 @@ namespace Prism::Reality::Detail
             std::span<const std::uint8_t> Plaintext;
         };
 
-        [[nodiscard]] inline auto Aes128GcmSeal(
-            const Aes128GcmSealInput Input,
-            std::vector<std::uint8_t> &Ciphertext) -> bool
+
+
+        [[nodiscard]] inline auto Aes128GcmSealInto(const Aes128GcmSealInput Input,
+            const std::span<std::uint8_t> Ciphertext) -> bool
         {
-            if (Input.Key.size() != 16 || Input.Plaintext.size() >
-                static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+            if (Input.Key.size() != 16 ||
+                Input.Plaintext.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()) ||
+                Ciphertext.size() != Input.Plaintext.size() + 16U)
             {
                 return true;
             }
-            Ciphertext.assign(Input.Plaintext.size() + 16, 0);
-            auto *Context = EVP_CIPHER_CTX_new();
-            if (!Context)
+            // thread_local 复用 EVP 上下文：TLS 1.3 每条 record 的 nonce 唯一且每次调用
+            // 都重新 init key+iv，重复 init 不携带跨 record 状态；缓存消除逐帧 ctx new/free。
+            thread_local EVP_CIPHER_CTX* CachedSealContext = nullptr;
+            if (!CachedSealContext)
             {
-                return true;
+                CachedSealContext = EVP_CIPHER_CTX_new();
+                if (!CachedSealContext)
+                {
+                    return true;
+                }
             }
+            auto *Context = CachedSealContext;
             int Length = 0;
             int Written = 0;
             bool Ok = EVP_EncryptInit_ex(Context, EVP_aes_128_gcm(), nullptr, nullptr, nullptr) == 1;
@@ -153,12 +168,24 @@ namespace Prism::Reality::Detail
                 Ok = EVP_CIPHER_CTX_ctrl(Context, EVP_CTRL_GCM_GET_TAG, 16,
                                          Ciphertext.data() + Input.Plaintext.size()) == 1;
             }
-            EVP_CIPHER_CTX_free(Context);
-            if (!Ok)
-            {
-                Ciphertext.clear();
-            }
             return !Ok;
+        }
+
+        [[nodiscard]] inline auto Aes128GcmSeal(const Aes128GcmSealInput Input,
+            std::vector<std::uint8_t>& Ciphertext) -> bool
+        {
+            if (Input.Key.size() != 16 ||
+                Input.Plaintext.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+            {
+                return true;
+            }
+            Ciphertext.assign(Input.Plaintext.size() + 16U, 0U);
+            if (!Aes128GcmSealInto(Input, Ciphertext))
+            {
+                return false;
+            }
+            Ciphertext.clear();
+            return true;
         }
 
         struct Aes128GcmOpenInput final
@@ -169,22 +196,27 @@ namespace Prism::Reality::Detail
             std::span<const std::uint8_t> Ciphertext;
         };
 
-        [[nodiscard]] inline auto Aes128GcmOpen(
-            const Aes128GcmOpenInput Input,
-            std::vector<std::uint8_t> &Plaintext) -> bool
+        [[nodiscard]] inline auto Aes128GcmOpenInto(const Aes128GcmOpenInput Input,
+            const std::span<std::uint8_t> Plaintext) -> bool
         {
             if (Input.Key.size() != 16 || Input.Ciphertext.size() < 16 ||
-                Input.Ciphertext.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+                Input.Ciphertext.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()) ||
+                Plaintext.size() != Input.Ciphertext.size() - 16U)
             {
                 return true;
             }
             const auto PlaintextSize = Input.Ciphertext.size() - 16;
-            Plaintext.assign(PlaintextSize, 0);
-            auto *Context = EVP_CIPHER_CTX_new();
-            if (!Context)
+            // 与 seal 同理：thread_local 复用解密上下文，每次调用重新 init key+iv。
+            thread_local EVP_CIPHER_CTX* CachedOpenContext = nullptr;
+            if (!CachedOpenContext)
             {
-                return true;
+                CachedOpenContext = EVP_CIPHER_CTX_new();
+                if (!CachedOpenContext)
+                {
+                    return true;
+                }
             }
+            auto *Context = CachedOpenContext;
             int Length = 0;
             int Written = 0;
             bool Ok = EVP_DecryptInit_ex(Context, EVP_aes_128_gcm(), nullptr, nullptr, nullptr) == 1;
@@ -217,13 +249,28 @@ namespace Prism::Reality::Detail
                 Ok = EVP_DecryptFinal_ex(Context, Plaintext.data() + Written, &Length) == 1;
                 Written += Length;
             }
-            EVP_CIPHER_CTX_free(Context);
             if (!Ok || Written != static_cast<int>(PlaintextSize))
             {
-                Plaintext.clear();
                 return true;
             }
             return false;
+        }
+
+        [[nodiscard]] inline auto Aes128GcmOpen(const Aes128GcmOpenInput Input,
+            std::vector<std::uint8_t>& Plaintext) -> bool
+        {
+            if (Input.Key.size() != 16 || Input.Ciphertext.size() < 16 ||
+                Input.Ciphertext.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+            {
+                return true;
+            }
+            Plaintext.assign(Input.Ciphertext.size() - 16U, 0U);
+            if (!Aes128GcmOpenInto(Input, Plaintext))
+            {
+                return false;
+            }
+            Plaintext.clear();
+            return true;
         }
 
         /**
@@ -395,43 +442,71 @@ namespace Prism::Reality::Detail
     }
     /**
      * @brief 使用 AES-128-GCM 和 inner content type 加密 TLS 1.3 record。
-     * @details Input 中的 key、IV 和 payload 只借用至同步返回；输出 record 由返回值拥有。
+     * @details Input、Record 和 Plaintext 仅借用至同步返回；两个输出缓冲区由调用者复用。
      */
-    [[nodiscard]] inline auto EncryptTlsRecord(
-        const Tls13RecordSealInput Input) -> std::pair<Error, std::vector<std::uint8_t>>
+    [[nodiscard]] inline auto EncryptTlsRecordInto(const Tls13RecordSealInput Input,
+        const std::span<std::uint8_t> Record, const std::span<std::uint8_t> Plaintext)
+        -> std::pair<Error, std::size_t>
+    {
+        if (Input.Data.size() > MaxTlsContentLength)
+        {
+            return {Error::BadLength, 0U};
+        }
+        const auto PlaintextLength = Input.Data.size() + 1U;
+        const auto CiphertextLength = PlaintextLength + 16U;
+        const auto RecordLength = 5U + CiphertextLength;
+        if (Plaintext.size() < PlaintextLength || Record.size() < RecordLength)
+        {
+            return {Error::BadLength, 0U};
+        }
+        std::copy(Input.Data.begin(), Input.Data.end(), Plaintext.begin());
+        Plaintext[Input.Data.size()] = Input.ContentType;
+        const auto Nonce = TlsDetail::Tls13Nonce(Input.Iv, Input.Sequence);
+        std::array<std::uint8_t, 5> Header{0x17, 0x03, 0x03, 0, 0};
+        Header[3] = static_cast<std::uint8_t>(CiphertextLength >> 8);
+        Header[4] = static_cast<std::uint8_t>(CiphertextLength);
+        if (TlsDetail::Aes128GcmSealInto(TlsDetail::Aes128GcmSealInput{Input.Key,
+                                             std::span<const std::uint8_t, 12>(Nonce), Header,
+                                             Plaintext.first(PlaintextLength)},
+                Record.subspan(5U, CiphertextLength)))
+        {
+            return {Error::CryptoError, 0U};
+        }
+        std::copy(Header.begin(), Header.end(), Record.begin());
+        return {Error::None, RecordLength};
+    }
+
+    /**
+     * @brief 使用调用者拥有的临时缓冲区加密 TLS 1.3 record。
+     * @details 成功值拥有完整 wire record；失败值不暴露部分记录。
+     */
+    [[nodiscard]] inline auto EncryptTlsRecord(const Tls13RecordSealInput Input)
+        -> std::pair<Error, std::vector<std::uint8_t>>
     {
         if (Input.Data.size() > MaxTlsContentLength)
         {
             return {Error::BadLength, {}};
         }
-        std::vector<std::uint8_t> Plaintext(Input.Data.begin(), Input.Data.end());
-        Plaintext.push_back(Input.ContentType);
-        const auto Nonce = TlsDetail::Tls13Nonce(Input.Iv, Input.Sequence);
-        std::vector<std::uint8_t> Ciphertext;
-        std::array<std::uint8_t, 5> Header{0x17, 0x03, 0x03, 0, 0};
-        const auto CiphertextLength = Plaintext.size() + 16;
-        Header[3] = static_cast<std::uint8_t>(CiphertextLength >> 8);
-        Header[4] = static_cast<std::uint8_t>(CiphertextLength);
-        if (TlsDetail::Aes128GcmSeal(
-                TlsDetail::Aes128GcmSealInput{
-                    Input.Key, std::span<const std::uint8_t, 12>(Nonce), Header, Plaintext},
-                Ciphertext))
+        std::vector<std::uint8_t> Plaintext(Input.Data.size() + 1U);
+        std::vector<std::uint8_t> Record(Input.Data.size() + 22U);
+        auto [Failure, Size] = EncryptTlsRecordInto(Input, Record, Plaintext);
+        if (Failure != Error::None)
         {
-            return {Error::CryptoError, {}};
+            return {Failure, {}};
         }
-        std::vector<std::uint8_t> Record(Header.begin(), Header.end());
-        Record.insert(Record.end(), Ciphertext.begin(), Ciphertext.end());
+        Record.resize(Size);
         return {Error::None, std::move(Record)};
     }
 
     /**
      * @brief 解密 TLS 1.3 record，并移除 padding 和 inner content type。
-     * @details Input 中的 record、key 和 IV 只借用至同步返回；认证失败返回空明文。
+     * @details Input 与 Plaintext 仅借用至同步返回；返回值视图在下次复用
+     *          Plaintext 前有效。
      */
-    [[nodiscard]] inline auto DecryptTlsRecord(
-        const Tls13RecordOpenInput Input) -> std::pair<Error, Tls13Plaintext>
+    [[nodiscard]] inline auto DecryptTlsRecordInto(const Tls13RecordOpenInput Input,
+        const std::span<std::uint8_t> Plaintext) -> std::pair<Error, Tls13PlaintextView>
     {
-        Tls13Plaintext Result;
+        Tls13PlaintextView Result;
         if (Input.Record.size() < 5 + 16 || Input.Record[0] != 0x17 ||
             Input.Record[1] != 0x03 || Input.Record[2] != 0x03)
         {
@@ -442,32 +517,62 @@ namespace Prism::Reality::Detail
         {
             return {Error::BadLength, Result};
         }
+        const auto PlaintextLength = Length - 16U;
+        if (Plaintext.size() < PlaintextLength)
+        {
+            return {Error::BadLength, Result};
+        }
         const auto Nonce = TlsDetail::Tls13Nonce(Input.Iv, Input.Sequence);
-        std::vector<std::uint8_t> Plaintext;
-        if (TlsDetail::Aes128GcmOpen(
-                TlsDetail::Aes128GcmOpenInput{
-                    Input.Key, std::span<const std::uint8_t, 12>(Nonce),
-                    Input.Record.first(5), Input.Record.subspan(5)},
-                Plaintext) ||
-            Plaintext.empty())
+        if (TlsDetail::Aes128GcmOpenInto(TlsDetail::Aes128GcmOpenInput{Input.Key,
+                                             std::span<const std::uint8_t, 12>(Nonce), Input.Record.first(5),
+                                             Input.Record.subspan(5)},
+                Plaintext.first(PlaintextLength)) ||
+            PlaintextLength == 0U)
         {
             return {Error::CryptoError, Result};
         }
-        std::size_t TypeIndex = Plaintext.size();
-        while (TypeIndex > 0 && Plaintext[TypeIndex - 1] == 0)
+        const auto Decrypted = Plaintext.first(PlaintextLength);
+        std::size_t TypeIndex = Decrypted.size();
+        while (TypeIndex > 0 && Decrypted[TypeIndex - 1] == 0)
         {
             --TypeIndex;
         }
-        if (TypeIndex == 0 || (Plaintext[TypeIndex - 1] != 0x14 &&
-                               Plaintext[TypeIndex - 1] != 0x15 &&
-                               Plaintext[TypeIndex - 1] != 0x16 &&
-                               Plaintext[TypeIndex - 1] != 0x17))
+        if (TypeIndex == 0 ||
+            (Decrypted[TypeIndex - 1] != 0x14 && Decrypted[TypeIndex - 1] != 0x15 &&
+                Decrypted[TypeIndex - 1] != 0x16 && Decrypted[TypeIndex - 1] != 0x17))
         {
             return {Error::BadMessage, Result};
         }
-        Result.ContentType = Plaintext[TypeIndex - 1];
-        Result.Data.assign(Plaintext.begin(), Plaintext.begin() +
-                                             static_cast<std::ptrdiff_t>(TypeIndex - 1));
+        Result.ContentType = Decrypted[TypeIndex - 1];
+        Result.Data = Decrypted.first(TypeIndex - 1U);
+        return {Error::None, Result};
+    }
+
+    /**
+     * @brief 解密 TLS 1.3 record 并返回拥有型明文。
+     * @details 该兼容入口保留给握手和非稳态调用；稳态使用缓冲区复用版本。
+     */
+    [[nodiscard]] inline auto DecryptTlsRecord(const Tls13RecordOpenInput Input)
+        -> std::pair<Error, Tls13Plaintext>
+    {
+        Tls13Plaintext Result;
+        if (Input.Record.size() < 5 + 16)
+        {
+            return {Error::BadMessage, Result};
+        }
+        const auto Length = static_cast<std::size_t>(Input.Record[3]) << 8 | Input.Record[4];
+        if (Length < 16)
+        {
+            return {Error::BadLength, Result};
+        }
+        std::vector<std::uint8_t> Plaintext(Length - 16U);
+        auto [Failure, View] = DecryptTlsRecordInto(Input, Plaintext);
+        if (Failure != Error::None)
+        {
+            return {Failure, Result};
+        }
+        Result.ContentType = View.ContentType;
+        Result.Data.assign(View.Data.begin(), View.Data.end());
         return {Error::None, std::move(Result)};
     }
 

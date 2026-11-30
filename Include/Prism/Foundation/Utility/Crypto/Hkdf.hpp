@@ -76,7 +76,8 @@ namespace Prism::Crypto
     /** @brief 顺序参与一个 SHA-256 摘要的分段输入；描述表及各段均同步借用。 */
     struct HashInput final
     {
-        explicit HashInput(const std::span<const std::span<const std::uint8_t>> Input) noexcept : Segments(Input) {}
+        explicit HashInput(const std::span<const std::span<const std::uint8_t>> Input) noexcept 
+            : Segments(Input) {}
         std::span<const std::span<const std::uint8_t>> Segments;
     };
 

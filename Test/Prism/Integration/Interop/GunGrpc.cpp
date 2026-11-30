@@ -3,6 +3,7 @@
  * @brief 标准 gRPC/HTTP2 Gun endpoint 与 Go h2c reference 的双向业务端点。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -11,7 +12,6 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Protocols/Gun/Grpc.hpp>
 #include <Prism/Protocols/Gun/Detail/GrpcSession.hpp>
 #include <Prism/Transport/Reliable.hpp>
@@ -111,7 +111,9 @@ namespace
         boost::system::error_code Error;
         Tcp::acceptor Acceptor(co_await Net::this_coro::executor);
         Acceptor.open(Endpoint->protocol(), Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(*Endpoint, Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)
@@ -149,7 +151,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed Gun gRPC server address\n");
             co_return 2;
         }
-        Prism::Network::Dialer::Dialer Dialer(co_await Net::this_coro::executor);
+        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({
             Prism::Network::FromIpAddress(Endpoint->address()).value_or(Prism::Network::Host{}),
             Endpoint->port()});

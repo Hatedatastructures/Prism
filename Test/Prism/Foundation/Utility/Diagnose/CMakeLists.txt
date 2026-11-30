@@ -27,6 +27,7 @@ target_link_libraries(AsyncBackendInitTest PRIVATE
         PrismFoundation PrismTestSupport)
 
 AddPrismTest(AsyncBackendQueueTest.cpp)
+target_sources(AsyncBackendQueueTest PRIVATE SnapshotPoolTest.cpp)
 target_link_libraries(AsyncBackendQueueTest PRIVATE
         PrismFoundation PrismTestSupport)
 

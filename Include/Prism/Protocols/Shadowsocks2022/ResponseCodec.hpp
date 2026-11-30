@@ -10,6 +10,7 @@
 #pragma once
 
 #include <openssl/rand.h>
+#include <openssl/aes.h>
 
 #include <array>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include <utility>
 
 #include <Prism/Foundation/Error.hpp>
+#include <Prism/Foundation/Utility/Crypto/Aead.hpp>
 #include <Prism/Protocols/Shadowsocks2022/KeyDerivation.hpp>
 #include <Prism/Protocols/Shadowsocks2022/RequestState.hpp>
 #include <Prism/Protocols/Shadowsocks2022/RequestWire.hpp>
@@ -95,6 +97,40 @@ namespace Prism::Shadowsocks2022
             -> std::optional<std::array<std::uint8_t, SeparateHdrLen>>;
 
         /**
+         * @brief SeparateHeader AES-128 key schedule 缓存。
+         * @details ECB 的 key 只依赖预共享密钥；按凭据一次构造、只读复用，
+         *          消除逐包 EVP_CIPHER_CTX 分配与 key schedule。
+         *          AES_KEY 加解密本身无状态，多线程只读使用安全。
+         */
+        struct SeparateAesKey final
+        {
+            AES_KEY Rounds{};
+            bool Valid{false};
+        };
+
+        /**
+         * @brief 构造 SeparateHeader AES key 缓存
+         * @param Key 16 字节预共享密钥
+         * @param Encrypt true = 加密轮密钥，false = 解密轮密钥
+         * @return 缓存；参数非法返回 Valid=false
+         */
+        [[nodiscard]] auto MakeSeparateAesKey(
+            std::span<const std::uint8_t> Key, bool Encrypt) -> SeparateAesKey;
+
+        /**
+         * @brief 以缓存轮密钥执行无填充 AES-128-ECB 单块变换
+         * @param Cached 已构造的轮密钥缓存
+         * @param Input 16 字节明文或密文
+         * @param Encrypt true = 加密，false = 解密
+         * @return 转换后的 16 字节；缓存无效或方向不匹配返回空值
+         */
+        [[nodiscard]] auto CryptSeparateCached(
+            const SeparateAesKey &Cached,
+            std::span<const std::uint8_t, SeparateHdrLen> Input,
+            bool Encrypt)
+            -> std::optional<std::array<std::uint8_t, SeparateHdrLen>>;
+
+        /**
          * @brief UDP 数据报单次 AES-128-GCM 加密
          * @param Input 加密输入
          * @return 密文 + 16B tag；失败返回空
@@ -143,6 +179,19 @@ namespace Prism::Shadowsocks2022
         std::array<std::uint8_t, SessionIdLen> *RemoteSessionId{nullptr};
         std::uint64_t Now{0}; ///< 校验时间基准（0 = 当前系统时间）
         std::uint64_t TimeWindow{30}; ///< 时间戳容忍窗口（秒）
+        /**
+         * @brief 可选的按会话复用 AEAD 上下文：跳过逐包 key 派生与 EVP key schedule。
+         * @details 密钥必须与 SessionKey+packet 的分离头会话一致；调用方保证串行使用。
+         *          为 nullptr 时按原路径逐包派生与构造。
+         */
+        Prism::Crypto::AeadContext *SessionAead{nullptr};
+        /** @brief 与 SessionAead 对应的原密钥；仅在 SessionAead 为空时输出。 */
+        std::vector<std::uint8_t> *DerivedSubkey{nullptr};
+        /**
+         * @brief 可选的按凭据复用分离头 AES 轮密钥缓存。
+         * @details 只读复用、无状态；为 nullptr 时按原路径逐包 EVP 构造。
+         */
+        const detail::SeparateAesKey *HeaderKey{nullptr};
     };
 
     /**
@@ -280,6 +329,17 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto DecodeSeparateHeader(std::span<const std::uint8_t> SessionKey,
                                                        std::span<const std::uint8_t> Packet,
                                                        UdpParseState &State) -> Error;
+
+        /**
+         * @brief 以预构造 AES 轮密钥缓存解密分离头。
+         * @details 与 DecodeSeparateHeader 语义一致，但跳过逐包 EVP 分配与 key schedule；
+         *          缓存无效时退化为逐包路径。
+         */
+        [[nodiscard]] auto DecodeSeparateHeaderCached(
+            std::span<const std::uint8_t> SessionKey,
+            const SeparateAesKey *CachedKey,
+            std::span<const std::uint8_t> Packet,
+            UdpParseState &State) -> Error;
 
         [[nodiscard]] auto OpenUdpBody(std::span<const std::uint8_t> SessionKey,
                                               std::span<const std::uint8_t> Packet,

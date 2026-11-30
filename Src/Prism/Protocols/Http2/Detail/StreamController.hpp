@@ -81,6 +81,29 @@ namespace Prism::Http2::Detail
             std::span<const std::byte> Data,
             const bool EndStream) -> SubmitDataStatus;
 
+        /** @brief 将两个相邻载荷视图编码进同一组 DATA 帧，END_STREAM 只落在末帧。
+         *  @details Parts 只借用到本同步调用返回；接受后字节由 TxBuffer 帧队列拥有。 */
+        [[nodiscard]] auto SubmitDataParts(
+            const std::int32_t StreamId,
+            const std::array<std::span<const std::byte>, 2> &Parts,
+            const bool EndStream) -> SubmitDataStatus;
+
+        /**
+         * @brief 把 DATA 帧直接装配进调用方输出缓冲，不经 TxBuffer 排队复制。
+         * @param StreamId 目标流；@param Data 载荷（单帧上限内，调用方须按 WritableBytes 与
+         *        PeerMaxFrameSize 截取）；@param EndStream 是否携带 END_STREAM；@param Output
+         *        帧头与载荷追加到该缓冲尾部，失败时缓冲保持未定义增量但窗口记账不变。
+         * @return 与 SubmitData 相同的状态机语义；Accepted 时窗口已按载荷字节记账。
+         * @details 必须与 SubmitData 共用同一 executor 串行域；本入口不产生 TxBuffer 字节，
+         *          调用方负责把装配结果按序写往 wire，控制帧仍走 TxBuffer 时由调用方保证相对顺序。
+         *          空载荷只用于 EndStream 帧，与 SubmitData 的空 DATA 行为一致。
+         */
+        [[nodiscard]] auto AppendData(
+            const std::int32_t StreamId,
+            std::span<const std::byte> Data,
+            const bool EndStream,
+            std::vector<std::byte> &Output) -> SubmitDataStatus;
+
         [[nodiscard]] auto AwaitWritable(
             const std::int32_t StreamId,
             const std::size_t RequiredBytes)
@@ -173,10 +196,11 @@ namespace Prism::Http2::Detail
         static auto WakeWaiters(
             std::vector<std::weak_ptr<Net::steady_timer>> &Waiters) -> void;
 
-        auto RestoreReceiveWindow(
-            const std::uint32_t StreamId,
-            const std::size_t Bytes,
-            std::uint32_t &Window) -> void;
+        auto RestoreReceiveWindow(const std::uint32_t StreamId, const std::size_t Bytes,
+            std::uint32_t& Window) -> void;
+
+        /** @brief 将耗尽窗口中已消费但未批量归还的信用立即入队。 */
+        [[nodiscard]] auto RestoreExhaustedReceiveCredit(std::int32_t StreamId, StreamState* State) -> bool;
 
         [[nodiscard]] auto SubmitHeadersFrame(
             const std::int32_t StreamId,
@@ -202,6 +226,7 @@ namespace Prism::Http2::Detail
         std::size_t ConsumedConnection_{0};
         std::int32_t NextClientId_{1};
         std::uint32_t LastRxStream_{0};
+        std::uint32_t LocalInitialWindow_{DefaultInitialWindow};
         std::uint32_t PeerInitialWindow_{DefaultInitialWindow};
         std::uint32_t PeerMaxFrameSize_{DefaultFramePayload};
     };

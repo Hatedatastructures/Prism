@@ -312,7 +312,8 @@ namespace Prism::Hysteria2
             {
                 co_return Detail::ReadFailureToError(*ReadTerminal_);
             }
-            std::array<std::uint8_t, 64 * 1024> Datagram{};
+            // ReadSome 返回的字节均已写入，未使用的容量无需逐包清零。
+            std::array<std::uint8_t, 64 * 1024> Datagram;
             const auto Part = co_await NextLayer_->ReadSome(
                 AsBytes(std::span<std::uint8_t>(Datagram)));
             const auto N = Part.Bytes;

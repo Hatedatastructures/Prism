@@ -54,12 +54,12 @@ namespace
         const auto Rejected = co_await ReadHeader(Peer);
         EXPECT_EQ(Rejected.StreamId, 3u);
         EXPECT_TRUE(Yamux::HasFlag(Rejected.flag, Yamux::Flags::Rst));
-        const std::array<std::uint8_t, 2> Payload{0x31, 0x32};
+        const std::vector<std::uint8_t> Payload(Wire::Codec::ReceiveCreditBatch, 0x31);
         co_await WriteFrame(Peer, Wire::Codec::BuildData(3, Payload));
         const auto RejectedFin = Wire::BuildWinupd(Yamux::Flags::Fin, 3, 0);
         co_await WriteFrame(Peer, std::vector<std::uint8_t>(RejectedFin.begin(), RejectedFin.end()));
         co_await WriteFrame(Peer, Wire::Codec::BuildData(1, Payload));
-        std::array<std::uint8_t, 2> Received{};
+        std::vector<std::uint8_t> Received(Payload.size());
         const auto Count = co_await First->ReadSome(Received);
         EXPECT_EQ(Count, Payload.size());
         EXPECT_EQ(Received, Payload);

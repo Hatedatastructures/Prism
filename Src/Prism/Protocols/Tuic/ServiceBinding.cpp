@@ -9,7 +9,6 @@
 #include <Prism/Net/Target.hpp>
 #include <Prism/Protocols/Tuic/Types.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -31,7 +30,7 @@ namespace Prism::Tuic
                 Encoding = Prism::Network::HostEncoding::Ipv4Text;
                 break;
             case AddressType::Ipv6:
-                Encoding = Prism::Network::HostEncoding::Ipv6Bytes;
+                Encoding = Prism::Network::HostEncoding::Ipv6Text;
                 break;
             case AddressType::Domain:
                 break;
@@ -46,40 +45,6 @@ namespace Prism::Tuic
             }
             return Prism::Network::Target{
                 std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
-        }
-
-        [[nodiscard]] auto ExchangePrepared(
-            const std::shared_ptr<Prism::Contract::DatagramEgress>& Egress,
-            DatagramRequest Request) -> Net::awaitable<DatagramResult>
-        {
-            auto Target = ToNetworkTarget(Request.Target);
-            if (!Target)
-            {
-                co_return DatagramResult{.Status = Prism::Error::BadAddress};
-            }
-            std::vector<std::byte> Bytes(Request.Payload.size());
-            std::transform(Request.Payload.begin(), Request.Payload.end(), Bytes.begin(),
-                [](const auto Byte) { return static_cast<std::byte>(Byte); });
-            auto Result = co_await Egress->Exchange(
-                {std::move(*Target), std::move(Bytes), Request.AccountId});
-            std::vector<std::uint8_t> Payload(Result.Payload.size());
-            std::transform(Result.Payload.begin(), Result.Payload.end(), Payload.begin(),
-                [](const auto Byte) { return std::to_integer<std::uint8_t>(Byte); });
-            const auto Size = Payload.size();
-            auto Status = Prism::Error::IoError;
-            if (Result.Failure.Succeeded())
-            {
-                Status = Prism::Error::None;
-            }
-            auto Type = AddressType::Ipv6;
-            if (Result.Source.address().is_v4())
-            {
-                Type = AddressType::Ipv4;
-            }
-            co_return DatagramResult{
-                Status,
-                {Type, Result.Source.address().to_string(), Result.Source.port()},
-                std::move(Payload), Result.Uploaded, Size};
         }
 
         [[nodiscard]] auto RelayPrepared(
@@ -135,7 +100,7 @@ namespace Prism::Tuic
                 }
                 else
                 {
-                    Observation.Complete();
+                    Observation.Complete(Report.Failure);
                 }
             }
             catch (...)
@@ -154,9 +119,9 @@ namespace Prism::Tuic
                 return;
             }
             (void)Prism::Diagnose::Trace(TraceValue,
-                "UdpSessionSummary SourceIp={} Datagrams={} UpBytes={} DownBytes={}",
+                "UdpSessionSummary SourceIp={} Datagrams={} UpBytes={} DownBytes={} Dropped={} Failure={}",
                 Source, Report.DatagramCount, Report.UploadedBytes,
-                Report.DownloadedBytes);
+                Report.DownloadedBytes, Report.DroppedDatagrams, static_cast<int>(Report.Failure.Code));
         }
     }
 
@@ -188,15 +153,8 @@ namespace Prism::Tuic
                 static_cast<int>(Report.Failure.Code), Report.Failure.Native.category().name(),
                 Report.Failure.Native.value());
         };
-        Result.Resolve = [](ResolveRequest Request) -> Net::awaitable<ResolveResult>
-        {
-            co_return ResolveResult{Prism::Error::None, {std::move(Request.Target)}};
-        };
-        Result.ExchangeDatagram = [Egress = Services.Datagrams](DatagramRequest Request)
-            -> Net::awaitable<DatagramResult>
-        {
-            co_return co_await ExchangePrepared(Egress, std::move(Request));
-        };
+        Result.Associations = std::move(Services.Associations);
+        Result.AssociationExecutors = std::move(Services.AssociationExecutors);
         Result.ReportDatagramSession = [Traffic = Services.Traffic,
             Trace = Services.Trace, Source = std::move(SourceIp)](DatagramSessionReport Report)
         {

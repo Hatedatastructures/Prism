@@ -19,6 +19,7 @@ PrismAddStaticTarget(PrismProtocolHysteria2
         AdmissionLifecycle.cpp
         AdmissionRuntime.cpp
         Codec.cpp
+        Datagram/Association.cpp
         Datagram/Session.cpp
         Datagram/Fragments.cpp
         Hysteria2.cpp
@@ -32,4 +33,6 @@ PrismAddStaticTarget(PrismProtocolHysteria2
         Detail/Admission.hpp
         Detail/Session.hpp
         Detail/Binding.hpp
+        Datagram/Detail/PeerClose.hpp
+        Datagram/Detail/SessionState.hpp
 )

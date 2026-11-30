@@ -259,9 +259,10 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
             auto Dgram = std::move(*DatagramResult);
             Prism::Hysteria2::Address Source;
             std::vector<std::uint8_t> Payload;
-            auto ReceiveOperation = Dgram->AsyncReceiveFrom(Source, Payload);
+            std::uint32_t SessionId = 0;
+            auto ReceiveOperation = Dgram->AsyncReceiveFrom(Source, Payload, SessionId);
             const auto ReceiveError = co_await std::move(ReceiveOperation);
-            auto SendError = Prism::Error::None;
+            auto SendError = Prism::Fault::Failure{};
             if (ReceiveError == Prism::Error::None)
             {
                 auto TargetHost = Prism::Network::ParseHost(Source.Host);
@@ -272,7 +273,7 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
                 }
                 if (!TargetHost || !TargetAddress || Source.Port == 0)
                 {
-                    SendError = Prism::Error::BadAddress;
+                    SendError = Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadAddress));
                 }
                 else
                 {
@@ -307,16 +308,16 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
                                 return std::to_integer<std::uint8_t>(Byte);
                             });
                         SendError = co_await Dgram->AsyncSendTo(
-                            Source, std::span<const std::uint8_t>(Reply));
+                            Source, std::span<const std::uint8_t>(Reply), SessionId);
                     }
                     else
                     {
-                        SendError = Prism::Error::IoError;
+                        SendError = Prism::Fault::FromNative(static_cast<std::error_code>(TargetError));
                         (void)TargetSocket.close(TargetError);
                     }
                 }
             }
-            if (ReceiveError != Prism::Error::None || SendError != Prism::Error::None)
+            if (ReceiveError != Prism::Error::None || SendError.Failed())
             {
                 const auto DrainResult = co_await DrainUdpSession(
                     UdpDrainRequest{Request.Session, Request.SessionState, Request.QuicServer, Dgram});
@@ -363,7 +364,12 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
         const auto Executor = co_await Net::this_coro::executor;
         auto Socket = std::make_shared<Udp::socket>(Executor, Udp::endpoint(Address, Listen->Port));
         auto QuicServer = std::make_shared<Prism::Quic::Server>(Prism::Quic::ServerOptions{
-            Executor, Socket, Tls, Prism::Testing::Quic::MakeSender(Socket)});
+            .Executor = Executor,
+            .ProtocolExecutor = Executor,
+            .Socket = Socket,
+            .TlsContext = Tls,
+            .Sender = Prism::Testing::Quic::MakeSender(Socket),
+        });
         QuicServer->Start();
         std::printf("READY: Prism Hysteria2 UDP server on %s\n", OptionsValue.Address.c_str());
         std::fflush(stdout);

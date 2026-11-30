@@ -43,7 +43,7 @@
 #include <Prism/Protocols/Trusttunnel/IngressFactory.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Accept.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Client.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Transport/Reliable.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
 #include <gtest/gtest.h>
@@ -687,7 +687,7 @@ namespace
             std::array<std::byte, 1> EndStreamBuffer{};
             const auto EndStream = co_await Connection.Transport->ReadSome(EndStreamBuffer);
             Observation.ClientResponseEndStream =
-                EndStream.Bytes == 0U && EndStream.Failure.Succeeded();
+                EndStream.Bytes == 0U && EndStream.Failure.Code == Prism::Fault::Code::Eof;
             const auto TlsCloseNotify = co_await Connection.State->Encrypted->WriteShutdown();
             Observation.ClientTlsCloseNotify = static_cast<bool>(TlsCloseNotify);
             if (!TlsCloseNotify && Observation.ClientDataFailure.Succeeded())

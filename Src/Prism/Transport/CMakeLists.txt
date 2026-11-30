@@ -1,4 +1,22 @@
 # 共享传输 owner 与装饰层。
+PrismAddStaticTarget(PrismByteStream
+    SOURCES
+        BufferPool.cpp
+        ConnectionLifetime.cpp
+        RelayLane.cpp
+        TcpStream.cpp
+        NativeStreamRetirement.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/AeadByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/BufferPool.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ConnectionLifetime.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/QuicByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelayLane.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/TcpStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeStreamRetirement.hpp
+)
+
 PrismAddStaticTarget(PrismTransport
     SOURCES
         ActivityGroup.cpp
@@ -11,6 +29,7 @@ PrismAddStaticTarget(PrismTransport
         PadPolicy.cpp
         Preview.cpp
         Reliable.cpp
+        RelaySession.cpp
         Replay.cpp
         TlsStream.cpp
         Transmission.cpp
@@ -18,6 +37,8 @@ PrismAddStaticTarget(PrismTransport
         Unreliable.cpp
         Writer.cpp
         Detail/PadDriver.cpp
+        Detail/TlsDataPlane.cpp
+        Detail/TlsDataPlaneTakeover.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ActivityGroupFactory.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Connector.hpp
@@ -26,12 +47,14 @@ PrismAddStaticTarget(PrismTransport
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad/Driver.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/TrackedCompletion.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Encrypted.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Detail/TlsDataPlaneTakeover.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/MemoryStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeTls.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/PadPolicy.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Preview.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Reliable.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelaySession.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Replay.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Stream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/StreamAlgorithms.hpp
@@ -42,6 +65,10 @@ PrismAddStaticTarget(PrismTransport
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Writer.hpp
     PRIVATE_HEADERS
         ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TransmissionControl.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/DirectTlsByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/RevocableIoLease.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsDataPlane.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsInput.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsOperations.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsEngine.hpp
 )

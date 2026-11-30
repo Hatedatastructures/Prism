@@ -3,6 +3,7 @@
  * @brief Runtime Session 通过 DNS 感知拨号完成真实回声链路。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <gtest/gtest.h>
 
 #include <boost/asio/co_spawn.hpp>
@@ -23,7 +24,6 @@
 #include <Prism/Contract/Ingress/DataPlane.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Net/Dns/Resolver.hpp>
 #include <Prism/Net/HostText.hpp>
 #include <Prism/Net/Target.hpp>
@@ -61,7 +61,7 @@ namespace
         for (const auto &Address : *Addresses)
         {
             std::error_code DialError;
-            Network::Dialer::Dialer Dialer(Executor);
+            Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({Prism::Network::FromIpAddress(Address).value_or(Prism::Network::Host{}), Port});
             SharedTransmission Connection;
             if (Dialed)
@@ -138,8 +138,11 @@ namespace
                 return AdmitDnsStream(std::move(Input), Port);
             });
         Options.Services->Dial = [&Scenario](const Network::Target &Target)
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Fault::Failure>>
         {
-            return DialWithDns(Scenario.Io.get_executor(), Target);
+            auto Dialed = co_await DialWithDns(Scenario.Io.get_executor(), Target);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
         };
         auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
         auto Done = std::make_shared<Completion>(Scenario.Io.get_executor(), 1);

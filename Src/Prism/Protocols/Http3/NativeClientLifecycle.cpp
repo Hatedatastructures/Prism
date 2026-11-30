@@ -4,32 +4,31 @@
  * @details Close 取消工作但保留回调状态；Drain 只在任务和原生 QUIC 屏障完成后释放它们。
  */
 
-#include <optional>
-
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Http3/Detail/NativeClient.hpp>
+
+#include <optional>
 
 namespace Prism::Http3::Detail
 {
     auto NativeClientSessionOwner::Close() -> Prism::Transmission::ControlResult
     {
         auto Self = shared_from_this();
-        Net::dispatch(Options_.Executor,
-                      [Self = std::move(Self)]() mutable { Self->CloseOnExecutor(); });
+        Net::dispatch(Options_.Executor, [Self = std::move(Self)]() mutable { Self->CloseOnExecutor(); });
         return {};
     }
 
-    auto NativeClientSessionOwner::Drain()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto NativeClientSessionOwner::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::dispatch(Options_.Executor, Net::use_awaitable);
         CloseOnExecutor();
         const auto Drained = co_await Tasks_.Drain();
-        if (!Drained) RecordFailure(Drained.error());
+        if (!Drained)
+            RecordFailure(Drained.error());
         if (Tasks_.Active() != 0)
         {
-            if (!FirstFailure_.Failed()) RecordFailure(
-                {Prism::Fault::Code::Blocked});
+            if (!FirstFailure_.Failed())
+                RecordFailure({Prism::Fault::Code::Blocked});
             co_return std::unexpected(FirstFailure_);
         }
         if (Events_)
@@ -39,13 +38,13 @@ namespace Prism::Http3::Detail
         }
         EventQueueRetiredAtomic_.store(true, std::memory_order_release);
         bool Complete = true;
-        for (const auto &[StreamId, Provider] : Streams_)
+        for (const auto& [StreamId, Provider] : Streams_)
         {
             (void)StreamId;
             const auto Retired = co_await DrainProvider(Provider);
             Complete = Retired && Complete;
         }
-        for (const auto &Provider : PendingProviders_)
+        for (const auto& Provider : PendingProviders_)
         {
             const auto Retired = co_await DrainProvider(Provider);
             Complete = Retired && Complete;
@@ -60,7 +59,8 @@ namespace Prism::Http3::Detail
         if (Connection)
         {
             const auto NativeDrain = co_await Connection->Drain();
-            if (!NativeDrain) RecordFailure(NativeDrain.error());
+            if (!NativeDrain)
+                RecordFailure(NativeDrain.error());
             if (!Connection->IsRetired())
             {
                 if (!FirstFailure_.Failed())
@@ -71,7 +71,8 @@ namespace Prism::Http3::Detail
         RetireOnExecutor();
         if (TaskFailed_.load(std::memory_order_acquire) && !FirstFailure_.Failed())
             RecordFailure({Prism::Fault::Code::Blocked});
-        if (FirstFailure_.Failed()) co_return std::unexpected(FirstFailure_);
+        if (FirstFailure_.Failed())
+            co_return std::unexpected(FirstFailure_);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
@@ -80,11 +81,12 @@ namespace Prism::Http3::Detail
         return RetiredAtomic_.load(std::memory_order_acquire);
     }
 
-    auto NativeClientSessionOwner::DrainProvider(
-        const Prism::Quic::SharedStreamProvider &Provider) -> Net::awaitable<bool>
+    auto NativeClientSessionOwner::DrainProvider(const Prism::Quic::SharedStreamProvider& Provider)
+        -> Net::awaitable<bool>
     {
         const auto Closed = Provider->Close();
-        if (!Closed) RecordFailure(Closed.error());
+        if (!Closed)
+            RecordFailure(Closed.error());
         const auto Activity = Provider->Activity();
         if (!Activity)
         {
@@ -92,7 +94,8 @@ namespace Prism::Http3::Detail
             co_return false;
         }
         const auto Drained = co_await Activity->Drain();
-        if (!Drained) RecordFailure(Drained.error());
+        if (!Drained)
+            RecordFailure(Drained.error());
         if (!Activity->IsRetired())
         {
             RecordFailure({Prism::Fault::Code::Blocked});
@@ -114,21 +117,23 @@ namespace Prism::Http3::Detail
         {
             Events_->Close();
         }
-        for (auto &[StreamId, Provider] : Streams_)
+        for (auto& [StreamId, Provider] : Streams_)
         {
             (void)StreamId;
             if (Provider)
             {
                 const auto Closed = Provider->Close();
-                if (!Closed) RecordFailure(Closed.error());
+                if (!Closed)
+                    RecordFailure(Closed.error());
             }
         }
-        for (const auto &Provider : PendingProviders_)
+        for (const auto& Provider : PendingProviders_)
         {
             if (Provider)
             {
                 const auto Closed = Provider->Close();
-                if (!Closed) RecordFailure(Closed.error());
+                if (!Closed)
+                    RecordFailure(Closed.error());
             }
         }
         if (Options_.Connection)
@@ -150,10 +155,10 @@ namespace Prism::Http3::Detail
         Http3Streams_.fill(nullptr);
         RequestStream_.reset();
         RequestHeaders_.reset();
-        ResponseHeaders_.Clear();
+        ResponseHeaders_.reset();
         Options_.Random = {};
         Options_.Connection.reset();
         NativeEngineRetiredAtomic_.store(true, std::memory_order_release);
         RetiredAtomic_.store(true, std::memory_order_release);
     }
-}
+} // namespace Prism::Http3::Detail

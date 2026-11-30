@@ -112,7 +112,7 @@ namespace Prism::Composition::Provider::ProtocolProviderPreparation
             Config.RawUdp = Instance.Udp;
             auto Prepared = Prism::Shadowsocks2022::Prepare(
                 {Protocol.Id, Value.Generation, Config},
-                {Value.Services.Executor, std::move(Instance.Authentication), Value.Services.Egress,
+                {Value.Services.Executor, std::move(Instance.Authentication), Value.Services.Quic.Associations,
                     Value.Services.Sender, Value.Services.Associations.Traffic});
             if (!Prepared) return std::unexpected(Prepared.error());
             return PreparedInstance{std::move(*Prepared)};

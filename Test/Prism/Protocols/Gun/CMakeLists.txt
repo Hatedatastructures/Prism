@@ -1,8 +1,11 @@
 AddPrismTest(Codec/Deep.cpp GunCodecDeep)
+target_sources(GunCodecDeep PRIVATE Codec/MessageDecoderStreamingTest.cpp)
 target_link_libraries(GunCodecDeep PRIVATE PrismFoundation PrismTransport PrismProtocolGun)
 
 AddPrismTest(Core/GrpcContractTest.cpp GunGrpcContractTest)
 target_sources(GunGrpcContractTest PRIVATE
+    Core/GrpcClientReceiveOwnershipTest.cpp
+    Core/GrpcEmptyResponseTest.cpp
     Connection/StreamEndTest.cpp
     Connection/StreamCloseTest.cpp
     Connection/GrpcReadTest.cpp)
@@ -27,3 +30,19 @@ target_link_libraries(GunConnTerminalReadTest PRIVATE
 
 AddPrismTest(Codec/FrameCodecTest.cpp GunFrameCodecTest)
 target_link_libraries(GunFrameCodecTest PRIVATE PrismProtocolGun)
+
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(Performance/SocketGrpcPerf.cpp GunSocketGrpcPerf)
+    target_include_directories(GunSocketGrpcPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+    target_link_libraries(GunSocketGrpcPerf PRIVATE
+        PrismFoundation
+        PrismIoContracts
+        PrismProtocolGun
+        PrismProtocolHttp2
+        PrismTransport
+        OpenSSL::SSL
+        OpenSSL::Crypto)
+    if(WIN32)
+        target_link_libraries(GunSocketGrpcPerf PRIVATE psapi)
+    endif()
+endif()

@@ -98,6 +98,7 @@ export PRISM_SECRET_OPERATOR='<从安全存储注入的值>'
 - 非空 `Routes` 暂不支持。启动错误若指向 `Routes`，请改为空数组；不能通过填写 `Match`/`Target` 启用路由。
 - `UdpEnabled: true` 只有在存在 UDP listener、协议实现支持 UDP 且实例/binding 均启用时才生效。
 - QUIC 协议需要配置 QUIC listener、`Protocols[].Quic` 凭据选项和 `UdpEnabled: true` 的协议 binding；当前接入使用 ALPN `h3`。
+- `Protocols[].Quic.HandshakeTimeoutMs` 和 `IdleTimeoutMs` 分别限制握手时间与连接空闲时间，默认 5000 和 30000 毫秒，均须大于零。空闲期限会与客户端的 QUIC 传输参数协商；长期不发送数据的连接可能到期关闭，可按需要调整并配置客户端保活。热重载后的新值用于新建连接，已建立的连接沿用原有期限。
 - 证书和密钥路径应指向部署主机上的实际文件，并确保 Prism 进程可读。
 - `Operations.WebDirectory` 为相对路径时，按配置文件目录解析；未构建或未配置 Web 资源不影响独立管理 API。
 

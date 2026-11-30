@@ -167,18 +167,16 @@ namespace
 
     struct NativeLoopbackPeers final
     {
-        explicit NativeLoopbackPeers(
-            Net::io_context &Ioc,
-            const std::size_t MaxDatagrams = 64,
-            Prism::Quic::ServerLifecycleHandler OnLifecycle = {})
+        explicit NativeLoopbackPeers(Net::io_context& Ioc, const std::size_t MaxDatagrams = 64,
+            Prism::Quic::ServerLifecycleHandler OnLifecycle = {}, const bool ExternalReceive = false)
             : ServerTls(std::make_shared<Ssl::context>(Ssl::context::tlsv13_server)),
               ClientTls(std::make_shared<Ssl::context>(Ssl::context::tlsv13_client))
         {
             ConfigureH3Tls(*ServerTls, *ClientTls);
-            ServerSocket = std::make_shared<Net::ip::udp::socket>(
-                Ioc, Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0));
-            ClientSocket = std::make_shared<Net::ip::udp::socket>(
-                Ioc, Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0));
+            ServerSocket = std::make_shared<Net::ip::udp::socket>(Ioc,
+                Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0));
+            ClientSocket = std::make_shared<Net::ip::udp::socket>(Ioc,
+                Net::ip::udp::endpoint(Net::ip::address_v4::loopback(), 0));
 
             Prism::Quic::ServerOptions ServerOptions;
             ServerOptions.Executor = Ioc.get_executor();
@@ -188,6 +186,11 @@ namespace
             ServerOptions.ExpectedAlpn = "h3";
             ServerOptions.MaxDatagrams = MaxDatagrams;
             ServerOptions.OnLifecycle = std::move(OnLifecycle);
+            if (ExternalReceive)
+            {
+                ServerOptions.ExternalReceive = true;
+                ServerOptions.LocalEndpoint = ServerSocket->local_endpoint();
+            }
             Server = std::make_shared<Prism::Quic::Server>(ServerOptions);
 
             Prism::Quic::ClientOptions ClientOptions;

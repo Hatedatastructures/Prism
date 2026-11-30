@@ -31,6 +31,13 @@ namespace Prism::Http2
         return State_->Collect(Output);
     }
 
+    auto Session::CollectReusable(
+        std::vector<std::byte> &Output,
+        const std::size_t MaxRetainedBytes) -> bool
+    {
+        return State_->CollectReusable(Output, MaxRetainedBytes);
+    }
+
     auto Session::PendingOutputBytes() const noexcept -> std::size_t
     {
         return State_->PendingOutputBytes();
@@ -63,6 +70,23 @@ namespace Prism::Http2
         return State_->SubmitData(StreamId, Data, EndStream);
     }
 
+    auto Session::SubmitDataParts(
+        std::int32_t StreamId,
+        const std::array<std::span<const std::byte>, 2> &Parts,
+        bool EndStream) -> SubmitDataStatus
+    {
+        return State_->SubmitDataParts(StreamId, Parts, EndStream);
+    }
+
+    auto Session::AppendData(
+        std::int32_t StreamId,
+        std::span<const std::byte> Data,
+        bool EndStream,
+        std::vector<std::byte> &Output) -> SubmitDataStatus
+    {
+        return State_->AppendData(StreamId, Data, EndStream, Output);
+    }
+
     auto Session::AwaitWritable(std::int32_t StreamId, std::size_t RequiredBytes)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
@@ -77,6 +101,11 @@ namespace Prism::Http2
     auto Session::WritableBytes(const std::int32_t StreamId) const noexcept -> std::size_t
     {
         return State_->WritableBytes(StreamId);
+    }
+
+    auto Session::PeerMaxFrameSize() const noexcept -> std::uint32_t
+    {
+        return State_->PeerMaxFrameSize();
     }
 
     auto Session::ConsumeData(std::int32_t StreamId, std::size_t Bytes) -> bool

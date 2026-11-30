@@ -7,6 +7,7 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Net/Target.hpp>
 #include <Prism/Protocols/Restls/Restls.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/Transmission.hpp>
 
 #include <charconv>
@@ -134,7 +135,13 @@ namespace Prism::Composition::Recognition
             -> boost::asio::awaitable<std::expected<Prism::SharedTransmission,
                 Prism::Fault::Failure>>
         {
-            co_return co_await Value.Dial(Value.Target);
+            auto Dialed = co_await Value.Dial(Value.Target);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            if (auto* Carrier = std::get_if<Prism::SharedTransmission>(&*Dialed))
+                co_return std::move(*Carrier);
+            auto& Socket = std::get<boost::asio::ip::tcp::socket>(*Dialed);
+            co_return Prism::SharedTransmission{
+                std::make_shared<Prism::Transport::Reliable>(std::move(Socket))};
         }
 
         auto RestlsDialTarget::operator()(std::span<const std::uint8_t>) const

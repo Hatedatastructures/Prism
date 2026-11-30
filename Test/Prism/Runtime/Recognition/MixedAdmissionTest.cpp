@@ -5,6 +5,14 @@
 
 #include "MixedSupport.hpp"
 
+#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Transport/Reliable.hpp>
+
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/asio/write.hpp>
+
 TEST(MixedTrialModeTest, ChoosesAuthenticatedWinnerInPriorityOrder)
     {
         Net::io_context Io;
@@ -510,3 +518,154 @@ TEST(MixedTrialModeTest, SuccessfulEmptyCommitDoesNotReplayConsumedInput)
         EXPECT_EQ(Transport->Closes(), 1U);
     }
 
+namespace
+{
+    enum class TerminalAdmissionCase
+    {
+        CompleteEof,
+        IncompleteEof,
+        InjectedReset,
+    };
+
+    struct EofAdmissionFixture final
+    {
+        explicit EofAdmissionFixture(Net::any_io_executor Executor)
+            : Acceptor(Executor, {Net::ip::address_v4::loopback(), 0}), Peer(Executor),
+              Bytes(MakeMixedTrialProbeBytePool())
+        {
+        }
+
+        Net::ip::tcp::acceptor Acceptor;
+        Net::ip::tcp::socket Peer;
+        std::shared_ptr<Prism::Memory::BytePool> Bytes;
+        std::shared_ptr<Prism::Transport::Reliable> Socket;
+    };
+
+    /** @brief 等待预读链和真实 socket 均完成最终关闭。 */
+    auto CloseEofAdmission(EofAdmissionFixture& State, Prism::SharedTransmission Root)
+        -> Net::awaitable<void>
+    {
+        const auto Closed = Root->Close();
+        EXPECT_TRUE(Closed);
+        if (Closed)
+        {
+            EXPECT_TRUE(co_await Root->Activity()->Drain());
+            EXPECT_TRUE(co_await State.Socket->Activity()->Drain());
+            EXPECT_TRUE(Root->Activity()->IsRetired());
+            EXPECT_TRUE(State.Socket->Activity()->IsRetired());
+        }
+        boost::system::error_code Error;
+        State.Peer.close(Error);
+    }
+
+    /** @brief 真实 socket 的字节经生产预读链与终态同次交付识别器。 */
+    auto RunBufferedEofAdmission(EofAdmissionFixture& State, const TerminalAdmissionCase Case)
+        -> Net::awaitable<void>
+    {
+        co_await State.Peer.async_connect(State.Acceptor.local_endpoint(), Net::use_awaitable);
+        auto Socket = co_await State.Acceptor.async_accept(Net::use_awaitable);
+        State.Socket = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
+        const std::array Wire{std::byte{0xB2}, std::byte{0x01}, std::byte{0x02}};
+        co_await Net::async_write(State.Peer, Net::buffer(Wire), Net::use_awaitable);
+        boost::system::error_code ShutdownError;
+        State.Peer.shutdown(Net::ip::tcp::socket::shutdown_send, ShutdownError);
+        EXPECT_FALSE(ShutdownError);
+
+        std::array<std::byte, 4> Input{};
+        const auto Terminal = co_await State.Socket->ReadExact(Input);
+        EXPECT_EQ(Terminal.Bytes, Wire.size());
+        EXPECT_EQ(Terminal.Failure.Code, Prism::Fault::Code::Eof);
+        if (Terminal.Bytes != Wire.size() || Terminal.Failure.Code != Prism::Fault::Code::Eof)
+        {
+            co_await CloseEofAdmission(State, State.Socket);
+            co_return;
+        }
+        // Reset 为故障注入，socket 本身的读取终态仍是真实 EOF。
+        const auto Delivered = Case == TerminalAdmissionCase::InjectedReset
+            ? Prism::Fault::FromNative(std::make_error_code(std::errc::connection_reset))
+            : Terminal.Failure;
+        auto Prefix = Prism::Transport::PreviewTransport::Create(
+            State.Socket, {std::span(Input).first(Terminal.Bytes), State.Bytes, Delivered});
+        EXPECT_TRUE(Prefix);
+        if (!Prefix)
+        {
+            co_await CloseEofAdmission(State, State.Socket);
+            co_return;
+        }
+
+        auto Candidate = MakeState(1, true);
+        const auto Minimum = Wire.size() + (Case == TerminalAdmissionCase::IncompleteEof ? 1U : 0U);
+        Candidate->CandidateMinimum = Minimum;
+        Candidate->InspectMinimum = Minimum;
+        auto Profile = MakeMixedProfile({Candidate});
+        rec::ProbeBuffer Buffer(Profile->Budget().MaxProbeBytes, State.Bytes);
+        rec::MixedTrialMode Mode(Profile);
+        auto Result = co_await Mode.Recognize(*Prefix, Buffer);
+        const auto Complete = Case == TerminalAdmissionCase::CompleteEof;
+        const auto Reset = Case == TerminalAdmissionCase::InjectedReset;
+        EXPECT_EQ(Result.success, Complete);
+        const auto ExpectedStatus = Complete ? rec::RecognitionStatus::Accepted
+            : Reset ? rec::RecognitionStatus::IoError : rec::RecognitionStatus::EndOfStream;
+        EXPECT_EQ(Result.Status, ExpectedStatus);
+        EXPECT_EQ(Result.Candidate, Complete ? Candidate->Id : rec::InvalidCandidate);
+        EXPECT_EQ(Candidate->Inspect, Reset ? 0U : 1U);
+        EXPECT_EQ(Candidate->Prepare, Complete ? 1U : 0U);
+        EXPECT_EQ(Candidate->Commit, Complete ? 1U : 0U);
+        EXPECT_EQ(Result.preread, (std::vector<std::byte>(Wire.begin(), Wire.end())));
+        EXPECT_TRUE(Result.transport);
+        auto Root = Result.transport ? Result.transport : *Prefix;
+        std::array<std::byte, 3> Replay{};
+        const auto Read = co_await Root->ReadSome(Replay);
+        EXPECT_EQ(Read.Bytes, Wire.size());
+        EXPECT_EQ(Replay, Wire);
+        EXPECT_EQ(Read.Failure.Code, Delivered.Code);
+        const auto Sticky = co_await Root->ReadSome(Replay);
+        EXPECT_EQ(Sticky.Bytes, 0U);
+        EXPECT_EQ(Sticky.Failure.Code, Delivered.Code);
+        const std::array Reply{std::byte{0x42}};
+        const auto Written = co_await Root->WriteExact(Reply);
+        EXPECT_EQ(Written.Bytes, Reply.size());
+        EXPECT_TRUE(Written.Failure.Succeeded());
+        if (Written.Failure.Succeeded() && Written.Bytes == Reply.size())
+        {
+            std::array<std::byte, 1> Received{};
+            co_await Net::async_read(State.Peer, Net::buffer(Received), Net::use_awaitable);
+            EXPECT_EQ(Received, Reply);
+        }
+        co_await CloseEofAdmission(State, std::move(Root));
+    }
+
+    /** @brief 驱动完整的真实 socket 测试生命周期。 */
+    auto RunTerminalAdmission(const TerminalAdmissionCase Case) -> void
+    {
+        Net::io_context Io;
+        auto Executor = Net::make_strand(Net::any_io_executor(Io.get_executor()));
+        EofAdmissionFixture State(Executor);
+        std::exception_ptr Failure;
+        bool Completed = false;
+        Net::co_spawn(Executor, RunBufferedEofAdmission(State, Case),
+            [&](std::exception_ptr Error)
+            {
+                Failure = std::move(Error);
+                Completed = true;
+            });
+        Io.run();
+        EXPECT_TRUE(Completed);
+        if (Failure) std::rethrow_exception(Failure);
+    }
+} // namespace
+
+TEST(MixedTrialModeTest, AcceptsCompletePrefixWithEofAndReplaysBoth)
+{
+    RunTerminalAdmission(TerminalAdmissionCase::CompleteEof);
+}
+
+TEST(MixedTrialModeTest, RejectsIncompletePrefixAfterEofAndReplaysBoth)
+{
+    RunTerminalAdmission(TerminalAdmissionCase::IncompleteEof);
+}
+
+TEST(MixedTrialModeTest, RejectsInjectedResetWithPrefixAndReplaysBoth)
+{
+    RunTerminalAdmission(TerminalAdmissionCase::InjectedReset);
+}

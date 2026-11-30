@@ -1,6 +1,9 @@
 @import './Palette.css';
 @import "tailwindcss";
 @import './ShadcnAdmin.css';
+@import './AccessWorkspace.css';
+@import './ConfigurationWorkspace.css';
+@import './OverviewWorkspace.css';
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
@@ -62,6 +65,9 @@
 }
 
 :root {
+    --motion-quick: 140ms;
+    --motion-disclosure: 180ms;
+    --motion-ease: cubic-bezier(.2, .65, .3, 1);
     /* Shadcn 语义 token 只引用 Palette；所有原始色值仍由唯一色板持有。 */
     --background: var(--canvas);
     --foreground: var(--ink);

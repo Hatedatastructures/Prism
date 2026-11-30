@@ -11,3 +11,15 @@ AddPrismTest(UdpE2ETest.cpp VlessUdpE2ETest)
 target_link_libraries(VlessUdpE2ETest PRIVATE
     PrismFoundation PrismTransport PrismNet PrismRuntime PrismComposition PrismDatagramContract
     PrismProtocolAnytls PrismProtocolTrojan PrismProtocolVless PrismProtocolVmess PrismTestSupport)
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismTest(T215UdpDirectReadBench.cpp VlessUdpDirectReadBench)
+    target_link_libraries(VlessUdpDirectReadBench PRIVATE
+        PrismFoundation
+        PrismTransport
+        PrismNet
+        PrismRuntime
+        PrismComposition
+        PrismDatagramContract
+        PrismProtocolVless
+        PrismTestSupport)
+endif()

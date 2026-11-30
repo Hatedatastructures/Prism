@@ -40,7 +40,8 @@ namespace Prism::Http2::Detail
 
     /**
      * @brief HTTP/2 帧编码参数
-     * @details Payload 为借用视图，仅在 BuildFrame 调用期间读取。
+     * @details Payload 和 Tail 为相邻借用视图，仅在帧编码调用期间读取；
+     *          Tail 使前缀与载荷可以装配进同一 DATA 帧而无需预拼接。
      */
     struct FrameParameters
     {
@@ -48,6 +49,7 @@ namespace Prism::Http2::Detail
         std::uint8_t Flags;
         std::uint32_t StreamId;
         std::span<const std::byte> Payload;
+        std::span<const std::byte> Tail{};
     };
 
     /// 帧标志位（RFC 7540 §6）
@@ -197,6 +199,13 @@ namespace Prism::Http2::Detail
      * @return 完整帧字节（9 + Payload.size()）
      */
     [[nodiscard]] auto BuildFrame(const FrameParameters &Params) -> std::vector<std::byte>;
+
+    /**
+     * @brief 将帧追加到拥有型缓冲；超出 wire 长度限制时不修改缓冲。
+     * @note Params.Payload 在调用期间借用，且不得与 Output 的存储重叠。
+     * @return 帧是否可编码；分配失败时抛出异常且不修改原有字节。
+     */
+    [[nodiscard]] auto AppendFrame(std::vector<std::byte> &Output, const FrameParameters &Params) -> bool;
 
     /**
      * @brief 解析帧头

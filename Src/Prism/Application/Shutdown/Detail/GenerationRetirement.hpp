@@ -7,9 +7,9 @@
 #pragma once
 
 #include <Prism/Application/RuntimeGenerationSnapshot.hpp>
-#include <Prism/Application/Startup/Detail/RuntimeState.hpp>
 #include <Prism/Application/Shutdown/Detail/BoundedOperation.hpp>
 #include <Prism/Application/Shutdown/Detail/Types.hpp>
+#include <Prism/Application/Startup/Detail/RuntimeState.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/error.hpp>
@@ -18,9 +18,9 @@
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
-#include <cstddef>
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -39,20 +39,33 @@ namespace Prism::Application::Shutdown::GenerationRetirement
         std::optional<Failure> FirstFailure;
     };
 
-    inline auto PreserveFirstFailure(
-        std::optional<Failure> &FirstFailure,
-        const Failure Cause) -> void
+    [[nodiscard]] inline auto IsRetryableAttemptFailure(const Failure Cause) noexcept -> bool
     {
-        if (!FirstFailure)
+        return Cause.Failed() &&
+            (Cause.Code == Prism::Fault::Code::Canceled || Cause.Code == Prism::Fault::Code::WouldBlock ||
+                Cause.Code == Prism::Fault::Code::Blocked);
+    }
+
+    inline auto PreserveFirstFailure(std::optional<Failure>& FirstFailure, const Failure Cause) -> void
+    {
+        if (!FirstFailure && Cause.Failed() && Cause.Code != Prism::Fault::Code::Canceled &&
+            Cause.Code != Prism::Fault::Code::WouldBlock)
         {
             FirstFailure = Cause;
         }
     }
 
-    [[nodiscard]] inline auto PreserveOwnerFailure(
-        std::optional<Failure> &FirstFailure,
-        const std::shared_ptr<Application::RuntimeState> &State,
-        const SharedRuntimeGenerationSnapshot &Owner) -> bool
+    inline auto PreserveAttemptFailure(std::optional<Failure>& FirstFailure, const Failure Cause) -> void
+    {
+        if (!IsRetryableAttemptFailure(Cause))
+        {
+            PreserveFirstFailure(FirstFailure, Cause);
+        }
+    }
+
+    [[nodiscard]] inline auto PreserveOwnerFailure(std::optional<Failure>& FirstFailure,
+        const std::shared_ptr<Application::RuntimeState>& State, const SharedRuntimeGenerationSnapshot& Owner)
+        -> bool
     {
         const auto Cause = Owner->FirstDrainFailure();
         if (!Cause)
@@ -64,8 +77,7 @@ namespace Prism::Application::Shutdown::GenerationRetirement
         return true;
     }
 
-    [[nodiscard]] inline auto BoundedFailure(
-        const ShutdownOperation::WaitResult &Result) noexcept -> Failure
+    [[nodiscard]] inline auto BoundedFailure(const ShutdownOperation::WaitResult& Result) noexcept -> Failure
     {
         if (!Result.Outcome)
         {
@@ -74,8 +86,8 @@ namespace Prism::Application::Shutdown::GenerationRetirement
         return {Prism::Fault::Code::Blocked};
     }
 
-    [[nodiscard]] inline auto DrainSnapshot(
-        SharedRuntimeGenerationSnapshot Owner) -> Net::awaitable<ShutdownOutcome>
+    [[nodiscard]] inline auto DrainSnapshot(SharedRuntimeGenerationSnapshot Owner)
+        -> Net::awaitable<ShutdownOutcome>
     {
         if (!Owner)
         {
@@ -94,9 +106,8 @@ namespace Prism::Application::Shutdown::GenerationRetirement
 
     /** @brief 在同一绝对期限内重试可恢复的 drain attempt，直至任务与物理回执都完成。 */
     [[nodiscard]] inline auto DrainSnapshotUntilRetired(
-        const std::shared_ptr<Application::RuntimeState> &State,
-        const ShutdownDeadline Deadline,
-        const SharedRuntimeGenerationSnapshot &Owner) -> Net::awaitable<SnapshotDrainAttempt>
+        const std::shared_ptr<Application::RuntimeState>& State, const ShutdownDeadline Deadline,
+        const SharedRuntimeGenerationSnapshot& Owner) -> Net::awaitable<SnapshotDrainAttempt>
     {
         SnapshotDrainAttempt Attempt;
         if (!State || !Owner)
@@ -142,14 +153,10 @@ namespace Prism::Application::Shutdown::GenerationRetirement
                 {
                     Attempt.Outcome = std::unexpected(*FirstAttemptFailure);
                 }
-                else if (Attempt.Completed && !Attempt.Outcome)
-                {
-                    // 保留最后一轮 retryable failure，供本次 shutdown 返回，不写入 owner 历史。
-                }
                 else
                 {
-                    Attempt.Outcome = std::unexpected(Failure{
-                        Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
+                    Attempt.Outcome = std::unexpected(
+                        Failure{Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
                 }
                 co_return Attempt;
             }
@@ -170,12 +177,7 @@ namespace Prism::Application::Shutdown::GenerationRetirement
             Attempt.DurableFailure = Owner->FirstDrainFailure();
             if (!Wait.Outcome && !Attempt.DurableFailure)
             {
-                const auto Cause = Wait.Outcome.error();
-                if (Cause.Code != Prism::Fault::Code::Canceled &&
-                    Cause.Code != Prism::Fault::Code::Blocked && !FirstAttemptFailure)
-                {
-                    FirstAttemptFailure = Cause;
-                }
+                PreserveAttemptFailure(FirstAttemptFailure, Wait.Outcome.error());
             }
             if (Attempt.DurableFailure)
             {
@@ -191,35 +193,29 @@ namespace Prism::Application::Shutdown::GenerationRetirement
                 {
                     Attempt.Outcome = std::unexpected(*FirstAttemptFailure);
                 }
-                else if (!Wait.Outcome)
+                else
                 {
-                    const auto Code = Wait.Outcome.error().Code;
-                    if (Code == Prism::Fault::Code::Canceled ||
-                        Code == Prism::Fault::Code::Blocked)
-                    {
-                        Attempt.Outcome = ShutdownOutcome{};
-                    }
+                    Attempt.Outcome = ShutdownOutcome{};
                 }
                 co_return Attempt;
             }
 
-            const auto RetryAt = std::min(Deadline,
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
+            const auto RetryAt =
+                std::min(Deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
             RetryTimer.expires_at(RetryAt);
             boost::system::error_code Error;
             co_await RetryTimer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
             if (Error && Error != Net::error::operation_aborted)
             {
-                Attempt.Outcome = std::unexpected(Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error)));
+                Attempt.Outcome =
+                    std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                 co_return Attempt;
             }
         }
     }
 
     /** @brief 在同一停机 deadline 内等待已经开始的周期 reaper 退出。 */
-    [[nodiscard]] inline auto WaitForReaper(
-        const std::shared_ptr<Application::RuntimeState> &State,
+    [[nodiscard]] inline auto WaitForReaper(const std::shared_ptr<Application::RuntimeState>& State,
         const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
     {
         while (State->GenerationReaperRunning.load(std::memory_order_acquire))
@@ -230,27 +226,24 @@ namespace Prism::Application::Shutdown::GenerationRetirement
                 break;
             }
             boost::system::error_code Error;
-            co_await State->GenerationReaperSignal.async_wait(
-                Net::redirect_error(Net::use_awaitable, Error));
+            co_await State->GenerationReaperSignal.async_wait(Net::redirect_error(Net::use_awaitable, Error));
             if (Error == Net::error::operation_aborted)
             {
                 continue;
             }
             if (Error)
             {
-                co_return std::unexpected(Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error)));
+                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
             }
-            co_return std::unexpected(Failure{
-                Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
+            co_return std::unexpected(
+                Failure{Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
         }
         co_return ShutdownOutcome{};
     }
 
     /** @brief 尝试所有可退休快照；已完成 owner 释放后继续处理其兄弟。 */
     [[nodiscard]] inline auto ReapRetiredGenerationSnapshots(
-        const std::shared_ptr<Application::RuntimeState> &State)
-        -> Net::awaitable<ShutdownOutcome>
+        const std::shared_ptr<Application::RuntimeState>& State) -> Net::awaitable<ShutdownOutcome>
     {
         if (!State || State->Phase.load(std::memory_order_acquire) != RuntimePhase::Ready)
         {
@@ -276,11 +269,7 @@ namespace Prism::Application::Shutdown::GenerationRetirement
                 {
                     if (!Result)
                     {
-                        PreserveFirstFailure(FirstFailure, Result.error());
-                    }
-                    else
-                    {
-                        PreserveFirstFailure(FirstFailure, Failure{Prism::Fault::Code::Blocked});
+                        PreserveAttemptFailure(FirstFailure, Result.error());
                     }
                 }
                 ++Index;
@@ -288,11 +277,11 @@ namespace Prism::Application::Shutdown::GenerationRetirement
             }
             if (!PreserveOwnerFailure(FirstFailure, State, Owner) && !Result)
             {
-                PreserveFirstFailure(FirstFailure, Result.error());
+                PreserveAttemptFailure(FirstFailure, Result.error());
             }
-            const auto Retired = std::find_if(
-                State->RetiredGenerationSnapshots.begin(), State->RetiredGenerationSnapshots.end(),
-                [&Owner](const auto &Value) { return Value == Owner; });
+            const auto Retired = std::find_if(State->RetiredGenerationSnapshots.begin(),
+                State->RetiredGenerationSnapshots.end(),
+                [&Owner](const auto& Value) { return Value == Owner; });
             if (Retired == State->RetiredGenerationSnapshots.end())
             {
                 PreserveFirstFailure(FirstFailure, Failure{Prism::Fault::Code::Blocked});
@@ -309,30 +298,28 @@ namespace Prism::Application::Shutdown::GenerationRetirement
     }
 
     /** @brief 活动 owner 完成且物理回执为真后清 publication 与精确共享别名。 */
-    [[nodiscard]] inline auto DrainActiveGeneration(
-        GenerationRetirementRun &Run,
-        const SharedRuntimeGenerationSnapshot &Owner) -> Net::awaitable<void>
+    [[nodiscard]] inline auto DrainActiveGeneration(GenerationRetirementRun& Run,
+        const SharedRuntimeGenerationSnapshot& Owner) -> Net::awaitable<void>
     {
-        const auto Attempt = co_await DrainSnapshotUntilRetired(
-            Run.Runtime, Run.Deadline, Owner);
+        const auto Attempt = co_await DrainSnapshotUntilRetired(Run.Runtime, Run.Deadline, Owner);
         if (!Attempt.Completed)
         {
-            PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome ?
-                Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
+            PreserveFirstFailure(Run.FirstFailure,
+                Attempt.Outcome ? Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
             co_return;
         }
         if (!Attempt.PhysicallyRetired)
         {
             if (!PreserveOwnerFailure(Run.FirstFailure, Run.Runtime, Owner))
             {
-                PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome ?
-                    Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
+                PreserveAttemptFailure(Run.FirstFailure,
+                    Attempt.Outcome ? Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
             }
             co_return;
         }
         if (!PreserveOwnerFailure(Run.FirstFailure, Run.Runtime, Owner) && !Attempt.Outcome)
         {
-            PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome.error());
+            PreserveAttemptFailure(Run.FirstFailure, Attempt.Outcome.error());
         }
         if (!Run.Runtime->GenerationPublisher || !Run.Runtime->GenerationPublisher->Clear())
         {
@@ -350,19 +337,17 @@ namespace Prism::Application::Shutdown::GenerationRetirement
     }
 
     /** @brief 同期限尝试每个 retired sibling；只移除已完成且已物理退休的 owner。 */
-    [[nodiscard]] inline auto DrainRetiredGenerations(
-        GenerationRetirementRun &Run) -> Net::awaitable<void>
+    [[nodiscard]] inline auto DrainRetiredGenerations(GenerationRetirementRun& Run) -> Net::awaitable<void>
     {
-        auto &Owners = Run.Runtime->RetiredGenerationSnapshots;
+        auto& Owners = Run.Runtime->RetiredGenerationSnapshots;
         for (std::size_t Index = 0; Index < Owners.size();)
         {
             const auto Owner = Owners[Index];
-            const auto Attempt = co_await DrainSnapshotUntilRetired(
-                Run.Runtime, Run.Deadline, Owner);
+            const auto Attempt = co_await DrainSnapshotUntilRetired(Run.Runtime, Run.Deadline, Owner);
             if (!Attempt.Completed)
             {
-                PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome ?
-                    Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
+                PreserveFirstFailure(Run.FirstFailure,
+                    Attempt.Outcome ? Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
                 ++Index;
                 continue;
             }
@@ -370,18 +355,18 @@ namespace Prism::Application::Shutdown::GenerationRetirement
             {
                 if (!PreserveOwnerFailure(Run.FirstFailure, Run.Runtime, Owner))
                 {
-                    PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome ?
-                        Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
+                    PreserveAttemptFailure(Run.FirstFailure,
+                        Attempt.Outcome ? Failure{Prism::Fault::Code::Blocked} : Attempt.Outcome.error());
                 }
                 ++Index;
                 continue;
             }
             if (!PreserveOwnerFailure(Run.FirstFailure, Run.Runtime, Owner) && !Attempt.Outcome)
             {
-                PreserveFirstFailure(Run.FirstFailure, Attempt.Outcome.error());
+                PreserveAttemptFailure(Run.FirstFailure, Attempt.Outcome.error());
             }
-            const auto Retired = std::find_if(
-                Owners.begin(), Owners.end(), [&Owner](const auto &Value) { return Value == Owner; });
+            const auto Retired = std::find_if(Owners.begin(), Owners.end(),
+                [&Owner](const auto& Value) { return Value == Owner; });
             if (Retired == Owners.end())
             {
                 PreserveFirstFailure(Run.FirstFailure, Failure{Prism::Fault::Code::Blocked});
@@ -401,8 +386,8 @@ namespace Prism::Application::Shutdown::GenerationRetirement
      *          保留在原 publication/vector 中。由 Application control executor 调用。
      */
     [[nodiscard]] inline auto DrainGenerationSnapshots(
-        const std::shared_ptr<Application::RuntimeState> &State,
-        const ShutdownDeadline Deadline) -> Net::awaitable<ShutdownOutcome>
+        const std::shared_ptr<Application::RuntimeState>& State, const ShutdownDeadline Deadline)
+        -> Net::awaitable<ShutdownOutcome>
     {
         if (!State)
         {
@@ -438,4 +423,4 @@ namespace Prism::Application::Shutdown::GenerationRetirement
         }
         co_return ShutdownOutcome{};
     }
-}
+} // namespace Prism::Application::Shutdown::GenerationRetirement

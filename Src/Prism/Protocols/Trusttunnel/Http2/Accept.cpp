@@ -92,7 +92,7 @@ namespace Prism::Trusttunnel::Detail
           Encrypted(std::move(Layers.Encrypted)), Lifecycle(std::move(Layers.Lifecycle)),
           Binding(std::move(Layers.Binding)),
           Storage_(Prism::Executor::ContextOwner::Storage(Executor())),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(
               Net::make_strand(Executor())))
     {
     }
@@ -205,6 +205,16 @@ namespace Prism::Trusttunnel::Detail
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
         bool Complete = true;
+        // 半关闭事件在封止前入队：泵按事件序先排空全部已接受字节再发 close_notify；
+        // 若先 Close 再 ShutdownWrite，事件会被 Closed 拒绝或投递给已退栈的写协程死等。
+        if (Wire)
+        {
+            const auto Shutdown = co_await Wire->ShutdownWrite();
+            if (!Shutdown)
+            {
+                Lifecycle->RecordFailure(Shutdown.error());
+            }
+        }
         const auto Closed = Close();
         if (!Closed) Lifecycle->RecordFailure(Closed.error());
         const auto Driver = co_await Lifecycle->WaitDriver();
@@ -216,6 +226,9 @@ namespace Prism::Trusttunnel::Detail
         // 再用各自真实回执汇总；短路会留下未关闭的 Wire/TLS 并让根一直挂起。
         const bool TransportDrained = co_await DrainTransport();
         const bool WireDrained = co_await DrainWire();
+        // 写协程退栈后引用归零前销毁泵：直连 token 阻塞叶 socket 最终关闭，
+        // 泵成员引用释放后 token 析构才会触发 RequestCloseAfterDirectRelease。
+        Wire.reset();
         const bool EncryptedDrained = co_await DrainEncrypted();
         Lifecycle->TransportDrained.store(TransportDrained, std::memory_order_release);
         Lifecycle->WireDrained.store(WireDrained, std::memory_order_release);
@@ -449,32 +462,17 @@ namespace Prism::Trusttunnel::Detail
     auto Http2ServerDataWriter::Run(Http2ServerDataRequest Value)
         -> Net::awaitable<Http2ServerResult>
     {
-        std::size_t Offset = 0;
-        bool EmptySubmitted = false;
-        while (Offset < Value.Data.size() || !EmptySubmitted)
+        const auto Wire = Value.Wire.lock();
+        if (!Wire)
         {
-            const auto Count = (std::min)(std::size_t{16U * 1024U}, Value.Data.size() - Offset);
-            const auto Chunk = Value.Data.subspan(Offset, Count);
-            auto Status = Value.Session->SubmitData(Value.StreamId, Chunk, false);
-            while (Status == H2::SubmitDataStatus::Blocked)
-            {
-                const auto Flushed = co_await FlushHttp2Frames(Value.Session, Value.Wire);
-                if (!Flushed) co_return std::unexpected(Flushed.error());
-                const auto Writable = co_await Value.Session->AwaitWritable(Value.StreamId, Count);
-                if (!Writable) co_return std::unexpected(Writable.error());
-                Status = Value.Session->SubmitData(Value.StreamId, Chunk, false);
-            }
-            if (Status != H2::SubmitDataStatus::Accepted)
-            {
-                const auto Code = Status == H2::SubmitDataStatus::Closed
-                    ? Prism::Fault::Code::ConnectionAborted
-                    : Prism::Fault::Code::InvalidArgument;
-                co_return std::unexpected(Prism::Fault::Failure{Code});
-            }
-            Offset += Count;
-            EmptySubmitted = true;
-            const auto Flushed = co_await FlushHttp2Frames(Value.Session, Value.Wire);
-            if (!Flushed) co_return std::unexpected(Flushed.error());
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+        }
+        // 帧装配、流控等待、密文批次与 TLS 数据面同步写全部由写泵内部承担；
+        // 本入口只交付装配完成回执（所有权移交），与旧 WireWriter 写完成语义一致。
+        const auto Written = co_await Wire->WriteData(Value.StreamId, Value.Data);
+        if (Written.Failure.Failed())
+        {
+            co_return std::unexpected(Written.Failure);
         }
         co_return Http2ServerResult{};
     }
@@ -488,15 +486,12 @@ namespace Prism::Trusttunnel::Detail
     auto Http2ServerFinisher::Run(Http2ServerFinishRequest Value)
         -> Net::awaitable<Http2ServerResult>
     {
-        const auto Status = Value.Session->SubmitData(Value.StreamId, {}, true);
-        if (Status != H2::SubmitDataStatus::Accepted)
+        const auto Wire = Value.Wire.lock();
+        if (!Wire)
         {
-            const auto Code = Status == H2::SubmitDataStatus::Closed
-                ? Prism::Fault::Code::ConnectionAborted
-                : Prism::Fault::Code::InvalidArgument;
-            co_return std::unexpected(Prism::Fault::Failure{Code});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
         }
-        co_return co_await FlushHttp2Frames(Value.Session, Value.Wire);
+        co_return co_await Wire->Finish(Value.StreamId);
     }
 
     auto Http2Accept::Run(Prism::Contract::InboundAdmission &Admission)
@@ -598,18 +593,46 @@ namespace Prism::Trusttunnel::Detail
         -> Net::awaitable<std::expected<
             std::shared_ptr<Http2DriverParameters>, Prism::Fault::Failure>>
     {
-        auto Session = std::make_shared<H2::Session>(Encrypted->Executor(), true);
-        auto Wire = MakeHttp2Wire(Encrypted);
+        auto Session = std::make_shared<H2::Session>(Encrypted->Executor(), true,
+            H2::ReceiveCreditPolicy::Deferred);
+        auto Lifecycle = std::make_shared<CarrierLifecycle>(Encrypted->Executor());
+        // 泵的失败回调经弱引用回连 Carrier/Transport：构造环（泵的 DataWriter 回调
+        // 嵌入 Transport，而 Transport 由 CarrierOwner 持有）在回调触发时解析。
+        auto FailureCell = std::make_shared<Http2WireFailureCell>();
+        auto Wire = std::make_shared<Prism::Http2::Detail::WirePump>(
+            std::static_pointer_cast<Prism::Transmission>(Encrypted), Session,
+            [FailureCell](const Prism::Fault::Failure Failure)
+            {
+                if (!FailureCell->Carrier.expired())
+                {
+                    const auto CarrierOwnerPtr = FailureCell->Carrier.lock();
+                    const auto TransportPtr = FailureCell->Transport.lock();
+                    if (CarrierOwnerPtr && CarrierOwnerPtr->Lifecycle)
+                    {
+                        CarrierOwnerPtr->Lifecycle->RecordFailure(Failure);
+                    }
+                    if (TransportPtr)
+                    {
+                        TransportPtr->NotifyError(Failure);
+                    }
+                    if (CarrierOwnerPtr)
+                    {
+                        (void)CarrierOwnerPtr->Close();
+                    }
+                }
+            });
         auto Ready = std::make_shared<Http2ReadyChannel>(Encrypted->Executor(), 1);
         auto Target = std::make_shared<std::string>();
         auto Transport = std::make_shared<Http2Transport>(Http2Transport::Options{
             .Executor = Encrypted->Executor(),
             .Write = Http2ServerDataWriter{Session, Wire},
             .Finish = Http2ServerFinisher{Session, Wire},
-            .Close = Http2Transport::CloseCb{}});
-        auto Lifecycle = std::make_shared<CarrierLifecycle>(Encrypted->Executor());
+            .Close = Http2Transport::CloseCb{},
+            .Consume = Http2ReceiveCredit{Session, Wire}});
         auto Owner = std::make_shared<CarrierOwner>(CarrierOwnerLayers{
             Transport, Wire, Encrypted, Lifecycle, Binding});
+        FailureCell->Carrier = Owner;
+        FailureCell->Transport = Transport;
         Lifecycle->Transport = Transport;
         auto Driver = std::make_shared<Http2DriverParameters>(Http2DriverParameters{
             Session, Wire, Transport, Encrypted, Ready, Target, std::move(Binding),
@@ -635,12 +658,12 @@ namespace Prism::Trusttunnel::Detail
                 Http2Accept::HandleStreamClose(*Value, Closure);
         };
 
-        Session->SendSettings();
+        Session->SendSettings(H2::WideDataSettings);
         Http2ServerResult SettingsFlushed;
         Prism::Fault::Failure SettingsException;
         try
         {
-            SettingsFlushed = co_await FlushHttp2Frames(Session, Wire);
+            SettingsFlushed = co_await Wire->FlushControl();
         }
         catch (...)
         {
@@ -767,13 +790,13 @@ namespace Prism::Trusttunnel::Detail
             if (Closure.Kind == H2::StreamReceiveClosureKind::Reset)
             {
                 auto Code = Prism::Fault::Code::ProtocolError;
-                if (Closure.ErrorCode == H2::ErrorNoError)
+                if (Closure.ErrorCode == H2::ErrorNoError || Closure.ErrorCode == H2::ErrorCancel)
                 {
                     Code = Prism::Fault::Code::ConnectionReset;
                 }
                 const Prism::Fault::Failure Failure{Code};
                 Parameters.Lifecycle->RecordFailure(Failure);
-                Parameters.Transport->NotifyError(Failure);
+                Parameters.Transport->NotifyReset(Failure);
             }
             else
             {
@@ -899,10 +922,29 @@ namespace Prism::Trusttunnel::Detail
         Prism::Fault::Failure Failure;
         while (true)
         {
-            const auto Part = co_await Driver->Encrypted->ReadSome(Buffer);
-            const auto Step = co_await ProcessHttp2ReadCompletion(
+            Prism::IoResult Part;
+            if (auto *Plane = Driver->Wire ? Driver->Wire->Plane() : nullptr)
+            {
+                Part = co_await Plane->ReadSome(Buffer);
+            }
+            else
+            {
+                Part = co_await Driver->Encrypted->ReadSome(Buffer);
+            }
+            const auto Step = ProcessHttp2ReadCompletion(
                 Http2ReadCompletion{std::span<const std::byte>(Buffer), Part},
-                Driver->Session, Driver->Wire);
+                Driver->Session);
+            // Feed 生成的控制帧（SETTINGS ACK/WINDOW_UPDATE）由泵同步冲刷进批次；
+            // 泵内唯一写协程承担 wire 背压，读 driver 不被 DATA 等待结构死锁。
+            if (!Step.Terminal && Driver->Session->PendingOutputBytes() != 0)
+            {
+                const auto Flushed = co_await Driver->Wire->FlushControl();
+                if (!Flushed)
+                {
+                    Failure = Flushed.error();
+                    break;
+                }
+            }
             PublishPendingReady(*Driver);
             if (Step.Terminal)
             {

@@ -14,9 +14,9 @@
 #include <Prism/Protocols/Trusttunnel/IngressFactory.hpp>
 #include <Prism/Protocols/Trusttunnel/Http2/Server/Types.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/CarrierOwner.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/DataSubmitter.hpp>
 #include <Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/WireWriter.hpp>
 #include <Prism/Protocols/Trusttunnel/Types.hpp>
 #include <Prism/Transport/Encrypted.hpp>
 #include <Prism/Transport/Transmission.hpp>
@@ -67,6 +67,18 @@ namespace Prism::Trusttunnel::Detail
         Prism::Transport::Encrypted::HandshakeResult Handshake)
         -> Net::awaitable<Prism::Fault::Failure>;
     /**
+     * @struct Http2WireFailureCell
+     * @brief 写泵失败回调到 CarrierOwner/Transport 的弱引用桥。
+     * @details 构造环（泵写回调嵌入 Transport，Transport 由 CarrierOwner 持有）
+     *          在装配完成后回填；回调触发时弱引用已解析或对象已退休。
+     */
+    struct Http2WireFailureCell final
+    {
+        std::weak_ptr<CarrierOwner> Carrier;
+        std::weak_ptr<Http2Transport> Transport;
+    };
+
+    /**
      * @struct Http2DriverParameters
      * @brief HTTP/2 carrier driver 在挂起期间持有的完整 owning 状态。
      * @details session、wire、transport、TLS、握手通知、目标和 immutable binding
@@ -75,7 +87,7 @@ namespace Prism::Trusttunnel::Detail
     struct Http2DriverParameters
     {
         std::shared_ptr<H2::Session> Session;
-        std::shared_ptr<Http2WireWriter> Wire;
+        std::shared_ptr<Prism::Http2::Detail::WirePump> Wire;
         std::shared_ptr<Http2Transport> Transport;
         std::shared_ptr<Prism::Transport::Encrypted> Encrypted;
         std::shared_ptr<Http2ReadyChannel> Ready;

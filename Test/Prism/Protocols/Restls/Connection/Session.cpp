@@ -64,6 +64,14 @@ namespace
         /** @brief 设置测试传输下一次写入已完成的底层字节数。 */
         auto SetWriteProgress(std::size_t Bytes) noexcept -> void { WriteProgress_ = Bytes; }
 
+        /** @brief 指定第 N 次写入失败；0 表示后续写入成功。 */
+        auto SetFailOnWrite(std::size_t Write) noexcept -> void { FailOnWrite_ = Write; }
+
+        [[nodiscard]] auto Writes() const noexcept -> const std::vector<std::vector<std::uint8_t>> &
+        {
+            return Writes_;
+        }
+
     protected:
         auto StartRead(std::span<std::byte>, Completion Handler) -> void override
         {
@@ -71,11 +79,21 @@ namespace
                 Executor(), std::move(Handler), {0, {Prism::Fault::Code::Canceled}});
         }
 
-        auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
         {
+            Writes_.emplace_back(
+                reinterpret_cast<const std::uint8_t *>(Buffer.data()),
+                reinterpret_cast<const std::uint8_t *>(Buffer.data()) + Buffer.size());
+            ++WriteCount_;
+            if (FailOnWrite_ != 0U && WriteCount_ == FailOnWrite_)
+            {
+                Prism::Transmission::PostResult(
+                    Executor(), std::move(Handler),
+                    {WriteProgress_, Prism::Fault::FromNative(Native_)});
+                return;
+            }
             Prism::Transmission::PostResult(
-                Executor(), std::move(Handler),
-                {WriteProgress_, Prism::Fault::FromNative(Native_)});
+                Executor(), std::move(Handler), {Buffer.size(), {}});
         }
 
         auto StartWriteShutdown(Completion Handler) -> void override
@@ -90,6 +108,9 @@ namespace
     private:
         std::error_code Native_;
         std::size_t WriteProgress_{0};
+        std::size_t FailOnWrite_{1};
+        std::size_t WriteCount_{0};
+        std::vector<std::vector<std::uint8_t>> Writes_;
     };
 
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
@@ -441,6 +462,73 @@ namespace
         EXPECT_TRUE(Retired);
     }
 
+    auto RunFailedWriteCounterScenario(
+        const std::shared_ptr<FailingRestlsTransport> &Transport,
+        const std::error_code Native) -> Net::awaitable<void>
+    {
+        auto Connection = std::make_shared<Restls::Detail::Conn<>>(Transport, "pw");
+        const std::array<std::uint8_t, 32> ServerRandom{};
+        const auto Handshake = co_await Connection->WriteHandshake(ServerRandom);
+        EXPECT_TRUE(Handshake);
+        if (!Handshake) co_return;
+
+        Transport->SetFailOnWrite(0);
+        const std::string FirstPayload{"first-record"};
+        const std::string FailedPayload{"failed-record"};
+        const std::string FinalPayload{"counter-one"};
+        const auto First = co_await Connection->WriteSome(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(FirstPayload.data()), FirstPayload.size()));
+        EXPECT_FALSE(First.Failure.Failed());
+        Transport->SetFailOnWrite(2);
+        Transport->SetWriteProgress(3);
+        const auto Failed = co_await Connection->WriteSome(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(FailedPayload.data()), FailedPayload.size()));
+        EXPECT_EQ(Failed.Failure.Native, Native);
+        Transport->SetFailOnWrite(0);
+        const auto Final = co_await Connection->WriteSome(std::span<const std::byte>(
+            reinterpret_cast<const std::byte *>(FinalPayload.data()), FinalPayload.size()));
+        EXPECT_FALSE(Final.Failure.Failed());
+
+        EXPECT_EQ(Transport->Writes().size(), 3U);
+        if (Transport->Writes().size() < 3U)
+        {
+            co_await RetireAndVerify(Connection);
+            co_return;
+        }
+        Restls::Detail::DecodedFrame FirstDecoded;
+        EXPECT_EQ(Restls::Detail::DecodeFrame(Transport->Writes()[0],
+                      Restls::Detail::DecodeOptions{.Secret = Connection->Secret(),
+                          .ServerRandom = ServerRandom,
+                          .Direction = Restls::FlowDirection::ToServer,
+                          .Counter = 0,
+                          .ClientFinished = {}},
+                      FirstDecoded),
+            Error::None);
+        EXPECT_EQ(FirstDecoded.Data,
+            std::vector<std::uint8_t>(FirstPayload.begin(), FirstPayload.end()));
+
+        Restls::Detail::DecodedFrame FinalDecoded;
+        EXPECT_EQ(Restls::Detail::DecodeFrame(Transport->Writes()[2],
+                      Restls::Detail::DecodeOptions{.Secret = Connection->Secret(),
+                          .ServerRandom = ServerRandom,
+                          .Direction = Restls::FlowDirection::ToServer,
+                          .Counter = 1,
+                          .ClientFinished = {}},
+                      FinalDecoded),
+            Error::None);
+        EXPECT_EQ(FinalDecoded.Data,
+            std::vector<std::uint8_t>(FinalPayload.begin(), FinalPayload.end()));
+        EXPECT_EQ(Restls::Detail::DecodeFrame(Transport->Writes()[2],
+                      Restls::Detail::DecodeOptions{.Secret = Connection->Secret(),
+                          .ServerRandom = ServerRandom,
+                          .Direction = Restls::FlowDirection::ToServer,
+                          .Counter = 2,
+                          .ClientFinished = {}},
+                      FinalDecoded),
+            Error::BadAuth);
+        co_await RetireAndVerify(Connection);
+    }
+
     /// 构造 32 字节服务端随机数（固定模式）
     auto MakeServerRandom() -> std::array<std::uint8_t, 32>
     {
@@ -507,6 +595,15 @@ namespace
         auto Transport = std::make_shared<FailingRestlsTransport>(
             IoContext.get_executor(), Native);
         RunCoro(IoContext, RunNativePartialWriteScenario(Transport, Native));
+    }
+
+    TEST(RestlsConnSession, FailedWriteDoesNotAdvanceRecordCounter)
+    {
+        Net::io_context IoContext;
+        const auto Native = std::make_error_code(std::errc::no_buffer_space);
+        auto Transport = std::make_shared<FailingRestlsTransport>(
+            IoContext.get_executor(), Native);
+        RunCoro(IoContext, RunFailedWriteCounterScenario(Transport, Native));
     }
 
 } // namespace

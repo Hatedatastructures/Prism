@@ -3,6 +3,7 @@
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
 
@@ -68,11 +69,12 @@ namespace Prism::Mux::H2Mux
             ~RunCompletionGuard() noexcept { Publish(); }
         } Completion{State_};
 
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::dispatch(State_->Strand, Net::use_awaitable);
         const auto Started = State_->StartRetirementPump();
         if (!Started)
         {
             State_->RecordFailure(Started.error());
-            State_->Close();
         }
         else
         {
@@ -109,8 +111,10 @@ namespace Prism::Mux::H2Mux
                 State_->RecordConnectionTerminal(Failure);
                 State_->RecordFailure(Failure);
             }
-            State_->Close();
         }
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        co_await Net::dispatch(State_->Strand, Net::use_awaitable);
+        State_->Close();
         (void)co_await State_->Drain();
         co_await Net::dispatch(State_->Strand, Net::use_awaitable);
         Completion.Publish();
@@ -174,7 +178,16 @@ namespace Prism::Mux::H2Mux
         std::array<std::byte, 16 * 1024> Buffer{};
         while (!State_->Closed && State_->Raw && State_->Raw->IsOpen())
         {
-            const auto Part = co_await State_->Raw->ReadSome(Buffer);
+            State_->EnsureTlsPlane();
+            Prism::IoResult Part;
+            if (auto *Plane = State_->TlsTakeover.Plane())
+            {
+                Part = co_await Plane->ReadSome(Buffer);
+            }
+            else
+            {
+                Part = co_await State_->Raw->ReadSome(Buffer);
+            }
             co_await Net::dispatch(State_->Strand, Net::use_awaitable);
             if (Part.Bytes > Buffer.size())
             {
@@ -194,27 +207,34 @@ namespace Prism::Mux::H2Mux
                         : Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
                 }
                 State_->ApplyRefusedStreams();
-                const auto PendingBytes = State_->Session->PendingOutputBytes();
-                const auto PendingControl = State_->Session->PendingControlBytes();
-                const bool CanDeferFlush = !Part.Failure.Failed() && PendingBytes != 0U &&
-                    PendingControl <= 16U * 1024U && State_->FlushInProgress.load(std::memory_order_acquire);
-                if (CanDeferFlush)
+            }
+            const auto PendingBytes = State_->Session->PendingOutputBytes();
+            const auto PendingControl = State_->Session->PendingControlBytes();
+            const bool TerminalRead = Part.Failure.Failed() || Part.Bytes == 0U;
+            const bool CanDeferFlush = !TerminalRead && PendingBytes != 0U &&
+                PendingControl <= 16U * 1024U;
+            const bool GracefulEnd = Part.Failure.Code == Prism::Fault::Code::Eof ||
+                (!Part.Failure.Failed() && Part.Bytes == 0U);
+            const bool TerminalNeedsFlush = TerminalRead &&
+                (Part.Bytes != 0U || (GracefulEnd &&
+                    (PendingBytes != 0U || State_->FlushInProgress.load(std::memory_order_acquire))));
+            const bool MustFlush = TerminalNeedsFlush || (!TerminalRead && PendingBytes != 0U);
+            if (CanDeferFlush)
+            {
+                // 有界控制帧由独立泵发送，读循环继续接收 DATA 和 WINDOW_UPDATE。
+                State_->QueueReceiveFlush();
+            }
+            else if (MustFlush)
+            {
+                const auto Flushed = co_await State_->Flush();
+                if (Flushed.CloseCanceled)
                 {
-                    // 现有写者完成后继续收集；泵也负责写失败与关闭。
-                    State_->QueueReceiveFlush();
+                    State_->RecordCloseCancellation(Flushed.Error);
+                    CloseCancellation = true;
                 }
-                else if (Part.Failure.Failed() || PendingBytes != 0U)
+                else if (!Flushed)
                 {
-                    const auto Flushed = co_await State_->Flush();
-                    if (Flushed.CloseCanceled)
-                    {
-                        State_->RecordCloseCancellation(Flushed.Error);
-                        CloseCancellation = true;
-                    }
-                    else if (!Flushed)
-                    {
-                        co_return std::unexpected(Flushed.Error);
-                    }
+                    co_return std::unexpected(Flushed.Error);
                 }
             }
             if (Part.Failure.Failed())

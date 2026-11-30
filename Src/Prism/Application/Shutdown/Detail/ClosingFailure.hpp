@@ -17,7 +17,7 @@ namespace Prism::Application
 
     private:
         std::weak_ptr<Application::RuntimeState> State_;
-        Prism::Executor::ExecutorReclaimer Reclaimer_;
+        std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer_;
     };
 
     /** @brief 登记唯一进程关闭失败观察者；最终停机由原事务驱动。 */

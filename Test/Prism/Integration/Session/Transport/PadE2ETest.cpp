@@ -35,7 +35,9 @@
 #include <Prism/Net/Dialer/Dialer.hpp>
 #include <Prism/Runtime/Listener.hpp>
 #include <Prism/Runtime/Session.hpp>
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <Prism/Transport/MemoryStream.hpp>
+#include <Prism/Transport/Reliable.hpp>
 #include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
 #include <TestSupport/Fixtures/StreamFactory.hpp>
 
@@ -101,7 +103,14 @@ namespace
         -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Executor);
-        co_return co_await Dialer.Connect(Target);
+        auto Dialed = co_await Dialer.Connect(Target);
+        if (!Dialed)
+        {
+            co_return std::unexpected(Dialed.error());
+        }
+        SharedTransmission Connection =
+            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        co_return Connection;
     }
 
     struct EchoTaskState final
@@ -178,10 +187,14 @@ namespace
         }
         Options.Services->Dial =
             [Executor = Request.Executor, Dialed = std::move(Request.Dialed)]
-            (const Network::Target &Target) -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+            (const Network::Target &Target)
+                -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                    Fault::Failure>>
             {
                 *Dialed = true;
-                co_return co_await DialDirect(Executor, Target);
+                auto Connection = co_await DialDirect(Executor, Target);
+                if (!Connection) co_return std::unexpected(Connection.error());
+                co_return Prism::Middleware::Context::DialStream{std::move(*Connection)};
             };
         (void)Connection.Worker;
         (void)Connection.SourceIp;
@@ -242,7 +255,7 @@ namespace
         EXPECT_EQ(ResultCode, Fault::Code::Success);
         const auto ListenPort = Listener.LocalEndpoint().port();
         std::error_code ErrorCode;
-        Network::Dialer::Dialer Dialer(IoContext.get_executor());
+        Network::StreamEgress Dialer({IoContext.get_executor(), {}, std::chrono::seconds(10)});
         auto RawResult = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (RawResult && *RawResult)

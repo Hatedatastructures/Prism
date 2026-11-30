@@ -11,6 +11,12 @@
  */
 
 #pragma once
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Foundation/Fault/Compatible.hpp>
+#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Protocols/Mux/Session.hpp>
+#include <Prism/Transport/Transmission.hpp>
+
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/async_result.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -24,14 +30,8 @@
 #include <memory>
 #include <span>
 #include <system_error>
-#include <utility>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Compatible.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Protocols/Mux/Session.hpp>
 #include <tuple>
+#include <utility>
 
 namespace Prism::Mux
 {
@@ -99,8 +99,7 @@ namespace Prism::Mux
         auto StartWriteShutdown(Completion Handler) -> void override;
 
         /** @brief 等待本 child 的 FIN/reset/最终关闭写入完成；复用 engine reclaimer，无额外回收队列。 */
-        [[nodiscard]] auto DrainTerminations()
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        [[nodiscard]] auto DrainTerminations() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /**
          * @brief 取消挂起操作；不改变已经确立的本地流状态。
@@ -120,12 +119,22 @@ namespace Prism::Mux
          */
         [[nodiscard]] auto Handle() const noexcept -> std::shared_ptr<StreamHandle<>>;
 
+        /** @brief 为 relay 借出绕过 Transmission completion 前门的虚拟流适配器。 */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override;
+
     private:
+        class RelayStream;
+
         /** @brief 构造任何异步 owner 前检查必需句柄，禁止补默认执行域。 */
-        [[nodiscard]] static auto RequireExecutor(const std::shared_ptr<StreamHandle<>> &Handle)
+        [[nodiscard]] static auto RequireExecutor(const std::shared_ptr<StreamHandle<>>& Handle)
             -> Net::any_io_executor;
 
-        enum class Termination { Close, Reset, Fin };
+        enum class Termination
+        {
+            Close,
+            Reset,
+            Fin
+        };
         struct FinishRequest final
         {
             std::shared_ptr<StreamHandle<>> Handle;
@@ -134,13 +143,11 @@ namespace Prism::Mux
         };
         static auto Finish(FinishRequest Request) -> Net::awaitable<void>;
         /** @brief 部分读取；保留对端半关与异常 EOF 的终态判定。 */
-        [[nodiscard]] auto ReadPartial(
-            std::span<std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t>;
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t>;
         /** @brief 部分写入；底层错误保留 StreamHandle::WriteAll 的语义。 */
-        [[nodiscard]] auto WritePartial(
-            std::span<const std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t>;
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer, std::error_code& ErrorCode)
+            -> Net::awaitable<std::size_t>;
         struct StreamRead final
         {
             std::shared_ptr<StreamTransmission> Owner;
@@ -153,32 +160,34 @@ namespace Prism::Mux
         };
         struct ReadWork final
         {
-            template<class State>
+            template <class State>
             auto operator()(State Operation, StreamRead Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 std::error_code ErrorCode;
-                const auto Count = co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->ReadPartial(Input.Buffer, ErrorCode), Net::deferred);
+                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->ReadPartial(Input.Buffer, ErrorCode), Net::deferred);
                 co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(ErrorCode)}};
             }
         };
         struct WriteWork final
         {
-            template<class State>
+            template <class State>
             auto operator()(State Operation, StreamWrite Input) const -> void
             {
                 Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 std::error_code ErrorCode;
-                const auto Count = co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->WritePartial(Input.Buffer, ErrorCode), Net::deferred);
+                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->WritePartial(Input.Buffer, ErrorCode), Net::deferred);
                 co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(ErrorCode)}};
             }
         };
         /** @brief 在 owner executor 上启动一次部分 I/O；结果经正式前门恰好交付一次。 */
-        template<class Work, class Input>
+        template <class Work, class Input>
         auto Initiate(Input Value, Completion Handler) -> void
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
@@ -188,6 +197,7 @@ namespace Prism::Mux
         auto Submit(Termination Action) -> void;
         std::shared_ptr<StreamHandle<>> Handle_; ///< mux 虚拟流句柄
         std::shared_ptr<Prism::Lifecycle::DrainBarrier> Terminations_;
+        bool RelayBorrowed_{false};
     };
 
     /// 流传输共享指针

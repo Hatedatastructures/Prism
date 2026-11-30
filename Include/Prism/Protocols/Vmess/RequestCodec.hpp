@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <vector>
@@ -154,6 +155,16 @@ namespace Prism::Vmess
             return Required_ - Buf_.size();
         }
 
+        /** @brief 仅在等待更多输入时返回下一解析边界的总字节数。 */
+        [[nodiscard]] auto Required() const noexcept -> std::optional<std::size_t>
+        {
+            if (!WaitingForBytes_)
+            {
+                return std::nullopt;
+            }
+            return Required_;
+        }
+
         /**
          * @brief 是否解析完成
          * @return true = 解析完成
@@ -184,6 +195,7 @@ namespace Prism::Vmess
         std::size_t Required_{16U + 18U + 8U + 18U};
         bool LengthKnown_{false};
         bool Done_{false};
+        bool WaitingForBytes_{false};
     };
 
 } // namespace Prism::Vmess

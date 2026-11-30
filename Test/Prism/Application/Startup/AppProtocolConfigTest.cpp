@@ -6,13 +6,26 @@
 #include "StartupSupport.hpp"
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
 
+TEST(PrismApplication, PortReservationUsesDedicatedTestRange)
+{
+    const auto TcpPort = FindFreePort();
+    const auto UdpPort = FindFreeUdpPort();
+
+    EXPECT_GE(TcpPort, Prism::Testing::PortReservation::FirstTestPort);
+    EXPECT_LE(TcpPort, Prism::Testing::PortReservation::LastTestPort);
+    EXPECT_GE(UdpPort, Prism::Testing::PortReservation::FirstTestPort);
+    EXPECT_LE(UdpPort, Prism::Testing::PortReservation::LastTestPort);
+    EXPECT_NE(TcpPort, UdpPort);
+}
+
 TEST(PrismApplication, AcceptsConfiguredSocks5Protocol)
 {
-    TemporaryConfiguration Configuration(19084);
+    const auto TcpPort = FindFreePort();
+    TemporaryConfiguration Configuration(TcpPort);
     RunningApplication Application(Configuration.Path());
 
     ASSERT_TRUE(Application.Start());
-    EXPECT_EQ(Application.Port(), 19084U);
+    EXPECT_EQ(Application.Port(), TcpPort);
     Application.Stop();
     EXPECT_EQ(Application.ExitCode(), 0);
 }
@@ -157,11 +170,15 @@ TEST(PrismApplication, RejectsZeroConfiguredProtocols)
 
 TEST(PrismApplication, RejectsUnsupportedTcpProtocol)
 {
+    const auto QuicPort = FindFreeUdpPort();
+    const auto Quic =
+        std::string(R"([{"Id":"quic-main","Address":"127.0.0.1","Port":)") +
+        std::to_string(QuicPort) + R"(,"Timeout":5000}])";
     TemporaryConfiguration Configuration(
         FindFreePort(),
         ConfigurationShape{
             .Protocols = R"([{"Id":"protocol-hysteria2","Name":"hysteria2","Builtin":"hysteria2","Requires":[],"Quic":{"Alpn":"h3","ServerName":"quic.example","CredentialSecretRef":"secret/quic/password","MaxStreams":32,"MaxDatagrams":64}}])",
-            .Quic = R"([{"Id":"quic-main","Address":"127.0.0.1","Port":19086,"Timeout":5000}])"});
+            .Quic = Quic});
     auto Options = MakeOptions(Configuration.Path());
     Options.SecretResolver = [](const std::string_view Reference) -> std::optional<std::string>
     {
@@ -183,11 +200,15 @@ TEST(PrismApplication, RejectsUnsupportedTcpProtocol)
 
 TEST(PrismApplication, RejectsTuicProtocolUntilQuicFrontIsWired)
 {
+    const auto QuicPort = FindFreeUdpPort();
+    const auto Quic =
+        std::string(R"([{"Id":"quic-main","Address":"127.0.0.1","Port":)") +
+        std::to_string(QuicPort) + R"(,"Timeout":5000}])";
     TemporaryConfiguration Configuration(
         FindFreePort(),
         ConfigurationShape{
             .Protocols = R"([{"Id":"protocol-tuic","Name":"tuic","Builtin":"tuic","Requires":[],"Quic":{"Alpn":"h3","ServerName":"quic.example","CredentialSecretRef":"secret/quic/password","MaxStreams":32,"MaxDatagrams":64,"Uuid":"123e4567-e89b-12d3-a456-426614174000"}}])",
-            .Quic = R"([{"Id":"quic-main","Address":"127.0.0.1","Port":19087,"Timeout":5000}])"});
+            .Quic = Quic});
     auto Options = MakeOptions(Configuration.Path());
     Options.SecretResolver = [](const std::string_view Reference) -> std::optional<std::string>
     {
@@ -289,16 +310,20 @@ TEST(PrismApplication, StartsMixedTrialForConfiguredTcpProtocols)
 
 TEST(PrismApplication, StartsConfiguredUdpFront)
 {
+    const auto UdpPort = FindFreeUdpPort();
+    const auto Udp =
+        std::string(R"([{"Id":"udp-main","Address":"127.0.0.1","Port":)") +
+        std::to_string(UdpPort) + R"(,"Timeout":5000}])";
     TemporaryConfiguration Configuration(
         FindFreePort(),
         ConfigurationShape{
-            .Udp = R"([{"Id":"udp-main","Address":"127.0.0.1","Port":19090,"Timeout":5000}])"});
+            .Udp = Udp});
     Prism::Application::Application Application(MakeOptions(Configuration.Path()));
 
     const auto Result = Application.Start();
 
     ASSERT_TRUE(Result);
-    EXPECT_EQ(Result->UdpPort, 19090U);
+    EXPECT_EQ(Result->UdpPort, UdpPort);
     EXPECT_TRUE(Result->UdpReady);
     EXPECT_FALSE(Result->QuicReady);
     Application.Stop();
@@ -307,16 +332,20 @@ TEST(PrismApplication, StartsConfiguredUdpFront)
 
 TEST(PrismApplication, StartsConfiguredQuicFrontWithHandshakePending)
 {
+    const auto QuicPort = FindFreeUdpPort();
+    const auto Quic =
+        std::string(R"([{"Id":"quic-main","Address":"127.0.0.1","Port":)") +
+        std::to_string(QuicPort) + R"(,"Timeout":5000}])";
     TemporaryConfiguration Configuration(
         FindFreePort(),
         ConfigurationShape{
-            .Quic = R"([{"Id":"quic-main","Address":"127.0.0.1","Port":19091,"Timeout":5000}])"});
+            .Quic = Quic});
     Prism::Application::Application Application(MakeOptions(Configuration.Path()));
 
     const auto Result = Application.Start();
 
     ASSERT_TRUE(Result);
-    EXPECT_EQ(Result->UdpPort, 19091U);
+    EXPECT_EQ(Result->UdpPort, QuicPort);
     EXPECT_TRUE(Result->UdpReady);
     EXPECT_FALSE(Result->QuicReady);
     Application.Stop();
@@ -325,6 +354,10 @@ TEST(PrismApplication, StartsConfiguredQuicFrontWithHandshakePending)
 
 TEST(PrismApplication, PublishesQuicReadyAfterAdmissionContextsAreBuilt)
 {
+    const auto QuicPort = FindFreeUdpPort();
+    const auto Quic =
+        std::string(R"([{"Id":"quic-main","Address":"127.0.0.1","Port":)") +
+        std::to_string(QuicPort) + R"(,"Timeout":5000}])";
     const auto Repository = std::filesystem::path{PRISM_TEST_REPO_ROOT};
     const auto Certificate = (Repository / "cert.pem").generic_string();
     const auto PrivateKey = (Repository / "key.pem").generic_string();
@@ -334,7 +367,7 @@ TEST(PrismApplication, PublishesQuicReadyAfterAdmissionContextsAreBuilt)
         FindFreePort(),
         ConfigurationShape{
             .Protocols = R"([{"Id":"protocol-socks5","Name":"socks5","Builtin":"socks5","Requires":[]},{"Id":"protocol-hysteria2","Name":"hysteria2","Builtin":"hysteria2","Requires":[],"Quic":{"Alpn":"h3","ServerName":"quic.example","CredentialSecretRef":"secret/quic/password","MaxStreams":32,"MaxDatagrams":64}}])",
-            .Quic = R"([{"Id":"quic-main","Address":"127.0.0.1","Port":19092,"Timeout":5000}])",
+            .Quic = Quic,
             .NativeTls = NativeTls,
             .Credentials = R"({"hysteria2":"quic-password"})"});
     auto Options = MakeOptions(Configuration.Path());
@@ -351,7 +384,7 @@ TEST(PrismApplication, PublishesQuicReadyAfterAdmissionContextsAreBuilt)
     const auto Result = Application.Start();
 
     ASSERT_TRUE(Result);
-    EXPECT_EQ(Result->UdpPort, 19092U);
+    EXPECT_EQ(Result->UdpPort, QuicPort);
     EXPECT_TRUE(Result->UdpReady);
     EXPECT_TRUE(Result->QuicReady);
     Application.Stop();

@@ -20,9 +20,10 @@ namespace
 
     TEST(WorkerMemoryReclaim, QueuedSamplingDoesNotKeepStoppedWorkerAlive)
     {
+        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
         std::weak_ptr<Prism::Executor::ContextOwner> Weak;
         {
-            Prism::Runtime::Worker Worker;
+            Prism::Runtime::Worker Worker(Prism::Runtime::Worker::Options{.Storage = Storage});
             Weak = Worker.Resources().Execution;
             auto* Buffer = Worker.Resources().MemoryResource->allocate(32U);
             Worker.Resources().MemoryResource->deallocate(Buffer, 32U);
@@ -30,6 +31,7 @@ namespace
             Worker.Stop();
         }
         EXPECT_TRUE(Weak.expired());
+        EXPECT_EQ(Storage->Pending(), 0);
     }
 
     auto RunMemoryReclaim(Prism::Runtime::Worker& Worker) -> Net::awaitable<void>
@@ -58,15 +60,22 @@ namespace
 
     TEST(WorkerMemoryReclaim, LiveLeaseSurvivesSamplingAndPoolRemainsUsable)
     {
-        Prism::Runtime::Worker Worker;
-        std::exception_ptr Failure;
-        Net::co_spawn(Worker.Executor(), RunMemoryReclaim(Worker),
-            [&Worker, &Failure](std::exception_ptr Error)
-            {
-                Failure = std::move(Error);
-                Worker.Stop();
-            });
-        Worker.Run();
-        EXPECT_FALSE(Failure);
+        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+        std::weak_ptr<Prism::Executor::ContextOwner> Weak;
+        {
+            Prism::Runtime::Worker Worker(Prism::Runtime::Worker::Options{.Storage = Storage});
+            Weak = Worker.Resources().Execution;
+            std::exception_ptr Failure;
+            Net::co_spawn(Worker.Executor(), RunMemoryReclaim(Worker),
+                [&Worker, &Failure](std::exception_ptr Error)
+                {
+                    Failure = std::move(Error);
+                    Worker.Stop();
+                });
+            Worker.Run();
+            EXPECT_FALSE(Failure);
+        }
+        EXPECT_TRUE(Weak.expired());
+        EXPECT_EQ(Storage->Pending(), 0);
     }
 } // namespace

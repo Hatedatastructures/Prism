@@ -1,0 +1,8 @@
+#include <mutex>
+
+std::mutex Guard;
+
+auto Push(Prism::Foundation::TrafficEvent Event) -> bool
+{
+    return Queue.Events.bounded_push(Event);
+}

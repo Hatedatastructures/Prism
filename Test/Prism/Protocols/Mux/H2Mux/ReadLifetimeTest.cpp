@@ -452,7 +452,59 @@ namespace
         Result.Guard.Cancel();
         Result.Completed = true;
     }
+    struct PartialReadObservation final
+    {
+        std::vector<std::byte> Expected;
+        std::vector<std::byte> Received;
+        bool PushSucceeded{false};
+        bool Closed{false};
+        bool Drained{false};
+    };
+
+    [[nodiscard]] auto RunPartialReads(std::shared_ptr<Http2State> State,
+        std::shared_ptr<PartialReadObservation> Result) -> Net::awaitable<void>
+    {
+        auto Stream = std::make_shared<Http2Stream>(State, 1);
+        Result->Expected.resize(29000U);
+        for (std::size_t Index = 0; Index < Result->Expected.size(); ++Index)
+            Result->Expected[Index] = std::byte{static_cast<unsigned char>(Index % 251U)};
+        Result->PushSucceeded = Stream->Push(std::span(Result->Expected).first(20000U));
+        std::array<std::byte, 3001> Buffer{};
+        const auto First = co_await Stream->ReadSome(std::span(Buffer).first(1000U));
+        if (!First.Failure.Failed())
+            Result->Received.insert(Result->Received.end(), Buffer.begin(), Buffer.begin() + First.Bytes);
+        Result->PushSucceeded = Stream->Push(std::span(Result->Expected).subspan(20000U)) && Result->PushSucceeded;
+        while (Result->Received.size() < Result->Expected.size())
+        {
+            const auto Part = co_await Stream->ReadSome(Buffer);
+            if (Part.Failure.Failed() || Part.Bytes == 0) break;
+            Result->Received.insert(Result->Received.end(), Buffer.begin(), Buffer.begin() + Part.Bytes);
+        }
+        State->Close();
+        Result->Closed = static_cast<bool>(Stream->Close());
+        const auto Activity = co_await Stream->Activity()->Drain();
+        const auto Terminations = co_await Stream->DrainTerminations();
+        Result->Drained = Activity.has_value() && Terminations.has_value();
+    }
 }
+
+TEST(H2MuxStreamLifetime, PartialReadsPreserveQueuedBytesAcrossChunksAndAppends)
+    {
+        Net::io_context Io;
+        auto [Raw, Peer] = Prism::MakeMemoryPair(Io.get_executor());
+        auto State = std::make_shared<Http2State>(
+            std::make_shared<Prism::MemoryStream>(std::move(Raw)), 1U);
+        auto Result = std::make_shared<PartialReadObservation>();
+        std::exception_ptr Exception;
+        Net::co_spawn(State->Strand, RunPartialReads(State, Result),
+            [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+        Io.run();
+        EXPECT_FALSE(Exception);
+        EXPECT_TRUE(Result->PushSucceeded);
+        EXPECT_EQ(Result->Received, Result->Expected);
+        EXPECT_TRUE(Result->Closed);
+        EXPECT_TRUE(Result->Drained);
+    }
 
 TEST(H2MuxStreamLifetime, CloseThenReadReturnsCanceledWithoutCrash)
     {

@@ -366,18 +366,19 @@ namespace
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         Hysteria2::Address Source{};
         std::vector<std::uint8_t> Payload;
+        std::uint32_t SessionId = 0;
 
-        const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(First, Prism::Error::None);
         EXPECT_EQ(Source.Host, "127.0.0.1");
         EXPECT_EQ(Source.Port, 443U);
         EXPECT_EQ(Payload, (std::vector<std::uint8_t>{0xA1U, 0xB2U, 0xC3U}));
         const auto Reads = Raw->ReadsDone();
 
-        const auto Next = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto Next = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(Next, ErrorForTerminal(Terminal));
         EXPECT_EQ(Raw->ReadsDone(), Reads);
-        const auto Retry = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto Retry = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(Retry, ErrorForTerminal(Terminal));
         EXPECT_EQ(Raw->ReadsDone(), Reads);
 
@@ -402,15 +403,16 @@ namespace
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         Hysteria2::Address Source{};
         std::vector<std::uint8_t> Payload;
+        std::uint32_t SessionId = 0;
 
-        const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(First, Prism::Error::NeedMore);
         EXPECT_EQ(Raw->ReadsDone(), 1U);
         const auto Reads = Raw->ReadsDone();
-        const auto Retry = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto Retry = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(Retry, ErrorForTerminal(Terminal));
         EXPECT_EQ(Raw->ReadsDone(), Reads);
-        const auto StickyRetry = co_await Datagram->AsyncReceiveFrom(Source, Payload);
+        const auto StickyRetry = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(StickyRetry, ErrorForTerminal(Terminal));
         EXPECT_EQ(Raw->ReadsDone(), Reads);
 

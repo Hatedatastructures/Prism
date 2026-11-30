@@ -3,23 +3,49 @@
  * @brief HTTP/2 流状态、流控和输出操作实现
  */
 
-#include <Prism/Protocols/Http2/Detail/StreamController.hpp>
 #include <Prism/Protocols/Http2/Detail/CodecState.hpp>
+#include <Prism/Protocols/Http2/Detail/StreamController.hpp>
 
+#include <array>
 #include <iterator>
 #include <utility>
 
 namespace Prism::Http2::Detail
 {
+    namespace
+    {
+        /** @brief 耗尽的窗口已有可归还的消费信用。 */
+        [[nodiscard]] auto HasExhaustedCredit(const std::uint32_t Window, const std::size_t Consumed) noexcept
+            -> bool
+        {
+            return Window == 0 && Consumed != 0;
+        }
+
+        /** @brief 流仍可接收远端 DATA。 */
+        [[nodiscard]] auto HasOpenReceiveStream(const StreamController::StreamState* State) noexcept -> bool
+        {
+            return State && !State->RemoteClosed;
+        }
+
+        /** @brief 流窗口已耗尽且有可归还信用。 */
+        [[nodiscard]] auto HasExhaustedStreamCredit(const StreamController::StreamState* State) noexcept
+            -> bool
+        {
+            return HasOpenReceiveStream(State) &&
+                HasExhaustedCredit(State->ReceiveWindow, State->ConsumedReceive);
+        }
+    } // namespace
+
     auto ClosedStreamHistory::Record(const std::uint32_t StreamId) -> void
     {
-        auto &Ranges = Ranges_[StreamId & 1U];
+        auto& Ranges = Ranges_[StreamId & 1U];
         const auto Index = StreamId / 2U;
         const auto Next = Ranges.upper_bound(Index);
         if (Next != Ranges.begin())
         {
             const auto Previous = std::prev(Next);
-            if (Previous->second >= Index) return;
+            if (Previous->second >= Index)
+                return;
             if (Previous->second + 1U == Index)
             {
                 Previous->second = Index;
@@ -43,7 +69,7 @@ namespace Prism::Http2::Detail
 
     auto ClosedStreamHistory::Contains(const std::uint32_t StreamId) const noexcept -> bool
     {
-        const auto &Ranges = Ranges_[StreamId & 1U];
+        const auto& Ranges = Ranges_[StreamId & 1U];
         const auto Index = StreamId / 2U;
         const auto Next = Ranges.upper_bound(Index);
         return Next != Ranges.begin() && std::prev(Next)->second >= Index;
@@ -54,12 +80,12 @@ namespace Prism::Http2::Detail
         return Ranges_[0].size() + Ranges_[1].size();
     }
 
-    StreamController::StreamController(ConnectionState &Connection, CodecState &Codec, H2Session &Events)
+    StreamController::StreamController(ConnectionState& Connection, CodecState& Codec, H2Session& Events)
         : Connection_(Connection), Codec_(Codec), Events_(Events)
     {
     }
 
-    auto StreamController::OpenStream(const HeaderList &Headers, bool EndStream)
+    auto StreamController::OpenStream(const HeaderList& Headers, bool EndStream)
         -> std::expected<std::int32_t, Prism::Fault::Failure>
     {
         if (Connection_.IsServer())
@@ -80,20 +106,97 @@ namespace Prism::Http2::Detail
         return *StreamId;
     }
 
-    auto StreamController::SubmitHeaders(
-        const std::int32_t StreamId,
-        const HeaderList &Headers,
+    auto StreamController::SubmitHeaders(const std::int32_t StreamId, const HeaderList& Headers,
         const bool EndStream) -> std::expected<void, Prism::Fault::Failure>
     {
         return SubmitHeadersFrame(StreamId, Headers, EndStream);
     }
 
-    auto StreamController::SubmitData(
-        const std::int32_t StreamId,
-        std::span<const std::byte> Data,
+    auto StreamController::SubmitData(const std::int32_t StreamId, std::span<const std::byte> Data,
         const bool EndStream) -> SubmitDataStatus
     {
-        if (WritesClosed_) return SubmitDataStatus::Closed;
+        const std::array<std::span<const std::byte>, 2> Parts{Data, {}};
+        return SubmitDataParts(StreamId, Parts, EndStream);
+    }
+
+    auto StreamController::SubmitDataParts(const std::int32_t StreamId,
+        const std::array<std::span<const std::byte>, 2>& Parts, const bool EndStream) -> SubmitDataStatus
+    {
+        const auto First = Parts[0];
+        const auto Second = Parts[1];
+        if (WritesClosed_)
+            return SubmitDataStatus::Closed;
+        constexpr auto MaxDataBytes = std::size_t{0x7FFFFFFFU};
+        if (StreamId <= 0 || First.size() > MaxDataBytes || Second.size() > MaxDataBytes - First.size())
+        {
+            return SubmitDataStatus::Invalid;
+        }
+        const auto StreamIterator = Streams_.find(StreamId);
+        if (StreamIterator == Streams_.end())
+        {
+            return IsClosedStream(StreamId) ? SubmitDataStatus::Closed : SubmitDataStatus::Invalid;
+        }
+        if (StreamIterator->second.LocalClosed)
+        {
+            return SubmitDataStatus::Closed;
+        }
+        const auto RequiredBytes = static_cast<std::uint64_t>(First.size() + Second.size());
+        if (RequiredBytes != 0 &&
+            (Connection_.ConnectionSendWindow() < 0 || StreamIterator->second.SendWindow < 0 ||
+                RequiredBytes > static_cast<std::uint64_t>(Connection_.ConnectionSendWindow()) ||
+                RequiredBytes > static_cast<std::uint64_t>(StreamIterator->second.SendWindow)))
+        {
+            return SubmitDataStatus::Blocked;
+        }
+        const auto FramePayloadLimit = static_cast<std::size_t>(PeerMaxFrameSize_);
+        const auto TotalBytes = First.size() + Second.size();
+        if (TotalBytes != 0)
+        {
+            const auto FrameCount = 1U + (TotalBytes - 1U) / FramePayloadLimit;
+            const auto FrameHeaderBytes = FrameCount * FrameHeaderSize;
+            Connection_.ReserveOutputBytes(TotalBytes + FrameHeaderBytes);
+        }
+        if (TotalBytes == 0)
+        {
+            const auto Flags = EndStream ? FlagEndStream : FlagNone;
+            Connection_.QueueFrame({FrameType::Data, Flags, static_cast<std::uint32_t>(StreamId), {}});
+        }
+        auto FirstOffset = std::size_t{0};
+        auto SecondOffset = std::size_t{0};
+        while (FirstOffset < First.size() || SecondOffset < Second.size())
+        {
+            const auto FirstCount = (std::min)(First.size() - FirstOffset, FramePayloadLimit);
+            const auto SecondCount =
+                (std::min)(Second.size() - SecondOffset, FramePayloadLimit - FirstCount);
+            const auto Last = FirstOffset + FirstCount == First.size() &&
+                SecondOffset + SecondCount == Second.size();
+            const auto Flags = Last && EndStream ? FlagEndStream : FlagNone;
+            Connection_.QueueFrame({FrameType::Data, Flags, static_cast<std::uint32_t>(StreamId),
+                First.subspan(FirstOffset, FirstCount), Second.subspan(SecondOffset, SecondCount)});
+            const auto Count = FirstCount + SecondCount;
+            Connection_.ConnectionSendWindow() -= static_cast<std::uint32_t>(Count);
+            StreamIterator->second.SendWindow -= static_cast<std::uint32_t>(Count);
+            FirstOffset += FirstCount;
+            SecondOffset += SecondCount;
+        }
+        if (EndStream)
+        {
+            StreamIterator->second.LocalClosed = true;
+            WakeWaiters(StreamIterator->second.WritableWaiters);
+            if (StreamIterator->second.RemoteClosed)
+            {
+                ClosedStreams_.Record(static_cast<std::uint32_t>(StreamId));
+                RetireStream(StreamId);
+            }
+        }
+        return SubmitDataStatus::Accepted;
+    }
+
+    auto StreamController::AppendData(const std::int32_t StreamId, std::span<const std::byte> Data,
+        const bool EndStream, std::vector<std::byte>& Output) -> SubmitDataStatus
+    {
+        if (WritesClosed_)
+            return SubmitDataStatus::Closed;
         if (StreamId <= 0 || Data.size() > 0x7FFFFFFFU)
         {
             return SubmitDataStatus::Invalid;
@@ -110,29 +213,25 @@ namespace Prism::Http2::Detail
         const auto RequiredBytes = static_cast<std::uint64_t>(Data.size());
         if (RequiredBytes != 0 &&
             (Connection_.ConnectionSendWindow() < 0 || StreamIterator->second.SendWindow < 0 ||
-             RequiredBytes > static_cast<std::uint64_t>(Connection_.ConnectionSendWindow()) ||
-             RequiredBytes > static_cast<std::uint64_t>(StreamIterator->second.SendWindow)))
+                RequiredBytes > static_cast<std::uint64_t>(Connection_.ConnectionSendWindow()) ||
+                RequiredBytes > static_cast<std::uint64_t>(StreamIterator->second.SendWindow)))
         {
             return SubmitDataStatus::Blocked;
         }
-        auto Offset = std::size_t{0};
-        if (Data.empty())
+        if (!Data.empty() && Data.size() > PeerMaxFrameSize_)
         {
-            const auto Flags = EndStream ? FlagEndStream : FlagNone;
-            Connection_.QueueFrame(
-                {FrameType::Data, Flags, static_cast<std::uint32_t>(StreamId), {}});
+            return SubmitDataStatus::Invalid;
         }
-        while (Offset < Data.size())
+        const auto Flags = EndStream ? FlagEndStream : FlagNone;
+        if (!AppendFrame(Output,
+                {FrameType::Data, Flags, static_cast<std::uint32_t>(StreamId), Data}))
         {
-            const auto Remaining = Data.size() - Offset;
-            const auto Count = (std::min)(Remaining, static_cast<std::size_t>(PeerMaxFrameSize_));
-            const auto Last = Offset + Count == Data.size();
-            const auto Flags = Last && EndStream ? FlagEndStream : FlagNone;
-            Connection_.QueueFrame(
-                {FrameType::Data, Flags, static_cast<std::uint32_t>(StreamId), Data.subspan(Offset, Count)});
-            Connection_.ConnectionSendWindow() -= static_cast<std::uint32_t>(Count);
-            StreamIterator->second.SendWindow -= static_cast<std::uint32_t>(Count);
-            Offset += Count;
+            return SubmitDataStatus::Invalid;
+        }
+        if (!Data.empty())
+        {
+            Connection_.ConnectionSendWindow() -= static_cast<std::uint32_t>(Data.size());
+            StreamIterator->second.SendWindow -= static_cast<std::uint32_t>(Data.size());
         }
         if (EndStream)
         {
@@ -147,15 +246,12 @@ namespace Prism::Http2::Detail
         return SubmitDataStatus::Accepted;
     }
 
-    auto StreamController::AwaitWritable(
-        const std::int32_t StreamId,
-        const std::size_t RequiredBytes)
+    auto StreamController::AwaitWritable(const std::int32_t StreamId, const std::size_t RequiredBytes)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         if (StreamId <= 0 || RequiredBytes == 0 || RequiredBytes > 0x7FFFFFFFU)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         while (true)
@@ -163,26 +259,22 @@ namespace Prism::Http2::Detail
             co_await Net::dispatch(Connection_.Executor(), Net::use_awaitable);
             if (Cancellation.cancelled() != Net::cancellation_type::none)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             }
             if (WritesClosed_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
             }
             const auto StreamIterator = Streams_.find(StreamId);
             if (StreamIterator == Streams_.end())
             {
-                const auto Code = IsClosedStream(StreamId)
-                    ? Prism::Fault::Code::ConnectionAborted
-                    : Prism::Fault::Code::InvalidArgument;
+                const auto Code = IsClosedStream(StreamId) ? Prism::Fault::Code::ConnectionAborted
+                                                           : Prism::Fault::Code::InvalidArgument;
                 co_return std::unexpected(Prism::Fault::Failure{Code});
             }
             if (StreamIterator->second.LocalClosed)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
             }
             if (HasSendWindow(StreamIterator->second, RequiredBytes))
             {
@@ -198,13 +290,11 @@ namespace Prism::Http2::Detail
             co_await Waiter->async_wait(Net::redirect_error(Net::use_awaitable, WaitError));
             if (Cancellation.cancelled() != Net::cancellation_type::none)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
             }
             if (WaitError && WaitError != Net::error::operation_aborted)
             {
-                co_return std::unexpected(Prism::Fault::FromNative(
-                    static_cast<std::error_code>(WaitError)));
+                co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(WaitError)));
             }
         }
     }
@@ -212,17 +302,19 @@ namespace Prism::Http2::Detail
     auto StreamController::WritableBytes(const std::int32_t StreamId) const noexcept -> std::size_t
     {
         const auto Iterator = Streams_.find(StreamId);
-        if (WritesClosed_ || Iterator == Streams_.end() || Iterator->second.LocalClosed) return 0;
+        if (WritesClosed_ || Iterator == Streams_.end() || Iterator->second.LocalClosed)
+            return 0;
         const auto Window = (std::min)(Connection_.ConnectionSendWindow(), Iterator->second.SendWindow);
         return Window > 0 ? static_cast<std::size_t>(Window) : 0;
     }
 
     auto StreamController::CloseWrites() -> void
     {
-        if (WritesClosed_) return;
+        if (WritesClosed_)
+            return;
         WritesClosed_ = true;
         WakeWaiters(ConnectionWaiters_);
-        for (auto &[StreamId, State] : Streams_)
+        for (auto& [StreamId, State] : Streams_)
         {
             (void)StreamId;
             WakeWaiters(State.WritableWaiters);
@@ -236,58 +328,77 @@ namespace Prism::Http2::Detail
 
     auto StreamController::RecordReceived(const std::int32_t StreamId, const std::size_t Bytes) -> void
     {
-        if (CreditPolicy_ != ReceiveCreditPolicy::Deferred) return;
-        if (auto *State = Find(StreamId)) State->OutstandingReceive += Bytes;
+        if (CreditPolicy_ != ReceiveCreditPolicy::Deferred)
+            return;
+        if (auto* State = Find(StreamId))
+        {
+            State->OutstandingReceive += Bytes;
+            // 先前消费可能不足批量阈值；后续 DATA 耗尽窗口时也必须归还。
+            (void)RestoreExhaustedReceiveCredit(StreamId, State);
+        }
     }
 
     auto StreamController::ConsumeData(const std::int32_t StreamId, const std::size_t Bytes) -> bool
     {
-        if (StreamId <= 0 || Bytes == 0) return false;
+        if (StreamId <= 0 || Bytes == 0)
+            return false;
         const auto StreamIterator = Streams_.find(StreamId);
         if (CreditPolicy_ == ReceiveCreditPolicy::Automatic)
         {
-            if (StreamIterator == Streams_.end()) return false;
+            if (StreamIterator == Streams_.end())
+                return false;
             RestoreReceiveWindow(ConnectionStreamId, Bytes, Connection_.ConnectionReceiveWindow());
-            RestoreReceiveWindow(
-                static_cast<std::uint32_t>(StreamId), Bytes, StreamIterator->second.ReceiveWindow);
+            RestoreReceiveWindow(static_cast<std::uint32_t>(StreamId), Bytes,
+                StreamIterator->second.ReceiveWindow);
             return true;
         }
         const auto Retired = RetiredReceive_.find(StreamId);
-        if (StreamIterator == Streams_.end() && Retired == RetiredReceive_.end()) return false;
-        auto &Outstanding = StreamIterator == Streams_.end()
-            ? Retired->second : StreamIterator->second.OutstandingReceive;
+        if (StreamIterator == Streams_.end() && Retired == RetiredReceive_.end())
+            return false;
+        auto& Outstanding =
+            StreamIterator == Streams_.end() ? Retired->second : StreamIterator->second.OutstandingReceive;
         const auto Consumed = (std::min)(Bytes, Outstanding);
-        if (Consumed == 0) return false;
+        if (Consumed == 0)
+            return false;
         Outstanding -= Consumed;
         ConsumedConnection_ += Consumed;
-        constexpr std::size_t CreditBatch = 16U * 1024U;
-        bool Queued = false;
+        auto* State = StreamIterator == Streams_.end() ? nullptr : &StreamIterator->second;
+        if (HasOpenReceiveStream(State))
+            State->ConsumedReceive += Consumed;
+        // 多流负载下合并信用更新，低并发仍及时归还，阈值始终低于默认接收窗口。
+        constexpr std::size_t BusyStreamCount = 16U;
+        constexpr std::size_t BusyCreditBatch = 32U * 1024U;
+        constexpr std::size_t IdleCreditBatch = 32U * 1024U;
+        static_assert(BusyCreditBatch < DefaultInitialWindow);
+        const auto CreditBatch = Streams_.size() >= BusyStreamCount ? BusyCreditBatch : IdleCreditBatch;
+        bool Queued = RestoreExhaustedReceiveCredit(StreamId, State);
         if (ConsumedConnection_ >= CreditBatch)
         {
-            RestoreReceiveWindow(ConnectionStreamId, ConsumedConnection_, Connection_.ConnectionReceiveWindow());
+            RestoreReceiveWindow(ConnectionStreamId, ConsumedConnection_,
+                Connection_.ConnectionReceiveWindow());
             ConsumedConnection_ = 0;
             Queued = true;
         }
-        if (StreamIterator != Streams_.end() && !StreamIterator->second.RemoteClosed)
+        if (HasOpenReceiveStream(State))
         {
-            auto &State = StreamIterator->second;
-            State.ConsumedReceive += Consumed;
-            if (State.ConsumedReceive >= CreditBatch)
+            if (State->ConsumedReceive >= CreditBatch)
             {
-                RestoreReceiveWindow(static_cast<std::uint32_t>(StreamId),
-                                     State.ConsumedReceive, State.ReceiveWindow);
-                State.ConsumedReceive = 0;
+                RestoreReceiveWindow(static_cast<std::uint32_t>(StreamId), State->ConsumedReceive,
+                    State->ReceiveWindow);
+                State->ConsumedReceive = 0;
                 Queued = true;
             }
         }
-        if (Retired != RetiredReceive_.end() && Retired->second == 0) RetiredReceive_.erase(Retired);
+        if (Retired != RetiredReceive_.end() && Retired->second == 0)
+            RetiredReceive_.erase(Retired);
         return Queued;
     }
 
     auto StreamController::RetireStream(const std::int32_t StreamId) -> void
     {
         const auto Iterator = Streams_.find(StreamId);
-        if (Iterator == Streams_.end()) return;
+        if (Iterator == Streams_.end())
+            return;
         if (CreditPolicy_ == ReceiveCreditPolicy::Deferred && Iterator->second.OutstandingReceive != 0)
             RetiredReceive_[StreamId] = Iterator->second.OutstandingReceive;
         Streams_.erase(Iterator);
@@ -295,8 +406,9 @@ namespace Prism::Http2::Detail
 
     auto StreamController::DiscardStream(const std::int32_t StreamId) -> void
     {
-        if (CreditPolicy_ != ReceiveCreditPolicy::Deferred) return;
-        if (auto *State = Find(StreamId))
+        if (CreditPolicy_ != ReceiveCreditPolicy::Deferred)
+            return;
+        if (auto* State = Find(StreamId))
         {
             State->RemoteClosed = true;
             (void)ConsumeData(StreamId, State->OutstandingReceive);
@@ -309,13 +421,13 @@ namespace Prism::Http2::Detail
 
     auto StreamController::ConsumeClosedStreamData(const std::size_t Bytes) -> void
     {
-        if (Bytes == 0) return;
+        if (Bytes == 0)
+            return;
         RestoreReceiveWindow(ConnectionStreamId, Bytes, Connection_.ConnectionReceiveWindow());
     }
 
-    auto StreamController::ResetStream(
-        const std::int32_t StreamId,
-        const std::uint32_t ErrorCode) -> std::expected<void, Prism::Fault::Failure>
+    auto StreamController::ResetStream(const std::int32_t StreamId, const std::uint32_t ErrorCode)
+        -> std::expected<void, Prism::Fault::Failure>
     {
         if (StreamId <= 0)
         {
@@ -338,14 +450,30 @@ namespace Prism::Http2::Detail
 
     auto StreamController::SendSettings(std::span<const SettingsEntry> Entries) -> void
     {
+        for (const auto& Entry : Entries)
+        {
+            if (Entry.Id == SettingsMaxFrameSize)
+            {
+                Connection_.SetLocalMaxFrameSize(Entry.Value);
+            }
+            else if (Entry.Id == SettingsInitialWindowSize)
+            {
+                LocalInitialWindow_ = Entry.Value;
+            }
+        }
         const auto Payload = EncodeSettings(Entries);
         Connection_.QueueFrame({FrameType::Settings, FlagNone, ConnectionStreamId, Payload});
         if (CreditPolicy_ == ReceiveCreditPolicy::Deferred && !ReceiveWindowAdvertised_)
         {
             constexpr std::uint32_t ConnectionWindow = 1024U * 1024U;
             RestoreReceiveWindow(ConnectionStreamId, ConnectionWindow - DefaultInitialWindow,
-                                 Connection_.ConnectionReceiveWindow());
+                Connection_.ConnectionReceiveWindow());
             ReceiveWindowAdvertised_ = true;
+        }
+        else if (Connection_.ConnectionReceiveWindow() < LocalInitialWindow_)
+        {
+            const auto Increase = LocalInitialWindow_ - Connection_.ConnectionReceiveWindow();
+            RestoreReceiveWindow(ConnectionStreamId, Increase, Connection_.ConnectionReceiveWindow());
         }
     }
 
@@ -364,16 +492,15 @@ namespace Prism::Http2::Detail
         Connection_.QueueFrame({FrameType::Goaway, FlagNone, ConnectionStreamId, Payload});
     }
 
-    auto StreamController::ValidateIncomingStream(
-        const std::uint32_t StreamId,
-        std::error_code &ErrorCode) const -> bool
+    auto StreamController::ValidateIncomingStream(const std::uint32_t StreamId,
+        std::error_code& ErrorCode) const -> bool
     {
         if (StreamId == ConnectionStreamId)
         {
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;
         }
-        if (const auto *State = Find(static_cast<std::int32_t>(StreamId)))
+        if (const auto* State = Find(static_cast<std::int32_t>(StreamId)))
         {
             if (State->RemoteClosed)
             {
@@ -388,7 +515,8 @@ namespace Prism::Http2::Detail
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;
         }
-        if (IsClosedStream(static_cast<std::int32_t>(StreamId))) return true;
+        if (IsClosedStream(static_cast<std::int32_t>(StreamId)))
+            return true;
         if (StreamId <= LastRxStream_)
         {
             ErrorCode = make_error_code(Error::ProtocolError);
@@ -403,16 +531,19 @@ namespace Prism::Http2::Detail
         {
             const auto [Iterator, Inserted] =
                 Streams_.emplace(static_cast<std::int32_t>(StreamId), StreamState{});
-            if (Inserted) Iterator->second.SendWindow = PeerInitialWindow_;
+            if (Inserted)
+            {
+                Iterator->second.ReceiveWindow = LocalInitialWindow_;
+                Iterator->second.SendWindow = PeerInitialWindow_;
+            }
             LastRxStream_ = (std::max)(LastRxStream_, StreamId);
         }
     }
 
-    auto StreamController::ApplyPeerSettings(
-        const std::vector<SettingsEntry> &Entries,
-        std::error_code &ErrorCode) -> bool
+    auto StreamController::ApplyPeerSettings(const std::vector<SettingsEntry>& Entries,
+        std::error_code& ErrorCode) -> bool
     {
-        for (const auto &Entry : Entries)
+        for (const auto& Entry : Entries)
         {
             if (Entry.Id == SettingsEnablePush &&
                 (Entry.Value > 1 || (!Connection_.IsServer() && Entry.Value != 0)))
@@ -432,13 +563,13 @@ namespace Prism::Http2::Detail
                 return false;
             }
         }
-        for (const auto &Entry : Entries)
+        for (const auto& Entry : Entries)
         {
             if (Entry.Id == SettingsInitialWindowSize)
             {
-                const auto Delta = static_cast<std::int64_t>(Entry.Value) -
-                                   static_cast<std::int64_t>(PeerInitialWindow_);
-                for (auto &[StreamId, State] : Streams_)
+                const auto Delta =
+                    static_cast<std::int64_t>(Entry.Value) - static_cast<std::int64_t>(PeerInitialWindow_);
+                for (auto& [StreamId, State] : Streams_)
                 {
                     (void)StreamId;
                     State.SendWindow += Delta;
@@ -454,15 +585,14 @@ namespace Prism::Http2::Detail
         return true;
     }
 
-    auto StreamController::ApplyStreamWindowUpdate(
-        const std::int32_t StreamId,
-        const std::uint32_t Increment,
-        std::error_code &ErrorCode) -> bool
+    auto StreamController::ApplyStreamWindowUpdate(const std::int32_t StreamId, const std::uint32_t Increment,
+        std::error_code& ErrorCode) -> bool
     {
-        const auto *State = Find(StreamId);
+        const auto* State = Find(StreamId);
         if (!State)
         {
-            if (IsClosedStream(StreamId)) return true;
+            if (IsClosedStream(StreamId))
+                return true;
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;
         }
@@ -471,7 +601,7 @@ namespace Prism::Http2::Detail
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;
         }
-        auto *MutableState = Find(StreamId);
+        auto* MutableState = Find(StreamId);
         MutableState->SendWindow += Increment;
         WakeWaiters(MutableState->WritableWaiters);
         return true;
@@ -483,19 +613,19 @@ namespace Prism::Http2::Detail
         {
             WakeWaiters(Iterator->second.WritableWaiters);
         }
-        if (StreamId > 0) ClosedStreams_.Record(static_cast<std::uint32_t>(StreamId));
+        if (StreamId > 0)
+            ClosedStreams_.Record(static_cast<std::uint32_t>(StreamId));
         DiscardStream(StreamId);
         Streams_.erase(StreamId);
         if (Events_.OnStreamClose)
         {
-            Events_.OnStreamClose(
-                {StreamId, StreamReceiveClosureKind::Reset, ErrorCode});
+            Events_.OnStreamClose({StreamId, StreamReceiveClosureKind::Reset, ErrorCode});
         }
     }
 
     auto StreamController::OnRemoteEnd(const std::int32_t StreamId, const std::uint32_t ErrorCode) -> void
     {
-        auto *State = Find(StreamId);
+        auto* State = Find(StreamId);
         if (!State)
         {
             return;
@@ -503,10 +633,9 @@ namespace Prism::Http2::Detail
         State->RemoteClosed = true;
         if (Events_.OnStreamClose)
         {
-            Events_.OnStreamClose(
-                {StreamId, StreamReceiveClosureKind::EndStream, ErrorCode});
+            Events_.OnStreamClose({StreamId, StreamReceiveClosureKind::EndStream, ErrorCode});
         }
-        if (const auto *Current = Find(StreamId); Current && Current->LocalClosed)
+        if (const auto* Current = Find(StreamId); Current && Current->LocalClosed)
         {
             ClosedStreams_.Record(static_cast<std::uint32_t>(StreamId));
             RetireStream(StreamId);
@@ -518,8 +647,7 @@ namespace Prism::Http2::Detail
         WakeWaiters(ConnectionWaiters_);
     }
 
-    auto StreamController::HasSendWindow(
-        const StreamState &State,
+    auto StreamController::HasSendWindow(const StreamState& State,
         const std::size_t RequiredBytes) const noexcept -> bool
     {
         if (Connection_.ConnectionSendWindow() < 0 || State.SendWindow < 0)
@@ -527,22 +655,19 @@ namespace Prism::Http2::Detail
             return false;
         }
         return RequiredBytes <= static_cast<std::uint64_t>(Connection_.ConnectionSendWindow()) &&
-               RequiredBytes <= static_cast<std::uint64_t>(State.SendWindow);
+            RequiredBytes <= static_cast<std::uint64_t>(State.SendWindow);
     }
 
-    auto StreamController::PruneWaiters(
-        std::vector<std::weak_ptr<Net::steady_timer>> &Waiters) -> void
+    auto StreamController::PruneWaiters(std::vector<std::weak_ptr<Net::steady_timer>>& Waiters) -> void
     {
-        Waiters.erase(
-            std::remove_if(Waiters.begin(), Waiters.end(),
-                [](const auto &Waiter) { return Waiter.expired(); }),
+        Waiters.erase(std::remove_if(Waiters.begin(), Waiters.end(),
+                          [](const auto& Waiter) { return Waiter.expired(); }),
             Waiters.end());
     }
 
-    auto StreamController::WakeWaiters(
-        std::vector<std::weak_ptr<Net::steady_timer>> &Waiters) -> void
+    auto StreamController::WakeWaiters(std::vector<std::weak_ptr<Net::steady_timer>>& Waiters) -> void
     {
-        for (const auto &WeakWaiter : Waiters)
+        for (const auto& WeakWaiter : Waiters)
         {
             if (const auto Waiter = WeakWaiter.lock())
             {
@@ -552,10 +677,8 @@ namespace Prism::Http2::Detail
         Waiters.clear();
     }
 
-    auto StreamController::RestoreReceiveWindow(
-        const std::uint32_t StreamId,
-        const std::size_t Bytes,
-        std::uint32_t &Window) -> void
+    auto StreamController::RestoreReceiveWindow(const std::uint32_t StreamId, const std::size_t Bytes,
+        std::uint32_t& Window) -> void
     {
         constexpr std::uint64_t MaxWindowIncrement = 0x7FFFFFFFU;
         constexpr std::uint32_t MaxWindow = 0x7FFFFFFFU;
@@ -575,9 +698,28 @@ namespace Prism::Http2::Detail
         }
     }
 
-    auto StreamController::SubmitHeadersFrame(
-        const std::int32_t StreamId,
-        const HeaderList &Headers,
+    auto StreamController::RestoreExhaustedReceiveCredit(const std::int32_t StreamId, StreamState* State)
+        -> bool
+    {
+        bool Queued = false;
+        auto& ConnectionWindow = Connection_.ConnectionReceiveWindow();
+        if (HasExhaustedCredit(ConnectionWindow, ConsumedConnection_))
+        {
+            RestoreReceiveWindow(ConnectionStreamId, ConsumedConnection_, ConnectionWindow);
+            ConsumedConnection_ = 0;
+            Queued = true;
+        }
+        if (HasExhaustedStreamCredit(State))
+        {
+            RestoreReceiveWindow(static_cast<std::uint32_t>(StreamId), State->ConsumedReceive,
+                State->ReceiveWindow);
+            State->ConsumedReceive = 0;
+            Queued = true;
+        }
+        return Queued;
+    }
+
+    auto StreamController::SubmitHeadersFrame(const std::int32_t StreamId, const HeaderList& Headers,
         const bool EndStream) -> std::expected<void, Prism::Fault::Failure>
     {
         if (StreamId <= 0)
@@ -601,18 +743,16 @@ namespace Prism::Http2::Detail
             {
                 Flags |= FlagEndStream;
             }
-            Connection_.QueueFrame(
-                {FrameType::Headers, Flags, static_cast<std::uint32_t>(StreamId), Block});
+            Connection_.QueueFrame({FrameType::Headers, Flags, static_cast<std::uint32_t>(StreamId), Block});
         }
         else
         {
             auto Offset = std::size_t{0};
             while (Offset < Block.size())
             {
-                const auto Count = (std::min)(static_cast<std::size_t>(PeerMaxFrameSize_),
-                                               Block.size() - Offset);
-                const std::vector<std::byte> Fragment(
-                    Block.begin() + static_cast<std::ptrdiff_t>(Offset),
+                const auto Count =
+                    (std::min)(static_cast<std::size_t>(PeerMaxFrameSize_), Block.size() - Offset);
+                const std::vector<std::byte> Fragment(Block.begin() + static_cast<std::ptrdiff_t>(Offset),
                     Block.begin() + static_cast<std::ptrdiff_t>(Offset + Count));
                 const auto First = Offset == 0;
                 const auto Last = Offset + Count == Block.size();
@@ -644,8 +784,7 @@ namespace Prism::Http2::Detail
         return {};
     }
 
-    auto StreamController::NextClientStreamId()
-        -> std::expected<std::int32_t, Prism::Fault::Failure>
+    auto StreamController::NextClientStreamId() -> std::expected<std::int32_t, Prism::Fault::Failure>
     {
         if (NextClientId_ > 0x7FFFFFFF - 2)
         {
@@ -653,16 +792,17 @@ namespace Prism::Http2::Detail
         }
         const auto StreamId = NextClientId_;
         NextClientId_ += 2;
-        auto &State = Streams_[StreamId];
+        auto& State = Streams_[StreamId];
         State = {};
+        State.ReceiveWindow = LocalInitialWindow_;
         State.SendWindow = PeerInitialWindow_;
         return StreamId;
     }
 
-    auto StreamController::MissingStreamCode(const std::int32_t StreamId) const noexcept
-        -> Prism::Fault::Code
+    auto StreamController::MissingStreamCode(const std::int32_t StreamId) const noexcept -> Prism::Fault::Code
     {
-        if (IsClosedStream(StreamId)) return Prism::Fault::Code::ConnectionAborted;
+        if (IsClosedStream(StreamId))
+            return Prism::Fault::Code::ConnectionAborted;
         return Prism::Fault::Code::InvalidArgument;
     }
 } // namespace Prism::Http2::Detail

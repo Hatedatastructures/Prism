@@ -80,10 +80,12 @@ export function FormatTime(Value: string | null | undefined, IncludeDate = false
 }
 
 export function PageHeader(Input: Readonly<{ Title: string; Description?: string; Actions?: ReactNode }>): ReactNode {
-    return <header className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 space-y-1"><h1 className="text-[28px] font-semibold leading-tight tracking-tight text-foreground">{Input.Title}</h1>
-            {Input.Description && <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{Input.Description}</p>}</div>
-        {Input.Actions && <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pt-1">{Input.Actions}</div>}
+    return <header className="page-header mb-4 flex min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 space-y-1">
+            <h1 className="page-title">{Input.Title}</h1>
+            {Input.Description && <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{Input.Description}</p>}
+        </div>
+        {Input.Actions && <div className="flex min-w-0 flex-wrap items-center gap-2">{Input.Actions}</div>}
     </header>;
 }
 

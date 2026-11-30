@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <Prism/Protocols/Hysteria2/Datagram/Detail/PeerClose.hpp>
 #include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
 #include <Prism/Protocols/Quic/StreamAdapter.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>

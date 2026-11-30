@@ -40,6 +40,7 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 
 - [架构与责任边界](../Architecture.md)
 - [构建与测试](../Testing.md)
+- [代码风格与接口契约规范](CodingStyle.md)
 - [所有权与异步生命周期](Ownership.md)
 - [配置](../Tutorial/Configuration.md)
 

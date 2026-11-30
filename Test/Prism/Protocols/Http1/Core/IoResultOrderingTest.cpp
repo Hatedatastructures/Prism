@@ -129,6 +129,17 @@ namespace
         Prism::Testing::Http11::ReadUntilEofResult Second;
     };
 
+    struct ForwardReadAllCase final
+    {
+        Prism::SharedTransmission Forwarded;
+        Prism::Testing::Http11::ReadUntilEofResult Result;
+    };
+
+    auto RunForwardReadAll(ForwardReadAllCase* State) -> Net::awaitable<void>
+    {
+        State->Result = co_await Prism::Testing::Http11::ReadUntilEof(State->Forwarded);
+    }
+
     auto RunForwardReads(ForwardReadCase *State) -> Net::awaitable<void>
     {
         std::array<std::byte, 512> Buffer{};
@@ -579,4 +590,62 @@ TEST(Http11IoResultOrdering, ResponsePreviewReturnsBodyBytesBeforeNativeFailure)
     EXPECT_EQ(State.Body.Bytes, "abc");
     EXPECT_EQ(State.Body.Failure.Native, Native);
     EXPECT_EQ(State.Inner->ReadCalls(), 1U);
+}
+
+TEST(Http11IoResultOrdering, ChunkControlLineCrossesSourceBufferBoundary)
+{
+    Net::io_context Io;
+    ForwardReadAllCase State;
+    const std::string Header = "POST /upload HTTP/1.1\r\nHost: example.com\r\n"
+                               "Transfer-Encoding: chunked\r\n\r\n";
+    const std::string Body = "1;x=" + std::string(4100U, 'a') + "\r\nX\r\n0\r\n\r\n";
+    State.Forwarded = Prism::Http11::MakeForwardRequestTransport(Prism::Http11::ForwardRequestOptions{
+        .Inner = std::make_shared<ScriptedTransmission>(Io.get_executor(), Body,
+            Prism::Fault::Failure{Prism::Fault::Code::Eof}),
+        .Header = Header,
+        .BodyMode = Prism::Http11::ForwardBodyMode::Chunked});
+
+    Prism::Testing::Http11::RunOwnedCase(Io, {State.Forwarded}, RunForwardReadAll(&State));
+
+    EXPECT_EQ(State.Result.Bytes, Header + Body);
+    EXPECT_EQ(State.Result.Failure.Code, Prism::Fault::Code::Eof);
+    EXPECT_FALSE(State.Result.Failure.Native);
+}
+
+TEST(Http11IoResultOrdering, ChunkControlLineOverLimitIsRejected)
+{
+    Net::io_context Io;
+    ForwardReadAllCase State;
+    const std::string Header = "POST /upload HTTP/1.1\r\nHost: example.com\r\n"
+                               "Transfer-Encoding: chunked\r\n\r\n";
+    const std::string Body = std::string(Prism::Http11::MaxHdrSize + 1U, 'a') + "\r\n0\r\n\r\n";
+    State.Forwarded = Prism::Http11::MakeForwardRequestTransport(Prism::Http11::ForwardRequestOptions{
+        .Inner = std::make_shared<ScriptedTransmission>(Io.get_executor(), Body,
+            Prism::Fault::Failure{Prism::Fault::Code::Eof}),
+        .Header = Header,
+        .BodyMode = Prism::Http11::ForwardBodyMode::Chunked});
+
+    Prism::Testing::Http11::RunOwnedCase(Io, {State.Forwarded}, RunForwardReadAll(&State));
+
+    EXPECT_EQ(State.Result.Failure.Code, Prism::Fault::Code::BadMessage);
+}
+
+TEST(Http11IoResultOrdering, PartialChunkLineWithSameReadEofIsRejected)
+{
+    Net::io_context Io;
+    ForwardReadAllCase State;
+    const std::string Header = "POST /upload HTTP/1.1\r\nHost: example.com\r\n"
+                               "Transfer-Encoding: chunked\r\n\r\n";
+    const std::string Body = "4\r\nWi";
+    State.Forwarded = Prism::Http11::MakeForwardRequestTransport(Prism::Http11::ForwardRequestOptions{
+        .Inner = std::make_shared<ScriptedTransmission>(Io.get_executor(), Body,
+            Prism::Fault::Failure{Prism::Fault::Code::Eof}),
+        .Header = Header,
+        .BodyMode = Prism::Http11::ForwardBodyMode::Chunked});
+
+    Prism::Testing::Http11::RunOwnedCase(Io, {State.Forwarded}, RunForwardReadAll(&State));
+
+    EXPECT_EQ(State.Result.Bytes, Header + Body);
+    EXPECT_EQ(Prism::Fault::ToNative(State.Result.Failure),
+        Prism::make_error_code(Prism::Error::UnexpectedEof));
 }

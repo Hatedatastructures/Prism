@@ -177,8 +177,12 @@ namespace
             std::to_string(Request.TargetPort);
         CarrierOptions.Password = Request.OptionsValue.Password;
         CarrierOptions.Dial = [](const Network::Target& Target)
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
-            return DialShadowtlsTarget(Target);
+            auto Dialed = co_await DialShadowtlsTarget(Target);
+            if (!Dialed) co_return std::unexpected(Dialed.error());
+            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
         };
         auto Carrier = Prism::Composition::Recognition::MakeConfiguredShadowtlsServerAccept(
             std::move(CarrierOptions));
@@ -282,7 +286,9 @@ namespace
             Protocol = Tcp::v6();
         }
         Acceptor.open(Protocol, Ec);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Ec);
+#endif
         Acceptor.bind(Tcp::endpoint(ListenAddress, Listen->Port), Ec);
         Acceptor.listen(Net::socket_base::max_listen_connections, Ec);
         if (Ec)

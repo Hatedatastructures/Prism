@@ -1110,7 +1110,9 @@ test('configuration Apply stays locked through terminal status and unlocks only 
     await expect(Editor).toHaveValue(JSON.stringify(DraftConfiguration, null, 2));
     await expect(Editor).not.toHaveAttribute('readonly', '');
     await expect(page.getByRole('list', { name: '配置应用流程', exact: true }).locator('li[data-state="complete"]')).toHaveCount(3);
-    await expect(page.getByText('基于 Generation 7；已有连接继续持有其所属版本。', { exact: true })).toBeVisible();
+    const Publisher = page.getByRole('complementary', { name: '发布检查器', exact: true });
+    await expect(Publisher.getByText('Generation 7', { exact: true })).toBeVisible();
+    await expect(Publisher).toContainText('已有连接继续持有其所属版本。');
     expect(CommandBodies).toHaveLength(2);
     expect(CommandBodies[0]).toMatchObject({ mode: 'validate_only', base_generation: '6', configuration: DraftConfiguration });
     expect(CommandBodies[1]).toMatchObject({ mode: 'apply', base_generation: '6', configuration: DraftConfiguration });

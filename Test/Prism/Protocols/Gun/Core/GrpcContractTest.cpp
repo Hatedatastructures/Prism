@@ -22,8 +22,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <exception>
 #include <expected>
 #include <memory>
@@ -456,34 +459,38 @@ TEST(GunGrpcContract, WrapsAndUnwrapsTunMessageEnvelope)
               Payload);
 }
 
-TEST(GunGrpcContract, RoundTripsUnaryMessageAndGrpcStatus)
+TEST(GunGrpcContract, RoundTripsLargeUnaryMessageAndGrpcStatus)
 {
     boost::asio::io_context Io;
     auto [ClientPipe, ServerPipe] = Prism::MakeMemoryPair(Io.get_executor());
     auto ClientTransport = std::make_shared<Prism::MemoryStream>(std::move(ClientPipe));
     auto ServerTransport = std::make_shared<Prism::MemoryStream>(std::move(ServerPipe));
+    const auto Config = Grpc::Config{.MaxMessageBytes = 64U * 1024U * 1024U};
     auto Server = std::make_shared<Prism::Gun::Grpc::Detail::ServerSession>(
-        ServerTransport, Prism::Gun::Grpc::Config{},
+        ServerTransport, Config,
         [](std::span<const std::byte> Payload)
         { return std::vector<std::byte>(Payload.begin(), Payload.end()); });
-    auto Client = std::make_shared<Prism::Gun::Grpc::Detail::ClientSession>(ClientTransport);
-
-    constexpr std::string_view Payload{"grpc-unary-echo"};
+    auto Client =
+        std::make_shared<Prism::Gun::Grpc::Detail::ClientSession>(ClientTransport, Config);
+    const std::string Payload(64U * 1024U * 1024U, 'Z');
     GrpcClientRunOutcome ClientOutcome;
     auto ServerRun = std::make_shared<GrpcServerRunState>(GrpcServerRunState{Server, ServerTransport});
     std::exception_ptr ServerTaskFailure;
-    boost::asio::co_spawn(
-        Io,
-        RunGrpcServer(ServerRun),
-        [&ServerTaskFailure](std::exception_ptr Error)
-        { ServerTaskFailure = std::move(Error); });
-    boost::asio::co_spawn(
-        Io,
-        RunGrpcClient(GrpcClientRunRequest{
-            ClientTransport, Client, std::string(Payload), &ClientOutcome}),
+    boost::asio::co_spawn(Io, RunGrpcServer(ServerRun),
+        [&ServerTaskFailure](std::exception_ptr Error) { ServerTaskFailure = std::move(Error); });
+    boost::asio::co_spawn(Io,
+        RunGrpcClient(GrpcClientRunRequest{ClientTransport, Client, std::string(Payload), &ClientOutcome}),
         boost::asio::detached);
+    const auto WallStart = std::chrono::steady_clock::now();
+    const auto CpuStart = std::clock();
     Io.run();
-
+    const auto WallSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - WallStart).count();
+    const auto CpuSeconds = static_cast<double>(std::clock() - CpuStart) / CLOCKS_PER_SEC;
+    const auto RoundTripBytes = static_cast<double>(Payload.size() * 2U);
+    constexpr auto Mebibyte = 1024.0 * 1024.0, Gibibyte = 1024.0 * 1024.0 * 1024.0;
+    std::printf("T220_GUN_LARGE bytes=%.0f wall_s=%.6f cpu_s=%.6f mib_s=%.3f cpu_s_per_gib=%.6f\n",
+        RoundTripBytes, WallSeconds, CpuSeconds, (RoundTripBytes / Mebibyte) / WallSeconds,
+        CpuSeconds / (RoundTripBytes / Gibibyte));
     EXPECT_FALSE(ClientOutcome.Cleanup.Exception);
     EXPECT_FALSE(ClientOutcome.Cleanup.CloseFailure.has_value());
     EXPECT_FALSE(ClientOutcome.Cleanup.DrainFailure.has_value());
@@ -507,7 +514,6 @@ TEST(GunGrpcContract, RoundTripsUnaryMessageAndGrpcStatus)
                                Response.Payload.size()),
               Payload);
 }
-
 TEST(GunGrpcContract, RejectsMissingStreamOwnerWithTypedFailure)
 {
     boost::asio::io_context Io;
@@ -764,14 +770,11 @@ TEST(GunGrpcContract, ServerRejectsIncompleteRequestBeforeEof)
             return std::vector<std::byte>(Message.begin(), Message.end());
         });
     std::optional<Prism::Fault::Failure> Result;
-
     RunServerSession(Io, Server, Result);
-
     ASSERT_TRUE(Result.has_value());
     EXPECT_EQ(Result->Code, Prism::Fault::Code::IoError);
     EXPECT_EQ(HandledBytes, 0U);
 }
-
 TEST(GunGrpcContract, ServerPreservesNativeReadFailureAfterCompleteRequest)
 {
     boost::asio::io_context Io;
@@ -779,7 +782,6 @@ TEST(GunGrpcContract, ServerPreservesNativeReadFailureAfterCompleteRequest)
     const auto Input = MakeGrpcRequestWire(Io, Payload);
     ASSERT_FALSE(Input.empty());
     const auto Native = std::make_error_code(std::errc::connection_reset);
-
     auto Transport = std::make_shared<GrpcReadCompletionTransmission>(
         Io.get_executor(), Input, Prism::Fault::FromNative(Native));
     std::size_t HandledBytes = 0;
@@ -791,9 +793,7 @@ TEST(GunGrpcContract, ServerPreservesNativeReadFailureAfterCompleteRequest)
             return std::vector<std::byte>(Message.begin(), Message.end());
         });
     std::optional<Prism::Fault::Failure> Result;
-
     RunServerSession(Io, Server, Result);
-
     ASSERT_TRUE(Result.has_value());
     EXPECT_EQ(Result->Native, Native);
     EXPECT_EQ(HandledBytes, Payload.size());

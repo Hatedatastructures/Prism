@@ -69,7 +69,7 @@ namespace Prism::Lifecycle
         std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer)
     {
         if (!Reclaimer)
-            Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(std::move(Executor));
+            Reclaimer = Prism::Executor::ExecutorReclaimer::Create(std::move(Executor));
         State_ = std::make_shared<State>(std::move(Reclaimer));
     }
 

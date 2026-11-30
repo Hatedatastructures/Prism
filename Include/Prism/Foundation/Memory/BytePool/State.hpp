@@ -35,11 +35,10 @@ namespace Prism::Memory::Detail
 
     /**
      * @brief 由池与租约共同持有的存储 owner。
-     * @details 位图按容量上限在冷路径一次分配；真实存储构造时为零，首次请求在增长锁内
+     * @details 块状态按容量上限在冷路径一次分配；真实存储构造时为零，首次请求在增长锁内
      *          提交 InitialBlockCount，耗尽后按 GrowthBlockCount 分段扩容。
      *          构建目标必须提供无锁的 64 位原子操作。
-     *          常态租用轮转扫描已提交位图；只要位图仍有空位，就持续重试竞争中的原子预约。
-     *          release/acquire 保护复用交接；尾部无效位永远不参与准入和观察。
+     *          整块、分片与回收共用每块一个带代次的原子状态；release/acquire 保护复用交接。
      *          任意线程可获取或归还不同租约，同一租约仍需调用者串行访问。
      *          空闲维护只回收没有租约的分段，已租约 span 的地址始终稳定。
      */
@@ -119,9 +118,17 @@ namespace Prism::Memory::Detail
             std::size_t End;
         };
 
-        static constexpr std::size_t WordBits = std::numeric_limits<std::uint64_t>::digits;
         static constexpr std::size_t CompactSlots = 16U;
-        static constexpr std::uint64_t NoCompactGroup = (std::numeric_limits<std::uint64_t>::max)();
+        static constexpr std::size_t WordBits = std::numeric_limits<std::uint64_t>::digits;
+        static constexpr std::uint64_t SlotMask = (std::uint64_t{1} << CompactSlots) - 1U;
+        static constexpr std::uint64_t KindMask = std::uint64_t{7} << CompactSlots;
+        static constexpr std::uint64_t StateMask = KindMask | SlotMask;
+        static constexpr std::uint64_t GenerationStep = StateMask + 1U;
+        static constexpr std::uint64_t Unavailable = 0;
+        static constexpr std::uint64_t Free = std::uint64_t{1} << CompactSlots;
+        static constexpr std::uint64_t Whole = std::uint64_t{2} << CompactSlots;
+        static constexpr std::uint64_t Compact = std::uint64_t{3} << CompactSlots;
+        static constexpr std::uint64_t Reclaiming = std::uint64_t{4} << CompactSlots;
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
         static_assert(std::atomic<std::size_t>::is_always_lock_free);
         static_assert(std::atomic<std::byte*>::is_always_lock_free);
@@ -132,16 +139,20 @@ namespace Prism::Memory::Detail
         /** @brief 单次 CAS 更新已分配容量高水位。 */
         auto RecordPeakCapacity(std::size_t Current) noexcept -> void;
 
-        [[nodiscard]] static auto CountWords(std::size_t Blocks) noexcept -> std::size_t;
+        /** @brief 保留递增代次，避免跨块回收与重建的旧 CAS 命中。 */
+        [[nodiscard]] static auto NextBlockState(std::uint64_t Observed, std::uint64_t State) noexcept
+            -> std::uint64_t;
 
-        [[nodiscard]] static auto GrowthChunkCount(std::size_t BlockCount, std::size_t InitialBlockCount,
-            std::size_t GrowthBlockCount) noexcept -> std::size_t;
+        [[nodiscard]] static auto CountWords(std::size_t Blocks) noexcept -> std::size_t;
 
         [[nodiscard]] auto CommittedMask(std::size_t Word, std::size_t CommittedBlocks) const noexcept
             -> std::uint64_t;
 
         [[nodiscard]] auto TryReserveWord(std::size_t Word, std::size_t CommittedBlocks) noexcept
             -> std::optional<std::size_t>;
+
+        [[nodiscard]] static auto GrowthChunkCount(std::size_t BlockCount, std::size_t InitialBlockCount,
+            std::size_t GrowthBlockCount) noexcept -> std::size_t;
 
         [[nodiscard]] auto TryReserveCommitted() noexcept -> std::optional<std::size_t>;
 
@@ -150,7 +161,13 @@ namespace Prism::Memory::Detail
 
         [[nodiscard]] auto GrowAndReserve() noexcept -> std::optional<std::size_t>;
 
-        [[nodiscard]] auto RangeMask(std::size_t Word, ChunkRange Range) const noexcept -> std::uint64_t;
+        [[nodiscard]] auto GrowAndReserveCompact(std::size_t Slots) noexcept
+            -> std::optional<CompactReservation>;
+
+        /** @brief 在增长锁内提交下一段，并公布各块的可用状态。 */
+        [[nodiscard]] auto CommitNextChunk() -> bool;
+
+        auto RecordAdmission(std::size_t Index) noexcept -> void;
 
         [[nodiscard]] auto ClaimRange(ChunkRange Range) noexcept -> bool;
 
@@ -170,14 +187,15 @@ namespace Prism::Memory::Detail
         const std::size_t WordCount_;
         const std::size_t ChunkCount_;
         std::unique_ptr<std::atomic<std::byte*>[]> Chunks_;
-        std::unique_ptr<std::atomic<std::uint64_t>[]> Occupied_;
-        std::unique_ptr<std::atomic<std::uint64_t>[]> CompactGroups_;
+        std::unique_ptr<std::atomic<std::uint64_t>[]> Blocks_;
+        /** @brief 整块预约索引；分片和回收的最终所有权仍由 Blocks_ 的状态决定。 */
+        std::unique_ptr<std::atomic<std::uint64_t>[]> WholeClaims_;
         std::unique_ptr<std::atomic<std::uint64_t>[]> LastUseTicks_;
         std::mutex Growth_;
         std::atomic<std::uint64_t> MutationEpoch_{0};
         std::atomic<std::uint64_t> MaintenanceTick_{0};
         std::atomic<std::size_t> AllocatedBlocks_{0};
-        /** @brief 可扫描范围的末端；中间的未提交空洞始终保留位图占位。 */
+        /** @brief 可扫描范围的末端；中间未提交空洞始终保持不可预约状态。 */
         std::atomic<std::size_t> CommittedBlocks_{0};
         std::atomic<std::uint64_t> Hint_{0};
         std::atomic<std::uint64_t> CompactHint_{0};

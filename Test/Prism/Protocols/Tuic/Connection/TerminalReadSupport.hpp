@@ -61,6 +61,7 @@ namespace Prism::Test::TuicTerminalRead
         }
 
         std::size_t ReadsDone{0};
+        std::vector<std::uint8_t> Written;
 
     protected:
         auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
@@ -97,6 +98,11 @@ namespace Prism::Test::TuicTerminalRead
             std::span<const std::byte> Buffer,
             Completion Handler) -> void override
         {
+            Written.reserve(Written.size() + Buffer.size());
+            for (const auto Byte : Buffer)
+            {
+                Written.push_back(std::to_integer<std::uint8_t>(Byte));
+            }
             Prism::Transmission::PostResult(
                 Executor_, std::move(Handler), Prism::IoResult{Buffer.size(), {}});
         }

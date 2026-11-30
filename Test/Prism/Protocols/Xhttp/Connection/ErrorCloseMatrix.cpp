@@ -8,6 +8,7 @@
 
 #include <Prism/Foundation/Executor/ContextOwner.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Xhttp/Detail/AcceptedTransport.hpp>
 #include <Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp>
 #include <Prism/Transport/Activity/Io.hpp>
@@ -33,14 +34,50 @@
         }
     };
 
-    struct FailingWireSink final
+    /**
+     * @brief 写入固定失败的载体替身；驱动 Prism::Http2::Detail::WirePump 的批次冲刷失败链。
+     */
+    class FailingCarrier final : public Prism::Transmission
     {
-        Prism::Fault::Failure Failure;
-
-        auto operator()(ConstBytes) const -> Net::awaitable<Xhttp::Detail::WireWriter::WriteResult>
+    public:
+        FailingCarrier(Net::any_io_executor Executor, Prism::Fault::Failure Failure)
+            : Prism::Transmission(Executor), Executor_(std::move(Executor)), Failure_(Failure)
         {
-            co_return std::unexpected(Failure);
         }
+
+        [[nodiscard]] auto Executor() const -> ExecutorType override
+        {
+            return Executor_;
+        }
+
+        auto StartRead(std::span<std::byte>, Completion Handler) -> void override
+        {
+            Prism::Transmission::PostResult(Executor_, std::move(Handler), Prism::IoResult{0, Failure_});
+        }
+
+        auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
+        {
+            Prism::Transmission::PostResult(Executor_, std::move(Handler), Prism::IoResult{0, Failure_});
+        }
+
+        auto StartWriteShutdown(Completion Handler) -> void override
+        {
+            Prism::Transmission::PostResult(Executor_, std::move(Handler), Prism::IoResult{0, Failure_});
+        }
+
+        [[nodiscard]] auto OnClose() -> ControlResult override
+        {
+            return {};
+        }
+
+        [[nodiscard]] auto OnCancel() -> ControlResult override
+        {
+            return {};
+        }
+
+    private:
+        Net::any_io_executor Executor_;
+        Prism::Fault::Failure Failure_;
     };
 
     auto RunFactoryRetirementAfterWriteFailure(
@@ -49,10 +86,15 @@
         const std::shared_ptr<FactoryRetirementRunResult> &Result)
         -> Net::awaitable<Prism::Fault::Failure>
     {
-        const std::array<Byte, 1> Payload{Byte{0x31}};
-        const auto Written = co_await State->Wire->Write(Payload);
+        const auto Written = co_await State->Wire->FlushControl();
         if (!Written)
             Result->WriteFailure = Written.error();
+        else
+        {
+            const auto Drained = co_await State->Wire->Drain();
+            if (!Drained)
+                Result->WriteFailure = Drained.error();
+        }
         State->DriverStarted = true;
         (void)State->DriverDone->try_send(
             boost::system::error_code{}, Result->WriteFailure);
@@ -105,9 +147,12 @@
         const auto Native = std::make_error_code(std::errc::broken_pipe);
         const auto Failure = Prism::Fault::FromNative(Native);
         const auto State = std::make_shared<Xhttp::Detail::ClientState>();
-        State->Wire = std::make_shared<Xhttp::Detail::WireWriter>(
-            Context->Io.get_executor(),
-            Xhttp::Detail::WireWriter::Sink{FailingWireSink{Failure}});
+        State->Session = std::make_shared<Prism::Http2::Session>(Context->Io.get_executor(), false);
+        State->Session->SendSettings();
+        State->Wire = std::make_shared<Prism::Http2::Detail::WirePump>(
+            std::static_pointer_cast<Prism::Transmission>(
+                std::make_shared<FailingCarrier>(Context->Io.get_executor(), Failure)),
+            State->Session, Prism::Http2::Detail::WirePump::FailureCallback{});
         State->DriverDone = std::make_shared<Xhttp::Detail::DriverCompletionChannel>(
             Context->Io.get_executor(), 1);
         const auto Retirement = Xhttp::Detail::FactoryRetirement<Xhttp::Detail::ClientState>::Prepare(
@@ -267,7 +312,7 @@
         {
             const std::array<Byte, 2> Payload{Byte{0x41}, Byte{0x42}};
             const auto Written = co_await Queue->Write(Payload);
-            Result->WriteAccepted = Written && *Written == Payload.size();
+            Result->WriteAccepted = Written.Failure.Succeeded() && Written.Bytes == Payload.size();
             Queue->Close();
             const auto Drained = co_await Queue->Drain();
             if (!Drained) Result->Failure = Drained.error();
@@ -413,11 +458,9 @@
             std::weak_ptr<Xhttp::Detail::ClientState>(Headers),
             Xhttp::Detail::ClientHeadersEvent{7, Response, true});
         std::array<Byte, 1> Buffer{};
-        std::error_code EndError;
         const auto EndRead = co_await Headers->Transport->ReadSome(Buffer);
-        EndError = Prism::Fault::ToNative(EndRead.Failure);
         EXPECT_EQ(EndRead.Bytes, 0U);
-        EXPECT_FALSE(EndError);
+        EXPECT_EQ(EndRead.Failure.Code, Prism::Fault::Code::Eof);
         boost::system::error_code ResponseError;
         const auto [AcceptedFailure, Accepted] = co_await Headers->Response->async_receive(
             Net::redirect_error(Net::use_awaitable, ResponseError));
@@ -462,6 +505,63 @@
         co_await CloseAndDrainTransmission(
             std::static_pointer_cast<Prism::Transmission>(Buffered));
     }
+
+    struct ClientHeaderAcceptanceCase final
+    {
+        std::shared_ptr<Xhttp::Detail::ClientState> State;
+        Prism::Http2::HeaderList Headers;
+        bool ExpectedAccepted{false};
+    };
+
+    auto RunClientHeaderAcceptance(std::vector<ClientHeaderAcceptanceCase> Cases)
+        -> Net::awaitable<void>
+    {
+        for (const auto &Case : Cases)
+        {
+            Xhttp::Detail::HandleClientHeaders(
+                std::weak_ptr<Xhttp::Detail::ClientState>(Case.State),
+                Xhttp::Detail::ClientHeadersEvent{7, Case.Headers, false});
+            boost::system::error_code ResponseError;
+            const auto [Failure, Accepted] =
+                co_await Case.State->Response->async_receive(
+                    Net::redirect_error(Net::use_awaitable, ResponseError));
+            EXPECT_FALSE(ResponseError);
+            EXPECT_EQ(Accepted, Case.ExpectedAccepted);
+            EXPECT_EQ(Failure.Failed(), !Case.ExpectedAccepted);
+        }
+    }
+
+    TEST(XhttpErrorMatrix, ResponseContentTypeIsAdvisory)
+    {
+        Net::io_context IoContext;
+        const auto MakeCase = [&IoContext](Prism::Http2::HeaderList Headers,
+                                      const bool ExpectedAccepted)
+        {
+            auto State = std::make_shared<Xhttp::Detail::ClientState>();
+            State->Transport = MakeTransport(IoContext.get_executor());
+            State->Transport->BindStream(7);
+            State->Response =
+                std::make_shared<Xhttp::Detail::ResponseChannel>(IoContext.get_executor(), 1);
+            return ClientHeaderAcceptanceCase{
+                std::move(State), std::move(Headers), ExpectedAccepted};
+        };
+        std::vector<ClientHeaderAcceptanceCase> Cases;
+        Cases.push_back(MakeCase({{":status", "200"}}, true));
+        Cases.push_back(MakeCase(
+            {{":status", "200"}, {"content-type", "text/event-stream"}}, true));
+        Cases.push_back(MakeCase(
+            {{":status", "200"}, {"content-type", "text/plain; charset=utf-8"}}, true));
+        Cases.push_back(MakeCase({{"content-type", "text/event-stream"}}, false));
+
+        RunCoroutine(IoContext, RunClientHeaderAcceptance(Cases));
+        for (const auto &Case : Cases)
+        {
+            const auto Retirement = DrainTransport(IoContext, Case.State->Transport);
+            EXPECT_TRUE(Retirement.Failure.Succeeded());
+            EXPECT_TRUE(Retirement.Retired);
+        }
+    }
+
 TEST(XhttpErrorMatrix, TransportDataRoundtrip)
     {
         Net::io_context IoContext;

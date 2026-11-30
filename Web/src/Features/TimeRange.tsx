@@ -36,8 +36,13 @@ export function TimeRangeControl(): ReactNode {
         return <span className="inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs text-muted-foreground" role="status" title="当前时间范围只影响历史曲线，不会筛选清单。">
             <CalendarRange size={15} aria-hidden="true" /><span>{Label}</span></span>;
     }
-    return <div className="flex flex-wrap items-center gap-2"><CalendarRange className="size-4 text-muted-foreground" aria-hidden="true" />
-        <Select value={Range} onValueChange={Value => Update('range', Value)}><SelectTrigger aria-label="分析时间范围" className="w-32"><SelectValue /></SelectTrigger><SelectContent>{Ranges.map(Value => <SelectItem key={Value.Id} value={Value.Id}>{Value.Label}</SelectItem>)}<SelectItem value="custom">自定义区间</SelectItem></SelectContent></Select>
+    return <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Select value={Range} onValueChange={Value => Update('range', Value)}>
+            <SelectTrigger aria-label="分析时间范围" className="w-[8.5rem] bg-card">
+                <span className="flex min-w-0 items-center gap-1.5"><CalendarRange className="size-3.5 text-muted-foreground" aria-hidden="true" /><SelectValue /></span>
+            </SelectTrigger>
+            <SelectContent>{Ranges.map(Value => <SelectItem key={Value.Id} value={Value.Id}>{Value.Label}</SelectItem>)}<SelectItem value="custom">自定义区间</SelectItem></SelectContent>
+        </Select>
         {Range === 'custom' && <><Input className="w-auto" type="datetime-local" aria-label="开始时间"
             aria-invalid={Resolved.InvalidReason ? true : undefined} aria-describedby={Resolved.InvalidReason ? 'time-range-error' : undefined}
             value={LocalValue(Params.get('from'))}

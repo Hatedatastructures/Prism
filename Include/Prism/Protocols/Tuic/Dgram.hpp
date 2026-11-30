@@ -3,9 +3,8 @@
  * @brief Tuic UDP 包连接对象（Transmission 装饰器）
  * @details UDP 数据面连接：将底层数据报传输（Unreliable，
  * 或任意包边界的传输）包装为 Tuic packet 帧编解码层。
- * 帧格式：[Ver 1B][Cmd 1B=0x07][AssocID 4B LE][PktID 4B LE]
- *          [ATYP 1B][ADDR][PORT 2B BE][payload]。
- * 目标地址内嵌于帧内，assoc/pkt Id 由本对象自增维护。
+ * TUIC packet 携带 association、packet ID、分片信息、地址和载荷。
+ * association 由调用方随每个包显式提供；packet ID 由本对象维护。
  * @note 继承 Prism::Transmission，构造函数传入底层传输（相当于
  * socket 收发的持有者），对齐 Conn 的装饰器链模式。
  */
@@ -16,14 +15,18 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -44,7 +47,6 @@
 
 namespace Prism::Tuic
 {
-
     /**
      * @class Dgram
      * @brief Tuic UDP 包连接对象（Transmission 装饰器）
@@ -89,103 +91,120 @@ namespace Prism::Tuic
 
         /**
          * @brief 发送一个 UDP 数据报（WriteTo 语义）
-         * @param Destination 目标地址（帧内携带）
-         * @param Payload 载荷
-         * @return 错误码
+         * @param Request 按值转移的 association、帧内地址和载荷。
+         * @return 正式失败值；保留底层取消与原生错误的 category/value。
+         * @note 调用方须持有本对象直到完成，并从串行 executor/strand 驱动连接状态；
+         * 流载体上的完整发送须串行，重叠写入尚无仲裁。取消和最终关闭由连接 owner 负责，
+         * 本操作不执行半关闭。每次调用拥有独立地址与 wire 小缓冲，并在操作完成前由协程持有。
          */
-        [[nodiscard]] auto AsyncSendTo(
-            const Address &Destination,
-            std::span<const std::uint8_t> Payload) -> Net::awaitable<Error>
+        [[nodiscard]] auto AsyncSendTo(DatagramSendRequest Request)
+            -> Net::awaitable<Prism::Fault::Failure>
         {
+            co_await Net::this_coro::throw_if_cancelled(false);
             co_await DispatchToExecutor();
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+            {
+                co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            }
             if (CloseDelivered_.load(std::memory_order_acquire))
             {
-                co_return Error::IoError;
+                co_return Detail::DatagramProtocolFailure(Error::IoError);
             }
-            if (!NextLayer_)
+            const auto Transport = NextLayer_;
+            if (!Transport)
             {
-                co_return Error::NotOpen;
+                co_return Detail::DatagramProtocolFailure(Error::NotOpen);
             }
-            if (Payload.size() > Detail::MaxUdpPayloadSize)
+            if (Request.Payload.size() > Detail::MaxUdpPayloadSize)
             {
-                co_return Error::BadLength;
+                co_return Detail::DatagramProtocolFailure(Error::BadLength);
             }
+            std::array<std::uint8_t, Detail::MaxAddressWireSize> AddressStorage;
+            std::pmr::monotonic_buffer_resource AddressResource(
+                AddressStorage.data(), AddressStorage.size(), std::pmr::new_delete_resource());
+            typename Memory::template Buffer<std::uint8_t> AddressWire{&AddressResource};
+            AddressWire.reserve(AddressStorage.size());
+            std::array<std::uint8_t, Detail::MaxDatagramFrameSize> WireStorage;
+            std::pmr::monotonic_buffer_resource WireResource(
+                WireStorage.data(), WireStorage.size(), std::pmr::new_delete_resource());
+            typename Memory::template Buffer<std::uint8_t> Wire{&WireResource};
+            const bool DatagramTransport = Transport->TransportType() == Prism::Transmission::Type::Udp;
             const auto Plan = Detail::BuildDatagramPlan(Detail::DatagramBuildRequest{
-                AssocId_, PacketId_, Destination, Payload.size(),
-                NextLayer_->TransportType() == Prism::Transmission::Type::Udp},
-                TxWire_);
+                Request.AssocId, PacketId_, Request.Destination, Request.Payload.size(), DatagramTransport},
+                AddressWire);
             if (!Plan)
             {
-                co_return Plan.error();
+                co_return Detail::DatagramProtocolFailure(Plan.error());
             }
             const auto PacketId = PacketId_;
-            ++PacketId_;
-            const bool DatagramTransport =
-                NextLayer_->TransportType() == Prism::Transmission::Type::Udp;
+            PacketId_ = static_cast<std::uint16_t>(PacketId_ + 1U);
             Message MessageValue;
             MessageValue.Cmd = CmdPacket;
-            MessageValue.AssocId = AssocId_;
+            MessageValue.AssocId = Request.AssocId;
             MessageValue.PktId = PacketId;
             MessageValue.FragTotal = Plan->FragTotal;
-            MessageValue.dst = Destination;
+            MessageValue.dst = std::move(Request.Destination);
             std::size_t Offset = 0;
             for (std::size_t Index = 0; Index < Plan->FragTotal; ++Index)
             {
-                const auto Capacity = Index == 0U
-                    ? Plan->FirstPayloadSize
-                    : Plan->LaterPayloadSize;
-                const auto Count = (std::min)(Capacity, Payload.size() - Offset);
+                const auto Capacity = Index == 0U ? Plan->FirstPayloadSize : Plan->LaterPayloadSize;
+                const auto Count = (std::min)(Capacity, Request.Payload.size() - Offset);
                 MessageValue.FragId = static_cast<std::uint8_t>(Index);
                 MessageValue.Size = static_cast<std::uint16_t>(Count);
-                MessageValue.payload.clear();
-                if (Count != 0U)
+                Detail::BuildIntoImpl({MessageValue,
+                    std::span<const std::uint8_t>(Request.Payload).subspan(Offset, Count),
+                    std::span<const std::uint8_t>(AddressWire)}, Wire);
+                if (Wire.empty() || (DatagramTransport && Wire.size() > Detail::MaxDatagramFrameSize))
                 {
-                    MessageValue.payload.assign(
-                        reinterpret_cast<const char *>(Payload.data() + Offset), Count);
-                }
-                Build(MessageValue, TxWire_);
-                if (TxWire_.empty() ||
-                    (DatagramTransport && TxWire_.size() > Detail::MaxDatagramFrameSize))
-                {
-                    co_return Error::BadLength;
+                    co_return Detail::DatagramProtocolFailure(Error::BadLength);
                 }
 
                 std::size_t Done = 0;
-                while (Done < TxWire_.size())
+                while (Done < Wire.size())
                 {
-                    const auto Remaining = TxWire_.size() - Done;
-                    const auto Part = co_await NextLayer_->WriteSome(
-                        AsBytes(std::span<const std::uint8_t>(TxWire_).subspan(Done)));
+                    const auto Remaining = Wire.size() - Done;
+                    const auto Part = co_await Transport->WriteSome(
+                        AsBytes(std::span<const std::uint8_t>(Wire).subspan(Done)));
+                    if (Part.Failure.Failed())
+                    {
+                        co_return Part.Failure;
+                    }
                     if (Part.Bytes > Remaining)
                     {
-                        co_return Error::BadLength;
+                        co_return Detail::DatagramProtocolFailure(Error::BadLength);
                     }
-                    if (Part.Failure.Failed() || Part.Bytes == 0U ||
-                        (DatagramTransport && Part.Bytes != Remaining))
+                    if (Part.Bytes == 0U || (DatagramTransport && Part.Bytes != Remaining))
                     {
-                        co_return Error::IoError;
+                        co_return Detail::DatagramProtocolFailure(Error::IoError);
                     }
                     Done += Part.Bytes;
                 }
                 Offset += Count;
             }
-            co_return Error::None;
+            co_return Prism::Fault::Failure{};
         }
 
         /**
          * @brief 接收一个 UDP 数据报（ReadFrom 语义）
-         * @param Source 输出源地址（帧内目标）
-         * @param Payload 输出载荷
-         * @return 错误码
+         * @param Output 调用方借出至操作完成的拥有型结果；失败时不修改。
+         * @return 正式失败值；完整包先于同读终态交付，并保留原生错误身份。
+         * @note 调用方须持有本对象与 Output 直到完成，并从串行 executor/strand
+         * 驱动接收。取消和最终关闭由连接 owner 负责；本操作不执行半关闭。
          */
-        [[nodiscard]] auto AsyncReceiveFrom(
-            Address &Source,
-            std::vector<std::uint8_t> &Payload) -> Net::awaitable<Error>
+        [[nodiscard]] auto AsyncReceiveFrom(ReceivedDatagram &Output)
+            -> Net::awaitable<Prism::Fault::Failure>
         {
+            co_await Net::this_coro::throw_if_cancelled(false);
             co_await DispatchToExecutor();
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!!Cancellation.cancelled())
+            {
+                co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            }
             if (CloseDelivered_.load(std::memory_order_acquire))
             {
-                co_return Error::IoError;
+                co_return Detail::DatagramProtocolFailure(Error::IoError);
             }
             if (PendingReceiveTerminal_)
             {
@@ -195,13 +214,19 @@ namespace Prism::Tuic
                 {
                     PendingReceiveTerminal_.reset();
                 }
-                co_return ReadFailureToError(Failure);
+                co_return Failure;
             }
-            if (!NextLayer_)
+            const auto Transport = NextLayer_;
+            if (!Transport)
             {
-                co_return Error::NotOpen;
+                co_return Detail::DatagramProtocolFailure(Error::NotOpen);
             }
-            Detail::DgramPacketReceiver Receiver(NextLayer_);
+            const auto DatagramBuffer = ReceiveDatagramBuffer();
+            if (DatagramBuffer.empty())
+            {
+                co_return Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable};
+            }
+            Detail::DgramPacketReceiver Receiver(Transport, DatagramBuffer);
             while (true)
             {
                 auto Received = co_await Receiver.Receive();
@@ -211,43 +236,45 @@ namespace Prism::Tuic
                 }
                 if (!Received.Value)
                 {
-                    if (Received.Value.error() == Error::BadLength &&
-                        !Received.TerminalAfter)
-                    {
-                        PendingReceiveTerminal_ =
-                            Prism::Fault::Failure{Prism::Fault::Code::IoError};
-                    }
                     co_return Received.Value.error();
                 }
 
-                const auto Complete = Reassembler_.Accept(
+                if (Received.Value->Cmd == CmdHeartbeat)
+                {
+                    if (PendingReceiveTerminal_)
+                    {
+                        const auto Failure = *PendingReceiveTerminal_;
+                        if (Transport->TransportType() == Prism::Transmission::Type::Udp)
+                            PendingReceiveTerminal_.reset();
+                        co_return Failure;
+                    }
+                    continue;
+                }
+
+                auto Complete = Reassembler_.Accept(
                     std::move(*Received.Value));
                 if (!Complete)
                 {
-                    co_return Complete.error();
+                    co_return Detail::DatagramProtocolFailure(Complete.error());
                 }
                 if (!Complete->has_value())
                 {
                     if (PendingReceiveTerminal_)
                     {
                         const auto Failure = *PendingReceiveTerminal_;
-                        if (NextLayer_->TransportType() ==
+                        if (Transport->TransportType() ==
                             Prism::Transmission::Type::Udp)
                         {
                             PendingReceiveTerminal_.reset();
                         }
-                        co_return ReadFailureToError(Failure);
+                        co_return Failure;
                     }
                     continue;
                 }
                 auto Packet = std::move(**Complete);
-                AssocId_ = Packet.AssocId;
-                Source = std::move(Packet.dst);
-                Payload.assign(
-                    reinterpret_cast<const std::uint8_t *>(Packet.payload.data()),
-                    reinterpret_cast<const std::uint8_t *>(Packet.payload.data()) +
-                        Packet.payload.size());
-                co_return Error::None;
+                Output = ReceivedDatagram{Packet.AssocId, std::move(Packet.dst),
+                    DatagramPayload(Packet.payload.begin(), Packet.payload.end())};
+                co_return Prism::Fault::Failure{};
             }
         }
 
@@ -342,18 +369,6 @@ namespace Prism::Tuic
         }
 
     private:
-        [[nodiscard]] static auto ReadFailureToError(
-            const Prism::Fault::Failure &Failure) noexcept -> Error
-        {
-            switch (Failure.Code)
-            {
-            case Prism::Fault::Code::Eof: return Error::UnexpectedEof;
-            case Prism::Fault::Code::Canceled: return Error::Canceled;
-            case Prism::Fault::Code::Timeout: return Error::Timeout;
-            default: return Error::IoError;
-            }
-        }
-
         struct DgramRead final { std::shared_ptr<Dgram> Owner; std::span<std::byte> Buffer; };
         struct DgramWrite final { std::shared_ptr<Dgram> Owner; std::span<const std::byte> Buffer; };
         struct DgramReadWork final
@@ -415,11 +430,27 @@ namespace Prism::Tuic
             }
         }
 
+        /** @brief 首次接收时分配连接级缓冲，并跨 packet 复用至 owner 销毁。 */
+        [[nodiscard]] auto ReceiveDatagramBuffer() noexcept -> std::span<std::uint8_t>
+        {
+            try
+            {
+                if (!ReceiveDatagramBuffer_)
+                {
+                    ReceiveDatagramBuffer_ =
+                        std::make_unique<std::array<std::uint8_t, 65536>>();
+                }
+                return std::span<std::uint8_t>(*ReceiveDatagramBuffer_);
+            }
+            catch (...)
+            {
+                return {};
+            }
+        }
+
         SharedTransmission NextLayer_; ///< 底层数据报传输（独占所有权）
-        std::uint16_t AssocId_{0};      ///< UDP 关联 ID
+        std::unique_ptr<std::array<std::uint8_t, 65536>> ReceiveDatagramBuffer_{};
         std::uint16_t PacketId_{0};     ///< 下一个 UDP 包 ID（从 0 开始）
-        Memory Mem_;                     ///< 会话内存策略（Arena，热路径零释放分配）
-        typename Memory::template Buffer<std::uint8_t> TxWire_{Mem_.Arena()}; ///< 发送缓冲（Arena 复用，热路径零分配）
         Detail::DatagramReassembler Reassembler_; ///< TUIC packet 分片重组器
         std::optional<Prism::Fault::Failure> PendingReceiveTerminal_{}; ///< TCP 流终态持续保留；UDP 错误延迟交付一次。
         std::atomic<bool> CloseDelivered_{false}; ///< 本层最终关闭命令已交付，后续数据报操作按关闭错误返回。

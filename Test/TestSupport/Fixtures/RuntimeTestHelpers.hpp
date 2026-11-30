@@ -42,7 +42,7 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include <Prism/Net/HostText.hpp>
 #include <Prism/Net/Target.hpp>
 #include <Prism/Transport/Transmission.hpp>
@@ -272,7 +272,7 @@ namespace Prism::Testing
         const auto Text = Prism::Network::ToText(Target.Host);
         State->RequestedHost = Text.View();
         State->RequestedPort = std::to_string(Target.Port);
-        Prism::Network::Dialer::Dialer Dialer(State->Executor);
+        Prism::Network::StreamEgress Dialer({State->Executor, {}, std::chrono::seconds(10)});
         co_return co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), State->EchoPort});
     }

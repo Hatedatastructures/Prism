@@ -1,30 +1,12 @@
 ---
 name: crypto-audit
-description: 修改 AEAD、X25519、HKDF、BLAKE3、密钥派生、随机数或证书处理时，按协议和实现审查密码学边界。
+description: 修改 Prism AEAD、X25519、HKDF、BLAKE3、密钥派生、随机数、证书处理，或协议认证、salt、nonce、时间戳与 AEAD 首包时使用。按协议和实现审查密码学边界与重放边界。
 ---
 
-# 密码学审计
+# 密码学与重放审计（Claude Code 适配层）
 
-## 审计原则
+规范正文在 `.agents/skills/crypto-audit/SKILL.md`。**执行前先读取该文件**，按其中的范围、步骤、边界和验证要求执行；本文件不复制规则正文，避免两处漂移。
 
-先确定协议规范、现有实现和测试向量，再提出要求。HKDF salt、info、随机数来源、密钥长度和 nonce 规则不能凭通用口号强行统一，必须以具体协议和密钥生命周期为依据。
+Codex 及其它读取 `.agents/skills` 的代理直接加载权威副本。Claude Code 当前只从 `.claude/skills` 发现技能，因此保留本壳作为入口。
 
-## 审计步骤
-
-1. 画出输入密钥、派生密钥、salt、info、nonce、associated data 和输出的流向。
-2. 核对 BoringSSL API、算法、密钥长度、nonce 长度、tag 长度和失败返回值。
-3. 检查 nonce/计数器在同一密钥下不会重复，重置、移动、并发和重连不会破坏状态。
-4. 检查认证失败发生在明文使用、目标拨号和状态修改之前。
-5. 检查密钥、私钥和中间材料的存活时间、拷贝、日志和错误传播。
-6. 对协议实现运行已有 golden vector、互操作和错误矩阵测试。
-
-## 禁止未经证实的结论
-
-- 不要求所有 HKDF salt 都随机或所有 info 都采用同一格式。
-- 不用密码哈希替代协议规定的密码、UUID、PSK 或密钥派生流程。
-- 不把固定算法、固定窗口或“浏览器行为”当作密码学正确性。
-- 不记录密钥、明文认证材料或可重放的完整握手数据。
-
-## 验证
-
-报告必须引用协议规范、源码调用点或测试向量，区分算法错误、API 误用、密钥生命周期风险和部署配置风险。必要时调用 `replay-audit`、`error-leak-audit` 和 `recognition-audit`。
+相关仓库规范见 `Docs/Prism/CodingStyle.md` 与 `Docs/Prism/Ownership.md`。

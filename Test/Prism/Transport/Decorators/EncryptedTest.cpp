@@ -255,13 +255,18 @@ namespace
                       Prism::AsU8(std::span<std::byte>(Buffer).first(5))),
                    "world");
 
-        // 大块往返。
-        std::vector<std::byte> Payload(4096, std::byte{0x77});
-        const auto PayloadWritten = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await ClientTransport->WriteExact(std::span<const std::byte>(Payload)));
-        EXPECT_EQ(PayloadWritten, Payload.size());
+        // 超过单条 TLS 记录和输入缓冲的并发收发，验证分段喂入不丢字节。
+        std::vector<std::byte> Payload(128U * 1024U);
+        for (std::size_t Index = 0; Index < Payload.size(); ++Index)
+            Payload[Index] = static_cast<std::byte>((Index * 37U + Index / 251U) & 0xffU);
         std::vector<std::byte> Received(Payload.size());
-        const auto PayloadRead = ([&](Prism::IoResult Result) { ErrorCode = Result.Failure; return Result.Bytes; })(co_await ServerTransport->ReadExact(std::span<std::byte>(Received)));
-        EXPECT_EQ(PayloadRead, Payload.size());
+        const auto [PayloadWritten, PayloadRead] = co_await
+            (ClientTransport->WriteExact(std::span<const std::byte>(Payload)) &&
+             ServerTransport->ReadExact(std::span<std::byte>(Received)));
+        EXPECT_FALSE(PayloadWritten.Failure.Failed());
+        EXPECT_FALSE(PayloadRead.Failure.Failed());
+        EXPECT_EQ(PayloadWritten.Bytes, Payload.size());
+        EXPECT_EQ(PayloadRead.Bytes, Payload.size());
         EXPECT_EQ(std::memcmp(Received.data(), Payload.data(), Payload.size()), 0);
 
         // Close/Cancel 不崩溃（SSL_shutdown + 底层关闭）。

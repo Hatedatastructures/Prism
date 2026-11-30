@@ -306,7 +306,9 @@ namespace
             Protocol = Tcp::v6();
         }
         Acceptor.open(Protocol, Error);
+#if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
+#endif
         Acceptor.bind(Tcp::endpoint(Address, Listen->Port), Error);
         Acceptor.listen(Net::socket_base::max_listen_connections, Error);
         if (Error)

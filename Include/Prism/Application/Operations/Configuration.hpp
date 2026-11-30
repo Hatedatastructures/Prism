@@ -41,6 +41,8 @@ namespace Prism::Application::OperationsConfiguration
         std::string CredentialSecretRef;
         std::uint32_t MaxStreams{64};
         std::uint32_t MaxDatagrams{64};
+        std::uint32_t HandshakeTimeoutMs{5000};
+        std::uint32_t IdleTimeoutMs{30000};
     };
 
     struct ProtocolReference final
@@ -118,7 +120,9 @@ struct glz::meta<Prism::Application::OperationsConfiguration::QuicReference>
         "ServerName", &T::ServerName,
         "CredentialSecretRef", &T::CredentialSecretRef,
         "MaxStreams", &T::MaxStreams,
-        "MaxDatagrams", &T::MaxDatagrams);
+        "MaxDatagrams", &T::MaxDatagrams,
+        "HandshakeTimeoutMs", &T::HandshakeTimeoutMs,
+        "IdleTimeoutMs", &T::IdleTimeoutMs);
 };
 
 template <>

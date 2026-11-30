@@ -6,11 +6,11 @@
  */
 #pragma once
 
+#include <Prism/Contract/Ingress/InboundAdmission.hpp>
 #include <Prism/Foundation/Executor/ClosingStorage.hpp>
 #include <Prism/Foundation/Executor/ContextOwner.hpp>
 #include <Prism/Foundation/Executor/ExecutorReclaimer.hpp>
 #include <Prism/Foundation/Fault/FailureState.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -39,21 +39,18 @@ namespace Prism::Xhttp::Detail
     namespace Detail
     {
         /** @brief 判断失败是否仅由指定关闭意图取消挂起操作产生。 */
-        [[nodiscard]] inline auto IsLocalCloseCancellation(
-            const bool Closing,
+        [[nodiscard]] inline auto IsLocalCloseCancellation(const bool Closing,
             const Prism::Fault::Failure Failure) noexcept -> bool
         {
-            return Closing &&
-                Failure.Code == Prism::Fault::Code::Canceled &&
-                (!Failure.Native ||
-                 Failure.Native == std::make_error_code(std::errc::operation_canceled) ||
-                 Failure.Native == static_cast<std::error_code>(
-                     Net::error::make_error_code(Net::error::operation_aborted)));
+            return Closing && Failure.Code == Prism::Fault::Code::Canceled &&
+                (!Failure.Native || Failure.Native == std::make_error_code(std::errc::operation_canceled) ||
+                    Failure.Native ==
+                        static_cast<std::error_code>(
+                            Net::error::make_error_code(Net::error::operation_aborted)));
         }
 
-        inline auto RecordRetirementFailure(
-            Prism::Fault::Failure &Primary,
-            const Prism::Fault::Failure &Next) noexcept -> void
+        inline auto RecordRetirementFailure(Prism::Fault::Failure& Primary,
+            const Prism::Fault::Failure& Next) noexcept -> void
         {
             if (!Primary.Failed() && Next.Failed())
             {
@@ -61,44 +58,43 @@ namespace Prism::Xhttp::Detail
             }
         }
 
-        template<class Channel>
-        [[nodiscard]] auto DrainFactoryDriver(
-            const std::shared_ptr<Channel> &DriverDone,
-            bool Started,
-            bool &Completed) -> Net::awaitable<Prism::Fault::Failure>;
+        template <class Channel>
+        [[nodiscard]] auto DrainFactoryDriver(const std::shared_ptr<Channel>& DriverDone, bool Started,
+            bool& Completed) -> Net::awaitable<Prism::Fault::Failure>;
 
-        template<class Transport>
-        [[nodiscard]] auto DrainTransportActivity(
-            const std::shared_ptr<Transport> &Value,
-            Prism::Fault::Failure &FirstFailure)
-            -> Net::awaitable<bool>
+        template <class Transport>
+        [[nodiscard]] auto DrainTransportActivity(const std::shared_ptr<Transport>& Value,
+            Prism::Fault::Failure& FirstFailure) -> Net::awaitable<bool>
         {
-            if (!Value) co_return true;
+            if (!Value)
+                co_return true;
             const auto Activity = Value->Activity();
             if (!Activity)
             {
-                RecordRetirementFailure(
-                    FirstFailure, {Prism::Fault::Code::Blocked});
+                RecordRetirementFailure(FirstFailure, {Prism::Fault::Code::Blocked});
                 co_return false;
             }
             const auto Drained = co_await Activity->Drain();
-            if (!Drained) RecordRetirementFailure(FirstFailure, Drained.error());
+            if (!Drained)
+                RecordRetirementFailure(FirstFailure, Drained.error());
             bool Complete = Activity->IsRetired();
-            if constexpr (requires { Value->DrainWriter(); Value->WriterIsRetired(); })
+            if constexpr (requires {
+                              Value->DrainWriter();
+                              Value->WriterIsRetired();
+                          })
             {
                 const auto Writer = co_await Value->DrainWriter();
-                if (!Writer) RecordRetirementFailure(FirstFailure, Writer.error());
+                if (!Writer)
+                    RecordRetirementFailure(FirstFailure, Writer.error());
                 Complete = Value->WriterIsRetired() && Complete;
             }
             if (!Complete)
-                RecordRetirementFailure(
-                    FirstFailure, {Prism::Fault::Code::Blocked});
+                RecordRetirementFailure(FirstFailure, {Prism::Fault::Code::Blocked});
             co_return Complete;
         }
 
-        template<class State>
-        [[nodiscard]] auto CloseAndDrainState(State &Value)
-            -> Net::awaitable<FactoryRetirementReceipt>
+        template <class State>
+        [[nodiscard]] auto CloseAndDrainState(State& Value) -> Net::awaitable<FactoryRetirementReceipt>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
             co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -118,14 +114,31 @@ namespace Prism::Xhttp::Detail
                 if (!Closed)
                     RecordRetirementFailure(FirstFailure, Closed.error());
                 if constexpr (requires { Value.Transport->CloseFailure(); })
-                    RecordRetirementFailure(
-                        FirstFailure, Value.Transport->CloseFailure());
+                    RecordRetirementFailure(FirstFailure, Value.Transport->CloseFailure());
             }
             if constexpr (requires { Value.CloseFailure; })
                 RecordRetirementFailure(FirstFailure, Value.CloseFailure);
-            if (Value.Wire) Value.Wire->Close();
+            // 半关闭事件在封止前入队：泵按事件序先排空全部已接受字节再发 close_notify；
+            // 若先 Close 再 ShutdownWrite，事件会被 Closed 拒绝或投递给已退栈的写协程死等。
+            if constexpr (requires { Value.Wire->ShutdownWrite(); })
+            {
+                if (Value.Wire)
+                {
+                    const auto Shutdown = co_await Value.Wire->ShutdownWrite();
+                    if (!Shutdown)
+                        RecordRetirementFailure(FirstFailure, Shutdown.error());
+                }
+            }
+            if (Value.Wire)
+                Value.Wire->Close();
             if (Value.Encrypted)
             {
+                if constexpr (!requires { Value.Wire->ShutdownWrite(); })
+                {
+                    const auto Shutdown = co_await Value.Encrypted->WriteShutdown();
+                    if (!Shutdown)
+                        RecordRetirementFailure(FirstFailure, Shutdown.error());
+                }
                 const auto Canceled = Value.Encrypted->Cancel();
                 if (!Canceled)
                     RecordRetirementFailure(FirstFailure, Canceled.error());
@@ -133,9 +146,7 @@ namespace Prism::Xhttp::Detail
                 if (!Closed)
                     RecordRetirementFailure(FirstFailure, Closed.error());
             }
-
-            Complete = co_await DrainTransportActivity(
-                Value.Transport, FirstFailure) && Complete;
+            Complete = co_await DrainTransportActivity(Value.Transport, FirstFailure) && Complete;
             if (Value.Wire)
             {
                 const auto Drained = co_await Value.Wire->Drain();
@@ -148,8 +159,7 @@ namespace Prism::Xhttp::Detail
                 const auto Activity = Value.Encrypted->Activity();
                 if (!Activity)
                 {
-                    RecordRetirementFailure(
-                        FirstFailure, {Prism::Fault::Code::Blocked});
+                    RecordRetirementFailure(FirstFailure, {Prism::Fault::Code::Blocked});
                     Complete = false;
                 }
                 else
@@ -157,15 +167,18 @@ namespace Prism::Xhttp::Detail
                     const auto Drained = co_await Activity->Drain();
                     if (!Drained)
                         RecordRetirementFailure(FirstFailure, Drained.error());
-                    Complete = Activity->IsRetired() &&
-                        !Value.Encrypted->IsOpen() && Complete;
+                    Complete = Activity->IsRetired() && !Value.Encrypted->IsOpen() && Complete;
                 }
             }
-            const auto Driver = co_await DrainFactoryDriver(
-                Value.DriverDone, Value.DriverStarted, Value.DriverCompleted);
+            const auto Driver =
+                co_await DrainFactoryDriver(Value.DriverDone, Value.DriverStarted, Value.DriverCompleted);
+            // 数据面借用对象必须在 driver coroutine 真实退栈后才销毁：取消的叶 socket 等待
+            // 只在 executor 上稍后恢复驱动协程，提前 reset 会形成 use-after-free。
+
             if (Driver.Failed())
                 RecordRetirementFailure(FirstFailure, Driver);
-            if (Value.DriverStarted && !Value.DriverCompleted) Complete = false;
+            if (Value.DriverStarted && !Value.DriverCompleted)
+                Complete = false;
             // 本函数只会在本地关闭意图（Closing）下取消在途 I/O；若全部层已物理退休，
             // 该取消只是关闭唤醒的结果，不得覆盖此前真实 Native 失败。
             if (Complete && IsLocalCloseCancellation(true, FirstFailure))
@@ -175,11 +188,9 @@ namespace Prism::Xhttp::Detail
             co_return FactoryRetirementReceipt{Complete, FirstFailure};
         }
 
-        template<class Channel>
-        [[nodiscard]] auto DrainFactoryDriver(
-            const std::shared_ptr<Channel> &DriverDone,
-            bool Started,
-            bool &Completed) -> Net::awaitable<Prism::Fault::Failure>
+        template <class Channel>
+        [[nodiscard]] auto DrainFactoryDriver(const std::shared_ptr<Channel>& DriverDone, bool Started,
+            bool& Completed) -> Net::awaitable<Prism::Fault::Failure>
         {
             if (!Started || Completed)
             {
@@ -190,42 +201,41 @@ namespace Prism::Xhttp::Detail
                 co_return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
             }
             boost::system::error_code Error;
-            const auto Failure = co_await DriverDone->async_receive(
-                Net::redirect_error(Net::use_awaitable, Error));
+            const auto Failure =
+                co_await DriverDone->async_receive(Net::redirect_error(Net::use_awaitable, Error));
             if (Error)
             {
-                co_return Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error));
+                co_return Prism::Fault::FromNative(static_cast<std::error_code>(Error));
             }
             Completed = true;
             co_return Failure;
         }
-    }
+    } // namespace Detail
 
-    template<class State>
-    class FactoryRetirement final
-        : public Prism::Executor::ClosingResource,
-          public std::enable_shared_from_this<FactoryRetirement<State>>
+    template <class State>
+    class FactoryRetirement final : public Prism::Executor::ClosingResource,
+                                    public std::enable_shared_from_this<FactoryRetirement<State>>
     {
         struct RetryCommand final
         {
             std::shared_ptr<FactoryRetirement> Owner;
-            auto operator()() noexcept -> void { Owner->StartRetry(); }
+            auto operator()() noexcept -> void
+            {
+                Owner->StartRetry();
+            }
         };
 
         struct RetryCompletion final
         {
             std::shared_ptr<FactoryRetirement> Owner;
-            auto operator()(
-                std::exception_ptr Exception,
+            auto operator()(std::exception_ptr Exception,
                 std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
             {
                 Owner->Scheduled_.store(false, std::memory_order_release);
                 if (Exception)
                 {
                     Owner->RecordFailure(
-                        Prism::Contract::InboundAdmission::ExceptionFailure(
-                            std::move(Exception)));
+                        Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
                     Owner->Storage_->Retain(Owner);
                 }
                 else if (!Result)
@@ -236,15 +246,14 @@ namespace Prism::Xhttp::Detail
         };
 
     public:
-        [[nodiscard]] static auto Prepare(const Net::any_io_executor &Executor)
+        [[nodiscard]] static auto Prepare(const Net::any_io_executor& Executor)
             -> std::shared_ptr<FactoryRetirement>
         {
             auto Context = Prism::Executor::ContextOwner::Find(Executor);
             auto Storage = Prism::Executor::ContextOwner::Storage(Executor);
-            auto Reclaimer = std::make_shared<Prism::Executor::ExecutorReclaimer>(
-                Net::make_strand(Executor));
-            return std::shared_ptr<FactoryRetirement>(new FactoryRetirement(
-                std::move(Context), std::move(Storage), std::move(Reclaimer)));
+            auto Reclaimer = Prism::Executor::ExecutorReclaimer::Create(Net::make_strand(Executor));
+            return std::shared_ptr<FactoryRetirement>(
+                new FactoryRetirement(std::move(Context), std::move(Storage), std::move(Reclaimer)));
         }
 
         auto Attach(std::shared_ptr<State> Value) noexcept -> void
@@ -255,20 +264,18 @@ namespace Prism::Xhttp::Detail
             }
         }
 
-        [[nodiscard]] auto Retire(Prism::Fault::Failure Cause)
-            -> Net::awaitable<Prism::Fault::Failure>
+        [[nodiscard]] auto Retire(Prism::Fault::Failure Cause) -> Net::awaitable<Prism::Fault::Failure>
         {
             RecordFailure(Cause);
             co_await Net::this_coro::throw_if_cancelled(false);
-            co_await Net::this_coro::reset_cancellation_state(
-                Net::disable_cancellation());
+            co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
             bool Idle = false;
-            if (!Running_.compare_exchange_strong(
-                    Idle, true, std::memory_order_acq_rel))
+            if (!Running_.compare_exchange_strong(Idle, true, std::memory_order_acq_rel))
             {
                 Storage_->Retain(this->shared_from_this());
                 const auto Failure = Failure_.Load();
-                if (Failure.Failed()) co_return Failure;
+                if (Failure.Failed())
+                    co_return Failure;
                 co_return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
             }
 
@@ -285,12 +292,12 @@ namespace Prism::Xhttp::Detail
                 RequestRetirement();
             }
             const auto Failure = Failure_.Load();
-            if (Failure.Failed()) co_return Failure;
+            if (Failure.Failed())
+                co_return Failure;
             if (!Receipt.Completed)
                 co_return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
             co_return Prism::Fault::Failure{};
         }
-
 
         auto RequestRetirement() -> void override
         {
@@ -329,26 +336,21 @@ namespace Prism::Xhttp::Detail
             }
         }
 
-        FactoryRetirement(
-            std::shared_ptr<Prism::Executor::ContextOwner> Context,
+        FactoryRetirement(std::shared_ptr<Prism::Executor::ContextOwner> Context,
             std::shared_ptr<Prism::Executor::ClosingStorage> Storage,
             std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer)
-            : Context_(std::move(Context)), Storage_(std::move(Storage)),
-              Reclaimer_(std::move(Reclaimer))
+            : Context_(std::move(Context)), Storage_(std::move(Storage)), Reclaimer_(std::move(Reclaimer))
         {
         }
 
-        [[nodiscard]] static auto RetireState(
-            std::shared_ptr<FactoryRetirement> Owner)
+        [[nodiscard]] static auto RetireState(std::shared_ptr<FactoryRetirement> Owner)
             -> Net::awaitable<FactoryRetirementReceipt>
         {
             try
             {
-                co_await Net::dispatch(
-                    Owner->Reclaimer_->Executor(), Net::use_awaitable);
+                co_await Net::dispatch(Owner->Reclaimer_->Executor(), Net::use_awaitable);
                 co_await Net::this_coro::throw_if_cancelled(false);
-                co_await Net::this_coro::reset_cancellation_state(
-                    Net::disable_cancellation());
+                co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
                 const auto RetiringState = Owner->State_;
                 if (!RetiringState)
                     co_return FactoryRetirementReceipt{true, {}};
@@ -359,23 +361,19 @@ namespace Prism::Xhttp::Detail
             catch (...)
             {
                 const auto Failure =
-                    Prism::Contract::InboundAdmission::ExceptionFailure(
-                        std::current_exception());
+                    Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
                 Owner->RecordFailure(Failure);
                 co_return FactoryRetirementReceipt{false, Failure};
             }
         }
 
-        [[nodiscard]] static auto RetryOnExecutor(
-            std::shared_ptr<FactoryRetirement> Owner)
+        [[nodiscard]] static auto RetryOnExecutor(std::shared_ptr<FactoryRetirement> Owner)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             bool Idle = false;
-            if (!Owner->Running_.compare_exchange_strong(
-                    Idle, true, std::memory_order_acq_rel))
+            if (!Owner->Running_.compare_exchange_strong(Idle, true, std::memory_order_acq_rel))
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
             const auto Receipt = co_await RetireState(Owner);
             Owner->RecordFailure(Receipt.Failure);
@@ -391,8 +389,7 @@ namespace Prism::Xhttp::Detail
             {
                 co_return std::unexpected(Failure);
             }
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
 
         auto StartRetry() noexcept -> void
@@ -405,15 +402,12 @@ namespace Prism::Xhttp::Detail
             const auto Self = this->shared_from_this();
             try
             {
-                Net::co_spawn(Reclaimer_->Executor(), RetryOnExecutor(Self),
-                    RetryCompletion{Self});
+                Net::co_spawn(Reclaimer_->Executor(), RetryOnExecutor(Self), RetryCompletion{Self});
             }
             catch (...)
             {
                 Scheduled_.store(false, std::memory_order_release);
-                RecordFailure(
-                    Prism::Contract::InboundAdmission::ExceptionFailure(
-                        std::current_exception()));
+                RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
                 Storage_->Retain(Self);
             }
         }

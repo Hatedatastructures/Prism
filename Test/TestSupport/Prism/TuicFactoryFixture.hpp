@@ -11,6 +11,7 @@
 #include <TestSupport/Prism/Quic/StreamActivity.hpp>
 #include <Prism/Foundation/Executor/FatalState.hpp>
 #include <TestSupport/Prism/ProviderBindings.hpp>
+#include "../../Prism/Protocols/Tuic/Admission/AssociationSupport.hpp"
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -547,7 +548,10 @@ namespace Prism::Testing::TuicFactory
         Prism::Tuic::Message Message;
         Message.Cmd = Prism::Tuic::CmdPacket;
         Message.dst = {Prism::Tuic::AddressType::Domain, "example.com", 443};
-        Message.payload = "udp-payload";
+        for (const auto Character : std::string_view{"udp-payload"})
+        {
+            Message.payload.push_back(static_cast<std::uint8_t>(Character));
+        }
         return ToBytes(Prism::Tuic::Build(Message));
     }
 
@@ -581,15 +585,8 @@ namespace Prism::Testing::TuicFactory
                 co_return std::make_shared<Prism::Quic::StreamAdapter>(
                     Executor, std::move(Provider));
             };
-            Binding_.Services.Resolve = [](Prism::Tuic::ResolveRequest Request)
-                -> Net::awaitable<Prism::Tuic::ResolveResult>
-            {
-                Request.Target.Type = Prism::Tuic::AddressType::Ipv4;
-                Request.Target.Host = "203.0.113.7";
-                co_return Prism::Tuic::ResolveResult{
-                    Prism::Error::None, {std::move(Request.Target)}};
-            };
-            Binding_.Services.ExchangeDatagram = ExchangeDatagram;
+            Binding_.Services.Associations = std::make_shared<Prism::Testing::TuicAssociation::Factory>(
+                std::make_shared<Prism::Testing::TuicAssociation::Probe>());
         }
 
         [[nodiscard]] auto Configure() -> AdmissionEvents
@@ -671,15 +668,6 @@ namespace Prism::Testing::TuicFactory
         }
 
     private:
-        [[nodiscard]] static auto ExchangeDatagram(Prism::Tuic::DatagramRequest Request)
-            -> Net::awaitable<Prism::Tuic::DatagramResult>
-        {
-            const auto PayloadBytes = static_cast<std::uint64_t>(Request.Payload.size());
-            co_return Prism::Tuic::DatagramResult{
-                Prism::Error::None, std::move(Request.Target),
-                std::move(Request.Payload), PayloadBytes, PayloadBytes};
-        }
-
         Net::io_context &Io_;
         const std::string Password_{"tuic-password"};
         std::array<std::uint8_t, Prism::Tuic::UuidLen> Uuid_{};

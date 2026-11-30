@@ -272,5 +272,6 @@ TEST(SessionNativeTls, FallbackDeadlineCoversHandshakeAfterCompleteClientHello)
         EXPECT_EQ(Result->Code, Prism::Fault::Code::Timeout);
         EXPECT_FALSE(Raw->IsOpen());
         EXPECT_FALSE(Raw->Written.empty());
+        EXPECT_TRUE(Result->FallbackWriteObserved);
         EXPECT_EQ(*AcceptCalls, 0U);
     }

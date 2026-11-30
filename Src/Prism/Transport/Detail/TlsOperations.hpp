@@ -1,52 +1,110 @@
 /** @file TlsOperations.hpp @brief 固定Asio 1.89 SSL engine操作；保留字节并只发送本端close_notify。 */
 #pragma once
+#include <boost/asio/detail/buffer_sequence_adapter.hpp>
 #include <boost/asio/ssl/detail/engine.hpp>
 #include <boost/asio/ssl/error.hpp>
-#include <boost/asio/detail/buffer_sequence_adapter.hpp>
 #include <openssl/err.h>
+
+#include <limits>
 namespace Prism::Transport::Detail
 {
     namespace SslDetail = boost::asio::ssl::detail;
     /**
      * @brief Asio ssl::detail 的数据面操作：保留 engine 实际写入用户缓冲的字节计数。
-     * @details 输入所有权：构造把 buffer 序列按值移入 Buffers_（:28，成员 :50），只拥有序列对象本身，
-     *          不拥有它指向的字节，因此借用止于本次 completion；Bytes_（:51）保存 engine 报告的计数（:43）。
-     *          输出与错误：call_handler（:47-:48）交付的是自己保存的 Bytes_，而不是 io_op 归零后的 Count，
-     *          因此错误时已写入/已读出的字节不丢失；Reading 是编译期开关，选择 Engine.read 或
-     *          Engine.write（:35-:36、:40-:41）。
+     * @details 输入所有权：构造把 buffer 序列按值移入 Buffers_，只拥有序列对象本身，不拥有它指向的字节，
+     *          因此借用止于本次 completion。写方向由 Bytes_ 的低位保存累计交付字节，由最高位保存当前
+     *          partial-write 模式，因此无需额外的 offset 或 bool 成员；读方向仍只保存 engine 计数。
+     *          输出与错误：call_handler 交付的是自己保存的字节数，而不是 io_op 归零后的 Count，
+     *          因此错误时已写入/已读出的字节不丢失；Reading 是编译期开关，选择 Engine.read 或 Engine.write。
      *          取消：本类型无取消入口，也不持有 cancellation slot；取消由发起它的 TlsStream 状态机处理。
      *          半关闭：不适用，数据面操作不改变任何传输方向；写半关闭由 TlsWriteShutdownOperation 执行。
-     *          最终关闭者：不适用，本类型只借用传入的 engine 引用（:30），既不拥有 engine 也不拥有 socket。
+     *          最终关闭者：不适用，本类型只借用传入的 engine 引用，既不拥有 engine 也不拥有 socket。
      *          executor：本类型不声明执行域；执行域由发起 async_io 的 TlsEngine strand 固定。
-     * @note 未定义：读写都只取序列的第一个 buffer（:35、:40 的 buffer_sequence_adapter::first），其余
+     * @note 未定义：读写都只取序列的第一个 buffer（buffer_sequence_adapter::first），其余
      *       缓冲区被静默忽略；该形状限制是代码事实，是否允许整段序列须由契约收口卡决定，本卡不改代码。
      */
-    template<class Buffers, bool Reading>
+    template <class Buffers, bool Reading>
     class TlsDataOperation final
     {
     public:
-        explicit TlsDataOperation(Buffers Input) : Buffers_(std::move(Input)) {}
-        [[nodiscard]] static constexpr auto tracking_name() -> const char* { return "Prism::TlsDataOperation"; }
-        auto operator()(SslDetail::engine& Engine, boost::system::error_code& Error, std::size_t& Count) -> SslDetail::engine::want
+        explicit TlsDataOperation(Buffers Input) : Buffers_(std::move(Input))
         {
-            SslDetail::engine::want Want;
+        }
+        [[nodiscard]] static constexpr auto tracking_name() -> const char*
+        {
+            return "Prism::TlsDataOperation";
+        }
+        auto operator()(SslDetail::engine& Engine, boost::system::error_code& Error, std::size_t& Count)
+            -> SslDetail::engine::want
+        {
             if constexpr (Reading)
             {
-                auto Buffer = boost::asio::detail::buffer_sequence_adapter<boost::asio::mutable_buffer, Buffers>::first(Buffers_);
-                Want = Engine.read(Buffer, Error, Count);
+                auto Buffer =
+                    boost::asio::detail::buffer_sequence_adapter<boost::asio::mutable_buffer, Buffers>::first(
+                        Buffers_);
+                const auto Want = Engine.read(Buffer, Error, Count);
+                Bytes_ = Count;
+                return Want;
             }
-            else
+            if (Error)
             {
-                auto Buffer = boost::asio::detail::buffer_sequence_adapter<boost::asio::const_buffer, Buffers>::first(Buffers_);
-                Want = Engine.write(Buffer, Error, Count);
+                Count = 0;
+                return SslDetail::engine::want_nothing;
             }
-            Bytes_ = Count;
+            SetPartialWritesEnabled(
+                (SSL_get_mode(Engine.native_handle()) & SSL_MODE_ENABLE_PARTIAL_WRITE) != 0);
+            const auto Buffer =
+                boost::asio::detail::buffer_sequence_adapter<boost::asio::const_buffer, Buffers>::first(
+                    Buffers_);
+            const auto Delivered = WriteBytes();
+            if (Delivered >= Buffer.size())
+            {
+                Count = 0;
+                return SslDetail::engine::want_nothing;
+            }
+            auto Want = Engine.write(Buffer + Delivered, Error, Count);
+            SetWriteBytes(Delivered + Count);
+            if (!Error && Want == SslDetail::engine::want_output && Count != 0 &&
+                WriteBytes() < Buffer.size())
+                Want = SslDetail::engine::want_output_and_retry;
             return Want;
         }
-        template<class Handler>
-        auto call_handler(Handler& Callback, const boost::system::error_code& Error, const std::size_t&) const -> void
-        { std::move(Callback)(Error, Bytes_); }
+        template <class Handler>
+        auto call_handler(Handler& Callback, const boost::system::error_code& Error, const std::size_t&,
+            const bool PartialCancellationSucceeds = true) const -> void
+        {
+            auto FinalError = Error;
+            const auto Delivered = Reading ? Bytes_ : WriteBytes();
+            if (PartialCancellationSucceeds && !Reading && HasPartialWritesEnabled() && Delivered != 0 &&
+                FinalError == boost::asio::error::operation_aborted)
+                FinalError.clear();
+            std::move(Callback)(FinalError, Delivered);
+        }
+
     private:
+        static constexpr auto PartialWriteFlag = std::size_t{1}
+            << (std::numeric_limits<std::size_t>::digits - 1);
+
+        [[nodiscard]] auto WriteBytes() const noexcept -> std::size_t
+        {
+            return Bytes_ & ~PartialWriteFlag;
+        }
+
+        auto SetWriteBytes(const std::size_t Bytes) noexcept -> void
+        {
+            Bytes_ = (Bytes & ~PartialWriteFlag) | (Bytes_ & PartialWriteFlag);
+        }
+
+        [[nodiscard]] auto HasPartialWritesEnabled() const noexcept -> bool
+        {
+            return (Bytes_ & PartialWriteFlag) != 0;
+        }
+
+        auto SetPartialWritesEnabled(const bool Enabled) noexcept -> void
+        {
+            Bytes_ = (Bytes_ & ~PartialWriteFlag) | (Enabled ? PartialWriteFlag : 0);
+        }
+
         Buffers Buffers_;
         std::size_t Bytes_{0};
     };
@@ -69,31 +127,46 @@ namespace Prism::Transport::Detail
     class TlsWriteShutdownOperation final
     {
     public:
-        [[nodiscard]] static constexpr auto tracking_name() -> const char* { return "Prism::TlsWriteShutdown"; }
-        auto operator()(SslDetail::engine& Engine, boost::system::error_code& Error, std::size_t& Bytes) const -> SslDetail::engine::want
+        [[nodiscard]] static constexpr auto tracking_name() -> const char*
+        {
+            return "Prism::TlsWriteShutdown";
+        }
+        auto operator()(SslDetail::engine& Engine, boost::system::error_code& Error, std::size_t& Bytes) const
+            -> SslDetail::engine::want
         {
             Bytes = 0;
             auto* Ssl = Engine.native_handle();
-            if ((SSL_get_shutdown(Ssl) & SSL_SENT_SHUTDOWN) != 0) return SslDetail::engine::want_nothing;
+            if ((SSL_get_shutdown(Ssl) & SSL_SENT_SHUTDOWN) != 0)
+                return SslDetail::engine::want_nothing;
             ERR_clear_error();
             const auto Result = SSL_shutdown(Ssl);
-            if (Result >= 0) return SslDetail::engine::want_output;
+            if (Result >= 0)
+                return SslDetail::engine::want_output;
             const auto Reason = SSL_get_error(Ssl, Result);
-            if (Reason == SSL_ERROR_WANT_WRITE) return SslDetail::engine::want_output_and_retry;
+            if (Reason == SSL_ERROR_WANT_WRITE)
+                return SslDetail::engine::want_output_and_retry;
             if (Reason == SSL_ERROR_WANT_READ)
             {
-                if ((SSL_get_shutdown(Ssl) & SSL_SENT_SHUTDOWN) != 0) return SslDetail::engine::want_output;
+                if ((SSL_get_shutdown(Ssl) & SSL_SENT_SHUTDOWN) != 0)
+                    return SslDetail::engine::want_output;
                 return SslDetail::engine::want_input_and_retry;
             }
             const auto Native = ERR_get_error();
-            if (Native != 0) Error = {static_cast<int>(Native), boost::asio::error::get_ssl_category()};
-            else if (Reason == SSL_ERROR_ZERO_RETURN) Error = boost::asio::error::eof;
-            else if (Reason == SSL_ERROR_SYSCALL) Error = boost::asio::ssl::error::unspecified_system_error;
-            else Error = boost::asio::ssl::error::unexpected_result;
+            if (Native != 0)
+                Error = {static_cast<int>(Native), boost::asio::error::get_ssl_category()};
+            else if (Reason == SSL_ERROR_ZERO_RETURN)
+                Error = boost::asio::error::eof;
+            else if (Reason == SSL_ERROR_SYSCALL)
+                Error = boost::asio::ssl::error::unspecified_system_error;
+            else
+                Error = boost::asio::ssl::error::unexpected_result;
             return SslDetail::engine::want_nothing;
         }
-        template<class Handler>
-        auto call_handler(Handler& Callback, const boost::system::error_code& Error, const std::size_t&) const -> void
-        { std::move(Callback)(Error); }
+        template <class Handler>
+        auto call_handler(Handler& Callback, const boost::system::error_code& Error, const std::size_t&) const
+            -> void
+        {
+            std::move(Callback)(Error);
+        }
     };
-}
+} // namespace Prism::Transport::Detail

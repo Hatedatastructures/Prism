@@ -2,11 +2,10 @@
 import type { ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { FormatTime, PageHeader, QueryState } from '../../Components/Ui';
+import { PageHeader, QueryState } from '../../Components/Ui';
 import { TimeRangeControl } from '../TimeRange';
 import { useAdminQuery } from '../UseOperations';
 import { OverviewChart } from './OverviewChart';
-import { OverviewReadingsPanel } from './OverviewReadingsPanel';
 import { OverviewResourceCharts } from './OverviewResourceCharts';
 import { OverviewConnectionsChart } from './OverviewConnectionsChart';
 import { OverviewPreviews } from './OverviewPreviews';
@@ -38,25 +37,21 @@ export default function OverviewPage(): ReactNode {
     const Busy = Overview.isFetching || Workers.isFetching || Ingresses.isFetching || Accounts.isFetching || Events.isFetching;
 
     return <div className="overview-workspace">
-        <PageHeader Title="运行概览" Description={Snapshot ? `最近采样 ${FormatTime(Snapshot.SampledAt)} · 当前实例的代理接入、流量与资源` : '当前实例的代理接入、流量与资源。'}
-            Actions={<div className="flex flex-wrap items-center gap-2"><TimeRangeControl /><OverviewRefresh OnRefresh={Refresh} Busy={Busy} /></div>} />
+        <PageHeader Title="运行概览"
+            Actions={<><TimeRangeControl /><OverviewRefresh OnRefresh={Refresh} Busy={Busy} /></>} />
         <QueryState Pending={Overview.isPending} Error={Overview.error} HasData={Snapshot !== undefined} Label="运行概览"
             Retry={() => { void Refresh(); }} Retrying={Busy} Children={Snapshot ? <>
-                <OverviewStatus Snapshot={Snapshot} Ingresses={Ingresses.data ?? null} Events={Events.data ?? null}
-                    OverviewState={Overview.isError ? 'error' : Overview.isPending ? 'pending' : 'success'}
-                    IngressState={Ingresses.isError ? 'error' : Ingresses.isPending ? 'pending' : 'success'}
-                    EventState={Events.isError ? 'error' : Events.isPending ? 'pending' : 'success'} Params={Params} />
-                <section className="overview-monitor" aria-label="流量监测工作区">
-                    <div className="overview-monitor-heading"><span className="overview-eyebrow">流量监测</span><span>当前实例 · 有效载荷与运行负载</span></div>
-                    <OverviewReadingsPanel Snapshot={Snapshot} />
-                    <section className="overview-monitor-body" aria-label="运行趋势">
-                        <OverviewChart History={Snapshot.History} />
-                        <OverviewResourceCharts Params={Params} Process={Snapshot.Process} />
-                    </section>
-                    <OverviewConnectionsChart Snapshot={Snapshot} Params={Params} />
+                <section className="overview-monitor-body" aria-label="运行趋势">
+                    <OverviewStatus Snapshot={Snapshot} Ingresses={Ingresses.data ?? null} Events={Events.data ?? null}
+                        OverviewState={Overview.isError ? 'error' : Overview.isPending ? 'pending' : 'success'}
+                        IngressState={Ingresses.isError ? 'error' : Ingresses.isPending ? 'pending' : 'success'}
+                        EventState={Events.isError ? 'error' : Events.isPending ? 'pending' : 'success'} Params={Params} />
+                    <OverviewChart Snapshot={Snapshot} />
+                    <OverviewResourceCharts Params={Params} Process={Snapshot.Process} />
                 </section>
+                <OverviewConnectionsChart Snapshot={Snapshot} Params={Params} />
                 <section className="overview-directory" aria-label="运行资源目录">
-                    <div className="overview-directory-heading"><div><span className="overview-eyebrow">运行资源目录</span><h2>从入口到运行对象</h2></div><p>只展示当前已载入记录；每类保留稳定的前三条。</p></div>
+                    <h2 className="overview-directory-heading">运行资源</h2>
                     <OverviewPreviews Params={Params} Protocols={Snapshot.Protocols}
                         Ingresses={{ Data: Ingresses.data, Pending: Ingresses.isPending, Error: Ingresses.error }}
                         Workers={{ Data: Workers.data, Pending: Workers.isPending, Error: Workers.error }}

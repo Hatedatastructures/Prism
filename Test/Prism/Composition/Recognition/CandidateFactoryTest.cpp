@@ -371,6 +371,16 @@ TEST(CandidateFactory, VmessPrepareAcceptsAnyConfiguredDirectoryUuid)
     EXPECT_EQ(Prepare(std::move(Tampered)).Status,
               Prism::Recognition::RecognitionStatus::NoMatch);
 
+    const auto SecondWire = Prism::Testing::RecognitionWire::MakeVmess(SecondUuid);
+    ASSERT_GT(SecondWire.size(), 60U);
+    const auto Partial = Prepare(std::vector<std::byte>(SecondWire.begin(), SecondWire.begin() + 60));
+    ASSERT_TRUE(Partial.NeedMore);
+    ASSERT_TRUE(Partial.RequiredBytes);
+    EXPECT_EQ(*Partial.RequiredBytes, SecondWire.size());
+    const auto Completed = Prepare(SecondWire);
+    EXPECT_EQ(Completed.Status, Core::RecognitionStatus::Accepted);
+    EXPECT_FALSE(Completed.RequiredBytes);
+
     for (const auto &Record : Store.Records)
     {
         ASSERT_TRUE(Record);

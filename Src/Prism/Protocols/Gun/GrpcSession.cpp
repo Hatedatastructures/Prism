@@ -12,12 +12,30 @@
 #include <charconv>
 #include <cstddef>
 #include <expected>
+#include <limits>
 #include <span>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Gun::Grpc::Detail
 {
+    namespace
+    {
+        constexpr std::size_t MaxDataSubmissionBytes = 32U * 1024U;
+        constexpr std::size_t MessagePrefixBytes = 5U;
+
+        [[nodiscard]] auto MakeMessagePrefix(const std::size_t PayloadBytes)
+            -> std::array<std::byte, MessagePrefixBytes>
+        {
+            const auto Length = static_cast<std::uint32_t>(PayloadBytes);
+            return {
+                std::byte{0},
+                static_cast<std::byte>((Length >> 24U) & 0xFFU),
+                static_cast<std::byte>((Length >> 16U) & 0xFFU),
+                static_cast<std::byte>((Length >> 8U) & 0xFFU),
+                static_cast<std::byte>(Length & 0xFFU)};
+        }
+    } // namespace
 
     ServerSession::ServerSession(
         Prism::SharedTransmission Transport,
@@ -175,7 +193,7 @@ namespace Prism::Gun::Grpc::Detail
         co_return Outcome;
     }
 
-    auto ClientSession::BuildResponse() const -> std::optional<ClientResponse>
+    auto ClientSession::BuildResponse() -> std::optional<ClientResponse>
     {
         if (!Done_ || Failed_ || ProcessingFailure_.Failed() || !Decoder_.Empty())
         {
@@ -184,7 +202,7 @@ namespace Prism::Gun::Grpc::Detail
         ClientResponse Response;
         Response.ResponseHeaders = ResponseHeaders_;
         Response.Trailers = Trailers_;
-        Response.Payload = Payload_;
+        Response.Payload = std::move(Payload_);
         for (const auto &Header : Trailers_)
         {
             if (Header.Name == "grpc-status")
@@ -365,9 +383,24 @@ namespace Prism::Gun::Grpc::Detail
             bool Erased = false;
             while (!State.PendingResponses.empty())
             {
-                auto &Wire = State.PendingResponses.front();
-                const auto Count = (std::min)(std::size_t{16U * 1024U}, Wire.size() - State.PendingOffset);
-                const auto Chunk = std::span<const std::byte>(Wire).subspan(State.PendingOffset, Count);
+                auto &Pending = State.PendingResponses.front();
+                const auto TotalBytes = Pending.Prefix.size() + Pending.Payload.size();
+                std::span<const std::byte> Chunk;
+                if (State.PendingOffset < Pending.Prefix.size())
+                {
+                    const auto Count = (std::min)(
+                        MaxDataSubmissionBytes, Pending.Prefix.size() - State.PendingOffset);
+                    Chunk = std::span<const std::byte>(Pending.Prefix).subspan(
+                        State.PendingOffset, Count);
+                }
+                else
+                {
+                    const auto PayloadOffset = State.PendingOffset - Pending.Prefix.size();
+                    const auto Count = (std::min)(
+                        MaxDataSubmissionBytes, Pending.Payload.size() - PayloadOffset);
+                    Chunk = std::span<const std::byte>(Pending.Payload).subspan(
+                        PayloadOffset, Count);
+                }
                 const auto Status = Session_->SubmitData(Iterator->first, Chunk, false);
                 if (Status == H2::SubmitDataStatus::Blocked)
                 {
@@ -384,8 +417,8 @@ namespace Prism::Gun::Grpc::Detail
                 {
                     return Prism::Fault::Code::ProtocolError;
                 }
-                State.PendingOffset += Count;
-                if (State.PendingOffset == Wire.size())
+                State.PendingOffset += Chunk.size();
+                if (State.PendingOffset == TotalBytes)
                 {
                     State.PendingResponses.pop_front();
                     State.PendingOffset = 0;
@@ -491,7 +524,17 @@ namespace Prism::Gun::Grpc::Detail
             {
                 Response.assign(Message.begin(), Message.end());
             }
-            Iterator->second.PendingResponses.emplace_back(EncodeMessage(Response));
+            if (Response.size() >
+                static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()))
+            {
+                RecordControlFailure(
+                    Prism::Fault::Failure{Prism::Fault::Code::OversizedMsg});
+                return;
+            }
+            PendingResponse Pending;
+            Pending.Prefix = MakeMessagePrefix(Response.size());
+            Pending.Payload = std::move(Response);
+            Iterator->second.PendingResponses.emplace_back(std::move(Pending));
         }
 
     }

@@ -4,9 +4,7 @@
  * @details 单条 VLESS 连接的完整协议状态：
  * - 客户端握手：WriteHandshake(Target, Cmd)（发送请求头 →
  *   读取 2 字节响应校验 Version 回显）
- * - 服务端握手：ReadHandshake()（四段精确解析：固定前缀 →
- *   Addons → 尾部 → 地址体，校验 version/uuid/cmd/atyp，
- *   发送 2 字节响应）
+ * - 服务端握手：ReadHandshake() 增量解析请求，校验 version/uuid/cmd/atyp，发送 2 字节响应。
  * 握手后为纯字节流透传（预读缓冲优先）。UDP 数据面由 Dgram.hpp
  * 提供（独立包连接类型，嵌入本连接）。
  */
@@ -19,6 +17,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <memory>
@@ -43,6 +43,7 @@
 #include <Prism/Protocols/Vless/RequestCodec.hpp>
 #include <Prism/Protocols/Vless/UdpCodec.hpp>
 #include <Prism/Protocols/Vless/Types.hpp>
+#include <Prism/Transport/IByteStream.hpp>
 
 namespace Prism::Vless
 {
@@ -259,120 +260,22 @@ namespace Prism::Vless
         }
 
         /**
-         * @brief 服务端握手：四段解析请求头 + 校验 + 发送响应
+         * @brief 服务端握手：增量解析请求头、校验并发送响应。
          * @param EnableTcp 是否允许 TCP 命令
          * @param EnableUdp 是否允许 UDP 命令
          * @param EnableMux 保留兼容参数；TCP handler 不暴露 MUX 数据面
          * @return 错误码与解析的请求
-         * @details 精确分段读取（固定前缀 18B → Addons → 尾部 4B →
-         * 地址体），校验 version/addnl/uuid/cmd/atyp。认证失败
-         * （UUID 不匹配）不发送响应，静默断开（对齐 Xray）。
+         * @details 保留同次读取中的后续载荷与终态；认证失败时不发送响应。
          */
         [[nodiscard]] auto ReadHandshake(bool EnableTcp = true, bool EnableUdp = true,
                                           bool EnableMux = true)
-            -> Net::awaitable<std::expected<RequestHeader, Prism::Fault::Failure>>
-        {
-            // 认证器只负责凭据映射；wire 结构和命令边界统一由共享 Parser 解析。
-            Parser RequestParser(Uuid_, !AuthOwner_);
-            std::error_code ParseError;
-            const auto NeedMore = make_error_code(Error::NeedMore);
-            std::array<std::uint8_t, 1024> Chunk{};
-            while (!RequestParser.IsDone())
-            {
-                const auto Read = co_await Prism::Transmission::ReadSome(
-                    std::as_writable_bytes(std::span(Chunk)));
-                if (Read.Bytes > Chunk.size())
-                {
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-                }
-                ParseError.clear();
-                const auto Consumed = RequestParser.Put(Net::const_buffer(Chunk.data(), Read.Bytes), ParseError);
-                if (ParseError && ParseError != NeedMore)
-                {
-                    const auto ParserError = static_cast<Error>(ParseError.value());
-                    co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
-                }
-                if (RequestParser.IsDone())
-                {
-                    if (Consumed > Read.Bytes)
-                        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                    Buf_.assign(Chunk.begin() + Consumed, Chunk.begin() + Read.Bytes);
-                    Used_ = Read.Bytes - Consumed;
-                }
-                else if (Read.Failure.Failed())
-                {
-                    auto Failure = Prism::Protocol::Common::FailureFromIo(Read);
-                    if (Failure.Code == Prism::Fault::Code::InvalidArgument)
-                        Failure.Code = Prism::Fault::Code::IoError;
-                    co_return std::unexpected(Failure);
-                }
-                else if (Read.Bytes == 0)
-                {
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-                }
-            }
+            -> Net::awaitable<std::expected<RequestHeader, Prism::Fault::Failure>>;
 
-            const auto Parsed = RequestParser.Get();
-            const auto Cmd = static_cast<Command>(Parsed.cmd);
-            if ((Cmd == Command::Tcp && !EnableTcp) || (Cmd == Command::Udp && !EnableUdp) ||
-                (Cmd == Command::Mux && !EnableMux))
-            {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
-            }
+    private:
+        [[nodiscard]] auto ReadHandshakeOnExecutor(bool EnableTcp, bool EnableUdp, bool EnableMux)
+            -> Net::awaitable<std::expected<RequestHeader, Prism::Fault::Failure>>;
 
-            RequestHeader RequestValue;
-            RequestValue.Version = ProtocolVersion;
-            RequestValue.Uuid = Parsed.uuid;
-            RequestValue.Cmd = Cmd;
-            RequestValue.Target = Parsed.dst;
-
-            if (const auto *Authenticator = AuthOwner_.get())
-            {
-                auto AuthenticationResult = Authenticator->Authenticate(Prism::AuthenticationRequest{
-                    .AccountId = {},
-                    .Identity = {},
-                    .Credential = Prism::Account::CredentialView{
-                        Prism::Account::CredentialKind::Uuid,
-                        std::as_bytes(std::span<const std::uint8_t>(RequestValue.Uuid))},
-                    .Rate = {}});
-                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
-                {
-                    auto Retry = [Owner = AuthOwner_, Uuid = RequestValue.Uuid]() -> Prism::AuthenticationResult
-                    {
-                        return Owner->Authenticate(Prism::AuthenticationRequest{
-                            .Credential = {Prism::Account::CredentialKind::Uuid,
-                                std::as_bytes(std::span<const std::uint8_t>(Uuid))}});
-                    };
-                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
-                        std::move(Retry), AuthenticationResult.error());
-                }
-                if (!AuthenticationResult)
-                {
-                    if (AuthenticationResult.error().Code == Prism::Fault::Code::Canceled ||
-                        Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
-                        co_return std::unexpected(AuthenticationResult.error());
-                    co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
-                }
-                AuthLease_ = std::move(*AuthenticationResult);
-                AccountId_ = AuthLease_.AccountId();
-                Identity_ = std::string(AuthLease_.Identity());
-            }
-
-            // 发送 2 字节响应 [Version 0x00][Addons Length 0x00]
-            const auto Resp = MakeResponse();
-            const auto Written = co_await Prism::Protocol::Common::WriteAllIo(NextLayer_, Resp);
-            if (Written.Failure.Failed())
-            {
-                co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Written));
-            }
-
-            Parsed_ = RequestValue;
-            Handshaken_ = true;
-            co_return RequestValue;
-        }
+    public:
 
         /**
          * @brief 获取服务端握手解析的请求
@@ -417,6 +320,110 @@ namespace Prism::Vless
         }
 
     private:
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override
+        {
+            return Buffer.empty() || Used_ == 0 ? 0 : TakePending(Buffer).Bytes;
+        }
+
+        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override
+        {
+            if (!Handshaken_ || (Parsed_.Cmd != Command::Tcp && Parsed_.Cmd != Command::Mux)) return {};
+            return NextLayer_;
+        }
+
+        /**
+         * @brief 稳态 relay 借用：握手完成后逐层下传；预读残留由组合流先行交付，不拒绝接管。
+         * @details 所有权：返回流以 shared_ptr 保活本连接，借用期不超过 relay owner 生存期；
+         *          预读字节（mihomo 常把首字节载荷与请求头打进同一 TLS record）按序先于底层流交付，
+         *          预读附带的读终态在缓冲排空后交付，与 Transmission 前门语义一致。
+         */
+        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream> override
+        {
+            if (!Handshaken_ || Parsed_.Cmd != Command::Tcp || !NextLayer_)
+            {
+                return {};
+            }
+            auto Inner = NextLayer_->AcquireRelayStream();
+            if (!Inner)
+            {
+                return {};
+            }
+            try
+            {
+                auto Owner = std::static_pointer_cast<Conn>(Transmission::shared_from_this());
+                return std::make_unique<PendingRelayStream>(std::move(Owner), std::move(Inner));
+            }
+            catch (...)
+            {
+                return {};
+            }
+        }
+
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
+        {
+            return TransferReadState{std::as_bytes(std::span(Buf_.data(), Used_)),
+                ReadTerminal_.value_or(Prism::Fault::Failure{}), TransferTerminalDelivery::WithLastPrefix};
+        }
+
+        auto CommitTransferRead() noexcept -> void override
+        {
+            Buf_.clear();
+            Used_ = 0;
+            ReadTerminal_.reset();
+        }
+
+        /**
+         * @brief VLESS 稳态 relay 流：先交付预读缓冲，排空后直通内层借用流。
+         * @details 每个方向至多一项 I/O 由 relay 泵保证；半关闭只转发给内层，预读不影响写向。
+         */
+        class PendingRelayStream final : public Prism::Transport::IByteStream
+        {
+        public:
+            PendingRelayStream(std::shared_ptr<Conn> Owner,
+                std::unique_ptr<Prism::Transport::IByteStream> Inner) noexcept
+                : Owner_(std::move(Owner)), Inner_(std::move(Inner))
+            {
+            }
+
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                if (Buffer.empty())
+                {
+                    co_return Prism::IoResult{};
+                }
+                if (Owner_->Used_ != 0 || Owner_->ReadTerminal_)
+                {
+                    const auto Pending = Owner_->TakePending(Buffer);
+                    if (Pending.Bytes != 0 || Pending.Failure.Failed() || Owner_->Used_ != 0)
+                    {
+                        co_return Pending;
+                    }
+                }
+                co_return co_await Inner_->ReadSome(Buffer);
+            }
+
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult> override
+            {
+                co_return co_await Inner_->WriteSome(Buffer);
+            }
+
+            [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+            {
+                co_return co_await Inner_->ShutdownWrite();
+            }
+
+            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            {
+                return Inner_->Executor();
+            }
+
+        private:
+            std::shared_ptr<Conn> Owner_;
+            std::unique_ptr<Prism::Transport::IByteStream> Inner_;
+        };
+
         /** @brief 消费预读缓冲；无缓冲或上游已释放时返回 0 字节与确定的领域失败码。 */
         [[nodiscard]] auto TakePending(std::span<std::byte> Buffer) -> Prism::IoResult
         {
@@ -557,3 +564,5 @@ namespace Prism::Vless
     static_assert(Prism::TransmissionLike<Conn<>>);
 
 } // namespace Prism::Vless
+
+#include <Prism/Protocols/Vless/ServerHandshake.hpp>

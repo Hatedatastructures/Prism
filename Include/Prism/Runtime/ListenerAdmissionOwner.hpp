@@ -18,32 +18,33 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 
 namespace Prism::Runtime
 {
     /**
      * @class AffinityBalancer
      * @brief 亲和性分发器。
-     * @details FNV-1a 哈希远端标识，同一标识稳定映射到同一 worker。
+     * @details 每次准入原子轮转到下一个 worker，确保短连接突发不会集中到单个执行域。
      */
     class AffinityBalancer
     {
     public:
         explicit AffinityBalancer(std::size_t WorkerCount);
-        [[nodiscard]] auto Select(std::string_view Key) const noexcept -> std::size_t;
+        [[nodiscard]] auto Select() const noexcept -> std::size_t;
         [[nodiscard]] auto WorkerCount() const noexcept -> std::size_t;
 
     private:
         std::size_t WorkerCount_{1};
+        mutable std::atomic_size_t Next_{0};
     };
-}
+} // namespace Prism::Runtime
 
 namespace Prism::Runtime::Detail
 {
@@ -68,10 +69,10 @@ namespace Prism::Runtime::Detail
         {
             Net::any_io_executor ListenerExecutor;
             std::shared_ptr<ListenerConnectionGate::Quota> ConnectionQuota;
-            AffinityBalancer &Balancer;
-            WorkerGroup *Workers{nullptr};
+            AffinityBalancer& Balancer;
+            WorkerGroup* Workers{nullptr};
             std::shared_ptr<GenerationPublication> Publication;
-            const std::function<void(Prism::Fault::Code)> &OnFailure;
+            const std::function<void(Prism::Fault::Code)>& OnFailure;
         };
 
         struct WorkerSelection final
@@ -83,20 +84,16 @@ namespace Prism::Runtime::Detail
             Prism::Foundation::GenerationPin GenerationPin;
         };
 
-        [[nodiscard]] static auto Prepare(Net::ip::tcp::socket Socket,
-                                          const Dependencies &Input) noexcept
+        [[nodiscard]] static auto Prepare(Net::ip::tcp::socket Socket, const Dependencies& Input) noexcept
             -> std::optional<PreparedListenerAdmission>;
 
     private:
-        [[nodiscard]] static auto SelectWorker(
-            const Net::ip::tcp::socket &Socket,
-            const Dependencies &Input) -> std::optional<WorkerSelection>;
+        [[nodiscard]] static auto SelectWorker(const Net::ip::tcp::socket& Socket, const Dependencies& Input)
+            -> std::optional<WorkerSelection>;
 
-        static auto CloseSocket(Net::ip::tcp::socket &Socket) noexcept -> void;
+        static auto CloseSocket(Net::ip::tcp::socket& Socket) noexcept -> void;
 
-        static auto NotifyFailure(
-            const std::function<void(Prism::Fault::Code)> &Handler,
+        static auto NotifyFailure(const std::function<void(Prism::Fault::Code)>& Handler,
             const Prism::Fault::Code Code) noexcept -> void;
-
     };
-} // 运行时准入 owner
+} // namespace Prism::Runtime::Detail

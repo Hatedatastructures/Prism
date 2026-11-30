@@ -80,6 +80,9 @@ namespace Prism::Vless
         RequestHeader &Output,
         std::size_t &Consumed) -> Error;
 
+    /** @brief 返回下一个可能结束 NeedMore 的最小请求长度；已完整或非法时返回 0。 */
+    [[nodiscard]] auto NextRequestBoundary(std::span<const std::uint8_t> Data) noexcept -> std::size_t;
+
     /**
      * @brief 构造响应字节（固定 2 字节）
      * @return [Version 0x00][Addons Length 0x00]

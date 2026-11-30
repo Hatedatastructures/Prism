@@ -3,6 +3,7 @@
  * @brief 按功能拆分的 GoogleTest 行为契约。
  */
 
+#include <Prism/Net/Services/StreamEgress.hpp>
 #include "../../../Boundary/Datagram/ServiceTestSupport.hpp"
 #include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -137,7 +138,9 @@ namespace
                                std::shared_ptr<Socks5ServerCompletion> Completion)
         -> Net::awaitable<void>
     {
-        auto [ClientSocket, ServerSocket] = co_await MakeTcpPair(Io);
+        auto Pair = co_await MakeTcpPair(Io);
+        auto ClientSocket = std::move(Pair.first);
+        auto ServerSocket = std::move(Pair.second);
         Completion->Carrier = std::make_shared<Prism::Transport::Reliable>(
             std::move(ServerSocket));
         auto Client = std::make_shared<Prism::Transport::Reliable>(
@@ -167,7 +170,9 @@ namespace
                                  std::shared_ptr<Socks5ServerCompletion> Completion)
         -> Net::awaitable<void>
     {
-        auto [ClientSocket, ServerSocket] = co_await MakeTcpPair(Io);
+        auto Pair = co_await MakeTcpPair(Io);
+        auto ClientSocket = std::move(Pair.first);
+        auto ServerSocket = std::move(Pair.second);
         Completion->Carrier = std::make_shared<Prism::Transport::Reliable>(
             std::move(ServerSocket));
         auto ClientCarrier = std::make_shared<Prism::Transport::Reliable>(
@@ -322,7 +327,7 @@ namespace
             Tcp::endpoint(Tcp::v4(), 0));
         if (StartResult == Fault::Code::Success)
         {
-            Network::Dialer::Dialer Dialer(Request.Io.get_executor());
+            Network::StreamEgress Dialer({Request.Io.get_executor(), {}, std::chrono::seconds(10)});
             const auto Host = Prism::Network::ParseHost("127.0.0.1");
             if (Host)
             {

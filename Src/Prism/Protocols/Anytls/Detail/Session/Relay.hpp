@@ -32,12 +32,11 @@ namespace Prism::Anytls::Detail
         Retirement->RetainForRetry();
         try
         {
-            const auto Retired = co_await Retirement->RetireAndDrain();
-            if (!Retired && !Retirement->IsRetired()) Retirement->RequestRetirement();
+            (void)co_await Retirement->RetireAndDrain();
         }
         catch (...)
         {
-            Retirement->RequestRetirement();
+            // 实物已保留；后续关闭只由原 executor 的显式 Storage::Retry 触发。
         }
         co_return Failure;
     }
@@ -129,8 +128,20 @@ namespace Prism::Anytls::Detail
         }
         Stream->Outbound = std::move(*Dialed);
         if (!co_await SendStatus(Root, Stream->Id, "")) co_return Prism::Network::Relay::Result{.Failure = {Code::IoError}};
-        co_return co_await Prism::Network::Relay::Run(
-            {Inbound, Stream->Outbound, Root->Services.BufferSize, Root->Services.IdleTimeout, Observation, Root->Services.Bytes});
+        auto Result = co_await Prism::Network::Relay::Run(
+            {Inbound, Stream->Outbound, Root->Services.BufferSize, Root->Services.IdleTimeout,
+                Observation, Root->Services.Bytes, {}, Root->RelayBuffers});
+        const bool ExpectedOwnerClose = Result.Failure.Code == Prism::Fault::Code::Canceled &&
+            Root->Stopping.load(std::memory_order_acquire);
+        if (Result.Failure.Succeeded() || ExpectedOwnerClose)
+        {
+            const auto Flushed = co_await Root->Writer->Flush();
+            if (!Flushed)
+                Result.Failure = Flushed.error();
+            else if (ExpectedOwnerClose)
+                Result.Failure = {};
+        }
+        co_return Result;
     }
     [[nodiscard]] inline auto RelayFailureFromException(const std::exception_ptr Exception) noexcept
         -> Prism::Fault::Failure
@@ -192,15 +203,12 @@ namespace Prism::Anytls::Detail
                     {
                         Retired = std::unexpected(
                             RelayFailureFromException(std::current_exception()));
-                        Stream->Retirement->RequestRetirement();
                     }
                     if (!Retired)
                     {
                         Root->RecordTerminalFailure(Retired.error());
                         if (!Completion.Relay.Failure.Failed())
                             Completion.Relay.Failure = Retired.error();
-                        if (!Stream->Retirement->IsRetired())
-                            Stream->Retirement->RequestRetirement();
                     }
                 }
             }
@@ -221,8 +229,6 @@ namespace Prism::Anytls::Detail
                 Root->RecordTerminalFailure(Retired.error());
                 if (!Completion.Relay.Failure.Failed())
                     Completion.Relay.Failure = Retired.error();
-                if (!Stream->Retirement->IsRetired())
-                    Stream->Retirement->RequestRetirement();
             }
             if (!Stream->Retirement->IsRetired()) Root->ChildRetirementFailed = true;
         }
@@ -298,7 +304,7 @@ namespace Prism::Anytls::Detail
         {
             if (!Completion.Failure) Completion.Failure = std::current_exception();
         }
-        try { Stream->Data->close(); }
+        try { Stream->CloseInput(); }
         catch (...) { if (!Completion.Failure) Completion.Failure = std::current_exception(); }
         co_await DrainStreamOwners(Root, Stream, Completion);
         std::expected<void, Prism::Fault::Failure> TasksDrained;

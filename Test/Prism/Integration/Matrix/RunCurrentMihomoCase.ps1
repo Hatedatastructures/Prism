@@ -30,6 +30,7 @@ if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'MihomoTestSupport.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\InvokeInterop.ps1') -LibraryOnly
 
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
@@ -42,40 +43,14 @@ function Write-Utf8NoBom {
 function Get-FreeLoopbackPort {
     param([int[]]$AvoidPorts = @())
 
-    for ($Attempt = 0; $Attempt -lt 64; $Attempt++) {
-        $Listener = [System.Net.Sockets.TcpListener]::new(
-            [System.Net.IPAddress]::Loopback, 0)
-        $Udp = $null
-        try {
-            $Listener.Start()
-            $Port = ([System.Net.IPEndPoint]$Listener.LocalEndpoint).Port
-            if ($Port -in $AvoidPorts) {
-                continue
-            }
-            # Mihomo's mixed-port binds both TCP and UDP. Probe both protocols
-            # before returning so a TCP-only free-port check cannot race it.
-            $UdpEndpoint = [System.Net.IPEndPoint]::new(
-                [System.Net.IPAddress]::Loopback, $Port)
-            $Udp = [System.Net.Sockets.UdpClient]::new($UdpEndpoint)
-            $UdpPort = ([System.Net.IPEndPoint]$Udp.Client.LocalEndPoint).Port
-            if ($UdpPort -ne $Port) {
-                throw 'UDP port probe bound an unexpected local port'
-            }
-            return $UdpPort
+    for ($Attempt = 0; $Attempt -lt 2048; $Attempt++) {
+        $Port = Get-FreeInteropPort
+        if ($Port -notin $AvoidPorts) {
+            return $Port
         }
-        catch {
-            if ($Attempt -eq 63) {
-                throw
-            }
-        }
-        finally {
-            if ($null -ne $Udp) {
-                $Udp.Dispose()
-            }
-            $Listener.Stop()
-        }
+        Release-InteropPortLease -Port $Port
     }
-    throw 'Unable to reserve a loopback TCP/UDP port'
+    throw 'Unable to reserve a leased loopback TCP/UDP port'
 }
 
 function Get-Sha256 {
@@ -901,6 +876,15 @@ finally {
                 })) {
             $AllProcessesExited = $false
         }
+    }
+    $LeasedPorts = @($script:InteropPortLeases.Keys)
+    if ($LeasedPorts.Count -gt 0) {
+        [void](Invoke-MihomoCleanupAction $CleanupFailures 'port lease release' {
+            Complete-InteropPortCleanup -Ports $LeasedPorts -TimeoutSeconds 10
+        })
+    }
+    else {
+        Release-InteropPortLeases
     }
     if ($AllProcessesExited) {
         [void](Invoke-MihomoCleanupAction $CleanupFailures 'case log redaction' {

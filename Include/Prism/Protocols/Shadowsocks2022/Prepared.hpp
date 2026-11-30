@@ -1,6 +1,7 @@
 /** @file Prepared.hpp @brief SS2022 实例材料准备；全部 PSK 必须属于原 generation 的账户记录。 */
 #pragma once
 #include <Prism/Contract/Services/Authentication.hpp>
+#include <Prism/Contract/Services/Datagram/Association.hpp>
 #include <Prism/Contract/Services/Datagram/Egress.hpp>
 #include <Prism/Contract/Ingress/ProviderFailure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
@@ -39,7 +40,7 @@ namespace Prism::Shadowsocks2022
     {
         Net::any_io_executor Executor;
         Prism::Contract::AuthenticationServices Authentication;
-        std::shared_ptr<Prism::Contract::DatagramEgress> Egress;
+        std::shared_ptr<Prism::Contract::DatagramAssociationFactory> Associations;
         std::shared_ptr<Prism::Contract::DatagramSender> Sender;
         std::shared_ptr<Prism::Foundation::TrafficSink> Traffic;
     };

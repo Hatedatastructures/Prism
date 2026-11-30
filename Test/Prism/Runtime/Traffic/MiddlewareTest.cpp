@@ -296,9 +296,10 @@ namespace
                 return RunSessionAcceptOutcome(std::move(Authenticator), std::move(Input));
             });
         opts.Services->Dial = [outbound_s](const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+                Prism::Fault::Failure>>
         {
-            co_return outbound_s;
+            co_return Prism::Middleware::Context::DialStream{outbound_s};
         };
         Prism::Runtime::Session Session(opts);
 
@@ -353,26 +354,69 @@ namespace
         Prism::Runtime::TrafficCounter Counter({
             .Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 2},
             ControlIo.get_executor());
-        for (std::size_t Index = 0; Index < 1025U; ++Index)
+        for (std::size_t Index = 0; Index < 769U; ++Index)
             Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
-                .Account = Prism::AccountId{11}, .Up = 3, .Down = 5});
+                .Account = Prism::AccountId{11}, .Up = 3, .Down = 5,
+                .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{2},
-            .Account = Prism::AccountId{12}, .Up = 7, .Down = 11});
-        EXPECT_EQ(Counter.Accepted(), 1025U);
+            .Account = Prism::AccountId{12}, .Up = 7, .Down = 11,
+            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+        EXPECT_EQ(Counter.Accepted(), 769U);
         EXPECT_EQ(Counter.Dropped(), 1U);
         EXPECT_EQ(Counter.Dropped(Prism::WorkerId{1}), 1U);
         EXPECT_EQ(Counter.Dropped(Prism::WorkerId{2}), 0U);
         Counter.Flush();
-        EXPECT_EQ(Counter.ConsumedObservations(), 1025U);
-        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 3072U);
+        EXPECT_EQ(Counter.ConsumedObservations(), 769U);
+        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 2304U);
         EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 12).DownBytes, 11U);
         Counter.Flush();
-        EXPECT_EQ(Counter.ConsumedObservations(), 1025U);
-        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).Events, 1024U);
+        EXPECT_EQ(Counter.ConsumedObservations(), 769U);
         Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
-            .Account = Prism::AccountId{11}, .Up = 13});
+            .Account = Prism::AccountId{11}, .Up = 13,
+            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         Counter.Flush();
-        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 3085U);
+        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 2317U);
+    }
+
+    TEST(TrafficCounter, CompletedLaneSurvivesBulkEventSaturation)
+    {
+        Net::io_context ControlIo;
+        Prism::Runtime::TrafficCounter Counter({
+            .Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 1},
+            ControlIo.get_executor());
+        for (std::size_t Index = 0; Index < 768U; ++Index)
+            Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+                .Account = Prism::AccountId{11}, .Up = 1,
+                .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+        Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+            .Session = Prism::SessionId{31}, .Account = Prism::AccountId{12},
+            .Up = 7, .Down = 11, .Kind = Prism::Foundation::TrafficEventKind::Completed});
+
+        EXPECT_EQ(Counter.Accepted(), 769U);
+        EXPECT_EQ(Counter.TerminalDropped(), 0U);
+        Counter.Flush();
+        const auto Completed = Counter.Value(Prism::Statistics::Scope::Session, 31);
+        EXPECT_EQ(Completed.UpBytes, 7U);
+        EXPECT_EQ(Completed.DownBytes, 11U);
+        EXPECT_EQ(Completed.Events, 1U);
+    }
+
+    TEST(TrafficCounter, CompletedLaneDropIsObservable)
+    {
+        Net::io_context ControlIo;
+        Prism::Runtime::TrafficCounter Counter({
+            .Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 1},
+            ControlIo.get_executor());
+        for (std::size_t Index = 0; Index < 257U; ++Index)
+            Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
+                .Account = Prism::AccountId{11}, .Kind = Prism::Foundation::TrafficEventKind::Completed});
+
+        EXPECT_EQ(Counter.Accepted(), 256U);
+        EXPECT_EQ(Counter.Dropped(), 1U);
+        EXPECT_EQ(Counter.TerminalDropped(), 1U);
+        EXPECT_EQ(Counter.TerminalDropped(Prism::WorkerId{1}), 1U);
+        Counter.Flush();
+        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).Events, 256U);
     }
 
     TEST(TrafficCounter, SameWireStreamIdInDifferentRootsHasDistinctTraffic)
@@ -405,24 +449,24 @@ namespace
         {
             Producers[Producer] = std::thread([&Counter, Producer]
             {
-                for (std::size_t Index = 0; Index < 200U; ++Index)
+                for (std::size_t Index = 0; Index < 150U; ++Index)
                     Counter.Report({.Generation = Prism::GenerationId{1}, .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{Producer + 1U}, .Up = 3, .Down = 5});
+                        .Account = Prism::AccountId{Producer + 1U}, .Up = 3, .Down = 5,
+                        .Kind = Prism::Foundation::TrafficEventKind::Bytes});
             });
         }
         for (auto &Producer : Producers) Producer.join();
-        EXPECT_EQ(Counter.Accepted(), 800U);
+        EXPECT_EQ(Counter.Accepted(), 600U);
         EXPECT_EQ(Counter.Dropped(), 0U);
         Counter.Finish();
-        EXPECT_EQ(Counter.ConsumedObservations(), 800U);
+        EXPECT_EQ(Counter.ConsumedObservations(), 600U);
         for (std::uint64_t Account = 1; Account <= 4U; ++Account)
         {
-            EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, Account).UpBytes, 600U);
-            EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, Account).DownBytes, 1000U);
-            EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, Account).Events, 200U);
+            EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, Account).UpBytes, 450U);
+            EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, Account).DownBytes, 750U);
         }
-        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Worker, 1).UpBytes, 2400U);
-        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Process, 1).DownBytes, 4000U);
+        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Worker, 1).UpBytes, 1800U);
+        EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Process, 1).DownBytes, 3000U);
     }
 
     TEST(TrafficCounter, CapacityFailureRejectsWholeEventAndCountsItOnce)

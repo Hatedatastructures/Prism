@@ -4,16 +4,25 @@
  */
 
 #include <gtest/gtest.h>
+#include "AssociationSupport.hpp"
 
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -45,6 +54,7 @@ namespace
         std::vector<std::byte> Datagram;
         std::error_code Terminal;
         bool InitiallyClosed{false};
+        std::vector<std::byte> SecondDatagram;
     };
 
     class ScriptedDatagramProvider final : public Prism::Quic::DatagramProvider
@@ -54,7 +64,8 @@ namespace
             Net::any_io_executor Executor,
             DatagramReadPlan Plan)
             : Executor_(std::move(Executor)), Datagram_(std::move(Plan.Datagram)),
-              Terminal_(Plan.Terminal), Closed_(Plan.InitiallyClosed)
+              SecondDatagram_(std::move(Plan.SecondDatagram)), Terminal_(Plan.Terminal),
+              Closed_(Plan.InitiallyClosed)
         {
         }
 
@@ -68,16 +79,31 @@ namespace
             std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
         {
             ++ReceiveCalls_;
+            LastReceiveCapacity_ = Buffer.size();
             ErrorCode.clear();
             if (Delivered_)
             {
-                if (Closed_) ErrorCode = Prism::make_error_code(Prism::Error::BrokenPipe);
+                if (!SecondDelivered_ && !SecondDatagram_.empty())
+                {
+                    ++DataReceiveCalls_;
+                    const auto Count = (std::min)(Buffer.size(), SecondDatagram_.size());
+                    std::copy_n(SecondDatagram_.begin(), Count, Buffer.begin());
+                    SecondDelivered_ = true;
+                    if (!Closed_) ErrorCode = Terminal_;
+                    co_return Count;
+                }
+                if (Closed_)
+                {
+                    ++ClosedReceiveCalls_;
+                    ErrorCode = Prism::make_error_code(Prism::Error::BrokenPipe);
+                }
                 co_return 0U;
             }
             const auto Count = (std::min)(Buffer.size(), Datagram_.size());
+            ++DataReceiveCalls_;
             std::copy_n(Datagram_.begin(), Count, Buffer.begin());
             Delivered_ = true;
-            if (!Closed_) ErrorCode = Terminal_;
+            if (!Closed_ && SecondDatagram_.empty()) ErrorCode = Terminal_;
             co_return Count;
         }
 
@@ -87,12 +113,23 @@ namespace
         {
             ++SendCalls_;
             ErrorCode.clear();
+            if (SendFailure_)
+            {
+                ErrorCode = SendFailure_;
+                co_return 0U;
+            }
+            if (RejectSends_)
+            {
+                ErrorCode = Prism::make_error_code(Prism::Error::BrokenPipe);
+                co_return 0U;
+            }
             if (Closed_)
             {
                 ErrorCode = Prism::make_error_code(Prism::Error::BrokenPipe);
                 co_return 0U;
             }
             Sends_.emplace_back(Buffer.begin(), Buffer.end());
+            if (OnSend_) OnSend_();
             co_return Buffer.size();
         }
 
@@ -113,16 +150,24 @@ namespace
         }
 
         std::size_t ReceiveCalls_{0U};
+        std::size_t DataReceiveCalls_{0U};
+        std::size_t ClosedReceiveCalls_{0U};
+        std::size_t LastReceiveCapacity_{0U};
         std::size_t SendCalls_{0U};
         std::size_t CloseCalls_{0U};
         std::size_t CancelCalls_{0U};
         std::vector<std::vector<std::byte>> Sends_;
+        std::function<void()> OnSend_;
+        std::error_code SendFailure_;
+        bool RejectSends_{false};
 
     private:
         Net::any_io_executor Executor_;
         std::vector<std::byte> Datagram_;
+        std::vector<std::byte> SecondDatagram_;
         std::error_code Terminal_;
         bool Delivered_{false};
+        bool SecondDelivered_{false};
         bool Closed_{false};
     };
 
@@ -157,12 +202,13 @@ namespace
 
     [[nodiscard]] auto MakeStandardDatagram(
         const std::span<const std::uint8_t> Payload,
-        const bool Malformed = false) -> std::vector<std::byte>
+        const bool Malformed = false,
+        const std::uint32_t SessionId = 7U) -> std::vector<std::byte>
     {
         constexpr std::string_view Target{"example.com:443"};
         std::vector<std::uint8_t> Wire;
         const Hysteria::Detail::ReferenceUdpBuildInput Input{
-            .SessionId = 7U,
+            .SessionId = SessionId,
             .PacketId = 9U,
             .FragmentId = 0U,
             .FragmentCount = 1U,
@@ -201,6 +247,8 @@ namespace
         std::uint64_t DownloadedBytes{0U};
         std::uint64_t DroppedDatagrams{0U};
         std::size_t ReceiveCalls{0U};
+        std::size_t DataReceiveCalls{0U};
+        std::size_t ClosedReceiveCalls{0U};
         std::size_t SendCalls{0U};
         std::size_t CloseCalls{0U};
         std::size_t CancelCalls{0U};
@@ -223,21 +271,13 @@ namespace
         {
         }
 
-        auto Resolve(Hysteria::ResolveRequest Request)
-            -> Net::awaitable<Hysteria::ResolveResult>
+        auto Factory() -> std::shared_ptr<Prism::Contract::DatagramAssociationFactory>
         {
-            ++Outcome_.ResolveCalls;
-            co_return Hysteria::ResolveResult{Prism::Fault::Code::Success,
-                {std::move(Request.Target)}};
-        }
-
-        auto Exchange(Hysteria::DatagramRequest Request)
-            -> Net::awaitable<Hysteria::DatagramResult>
-        {
-            ++Outcome_.ExchangeCalls;
-            const auto UploadedBytes = Request.Payload.size();
-            co_return Hysteria::DatagramResult{Prism::Fault::Code::Success,
-                std::move(Request.Target), {0xA5U}, UploadedBytes, 1U};
+            auto Probe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+            Probe->OnResolve = [this] { ++Outcome_.ResolveCalls; };
+            Probe->OnSend = [this] { ++Outcome_.ExchangeCalls; };
+            Probe->Reply = [](std::span<const std::uint8_t>) { return std::vector<std::uint8_t>{0xA5U}; };
+            return std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(std::move(Probe));
         }
 
         auto Report(Hysteria::DatagramSessionReport ReportValue) -> void
@@ -292,14 +332,7 @@ namespace
         Outcome.ProviderInitiallyClosed = Provider->IsClosed();
         auto ServiceProbe = std::make_shared<DatagramSessionServicesProbe>(Outcome);
         Hysteria::AdmissionServices Services;
-        Services.Resolve = [ServiceProbe](Hysteria::ResolveRequest Request)
-        {
-            return ServiceProbe->Resolve(std::move(Request));
-        };
-        Services.ExchangeDatagram = [ServiceProbe](Hysteria::DatagramRequest Request)
-        {
-            return ServiceProbe->Exchange(std::move(Request));
-        };
+        Services.Associations = ServiceProbe->Factory();
         Services.ReportDatagram = [ServiceProbe](Hysteria::DatagramSessionReport Report)
         {
             ServiceProbe->Report(std::move(Report));
@@ -318,6 +351,8 @@ namespace
             Io.run();
         }
         Outcome.ReceiveCalls = Provider->ReceiveCalls_;
+        Outcome.DataReceiveCalls = Provider->DataReceiveCalls_;
+        Outcome.ClosedReceiveCalls = Provider->ClosedReceiveCalls_;
         Outcome.SendCalls = Provider->SendCalls_;
         Outcome.CloseCalls = Provider->CloseCalls_;
         Outcome.CancelCalls = Provider->CancelCalls_;
@@ -339,16 +374,17 @@ namespace
             Adapter, true);
         Hysteria::Address Source;
         std::vector<std::uint8_t> ReceivedPayload;
+        std::uint32_t SessionId = 0;
 
         EXPECT_EQ(
-            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload),
+            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload, SessionId),
             Prism::Error::BadMessage);
         EXPECT_EQ(Provider->ReceiveCalls_, 1U);
         EXPECT_EQ(
-            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload),
+            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload, SessionId),
             Prism::Error::IoError);
         EXPECT_EQ(
-            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload),
+            co_await Datagram->AsyncReceiveFrom(Source, ReceivedPayload, SessionId),
             Prism::Error::IoError);
         EXPECT_EQ(Provider->ReceiveCalls_, 1U);
 
@@ -376,6 +412,83 @@ namespace
         EXPECT_TRUE(Provider->IsClosed());
         EXPECT_GE(Provider->CloseCalls_, 1U);
     }
+
+    auto VerifyOversizedStandardDatagram(Net::any_io_executor Executor) -> Net::awaitable<void>
+    {
+        const std::array<std::uint8_t, 1> Payload{0x61U};
+        auto Wire = MakeStandardDatagram(Payload);
+        Wire.resize(Hysteria::Detail::MaxDatagramFrameSize + 16U);
+        auto Provider = std::make_shared<ScriptedDatagramProvider>(
+            std::move(Executor), DatagramReadPlan{std::move(Wire), {}});
+        auto Adapter = std::make_shared<Prism::Quic::DatagramAdapter>(Provider);
+        auto Datagram = std::make_shared<Hysteria::Dgram<>>(Adapter, true);
+        Hysteria::Address Source;
+        std::vector<std::uint8_t> Received;
+        std::uint32_t SessionId = 0;
+
+        EXPECT_EQ(co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId), Prism::Error::BadLength);
+        EXPECT_EQ(Provider->ReceiveCalls_, 1U);
+        EXPECT_EQ(Provider->LastReceiveCapacity_, Hysteria::Detail::MaxDatagramFrameSize + 1U);
+        EXPECT_TRUE(Datagram->Close());
+        EXPECT_TRUE(co_await Datagram->Activity()->Drain());
+        EXPECT_TRUE(Adapter->Close());
+        EXPECT_TRUE(co_await Adapter->Activity()->Drain());
+    }
+
+    class ConcurrentDatagramProbe final
+    {
+    public:
+        explicit ConcurrentDatagramProbe(Net::any_io_executor Executor)
+            : Release_(Executor, 1), Started_(std::move(Executor), 1)
+        {
+        }
+
+        auto Send(std::size_t Index, std::vector<std::uint8_t> Payload) -> Net::awaitable<bool>
+        {
+            (void)Payload;
+            if (Index == 0U)
+            {
+                FirstStarted_ = true;
+                (void)Started_.try_send(boost::system::error_code{}, true);
+                boost::system::error_code ErrorValue;
+                (void)co_await Release_.async_receive(Net::redirect_error(Net::use_awaitable, ErrorValue));
+                if (ErrorValue) co_return false;
+            }
+            else
+            {
+                if (!FirstStarted_)
+                {
+                    boost::system::error_code ErrorValue;
+                    (void)co_await Started_.async_receive(Net::redirect_error(Net::use_awaitable, ErrorValue));
+                    if (ErrorValue) co_return false;
+                }
+                SecondStarted_ = true;
+            }
+            co_return true;
+        }
+
+        auto ReleaseFirst() -> void
+        {
+            (void)Release_.try_send(boost::system::error_code{}, true);
+        }
+
+        bool FirstStarted_{false};
+        bool SecondStarted_{false};
+
+    private:
+        Net::experimental::channel<void(boost::system::error_code, bool)> Release_;
+        Net::experimental::channel<void(boost::system::error_code, bool)> Started_;
+    };
+}
+
+TEST(Hysteria2DatagramTerminal, OversizedStandardDatagramIsRejectedAfterTruncation)
+{
+    Net::io_context Io;
+    std::exception_ptr Exception;
+    Net::co_spawn(Io, VerifyOversizedStandardDatagram(Io.get_executor()),
+        [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
+    Io.run();
+    EXPECT_FALSE(Exception);
 }
 
 TEST(Hysteria2DatagramTerminal, MalformedWirePrecedesStickyNativeReset)
@@ -414,6 +527,184 @@ TEST(Hysteria2DatagramSessionTerminal, CompleteDatagramIsExchangedBeforeEof)
     EXPECT_GE(Outcome.CancelCalls, 1U);
 }
 
+TEST(Hysteria2DatagramSessionTerminal, SlowAssociationDoesNotBlockAnotherReply)
+{
+    Net::io_context Io;
+    auto Fixture = MakeAuthFixture(Io.get_executor());
+    ASSERT_TRUE(Fixture.Session->HandleRequest(MakeAuthRequest()));
+    auto Lease = Fixture.Session->AcquireStream();
+    ASSERT_TRUE(Lease);
+
+    const std::array<std::uint8_t, 1> FirstPayload{1U};
+    const std::array<std::uint8_t, 1> SecondPayload{2U};
+    auto Provider = std::make_shared<ScriptedDatagramProvider>(Io.get_executor(), DatagramReadPlan{
+        .Datagram = MakeStandardDatagram(FirstPayload, false, 11U),
+        .Terminal = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Eof}),
+        .SecondDatagram = MakeStandardDatagram(SecondPayload, false, 22U)});
+    auto Probe = std::make_shared<ConcurrentDatagramProbe>(Io.get_executor());
+    Provider->OnSend_ = [Probe] { Probe->ReleaseFirst(); };
+    Hysteria::AdmissionServices Services;
+    auto AssociationProbe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+    AssociationProbe->BeforeSend = [Probe](std::size_t Index, std::vector<std::uint8_t> Payload)
+    { return Probe->Send(Index, std::move(Payload)); };
+    Services.Associations = std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(AssociationProbe);
+
+    Net::steady_timer Deadline(Io);
+    bool Completed = false;
+    bool TimedOut = false;
+    std::exception_ptr CompletionError;
+    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+        Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
+        {
+            Completed = true;
+            CompletionError = std::move(Error);
+            Deadline.cancel();
+        }});
+    ASSERT_TRUE(Child);
+    Deadline.expires_after(std::chrono::seconds(5));
+    Deadline.async_wait(Net::bind_executor(Child->Executor(), [&](const boost::system::error_code &Error)
+    {
+        if (Error) return;
+        TimedOut = true;
+        (void)Child->Close();
+        Probe->ReleaseFirst();
+    }));
+    Child->Start();
+    Io.run();
+
+    EXPECT_FALSE(TimedOut);
+    EXPECT_TRUE(Completed);
+    EXPECT_FALSE(CompletionError);
+    EXPECT_TRUE(Probe->FirstStarted_);
+    EXPECT_TRUE(Probe->SecondStarted_);
+    EXPECT_EQ(AssociationProbe->Opened, 2U);
+    EXPECT_EQ(AssociationProbe->Closed, 2U);
+    EXPECT_EQ(AssociationProbe->Drained, 2U);
+    EXPECT_EQ(AssociationProbe->Active, 0U);
+    ASSERT_EQ(Provider->Sends_.size(), 2U);
+    const auto ToBytes = [](const std::vector<std::byte> &Wire)
+    {
+        return std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(Wire.data()), Wire.size());
+    };
+    const auto First = Hysteria::Detail::ParseReferenceUdpFragment(ToBytes(Provider->Sends_[0]));
+    const auto Second = Hysteria::Detail::ParseReferenceUdpFragment(ToBytes(Provider->Sends_[1]));
+    ASSERT_TRUE(First);
+    ASSERT_TRUE(Second);
+    EXPECT_EQ(First->SessionId, 22U);
+    EXPECT_EQ(Second->SessionId, 11U);
+    Fixture.Session->Close();
+}
+
+TEST(Hysteria2DatagramSessionTerminal, FailedReplyCancelsAndDrainsOtherExchange)
+{
+    Net::io_context Io;
+    auto Fixture = MakeAuthFixture(Io.get_executor());
+    ASSERT_TRUE(Fixture.Session->HandleRequest(MakeAuthRequest()));
+    auto Lease = Fixture.Session->AcquireStream();
+    ASSERT_TRUE(Lease);
+
+    const std::array<std::uint8_t, 1> FirstPayload{1U};
+    const std::array<std::uint8_t, 1> SecondPayload{2U};
+    auto Provider = std::make_shared<ScriptedDatagramProvider>(Io.get_executor(), DatagramReadPlan{
+        .Datagram = MakeStandardDatagram(FirstPayload, false, 11U),
+        .Terminal = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Eof}),
+        .SecondDatagram = MakeStandardDatagram(SecondPayload, false, 22U)});
+    Provider->RejectSends_ = true;
+    auto Probe = std::make_shared<ConcurrentDatagramProbe>(Io.get_executor());
+    Hysteria::AdmissionServices Services;
+    auto AssociationProbe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+    AssociationProbe->BeforeSend = [Probe](std::size_t Index, std::vector<std::uint8_t> Payload)
+    { return Probe->Send(Index, std::move(Payload)); };
+    Services.Associations = std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(AssociationProbe);
+    Net::steady_timer Deadline(Io);
+    bool Completed = false;
+    bool TimedOut = false;
+    std::exception_ptr CompletionError;
+    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+        Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
+        {
+            Completed = true;
+            CompletionError = std::move(Error);
+            Deadline.cancel();
+        }});
+    ASSERT_TRUE(Child);
+    Deadline.expires_after(std::chrono::seconds(5));
+    Deadline.async_wait(Net::bind_executor(Child->Executor(), [&](const boost::system::error_code &Error)
+    {
+        if (Error) return;
+        TimedOut = true;
+        (void)Child->Close();
+        Probe->ReleaseFirst();
+    }));
+    Child->Start();
+    Io.run();
+
+    EXPECT_FALSE(TimedOut);
+    EXPECT_TRUE(Completed);
+    ASSERT_TRUE(CompletionError);
+    try { std::rethrow_exception(CompletionError); }
+    catch (const std::system_error &Error)
+    {
+        EXPECT_EQ(Error.code(), static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe)));
+    }
+    EXPECT_TRUE(Probe->FirstStarted_);
+    EXPECT_TRUE(Probe->SecondStarted_);
+    EXPECT_EQ(AssociationProbe->Opened, 2U);
+    EXPECT_EQ(AssociationProbe->Closed, 2U);
+    EXPECT_EQ(AssociationProbe->Drained, 2U);
+    EXPECT_EQ(AssociationProbe->Active, 0U);
+    EXPECT_EQ(Provider->SendCalls_, 1U);
+    EXPECT_TRUE(Provider->IsClosed());
+    Fixture.Session->Close();
+}
+
+TEST(Hysteria2DatagramSessionTerminal, PeerCloseDoesNotMaskSubsequentReplyFailure)
+{
+    Net::io_context Io;
+    auto Fixture = MakeAuthFixture(Io.get_executor());
+    ASSERT_TRUE(Fixture.Session->HandleRequest(MakeAuthRequest()));
+    auto Lease = Fixture.Session->AcquireStream();
+    ASSERT_TRUE(Lease);
+    const auto PeerClose = static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe));
+    const auto ReplyFailure = std::make_error_code(std::errc::permission_denied);
+    const std::array<std::uint8_t, 1> Payload{1U};
+    auto Provider = std::make_shared<ScriptedDatagramProvider>(Io.get_executor(), DatagramReadPlan{
+        .Datagram = MakeStandardDatagram(Payload), .Terminal = PeerClose});
+    Provider->SendFailure_ = ReplyFailure;
+    auto Probe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+    Hysteria::AdmissionServices Services;
+    Services.Associations = std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(Probe);
+    std::optional<Prism::Fault::Failure> ReportFailure;
+    Services.ReportDatagram = [&ReportFailure](Hysteria::DatagramSessionReport Report)
+    {
+        if (Report.Kind == Prism::Foundation::TrafficEventKind::Completed)
+            ReportFailure = Report.Failure;
+    };
+    std::optional<Prism::Fault::Failure> Published;
+    std::exception_ptr Completion;
+    bool Completed = false;
+    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+        Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
+        {
+            Completed = true;
+            Completion = std::move(Error);
+        }, {}, [&Published](Prism::Fault::Failure Failure) { Published = Failure; }});
+    ASSERT_TRUE(Child);
+    Child->Start();
+    Io.run();
+    ASSERT_TRUE(Completed);
+    ASSERT_TRUE(Completion);
+    try { std::rethrow_exception(Completion); }
+    catch (const std::system_error& Error) { EXPECT_EQ(Error.code(), ReplyFailure); }
+    ASSERT_TRUE(Published);
+    EXPECT_EQ(Published->Native, ReplyFailure);
+    ASSERT_TRUE(ReportFailure);
+    EXPECT_EQ(ReportFailure->Native, PeerClose);
+    EXPECT_TRUE(Child->IsRetired());
+    EXPECT_TRUE(Provider->IsClosed());
+    Fixture.Session->Close();
+}
+
 TEST(Hysteria2DatagramSessionTerminal, CompleteDatagramIsExchangedBeforeNativeReset)
 {
     const auto Native = std::make_error_code(std::errc::connection_reset);
@@ -423,7 +714,9 @@ TEST(Hysteria2DatagramSessionTerminal, CompleteDatagramIsExchangedBeforeNativeRe
     ASSERT_TRUE(Outcome.LeaseAcquired);
     ASSERT_TRUE(Outcome.ChildCreated);
     EXPECT_TRUE(Outcome.CompletionCalled);
-    EXPECT_FALSE(Outcome.CompletionError);
+    ASSERT_TRUE(Outcome.CompletionError);
+    try { std::rethrow_exception(Outcome.CompletionError); }
+    catch (const std::system_error &Error) { EXPECT_EQ(Error.code(), Native); }
     EXPECT_EQ(Outcome.ResolveCalls, 1U);
     EXPECT_EQ(Outcome.ExchangeCalls, 1U);
     EXPECT_EQ(Outcome.ValidDatagrams, 1U);
@@ -445,7 +738,9 @@ TEST(Hysteria2DatagramSessionTerminal, MalformedDatagramPrecedesNativeReset)
     ASSERT_TRUE(Outcome.LeaseAcquired);
     ASSERT_TRUE(Outcome.ChildCreated);
     EXPECT_TRUE(Outcome.CompletionCalled);
-    EXPECT_FALSE(Outcome.CompletionError);
+    ASSERT_TRUE(Outcome.CompletionError);
+    try { std::rethrow_exception(Outcome.CompletionError); }
+    catch (const std::system_error &Error) { EXPECT_EQ(Error.code(), Native); }
     EXPECT_EQ(Outcome.ResolveCalls, 0U);
     EXPECT_EQ(Outcome.ExchangeCalls, 0U);
     EXPECT_EQ(Outcome.ValidDatagrams, 0U);
@@ -489,8 +784,15 @@ TEST(Hysteria2DatagramSessionTerminal, ClosedProviderStillDeliversQueuedDatagram
     ASSERT_TRUE(Outcome.ChildCreated);
     EXPECT_TRUE(Outcome.ProviderInitiallyClosed);
     EXPECT_TRUE(Outcome.CompletionCalled);
-    EXPECT_FALSE(Outcome.CompletionError);
-    EXPECT_EQ(Outcome.ReceiveCalls, 1U);
+    ASSERT_TRUE(Outcome.CompletionError);
+    try { std::rethrow_exception(Outcome.CompletionError); }
+    catch (const std::system_error &Error)
+    {
+        EXPECT_EQ(Error.code(), static_cast<std::error_code>(BrokenPipe));
+    }
+    EXPECT_EQ(Outcome.ReceiveCalls, 2U);
+    EXPECT_EQ(Outcome.DataReceiveCalls, 1U);
+    EXPECT_EQ(Outcome.ClosedReceiveCalls, 1U);
     EXPECT_EQ(Outcome.ResolveCalls, 1U);
     EXPECT_EQ(Outcome.ExchangeCalls, 1U);
     EXPECT_EQ(Outcome.ValidDatagrams, 1U);

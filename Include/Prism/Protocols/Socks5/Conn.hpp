@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -33,11 +34,11 @@ namespace Prism::Socks5
     /**
      * @class Conn
      * @brief SOCKS5 流连接 owner
-     * @tparam Memory 会话内存策略
+     * @tparam Memory 会话内存策略（默认 1 KiB Arena，溢出使用上游资源）
      * @details 构造时接管底层 SharedTransmission；异步操作沿 ConnTransport executor 执行。
      *          Cancel 转交上游控制 owner，WriteShutdown 保留反向读取，Close 交付最终关闭。
      */
-    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::Transmission
     {
     public:
@@ -45,8 +46,8 @@ namespace Prism::Socks5
 
         /** @brief 接管底层传输所有权。 */
         explicit Conn(SharedTransmission Upstream)
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
-              Mem_{}, Transport_(std::move(Upstream), Mem_), Handshake_(Mem_)
+            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}), Mem_{},
+              Transport_(std::move(Upstream)), Handshake_(Mem_)
         {
         }
 
@@ -166,13 +167,6 @@ namespace Prism::Socks5
             return Auth_.DisplayIdentity();
         }
 
-        /** @brief 发送延迟 CONNECT 应答。 */
-        [[nodiscard]] auto SendConnectReply(ReplyCode Code) const
-            -> Net::awaitable<ReplyResult<std::size_t>>
-        {
-            return Handshake_.SendConnectReply(Transport_, Code);
-        }
-
         /**
          * @brief 发送带 BND 地址的 UDP_ASSOCIATE 应答。
          * @param Code 按值传入的 SOCKS5 回复码。
@@ -188,8 +182,29 @@ namespace Prism::Socks5
         }
 
     private:
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override
+        {
+            return Transport_.ReadForwardingPrefix(Buffer);
+        }
+
+        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override
+        {
+            if (!Handshake_.IsHandshaken()) return {};
+            return Transport_.Underlying();
+        }
+
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
+        {
+            return Transport_.SnapshotTransferRead();
+        }
+
+        auto CommitTransferRead() noexcept -> void override
+        {
+            Transport_.CommitTransferRead();
+        }
+
         Memory Mem_;
-        ConnTransport<Memory> Transport_;
+        ConnTransport Transport_;
         ConnAuth<Memory> Auth_;
         ConnHandshake<Memory> Handshake_;
     };

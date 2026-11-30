@@ -8,16 +8,17 @@
 
 #pragma once
 
-#include <Prism/Resource/ProcessResources.hpp>
-#include <Prism/Runtime/Worker.hpp>
-#include <Prism/Runtime/GenerationPublication.hpp>
-#include <Prism/Runtime/Session/Trace/Model.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePoolModels.hpp>
 #include <Prism/Net/Dns/Config.hpp>
+#include <Prism/Resource/ProcessResources.hpp>
+#include <Prism/Runtime/GenerationPublication.hpp>
+#include <Prism/Runtime/Session/Trace/Model.hpp>
+#include <Prism/Runtime/Worker.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -42,6 +43,7 @@ namespace Prism::Runtime
             Prism::Network::Dns::Config Dns{};
             std::shared_ptr<GenerationPublication> Publication;
             Prism::Memory::BytePoolOptions Bytes{};
+            std::shared_ptr<Prism::Executor::ClosingStorage> Storage;
         };
 
         Process();
@@ -50,10 +52,10 @@ namespace Prism::Runtime
 
         ~Process() noexcept;
 
-        Process(const Process &) = delete;
-        auto operator=(const Process &) -> Process & = delete;
-        Process(Process &&) = delete;
-        auto operator=(Process &&) -> Process & = delete;
+        Process(const Process&) = delete;
+        auto operator=(const Process&) -> Process& = delete;
+        Process(Process&&) = delete;
+        auto operator=(Process&&) -> Process& = delete;
 
         [[nodiscard]] auto Id() const noexcept -> Prism::ProcessId
         {
@@ -67,17 +69,16 @@ namespace Prism::Runtime
             return !Resources_.IsStopping();
         }
 
-        [[nodiscard]] auto Workers() noexcept -> WorkerGroup &;
+        [[nodiscard]] auto Workers() noexcept -> WorkerGroup&;
 
-        [[nodiscard]] auto Workers() const noexcept -> const WorkerGroup &;
+        [[nodiscard]] auto Workers() const noexcept -> const WorkerGroup&;
 
-        [[nodiscard]] auto Resources() noexcept -> Prism::Resource::ProcessResources &
+        [[nodiscard]] auto Resources() noexcept -> Prism::Resource::ProcessResources&
         {
             return Resources_;
         }
 
-        [[nodiscard]] auto Resources() const noexcept
-            -> const Prism::Resource::ProcessResources &
+        [[nodiscard]] auto Resources() const noexcept -> const Prism::Resource::ProcessResources&
         {
             return Resources_;
         }
@@ -92,13 +93,14 @@ namespace Prism::Runtime
          *          调用方先完成 listener/session/transport 的关闭与 Drain。
          * @return worker owner 全部排空返回成功；失败保留 Process/Worker/ContextOwner。
          */
-        [[nodiscard]] auto ShutdownWorkers()
+        /** @brief 使用调用方唯一 shutdown owner 的绝对截止时间。 */
+        [[nodiscard]] auto ShutdownWorkers(std::chrono::steady_clock::time_point Deadline)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         [[nodiscard]] auto Snapshot() const -> std::vector<WorkerSnapshot>;
 
         /** @brief 按值查询当前 Process 的有界 Session 生命周期轨迹。 */
-        [[nodiscard]] auto QuerySessionTrace(const SessionTraceQuery &QueryValue) const
+        [[nodiscard]] auto QuerySessionTrace(const SessionTraceQuery& QueryValue) const
             -> SessionTraceSnapshot;
 
     private:

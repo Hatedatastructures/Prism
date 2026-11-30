@@ -46,9 +46,10 @@ namespace Prism::Lifecycle
         /** @brief 同一根 scope 的后代共享有限活动槽，避免每会话重复分配历史容量。 */
         struct TaskSlotPool final
         {
-            static constexpr std::size_t Capacity = 4096;
+            static constexpr std::size_t Capacity = 16384;
             static constexpr std::size_t SegmentSize = 64;
             static constexpr std::size_t SegmentCount = Capacity / SegmentSize;
+            static_assert(SegmentSize == sizeof(std::uint64_t) * 8U);
             struct Slot final
             {
                 std::atomic<bool> Used{false};
@@ -58,14 +59,16 @@ namespace Prism::Lifecycle
             };
             struct Segment final
             {
+                /** @brief 1 表示可预约；清除旧 slot 后才归还对应位。 */
+                std::atomic<std::uint64_t> Available{~std::uint64_t{0}};
                 std::array<Slot, SegmentSize> Slots;
             };
 
             ~TaskSlotPool();
-            [[nodiscard]] auto EnsureSegment(std::size_t Index) noexcept -> Segment *;
+            [[nodiscard]] auto EnsureSegment(std::size_t Index) noexcept -> Segment*;
 
             // 已发布段随共享池保活，避免并发预约和查询时出现悬空槽。
-            std::array<std::atomic<Segment *>, SegmentCount> Segments{};
+            std::array<std::atomic<Segment*>, SegmentCount> Segments{};
         };
         struct TaskRegistryState final : Prism::Executor::ClosingResource, std::enable_shared_from_this<TaskRegistryState>
         {
@@ -80,14 +83,11 @@ namespace Prism::Lifecycle
                 std::atomic<bool> DrainBlocked{false};
             };
 
+            TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
+                std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure);
 
-            TaskRegistryState(
-                boost::asio::any_io_executor ExecutorValue,
-                std::function<void(const TaskIdentity &, Prism::Fault::Failure)> Failure);
-
-            TaskRegistryState(
-                boost::asio::any_io_executor ExecutorValue,
-                std::function<void(const TaskIdentity &, Prism::Fault::Failure)> Failure,
+            TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
+                std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure,
                 std::shared_ptr<TaskRegistryState> ParentState);
 
             /** @brief 保活实际 executor context；声明在所有 service 使用者之前，最后释放。 */

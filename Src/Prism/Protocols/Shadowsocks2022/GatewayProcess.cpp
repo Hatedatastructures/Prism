@@ -1,128 +1,89 @@
 /** @file GatewayProcess.cpp @brief SS2022 UDP gateway 数据面实现。 */
-#include <Prism/Protocols/Shadowsocks2022/Ss2022Gateway.hpp>
 #include <Prism/Protocols/Shadowsocks2022/GatewayState.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022Gateway.hpp>
 
-#include "Detail/Target.hpp"
-#include <boost/asio/bind_cancellation_slot.hpp>
-#include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <openssl/evp.h>
 #include <openssl/rand.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <compare>
 #include <cstdint>
-#include <cstring>
-#include <exception>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <span>
-#include <string>
 #include <utility>
 #include <vector>
 
+#include "Detail/GatewaySession.hpp"
+#include "Detail/Target.hpp"
+
 namespace Prism::Shadowsocks2022
 {
-
-    auto Ss2022Gateway::Process(std::shared_ptr<Operation> Work) -> Net::awaitable<void>
+    namespace
     {
-        if (State_->Closed.load(std::memory_order_acquire))
+        /**
+         * @brief 只做分离头的 ECB 解密来提取已认证会话路由键。
+         * @details 路由匹配不需要完整载荷 AEAD：会话身份在随后的 Admit/完整 Parse
+         *          中重新校验，匹配失败路径只需一个廉价的反向证据。
+         */
+        [[nodiscard]] auto DecodeRouteKey(std::span<const std::uint8_t, 16> Key,
+            const detail::SeparateAesKey* CachedKey,
+            std::span<const std::uint8_t> Packet, std::array<std::uint8_t, SessionIdLen>& Session)
+            -> bool
         {
-            co_return;
-        }
-        const auto Value = State_->Value.load();
-        const auto& Packet = Work->Admission.Packet();
-        auto Decoded = Parse(Packet.Payload);
-        if (Decoded)
-        {
-            Decoded->Peer = Packet.Peer;
-        }
-        const auto Name = PeerKey(Packet);
-        if (!Decoded)
-        {
-            co_return;
-        }
-        auto GenerationUse = Work->Admission.TakeGenerationUseLease();
-        if (!Admit(Name, *Decoded, GenerationUse))
-        {
-            co_return;
-        }
-
-        Prism::Contract::DatagramExchangeRequest Request;
-        auto Target = Detail::ToNetworkTarget(Decoded->Target);
-        if (!Target)
-        {
-            co_return;
-        }
-        Request.Target = std::move(*Target);
-        Request.AccountId = Decoded->Credential.Binding()->AccountId();
-        Request.Timeout = Value->Input.Config.RelayTimeout;
-        Request.Payload.resize(Decoded->Payload.size());
-        std::memcpy(Request.Payload.data(), Decoded->Payload.data(), Decoded->Payload.size());
-        auto Response = co_await Value->Services.Egress->Exchange(std::move(Request));
-        if (State_->Closed.load() || Response.Failure.Failed())
-        {
-            co_return;
-        }
-
-        auto Found = State_->Peers.find(Name);
-        if (Found == State_->Peers.end() || Found->second.ClientSession != Decoded->Session)
-        {
-            co_return;
-        }
-        auto SourceType = AddressType::Ipv6;
-        if (Response.Source.address().is_v4())
-        {
-            SourceType = AddressType::Ipv4;
-        }
-        Address Source{SourceType,
-            Response.Source.address().to_string(), Response.Source.port()};
-        const auto Key = WireKey(Found->second.Credential);
-        std::vector<std::uint8_t> Wire;
-        if (!BuildUdpPacket(UdpBuildInput{Key, Found->second.NextPacket++, &Source,
-                std::span<const std::uint8_t>(
-                    reinterpret_cast<const std::uint8_t*>(Response.Payload.data()),
-                    Response.Payload.size()),
-                Found->second.ServerSession, 0, Found->second.ClientSession,
-                HeaderTypeServer}, Wire))
-        {
-            co_return;
-        }
-
-        const auto Downloaded = Response.Payload.size();
-        Prism::Contract::DatagramPacket Output{{}, Packet.Peer, Packet.Sequence};
-        Output.Payload.resize(Wire.size());
-        std::memcpy(Output.Payload.data(), Wire.data(), Wire.size());
-        const auto Sent = co_await Value->Services.Sender->Send(std::move(Output));
-        if (!Sent && Value->Services.Traffic)
-        {
-            try
+            if (Packet.size() < SeparateHdrLen)
+                return false;
+            if (CachedKey != nullptr && CachedKey->Valid)
             {
-                auto Generation = Prism::GenerationId{};
-                if (Value->Input.Generation)
+                const auto Cached = detail::CryptSeparateCached(*CachedKey,
+                    std::span<const std::uint8_t, SeparateHdrLen>(Packet.first(SeparateHdrLen)), false);
+                if (!Cached)
                 {
-                    Generation = Value->Input.Generation->Id();
+                    return false;
                 }
-                auto Observation = MakeTrafficObservation(Value->Services.Traffic,
-                    Generation, Decoded->Credential.Binding()->AccountId());
-                Observation.Transfer(Response.Uploaded,
-                    Prism::Foundation::TrafficObservation::Direction::Upload);
-                Observation.Transfer(Downloaded,
-                    Prism::Foundation::TrafficObservation::Direction::Download);
+                std::memcpy(Session.data(), Cached->data(), SessionIdLen);
+                return true;
             }
-            catch (...)
+            EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
+            if (!Ctx)
+                return false;
+            const auto InitOk =
+                EVP_DecryptInit_ex(Ctx, EVP_aes_128_ecb(), nullptr, Key.data(), nullptr) == 1;
+            if (InitOk && EVP_CIPHER_CTX_set_padding(Ctx, 0) != 1)
             {
+                EVP_CIPHER_CTX_free(Ctx);
+                return false;
             }
+            if (!InitOk)
+            {
+                EVP_CIPHER_CTX_free(Ctx);
+                return false;
+            }
+            std::array<std::uint8_t, SeparateHdrLen> Output{};
+            int PartLen = 0;
+            const auto UpdateOk = EVP_DecryptUpdate(Ctx, Output.data(), &PartLen, Packet.data(),
+                static_cast<int>(SeparateHdrLen)) == 1;
+            int FinalLen = 0;
+            const auto FinalOk = EVP_DecryptFinal_ex(Ctx, Output.data() + PartLen, &FinalLen) == 1;
+            EVP_CIPHER_CTX_free(Ctx);
+            if (!UpdateOk || !FinalOk || PartLen + FinalLen != static_cast<int>(SeparateHdrLen))
+                return false;
+            std::memcpy(Session.data(), Output.data(), SessionIdLen);
+            return true;
         }
-    }
+    } // namespace
 
-
-
-    [[nodiscard]] auto MakeTrafficObservation(
-        const std::shared_ptr<Prism::Foundation::TrafficSink>& Traffic, Prism::GenerationId Generation,
-        Prism::AccountId Account) -> Prism::Foundation::TrafficObservation
+    [[nodiscard]] auto MakeTrafficObservation(const std::shared_ptr<Prism::Foundation::TrafficSink>& Traffic,
+        Prism::GenerationId Generation, Prism::AccountId Account) -> Prism::Foundation::TrafficObservation
     {
         return {Traffic, Prism::Foundation::TrafficEvent{.Generation = Generation, .Account = Account}};
     }
@@ -130,11 +91,44 @@ namespace Prism::Shadowsocks2022
     Ss2022Gateway::Ss2022Gateway(std::shared_ptr<const Prepared> Value)
         : State_(std::make_shared<GatewayState>(std::move(Value)))
     {
+        const auto PreparedValue = State_->Value.load();
+        if (PreparedValue)
+        {
+            for (const auto& Record : PreparedValue->Credentials)
+            {
+                const auto Key = WireKey(Record);
+                const auto Duplicate = std::ranges::any_of(HeaderDecryptKeys_,
+                    [&Key](const auto& Entry) { return Entry.first == Key; });
+                if (!Duplicate)
+                {
+                    HeaderDecryptKeys_.emplace_back(Key, detail::MakeSeparateAesKey(Key, false));
+                }
+            }
+        }
     }
 
     Ss2022Gateway::~Ss2022Gateway()
     {
         State_->OwnerReleased();
+    }
+
+    [[nodiscard]] auto Ss2022Gateway::HeaderKeyFor(std::span<const std::uint8_t> Key) const
+        -> const detail::SeparateAesKey *
+    {
+        if (Key.size() != 16)
+        {
+            return nullptr;
+        }
+        std::array<std::uint8_t, 16> Lookup{};
+        std::memcpy(Lookup.data(), Key.data(), Lookup.size());
+        for (const auto& Entry : HeaderDecryptKeys_)
+        {
+            if (Entry.first == Lookup)
+            {
+                return &Entry.second;
+            }
+        }
+        return nullptr;
     }
 
     [[nodiscard]] auto Ss2022Gateway::Matches(Prism::Contract::DatagramView Packet) const -> bool
@@ -146,11 +140,10 @@ namespace Prism::Shadowsocks2022
         return Parse(Packet.Payload).has_value();
     }
 
-    [[nodiscard]] auto Ss2022Gateway::MatchesExistingAssociation(
-        Prism::Contract::DatagramView Packet) const -> bool
+    [[nodiscard]] auto Ss2022Gateway::MatchesExistingAssociation(Prism::Contract::DatagramView Packet) const
+        -> bool
     {
-        if (State_->Closed.load(std::memory_order_acquire) ||
-            State_->PeerRouteSnapshotUnavailable())
+        if (State_->Closed.load(std::memory_order_acquire) || State_->PeerRouteSnapshotUnavailable())
         {
             return false;
         }
@@ -158,34 +151,31 @@ namespace Prism::Shadowsocks2022
         {
             return false;
         }
-        const auto Prepared = State_->Value.load(std::memory_order_acquire);
         const auto Routes = State_->PeerRoutes.load(std::memory_order_acquire);
-        if (!Prepared || !Prepared->Input.Generation || !Routes || Routes->empty())
+        if (!Routes || Routes->empty())
         {
             return false;
         }
-        const auto Decoded = Parse(Packet.Payload);
-        if (!Decoded)
+        // 热路径廉价路由键：只解密 16 字节分离头提取会话身份，
+        // 完整载荷 AEAD/地址解析留给 strand 上的单次完整 Parse。
+        const auto Value = State_->Value.load();
+        if (!Value)
         {
             return false;
         }
-        const auto Binding = Decoded->Credential.Binding();
-        if (!Binding)
+        const auto Bytes = std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(Packet.Payload.data()), Packet.Payload.size());
+        for (const auto& Record : Value->Credentials)
         {
-            return false;
-        }
-        const auto Account = Binding->AccountId();
-        const auto Generation = Prepared->Input.Generation->Id();
-        const auto BindingIdentity = reinterpret_cast<std::uintptr_t>(Binding.get());
-        const auto MaterialIdentity = reinterpret_cast<std::uintptr_t>(
-            &Decoded->Credential.Material());
-        for (const auto& Route : *Routes)
-        {
-            if (Route.HasAccountLease && Route.HasGenerationUse &&
-                Route.Peer == Packet.Peer && Route.ClientSession == Decoded->Session &&
-                Route.Account == Account && Route.Generation == Generation &&
-                Route.CredentialBinding == BindingIdentity &&
-                Route.CredentialMaterial == MaterialIdentity)
+            const auto Key = WireKey(Record);
+            std::array<std::uint8_t, SessionIdLen> Session{};
+            if (!DecodeRouteKey(Key, HeaderKeyFor(Key), Bytes, Session))
+            {
+                continue;
+            }
+            // 路由只认已认证的会话身份。真正更新回程地址前，strand 上还要检查 packet ID。
+            const GatewayState::SessionKey RouteKey{&Record.Material(), Session};
+            if (std::ranges::binary_search(*Routes, RouteKey))
             {
                 return true;
             }
@@ -198,7 +188,8 @@ namespace Prism::Shadowsocks2022
         if (auto Storage = State_->Storage.lock(); Storage && Storage->IsSealed())
             return;
         auto Admission = State_->PreparePacketAdmission(std::move(Packet));
-        if (!Admission) return;
+        if (!Admission)
+            return;
         const auto Self = shared_from_this();
         try
         {
@@ -208,10 +199,7 @@ namespace Prism::Shadowsocks2022
                 return;
             }
             Net::post(State_->Strand,
-                [Self, Admission = std::move(*Admission)]() mutable
-                {
-                    Self->Start(std::move(Admission));
-                });
+                [Self, Admission = std::move(*Admission)]() mutable { Self->Start(std::move(Admission)); });
         }
         catch (...)
         {
@@ -235,27 +223,11 @@ namespace Prism::Shadowsocks2022
         {
             return true;
         }
-        const auto Prepared = State_->Value.load(std::memory_order_acquire);
         const auto Routes = State_->PeerRoutes.load(std::memory_order_acquire);
-        if (!Prepared || !Prepared->Input.Generation || !Routes)
-        {
-            return false;
-        }
-        const auto Generation = Prepared->Input.Generation->Id();
-        for (const auto& Route : *Routes)
-        {
-            if (Route.HasAccountLease && Route.HasGenerationUse && Route.Account &&
-                Route.Generation == Generation && Route.CredentialBinding != 0 &&
-                Route.CredentialMaterial != 0)
-            {
-                return true;
-            }
-        }
-        return false;
+        return Routes && !Routes->empty();
     }
 
-    auto Ss2022Gateway::Drain()
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto Ss2022Gateway::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         Close();
         if (State_->Context && !State_->Context->CanDispatch())
@@ -263,10 +235,14 @@ namespace Prism::Shadowsocks2022
             State_->DeferDispatch();
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        co_return co_await Net::co_spawn(State_->Strand, DrainOnStrand(shared_from_this()), Net::use_awaitable);
+        co_return co_await Net::co_spawn(State_->Strand, DrainOnStrand(shared_from_this()),
+            Net::use_awaitable);
     }
 
-    [[nodiscard]] auto Ss2022Gateway::Parse(std::span<const std::byte> Payload) const -> std::optional<Parsed>
+
+    [[nodiscard]] auto Ss2022Gateway::Parse(std::span<const std::byte> Payload,
+        Prism::Crypto::AeadContext *SessionAead,
+        std::vector<std::uint8_t> *DerivedSubkey) const -> std::optional<Parsed>
     {
         const auto Value = State_->Value.load();
         if (!Value)
@@ -281,180 +257,269 @@ namespace Prism::Shadowsocks2022
             std::uint8_t Type = HeaderTypeClient;
             const auto ErrorValue =
                 ParseUdpPacket(UdpParseInput{Key, Bytes, &Result.Target, &Result.Payload, &Result.Session,
-                    &Result.PacketId, nullptr, &Type, nullptr, 0, Value->Input.Config.TimeWindow});
+                    &Result.PacketId, nullptr, &Type, nullptr, 0, Value->Input.Config.TimeWindow,
+                    SessionAead, DerivedSubkey, HeaderKeyFor(Key)});
             if (ErrorValue == Prism::Error::None && Type == HeaderTypeClient)
                 return Result;
         }
         return {};
     }
 
-    [[nodiscard]] auto Ss2022Gateway::PeerKey(const Prism::Contract::DatagramPacket& Packet) -> std::string
+    [[nodiscard]] auto GatewayState::SessionKey::operator<=>(const SessionKey& Other) const noexcept
+        -> std::strong_ordering
     {
-        return Packet.Peer.address().to_string() + ":" + std::to_string(Packet.Peer.port());
+        const auto Credential = std::compare_three_way{}(Material, Other.Material);
+        return Credential != 0 ? Credential : Client <=> Other.Client;
     }
 
-    [[nodiscard]] auto Ss2022Gateway::AcceptId(PeerState& Peer, std::uint64_t Id) -> bool
+    [[nodiscard]] auto GatewayState::SessionHash::operator()(const SessionKey& Key) const noexcept -> std::size_t
     {
-        if (!Peer.ReplayBits)
+        const auto Material = std::hash<const void*>{}(Key.Material);
+        const auto Session = std::hash<std::uint64_t>{}(std::bit_cast<std::uint64_t>(Key.Client));
+        return Material ^ std::rotl(Session, 1);
+    }
+
+    namespace
+    {
+        template <typename Duration>
+        [[nodiscard]] auto DeadlineAfter(GatewayState::Clock::time_point Now, Duration Delay) noexcept
+            -> GatewayState::Clock::time_point
         {
-            Peer.Highest = Id;
-            Peer.ReplayBits = 1;
+            const auto Room = std::chrono::duration_cast<Duration>(GatewayState::Clock::time_point::max() - Now);
+            return Now + std::min(Delay, Room);
+        }
+
+        [[nodiscard]] auto ReplayLifetime(std::uint64_t Window) noexcept -> std::chrono::seconds
+        {
+            // 最远可接受的客户端时间戳可能比当前时刻多一个完整容忍窗口。
+            constexpr auto Limit = static_cast<std::uint64_t>(std::chrono::seconds::max().count() / 2 - 1);
+            return std::chrono::seconds(2 * std::min(Window, Limit) + 1);
+        }
+    }
+
+    auto GatewayState::TouchSession(Session& Peer, Clock::time_point Now, std::chrono::milliseconds Timeout)
+        -> void
+    {
+        Peer.IdleDeadline = DeadlineAfter(Now, Timeout);
+        ArmExpiry(Peer.IdleDeadline);
+    }
+
+    [[nodiscard]] auto Ss2022Gateway::AcceptId(GatewayState::ReplayWindow& Window, std::uint64_t Id) -> bool
+    {
+        if (!Window.Bits)
+        {
+            Window.Highest = Id;
+            Window.Bits = 1;
             return true;
         }
-        if (Id > Peer.Highest)
+        if (Id > Window.Highest)
         {
-            const auto Shift = Id - Peer.Highest;
-            if (Shift >= 64)
-            {
-                Peer.ReplayBits = 1;
-            }
-            else
-            {
-                Peer.ReplayBits = (Peer.ReplayBits << Shift) | 1;
-            }
-            Peer.Highest = Id;
+            const auto Shift = Id - Window.Highest;
+            Window.Bits = Shift >= 64 ? 1 : (Window.Bits << Shift) | 1;
+            Window.Highest = Id;
             return true;
         }
-        const auto Distance = Peer.Highest - Id;
-        if (Distance >= 64 || (Peer.ReplayBits & (1ULL << Distance)))
+        const auto Distance = Window.Highest - Id;
+        if (Distance >= 64 || (Window.Bits & (1ULL << Distance)))
+        {
             return false;
-        Peer.ReplayBits |= 1ULL << Distance;
+        }
+        Window.Bits |= 1ULL << Distance;
         return true;
     }
 
-    [[nodiscard]] auto Ss2022Gateway::Admit(const std::string& Name, const Parsed& Packet,
-        Prism::Foundation::GenerationUseLease &GenerationUse) -> bool
+    [[nodiscard]] auto Ss2022Gateway::OpenSession(
+        const Parsed& Packet, Prism::Foundation::GenerationUseLease GenerationUse)
+        -> std::shared_ptr<GatewayState::Session>
     {
-        bool AssociationChanged = Reap();
-        const auto Reject = [this, &AssociationChanged]() -> bool
+        if (!GenerationUse || !State_->Barrier.Enter())
         {
-            if (AssociationChanged)
-            {
-                (void)State_->PublishPeerRoutes();
-            }
-            return false;
-        };
-        auto Found = State_->Peers.find(Name);
-        if (Found != State_->Peers.end() && (Found->second.Credential.Binding() != Packet.Credential.Binding() ||
-            &Found->second.Credential.Material() != &Packet.Credential.Material()))
-        {
-            return Reject();
+            return {};
         }
-        if (Found == State_->Peers.end() || Found->second.ClientSession != Packet.Session)
+        Prism::Lifecycle::DrainReservation Activity(State_->Barrier);
+        const auto Value = State_->Value.load();
+        const auto Account = Packet.Credential.Binding()->AccountId();
+        auto Auth = Value->Services.Authentication.Authenticator->Authenticate(
+            Prism::AuthenticationRequest{.AccountId = Account,
+                .Credential = Packet.Credential.Material().Credential.View()});
+        if (!Auth || Auth->Binding() != Packet.Credential.Binding())
         {
-            if (!GenerationUse)
+            return {};
+        }
+        auto Peer = std::make_shared<GatewayState::Session>();
+        if (RAND_bytes(Peer->ServerId.data(), Peer->ServerId.size()) != 1 || Peer->ServerId == Packet.Session)
+        {
+            return {};
+        }
+        auto Link = Value->Services.Associations->Open(State_->Strand, {});
+        if (!Link)
+        {
+            MakeTrafficObservation(Value->Services.Traffic, Value->Input.Generation->Id(), Account)
+                .Complete(Link.error());
+            return {};
+        }
+        Peer->Credential = Packet.Credential;
+        Peer->ClientId = Packet.Session;
+        Peer->Lease = std::move(*Auth);
+        Peer->GenerationUse = std::move(GenerationUse);
+        Peer->Link = std::move(*Link);
+        Peer->Activity.emplace(std::move(Activity));
+        return Peer;
+    }
+
+    [[nodiscard]] auto Ss2022Gateway::Admit(
+        const Parsed& Packet, Prism::Foundation::GenerationUseLease GenerationUse)
+        -> std::shared_ptr<GatewayState::Session>
+    {
+        const auto Value = State_->Value.load();
+        const auto Now = GatewayState::Clock::now();
+        const GatewayState::SessionKey Key{&Packet.Credential.Material(), Packet.Session};
+        auto& Peers = State_->Peers;
+        auto Found = Peers.find(Key);
+        if (Found == Peers.end() && Peers.size() >= Value->Input.Config.MaxPeers)
+        {
+            State_->ReapExpired();
+            if (Peers.size() >= Value->Input.Config.MaxPeers)
             {
-                return Reject();
+                return {};
             }
-            if (Found == State_->Peers.end() &&
-                State_->Peers.size() >= State_->Value.load()->Input.Config.MaxPeers)
-            {
-                return Reject();
-            }
-            PeerState State;
-            State.Credential = Packet.Credential;
-            State.Peer = Packet.Peer;
-            State.ClientSession = Packet.Session;
-            if (RAND_bytes(State.ServerSession.data(), State.ServerSession.size()) != 1)
-            {
-                return Reject();
-            }
-            auto Auth = State_->Value.load()->Services.Authentication.Authenticator->Authenticate(
-                Prism::AuthenticationRequest{.AccountId = Packet.Credential.Binding()->AccountId(),
-                    .Credential = Packet.Credential.Material().Credential.View()});
-            if (!Auth || Auth->AccountId() != Packet.Credential.Binding()->AccountId())
-            {
-                return Reject();
-            }
-            State.Lease = std::move(*Auth);
-            State.GenerationUse = std::move(GenerationUse);
+            Found = Peers.find(Key);
+        }
+        if (Found != Peers.end() && !Found->second.Relay && Found->second.ReplayUntil <= Now)
+        {
+            Peers.erase(Found);
+            Found = Peers.end();
+        }
+        auto Replay = Found == Peers.end() ? GatewayState::ReplayWindow{} : Found->second.Replay;
+        if (!AcceptId(Replay, Packet.PacketId))
+        {
+            return {};
+        }
+        auto Peer = Found == Peers.end() ? nullptr : Found->second.Relay;
+        if (Peer && Peer->Stopping)
+        {
+            return {};
+        }
+        if (Peer && Peer->IdleDeadline <= Now)
+        {
             State_->BeginPeerRouteMutation();
-            try
-            {
-                if (Found != State_->Peers.end())
-                {
-                    State_->Peers.erase(Found);
-                }
-                Found = State_->Peers.emplace(Name, std::move(State)).first;
-            }
-            catch (...)
-            {
-                State_->BlockDispatch();
-                return false;
-            }
-            AssociationChanged = true;
+            State_->StopSession(Peer);
+            (void)State_->PublishPeerRoutes();
+            return {};
         }
-        Found->second.LastSeen = std::chrono::steady_clock::now();
-        const auto Accepted = AcceptId(Found->second, Packet.PacketId);
-        if (AssociationChanged && !State_->PublishPeerRoutes())
+        const bool Opened = !Peer;
+        if (Opened)
         {
-            return false;
+            Peer = OpenSession(Packet, std::move(GenerationUse));
+            if (!Peer)
+            {
+                return {};
+            }
+            if (Found == Peers.end())
+            {
+                Found = Peers.try_emplace(Key).first;
+            }
+            State_->BeginPeerRouteMutation();
+            Found->second.Relay = Peer;
         }
-        return Accepted;
+        Found->second.Replay = Replay;
+        Found->second.ReplayUntil = DeadlineAfter(Now, ReplayLifetime(Value->Input.Config.TimeWindow));
+        Peer->Client = Packet.Peer;
+        State_->TouchSession(*Peer, Now, Value->Input.Config.PeerIdleTimeout);
+        if (Opened && !State_->PublishPeerRoutes())
+        {
+            return {};
+        }
+        return Peer;
     }
 
     auto Ss2022Gateway::Start(GatewayState::PacketAdmission Admission) -> void
     {
         if (State_->Closed.load())
+        {
             return;
-        const auto Id = State_->NextOperation++;
+        }
         try
         {
-            auto Work = std::make_shared<Operation>(std::move(Admission));
-            State_->Active.emplace(Id, Work);
-            const auto Self = shared_from_this();
-            Net::co_spawn(State_->Strand, Self->Process(Work),
-                Net::bind_cancellation_slot(Work->Cancellation.slot(),
-                    [Self, Id, Work](std::exception_ptr) { Self->State_->Active.erase(Id); }));
+            const auto Value = State_->Value.load();
+            // 先用按凭据缓存的分离头 AES key 解密出会话身份，再按会话复用 AEAD 开包：
+            // 每个稳态包只付出 1 块 AES-ECB（无 key schedule）+ 1 次显式 nonce AEAD open；
+            // 首次/未知会话走逐包派生路径，subkey 回写后在会话上建立缓存。
+            const auto Bytes = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(Admission.Packet().Payload.data()),
+                Admission.Packet().Payload.size());
+            Prism::Crypto::AeadContext *SessionAead = nullptr;
+            if (Value && Bytes.size() >= SeparateHdrLen)
+            {
+                for (const auto& Record : Value->Credentials)
+                {
+                    const auto Key = WireKey(Record);
+                    detail::UdpParseState HeaderState;
+                    if (detail::DecodeSeparateHeaderCached(Key, HeaderKeyFor(Key), Bytes, HeaderState)
+                        != Prism::Error::None)
+                    {
+                        continue;
+                    }
+                    const GatewayState::SessionKey RouteKey{&Record.Material(), HeaderState.SessionId};
+                    const auto Found = State_->Peers.find(RouteKey);
+                    if (Found != State_->Peers.end() && Found->second.Relay
+                        && Found->second.Relay->InboundAead)
+                    {
+                        SessionAead = &*Found->second.Relay->InboundAead;
+                    }
+                    break;
+                }
+            }
+            std::vector<std::uint8_t> DerivedSubkey;
+            auto Decoded = Parse(Admission.Packet().Payload, SessionAead,
+                SessionAead == nullptr ? &DerivedSubkey : nullptr);
+            if (!Decoded)
+            {
+                return;
+            }
+            Decoded->Peer = Admission.Packet().Peer;
+            auto Target = Detail::ToNetworkTarget(Decoded->Target);
+            if (!Target)
+            {
+                return;
+            }
+            const auto Peer = Admit(*Decoded, Admission.TakeGenerationUseLease());
+            if (!Peer)
+            {
+                return;
+            }
+            if (!Peer->InboundAead && !DerivedSubkey.empty())
+            {
+                try
+                {
+                    Peer->InboundSubkey = std::move(DerivedSubkey);
+                    Peer->InboundAead.emplace(Prism::Crypto::AeadCipher::Aes128Gcm,
+                        std::span<const std::uint8_t>(Peer->InboundSubkey));
+                }
+                catch (...)
+                {
+                    Peer->InboundSubkey.clear();
+                    Peer->InboundAead.reset();
+                }
+            }
+            State_->Enqueue(Peer, GatewayState::RelayRequest{
+                std::move(Admission.Reservation_), std::move(*Target), std::move(Decoded->Payload),
+                DeadlineAfter(GatewayState::Clock::now(), Value->Input.Config.RelayTimeout)});
         }
         catch (...)
         {
-            State_->Active.erase(Id);
-            State_->Barrier.Block();
+            State_->BlockDispatch();
+            State_->Close();
         }
-    }
-
-    [[nodiscard]] auto Ss2022Gateway::Reap() -> bool
-    {
-        const auto Now = std::chrono::steady_clock::now();
-        bool AssociationChanged = false;
-        for (auto It = State_->Peers.begin(); It != State_->Peers.end();)
-        {
-            if (Now - It->second.LastSeen > State_->Value.load()->Input.Config.PeerIdleTimeout)
-            {
-                if (!AssociationChanged)
-                {
-                    State_->BeginPeerRouteMutation();
-                }
-                It = State_->Peers.erase(It);
-                AssociationChanged = true;
-            }
-            else
-            {
-                ++It;
-            }
-        }
-        return AssociationChanged;
     }
 
     auto Ss2022Gateway::DrainOnStrand(std::shared_ptr<Ss2022Gateway> Self)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Drained = co_await Self->State_->Barrier.Drain();
-        if (!Drained) co_return std::unexpected(Drained.error());
-        if (const auto Value = Self->State_->Value.load())
-        {
-            auto Generation = Prism::GenerationId{};
-            if (Value->Input.Generation)
-            {
-                Generation = Value->Input.Generation->Id();
-            }
-            MakeTrafficObservation(Value->Services.Traffic,
-                Generation,
-                Prism::AccountId{})
-                .Complete();
-        }
-        Self->State_->Value.store({});
+        if (!Drained)
+            co_return std::unexpected(Drained.error());
+        Self->State_->ReleasePrepared();
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
@@ -462,11 +527,11 @@ namespace Prism::Shadowsocks2022
         : Context(Prism::Executor::ContextOwner::Find(PreparedValue->Services.Executor)),
           Storage(Prism::Executor::ContextOwner::Storage(PreparedValue->Services.Executor)),
           Value(std::move(PreparedValue)), Strand(Net::make_strand(Value.load()->Services.Executor)),
-          Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(Strand)), Barrier(Reclaimer)
+          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(Strand)), Barrier(Reclaimer)
     {
     }
 
-    GatewayState::PacketBudget::PacketBudget(PacketBudget &&Other) noexcept
+    GatewayState::PacketBudget::PacketBudget(PacketBudget&& Other) noexcept
         : Pending_(std::exchange(Other.Pending_, nullptr))
     {
     }
@@ -486,35 +551,29 @@ namespace Prism::Shadowsocks2022
         Pending_ = nullptr;
     }
 
-    GatewayState::PacketBudget::PacketBudget(std::atomic<std::size_t> *Pending)
-        : Pending_(Pending)
+    GatewayState::PacketBudget::PacketBudget(std::atomic<std::size_t>* Pending) : Pending_(Pending)
     {
     }
 
-    GatewayState::PacketReservation::PacketReservation(
-        PacketReservation &&Other) noexcept
+    GatewayState::PacketReservation::PacketReservation(PacketReservation&& Other) noexcept
         : Owner_(std::move(Other.Owner_)), Activity_(std::move(Other.Activity_)),
-          Budget_(std::move(Other.Budget_)),
-          Completed_(std::exchange(Other.Completed_, true))
+          Budget_(std::move(Other.Budget_)), Completed_(std::exchange(Other.Completed_, true))
     {
     }
 
-    GatewayState::PacketReservation::PacketReservation(
-        std::shared_ptr<GatewayState> Owner,
-        Prism::Lifecycle::DrainReservation Activity,
-        PacketBudget Budget)
-        : Owner_(std::move(Owner)), Activity_(std::move(Activity)),
-          Budget_(std::move(Budget)), Completed_(false)
+    GatewayState::PacketReservation::PacketReservation(std::shared_ptr<GatewayState> Owner,
+        Prism::Lifecycle::DrainReservation Activity, PacketBudget Budget)
+        : Owner_(std::move(Owner)), Activity_(std::move(Activity)), Budget_(std::move(Budget)),
+          Completed_(false)
     {
     }
 
-    GatewayState::PacketAdmission::PacketAdmission(PacketAdmission &&Other) noexcept
+    GatewayState::PacketAdmission::PacketAdmission(PacketAdmission&& Other) noexcept
         : Reservation_(std::move(Other.Reservation_)), Packet_(std::move(Other.Packet_))
     {
     }
 
-    GatewayState::PacketAdmission::PacketAdmission(
-        Prism::Contract::DatagramPacket Packet,
+    GatewayState::PacketAdmission::PacketAdmission(Prism::Contract::DatagramPacket Packet,
         PacketReservation Reservation)
         : Reservation_(std::move(Reservation)), Packet_(std::move(Packet))
     {
@@ -580,17 +639,19 @@ namespace Prism::Shadowsocks2022
         return DispatchFailed_.load();
     }
 
-    [[nodiscard]] auto GatewayState::PreparePacketAdmission(
-        Prism::Contract::DatagramPacket Packet) -> std::optional<PacketAdmission>
+    [[nodiscard]] auto GatewayState::PreparePacketAdmission(Prism::Contract::DatagramPacket Packet)
+        -> std::optional<PacketAdmission>
     {
         const auto Owner = weak_from_this().lock();
-        if (!Owner) return std::nullopt;
+        if (!Owner)
+            return std::nullopt;
         auto Budget = ReservePacket();
-        if (!Budget) return std::nullopt;
-        if (!Barrier.Enter()) return std::nullopt;
+        if (!Budget)
+            return std::nullopt;
+        if (!Barrier.Enter())
+            return std::nullopt;
         Prism::Lifecycle::DrainReservation Activity(Barrier);
-        auto Reservation = PacketReservation(
-            Owner, std::move(Activity), std::move(*Budget));
+        auto Reservation = PacketReservation(Owner, std::move(Activity), std::move(*Budget));
         return PacketAdmission(std::move(Packet), std::move(Reservation));
     }
 
@@ -599,8 +660,7 @@ namespace Prism::Shadowsocks2022
         auto Active = PendingPackets.load(std::memory_order_acquire);
         while (Active < MaxPendingPackets)
         {
-            if (PendingPackets.compare_exchange_weak(
-                    Active, Active + 1U, std::memory_order_acq_rel,
+            if (PendingPackets.compare_exchange_weak(Active, Active + 1U, std::memory_order_acq_rel,
                     std::memory_order_acquire))
             {
                 return PacketBudget(&PendingPackets);
@@ -611,56 +671,25 @@ namespace Prism::Shadowsocks2022
 
     auto GatewayState::PublishPeerRoutes() noexcept -> bool
     {
-        if (Peers.empty())
-        {
-            PeerRoutes.store({}, std::memory_order_release);
-            PeerRouteSnapshotUnavailable_.store(false, std::memory_order_release);
-            return true;
-        }
         try
         {
-            const auto Prepared = Value.load(std::memory_order_acquire);
-            if (!Prepared || !Prepared->Input.Generation)
+            auto Routes = std::make_shared<PeerRouteTable>();
+            for (const auto& [Key, Entry] : Peers)
+            {
+                if (Entry.Relay && !Entry.Relay->Stopping)
+                {
+                    Routes->push_back(Key);
+                }
+            }
+            if (Routes->empty())
             {
                 PeerRoutes.store({}, std::memory_order_release);
-                PeerRouteSnapshotUnavailable_.store(true, std::memory_order_release);
-                BlockDispatch();
-                return false;
             }
-            const auto Generation = Prepared->Input.Generation->Id();
-            auto Routes = std::make_shared<PeerRouteTable>();
-            Routes->reserve(Peers.size());
-            for (const auto& Entry : Peers)
+            else
             {
-                const auto& Peer = Entry.second;
-                const auto Binding = Peer.Credential.Binding();
-                const auto AccountBinding = Peer.Lease.Binding();
-                if (!Peer.Credential || !Binding || !AccountBinding || AccountBinding != Binding)
-                {
-                    continue;
-                }
-                const auto Account = Peer.Lease.AccountId();
-                const auto HasAccountLease = static_cast<bool>(Peer.Lease);
-                const auto HasGenerationUse = static_cast<bool>(Peer.GenerationUse);
-                const auto BindingIdentity = reinterpret_cast<std::uintptr_t>(Binding.get());
-                const auto MaterialIdentity = reinterpret_cast<std::uintptr_t>(
-                    &Peer.Credential.Material());
-                if (!Account || !Generation || !HasAccountLease || !HasGenerationUse ||
-                    Binding->AccountId() != Account || BindingIdentity == 0 || MaterialIdentity == 0)
-                {
-                    continue;
-                }
-                Routes->push_back(PeerRoute{
-                    .Peer = Peer.Peer,
-                    .CredentialBinding = BindingIdentity,
-                    .CredentialMaterial = MaterialIdentity,
-                    .Account = Account,
-                    .Generation = Generation,
-                    .ClientSession = Peer.ClientSession,
-                    .HasAccountLease = HasAccountLease,
-                    .HasGenerationUse = HasGenerationUse});
+                std::ranges::sort(*Routes);
+                PeerRoutes.store(std::move(Routes), std::memory_order_release);
             }
-            PeerRoutes.store(std::move(Routes), std::memory_order_release);
             PeerRouteSnapshotUnavailable_.store(false, std::memory_order_release);
             return true;
         }
@@ -700,21 +729,25 @@ namespace Prism::Shadowsocks2022
 
     auto GatewayState::CloseOnStrand() noexcept -> void
     {
-        auto Closing = std::move(Active);
-        Active.clear();
-        for (const auto& [Id, Work] : Closing)
+        BeginPeerRouteMutation();
+        try
         {
-            try
+            if (Expiry_)
             {
-                Work->Cancellation.emit(Net::cancellation_type::all);
-            }
-            catch (...)
-            {
-                Barrier.Block();
+                (void)Expiry_->cancel();
             }
         }
-        BeginPeerRouteMutation();
-        Peers.clear();
+        catch (...)
+        {
+            BlockDispatch();
+        }
+        for (const auto& Entry : Peers)
+        {
+            if (const auto Peer = Entry.second.Relay)
+            {
+                StopSession(Peer);
+            }
+        }
         PeerRoutes.store({}, std::memory_order_release);
         PeerRouteSnapshotUnavailable_.store(false, std::memory_order_release);
         Finalized_.store(true);
@@ -727,6 +760,9 @@ namespace Prism::Shadowsocks2022
         if (!Finalized_.load() || Barrier.Active() != 0 || Barrier.IsBlocked())
             return;
         Value.store({});
+        Peers.clear();
+        Scratch_.reset();
+        Expiry_.reset();
         ResourcesReleased_.store(true);
     }
 
@@ -751,9 +787,15 @@ namespace Prism::Shadowsocks2022
         BlockDispatch();
     }
 
-    auto GatewayState::PreparedRelease::operator()() const noexcept -> void { Owner->ReleasePrepared(); }
+    auto GatewayState::PreparedRelease::operator()() const noexcept -> void
+    {
+        Owner->ReleasePrepared();
+    }
 
-    auto GatewayState::PreparedRelease::OnQuarantine() const noexcept -> void { Owner->BlockDispatch(); }
+    auto GatewayState::PreparedRelease::OnQuarantine() const noexcept -> void
+    {
+        Owner->BlockDispatch();
+    }
 
     GatewayState::PacketReservation::~PacketReservation() noexcept
     {
@@ -762,7 +804,8 @@ namespace Prism::Shadowsocks2022
 
     auto GatewayState::PacketReservation::Complete() noexcept -> void
     {
-        if (Completed_) return;
+        if (Completed_)
+            return;
         Completed_ = true;
         if (!Owner_)
         {

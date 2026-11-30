@@ -6,16 +6,19 @@
 #pragma once
 
 #include <Prism/Boundary/Datagram/Classifier.hpp>
-#include <Prism/Boundary/Quic/QuicAdmissionBudget.hpp>
 #include <Prism/Boundary/Quic/Connection/Types.hpp>
+#include <Prism/Boundary/Quic/QuicAdmissionBudget.hpp>
 #include <Prism/Contract/Ingress/QuicConnection.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 
 #include <boost/asio/ip/udp.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace Prism::Boundary
@@ -23,24 +26,41 @@ namespace Prism::Boundary
     namespace Net = boost::asio;
     using Udp = Net::ip::udp;
 
+    /** @brief 单 owner peer 迁移的同步结果。 */
+    enum class QuicPeerMigrationDisposition : std::uint8_t
+    {
+        Migrated,
+        NotHandled,
+        Conflict,
+        Failed,
+    };
+
     /**
      * @brief Boundary 持有 QUIC CID/peer 表并转交正式连接租约。
      * @details CID 表操作在 listener executor 串行执行。StopAdmission 可跨线程调用，
      *          只原子封止新接入；Drain/Close 需在包处理和 owner 回调静止后执行。
      */
-    class QuicConnectionRegistry final
-        : public std::enable_shared_from_this<QuicConnectionRegistry>
+    class QuicConnectionRegistry final : public std::enable_shared_from_this<QuicConnectionRegistry>
     {
     public:
         /** @brief 二进制连接标识。 */
         using Cid = Prism::Boundary::QuicConnectionId;
+        /** @brief 可注入的 server initial CID 来源；为空时使用密码学随机源。 */
+        using ServerConnectionIdSource =
+            std::function<std::optional<Prism::Contract::QuicServerConnectionId>()>;
 
         /** @brief listener 级关闭预算与进程事件观察；factory/代次身份随每包 snapshot 选择。 */
         struct Options final
         {
             QuicConnectionRegistryEventHandler OnEvent;
-            /** @brief 必填；必须与 packet gateway 共享同一个活动 QUIC owner 预算。 */
+            /** @brief 必填；与 Boundary QUIC lifecycle 共享同一个活动 owner 预算。 */
             std::shared_ptr<QuicAdmissionBudget> AdmissionBudget;
+            /** @brief listener executor 独占的短头 CID 分类器；为空时保持无 classifier 的单元测试语义。 */
+            std::shared_ptr<DatagramClassifier> Classifier;
+            /** @brief 测试与故障注入入口；返回空值表示随机源失败。 */
+            ServerConnectionIdSource ServerConnectionIdGenerator;
+            /** @brief NAT 迁移索引发布前的冷路径故障注入；参数为本次插入序号，不得重入或修改本注册表。 */
+            std::function<void(std::size_t)> BeforePeerMigrationIndexInsert;
         };
 
         /** @brief 将一个 CID alias 绑定到现有协议租约和 peer。 */
@@ -75,10 +95,27 @@ namespace Prism::Boundary
          * @return 接受返回 Accepted；满额返回 CapacityExceeded；其他未接入返回 NotHandled。
          * @note 仅未知 CID 分支从 Ingress 单次预约并调用其 factory。
          */
-        [[nodiscard]] auto Handle(
-            const BoundaryPacket& Packet,
+        [[nodiscard]] auto Handle(const BoundaryPacketView& Packet,
             const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Ingress)
             -> QuicAdmissionDisposition;
+
+        /**
+         * @brief 将数据包路由到 exact CID 或 peer 唯一的既有活动连接。
+         * @param Packet 完整包视图；方法同步完成 owner 查找与 ReceivePacket 调用。
+         * @return 已投递或 owner 拒收时返回对应结果；未命中既有 owner 时返回 NotHandled。
+         * @note 本方法不读取 packet selection，不执行 unknown admission，也不会调用 factory。
+         */
+        [[nodiscard]] auto TryHandleKnown(const BoundaryPacketView& Packet) -> QuicAdmissionDisposition;
+
+        /**
+         * @brief 原子迁移一个 lease 的全部 CID alias 到新 peer。
+         * @details 调用者必须在该 Registry 所属 listener executor 串行调用。Native callback
+         *          来自其他 executor 时，必须先 post 到该 executor；本方法不获取热路径锁。
+         *          先验证旧 peer 唯一 owner 和新 peer 无冲突，再发布全部新 PeerIndex；
+         *          索引发布成功后才更新 alias 并删除旧索引。
+         */
+        [[nodiscard]] auto MigratePeer(const Prism::Contract::QuicConnectionLease& Lease,
+            const Udp::endpoint& OldPeer, const Udp::endpoint& NewPeer) -> QuicPeerMigrationDisposition;
 
         /**
          * @brief 移除一个 CID alias；最后 alias 移除时请求协议连接关闭。
@@ -90,6 +127,9 @@ namespace Prism::Boundary
 
         /** @brief 接受真实 OnClosed 回执并释放唯一 owner 与所有 CID alias。 */
         [[nodiscard]] auto OnOwnerClosed(std::span<const std::byte> ConnectionId) -> bool;
+
+        /** @brief 以稳定 lease identity 接受真实 OnClosed 回执，CID 重用时仍指向原 owner。 */
+        [[nodiscard]] auto OnOwnerClosed(const Prism::Contract::QuicConnectionLease& Lease) -> bool;
 
         /** @brief 跨线程封止新 admission；不访问 CID 表或请求连接关闭。 */
         auto StopAdmission() noexcept -> void;
@@ -119,4 +159,4 @@ namespace Prism::Boundary
         struct State;
         std::unique_ptr<State> State_;
     };
-}
+} // namespace Prism::Boundary

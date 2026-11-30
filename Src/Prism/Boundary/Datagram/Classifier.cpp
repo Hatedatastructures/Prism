@@ -10,8 +10,7 @@
 
 namespace Prism::Boundary
 {
-    auto DatagramClassifier::Classify(std::span<const std::byte> Payload) const
-        -> DatagramClassification
+    auto DatagramClassifier::Classify(std::span<const std::byte> Payload) const -> DatagramClassification
     {
         if (Payload.empty())
         {
@@ -27,24 +26,47 @@ namespace Prism::Boundary
         return ClassifyShortHeader(Payload);
     }
 
-    auto DatagramClassifier::RegisterQuicCid(std::span<const std::byte> ConnectionId) -> bool
+    auto DatagramClassifier::TryRegisterQuicCid(std::span<const std::byte> ConnectionId)
+        -> QuicCidRegistration
     {
         if (ConnectionId.empty() || ConnectionId.size() > MaxConnectionIdLength)
         {
-            return false;
+            return QuicCidRegistration::Invalid;
         }
-        CidKey Key;
-        Key.Bytes.assign(ConnectionId.begin(), ConnectionId.end());
-        return RegisteredCids_.insert(std::move(Key)).second;
+        QuicConnectionId Key;
+        if (!Key.assign(ConnectionId))
+        {
+            return QuicCidRegistration::Invalid;
+        }
+        const auto [It, Inserted] = RegisteredCids_.insert(Key);
+        (void)It;
+        if (Inserted)
+        {
+            RegisteredLengths_ |= static_cast<std::uint32_t>(1U << Key.size());
+        }
+        return Inserted ? QuicCidRegistration::Inserted : QuicCidRegistration::AlreadyRegistered;
+    }
+
+    auto DatagramClassifier::RegisterQuicCid(std::span<const std::byte> ConnectionId) -> bool
+    {
+        return TryRegisterQuicCid(ConnectionId) == QuicCidRegistration::Inserted;
     }
 
     auto DatagramClassifier::RemoveQuicCid(std::span<const std::byte> ConnectionId) -> void
     {
         if (!ConnectionId.empty())
         {
-            CidKey Key;
-            Key.Bytes.assign(ConnectionId.begin(), ConnectionId.end());
+            QuicConnectionId Key;
+            if (!Key.assign(ConnectionId))
+            {
+                return;
+            }
             RegisteredCids_.erase(Key);
+            RegisteredLengths_ = 0;
+            for (const auto& Registered : RegisteredCids_)
+            {
+                RegisteredLengths_ |= static_cast<std::uint32_t>(1U << Registered.size());
+            }
         }
     }
 
@@ -53,31 +75,25 @@ namespace Prism::Boundary
         return RegisteredCids_.size();
     }
 
-    auto DatagramClassifier::CidKey::operator==(const CidKey& Other) const noexcept -> bool
-    {
-        return Bytes == Other.Bytes;
-    }
-
-    auto DatagramClassifier::CidHash::operator()(const CidKey& Key) const noexcept -> std::size_t
+    auto DatagramClassifier::CidHash::operator()(const QuicConnectionId& Key) const noexcept -> std::size_t
     {
         constexpr std::uint64_t Offset = 14695981039346656037ULL;
         constexpr std::uint64_t Prime = 1099511628211ULL;
         std::uint64_t Hash = Offset;
-        for (const auto Byte : Key.Bytes)
+        for (const auto Byte : Key)
         {
             Hash ^= std::to_integer<std::uint8_t>(Byte);
             Hash *= Prime;
         }
-        Hash ^= static_cast<std::uint64_t>(Key.Bytes.size());
+        Hash ^= static_cast<std::uint64_t>(Key.size());
         return static_cast<std::size_t>(Hash);
     }
 
-    auto DatagramClassifier::MakeOrdinary(const QuicHeaderError Error) noexcept
-        -> DatagramClassification
+    auto DatagramClassifier::MakeOrdinary(const QuicHeaderError Error) noexcept -> DatagramClassification
     {
         return DatagramClassification{DatagramKind::Ordinary, 0,
-            Error == QuicHeaderError::None ? DatagramRoute::Ordinary : DatagramRoute::Malformed,
-            Error, 0, {}};
+            Error == QuicHeaderError::None ? DatagramRoute::Ordinary : DatagramRoute::Malformed, Error, 0,
+            {}};
     }
 
     auto DatagramClassifier::ClassifyLongHeader(std::span<const std::byte> Payload) const
@@ -122,8 +138,8 @@ namespace Prism::Boundary
         return Result;
     }
 
-    auto DatagramClassifier::ParseLongHeader(std::span<const std::byte> Payload,
-        LongHeader& Header) noexcept -> QuicHeaderError
+    auto DatagramClassifier::ParseLongHeader(std::span<const std::byte> Payload, LongHeader& Header) noexcept
+        -> QuicHeaderError
     {
         if (Payload.size() < 6U)
         {
@@ -136,9 +152,9 @@ namespace Prism::Boundary
             return QuicHeaderError::FixedBit;
         }
         const auto Version = (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[1])) << 24U) |
-                             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[2])) << 16U) |
-                             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[3])) << 8U) |
-                             static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[4]));
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[2])) << 16U) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[3])) << 8U) |
+            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[4]));
         if (Version != 1U)
         {
             return QuicHeaderError::UnsupportedVersion;
@@ -173,8 +189,7 @@ namespace Prism::Boundary
         return QuicHeaderError::None;
     }
 
-    auto DatagramClassifier::HashPrefix(std::span<const std::byte> Payload) noexcept
-        -> std::uint64_t
+    auto DatagramClassifier::HashPrefix(std::span<const std::byte> Payload) noexcept -> std::uint64_t
     {
         constexpr std::uint64_t Offset = 14695981039346656037ULL;
         constexpr std::uint64_t Prime = 1099511628211ULL;
@@ -188,43 +203,45 @@ namespace Prism::Boundary
         return Hash == 0U ? 1U : Hash;
     }
 
-    auto DatagramClassifier::IsRegistered(std::span<const std::byte> ConnectionId) const
-        -> bool
+    auto DatagramClassifier::IsRegistered(std::span<const std::byte> ConnectionId) const -> bool
     {
-        CidKey Key;
-        Key.Bytes.assign(ConnectionId.begin(), ConnectionId.end());
+        QuicConnectionId Key;
+        if (!Key.assign(ConnectionId))
+        {
+            return false;
+        }
         return RegisteredCids_.contains(Key);
     }
 
     auto DatagramClassifier::FindExactShortCid(std::span<const std::byte> Payload) const noexcept
         -> std::span<const std::byte>
     {
-        std::span<const std::byte> Match;
-        for (const auto& Registered : RegisteredCids_)
+        for (std::size_t Length = QuicConnectionId::Capacity; Length > 0; --Length)
         {
-            const auto Length = Registered.Bytes.size();
-            if (Length <= Match.size() || Payload.size() < 1U + Length)
+            if ((RegisteredLengths_ & (1U << Length)) == 0U || Payload.size() < 1U + Length)
             {
                 continue;
             }
             const auto Candidate = Payload.subspan(1U, Length);
-            if (std::equal(Registered.Bytes.begin(), Registered.Bytes.end(), Candidate.begin()))
+            QuicConnectionId Key;
+            (void)Key.assign(Candidate);
+            if (RegisteredCids_.contains(Key))
             {
-                Match = Candidate;
+                return Candidate;
             }
         }
-        return Match;
+        return {};
     }
 
-    auto DatagramClassifier::MakeQuic(const std::uint32_t Version,
-        std::span<const std::byte> ConnectionId, const bool Registered) -> DatagramClassification
+    auto DatagramClassifier::MakeQuic(const std::uint32_t Version, std::span<const std::byte> ConnectionId,
+        const bool Registered) -> DatagramClassification
     {
         DatagramClassification Result;
         Result.Kind = DatagramKind::Quic;
         Result.Route = Registered ? DatagramRoute::RegisteredCid : DatagramRoute::UnknownCid;
         Result.Version = Version;
-        Result.ConnectionIdBytes.assign(ConnectionId.begin(), ConnectionId.end());
+        (void)Result.ConnectionIdBytes.assign(ConnectionId);
         Result.ConnectionId = ConnectionId.empty() ? 0U : HashPrefix(ConnectionId);
         return Result;
     }
-}
+} // namespace Prism::Boundary

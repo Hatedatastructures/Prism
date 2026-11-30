@@ -146,6 +146,8 @@ namespace
         else
         {
             Wire.push_back(std::byte{0xA5});
+            Wire.push_back(std::byte{0x5A});
+            Wire.push_back(std::byte{0xC3});
         }
         const auto InputBytes = Wire.size();
         const auto ExpectedHandshakeReads = 1U;
@@ -172,9 +174,11 @@ namespace
         if (CompleteRequest)
         {
             const auto Data = co_await Connection->ReadSome(Buffer);
-            EXPECT_EQ(Data.Bytes, 1U);
+            EXPECT_EQ(Data.Bytes, 3U);
             EXPECT_FALSE(Data.Failure.Failed());
             EXPECT_EQ(Buffer[0], std::byte{0xA5});
+            EXPECT_EQ(Buffer[1], std::byte{0x5A});
+            EXPECT_EQ(Buffer[2], std::byte{0xC3});
             EXPECT_EQ(Raw->ReadsDone(), Reads);
         }
         const auto Read = co_await Connection->ReadSome(Buffer);

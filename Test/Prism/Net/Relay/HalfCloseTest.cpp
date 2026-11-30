@@ -24,12 +24,12 @@
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace
 {
-
     namespace Net = boost::asio;
 
     constexpr std::size_t RelayBufferSize{4096U};
@@ -458,12 +458,14 @@ namespace
             co_await Target->Activity()->Drain());
     }
 
-    auto RunCoro(Net::io_context &Io, auto Coro) -> void
+    auto RunCoro(Net::io_context &Io, auto Coro, const bool MultipleThreads = false) -> void
     {
+        const Net::any_io_executor Executor = MultipleThreads
+            ? Net::any_io_executor(Net::make_strand(Io)) : Net::any_io_executor(Io.get_executor());
         std::exception_ptr Failure;
         bool Completed = false;
         bool TimedOut = false;
-        Net::steady_timer Deadline(Io);
+        Net::steady_timer Deadline(Executor);
         Deadline.expires_after(ScenarioTimeout);
         Deadline.async_wait([&](const boost::system::error_code &Error)
         {
@@ -473,13 +475,19 @@ namespace
                 Io.stop();
             }
         });
-        Net::co_spawn(Io, std::move(Coro), [&](std::exception_ptr Error)
+        Net::co_spawn(Executor, std::move(Coro), [&](std::exception_ptr Error)
         {
             Failure = std::move(Error);
             Completed = true;
             (void)Deadline.cancel();
         });
-        Io.run();
+        if (MultipleThreads)
+        {
+            std::jthread First([&Io] { Io.run(); });
+            std::jthread Second([&Io] { Io.run(); });
+            Io.run();
+        }
+        else Io.run();
         if (TimedOut)
         {
             throw std::runtime_error("StreamRelay scenario timed out");
@@ -628,6 +636,24 @@ TEST(TunnelHalfClose, TwoBlockAllocationFailureReturnsFirstLease)
     EXPECT_EQ(Run.Bytes->AvailableBlocks(), 1U);
 }
 
+TEST(TunnelHalfClose, SingleFullReadKeepsInitialBufferAndReturnsItsLease)
+{
+    Net::io_context Io;
+    ScriptedRelayOutcome Outcome;
+    const auto Payload = MakePayload(4U * 1024U + 1U, std::byte{0x27});
+    RunCoro(Io, RunScriptedRelayScenario(ScriptedRelayRequest{
+        Io, Payload, {Prism::Fault::Code::Eof}, &Outcome,
+        16U * 1024U, 64U * 1024U, 1U}));
+    ASSERT_EQ(Outcome.SourceReadCapacities.size(), 2U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[0], 4U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[1], 4U * 1024U);
+    EXPECT_EQ(Outcome.TargetBytes, Payload);
+    EXPECT_FALSE(Outcome.Relay.Failure.Failed());
+    EXPECT_EQ(Outcome.PoolUsedAfter, 0U);
+    EXPECT_TRUE(Outcome.SourceDrained);
+    EXPECT_TRUE(Outcome.TargetDrained);
+}
+
 TEST(TunnelHalfClose, SustainedReadsGrowBufferAndReturnItsLease)
 {
     Net::io_context Io;
@@ -637,10 +663,12 @@ TEST(TunnelHalfClose, SustainedReadsGrowBufferAndReturnItsLease)
         Io, Payload, {Prism::Fault::Code::Eof}, &Outcome,
         16U * 1024U, 64U * 1024U, 1U}));
 
-    ASSERT_GE(Outcome.SourceReadCapacities.size(), 3U);
+    ASSERT_GE(Outcome.SourceReadCapacities.size(), 5U);
     EXPECT_EQ(Outcome.SourceReadCapacities[0], 4U * 1024U);
-    EXPECT_EQ(Outcome.SourceReadCapacities[1], 8U * 1024U);
-    EXPECT_EQ(Outcome.SourceReadCapacities[2], 16U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[1], 4U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[2], 8U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[3], 8U * 1024U);
+    EXPECT_EQ(Outcome.SourceReadCapacities[4], 16U * 1024U);
     EXPECT_EQ(Outcome.TargetBytes, Payload);
     EXPECT_FALSE(Outcome.Relay.Failure.Failed());
     EXPECT_EQ(Outcome.PoolUsedAfter, 0U);
@@ -690,6 +718,29 @@ TEST(TunnelHalfClose, LargeRequestSmallResponse)
     EXPECT_EQ(Result.Relay.Total[1], Scenario.ResponseSize);
     EXPECT_EQ(Result.Exchange.Request, MakePayload(Scenario.RequestSize, Scenario.RequestValue));
     EXPECT_EQ(Result.Exchange.Response, MakePayload(Scenario.ResponseSize, Scenario.ResponseValue));
+}
+
+TEST(TunnelHalfClose, MultipleExecutorThreadsPreserveBothDirectionsAndDrain)
+{
+    Net::io_context Io;
+    const HalfCloseScenario Scenario{
+        .RequestSize = 64U * 1024U,
+        .ResponseSize = 64U * 1024U,
+        .RequestValue = std::byte{0x36},
+        .ResponseValue = std::byte{0x63},
+        .Order = HalfCloseOrder::UpstreamThenClient};
+    RelayTestRun Run{
+        .Connections = MakeConnections(Io.get_executor()),
+        .Scenario = Scenario,
+        .Bytes = std::make_shared<Prism::Memory::BytePool>(
+            Prism::Memory::BytePoolOptions{RelayBufferSize, 2U})};
+    RunCoro(Io, RunScenario(Run), true);
+    EXPECT_FALSE(Run.Result.Relay.Failure.Failed());
+    EXPECT_EQ(Run.Result.Relay.Total[0], Scenario.RequestSize);
+    EXPECT_EQ(Run.Result.Relay.Total[1], Scenario.ResponseSize);
+    EXPECT_EQ(Run.Result.Exchange.Request, MakePayload(Scenario.RequestSize, Scenario.RequestValue));
+    EXPECT_EQ(Run.Result.Exchange.Response, MakePayload(Scenario.ResponseSize, Scenario.ResponseValue));
+    EXPECT_EQ(Run.Bytes->UsedBytes(), 0U);
 }
 
 TEST(TunnelHalfClose, BidirectionalEOF)

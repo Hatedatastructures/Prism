@@ -29,11 +29,17 @@
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/Detail/TlsDataPlaneTakeover.hpp>
+#include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Protocols/Mux/Codec.hpp>
 #include <Prism/Protocols/Mux/Stream/State.hpp>
 
 namespace Prism::Mux
 {
+    namespace Detail
+    {
+        struct FrameWriteResult;
+    }
 
     /**
      * @class Session
@@ -55,6 +61,7 @@ namespace Prism::Mux
         {
             std::uint64_t SendWindow{0};
             std::uint64_t ReceiveWindow{0};
+            std::uint64_t PendingReceiveCredit{0};
             std::shared_ptr<FlowNotify> Notify{};
         };
 
@@ -148,10 +155,22 @@ namespace Prism::Mux
         [[nodiscard]] auto DeliverRx(
             const std::shared_ptr<StreamHandle<Memory>> &Handle,
             std::span<const std::uint8_t> Payload) -> bool;
+        /** @brief 所有权移交版交付；语义与 DeliverRx 一致，payload vector 直接入队。 */
+        [[nodiscard]] auto DeliverRxOwned(
+            const std::shared_ptr<StreamHandle<Memory>> &Handle,
+            std::vector<std::uint8_t> &&Payload) -> bool;
 
         auto EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc &ErrorCode)
             -> std::shared_ptr<WriteRequest>;
         auto RawWrite(std::vector<std::uint8_t> Frame) -> Net::awaitable<ProtocolEc>;
+
+        /** @brief 惰性接管 TLS 数据面；失败或已尝试后保持回退通用异步路径。 */
+        auto EnsureTlsPlane() noexcept -> void;
+        /** @brief 经数据面或回退载体写完整帧；返回 wire 错误与 typed 终态。 */
+        [[nodiscard]] auto WriteFrameSteady(std::span<const std::uint8_t> Buffer)
+            -> Net::awaitable<Detail::FrameWriteResult>;
+        /** @brief 经数据面或回退载体读取一串字节，ReadExact 语义。 */
+        [[nodiscard]] auto ReadFrameBytes(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>;
 
         template <std::size_t Size>
         auto RawWrite(std::array<std::uint8_t, Size> Frame) -> Net::awaitable<ProtocolEc>;
@@ -174,6 +193,8 @@ namespace Prism::Mux
 
         auto FrameLoop() -> Net::awaitable<void>;
         auto Dispatch(const FrameType &Frame, std::span<const std::uint8_t> Payload) -> void;
+        /** @brief DATA/FIN 所有权移交分发；其余帧语义转发给 Dispatch。 */
+        auto DispatchOwned(const FrameType &Frame, std::vector<std::uint8_t> &&Payload) -> void;
         auto AllocateId() -> std::uint32_t;
         [[nodiscard]] auto IsPeerStreamId(std::uint32_t Id) const noexcept -> bool;
 
@@ -215,6 +236,13 @@ namespace Prism::Mux
         bool StreamsRetired_{false}; ///< 流表已切断反向 owner 并清空。
         bool Canceled_{false}; ///< Accept 被取消（一次性）。
         bool WriterRunning_{false}; ///< writer 协程已运行。
+        /// TLS 数据面接管租约：读写经 plane 同步驱动后旧 TLS 异步机器封止。
+        Prism::Transport::Detail::TlsDataPlaneTakeover TlsTakeover_;
+        bool TlsTakeoverTried_{false};
+        /// 帧层批量明文溢出缓冲：plane 单次大读按序消费多帧，摊薄 plane 调用次数。
+        std::vector<std::byte> RxCarry_;
+        std::size_t RxCarryOffset_{0};
+        Prism::Fault::Failure RxCarryTerminal_{};
     };
 
 } // namespace Prism::Mux

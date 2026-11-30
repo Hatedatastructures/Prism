@@ -77,11 +77,13 @@ namespace Prism::Ws::Detail
                 co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
             }
 
+            auto *Plane = Session_.Plane();
             Prism::IoResult Result;
             while (Result.Bytes < Data.size())
             {
-                const auto Part = co_await Upstream->WriteSome(
-                    AsBytes(Data.subspan(Result.Bytes)));
+                const auto Part = Plane
+                    ? co_await Plane->WriteSome(AsBytes(Data.subspan(Result.Bytes)))
+                    : co_await Upstream->WriteSome(AsBytes(Data.subspan(Result.Bytes)));
                 if (Part.Bytes > Data.size() - Result.Bytes)
                 {
                     Result.Failure = Part.Failure;
@@ -105,6 +107,24 @@ namespace Prism::Ws::Detail
                 }
             }
             co_return Result;
+        }
+
+        /**
+         * @brief 写半关闭的协程入口；数据面接管时由数据面发送 close_notify，否则转底层传输。
+         * @details 半关闭只结束本端写方向，读方向保持可用；调用方负责取消与最终关闭。
+         */
+        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<Prism::Transmission::ControlResult>
+        {
+            if (auto *Plane = Session_.Plane())
+            {
+                co_return co_await Plane->ShutdownWrite();
+            }
+            auto Upstream = Session_.Underlying();
+            if (!Upstream)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            }
+            co_return co_await Upstream->WriteShutdown();
         }
 
         /** @brief 读取一段 Upgrade 字节并将同次终态留给后续字段或帧读取。 */
@@ -205,7 +225,10 @@ namespace Prism::Ws::Detail
                     co_return false;
                 }
 
-                const auto Part = co_await Upstream->ReadSome(Buffer.subspan(Done));
+                auto *Plane = Session_.Plane();
+                const auto Part = Plane
+                    ? co_await Plane->ReadSome(Buffer.subspan(Done))
+                    : co_await Upstream->ReadSome(Buffer.subspan(Done));
                 const auto Count = Part.Bytes;
                 if (Count > Buffer.size() - Done)
                 {

@@ -395,7 +395,6 @@ namespace
             EXPECT_EQ(Fixture.Raw->ReadsDone(), ExpectedReads);
         }
     }
-
     auto CloseSessionAndDrain(ReadFixture &Fixture) -> Net::awaitable<bool>
     {
         const auto Closed = Fixture.SessionValue.Close();
@@ -433,7 +432,35 @@ namespace
         co_await VerifyStickyFailure(Fixture, Terminal, 2U);
         EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
     }
-
+    auto RunDirectChunk(Fault::Failure Terminal, bool Corrupt) -> Net::awaitable<void>
+    {
+        ReadFixture Fixture(co_await Net::this_coro::executor);
+        auto Parts = EncodeChunk(TestKey(), TestNonce());
+        if (Corrupt) Parts.Payload.back() ^= std::byte{1};
+        Parts.Header.insert(Parts.Header.end(), Parts.Payload.begin(), Parts.Payload.end());
+        Fixture.Raw->QueueRead({std::move(Parts.Header), Terminal});
+        std::array<std::byte, 16> Buffer;
+        Buffer.fill(std::byte{0xAA});
+        const auto Read = co_await Fixture.Chunk.ReadSome(Buffer);
+        const auto Plain = Plaintext();
+        if (Corrupt)
+        {
+            EXPECT_EQ(Read.Bytes, 0U);
+            EXPECT_EQ(Read.Failure.Code, Fault::Code::AuthFailed);
+            EXPECT_TRUE(std::all_of(Buffer.begin(), Buffer.begin() + Plain.size(),
+                [](std::byte Value) { return Value == std::byte{}; }));
+            co_await VerifyStickyFailure(Fixture, Read.Failure, 1U);
+        }
+        else
+        {
+            EXPECT_EQ(Read.Bytes, Plain.size());
+            EXPECT_FALSE(Read.Failure.Failed());
+            EXPECT_TRUE(std::equal(Plain.begin(), Plain.end(),
+                reinterpret_cast<const std::uint8_t*>(Buffer.data())));
+            co_await VerifyStickyFailure(Fixture, Terminal, 1U);
+        }
+        EXPECT_TRUE(co_await CloseSessionAndDrain(Fixture));
+    }
     auto RunHeaderTerminal(Fault::Failure Terminal, const bool CompleteField)
         -> Net::awaitable<void>
     {
@@ -615,7 +642,7 @@ namespace
         EXPECT_TRUE(std::equal(Buffer.begin(), Buffer.end(), PlainBytes.begin()));
         EXPECT_TRUE(Raw->SawCancellationSlot());
         const auto ReadsAfterData = Raw->ReadsDone();
-        EXPECT_EQ(ReadsAfterData, ReadsBeforeData + 2U);
+        EXPECT_EQ(ReadsAfterData, ReadsBeforeData + 1U);
 
         for (int Attempt = 0; Attempt != 2; ++Attempt)
         {
@@ -682,6 +709,8 @@ namespace
     TEST(VmessConnTerminalRead, CompleteChunkPrecedesReset)
     {
         RunCoroutine(RunCompleteChunkTerminal(ResetFailure()));
+        RunCoroutine(RunDirectChunk(ResetFailure(), false));
+        RunCoroutine(RunDirectChunk(ResetFailure(), true));
     }
 
     TEST(VmessConnTerminalRead, CompleteChunkPrecedesEof)

@@ -97,10 +97,13 @@ namespace Prism::Hysteria2::Detail
         -> std::expected<std::optional<ReferenceUdpPacket>, Error>
     {
         if (!Valid(Fragment)) return std::unexpected(Error::BadMessage);
+        if (Fragment.FragmentCount == 1U)
+        {
+            if (!Pending_.empty()) Expire(std::chrono::steady_clock::now());
+            return std::optional<ReferenceUdpPacket>{Complete(Fragment)};
+        }
         const auto Now = std::chrono::steady_clock::now();
         Expire(Now);
-        if (Fragment.FragmentCount == 1U)
-            return std::optional<ReferenceUdpPacket>{Complete(Fragment)};
         const Key Identity{Fragment.SessionId, Fragment.PacketId};
         auto Entry = Pending_.find(Identity);
         if (Entry == Pending_.end()) Entry = Create(Identity, Fragment, Now);

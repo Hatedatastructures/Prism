@@ -4,8 +4,8 @@
  */
 
 #include <Prism/Application/Application.hpp>
+#include <TestSupport/Fixtures/PortReservation.hpp>
 
-#include <boost/asio.hpp>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -18,9 +18,6 @@
 namespace
 {
 
-    namespace Net = boost::asio;
-    using Tcp = Net::ip::tcp;
-
     class TemporaryConfiguration final
     {
     public:
@@ -31,9 +28,7 @@ namespace
               ConfigurationPath_(Root_ / "configuration.json")
         {
             std::filesystem::create_directories(Root_);
-            Net::io_context Io;
-            Tcp::acceptor Acceptor(Io, Tcp::endpoint(Tcp::v4(), 0));
-            const auto Port = Acceptor.local_endpoint().port();
+            const auto Port = Prism::Testing::PortReservation::ReserveTcpPort();
             const auto Repository = std::filesystem::path{PRISM_TEST_REPO_ROOT};
             const auto Certificate = (Repository / "cert.pem").generic_string();
             const auto PrivateKey = (Repository / "key.pem").generic_string();

@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <utility>
@@ -91,6 +92,100 @@ namespace Prism::Diagnose::Detail
         Prism::Diagnose::RenderEpochPin Epoch{};
     };
 
+    /** @brief 区分缓存容量竞争与申请失败。 */
+    enum class SnapshotAcquireFailure : std::uint8_t { Capacity, Allocation };
+
+    /** @brief 按实际在途记录申请槽，空闲时保留少量槽供下一次提交复用。 */
+    class SnapshotPool final
+    {
+        [[nodiscard]] static auto CreateSnapshot() -> std::unique_ptr<SubmissionSnapshot>
+        {
+            return std::unique_ptr<SubmissionSnapshot>(new (std::nothrow) SubmissionSnapshot{});
+        }
+
+    public:
+        using Factory = std::unique_ptr<SubmissionSnapshot> (*)();
+        explicit SnapshotPool(const std::size_t Limit, const Factory Create = &CreateSnapshot) noexcept
+            : Limit_(Limit), Create_(Create) {}
+        ~SnapshotPool() noexcept { Trim(0U); }
+        SnapshotPool(const SnapshotPool&) = delete;
+        auto operator=(const SnapshotPool&) -> SnapshotPool& = delete;
+
+        [[nodiscard]] auto Acquire() noexcept
+            -> std::expected<std::unique_ptr<SubmissionSnapshot>, SnapshotAcquireFailure>
+        {
+            for (auto& Slot : Free_)
+            {
+                if (!Slot.load(std::memory_order_acquire)) continue;
+                if (auto* Value = Slot.exchange(nullptr, std::memory_order_acq_rel))
+                    return std::unique_ptr<SubmissionSnapshot>(Value);
+            }
+            auto Count = Allocated_.load(std::memory_order_relaxed);
+            for (std::size_t Attempt = 0U; Attempt < 2U && Count < Limit_; ++Attempt)
+            {
+                if (Allocated_.compare_exchange_strong(Count, Count + 1U, std::memory_order_acq_rel,
+                        std::memory_order_relaxed))
+                {
+                    try
+                    {
+                        auto Value = Create_ ? Create_() : nullptr;
+                        if (Value) return std::move(Value);
+                    }
+                    catch (...) {}
+                    Allocated_.fetch_sub(1U, std::memory_order_acq_rel);
+                    return std::unexpected(SnapshotAcquireFailure::Allocation);
+                }
+            }
+            return std::unexpected(SnapshotAcquireFailure::Capacity);
+        }
+
+        auto Recycle(std::unique_ptr<SubmissionSnapshot> Value) noexcept -> void
+        {
+            if (!Value) return;
+            Value->Message.Reset();
+            Value->Epoch.reset();
+            for (auto& Slot : Free_)
+            {
+                SubmissionSnapshot* Empty = nullptr;
+                if (Slot.compare_exchange_strong(Empty, Value.get(), std::memory_order_release,
+                        std::memory_order_relaxed))
+                {
+                    (void)Value.release();
+                    return;
+                }
+            }
+            Value.reset();
+            Allocated_.fetch_sub(1U, std::memory_order_acq_rel);
+        }
+
+        auto Trim(const std::size_t Retain) noexcept -> void
+        {
+            std::size_t Kept = 0;
+            for (auto& Slot : Free_)
+            {
+                if (!Slot.load(std::memory_order_acquire)) continue;
+                if (Kept < Retain) { ++Kept; continue; }
+                if (auto* Value = Slot.exchange(nullptr, std::memory_order_acq_rel))
+                {
+                    delete Value;
+                    Allocated_.fetch_sub(1U, std::memory_order_acq_rel);
+                }
+            }
+        }
+
+        [[nodiscard]] auto Allocated() const noexcept -> std::size_t
+        {
+            return Allocated_.load(std::memory_order_acquire);
+        }
+
+    private:
+        static constexpr std::size_t CacheCapacity = 32U;
+        const std::size_t Limit_;
+        const Factory Create_;
+        std::array<std::atomic<SubmissionSnapshot*>, CacheCapacity> Free_{};
+        std::atomic<std::size_t> Allocated_{0U};
+    };
+
     /** @brief worker 退休 epoch 时保留关闭回执与其唯一物理路径 key。 */
     struct EpochRegistration final
     {
@@ -112,7 +207,8 @@ namespace Prism::Diagnose::Detail
 
         AsyncBackendState(const std::uint64_t OwnerId, BackendSettings Settings)
             : OwnerId_(OwnerId), Settings_(std::move(Settings)),
-              Queue_(std::make_unique<SubmissionSnapshot[]>(Settings_.Logging.QueueCapacity)),
+              Queue_(std::make_unique<std::unique_ptr<SubmissionSnapshot>[]>(Settings_.Logging.QueueCapacity)),
+              Snapshots_(Settings_.Logging.QueueCapacity),
               Wake_(std::make_shared<BackendWakeSignal>())
         {
             Epochs_.reserve(MaxRetainedEpochs);
@@ -293,7 +389,8 @@ namespace Prism::Diagnose::Detail
 
         const std::uint64_t OwnerId_;
         const BackendSettings Settings_;
-        const std::unique_ptr<SubmissionSnapshot[]> Queue_;
+        const std::unique_ptr<std::unique_ptr<SubmissionSnapshot>[]> Queue_;
+        SnapshotPool Snapshots_;
         const std::shared_ptr<BackendWakeSignal> Wake_;
         std::atomic<Prism::Diagnose::RenderEpochPin> ActiveEpoch_{};
         EpochGate EpochGate_;

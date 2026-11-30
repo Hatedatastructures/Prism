@@ -89,6 +89,7 @@ namespace Prism::Shadowsocks2022
          * @param Psk 预共享密钥（16 字节）
          */
         explicit Parser(const std::array<std::uint8_t, 16>& Psk);
+        ~Parser();
 
         /**
          * @brief 增量喂入
@@ -97,6 +98,9 @@ namespace Prism::Shadowsocks2022
          * @return 已累积缓冲字节数
          */
         auto Put(boost::asio::const_buffer Buffer, std::error_code& ErrorCode) -> std::size_t;
+
+        /** @brief 返回距当前认证阶段结束还需要的字节数；完成或失败后返回零。 */
+        [[nodiscard]] auto NextInputSize() const noexcept -> std::size_t;
 
         /**
          * @brief 是否解析完成
@@ -138,10 +142,18 @@ namespace Prism::Shadowsocks2022
         auto Reset() -> void;
 
     private:
+        [[nodiscard]] auto ParseFixed(std::error_code& ErrorCode) -> bool;
+        [[nodiscard]] auto ParseVariable(std::error_code& ErrorCode) -> bool;
+        [[nodiscard]] auto Fail(std::error_code& ErrorCode, std::error_code Cause) noexcept -> bool;
+
         std::array<std::uint8_t, 16> Psk_;
+        std::array<std::uint8_t, 16> SessionKey_{};
         std::vector<std::uint8_t> Buf_;
         Message Msg_{};
+        std::error_code Failure_{};
+        std::size_t ExpectedSize_{16U + FixedHdrSize};
         std::uint64_t TimeSec_{0};
+        bool HasFixedHeader_{false};
         bool Done_{false};
     };
 

@@ -65,6 +65,8 @@ namespace
         Protocol.Quic = Prism::Contract::ProtocolConfiguration::QuicOptions{};
         Protocol.Quic->CredentialSecretRef = "secret://quic";
         Protocol.Quic->Uuid = "quic-secret-value";
+        Protocol.Quic->HandshakeTimeoutMs = 1234;
+        Protocol.Quic->IdleTimeoutMs = 56789;
         Configuration.Protocols.push_back(std::move(Protocol));
         return Prism::Application::OperationsConfiguration::SerializePublicConfiguration(Configuration);
     }
@@ -285,6 +287,8 @@ TEST(OperationsMetadataJson, OmitsSecretValuesAndReportsRealOwnerFacts)
     ASSERT_TRUE(PublicJson.has_value());
     EXPECT_NE(PublicJson->find("secret://alice"), std::string::npos);
     EXPECT_NE(PublicJson->find("secret://quic"), std::string::npos);
+    EXPECT_NE(PublicJson->find("\"HandshakeTimeoutMs\":1234"), std::string::npos);
+    EXPECT_NE(PublicJson->find("\"IdleTimeoutMs\":56789"), std::string::npos);
     EXPECT_EQ(PublicJson->find("global-secret-value"), std::string::npos);
     EXPECT_EQ(PublicJson->find("account-secret-value"), std::string::npos);
     EXPECT_EQ(PublicJson->find("protocol-secret-value"), std::string::npos);

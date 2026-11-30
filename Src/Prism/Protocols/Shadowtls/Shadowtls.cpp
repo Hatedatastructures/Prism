@@ -20,14 +20,76 @@ namespace Prism::Shadowtls::Detail
     TransportRetirement::TransportRetirement(SharedTransmission Transport)
         : Transport_(std::move(Transport)),
           Storage_(Prism::Executor::ContextOwner::Storage(Transport_->Executor())),
-          Reclaimer_(std::make_shared<Prism::Executor::ExecutorReclaimer>(Transport_->Executor()))
+          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Transport_->Executor()))
     {
         for (auto *Layer = Transport_.get(); Layer; Layer = Layer->NextLayer())
             Activities_.push_back(Layer->Activity());
     }
 
+    auto RecordProtector::InitializeChain(std::string_view Password,
+                                          std::span<const std::uint8_t> ServerRandom,
+                                          bool IncludeDirection, char Direction,
+                                          Sha1Chain &Chain) -> bool
+    {
+        // 逐位复刻 BoringSSL HMAC_Init_ex(key=Password, EVP_sha1())：
+        // key 先规整为 64B block（>64B 先 SHA1，再零填充），ipad/opad 一次性吸入。
+        constexpr std::size_t BlockSize = SHA_CBLOCK;
+        std::array<std::uint8_t, BlockSize> KeyBlock{};
+        if (Password.size() > BlockSize)
+        {
+            SHA_CTX KeyHash{};
+            if (SHA1_Init(&KeyHash) != 1 ||
+                (!Password.empty() && SHA1_Update(&KeyHash, Password.data(), Password.size()) != 1))
+            {
+                return false;
+            }
+            std::array<std::uint8_t, SHA_DIGEST_LENGTH> Hashed{};
+            if (SHA1_Final(Hashed.data(), &KeyHash) != 1)
+            {
+                return false;
+            }
+            std::copy(Hashed.begin(), Hashed.end(), KeyBlock.begin());
+        }
+        else if (!Password.empty())
+        {
+            std::copy_n(Password.data(), Password.size(), KeyBlock.begin());
+        }
+        std::array<std::uint8_t, BlockSize> Pad{};
+        for (std::size_t Index = 0; Index < BlockSize; ++Index)
+        {
+            Pad[Index] = static_cast<std::uint8_t>(0x36U ^ KeyBlock[Index]);
+        }
+        if (SHA1_Init(&Chain.Inner) != 1 || SHA1_Update(&Chain.Inner, Pad.data(), Pad.size()) != 1)
+        {
+            return false;
+        }
+        for (std::size_t Index = 0; Index < BlockSize; ++Index)
+        {
+            Pad[Index] = static_cast<std::uint8_t>(0x5cU ^ KeyBlock[Index]);
+        }
+        if (SHA1_Init(&Chain.Outer) != 1 || SHA1_Update(&Chain.Outer, Pad.data(), Pad.size()) != 1)
+        {
+            return false;
+        }
+        if (SHA1_Update(&Chain.Inner, ServerRandom.data(), ServerRandom.size()) != 1)
+        {
+            return false;
+        }
+        if (IncludeDirection)
+        {
+            const auto TagByte = static_cast<std::uint8_t>(Direction);
+            if (SHA1_Update(&Chain.Inner, &TagByte, 1) != 1)
+            {
+                return false;
+            }
+        }
+        OPENSSL_cleanse(KeyBlock.data(), KeyBlock.size());
+        OPENSSL_cleanse(Pad.data(), Pad.size());
+        return true;
+    }
+
     RecordProtector::RecordProtector(RecordProtectionOptions Options)
-        : Context_(HMAC_CTX_new()), Direction_(Options.Tag), Mode_(Options.Mode)
+        : Direction_(Options.Tag), Mode_(Options.Mode)
     {
         constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
         const auto ValidMode = Mode_ == ProtectionMode::Application ||
@@ -37,17 +99,15 @@ namespace Prism::Shadowtls::Detail
              Options.ChainSeed == RecordSeed::Directional) ||
             (Mode_ == ProtectionMode::ServerFlight &&
              Options.ChainSeed == RecordSeed::ServerRandomOnly);
-        if (!Context_ || Options.ServerRandom.size() != TlsRndSize ||
+        if (Options.ServerRandom.size() != TlsRndSize ||
             (Options.Tag != TagClient && Options.Tag != TagServer) ||
             Options.Password.size() > MaxInt || !ValidMode || !ValidSeed)
         {
             return;
         }
-        if (HMAC_Init_ex(Context_, Options.Password.data(),
-                         static_cast<int>(Options.Password.size()), EVP_sha1(), nullptr) != 1 ||
-            HMAC_Update(Context_, Options.ServerRandom.data(), Options.ServerRandom.size()) != 1 ||
-            (Options.ChainSeed == RecordSeed::Directional &&
-             HMAC_Update(Context_, reinterpret_cast<const std::uint8_t *>(&Direction_), 1) != 1))
+        const auto IncludeDirection = Options.ChainSeed == RecordSeed::Directional;
+        if (!InitializeChain(Options.Password, Options.ServerRandom, IncludeDirection,
+                             Direction_, Chain_))
         {
             return;
         }
@@ -55,6 +115,7 @@ namespace Prism::Shadowtls::Detail
         {
             Key_ = Kdf(Options.Password, Options.ServerRandom);
         }
+        ChainValid_ = true;
         Valid_ = true;
     }
 

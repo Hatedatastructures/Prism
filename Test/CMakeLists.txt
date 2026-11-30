@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.23)
 
 include(GoogleTest)
+include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PrismTrafficBoundary.cmake")
 
 set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Runner/PrismGtestMain.cpp)
 
@@ -32,10 +33,22 @@ function(AddPrismTest source_file)
 
     if("${test_name}" MATCHES "StressTest")
         set(_test_labels LABELS stress)
+        set(_test_timeout 60)
+        set(_test_serial)
     elseif("${test_name}" MATCHES "Perf")
         set(_test_labels LABELS perf)
+        set(_test_timeout 1800)
+        set(_test_serial RUN_SERIAL TRUE)
     else()
         set(_test_labels)
+        set(_test_timeout 60)
+        set(_test_serial)
+    endif()
+    if(ARGC GREATER 3 AND ARGV3 STREQUAL "RUN_SERIAL")
+        set(_test_serial RUN_SERIAL TRUE)
+    endif()
+    if(ARGC GREATER 2)
+        set(_test_timeout "${ARGV2}")
     endif()
 
     if("${test_name}" STREQUAL "SessionLifecycleTest" OR
@@ -58,16 +71,18 @@ function(AddPrismTest source_file)
         get_filename_component(_test_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
         gtest_discover_tests(${test_name}
             ${_test_prefix}
-            PROPERTIES TIMEOUT 60
+            PROPERTIES TIMEOUT ${_test_timeout}
                        ${_test_labels}
+                       ${_test_serial}
                        ENVIRONMENT "PATH=${_test_runtime_bin};C:/Windows/System32;C:/Windows"
-            DISCOVERY_MODE PRE_TEST)
+            DISCOVERY_MODE POST_BUILD)
     else()
         gtest_discover_tests(${test_name}
             ${_test_prefix}
-            PROPERTIES TIMEOUT 60
+            PROPERTIES TIMEOUT ${_test_timeout}
                        ${_test_labels}
-            DISCOVERY_MODE PRE_TEST)
+                       ${_test_serial}
+            DISCOVERY_MODE POST_BUILD)
     endif()
     set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${test_name})
 endfunction()
@@ -196,18 +211,9 @@ function(AssertPrismDnsResolverBoundaries)
 endfunction()
 
 function(AssertPrismTrafficBoundaries)
-    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Statistics.hpp" _statistics_header)
-    file(READ "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/Statistics.cpp" _statistics_implementation)
-    if(_statistics_header MATCHES "class (IdentityTraffic|PerWorkerTraffic)|unordered_map<.*string|std::mutex|lock_guard|scoped_lock|unique_lock")
-        message(FATAL_ERROR "Prism traffic must use numeric ownership and avoid blocking locks")
-    endif()
-    set(_statistics_contract "${_statistics_header}\n${_statistics_implementation}")
-    if(NOT _statistics_contract MATCHES "boost::lockfree::queue" OR
-       NOT _statistics_contract MATCHES "bounded_push" OR
-       NOT _statistics_contract MATCHES "capacity<1024>")
-        message(FATAL_ERROR "Prism traffic must retain its preallocated bounded observation queue")
-    endif()
-    message(STATUS "AssertPrismTrafficBoundaries passed: bounded numeric traffic observations")
+    PrismAssertTrafficBoundary(
+        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Statistics.hpp"
+        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/Statistics.cpp")
 endfunction()
 
 add_subdirectory(Prism)
@@ -221,6 +227,9 @@ AssertPrismTestBoundaries()
 AssertPrismProductionBoundaries()
 AssertPrismDnsResolverBoundaries()
 AssertPrismTrafficBoundaries()
+add_test(NAME PrismTrafficBoundarySelfTest
+    COMMAND "${CMAKE_COMMAND}" -P
+        "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PrismTrafficBoundarySelfTest.cmake")
 
 if(PRISM_ENABLE_INTEROP)
     find_program(PRISM_POWERSHELL_EXECUTABLE NAMES pwsh powershell)

@@ -15,19 +15,25 @@
 #include <boost/asio/steady_timer.hpp>
 
 #include <array>
+#include <barrier>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <openssl/bio.h>
+#include <openssl/bn.h>
 #include <openssl/evp.h>
+#include <openssl/nid.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -260,7 +266,7 @@ namespace
                 if (!Error)
                 {
                     WatchdogFired = true;
-                    Counted->Cancel();
+                    (void)Counted->Cancel();
                 }
             });
 
@@ -323,7 +329,7 @@ namespace
                 if (!Error)
                 {
                     WatchdogFired = true;
-                    Counted->Cancel();
+                    (void)Counted->Cancel();
                 }
             });
 
@@ -461,4 +467,69 @@ namespace
         EXPECT_TRUE(Raw->IsClosed());
     }
 
+    constexpr std::size_t KeyCount = 64;
+    constexpr std::size_t SignatureSize = 256;
+
+    struct SigningResults final
+    {
+        std::array<int, KeyCount> Status{};
+        std::array<unsigned, KeyCount> Size{};
+        std::array<std::array<std::uint8_t, SignatureSize>, KeyCount> Signatures{};
+    };
+
+    struct SigningRun final
+    {
+        std::barrier<> Gate{2};
+        std::vector<std::unique_ptr<RSA, decltype(&RSA_free)>> Keys;
+        std::array<std::uint8_t, 32> Digest{};
+
+        auto Sign(SigningResults& Result) -> void
+        {
+            for (std::size_t Index = 0; Index < Keys.size(); ++Index)
+            {
+                Gate.arrive_and_wait();
+                Result.Status[Index] = RSA_sign(NID_sha256, Digest.data(), Digest.size(),
+                    Result.Signatures[Index].data(), &Result.Size[Index], Keys[Index].get());
+            }
+        }
+    };
+
+    TEST(NativeTls, ConcurrentFirstUseOfLoadedRsaKey)
+    {
+        std::unique_ptr<RSA, decltype(&RSA_free)> Original(RSA_new(), RSA_free);
+        std::unique_ptr<BIGNUM, decltype(&BN_free)> Exponent(BN_new(), BN_free);
+        ASSERT_NE(Original, nullptr);
+        ASSERT_NE(Exponent, nullptr);
+        ASSERT_EQ(BN_set_word(Exponent.get(), RSA_F4), 1);
+        ASSERT_EQ(RSA_generate_key_ex(Original.get(), 2048, Exponent.get(), nullptr), 1);
+
+        const auto EncodedSize = i2d_RSAPrivateKey(Original.get(), nullptr);
+        ASSERT_GT(EncodedSize, 0);
+        std::vector<std::uint8_t> Encoded(static_cast<std::size_t>(EncodedSize));
+        auto* Output = Encoded.data();
+        ASSERT_EQ(i2d_RSAPrivateKey(Original.get(), &Output), EncodedSize);
+
+        SigningRun Run;
+        Run.Keys.reserve(KeyCount);
+        for (std::size_t Index = 0; Index < KeyCount; ++Index)
+        {
+            const auto* Input = Encoded.data();
+            Run.Keys.emplace_back(d2i_RSAPrivateKey(nullptr, &Input, EncodedSize), RSA_free);
+            ASSERT_NE(Run.Keys.back(), nullptr);
+        }
+
+        SigningResults First, Second;
+        std::thread ThreadA(&SigningRun::Sign, &Run, std::ref(First));
+        std::thread ThreadB(&SigningRun::Sign, &Run, std::ref(Second));
+        ThreadA.join();
+        ThreadB.join();
+        for (std::size_t Index = 0; Index < KeyCount; ++Index)
+        {
+            EXPECT_EQ(First.Status[Index], 1);
+            EXPECT_EQ(Second.Status[Index], 1);
+            EXPECT_EQ(First.Size[Index], SignatureSize);
+            EXPECT_EQ(Second.Size[Index], SignatureSize);
+            EXPECT_EQ(First.Signatures[Index], Second.Signatures[Index]);
+        }
+    }
 } // namespace

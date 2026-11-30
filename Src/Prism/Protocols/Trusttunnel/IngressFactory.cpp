@@ -83,6 +83,15 @@ namespace Prism::Trusttunnel
         Owner_->WriteShutdown(std::move(Handler));
     }
 
+    auto AuthenticatedTransport::AcquireRelayStream() -> std::unique_ptr<Prism::Transport::IByteStream>
+    {
+        if (Owner_->IsRetired() || !Owner_->Transport)
+        {
+            return {};
+        }
+        return Owner_->Transport->AcquireRelayStream();
+    }
+
     auto AuthenticatedTransport::OnClose() -> ControlResult
     {
         return Owner_->Close();

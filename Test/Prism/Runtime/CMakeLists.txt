@@ -28,6 +28,8 @@ target_link_libraries(SessionOrchestrationTest PRIVATE
     PrismAccount PrismFoundation PrismLifecycle PrismTransport PrismRuntime PrismTestSupport)
 AddPrismTest(Session/RegistryTest.cpp SessionRegistryTest)
 target_link_libraries(SessionRegistryTest PRIVATE PrismRuntime PrismTestSupport)
+AddPrismTest(Session/RegistryPublicationTest.cpp RegistryPublicationTest)
+target_link_libraries(RegistryPublicationTest PRIVATE PrismRuntime)
 
 AddPrismTest(Session/RegistryLifecycleTest.cpp)
 target_link_libraries(RegistryLifecycleTest PRIVATE
@@ -46,7 +48,7 @@ target_sources(SessionControlTest PRIVATE Session/LifecycleSupport.hpp)
 target_link_libraries(SessionDeliveryTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismNet PrismRuntime PrismTestSupport
     PrismTransport)
-target_sources(SessionDeliveryTest PRIVATE Session/LifecycleSupport.hpp)
+target_sources(SessionDeliveryTest PRIVATE Session/LifecycleSupport.hpp Session/DependenciesTest.cpp)
 AddPrismTest(Session/ModuleContractTest.cpp SessionModuleContractTest)
 target_link_libraries(SessionModuleContractTest PRIVATE PrismFoundation PrismTransport PrismRuntime PrismTestSupport)
 

@@ -17,6 +17,11 @@ namespace Prism::Contract::Services
     class FirstTransferObserver;
 }
 
+namespace Prism::Transport
+{
+    class BufferPool;
+}
+
 namespace Prism::Network::Relay
 {
     namespace Net = boost::asio;
@@ -36,6 +41,8 @@ namespace Prism::Network::Relay
         Foundation::TrafficObservation Observation{};
         std::shared_ptr<Memory::BytePool> Bytes;
         std::shared_ptr<Prism::Contract::Services::FirstTransferObserver> FirstTransfer;
+        /** @brief 所属 worker 的有界 relay 池，生命周期覆盖本次 relay 的全部方向。 */
+        std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers;
     };
 
     /** @brief 成功写出字节、首因与每个方向的失败事实；EOF 半关闭不记为业务失败。 */

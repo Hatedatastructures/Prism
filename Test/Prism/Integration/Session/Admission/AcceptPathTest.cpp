@@ -55,16 +55,14 @@ namespace
         auto Accept() -> Net::awaitable<void>
         {
             auto Result = co_await Factory->Accept(MakeStreamAcceptInput(Server));
-            if (!Result)
-            {
-                EXPECT_TRUE(Result) << FailureDetails(Result.error());
-                co_return;
-            }
+            if (!Result) EXPECT_TRUE(Result) << FailureDetails(Result.error());
+            if (!Result) co_return;
             Accepted = true;
             Lease = bool(Result->AccountLease);
             EXPECT_EQ(Result->AccountId, Prism::AccountId{1});
             EXPECT_FALSE(Generation.expired());
-            const auto PostDialFailure = co_await Result->PostDial(Prism::Fault::Failure{});
+            const auto PostDialFailure =
+                co_await Result->PostDial(Result->Transport(), Prism::Fault::Failure{});
             EXPECT_TRUE(PostDialFailure.Succeeded());
             std::vector<std::byte> Buffer(Payload.size());
             const auto Read = co_await Result->Transport()->ReadSome(Buffer);
@@ -142,7 +140,7 @@ namespace
         auto Accept() -> Net::awaitable<void>
         {
             auto Result = co_await Factory->Accept(MakeStreamAcceptInput(Server));
-            EXPECT_TRUE(Result);
+            if (!Result) ADD_FAILURE() << FailureDetails(Result.error());
             if (!Result) co_return;
             EXPECT_EQ(Result->AccountId, Prism::AccountId{2});
             EXPECT_TRUE(Result->AccountLease);
@@ -168,7 +166,7 @@ namespace
             auto Connected = co_await Prism::Shadowsocks2022::Connect(
                 Client, Config,
                 {Prism::Shadowsocks2022::AddressType::Domain, "echo", 7});
-            EXPECT_TRUE(Connected);
+            if (!Connected) ADD_FAILURE() << FailureDetails(Connected.error());
             if (!Connected) co_return;
             auto Connection = std::move(*Connected);
             if (!Connection) co_return;
@@ -240,7 +238,7 @@ namespace
                     std::make_error_code(std::errc::connection_reset));
             }
             EXPECT_EQ(Case.Raw->Written.size(), 1U);
-            EXPECT_EQ(Case.Raw->ReadsDone, Case.WireSize - 15U);
+            EXPECT_EQ(Case.Raw->BytesRead(), Case.WireSize);
         }
         Case.Binding->Close();
         const auto Drain = co_await Case.Binding->Drain();

@@ -1,23 +1,33 @@
 /**
  * @file DeferredReplyTest.cpp
  * @brief SOCKS5 延迟 CONNECT 应答的协议边界测试
- * @details 通过 MemoryStream 与受控取消传输验证错误映射、实际 wire 字节、
- *          连接保留，以及失败、写失败和写入中取消后的关闭行为。
+ * @details 通过 MemoryStream、受控取消传输和真实 TCP socket 验证错误映射、
+ *          实际 wire 字节、连接保留，以及失败、写失败和写入中取消后的关闭行为。
  */
 
-#include <boost/asio/co_spawn.hpp>
+#include <Prism/Foundation/Fault/Code.hpp>
+#include <Prism/Protocols/Socks5/Conn.hpp>
+#include <Prism/Protocols/Socks5/Reply.hpp>
+#include <Prism/Transport/MemoryStream.hpp>
+#include <Prism/Transport/Reliable.hpp>
+#include <Prism/Transport/Transmission.hpp>
+
+#include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/buffer.hpp>
 #include <boost/asio/co_composed.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
+#include <boost/asio/error.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/experimental/channel.hpp>
-#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/read.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
-
 #include <boost/system/error_code.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -29,13 +39,9 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Protocols/Socks5/Reply.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <gtest/gtest.h>
+#include <vector>
 
 namespace
 {
@@ -110,6 +116,10 @@ namespace
         [[nodiscard]] auto WritePending() const -> bool { return WritePending_; }
         [[nodiscard]] auto WriteCanceled() const -> bool { return WriteCanceled_; }
         [[nodiscard]] auto CancelRequested() const -> bool { return CancelRequested_; }
+        [[nodiscard]] auto Written() const noexcept -> const std::vector<std::byte>&
+        {
+            return Written_;
+        }
 
     private:
         struct ReadInput final
@@ -163,7 +173,9 @@ namespace
             if (InitialProgress_ != 0 && !InitialProgressSent_)
             {
                 InitialProgressSent_ = true;
-                co_return Prism::IoResult{std::min(InitialProgress_, Buffer.size()), {}};
+                const auto Progress = Buffer.first(std::min(InitialProgress_, Buffer.size()));
+                Written_.insert(Written_.end(), Progress.begin(), Progress.end());
+                co_return Prism::IoResult{Progress.size(), {}};
             }
             WritePending_ = true;
             (void)WriteStarted_.try_send(boost::system::error_code{});
@@ -192,6 +204,7 @@ namespace
         Net::any_io_executor Executor_;
         Net::experimental::channel<void(boost::system::error_code)> WriteStarted_;
         Net::steady_timer WriteTimer_;
+        std::vector<std::byte> Written_;
         std::size_t InitialProgress_{0};
         bool InitialProgressSent_{false};
         bool WritePending_{false};
@@ -458,6 +471,10 @@ namespace
         EXPECT_TRUE(Request.Stream->WriteCanceled());
         EXPECT_FALSE(Request.Stream->WritePending());
         EXPECT_TRUE(ReplyError.Failed());
+        EXPECT_EQ(ReplyError.Code, Prism::Fault::Code::Canceled);
+        EXPECT_EQ(ReplyError.Native, std::make_error_code(std::errc::operation_canceled));
+        const std::vector<std::byte> ExpectedPrefix{std::byte{0x05}, std::byte{0x00}, std::byte{0x00}};
+        EXPECT_EQ(Request.Stream->Written(), ExpectedPrefix);
         const auto Underlying = Request.Connection->Underlying();
         EXPECT_TRUE(Underlying);
         if (Underlying)
@@ -556,6 +573,59 @@ namespace
         }
         EXPECT_FALSE(Request.Stream->IsOpen());
     }
+
+    /** @brief 验证未包装为 SOCKS5 Conn 的入站载体可以完整发送回复。 */
+    auto RunDirectCarrierReply(Prism::SharedTransmission Carrier, std::shared_ptr<MemoryStream> Peer)
+        -> Net::awaitable<void>
+    {
+        const auto Result = co_await Socks5::SendConnectDeferredReply(Carrier,
+            Prism::Diagnose::ContextState::Empty(), Failure{});
+        EXPECT_TRUE(Result.Succeeded());
+        std::array<std::byte, ReplySize> Wire{};
+        const auto Received = co_await ReadReply(Peer, Wire);
+        EXPECT_EQ(Received, ReplySize);
+        if (Received == ReplySize)
+            ExpectReply(Wire, Socks5::ReplyCode::Success);
+        EXPECT_TRUE(Carrier->IsOpen());
+        EXPECT_TRUE(Carrier->Close());
+        EXPECT_TRUE(co_await Carrier->Activity()->Drain());
+        EXPECT_FALSE(Carrier->IsOpen());
+        EXPECT_TRUE(Peer->Close());
+        EXPECT_TRUE(co_await Peer->Activity()->Drain());
+    }
+
+    /** @brief 真实 TCP 写半关闭后，回复失败仍关闭并排空实际 socket。 */
+    auto RunSocketReplyFailure(Net::io_context& IoContext) -> Net::awaitable<void>
+    {
+        using Tcp = Net::ip::tcp;
+        Tcp::acceptor Acceptor(IoContext, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
+        Tcp::socket Peer(IoContext);
+        co_await Peer.async_connect(Acceptor.local_endpoint(), Net::use_awaitable);
+        auto Socket = co_await Acceptor.async_accept(Net::use_awaitable);
+        boost::system::error_code ShutdownError;
+        Socket.shutdown(Tcp::socket::shutdown_send, ShutdownError);
+        EXPECT_FALSE(ShutdownError);
+        if (ShutdownError)
+            co_return;
+
+        auto Carrier = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
+        const auto Result = co_await Socks5::SendConnectDeferredReply(Carrier,
+            Prism::Diagnose::ContextState::Empty(), Failure{});
+        EXPECT_TRUE(Result.Failed());
+        EXPECT_TRUE(static_cast<bool>(Result.Native));
+        if (Result.Succeeded())
+            EXPECT_TRUE(Carrier->Close());
+        EXPECT_TRUE(co_await Carrier->Activity()->Drain());
+        EXPECT_FALSE(Carrier->IsOpen());
+
+        std::array<std::byte, 1> Buffer{};
+        boost::system::error_code ReadError;
+        const auto Received = co_await Peer.async_read_some(Net::buffer(Buffer),
+            Net::redirect_error(Net::use_awaitable, ReadError));
+        EXPECT_EQ(Received, 0U);
+        EXPECT_EQ(ReadError, Net::error::eof);
+    }
+
     TEST(Socks5DeferredReply, MapsFaultCodes)
     {
         EXPECT_EQ(Socks5::ToReplyCode(Prism::Fault::Code::Success),
@@ -580,6 +650,22 @@ namespace
 
         RunCoroutine(IoContext, RunSuccessReply(
                                    ReplyConnectionRequest{Connection, Client}));
+    }
+
+    TEST(Socks5DeferredReply, SuccessWritesDirectCarrierWithoutConn)
+    {
+        Net::io_context IoContext;
+        auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(IoContext.get_executor());
+        auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
+        Client->SetTimeout(ReadTimeout);
+        auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+        RunCoroutine(IoContext, RunDirectCarrierReply(Server, Client));
+    }
+
+    TEST(Socks5DeferredReply, SocketWriteFailureClosesAndDrains)
+    {
+        Net::io_context IoContext;
+        RunCoroutine(IoContext, RunSocketReplyFailure(IoContext));
     }
 
     TEST(Socks5DeferredReply, FailureWritesWireAndClosesConnection)
@@ -615,7 +701,7 @@ namespace
     TEST(Socks5DeferredReply, CanceledPendingWriteClosesConnection)
     {
         Net::io_context IoContext;
-        auto Stream = std::make_shared<CancelableWriteTransport>(IoContext.get_executor());
+        auto Stream = std::make_shared<CancelableWriteTransport>(IoContext.get_executor(), 3);
         auto Connection = std::make_shared<Socks5::Conn<>>(Stream);
 
         RunCoroutine(IoContext, RunCanceledPendingWrite(

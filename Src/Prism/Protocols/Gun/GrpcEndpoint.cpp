@@ -16,9 +16,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstddef>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <new>
 #include <span>
@@ -28,6 +30,81 @@
 
 namespace Prism::Gun::Grpc
 {
+    namespace
+    {
+        constexpr auto GrpcMessageHeaderBytes = std::size_t{5U};
+        constexpr auto TunFieldBytes = std::size_t{1U};
+        constexpr auto WirePrefixCapacity = GrpcMessageHeaderBytes + TunFieldBytes + Prism::Gun::MaxVarintLen;
+
+        struct WirePrefix final
+        {
+            std::array<std::byte, WirePrefixCapacity> Bytes{};
+            std::size_t Size{0};
+        };
+
+        /** @brief 把普通或 Tun gRPC 消息头编码为栈内前缀，消除整帧 double copy。 */
+        [[nodiscard]] auto EncodeWirePrefix(const std::size_t PayloadBytes, const bool TunEnvelope)
+            -> WirePrefix
+        {
+            constexpr auto MaxLength = (std::numeric_limits<std::uint32_t>::max)();
+            if (PayloadBytes > MaxLength)
+                return {};
+
+            WirePrefix Result;
+            auto EnvelopeBytes = PayloadBytes;
+            if (TunEnvelope)
+            {
+                std::array<std::uint8_t, Prism::Gun::MaxVarintLen> Varint{};
+                const auto VarintSize =
+                    Prism::Gun::EncodeVarint(static_cast<std::uint32_t>(PayloadBytes), Varint);
+                if (VarintSize == 0U)
+                    return {};
+                const auto TunOverhead = TunFieldBytes + VarintSize;
+                if (PayloadBytes > MaxLength - TunOverhead)
+                    return {};
+                EnvelopeBytes += TunOverhead;
+                Result.Bytes[GrpcMessageHeaderBytes] = std::byte{0x0A};
+                for (std::size_t Index = 0U; Index < VarintSize; ++Index)
+                {
+                    Result.Bytes[GrpcMessageHeaderBytes + TunFieldBytes + Index] =
+                        static_cast<std::byte>(Varint[Index]);
+                }
+                Result.Size = GrpcMessageHeaderBytes + TunOverhead;
+            }
+            else
+            {
+                Result.Size = GrpcMessageHeaderBytes;
+            }
+
+            const auto Length = static_cast<std::uint32_t>(EnvelopeBytes);
+            Result.Bytes[0] = std::byte{0};
+            Result.Bytes[1] = static_cast<std::byte>((Length >> 24U) & 0xFFU);
+            Result.Bytes[2] = static_cast<std::byte>((Length >> 16U) & 0xFFU);
+            Result.Bytes[3] = static_cast<std::byte>((Length >> 8U) & 0xFFU);
+            Result.Bytes[4] = static_cast<std::byte>(Length & 0xFFU);
+            return Result;
+        }
+
+        constexpr auto MaxReusableWireBytes = std::size_t{128U * 1024U};
+
+        /** @brief 清空已发送 wire；超过上限的空容量立即释放。 */
+        inline auto ResetWireOutput(std::vector<std::byte> &Output) noexcept -> void
+        {
+            Output.clear();
+            if (Output.capacity() > MaxReusableWireBytes)
+                std::vector<std::byte>{}.swap(Output);
+        }
+
+        /** @brief 复用已有 strand；只有裸 executor 才建立新的串行域。 */
+        [[nodiscard]] inline auto SerialStreamExecutor(Net::any_io_executor Executor)
+            -> Net::any_io_executor
+        {
+            if (Executor.target<Net::strand<Net::any_io_executor>>())
+                return Executor;
+            return Net::make_strand(std::move(Executor));
+        }
+    } // namespace
+
     auto MakeRequestHeaders(const std::string_view Path, const std::string_view Authority)
         -> H2::HeaderList
     {
@@ -137,8 +214,10 @@ namespace Prism::Gun::Grpc::Detail
         boost::asio::any_io_executor Executor,
         GrpcStreamActivityLayers Layers)
         : Storage(Prism::Executor::ContextOwner::Storage(Executor)),
-          Reclaimer(std::make_shared<Prism::Executor::ExecutorReclaimer>(
-              boost::asio::make_strand(std::move(Executor)))),
+          // 传入 executor 已是 StreamTransport 的 strand；此处再 make_strand 会因
+          // any_io_executor 类型擦除生成第二个串行壳，既不增加真实串行保障，
+          // 又破坏 Activity()->Executor() == 传输 executor 的 CarrierDomain 不变量。
+          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(std::move(Executor))),
           Drivers(Reclaimer), Executor(Reclaimer->Executor()),
           Front(std::move(Layers.Front)), Child(std::move(Layers.Child)),
           Receipt(std::move(Layers.Receipt))
@@ -463,16 +542,30 @@ namespace Prism::Gun::Grpc::Detail
     }
 
     StreamTransport::StreamTransport(Prism::SharedTransmission Lower, Config ConfigValue)
-        : Prism::Transmission(Net::make_strand(Lower->Executor())),
+        : Prism::Transmission(SerialStreamExecutor(Lower->Executor())),
           Lower_(std::move(Lower)), Config_(std::move(ConfigValue)),
           Session_(std::make_shared<H2::Session>(Prism::Transmission::Executor(), true)),
           Ready_(Prism::Transmission::Executor(), 1),
-          RxNotify_(Prism::Transmission::Executor(), 1),
-          WriteNotify_(Prism::Transmission::Executor(), 8), Decoder_(Config_.MaxMessageBytes)
+          RxNotify_(Prism::Transmission::Executor(), 1), Decoder_(Config_.MaxMessageBytes)
     {
         Activity_ = std::make_shared<GrpcStreamActivity>(
             Prism::Transmission::Executor(), GrpcStreamActivityLayers{
                 Prism::Transmission::Activity(), Lower_->Activity(), CloseReceipt()});
+        CloseNotify_ = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(
+            Prism::Transmission::Executor(), 1);
+        // wire 写泵在构造环完成后惰性接管 TLS 数据面；失败回调沿既有 RecordFailure/Close 链，
+        // 不再依赖 WriteLoop 的冲刷失败路径。
+        Wire_ = std::make_shared<Prism::Http2::Detail::WirePump>(
+            Lower_, Session_,
+            [this](const Prism::Fault::Failure Failure)
+            {
+                WriterFailed_ = true;
+                WriterFailure_ = Failure;
+                RecordFailure(Failure);
+                SignalReady(Failure);
+                (void)RxNotify_.try_send(boost::system::error_code{});
+                RecordControlFailure(Close());
+            });
         Session_->OnHeaders = [this](const std::int32_t StreamId,
                                       const H2::HeaderList &Headers, const bool EndStream)
         { HandleHeaders(StreamId, Headers, EndStream); };
@@ -529,7 +622,6 @@ namespace Prism::Gun::Grpc::Detail
             else
             {
                 LocalEnded_ = true;
-                LocalEndFlushPending_ = true;
             }
         }
         if (Failure.Failed())
@@ -539,15 +631,42 @@ namespace Prism::Gun::Grpc::Detail
                 Executor(), std::move(Handler), Prism::IoResult{0, Failure});
             return;
         }
-        if (LocalEndFlushed_)
+        if (!LocalEnded_)
         {
             Prism::Transmission::PostResult(
                 Executor(), std::move(Handler), Prism::IoResult{});
             return;
         }
-        PendingWriteShutdowns_.push_back(std::move(Handler));
-        // 满队列时已有通知足以唤醒 writer；完成只发生在相应 Flush 结束后。
-        (void)WriteNotify_.try_send(boost::system::error_code{});
+        // trailers 必须与最终 DATA 严格保序：同步 drain TxBuffer 后经有序控制事件入泵，
+        // 完成语义为字节进入批次（所有权移交），与数据写一致。
+        auto Self = std::static_pointer_cast<StreamTransport>(Transmission::shared_from_this());
+        Net::co_spawn(Executor(), RunWriteShutdown(std::move(Handler)),
+            [Self](std::exception_ptr Exception)
+            {
+                if (Exception)
+                {
+                    Self->RecordFailure(
+                        Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
+                }
+            });
+    }
+
+    auto StreamTransport::RunWriteShutdown(Completion Handler) -> Net::awaitable<void>
+    {
+        std::vector<std::byte> Pending;
+        Prism::Fault::Failure Failure;
+        const bool Collected = Session_->Collect(Pending);
+        if (Collected && !Pending.empty())
+        {
+            const auto Written = co_await Wire_->WriteControlOrdered(Pending);
+            if (!Written)
+            {
+                Failure = Written.error();
+            }
+        }
+        Prism::Transmission::PostResult(
+            Executor(), std::move(Handler), Prism::IoResult{0, Failure});
+        co_return;
     }
 
     auto StreamTransport::OnClose() -> ControlResult
@@ -562,7 +681,6 @@ namespace Prism::Gun::Grpc::Detail
         {
             PendingFailure = {Prism::Fault::Code::Canceled};
         }
-        CompleteWriteShutdowns(PendingFailure);
         // 下层 Close 仍要取得自己的控制预约；先封止 child 会把该预约拒绝，
         // 并让下层挂起读无法完成。
         const auto Result = Lower_->Close();
@@ -570,10 +688,12 @@ namespace Prism::Gun::Grpc::Detail
         {
             RecordFailure(Result.error());
         }
+        // wire 泵封止新写入；写驱动被唤醒后执行排水，存量事件按序冲刷完毕退休。
+        if (Wire_) Wire_->Close();
+        if (CloseNotify_) (void)CloseNotify_->try_send(boost::system::error_code{});
         Activity_->Seal();
         Ready_.close();
         RxNotify_.close();
-        WriteNotify_.close();
         return Result;
     }
 
@@ -593,7 +713,6 @@ namespace Prism::Gun::Grpc::Detail
             RecordFailure(Result.error());
         }
         (void)RxNotify_.try_send(boost::system::error_code{});
-        (void)WriteNotify_.try_send(boost::system::error_code{});
         return Result;
     }
 
@@ -752,51 +871,21 @@ namespace Prism::Gun::Grpc::Detail
             }
             co_return 0;
         }
-        std::vector<std::byte> Payload;
-        if (TunEnvelope_)
-            Payload = EncodeTunMessage(Buffer);
-        else
-            Payload.assign(Buffer.begin(), Buffer.end());
-        const auto Message = EncodeMessage(Payload);
-        if (Message.empty() && !Buffer.empty())
+        const auto Prefix = EncodeWirePrefix(Buffer.size(), TunEnvelope_);
+        if (Prefix.Size == 0U)
         {
             Error = Prism::Fault::ToNative(
                 Prism::Fault::Failure{Prism::Fault::Code::OversizedMsg});
             co_return 0;
         }
-        std::size_t Offset = 0;
-        while (Offset < Message.size())
+        // 整块 wire 泵委托：gRPC/Tun 前缀与载荷拼接进同一数据事件，一次装配一次完成交接；
+        // 窗口等待、帧切分和冲刷全部由泵内唯一写协程承担，完成语义为字节进入批次。
+        const auto Written = co_await Wire_->WriteDataParts(StreamId_,
+            std::span<const std::byte>(Prefix.Bytes).first(Prefix.Size), Buffer);
+        if (Written.Failure.Failed())
         {
-            const auto Count = (std::min)(std::size_t{16U * 1024U}, Message.size() - Offset);
-            const auto Chunk = std::span<const std::byte>(Message).subspan(Offset, Count);
-            auto Status = Session_->SubmitData(StreamId_, Chunk, false);
-            while (Status == H2::SubmitDataStatus::Blocked)
-            {
-                (void)WriteNotify_.try_send(boost::system::error_code{});
-                const auto Writable = co_await Session_->AwaitWritable(StreamId_, Count);
-                if (!Writable)
-                {
-                    Error = Prism::Fault::ToNative(Writable.error());
-                    RecordFailure(Writable.error());
-                    RecordControlFailure(Close());
-                    co_return 0;
-                }
-                Status = Session_->SubmitData(StreamId_, Chunk, false);
-            }
-            if (Status != H2::SubmitDataStatus::Accepted)
-            {
-                auto Failure = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-                if (Status == H2::SubmitDataStatus::Closed)
-                {
-                    Failure = {Prism::Fault::Code::ConnectionAborted};
-                }
-                Error = Prism::Fault::ToNative(Failure);
-                RecordFailure(Failure);
-                RecordControlFailure(Close());
-                co_return 0;
-            }
-            Offset += Count;
-            (void)WriteNotify_.try_send(boost::system::error_code{});
+            Error = Prism::Fault::ToNative(Written.Failure);
+            co_return Written.Bytes > Prefix.Size ? Written.Bytes - Prefix.Size : 0;
         }
         co_return Buffer.size();
     }
@@ -842,7 +931,6 @@ namespace Prism::Gun::Grpc::Detail
             SignalReady(SubmitResult.error());
         else
             SignalReady({});
-        (void)WriteNotify_.try_send(boost::system::error_code{});
     }
 
     auto StreamTransport::HandleData(
@@ -913,60 +1001,32 @@ namespace Prism::Gun::Grpc::Detail
         // 关闭专属下层并停止驱动；wrapper 保留准入以先交完已解码队列。
         RecordControlFailure(Lower_->Close());
         (void)RxNotify_.try_send(boost::system::error_code{});
-        (void)WriteNotify_.try_send(boost::system::error_code{});
     }
 
-    auto StreamTransport::CompleteWriteShutdowns(
-        const Prism::Fault::Failure Failure) -> void
-    {
-        auto Pending = std::move(PendingWriteShutdowns_);
-        PendingWriteShutdowns_.clear();
-        for (auto &Handler : Pending)
-        {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{0, Failure});
-        }
-    }
-
-    auto StreamTransport::Flush() -> Net::awaitable<Prism::Fault::Failure>
-    {
-        std::vector<std::byte> Output;
-        if (!Session_->Collect(Output) || Output.empty())
-        {
-            co_return Prism::Fault::Failure{};
-        }
-        std::size_t Offset = 0;
-        while (Offset < Output.size())
-        {
-            const auto Part = co_await Lower_->WriteSome(
-                std::span<const std::byte>(Output).subspan(Offset));
-            const auto Written = Part.Bytes;
-            if (Part.Failure.Failed())
-            {
-                co_return Part.Failure;
-            }
-            if (Written > Output.size() - Offset)
-            {
-                co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-            }
-            if (Written == 0U)
-            {
-                co_return Prism::Fault::Failure{Prism::Fault::Code::WouldBlock};
-            }
-            Offset += Written;
-        }
-        co_return Prism::Fault::Failure{};
-    }
 
     auto StreamTransport::ReadLoop() -> Net::awaitable<void>
     {
         Session_->SendSettings();
-        (void)WriteNotify_.try_send(boost::system::error_code{});
+        // SETTINGS 经优先控制通道立即移交泵：不等待物理写，读驱动绝不因 wire 背压挂起。
+        const auto SettingsFlushed = co_await Wire_->FlushControl();
+        if (!SettingsFlushed)
+        {
+            SignalReady(SettingsFlushed.error());
+            co_return;
+        }
         std::array<std::byte, 16384> Buffer{};
         while (!Closed_ && Lower_->IsOpen())
         {
             ReadInFlight_ = true;
-            const auto Part = co_await Lower_->ReadSome(Buffer);
+            Prism::IoResult Part;
+            if (auto *Plane = Wire_ ? Wire_->Plane() : nullptr)
+            {
+                Part = co_await Plane->ReadSome(Buffer);
+            }
+            else
+            {
+                Part = co_await Lower_->ReadSome(Buffer);
+            }
             ReadInFlight_ = false;
             const auto Step = ProcessGrpcReadCompletion(
                 *Session_, GrpcReadCompletion{std::span<const std::byte>(Buffer), Part});
@@ -985,7 +1045,6 @@ namespace Prism::Gun::Grpc::Detail
                 (Step.Failure.Code == Prism::Fault::Code::Canceled ||
                  Step.Failure.Native == std::errc::operation_canceled))
             {
-                (void)WriteNotify_.try_send(boost::system::error_code{});
                 continue;
             }
             if (Step.Terminal)
@@ -998,7 +1057,6 @@ namespace Prism::Gun::Grpc::Detail
                         RecordFailure(Step.Failure);
                     }
                     (void)RxNotify_.try_send(boost::system::error_code{});
-                    (void)WriteNotify_.try_send(boost::system::error_code{});
                     co_return;
                 }
                 SignalReady(Step.Failure);
@@ -1010,10 +1068,18 @@ namespace Prism::Gun::Grpc::Detail
             }
             if (RemoteEnded_)
             {
-                (void)WriteNotify_.try_send(boost::system::error_code{});
                 co_return;
             }
-            (void)WriteNotify_.try_send(boost::system::error_code{});
+            if (Session_->PendingOutputBytes() != 0)
+            {
+                const auto Flushed = co_await Wire_->FlushControl();
+                if (!Flushed)
+                {
+                    SignalReady(Flushed.error());
+                    RecordControlFailure(Close());
+                    co_return;
+                }
+            }
         }
         if (!Closed_)
         {
@@ -1024,49 +1090,21 @@ namespace Prism::Gun::Grpc::Detail
 
     auto StreamTransport::WriteLoop() -> Net::awaitable<void>
     {
-        while (!Closed_)
+        // 写驱动只剩退休担保：等待关闭信号后对 wire 泵执行排水；
+        // 泵写协程排空存量退休，本协程随之退栈并完成 activity driver 计数。
+        while (!Closed_ && !(Wire_ && Wire_->IsRetired()))
         {
             boost::system::error_code Error;
-            co_await WriteNotify_.async_receive(Net::redirect_error(Net::use_awaitable, Error));
-            if (Error || Closed_)
-            {
-                co_return;
-            }
-            if (RemoteEnded_ && ReadTerminal_ &&
-                ReadTerminal_->Code != Prism::Fault::Code::Eof)
-            {
-                CompleteWriteShutdowns(*ReadTerminal_);
-                co_return;
-            }
-            const bool FlushesLocalEnd = LocalEndFlushPending_;
-            const auto Failure = co_await Flush();
-            if (Failure.Failed())
-            {
-                const auto ShutdownFailure = ReadTerminal_ &&
-                    ReadTerminal_->Code != Prism::Fault::Code::Eof
-                    ? *ReadTerminal_
-                    : Failure;
-                CompleteWriteShutdowns(ShutdownFailure);
-                SignalReady(Failure);
-                if (ReadTerminal_)
-                {
-                    WriterFailure_ = Failure;
-                    WriterFailed_ = true;
-                    RecordFailure(Failure);
-                }
-                else
-                {
-                    RecordControlFailure(Close());
-                }
-                co_return;
-            }
-            if (FlushesLocalEnd)
-            {
-                LocalEndFlushPending_ = false;
-                LocalEndFlushed_ = true;
-                CompleteWriteShutdowns({});
-            }
+            co_await CloseNotify_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+                break;
         }
+        const auto Drained = co_await Wire_->Drain();
+        if (!Drained)
+        {
+            RecordFailure(Drained.error());
+        }
+        co_return;
     }
 
     auto StreamTransport::RecordFailure(const Prism::Fault::Failure Failure) noexcept -> void

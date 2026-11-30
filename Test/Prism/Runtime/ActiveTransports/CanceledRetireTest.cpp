@@ -269,7 +269,7 @@ namespace
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
         const auto CloseIndex = ControlOwner::CancelCapacity;
-        auto& Command = Owner->Commands[CloseIndex];
+        auto& Command = Owner->CommandAt(CloseIndex);
         auto Reservation = Activity->TryAcquireCloseControl(Carrier);
         ASSERT_TRUE(Reservation);
         Command.Used.store(true, std::memory_order_release);
@@ -292,7 +292,9 @@ namespace
 
         Context->Io.restart();
         const auto Posted = Owner->Reclaimer->Post(
-            ControlOwner::Delivery(Owner, CloseIndex, true));
+            ControlOwner::Delivery(
+                Owner,
+                {CloseIndex, ControlOwner::NoCloseGeneration, true}));
         ASSERT_TRUE(Posted);
         Context->Io.run();
         EXPECT_FALSE(Command.Used.load(std::memory_order_acquire));
@@ -326,7 +328,7 @@ namespace
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
         const auto CloseIndex = ControlOwner::CancelCapacity;
-        auto& Command = Owner->Commands[CloseIndex];
+        auto& Command = Owner->CommandAt(CloseIndex);
         auto Reservation = Activity->TryAcquireCloseControl(Carrier);
         ASSERT_TRUE(Reservation);
         Command.Used.store(true, std::memory_order_release);
@@ -336,7 +338,9 @@ namespace
         const std::size_t CancelIndex = 0U;
         auto CancelReservation = Activity->TryAcquireControl(Carrier);
         ASSERT_TRUE(CancelReservation);
-        auto& CancelCommand = Owner->Commands[CancelIndex];
+        auto* CancelEntry = Owner->FindOrCreateCancelCommand(CancelIndex);
+        ASSERT_NE(CancelEntry, nullptr);
+        auto& CancelCommand = *CancelEntry;
         CancelCommand.Used.store(true, std::memory_order_release);
         CancelCommand.Reservation.emplace(std::move(*CancelReservation));
         CancelCommand.Carrier.store(Carrier, std::memory_order_release);
@@ -360,7 +364,9 @@ namespace
             ControlOwner::RetryState::ClosePending);
 
         Owner->CompleteRetryWithoutOperation(CloseIndex);
-        ControlOwner::Delivery CancelRetry(Owner, CancelIndex, true);
+        ControlOwner::Delivery CancelRetry(
+            Owner,
+            {CancelIndex, ControlOwner::NoCloseGeneration, true});
         CancelRetry.OnQuarantine();
         Context->Io.run();
         EXPECT_FALSE(Command.Used.load(std::memory_order_acquire));
@@ -398,14 +404,16 @@ namespace
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
         const auto CloseIndex = ControlOwner::CancelCapacity;
-        auto& Command = Owner->Commands[CloseIndex];
+        auto& Command = Owner->CommandAt(CloseIndex);
         auto Reservation = Activity->TryAcquireCloseControl(Carrier);
         ASSERT_TRUE(Reservation);
         Command.Used.store(true, std::memory_order_release);
         Command.Reservation.emplace(std::move(*Reservation));
         Command.Carrier.store(Carrier, std::memory_order_release);
         Command.AwaitingExternalReceipt.store(true, std::memory_order_release);
-        auto& InitialCancelCommand = Owner->Commands[0U];
+        auto* InitialCancelEntry = Owner->FindOrCreateCancelCommand(0U);
+        ASSERT_NE(InitialCancelEntry, nullptr);
+        auto& InitialCancelCommand = *InitialCancelEntry;
         auto InitialCancelReservation = Activity->TryAcquireControl(Carrier);
         ASSERT_TRUE(InitialCancelReservation);
         InitialCancelCommand.Used.store(true, std::memory_order_release);
@@ -418,14 +426,18 @@ namespace
         Owner->DeliverExternalClose();
         Owner->LocalClosed.store(false, std::memory_order_release);
         Owner->Finished.store(false, std::memory_order_release);
-        ControlOwner::Delivery InitialCancel(Owner, 0U, false);
+        ControlOwner::Delivery InitialCancel(
+            Owner,
+            {0U, ControlOwner::NoCloseGeneration, false});
         InitialCancel.OnQuarantine();
         EXPECT_FALSE(Owner->LocalClosed.load(std::memory_order_acquire));
         EXPECT_FALSE(InitialCancelCommand.Used.load(std::memory_order_acquire));
         EXPECT_FALSE(Owner->Unrecoverable.load(std::memory_order_acquire));
         Owner->LocalClosed.store(true, std::memory_order_release);
         Owner->Finished.store(true, std::memory_order_release);
-        ControlOwner::Delivery Retry(Owner, CloseIndex, true);
+        ControlOwner::Delivery Retry(
+            Owner,
+            {CloseIndex, ControlOwner::NoCloseGeneration, true});
         Retry.OnQuarantine();
         Context->Io.run();
         EXPECT_FALSE(Command.Used.load(std::memory_order_acquire));
@@ -458,6 +470,7 @@ namespace
             Context->Io.get_executor());
         using ControlOwner = Prism::Transport::Detail::TransmissionControlOwner;
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
+        ASSERT_NE(Owner->FindOrCreateCancelCommand(0U), nullptr);
         constexpr std::size_t Repetitions = 256U;
         std::barrier Gate(3);
         const auto Record = [&]

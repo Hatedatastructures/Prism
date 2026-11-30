@@ -13,7 +13,7 @@ namespace Prism::Runtime::Detail
         const std::size_t LimitValue,
         Net::any_io_executor Executor)
         : Limit(LimitValue),
-          Drain(std::make_shared<Prism::Executor::ExecutorReclaimer>(std::move(Executor)))
+          Drain(Prism::Executor::ExecutorReclaimer::Create(std::move(Executor)))
     {
     }
 
