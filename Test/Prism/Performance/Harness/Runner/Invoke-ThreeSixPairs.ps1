@@ -18,10 +18,11 @@ $batchRunnerHash=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Ha
 $prism=(Get-FileHash (Join-Path $root 'build/src/Prism.exe')).Hash
 if(-not $env:PRISM_HARNESS_EXPECT_PRISM_SHA256 -or $prism -ne $env:PRISM_HARNESS_EXPECT_PRISM_SHA256){throw 'Frozen Prism identity missing or incorrect.'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$qualificationHash=$null
+$qualificationHash=$null;$udpIdentities=@{}
 if($Scenario -in @('all','ss2022-8x8','xudp-8x8')){
  if(-not $UdpQualificationArchive){throw 'UDP scenarios require the four-shard qualification archive.'}
  Import-Module (Join-Path $PSScriptRoot '../Core/PreparedUdpFixture.psm1') -Force
+ Import-Module (Join-Path $PSScriptRoot '../Core/UdpQualification.psm1') -Force
  $prepared=Test-PreparedUdpFixture $root $env:PRISM_HARNESS_UDP_FIXTURE_MANIFEST
  $qualification=[IO.Path]::GetFullPath($UdpQualificationArchive)
  $zip=[IO.Compression.ZipFile]::OpenRead($qualification)
@@ -32,9 +33,13 @@ if($Scenario -in @('all','ss2022-8x8','xudp-8x8')){
    if($items.Count -ne 1){throw 'UDP qualification archive is incomplete.'}
    $reader=[IO.StreamReader]::new($items[0].Open())
    try{$q=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
-   if($q.matrixVersion -ne $matrix.version -or $q.assessment.status -ne 'VALID' -or @($q.arms).Count -ne 2 -or @($q.arms|Where-Object {$_.workload.status -ne 'verified' -or $_.workload.client.clientShards -ne 4 -or $_.workload.client.associations -ne 8 -or $_.workload.client.inFlightPerAssociation -ne 8 -or $_.workload.client.payloadBytes -ne 512}).Count -gt 0){throw 'UDP four-shard qualification is invalid.'}
+   $expectedProtocol=if($protocol -eq 'ss2022'){'ss2022-udp'}else{'xudp'}
+   $check=Test-HarnessUdpQualification $q $expectedProtocol $matrix
+   if(-not $check.valid){throw "UDP four-shard qualification is invalid: $($check.reasons -join ',')"}
    $paths=@{prism=(Join-Path $root 'build/src/Prism.exe');mihomo=(Join-Path $root 'build/Mihomo-v1.19.32-mihomo.exe');client=$prepared.path;target=(Join-Path $root 'build/Test/Prism/Integration/InteropUdpEchoTarget.exe');matrix=(Join-Path $PSScriptRoot '../Scenarios/Matrix.v1.json');runner=(Join-Path $PSScriptRoot '../Scenarios/Invoke-UdpLadder.ps1');adapter=(Join-Path $PSScriptRoot '../Adapters/ProtocolAdapters.psm1');telemetry=(Join-Path $PSScriptRoot '../Platform/WindowsTelemetry.psm1');assessment=(Join-Path $PSScriptRoot '../Core/Assessment.psm1');fixtureGoMod=(Join-Path $root 'Test/Prism/Performance/Harness/Fixtures/Go/go.mod');fixtureGoSum=(Join-Path $root 'Test/Prism/Performance/Harness/Fixtures/Go/go.sum');paths=(Join-Path $PSScriptRoot '../Core/Paths.psm1');fixtureSource=(Join-Path $root 'Test/Prism/Performance/Harness/Fixtures/Go/UdpLadder/Main.go');fixtureClock=(Join-Path $root 'Test/Prism/Performance/Harness/Fixtures/Go/UdpLadder/Clock_windows.go');windowPlan=(Join-Path $PSScriptRoot '../Core/WindowPlan.psm1');udpShards=(Join-Path $PSScriptRoot '../Core/UdpShards.psm1')}
    foreach($key in $paths.Keys){if((Get-FileHash -LiteralPath $paths[$key] -Algorithm SHA256).Hash -ne $q.identity.$key){throw "UDP qualification identity changed: $key"}}
+   if($q.identity.gitHead -ne (& git -C $root rev-parse HEAD)){throw 'UDP qualification source identity changed.'}
+   $udpIdentities[$protocol]=@($q.identity.PSObject.Properties|Sort-Object Name|ForEach-Object {$_.Name+'='+[string]$_.Value}) -join '|'
   }
  } finally {$zip.Dispose()}
  $qualificationHash=(Get-FileHash -LiteralPath $qualification -Algorithm SHA256).Hash
@@ -150,6 +155,10 @@ foreach($ScenarioSpec in $scenarios){
    $p=@($record.arms|Where-Object implementation -eq 'prism');$ref=@($record.arms|Where-Object implementation -eq 'mihomo')
    if($p.Count -ne 1 -or $ref.Count -ne 1){$reason+=@('arms_missing')}else{$p=$p[0];$ref=$ref[0];if($record.arms[0].implementation -ne $order[$i]){$reason+=@('order_mismatch')}}
    $identity=@($record.identity.PSObject.Properties | Sort-Object Name | ForEach-Object { $_.Name + '=' + [string]$_.Value }) -join '|'
+   if($ScenarioSpec.id -in @('ss2022-8x8','xudp-8x8')){
+    $protocol=if($ScenarioSpec.id -eq 'ss2022-8x8'){'ss2022'}else{'xudp'}
+    if($identity -ne $udpIdentities[$protocol]){$reason+=@('udp_qualification_identity_changed');$identityChanged=$true}
+   }
    if($ScenarioSpec.id -eq 'xhttp-64' -and $identity -ne $xhttpIdentity){$reason+=@('xhttp_qualification_identity_changed');$identityChanged=$true}
    if($ScenarioSpec.id -in @('trojan-equal','trojan-slow')){
     if($identity -ne $trojanIdentities[$ScenarioSpec.id]){$reason+=@('trojan_qualification_identity_changed');$identityChanged=$true}

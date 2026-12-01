@@ -71,3 +71,25 @@ XHTTP 64×1 容量场景使用 `-XhttpClientShards 8`：八个独立 Go 进程�
 `Invoke-ThreeSixPairs.ps1` 支持 `-Scenario trojan-equal`、`trojan-slow` 或 `trojan-both`；分别以 `-TrojanEqualQualificationArchive`、`-TrojanSlowQualificationArchive` 提供对应有效资格归档。入口重算资格硬门槛，核对二进制、fixture、源码、计划、资格脚本和六对入口身份；每个正式对再次重算并复核身份。六对固定首臂顺序 P/R/R/P/P/R，失格不补，六对全有效才计算对应指标的配对 log-ratio t 区间。`-PlanOnly` 不启动真实负载。
 
 等负载为 8 用户、200 个预先固定事件，1 秒预热、3 秒计量。主指标是入口进程 CPU 秒/GiB：CPU 取计量窗口内进程采样首末之差，分母只算完全落在该采样区间内的已校验请求，边界部分工作仍计入 CPU；各臂的采样跨度和请求数也保留。慢连接为 256 条连接、1 秒预热和 30 秒计量，主指标是入口进程生命周期峰值私有提交；目标侧或客户端错误使该臂无效。两个指标均以较小为好，区间只表达 Prism/mihomo 比值，不把固定工作量吞吐当作主指标。
+
+## 五场景冻结复测入口
+
+`Runner/Invoke-FrozenRetest.ps1` 串行执行 Trojan 等负载、SS2022 8×8、XUDP 8×8、XHTTP 64×1、Trojan 256 慢连接。每个场景先进行一次资格对；失格归档保留、该场景不启动六对，继续下一个场景。资格通过后调用各自的六对入口，沿用 P/R/R/P/P/R、失格不补和六对均 VALID 才计算区间。UDP 资格检查协议、正式窗口、角色核数、分片、工作负载及重新计算的矩阵硬门槛，还绑定当前 HEAD；UDP 的每个正式对必须与资格对身份一致。旧 UDP 资格没有这一身份字段，须重新执行，不能用旧归档放行。
+
+先由主会话冻结源码并独立核实二进制构建来源；入口可验证散列，但无法证明该可执行文件确由所填提交构建。下例中的三个尖括号值都须由主会话提供。建立一个已有的空输出目录及一个新的空 scratch，确保窗口内其他构建/测量不并发；预构建 UDP manifest 必须已经通过 fixture 校验。`-PlanOnly` 只验证身份、文件、角色拓扑和计划，不写结果或启动负载，真实资格和窗口仍须另行开放。
+
+```powershell
+$expectedHead = '<完整 40 位冻结提交>'
+$expectedSha256 = '<冻结 Prism.exe 的 SHA-256>'
+$fixtureManifest = '<已校验的 prepared-udp.json 绝对路径>'
+$out = '<仓库内已有空证据目录的绝对路径>'
+$scratch = Join-Path (Join-Path (Get-Location).Path 'build') ('MeasurementHarness-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'),[guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $scratch)
+$env:PRISM_HARNESS_BATCH_SCRATCH = $scratch
+$arguments = @{OutputDirectory=$out;ExpectedHead=$expectedHead;ExpectedPrismSha256=$expectedSha256;UdpFixtureManifest=$fixtureManifest}
+& ./Test/Prism/Performance/Harness/Runner/Invoke-FrozenRetest.ps1 @arguments -PlanOnly
+# 仅在主会话开放窗口后，提供预先约定的 UTC 截止时刻：
+& ./Test/Prism/Performance/Harness/Runner/Invoke-FrozenRetest.ps1 @arguments -WindowDeadlineUtc '<截止时刻 ISO 8601 UTC>'
+```
+
+入口逐阶段保存 `retest-manifest.json`，资格失格导致跳过场景时整体状态为 `COMPLETE_WITH_SKIPS`；`COMPLETE` 仅表示编排结束，各正式对是否有效仍须逐项查看。资格及正式对归档经逐文件 SHA-256 核对后清理暂存；它只在启动新资格或正式对前检查至少余下 180 秒，不能强制中途等待构建或压缩在截止时刻前结束。`WINDOW_ENDING` 时不得重新调用该入口覆盖结果；如之后另开窗口，应使用原六对入口和原资格归档的 `-Resume`，先以 `-PlanOnly` 核验原计划、身份与已归档对，再续跑未开始的对。未开始的后续场景仍需另行安排。运行后调用者按仓库清理入口清理 scratch 并记录残留；不得覆盖证据或把计划检查当作资格通过。

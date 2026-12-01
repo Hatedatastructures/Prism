@@ -36,6 +36,8 @@ $ClientBinary=Join-Path $RuntimeDirectory 'UdpLadder.exe'
 $TargetBinary=Join-Path $Repository 'build/Test/Prism/Integration/InteropUdpEchoTarget.exe'
 foreach($File in @($Prism,$Mihomo,$ClientBinary,$TargetBinary)){if(-not(Test-Path -LiteralPath $File -PathType Leaf)){throw "Required executable missing: $([IO.Path]::GetFileName($File))"}}
 $Hashes=@{prism=(Get-FileHash -LiteralPath $Prism).Hash;mihomo=(Get-FileHash -LiteralPath $Mihomo).Hash;client=(Get-FileHash -LiteralPath $ClientBinary).Hash;target=(Get-FileHash -LiteralPath $TargetBinary).Hash;matrix=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../Scenarios/Matrix.v1.json')).Hash;runner=(Get-FileHash -LiteralPath $PSCommandPath).Hash;adapter=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../Adapters/ProtocolAdapters.psm1')).Hash;telemetry=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../Platform/WindowsTelemetry.psm1')).Hash;assessment=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../Core/Assessment.psm1')).Hash}
+$Hashes.gitHead=(& git -C $Repository rev-parse HEAD | Out-String).Trim()
+if($LASTEXITCODE -ne 0 -or $Hashes.gitHead -notmatch '^[a-fA-F0-9]{40}$'){throw 'Unable to identify the source commit.'}
 if($env:PRISM_HARNESS_EXPECT_PRISM_SHA256 -and $Hashes.prism -ne $env:PRISM_HARNESS_EXPECT_PRISM_SHA256){throw 'The requested Prism binary identity is not present.'}
 $Hashes.fixtureGoMod=(Get-FileHash -LiteralPath (Join-Path $Repository 'Test/Prism/Performance/Harness/Fixtures/Go/go.mod')).Hash
 $Hashes.fixtureGoSum=(Get-FileHash -LiteralPath (Join-Path $Repository 'Test/Prism/Performance/Harness/Fixtures/Go/go.sum')).Hash

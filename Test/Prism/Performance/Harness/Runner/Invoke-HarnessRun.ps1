@@ -214,7 +214,7 @@ try {
         }
         Import-Module (Join-Path $PSScriptRoot '../Core/Assessment.psm1') -Force
         $A=$Parts[0];$B=$Parts[1];$Reasons=[Collections.Generic.List[string]]::new()
-        foreach($Name in @('prism','mihomo','client','target','matrix','runner','adapter','telemetry','assessment','fixtureGoMod','fixtureGoSum','paths','fixtureSource','fixtureClock','windowPlan','udpShards')) {
+        foreach($Name in @('prism','mihomo','client','target','matrix','runner','adapter','telemetry','assessment','fixtureGoMod','fixtureGoSum','paths','fixtureSource','fixtureClock','windowPlan','udpShards','gitHead')) {
             if($A.identity.$Name -ne $B.identity.$Name){$Reasons.Add("identity_changed:$Name")}
         }
         if(($A.roles|ConvertTo-Json -Depth 15 -Compress) -ne ($B.roles|ConvertTo-Json -Depth 15 -Compress)){$Reasons.Add('role_assignment_changed')}

@@ -2,13 +2,30 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestTargetProduceFailurePreservesClockAndWrappedOsError(t *testing.T) {
+	w := window{T0: 100, T1: 400, Frequency: 10}
+	err := &net.OpError{Op: "write", Err: &os.SyscallError{Syscall: "wsasend", Err: syscall.Errno(10054)}}
+	message := targetProduceFailure(err, w, 175)
+	for _, field := range []string{"qpc=175", "qpcFrequency=10", "sinceT0Ticks=75", "untilT1Ticks=225", "osError=10054", "wsasend"} {
+		if !strings.Contains(message, field) {
+			t.Fatalf("missing %q in %q", field, message)
+		}
+	}
+	if !strings.Contains(targetProduceFailure(io.EOF, w, 175), "osError=unavailable") {
+		t.Fatal("an error without an OS code must not invent one")
+	}
+}
 
 func TestRuntimeTelemetryCapturesAndStops(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.json")

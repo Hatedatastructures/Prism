@@ -548,7 +548,9 @@ namespace
             EXPECT_EQ(Prism::Transport::Detail::TlsDataPlaneTestAccess::InputTailCapacity(*DataPlane), 0U);
         }
         co_await CheckPartialStagedInput(*DataPlane, *Client, ServerLeaf->NativeSocket());
-        std::vector<std::byte> Bulk(128U * 1024U, std::byte{0x5a});
+        std::vector<std::byte> Bulk(128U * 1024U);
+        for (std::size_t Index = 0; Index < Bulk.size(); ++Index)
+            Bulk[Index] = static_cast<std::byte>(Index % 251U);
         std::vector<std::byte> BulkReceived(Bulk.size());
         const auto [Sent, ReadCount] =
             co_await (Net::async_write(*Client, Net::buffer(Bulk), Net::use_awaitable) &&
@@ -556,6 +558,7 @@ namespace
         EXPECT_EQ(Sent, Bulk.size());
         EXPECT_EQ(ReadCount, Bulk.size());
         EXPECT_EQ(BulkReceived, Bulk);
+        co_await CheckPlaneWrite(*Plane, *Client, Bulk);
         co_await CheckPlaneWrite(*Plane, *Client, Payload);
         EXPECT_GE(Prism::Transport::Detail::TlsDataPlaneTestAccess::AggregateCapacity(*DataPlane),
             Payload.size());

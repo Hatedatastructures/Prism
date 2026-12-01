@@ -19,6 +19,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -430,6 +431,15 @@ func produce(conn net.Conn, w window) error {
 	return nil
 }
 
+func targetProduceFailure(err error, w window, qpc int64) string {
+	errno := "unavailable"
+	var code syscall.Errno
+	if errors.As(err, &code) {
+		errno = fmt.Sprintf("%d", code)
+	}
+	return fmt.Sprintf("target produce failed before T1: qpc=%d qpcFrequency=%d sinceT0Ticks=%d untilT1Ticks=%d osError=%s: %v", qpc, w.Frequency, qpc-w.T0, w.T1-qpc, errno, err)
+}
+
 func serveConn(conn net.Conn, windowPath string, verified, failures *int64) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(90 * time.Second))
@@ -453,9 +463,12 @@ func serveConn(conn net.Conn, windowPath string, verified, failures *int64) {
 	switch mode[0] {
 	case 'D', 'S':
 		// A slow receiver can close while this writer is blocked at the end.
-		if err = produce(conn, w); err != nil && clockNow() < w.T1 {
-			fmt.Fprintf(os.Stderr, "target produce failed before T1: %v\n", err)
-			atomic.AddInt64(failures, 1)
+		if err = produce(conn, w); err != nil {
+			now := clockNow()
+			if now < w.T1 {
+				fmt.Fprintln(os.Stderr, targetProduceFailure(err, w, now))
+				atomic.AddInt64(failures, 1)
+			}
 		}
 	case 'U':
 		if err = countRead(conn, w, verified, nil, false, nil); err != nil {

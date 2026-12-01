@@ -91,6 +91,8 @@ namespace Prism::Transport::Detail
         /** @brief 同步把聚合缓冲完整写入叶 socket；仅在 would_block 时挂起等可写。 */
         template<typename Socket>
         [[nodiscard]] auto FlushAggregateWith(Socket& SocketValue) -> boost::asio::awaitable<Prism::IoResult>;
+        /** @brief 同步排空 engine 输出；聚合缓冲满时返回 false。调用前必须保证缓冲已申请。 */
+        [[nodiscard]] auto DrainAvailableOutput() -> bool;
         /** @brief 把 engine 密文输出 drain 进聚合缓冲；聚合满时先冲刷。返回冲刷错误（无错误为空）。 */
         [[nodiscard]] auto DrainEngineOutput() -> boost::asio::awaitable<Prism::IoResult>;
         /** @brief 同步非阻塞填充密文 staging；无数据返回 0 字节无错误。 */

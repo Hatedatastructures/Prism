@@ -353,25 +353,31 @@ namespace Prism::Transport::Detail
         co_return FillInput();
     }
 
-    auto TlsDataPlane::DrainEngineOutput() -> boost::asio::awaitable<Prism::IoResult>
+    auto TlsDataPlane::DrainAvailableOutput() -> bool
     {
-        if (!EnsureAggregate(SmallAggregateSize))
-            co_return Prism::IoResult{0, {Prism::Fault::Code::ResourceUnavailable}};
-        while (true)
+        while (AggregateUsed_ < AggregateCapacity_)
         {
-            if (AggregateUsed_ == AggregateCapacity_)
-            {
-                const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
-                if (Flushed.Failure.Failed())
-                    co_return Flushed;
-            }
             const auto Target =
                 Net::buffer(Aggregate_.get() + AggregateUsed_, AggregateCapacity_ - AggregateUsed_);
             const auto Drained = Engine_.get_output(Target);
             if (Drained.size() == 0)
-                co_return Prism::IoResult{0, {}};
+                return true;
             AggregateUsed_ += Drained.size();
         }
+        return false;
+    }
+
+    auto TlsDataPlane::DrainEngineOutput() -> boost::asio::awaitable<Prism::IoResult>
+    {
+        if (!EnsureAggregate(SmallAggregateSize))
+            co_return Prism::IoResult{0, {Prism::Fault::Code::ResourceUnavailable}};
+        while (!DrainAvailableOutput())
+        {
+            const auto Flushed = co_await FlushAggregateWith(Leaf_->NativeSocket());
+            if (Flushed.Failure.Failed())
+                co_return Flushed;
+        }
+        co_return Prism::IoResult{0, {}};
     }
 
     auto TlsDataPlane::WriteCore(std::span<const std::byte> Buffer) -> boost::asio::awaitable<Prism::IoResult>
@@ -401,11 +407,14 @@ namespace Prism::Transport::Detail
             std::size_t Encrypted = 0;
             const auto Want = Engine_.write(Net::buffer(Buffer.data() + Accepted, Chunk), Error, Encrypted);
             Accepted += Encrypted;
-            const auto Drained = co_await DrainEngineOutput();
-            if (Drained.Failure.Failed())
+            if (!DrainAvailableOutput())
             {
-                Failed_ = true;
-                co_return Prism::IoResult{Accepted, Drained.Failure};
+                const auto Drained = co_await DrainEngineOutput();
+                if (Drained.Failure.Failed())
+                {
+                    Failed_ = true;
+                    co_return Prism::IoResult{Accepted, Drained.Failure};
+                }
             }
             if (Encrypted != 0)
             {
