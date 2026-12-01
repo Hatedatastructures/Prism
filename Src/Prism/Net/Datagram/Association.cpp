@@ -43,6 +43,7 @@ namespace Prism::Network
     namespace
     {
         constexpr std::size_t MaxPeers = 4096;
+        constexpr std::size_t MaxReadyReceiveBurst = 8;
 
         [[nodiscard]] auto CurrentFailure() noexcept -> Prism::Fault::Failure
         {
@@ -125,6 +126,7 @@ namespace Prism::Network
             bool Ready{false};
             bool Sending{false};
             bool Receiving{false};
+            std::size_t ReadyReceiveBurst{0};
         };
 
         [[nodiscard]] auto CloseLane(DatagramLane& Lane) noexcept -> Prism::Fault::Failure
@@ -190,6 +192,7 @@ namespace Prism::Network
                 return CleanupFailure.Failed() ? CleanupFailure : OpenFailure;
             }
             Lane.Ready = true;
+            Lane.ReadyReceiveBurst = 0;
             return {};
         }
 
@@ -515,6 +518,7 @@ namespace Prism::Network
                 {
                     auto& Lane = State.Lane(IsV6);
                     Result.Failure = OpenLane(Lane, IsV6);
+                    bool WaitForReady = Lane.ReadyReceiveBurst >= MaxReadyReceiveBurst;
                     while (Result.Failure.Succeeded())
                     {
                         if (IsCanceled(State, Cancellation))
@@ -524,17 +528,21 @@ namespace Prism::Network
                         }
 
                         boost::system::error_code Error;
-                        co_await Lane.Socket.async_wait(Net::socket_base::wait_read,
-                            Net::redirect_error(Net::use_awaitable, Error));
-                        if (Error)
+                        if (WaitForReady)
                         {
-                            Result.Failure = FromDatagramError(Error);
-                            break;
-                        }
-                        if (IsCanceled(State, Cancellation))
-                        {
-                            Result.Failure = {Prism::Fault::Code::Canceled};
-                            break;
+                            Lane.ReadyReceiveBurst = 0;
+                            co_await Lane.Socket.async_wait(Net::socket_base::wait_read,
+                                Net::redirect_error(Net::use_awaitable, Error));
+                            if (Error)
+                            {
+                                Result.Failure = FromDatagramError(Error);
+                                break;
+                            }
+                            if (IsCanceled(State, Cancellation))
+                            {
+                                Result.Failure = {Prism::Fault::Code::Canceled};
+                                break;
+                            }
                         }
 
                         const auto Received = Lane.Socket.receive_from(
@@ -550,11 +558,14 @@ namespace Prism::Network
                             }
                             if (IsWouldBlock(Error))
                             {
+                                WaitForReady = true;
                                 continue;
                             }
                             Result.Failure = FromDatagramError(Error);
                             break;
                         }
+                        if (!WaitForReady)
+                            ++Lane.ReadyReceiveBurst;
                         if (IsCanceled(State, Cancellation))
                         {
                             Result.Failure = {Prism::Fault::Code::Canceled};
@@ -563,6 +574,7 @@ namespace Prism::Network
                         if (!IsAllowedSource(State, Result.Source))
                         {
                             Result.Source = {};
+                            WaitForReady = true;
                             continue;
                         }
                         if (Received > State.Limits.MaxPayloadBytes)

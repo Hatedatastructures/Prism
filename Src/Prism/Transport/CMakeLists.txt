@@ -9,13 +9,11 @@ PrismAddStaticTarget(PrismByteStream
         TcpStream.cpp
         NativeStreamRetirement.cpp
     HEADERS
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/AeadByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/BufferPool.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ConnectionLifetime.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/DataPlaneWriter.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/EstablishedStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IByteStream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/QuicByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelayLane.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/TcpStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeStreamRetirement.hpp

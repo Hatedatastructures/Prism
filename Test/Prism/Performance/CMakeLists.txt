@@ -62,6 +62,12 @@ add_executable(TlsBurstCost Transfer/TlsBurstCost.cpp)
 target_include_directories(TlsBurstCost PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TlsBurstCost PRIVATE PrismFoundation PrismTransport PrismTestSupport GTest::gtest)
 
+if(WIN32)
+    add_executable(TlsRelayBreakdown EXCLUDE_FROM_ALL Transfer/TlsRelayBreakdown.cpp)
+    target_include_directories(TlsRelayBreakdown PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+    target_link_libraries(TlsRelayBreakdown PRIVATE PrismFoundation PrismTransport PrismTestSupport GTest::gtest)
+endif()
+
 add_executable(MultiConnLinear Transfer/MultiConnLinear.cpp)
 target_compile_options(MultiConnLinear PRIVATE ${_perf_compile_options})
 target_link_libraries(MultiConnLinear PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)

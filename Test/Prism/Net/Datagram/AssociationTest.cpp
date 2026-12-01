@@ -68,6 +68,16 @@ namespace
         bool Completed{false};
     };
 
+    struct ReadyBurst final
+    {
+        explicit ReadyBurst(Net::any_io_executor Executor) : Done(std::move(Executor), 1) {}
+        Net::experimental::channel<void(boost::system::error_code)> Done;
+        std::vector<Prism::Contract::DatagramPacketResult> Results;
+        std::exception_ptr Exception;
+        std::size_t CountAtYield{0};
+        bool YieldObserved{false};
+    };
+
     struct PacketReceiveScenario final
     {
         Prism::Contract::DatagramAssociation& First;
@@ -520,6 +530,98 @@ namespace
         co_await CloseAndDrain(*AssociationSecond);
     }
 
+    auto RunReadyPacketReceive(Net::io_context& Io, Net::any_io_executor Executor, bool& ReturnedBeforeYield)
+        -> Net::awaitable<void>
+    {
+        auto Target = OpenLoopbackSocket(Io);
+        Prism::Network::DatagramAssociationFactory Factory(std::shared_ptr<Prism::Network::Dns::Resolver>{});
+        auto Opened = Factory.Open(Executor, Prism::Contract::DatagramAssociationLimits{});
+        EXPECT_TRUE(Opened.has_value());
+        if (!Opened)
+            co_return;
+        auto Association = std::move(*Opened);
+        constexpr std::array<std::uint8_t, 1> Request{0x10};
+        const auto Sent = co_await Association->Send(Target.local_endpoint(), Request);
+        EXPECT_TRUE(Sent.Failure.Succeeded());
+        const auto RequestAtTarget = co_await CaptureDatagram(Target);
+        constexpr std::array<std::uint8_t, 2> First{0x21, 0x22};
+        constexpr std::array<std::uint8_t, 3> Second{0x31, 0x32, 0x33};
+        EXPECT_TRUE(co_await SendFromTarget(Target, First, RequestAtTarget.Source));
+        EXPECT_TRUE(co_await SendFromTarget(Target, Second, RequestAtTarget.Source));
+        std::vector<std::uint8_t> Scratch(Prism::Contract::DatagramAssociation::ReceiveBufferBytes);
+        const auto FirstResult = co_await Association->ReceivePacket(
+            Prism::Contract::DatagramAddressFamily::Ipv4, Scratch);
+        EXPECT_TRUE(FirstResult.Failure.Succeeded());
+        EXPECT_EQ(FirstResult.Payload, (std::vector<std::uint8_t>{First.begin(), First.end()}));
+
+        auto Pending = std::make_shared<PendingPacketReceive>(Executor);
+        StartPendingPacketReceive(*Association, Pending, Scratch);
+        ReturnedBeforeYield = Pending->Returned;
+        (void)co_await Pending->Done.async_receive(Net::use_awaitable);
+        EXPECT_FALSE(Pending->Exception);
+        EXPECT_TRUE(Pending->Result.Failure.Succeeded());
+        EXPECT_EQ(Pending->Result.Source, Target.local_endpoint());
+        EXPECT_EQ(Pending->Result.Payload, (std::vector<std::uint8_t>{Second.begin(), Second.end()}));
+        co_await CloseAndDrain(*Association);
+    }
+
+    auto ReadReadyBurst(Prism::Contract::DatagramAssociation& Association,
+        std::shared_ptr<ReadyBurst> State, std::span<std::uint8_t> Scratch) -> Net::awaitable<void>
+    {
+        for (std::size_t Index = 0; Index < 16U; ++Index)
+        {
+            State->Results.push_back(co_await Association.ReceivePacket(
+                Prism::Contract::DatagramAddressFamily::Ipv4, Scratch));
+        }
+    }
+
+    auto RunReadyBurst(Net::io_context& Io, Net::any_io_executor Executor) -> Net::awaitable<void>
+    {
+        auto Target = OpenLoopbackSocket(Io);
+        Prism::Network::DatagramAssociationFactory Factory(std::shared_ptr<Prism::Network::Dns::Resolver>{});
+        auto Opened = Factory.Open(Executor, Prism::Contract::DatagramAssociationLimits{});
+        EXPECT_TRUE(Opened.has_value());
+        if (!Opened)
+            co_return;
+        auto Association = std::move(*Opened);
+        constexpr std::array<std::uint8_t, 1> Request{0x10};
+        const auto Sent = co_await Association->Send(Target.local_endpoint(), Request);
+        EXPECT_TRUE(Sent.Failure.Succeeded());
+        const auto RequestAtTarget = co_await CaptureDatagram(Target);
+        for (std::uint8_t Index = 0; Index < 16U; ++Index)
+        {
+            const std::array<std::uint8_t, 1> Reply{Index};
+            EXPECT_TRUE(co_await SendFromTarget(Target, Reply, RequestAtTarget.Source));
+        }
+
+        auto State = std::make_shared<ReadyBurst>(Executor);
+        std::vector<std::uint8_t> Scratch(Prism::Contract::DatagramAssociation::ReceiveBufferBytes);
+        Net::post(Executor, [State]
+        {
+            State->YieldObserved = true;
+            State->CountAtYield = State->Results.size();
+        });
+        Net::co_spawn(Executor, ReadReadyBurst(*Association, State, Scratch),
+            [State](std::exception_ptr Error)
+            {
+                State->Exception = std::move(Error);
+                (void)State->Done.try_send(boost::system::error_code{});
+            });
+        (void)co_await State->Done.async_receive(Net::use_awaitable);
+        EXPECT_FALSE(State->Exception);
+        EXPECT_TRUE(State->YieldObserved);
+        EXPECT_GT(State->CountAtYield, 0U);
+        EXPECT_LT(State->CountAtYield, 16U);
+        EXPECT_EQ(State->Results.size(), 16U);
+        for (std::size_t Index = 0; Index < State->Results.size(); ++Index)
+        {
+            EXPECT_TRUE(State->Results[Index].Failure.Succeeded());
+            EXPECT_EQ(State->Results[Index].Payload,
+                (std::vector<std::uint8_t>{static_cast<std::uint8_t>(Index)}));
+        }
+        co_await CloseAndDrain(*Association);
+    }
+
     TEST(DatagramAssociation, MultipleTargetsOutOfOrderRepliesAndContactedSourceFilter)
     {
         Net::io_context Io;
@@ -543,5 +645,21 @@ namespace
         Net::io_context Io;
         const Net::any_io_executor Executor = Net::make_strand(Io);
         RunCoro(Executor, Io, RunReceivePacketContract(Io, Executor));
+    }
+
+    TEST(DatagramAssociation, AlreadyQueuedPacketCompletesBeforeYieldAndPreservesBoundary)
+    {
+        Net::io_context Io;
+        const Net::any_io_executor Executor = Net::make_strand(Io);
+        bool ReturnedBeforeYield = false;
+        RunCoro(Executor, Io, RunReadyPacketReceive(Io, Executor, ReturnedBeforeYield));
+        EXPECT_TRUE(ReturnedBeforeYield);
+    }
+
+    TEST(DatagramAssociation, QueuedPacketBurstYieldsWithoutLosingDatagrams)
+    {
+        Net::io_context Io;
+        const Net::any_io_executor Executor = Net::make_strand(Io);
+        RunCoro(Executor, Io, RunReadyBurst(Io, Executor));
     }
 } // namespace

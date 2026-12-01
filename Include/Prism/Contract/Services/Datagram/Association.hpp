@@ -127,8 +127,8 @@ namespace Prism::Contract
         /**
          * @brief 接收一个数据报并返回独立拥有载荷的复制结果。
          * @details Scratch 容量必须至少为 ReceiveBufferBytes，同一 strand 上可被多个未完成接收共享。
-         *          实现只能在当前 strand 已完成 wait_read 的同步 receive/copy 区间访问 Scratch，不得让访问
-         *          跨越任何 co_await。
+         *          实现只能在所属串行 executor 上的非阻塞同步 receive/copy 区间访问 Scratch，
+         *          不得让访问跨越任何 co_await；未就绪时异步等待，并限制连续直读以保证公平。
          *          本方法与 Receive 共用地址族接收预约、来源过滤、取消和关闭语义，未授权源被丢弃后继续等待。
          *          成功时 Payload 是完整拥有副本，零长度 UDP 仍是成功结果。超过 MaxPayloadBytes 返回
          *          OversizedMsg，调用方不得转发该载荷。
