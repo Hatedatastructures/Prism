@@ -158,9 +158,6 @@ namespace Prism::Boundary
             const std::shared_ptr<State>& StateValue,
             const boost::system::error_code Error) noexcept -> void;
 
-        [[nodiscard]] static auto ReceiveLoop(std::shared_ptr<State> StateValue)
-            -> Net::awaitable<void>;
-
         std::shared_ptr<State> State_;
     };
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"net"
@@ -9,6 +10,31 @@ import (
 
 	M "github.com/metacubex/sing/common/metadata"
 )
+
+type countingReader struct {
+	reader io.Reader
+	reads  int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.reads++
+	return c.reader.Read(p)
+}
+
+func TestXudpBufferedFramesPreserveBoundaries(t *testing.T) {
+	frame := []byte{0, 4, 0, 1, 2, 1, 0, 3, 'a', 'b', 'c'}
+	stream := &countingReader{reader: bytes.NewReader(append(append([]byte(nil), frame...), frame...))}
+	buffered := bufio.NewReaderSize(stream, 64*1024)
+	for i := 0; i < 2; i++ {
+		got, err := xudpReceive(buffered, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234})
+		if err != nil || !bytes.Equal(got, []byte("abc")) {
+			t.Fatalf("frame %d: %q %v", i, got, err)
+		}
+	}
+	if stream.reads != 1 {
+		t.Fatalf("expected one underlying read, got %d", stream.reads)
+	}
+}
 
 func TestSS2022IPv4TargetWireEncoding(t *testing.T) {
 	target, err := net.ResolveUDPAddr("udp4", "127.0.0.1:20000")

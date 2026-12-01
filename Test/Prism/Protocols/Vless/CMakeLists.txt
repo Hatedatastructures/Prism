@@ -67,7 +67,8 @@ if(PRISM_ENABLE_STRESS)
 endif()
 
 AddPrismTest(Datagram/XudpTest.cpp VlessXudpTest)
-target_sources(VlessXudpTest PRIVATE Datagram/XudpNativeWriterTest.cpp Datagram/XudpBufferedReaderTest.cpp)
+target_sources(VlessXudpTest PRIVATE Datagram/XudpNativeWriterTest.cpp Datagram/XudpBufferedReaderTest.cpp
+    Datagram/XudpBatchWriterTest.cpp)
 target_include_directories(VlessXudpTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 target_link_libraries(VlessXudpTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime
     PrismLifecycle PrismNetworkModel PrismProtocolVless)

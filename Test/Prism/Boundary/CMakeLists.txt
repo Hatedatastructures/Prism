@@ -1,7 +1,8 @@
 # Boundary 子模块测试
 AddPrismTest(Datagram/BoundaryTest.cpp DatagramBoundaryTest)
 target_link_libraries(DatagramBoundaryTest PRIVATE PrismBoundary PrismNet)
-target_sources(DatagramBoundaryTest PRIVATE Datagram/SmallUsoTest.cpp)
+target_sources(DatagramBoundaryTest PRIVATE Datagram/SmallUsoTest.cpp Datagram/ReceiveDepthTest.cpp)
+target_include_directories(DatagramBoundaryTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 
 AddPrismTest(Datagram/ServiceTest.cpp DatagramServiceTest)
 target_link_libraries(DatagramServiceTest PRIVATE

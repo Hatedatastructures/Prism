@@ -2,14 +2,15 @@
 #pragma once
 
 #include <Prism/Contract/Io/PacketTransferResult.hpp>
-#include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Lifecycle/DrainBarrier.hpp>
+#include <Prism/Lifecycle/Task/Registry.hpp>
 #include <Prism/Protocols/Vless/Xudp/VlessXudp.hpp>
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/RelaySession.hpp>
+#include <Prism/Transport/Transmission.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/channel.hpp>
+#include <boost/container/static_vector.hpp>
 
 #include <cstddef>
 #include <deque>
@@ -62,11 +63,14 @@ namespace Prism::Vless::Xudp
         auto Close() noexcept -> void;
 
     private:
-        static auto Complete(const std::shared_ptr<Entry> &Item, WriteResult Result) noexcept
-            -> void;
+        static auto Complete(const std::shared_ptr<Entry>& Item, WriteResult Result) noexcept -> void;
         static auto Pump(std::shared_ptr<Writer> Owner) -> Net::awaitable<void>;
         [[nodiscard]] static auto WriteDirect(std::shared_ptr<Writer> Owner, WritePacket Packet)
             -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto SelectBatch() -> std::vector<std::byte>;
+        auto AdvanceBatch(std::size_t Bytes, bool Failed, bool Closing) noexcept -> void;
+        auto FailBatch(Prism::Fault::Failure Failure) noexcept -> void;
+        auto WriteBatch() -> Net::awaitable<void>;
         auto StartPump() -> void;
         [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>;
 
@@ -78,7 +82,7 @@ namespace Prism::Vless::Xudp
         boost::asio::experimental::channel<void(boost::system::error_code)> DirectFinished_;
         Prism::Lifecycle::TaskIdentity Identity_;
         std::deque<std::shared_ptr<Entry>> Queue_;
-        std::shared_ptr<Entry> Active_;
+        boost::container::static_vector<std::shared_ptr<Entry>, 16U> Active_;
         bool Closed_{false};
         bool Running_{false};
         bool DirectActive_{false};

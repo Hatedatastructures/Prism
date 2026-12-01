@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"sync"
@@ -31,7 +33,7 @@ type window struct {
 
 type options struct {
 	protocol, server, target, ready, windowFile, output string
-	associations, inFlight, size                        int
+	associations, associationStart, inFlight, size      int
 }
 
 type link struct {
@@ -71,6 +73,7 @@ type result struct {
 	Pid              int                 `json:"pid"`
 	Window           window              `json:"window"`
 	Associations     int                 `json:"associations"`
+	AssociationStart int                 `json:"associationStart"`
 	InFlight         int                 `json:"inFlightPerAssociation"`
 	PayloadBytes     int                 `json:"payloadBytes"`
 	DuplicateHistory int                 `json:"duplicateHistoryPerAssociation"`
@@ -184,7 +187,7 @@ func xudpSend(conn net.Conn, target *net.UDPAddr, data []byte, first bool) error
 	return writeAll(conn, frame)
 }
 
-func xudpReceive(conn net.Conn, target *net.UDPAddr) ([]byte, error) {
+func xudpReceive(conn io.Reader, target *net.UDPAddr) ([]byte, error) {
 	var h [6]byte
 	if _, err := io.ReadFull(conn, h[:]); err != nil {
 		return nil, err
@@ -223,6 +226,7 @@ func makeXudp(server string, target *net.UDPAddr, uuid []byte, id, size int) (li
 		}
 	}()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	reader := bufio.NewReaderSize(conn, 64*1024)
 	header := make([]byte, 19)
 	copy(header[1:17], uuid)
 	header[18] = 3
@@ -234,10 +238,10 @@ func makeXudp(server string, target *net.UDPAddr, uuid []byte, id, size int) (li
 		return link{}, err
 	}
 	var handshake [2]byte
-	if _, err = io.ReadFull(conn, handshake[:]); err != nil || handshake != [2]byte{0, 0} {
+	if _, err = io.ReadFull(reader, handshake[:]); err != nil || handshake != [2]byte{0, 0} {
 		return link{}, errors.New("VLESS readiness handshake failed")
 	}
-	reply, err := xudpReceive(conn, target)
+	reply, err := xudpReceive(reader, target)
 	if err != nil || !bytes.Equal(reply, probe) {
 		return link{}, errors.New("XUDP readiness echo failed")
 	}
@@ -246,7 +250,7 @@ func makeXudp(server string, target *net.UDPAddr, uuid []byte, id, size int) (li
 	return link{send: func(data []byte) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		return xudpSend(conn, target, data, false)
-	}, receive: func() ([]byte, error) { return xudpReceive(conn, target) }, close: conn.Close}, nil
+	}, receive: func() ([]byte, error) { return xudpReceive(reader, target) }, close: conn.Close}, nil
 }
 
 func ss2022Target(target *net.UDPAddr) M.Socksaddr {
@@ -466,10 +470,24 @@ func main() {
 	flag.StringVar(&o.windowFile, "window", "", "QPC window")
 	flag.StringVar(&o.output, "output", "", "result JSON")
 	flag.IntVar(&o.associations, "associations", 1, "independent associations")
+	flag.IntVar(&o.associationStart, "association-start", 0, "first globally unique association ID")
 	flag.IntVar(&o.inFlight, "in-flight", 1, "in-flight per association")
 	flag.IntVar(&o.size, "payload", 512, "payload bytes")
 	flag.Parse()
-	if (o.protocol != "ss2022-udp" && o.protocol != "xudp") || o.server == "" || o.target == "" || o.ready == "" || o.windowFile == "" || o.output == "" || o.associations < 1 || o.associations > 64 || o.inFlight < 1 || o.inFlight > 64 || o.size < 64 || o.size > 1200 {
+	if profilePath := os.Getenv("PRISM_HARNESS_UDP_PROFILE_PATH"); profilePath != "" {
+		file, err := os.Create(profilePath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err = pprof.StartCPUProfile(file); err != nil {
+			_ = file.Close()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer func() { pprof.StopCPUProfile(); _ = file.Close() }()
+	}
+	if (o.protocol != "ss2022-udp" && o.protocol != "xudp") || o.server == "" || o.target == "" || o.ready == "" || o.windowFile == "" || o.output == "" || o.associations < 1 || o.associations > 64 || o.associationStart < 0 || o.associationStart+o.associations > 64 || o.inFlight < 1 || o.inFlight > 64 || o.size < 64 || o.size > 1200 {
 		fmt.Fprintln(os.Stderr, "invalid options")
 		os.Exit(2)
 	}
@@ -499,7 +517,8 @@ func main() {
 			_ = l.close()
 		}
 	}()
-	for id := 0; id < o.associations; id++ {
+	for localID := 0; localID < o.associations; localID++ {
+		id := o.associationStart + localID
 		var l link
 		if o.protocol == "ss2022-udp" {
 			var method shadowsocks.Method
@@ -516,7 +535,7 @@ func main() {
 		}
 		links = append(links, l)
 	}
-	if err = writeJSON(o.ready, map[string]any{"role": "client", "pid": os.Getpid(), "associations": len(links)}); err != nil {
+	if err = writeJSON(o.ready, map[string]any{"role": "client", "pid": os.Getpid(), "associations": len(links), "associationStart": o.associationStart}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -527,13 +546,13 @@ func main() {
 	}
 	results := make(chan associationResult, o.associations)
 	var wg sync.WaitGroup
-	for id, l := range links {
+	for localID, l := range links {
 		wg.Add(1)
-		go func(id int, l link) { defer wg.Done(); results <- runAssociation(id, l, o, w) }(id, l)
+		go func(id int, l link) { defer wg.Done(); results <- runAssociation(id, l, o, w) }(o.associationStart+localID, l)
 	}
 	wg.Wait()
 	close(results)
-	out := result{Schema: "PrismUdpLadder/1", Protocol: o.protocol, Pid: os.Getpid(), Window: w, Associations: o.associations, InFlight: o.inFlight, PayloadBytes: o.size, DuplicateHistory: 8192, Status: "complete"}
+	out := result{Schema: "PrismUdpLadder/1", Protocol: o.protocol, Pid: os.Getpid(), Window: w, Associations: o.associations, AssociationStart: o.associationStart, InFlight: o.inFlight, PayloadBytes: o.size, DuplicateHistory: 8192, Status: "complete"}
 	for item := range results {
 		out.Results = append(out.Results, item)
 		if item.Invalid > 0 || item.ReadErrors > 0 || item.SendErrors > 0 {

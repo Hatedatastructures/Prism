@@ -1,12 +1,53 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestRuntimeTelemetryCapturesAndStops(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.json")
+	var verified int64
+	batch := &xhttpRuntimeMetrics{}
+	stop, err := startRuntimeTelemetry(path, &verified, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atomic.StoreInt64(&verified, 123)
+	batch.pendingBytes.Store(7)
+	batch.flushes.Store(2)
+	batch.timerArms.Store(3)
+	if err = stop(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Schema    string          `json:"schema"`
+		Frequency int64           `json:"frequency"`
+		Samples   []runtimeSample `json:"samples"`
+	}
+	if err = json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Schema != "PrismGoRuntimeTelemetry/2" || got.Frequency <= 0 || len(got.Samples) < 2 || got.Samples[0].Goroutines < 1 || got.Samples[len(got.Samples)-1].Qpc < got.Samples[0].Qpc {
+		t.Fatalf("invalid runtime samples: %+v", got)
+	}
+	last := got.Samples[len(got.Samples)-1]
+	if last.WindowCountedBytes != 123 || last.BatchPendingBytes != 7 || last.BatchFlushes != 2 || last.BatchTimerArms != 3 {
+		t.Fatalf("invalid diagnostic counters: %+v", last)
+	}
+	if _, err = startRuntimeTelemetry(path, &verified, batch); err == nil {
+		t.Fatal("existing output accepted")
+	}
+}
 
 func TestPayloadValidationAcrossPatternBoundaries(t *testing.T) {
 	pattern := []byte{3, 4, 5, 6}
@@ -84,7 +125,8 @@ func TestDownloadCountsOnlyVerifiedWindowBytes(t *testing.T) {
 		writer.Close()
 	}()
 	var verified int64
-	if err := countRead(reader, w, &verified, nil, false); err != nil {
+	var buckets [3]int64
+	if err := countRead(reader, w, &verified, nil, false, &buckets); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-writeDone; err != nil {
@@ -92,6 +134,37 @@ func TestDownloadCountsOnlyVerifiedWindowBytes(t *testing.T) {
 	}
 	if atomic.LoadInt64(&verified) == 0 {
 		t.Fatal("no fully windowed verified bytes")
+	}
+	if buckets[0]+buckets[1]+buckets[2] != verified {
+		t.Fatalf("bucket totals do not match verified bytes: %v versus %d", buckets, verified)
+	}
+}
+
+func TestWindowBucketBoundaries(t *testing.T) {
+	w := window{T0: 10, T1: 40}
+	for _, test := range []struct {
+		qpc  int64
+		want int
+	}{{10, 0}, {19, 0}, {20, 1}, {29, 1}, {30, 2}, {40, 2}} {
+		if got := windowBucketIndex(w, test.qpc); got != test.want {
+			t.Fatalf("bucket for %d = %d, want %d", test.qpc, got, test.want)
+		}
+	}
+}
+
+func TestXhttpDownloadRejectsEarlyEof(t *testing.T) {
+	reader, writer := net.Pipe()
+	defer reader.Close()
+	hz, now := clockFrequency(), clockNow()
+	w := window{WarmupQpc: now, T0: now, T1: now + hz, Frequency: hz}
+	go func() {
+		defer writer.Close()
+		_, _ = writer.Write(payload()[:1])
+	}()
+	var verified int64
+	var buckets [3]int64
+	if err := countRead(reader, w, &verified, nil, false, &buckets); err == nil {
+		t.Fatal("XHTTP stream ended before T1 without failing")
 	}
 }
 
@@ -106,7 +179,7 @@ func TestCorruptPayloadIsRejected(t *testing.T) {
 		writer.Write([]byte{0, 1, 2})
 	}()
 	var verified int64
-	if err := countRead(reader, w, &verified, nil, false); err == nil {
+	if err := countRead(reader, w, &verified, nil, false, nil); err == nil {
 		t.Fatal("corrupt data was accepted")
 	}
 }

@@ -291,6 +291,121 @@ namespace Prism::Vless::Xudp
         co_return WriteResult{Success ? Packet.PayloadSize : 0U, Written, Failure};
     }
 
+    auto Writer::SelectBatch() -> std::vector<std::byte>
+    {
+        constexpr std::size_t BatchBytes = 64U * 1024U;
+        std::size_t Bytes = 0U;
+        while (!Queue_.empty())
+        {
+            if (Active_.size() == Active_.capacity())
+                break;
+            const auto Size = Queue_.front()->Value.Wire.size();
+            if (!Active_.empty())
+            {
+                if (Bytes >= BatchBytes)
+                    break;
+                if (Size > BatchBytes - Bytes)
+                    break;
+            }
+            Bytes += Size;
+            Active_.push_back(Queue_.front());
+            Queue_.pop_front();
+        }
+        std::vector<std::byte> Batch;
+        if (Active_.size() > 1U)
+        {
+            Batch.reserve(Bytes);
+            for (const auto& Item : Active_)
+                Batch.insert(Batch.end(), Item->Value.Wire.begin(), Item->Value.Wire.end());
+        }
+        return Batch;
+    }
+
+    auto Writer::AdvanceBatch(std::size_t Bytes, const bool Failed, const bool Closing) noexcept -> void
+    {
+        std::size_t Index = 0U;
+        while (Bytes != 0U)
+        {
+            if (Index >= Active_.size())
+                break;
+            const auto Item = Active_[Index];
+            const auto Count = (std::min)(Bytes, Item->Value.Wire.size() - Item->WireBytes);
+            Item->WireBytes += Count;
+            Bytes -= Count;
+            if (Item->WireBytes != Item->Value.Wire.size())
+                break;
+            if (Closing)
+            {
+                // 关闭前已提交的合并写必须等真实完成，逐帧保留实际 wire 进度。
+                ++Index;
+                continue;
+            }
+            if (Failed)
+            {
+                // 错误落在最后触及的帧；之前完整写入的帧可成功交付。
+                if (Bytes == 0U)
+                    break;
+            }
+            Complete(Item, {Item->Value.PayloadSize, Item->WireBytes, {}});
+            Active_.erase(Active_.begin() + Index);
+        }
+    }
+
+    auto Writer::FailBatch(const Prism::Fault::Failure Failure) noexcept -> void
+    {
+        if (Active_.empty())
+            return;
+        Complete(Active_.front(), {0U, Active_.front()->WireBytes, Failure});
+        for (std::size_t Index = 1U; Index < Active_.size(); ++Index)
+            Complete(Active_[Index], {0U, Active_[Index]->WireBytes, {Prism::Fault::Code::Canceled}});
+        Active_.clear();
+    }
+
+    auto Writer::WriteBatch() -> Net::awaitable<void>
+    {
+        auto Batch = SelectBatch();
+        const auto Total = Batch.empty() ? Active_.front()->Value.Wire.size() : Batch.size();
+        std::size_t Written = 0U;
+        Prism::Fault::Failure Failure;
+        while (Written < Total)
+        {
+            if (Closed_)
+                break;
+            const auto Buffer = Batch.empty() ? std::span<const std::byte>(Active_.front()->Value.Wire)
+                                              : std::span<const std::byte>(Batch);
+            const auto Part = Borrowed_ ? co_await WriteSome(Buffer.subspan(Written))
+                                        : co_await Inbound_->WriteSome(Buffer.subspan(Written));
+            if (Part.Bytes > Total - Written)
+            {
+                Failure = {Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
+                break;
+            }
+            Written += Part.Bytes;
+            if (Part.Failure.Failed())
+                Failure = Part.Failure;
+            else if (Part.Bytes == 0U)
+                Failure = {Prism::Fault::Code::WouldBlock};
+            else if (Closed_)
+                Failure = {Prism::Fault::Code::Canceled};
+            AdvanceBatch(Part.Bytes, Failure.Failed(), Closed_);
+            if (Failure.Failed())
+                break;
+        }
+        if (Closed_ && !Failure.Failed())
+            Failure = {Prism::Fault::Code::Canceled};
+        if (!Failure.Failed())
+        {
+            if (Written != Total)
+                Failure = {Prism::Fault::Code::IoError};
+        }
+        if (Failure.Failed())
+        {
+            FailBatch(Failure);
+            Failure_->Record(Failure);
+            Close();
+        }
+    }
+
     auto Writer::Pump(std::shared_ptr<Writer> Owner) -> Net::awaitable<void>
     {
         try
@@ -305,84 +420,28 @@ namespace Prism::Vless::Xudp
             }
             while (!Owner->Closed_ && !Owner->Queue_.empty())
             {
-                auto Item = Owner->Queue_.front();
-                Owner->Queue_.pop_front();
-                Owner->Active_ = Item;
-                Prism::Fault::Failure Failure;
-                while (Item->WireBytes < Item->Value.Wire.size() && !Owner->Closed_)
-                {
-                    const auto Buffer = std::span(Item->Value.Wire).subspan(Item->WireBytes);
-                    const auto Part = Owner->Borrowed_ ? co_await Owner->WriteSome(Buffer) :
-                        co_await Owner->Inbound_->WriteSome(Buffer);
-                    const auto Count = Part.Bytes;
-                    if (Count > Item->Value.Wire.size() - Item->WireBytes)
-                    {
-                        Failure = {Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
-                        break;
-                    }
-                    Item->WireBytes += Count;
-                    if (Part.Failure.Failed())
-                    {
-                        Failure = Part.Failure;
-                        break;
-                    }
-                    if (Count == 0U)
-                    {
-                        Failure = {Prism::Fault::Code::WouldBlock};
-                        break;
-                    }
-                }
-                if (Owner->Closed_ && !Failure.Failed())
-                {
-                    Failure = {Prism::Fault::Code::Canceled};
-                }
-                const bool Success = !Failure.Failed() && Item->WireBytes == Item->Value.Wire.size();
-                if (!Success && !Failure.Failed())
-                {
-                    Failure = {Prism::Fault::Code::IoError};
-                }
-                const auto PayloadBytes = Success ? Item->Value.PayloadSize : 0U;
-                Complete(Item, {PayloadBytes, Item->WireBytes, Failure});
-                Owner->Active_.reset();
-                if (!Success)
-                {
-                    Owner->Failure_->Record(Failure);
-                    Owner->Close();
-                }
+                co_await Owner->WriteBatch();
             }
         }
         catch (const boost::system::system_error& Error)
         {
             const auto Failure = Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
             Owner->Failure_->Record(Failure);
-            if (Owner->Active_)
-            {
-                const auto Item = Owner->Active_;
-                Complete(Item, {0, Item->WireBytes, Failure});
-            }
-            Owner->Active_.reset();
+            Owner->FailBatch(Failure);
             Owner->Close();
         }
         catch (const std::system_error& Error)
         {
             const auto Failure = Prism::Fault::FromNative(Error.code());
             Owner->Failure_->Record(Failure);
-            if (Owner->Active_)
-            {
-                Complete(Owner->Active_, {0, Owner->Active_->WireBytes, Failure});
-            }
-            Owner->Active_.reset();
+            Owner->FailBatch(Failure);
             Owner->Close();
         }
         catch (...)
         {
             const Prism::Fault::Failure Failure{Prism::Fault::Code::IoError};
             Owner->Failure_->Record(Failure);
-            if (Owner->Active_)
-            {
-                Complete(Owner->Active_, {0, Owner->Active_->WireBytes, Failure});
-            }
-            Owner->Active_.reset();
+            Owner->FailBatch(Failure);
             Owner->Close();
         }
         Owner->Running_ = false;

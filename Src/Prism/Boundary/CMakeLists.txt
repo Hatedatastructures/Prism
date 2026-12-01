@@ -10,6 +10,7 @@ set(PrismBoundaryPublicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Boundary/Quic/QuicPacketGateway.hpp"
 )
 set(PrismBoundaryPrivateHeaders
+    "${CMAKE_CURRENT_SOURCE_DIR}/Datagram/ReceiveWindow.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Quic/Connection/Detail/CloseOwner.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Quic/Connection/Detail/State.hpp"
 )

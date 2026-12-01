@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"runtime/pprof"
 	"sort"
 	"sync"
@@ -22,6 +23,62 @@ import (
 )
 
 const blockSize = 64 * 1024
+
+type runtimeSample struct {
+	Qpc                int64  `json:"qpc"`
+	Goroutines         int    `json:"goroutines"`
+	HeapAlloc          uint64 `json:"heapAlloc"`
+	HeapInuse          uint64 `json:"heapInuse"`
+	HeapObjects        uint64 `json:"heapObjects"`
+	TotalAlloc         uint64 `json:"totalAlloc"`
+	NumGC              uint32 `json:"numGC"`
+	PauseTotalNs       uint64 `json:"pauseTotalNs"`
+	WindowCountedBytes int64  `json:"windowCountedBytes"`
+	BatchPendingBytes  int64  `json:"batchPendingBytes"`
+	BatchFlushes       uint64 `json:"batchFlushes"`
+	BatchTimerArms     uint64 `json:"batchTimerArms"`
+}
+
+func startRuntimeTelemetry(path string, verified *int64, batch *xhttpRuntimeMetrics) (func() error, error) {
+	if _, err := os.Stat(path); err == nil {
+		return nil, errors.New("runtime telemetry output already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	var samples []runtimeSample
+	capture := func() {
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		sample := runtimeSample{Qpc: clockNow(), Goroutines: runtime.NumGoroutine(), HeapAlloc: stats.HeapAlloc, HeapInuse: stats.HeapInuse, HeapObjects: stats.HeapObjects, TotalAlloc: stats.TotalAlloc, NumGC: stats.NumGC, PauseTotalNs: stats.PauseTotalNs, WindowCountedBytes: atomic.LoadInt64(verified)}
+		if batch != nil {
+			sample.BatchPendingBytes = batch.pendingBytes.Load()
+			sample.BatchFlushes = batch.flushes.Load()
+			sample.BatchTimerArms = batch.timerArms.Load()
+		}
+		samples = append(samples, sample)
+	}
+	go func() {
+		defer close(done)
+		capture()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				capture()
+			case <-stop:
+				capture()
+				return
+			}
+		}
+	}()
+	return func() error {
+		close(stop)
+		<-done
+		return writeJSON(path, map[string]any{"schema": "PrismGoRuntimeTelemetry/2", "frequency": clockFrequency(), "samples": samples})
+	}, nil
+}
 
 type window struct {
 	WarmupQpc int64 `json:"warmupQpc"`
@@ -35,10 +92,12 @@ type options struct {
 	schedule                                                 string
 	connections, requests, rate, payload, slowReadBytes      int
 	streamsPerConnection, totalStreams                       int
+	connectionStart                                          int
 	transport                                                string
 	sourceStart                                              int
 	directTLS                                                *tls.Config
 	directAuth                                               string
+	xhttpMetrics                                             *xhttpRuntimeMetrics
 }
 
 type request struct {
@@ -72,6 +131,8 @@ type summary struct {
 	Status         string         `json:"status"`
 	ValidationMode string         `json:"validationMode,omitempty"`
 	CheckedBytes   int64          `json:"checkedBytes,omitempty"`
+	WindowBuckets  []int64        `json:"windowBucketBytes,omitempty"`
+	CompletedQpc   int64          `json:"completedQpc,omitempty"`
 }
 
 func writeJSON(path string, data any) error {
@@ -302,9 +363,22 @@ func handshake(conn net.Conn, mode byte) error {
 	return nil
 }
 
-func countRead(conn net.Conn, w window, count, checked *int64, sampled bool) error {
+func windowBucketIndex(w window, qpc int64) int {
+	index := int((qpc - w.T0) * 3 / (w.T1 - w.T0))
+	return min(index, 2)
+}
+
+func countRead(conn net.Conn, w window, count, checked *int64, sampled bool, buckets *[3]int64) error {
 	data, pattern := make([]byte, blockSize), payload()
 	var offset int64
+	var localBuckets [3]int64
+	defer func() {
+		if buckets != nil {
+			for i, n := range localBuckets {
+				atomic.AddInt64(&buckets[i], n)
+			}
+		}
+	}()
 	for {
 		before := clockNow()
 		n, err := conn.Read(data)
@@ -322,6 +396,9 @@ func countRead(conn net.Conn, w window, count, checked *int64, sampled bool) err
 			offset += int64(n)
 			if before >= w.T0 && now <= w.T1 {
 				atomic.AddInt64(count, int64(n))
+				if buckets != nil {
+					localBuckets[windowBucketIndex(w, now)] += int64(n)
+				}
 				if checked != nil {
 					atomic.AddInt64(checked, int64(checkedNow))
 				}
@@ -329,6 +406,9 @@ func countRead(conn net.Conn, w window, count, checked *int64, sampled bool) err
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if buckets != nil && now < w.T1 {
+					return errors.New("XHTTP download ended before the measurement window")
+				}
 				return nil
 			}
 			return err
@@ -367,6 +447,9 @@ func serveConn(conn net.Conn, windowPath string, verified, failures *int64) {
 		atomic.AddInt64(failures, 1)
 		return
 	}
+	if remaining := w.T1 - clockNow(); remaining > 80*w.Frequency {
+		_ = conn.SetDeadline(time.Now().Add(time.Duration(remaining*int64(time.Second)/w.Frequency) + 5*time.Second))
+	}
 	switch mode[0] {
 	case 'D', 'S':
 		// A slow receiver can close while this writer is blocked at the end.
@@ -375,7 +458,7 @@ func serveConn(conn net.Conn, windowPath string, verified, failures *int64) {
 			atomic.AddInt64(failures, 1)
 		}
 	case 'U':
-		if err = countRead(conn, w, verified, nil, false); err != nil {
+		if err = countRead(conn, w, verified, nil, false, nil); err != nil {
 			atomic.AddInt64(failures, 1)
 		}
 	case 'E':
@@ -493,7 +576,7 @@ func runLatency(o options, w window) summary {
 	return out
 }
 
-func runClient(o options) error {
+func runClient(o options, verified *int64) error {
 	if err := prepareDirect(&o); err != nil {
 		return err
 	}
@@ -551,7 +634,12 @@ func runClient(o options) error {
 	if o.mode == "equal" {
 		return writeJSON(o.output, runReplay(o, w, connections, replay, fingerprint))
 	}
-	var verified, failures, checked int64
+	var failures, checked int64
+	var buckets [3]int64
+	var windowBuckets *[3]int64
+	if o.transport == "xhttp-direct" && o.mode == "down" {
+		windowBuckets = &buckets
+	}
 	sampled := os.Getenv("PRISM_HARNESS_SAMPLE_VALIDATE") == "1"
 	var wg sync.WaitGroup
 	for _, conn := range connections {
@@ -564,13 +652,13 @@ func runClient(o options) error {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "down":
-				if countRead(c, w, &verified, &checked, sampled) != nil {
+				if countRead(c, w, verified, &checked, sampled, windowBuckets) != nil {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "duplex":
 				writeDone := make(chan error, 1)
 				go func() { writeDone <- produce(c, w) }()
-				if countRead(c, w, &verified, &checked, sampled) != nil || <-writeDone != nil {
+				if countRead(c, w, verified, &checked, sampled, nil) != nil || <-writeDone != nil {
 					atomic.AddInt64(&failures, 1)
 				}
 			case "slow":
@@ -588,7 +676,7 @@ func runClient(o options) error {
 					}
 					offset += int64(n)
 					if before >= w.T0 && after <= w.T1 {
-						atomic.AddInt64(&verified, int64(n))
+						atomic.AddInt64(verified, int64(n))
 					}
 					if e != nil {
 						atomic.AddInt64(&failures, 1)
@@ -604,7 +692,11 @@ func runClient(o options) error {
 	if sampled {
 		validation = "sampled-first-last-64-and-three-interior-16"
 	}
-	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), Xhttp: xhttp, VerifiedBytes: atomic.LoadInt64(&verified), CheckedBytes: atomic.LoadInt64(&checked), ValidationMode: validation, Failures: atomic.LoadInt64(&failures), Status: "complete"})
+	var bucketOutput []int64
+	if windowBuckets != nil {
+		bucketOutput = buckets[:]
+	}
+	return writeJSON(o.output, summary{Role: "client", Mode: o.mode, Pid: os.Getpid(), QpcFrequency: clockFrequency(), Window: w, Connections: len(connections), Xhttp: xhttp, VerifiedBytes: atomic.LoadInt64(verified), CheckedBytes: atomic.LoadInt64(&checked), ValidationMode: validation, Failures: atomic.LoadInt64(&failures), Status: "complete", WindowBuckets: bucketOutput, CompletedQpc: clockNow()})
 }
 
 func main() {
@@ -619,6 +711,7 @@ func main() {
 	flag.StringVar(&o.output, "output", "", "result JSON")
 	flag.StringVar(&o.schedule, "schedule", "", "equal-load replay schedule JSON")
 	flag.IntVar(&o.connections, "connections", 1, "pre-established connections")
+	flag.IntVar(&o.connectionStart, "connection-start", 0, "first globally unique XHTTP physical connection index")
 	flag.IntVar(&o.streamsPerConnection, "streams-per-connection", 1, "XHTTP streams per physical H2 connection")
 	flag.IntVar(&o.totalStreams, "total-streams", 0, "expected total XHTTP streams (0 means connections * streams-per-connection)")
 	flag.IntVar(&o.requests, "requests", 100, "open-loop request count")
@@ -636,12 +729,26 @@ func main() {
 		fmt.Fprintln(os.Stderr, "invalid transport")
 		os.Exit(2)
 	}
-	if o.transport == "xhttp-direct" && (o.role != "client" || (o.mode != "down" && o.mode != "up") || o.streamsPerConnection < 1 || o.connections > 64 || o.streamsPerConnection > 64 || o.connections*o.streamsPerConnection > 256 || (o.totalStreams != 0 && o.totalStreams != o.connections*o.streamsPerConnection)) {
+	if o.transport == "xhttp-direct" && (o.role != "client" || (o.mode != "down" && o.mode != "up") || o.connectionStart < 0 || o.connectionStart+o.connections > 64 || o.streamsPerConnection < 1 || o.connections > 64 || o.streamsPerConnection > 64 || o.connections*o.streamsPerConnection > 256 || (o.totalStreams != 0 && o.totalStreams != o.connections*o.streamsPerConnection)) {
 		fmt.Fprintln(os.Stderr, "invalid XHTTP physical connection / stream plan")
 		os.Exit(2)
 	}
 	var err error
+	var verified int64
 	var profile *os.File
+	var stopRuntimeTelemetry func() error
+	if path := os.Getenv("PRISM_HARNESS_RUNTIME_TELEMETRY_PATH"); path != "" {
+		if o.role != "client" {
+			fmt.Fprintln(os.Stderr, "runtime telemetry is restricted to client diagnostics")
+			os.Exit(2)
+		}
+		o.xhttpMetrics = &xhttpRuntimeMetrics{}
+		stopRuntimeTelemetry, err = startRuntimeTelemetry(path, &verified, o.xhttpMetrics)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	if path := os.Getenv("PRISM_HARNESS_CPU_PROFILE_PATH"); path != "" {
 		if o.role != "client" {
 			fmt.Fprintln(os.Stderr, "CPU profile is restricted to client diagnostics")
@@ -663,7 +770,7 @@ func main() {
 	case "target":
 		err = runTarget(o)
 	case "client":
-		err = runClient(o)
+		err = runClient(o, &verified)
 	default:
 		err = errors.New("role must be target or client")
 	}
@@ -671,6 +778,11 @@ func main() {
 		pprof.StopCPUProfile()
 		if closeErr := profile.Close(); err == nil {
 			err = closeErr
+		}
+	}
+	if stopRuntimeTelemetry != nil {
+		if telemetryErr := stopRuntimeTelemetry(); err == nil {
+			err = telemetryErr
 		}
 	}
 	if err != nil {
