@@ -223,10 +223,14 @@ func payloadHash(payload []byte) string {
 }
 
 func newClient(server, password string) (*hysteria2.Client, error) {
+	return newClientWithServerName(server, password, "hysteria")
+}
+
+func newClientWithServerName(server, password, serverName string) (*hysteria2.Client, error) {
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: true,
 		NextProtos:         []string{"h3"},
-		ServerName:         "hysteria",
+		ServerName:         serverName,
 	}
 	quicDialer := qtls.QuicDialerFunc(func(ctx context.Context, addr string, pDialer qtls.PacketDialer, tlsCfg *tls.Config, cfg *quic.Config, early bool) (net.PacketConn, *quic.Conn, error) {
 		addrPort, err := netip.ParseAddrPort(addr)
@@ -442,6 +446,8 @@ func main() {
 		err = runUDP(*server, *password)
 	case "bad-auth":
 		err = runBadAuthentication(*server, *password)
+	case "reload":
+		err = runReload(*server, os.Getenv("PRISM_QUIC_RELOAD_PASSWORD"))
 	default:
 		err = fmt.Errorf("unknown Hysteria2 mode %q", selectedMode)
 	}

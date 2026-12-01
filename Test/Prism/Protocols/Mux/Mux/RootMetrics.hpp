@@ -110,9 +110,10 @@ namespace Prism::Testing::MuxRealRoot
         std::optional<RealProcessMetrics> After;
     };
 
-    /** @brief 唤醒等待测量窗口状态变化的 owner。 */
+    /** @brief 与等待方的谓词检查完成互斥交接，再通知状态变化。 */
     inline auto NotifyRealMeasureWindow(const std::shared_ptr<RealMeasureWindow> &Window) -> void
     {
+        std::lock_guard Lock(Window->GateMutex);
         Window->GateChanged.notify_all();
     }
 

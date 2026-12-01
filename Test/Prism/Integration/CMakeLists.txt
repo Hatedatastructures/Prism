@@ -168,12 +168,46 @@ if(PRISM_ENABLE_INTEROP AND WIN32)
         COMMAND "${PrismTuicInteropGo}" build -o "${PrismTuicGoClientBinary}" ./tuic
         DEPENDS
             ${CMAKE_CURRENT_SOURCE_DIR}/Go/tuic/main.go
+            ${CMAKE_CURRENT_SOURCE_DIR}/Go/tuic/reload.go
             ${CMAKE_CURRENT_SOURCE_DIR}/Go/go.mod
             ${CMAKE_CURRENT_SOURCE_DIR}/Go/go.sum
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/Go
         VERBATIM)
     add_custom_target(PrismTuicGoClient DEPENDS "${PrismTuicGoClientBinary}")
     add_dependencies(Prism PrismTuicGoClient)
+    set(PrismHysteria2ReloadClientBinary
+        "${CMAKE_BINARY_DIR}/Test/Prism/Integration/Go/PrismHysteria2ReloadClient${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+        OUTPUT "${PrismHysteria2ReloadClientBinary}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/Test/Prism/Integration/Go"
+        COMMAND "${PrismTuicInteropGo}" build -mod=readonly -o "${PrismHysteria2ReloadClientBinary}" ./hysteria2
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/Go/hysteria2/main.go
+            ${CMAKE_CURRENT_SOURCE_DIR}/Go/hysteria2/reload.go
+            ${CMAKE_CURRENT_SOURCE_DIR}/Go/go.mod
+            ${CMAKE_CURRENT_SOURCE_DIR}/Go/go.sum
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/Go
+        VERBATIM)
+    add_custom_target(PrismHysteria2ReloadClient DEPENDS "${PrismHysteria2ReloadClientBinary}")
+    add_dependencies(Prism PrismHysteria2ReloadClient)
+    foreach(PrismQuicReloadScenario IN ITEMS hysteria2 tuic)
+        if(PrismQuicReloadScenario STREQUAL "tuic")
+            set(PrismQuicReloadClient "${PrismTuicGoClientBinary}")
+        else()
+            set(PrismQuicReloadClient "${PrismHysteria2ReloadClientBinary}")
+        endif()
+        add_test(NAME PrismQuicReload_${PrismQuicReloadScenario}
+            COMMAND ${PrismTuicInteropPowerShell} -NoProfile -ExecutionPolicy Bypass
+                    -File ${CMAKE_CURRENT_SOURCE_DIR}/QuicReload.ps1
+                    -RepoRoot ${CMAKE_SOURCE_DIR}
+                    -PrismExe $<TARGET_FILE:Prism>
+                    -ClientExe ${PrismQuicReloadClient}
+                    -Scenario ${PrismQuicReloadScenario})
+        set_tests_properties(PrismQuicReload_${PrismQuicReloadScenario} PROPERTIES
+            LABELS "interop;application;quic;reload"
+            RUN_SERIAL TRUE
+            TIMEOUT 180)
+    endforeach()
     add_test(NAME PrismTuicApplicationIngress
         COMMAND ${PrismTuicInteropPowerShell} -NoProfile -ExecutionPolicy Bypass
                 -File ${CMAKE_CURRENT_SOURCE_DIR}/TuicApplication.ps1

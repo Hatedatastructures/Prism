@@ -1300,6 +1300,10 @@ func run(options clientOptions) error {
 		return runBadAuthentication(options)
 	case "udp-only":
 		return runUDPOnly(options)
+	case "reload":
+		options.Password = os.Getenv("PRISM_QUIC_RELOAD_PASSWORD")
+		options.Uuid = os.Getenv("PRISM_TUIC_RELOAD_UUID")
+		return runReload(options)
 	case "legacy-udp":
 		return runLegacyUDP(options)
 	case "udp-pending":
