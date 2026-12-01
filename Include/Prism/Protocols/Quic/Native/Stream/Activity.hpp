@@ -39,10 +39,10 @@ namespace Prism::Quic::Detail
         private:
             friend class NativeStreamActivity;
             Operation(std::shared_ptr<NativeStreamActivity> Owner,
-                      std::shared_ptr<void> Carrier, const bool Buffered = false);
+                      std::shared_ptr<void> Carrier, const bool Terminal = false);
             std::shared_ptr<NativeStreamActivity> Owner_;
             std::shared_ptr<void> Carrier_;
-            bool Buffered_{false};
+            bool Terminal_{false};
             bool Entered_{false};
         };
 
@@ -70,8 +70,8 @@ namespace Prism::Quic::Detail
         [[nodiscard]] auto BeginOperation(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Failure>;
 
-        /** @brief native terminal 后只为已接收缓存数据创建读取回执。 */
-        [[nodiscard]] auto BeginBufferedRead(std::shared_ptr<void> Carrier)
+        /** @brief native terminal 后为缓存读取或 FIN 确认查询创建受 drain 保护的回执。 */
+        [[nodiscard]] auto BeginTerminalObservation(std::shared_ptr<void> Carrier)
             -> std::expected<Operation, Failure>;
 
         [[nodiscard]] auto BeginClose(std::shared_ptr<void> Carrier)
@@ -115,7 +115,7 @@ namespace Prism::Quic::Detail
         std::shared_ptr<Prism::Executor::ContextOwner> Context_;
         std::shared_ptr<Prism::Executor::ExecutorReclaimer> Reclaimer_;
         Prism::Lifecycle::DrainBarrier Operations_;
-        Prism::Lifecycle::DrainBarrier BufferedReads_;
+        Prism::Lifecycle::DrainBarrier TerminalObservations_;
         Prism::Lifecycle::DrainBarrier CloseActions_;
         Prism::Lifecycle::DrainBarrier NativeTerminal_;
         Prism::Fault::FailureState Failure_;

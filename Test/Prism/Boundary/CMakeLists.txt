@@ -36,6 +36,7 @@ target_sources(QuicConnectionRegistryTest PRIVATE
 
 AddPrismTest(Quic/NativeReceiveHolTest.cpp QuicReceiveHolTest)
 target_sources(QuicReceiveHolTest PRIVATE
+    Quic/NativeFinAcknowledgementTest.cpp
     Quic/NativeReceiveHolTestSupport.hpp
     ../../TestSupport/Prism/QuicFactory.hpp)
 target_link_libraries(QuicReceiveHolTest PRIVATE

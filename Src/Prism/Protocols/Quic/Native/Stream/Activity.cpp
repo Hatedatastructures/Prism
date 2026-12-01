@@ -15,7 +15,7 @@ namespace Prism::Quic::Detail
 {
     NativeStreamActivity::Operation::Operation(Operation&& Other) noexcept
         : Owner_(std::move(Other.Owner_)), Carrier_(std::move(Other.Carrier_)),
-          Buffered_(std::exchange(Other.Buffered_, false)),
+          Terminal_(std::exchange(Other.Terminal_, false)),
           Entered_(std::exchange(Other.Entered_, false))
     {
     }
@@ -25,9 +25,9 @@ namespace Prism::Quic::Detail
         Carrier_.reset();
         if (Entered_ && Owner_)
         {
-            if (Buffered_)
+            if (Terminal_)
             {
-                Owner_->BufferedReads_.Leave();
+                Owner_->TerminalObservations_.Leave();
             }
             else
             {
@@ -39,9 +39,9 @@ namespace Prism::Quic::Detail
     NativeStreamActivity::Operation::Operation(
         std::shared_ptr<NativeStreamActivity> Owner,
         std::shared_ptr<void> Carrier,
-        const bool Buffered)
+        const bool Terminal)
         : Owner_(std::move(Owner)), Carrier_(std::move(Carrier)),
-          Buffered_(Buffered), Entered_(true)
+          Terminal_(Terminal), Entered_(true)
     {
     }
 
@@ -71,7 +71,7 @@ namespace Prism::Quic::Detail
         : State_(RequireState(std::move(State))),
           Context_(Prism::Executor::ContextOwner::Find(State_->Executor)),
           Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(State_->Executor)),
-          Operations_(Reclaimer_), BufferedReads_(Reclaimer_),
+          Operations_(Reclaimer_), TerminalObservations_(Reclaimer_),
           CloseActions_(Reclaimer_), NativeTerminal_(Reclaimer_)
     {
         if (!NativeTerminal_.Enter())
@@ -100,7 +100,7 @@ namespace Prism::Quic::Detail
         return Operation(shared_from_this(), std::move(Carrier));
     }
 
-    [[nodiscard]] auto NativeStreamActivity::BeginBufferedRead(
+    [[nodiscard]] auto NativeStreamActivity::BeginTerminalObservation(
         std::shared_ptr<void> Carrier) -> std::expected<Operation, Failure>
     {
         if (!Carrier)
@@ -109,7 +109,7 @@ namespace Prism::Quic::Detail
         }
         if ((!NativeTerminalSeen_.load(std::memory_order_acquire) &&
                 !State_->NativeTerminal.load(std::memory_order_acquire)) ||
-            !BufferedReads_.Enter())
+            !TerminalObservations_.Enter())
         {
             return std::unexpected(Failure{Prism::Fault::Code::Canceled});
         }
@@ -147,7 +147,7 @@ namespace Prism::Quic::Detail
     auto NativeStreamActivity::Seal() noexcept -> void
     {
         Operations_.Seal();
-        BufferedReads_.Seal();
+        TerminalObservations_.Seal();
     }
 
     [[nodiscard]] auto NativeStreamActivity::IsRetired() const noexcept -> bool
@@ -156,7 +156,8 @@ namespace Prism::Quic::Detail
                CloseDelivered_.load(std::memory_order_acquire) &&
                NativeTerminalSeen_.load(std::memory_order_acquire) &&
                Operations_.IsSealed() && Operations_.Active() == 0 && !Operations_.IsBlocked() &&
-               BufferedReads_.IsSealed() && BufferedReads_.Active() == 0 && !BufferedReads_.IsBlocked() &&
+               TerminalObservations_.IsSealed() && TerminalObservations_.Active() == 0 &&
+               !TerminalObservations_.IsBlocked() &&
                CloseActions_.IsSealed() && CloseActions_.Active() == 0 && !CloseActions_.IsBlocked() &&
                NativeTerminal_.IsSealed() && NativeTerminal_.Active() == 0 && !NativeTerminal_.IsBlocked();
     }
@@ -164,7 +165,7 @@ namespace Prism::Quic::Detail
     auto NativeStreamActivity::CommitClose() noexcept -> void
     {
         Operations_.Seal();
-        BufferedReads_.Seal();
+        TerminalObservations_.Seal();
         CloseAccepted_.store(true, std::memory_order_release);
         CloseActions_.Seal();
     }
@@ -183,7 +184,7 @@ namespace Prism::Quic::Detail
         {
             Failure_.Record(Result.error());
         }
-        BufferedReads_.Seal();
+        TerminalObservations_.Seal();
         CloseAccepted_.store(true, std::memory_order_release);
         CloseDelivered_.store(true, std::memory_order_release);
     }
@@ -220,7 +221,7 @@ namespace Prism::Quic::Detail
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::Blocked});
         }
-        Owner->BufferedReads_.Seal();
+        Owner->TerminalObservations_.Seal();
         const auto Operations = co_await Owner->Operations_.Drain();
         if (!Operations)
         {
@@ -231,10 +232,10 @@ namespace Prism::Quic::Detail
         {
             co_return std::unexpected(Close.error());
         }
-        const auto BufferedReads = co_await Owner->BufferedReads_.Drain();
-        if (!BufferedReads)
+        const auto TerminalObservations = co_await Owner->TerminalObservations_.Drain();
+        if (!TerminalObservations)
         {
-            co_return std::unexpected(BufferedReads.error());
+            co_return std::unexpected(TerminalObservations.error());
         }
         const auto CloseFailure = Owner->Failure_.Load();
         if (CloseFailure.Failed() &&

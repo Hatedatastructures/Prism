@@ -424,7 +424,7 @@ namespace Prism::Quic::Detail
         auto Reservation = Activity_->BeginOperation(Provider);
         if (!Reservation)
         {
-            auto BufferedRead = Activity_->BeginBufferedRead(Provider);
+            auto BufferedRead = Activity_->BeginTerminalObservation(Provider);
             if (!BufferedRead)
             {
                 ErrorCode = Prism::Fault::ToNative(BufferedRead.error());

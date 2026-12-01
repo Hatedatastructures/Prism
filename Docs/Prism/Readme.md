@@ -38,6 +38,7 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 
 ## 继续阅读
 
+- [源码导读与常见类](SourceGuide.md) 覆盖 TCP、UDP/QUIC、协议装配和关闭路径上的主要对象。
 - [架构与责任边界](../Architecture.md)
 - [构建与测试](../Testing.md)
 - [代码风格与接口契约规范](CodingStyle.md)

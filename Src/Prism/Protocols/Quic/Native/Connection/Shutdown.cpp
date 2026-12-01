@@ -39,6 +39,14 @@ namespace Prism::Quic::Detail
                 !State.PeerReset && !State.PeerStopSending && !State.StreamCloseFailure.Failed() &&
                 !State.LocalWriteFailure.Failed();
         }
+
+        /** @brief 确认未到达时，检查 stream 或连接是否已进入终态。 */
+        [[nodiscard]] auto IsAcknowledgementTerminal(const StreamState& State,
+            const NativeConnection& Connection) noexcept -> bool
+        {
+            return State.Closed || State.NativeTerminal.load(std::memory_order_acquire) ||
+                Connection.Health().Closed;
+        }
     } // namespace
 
     [[nodiscard]] inline auto PeerStreamFailure(const StreamState& State) -> Prism::Fault::Failure
@@ -558,7 +566,12 @@ namespace Prism::Quic::Detail
         auto Reservation = Activity_->BeginOperation(Provider);
         if (!Reservation)
         {
-            return FailedShutdown(Reservation.error());
+            auto TerminalObservation = Activity_->BeginTerminalObservation(Provider);
+            if (!TerminalObservation)
+            {
+                return FailedShutdown(TerminalObservation.error());
+            }
+            return AcknowledgementOwned(Provider, std::move(*TerminalObservation));
         }
         return AcknowledgementOwned(Provider, std::move(*Reservation));
     }
@@ -605,7 +618,7 @@ namespace Prism::Quic::Detail
                     co_return std::unexpected(PeerStreamFailure(*State));
                 if (State->LocalWriteFailure.Failed())
                     co_return std::unexpected(State->LocalWriteFailure);
-                if (State->Closed || Connection->Health().Closed)
+                if (IsAcknowledgementTerminal(*State, *Connection))
                 {
                     co_return std::unexpected(Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe)));
                 }

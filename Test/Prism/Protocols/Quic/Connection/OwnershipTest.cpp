@@ -248,7 +248,7 @@ namespace
         const auto Activity =
             std::static_pointer_cast<Prism::Quic::Detail::NativeStreamActivity>(Stream->Activity());
         {
-            auto ReadLease = Activity->BeginBufferedRead(Stream);
+            auto ReadLease = Activity->BeginTerminalObservation(Stream);
             if (!ReadLease)
             {
                 throw std::runtime_error("terminal buffered read lease was rejected");
@@ -261,7 +261,7 @@ namespace
                     Observation.DrainCompleted = true;
                 });
             co_await boost::asio::post(Executor, boost::asio::use_awaitable);
-            Observation.LateReadRejected = !Activity->BeginBufferedRead(Stream).has_value();
+            Observation.LateReadRejected = !Activity->BeginTerminalObservation(Stream).has_value();
             Observation.DrainCompletedWhileReadReserved = Observation.DrainCompleted;
         }
         while (!Observation.DrainCompleted)

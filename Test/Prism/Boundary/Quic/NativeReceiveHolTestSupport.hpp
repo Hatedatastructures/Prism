@@ -81,6 +81,29 @@ namespace
 
     using SignalBus = Net::experimental::concurrent_channel<void(boost::system::error_code, HolEvent)>;
 
+    enum class ShortStreamPhase : std::uint8_t
+    {
+        Open,
+        Write,
+        Shutdown,
+        Acknowledgement,
+        Complete
+    };
+
+    struct ShortStreamResult final
+    {
+        ShortStreamPhase Phase{ShortStreamPhase::Open};
+        Prism::Fault::Failure Failure{};
+        std::error_code WriteError{};
+        std::size_t Written{0};
+        bool ClosedBeforeAck{false};
+        bool ClosedAfterAckStart{false};
+        bool ClosedAfterAck{false};
+        bool RetiredAfterAck{false};
+        bool TimedOut{false};
+        bool Completed{false};
+    };
+
     [[nodiscard]] constexpr auto Index(const PeerKind Kind) noexcept -> std::size_t
     {
         return Kind == PeerKind::A ? 0U : 1U;
@@ -89,6 +112,53 @@ namespace
     inline auto Signal(const std::shared_ptr<SignalBus>& Events, const HolEvent Event) noexcept -> void
     {
         (void)Events->try_send(boost::system::error_code{}, Event);
+    }
+
+    inline auto RunShortStream(Quic::Client& ClientValue, std::shared_ptr<SignalBus> Events,
+        std::shared_ptr<ShortStreamResult> Result) -> Net::awaitable<bool>
+    {
+        auto Opened = co_await ClientValue.OpenUnidirectionalStream();
+        if (!Opened)
+        {
+            Result->Failure = Opened.error();
+            co_return false;
+        }
+        Result->Phase = ShortStreamPhase::Write;
+        auto Stream = std::move(*Opened);
+        const std::array<std::byte, 1> Payload{std::byte{0x5A}};
+        std::error_code Error;
+        const auto Written = co_await Stream->Write(Payload, Error);
+        Result->Written = Written;
+        Result->WriteError = Error;
+        if (Error || Written != Payload.size())
+        {
+            (void)Stream->Close();
+            co_return false;
+        }
+        Result->Phase = ShortStreamPhase::Shutdown;
+        const auto Shutdown = co_await Stream->ShutdownWrite();
+        if (!Shutdown)
+        {
+            Result->Failure = Shutdown.error();
+            (void)Stream->Close();
+            co_return false;
+        }
+        Result->Phase = ShortStreamPhase::Acknowledgement;
+        Result->ClosedBeforeAck = Stream->IsClosed();
+        auto Ack = Stream->WaitForWriteAcknowledgement();
+        Result->ClosedAfterAckStart = Stream->IsClosed();
+        const auto Acknowledged = co_await std::move(Ack);
+        Result->ClosedAfterAck = Stream->IsClosed();
+        Result->RetiredAfterAck = Stream->Activity()->IsRetired();
+        (void)Stream->Close();
+        if (!Acknowledged)
+        {
+            Result->Failure = Acknowledged.error();
+            co_return false;
+        }
+        Result->Phase = ShortStreamPhase::Complete;
+        Signal(Events, HolEvent::BShortStreamDone);
+        co_return true;
     }
 
     [[nodiscard]] inline auto ThreadText(const std::thread::id Id) -> std::string

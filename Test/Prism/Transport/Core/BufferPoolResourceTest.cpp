@@ -108,6 +108,10 @@ namespace
         Pool.Trim();
         EXPECT_EQ(Pool.CapacityBytes(), 0U);
         EXPECT_EQ(Backing->UsedBytes(), 0U);
+        EXPECT_EQ(Backing->CapacityBytes(), Prism::Transport::BufferPool::BlockSize);
+        Backing->ReclaimIdle();
+        Backing->ReclaimIdle();
+        EXPECT_EQ(Backing->CapacityBytes(), 0U);
     }
 
     TEST(ByteStreamResource, ExhaustedSharedPoolReturnsUnusedBlocksWhileAnotherLeaseIsActive)

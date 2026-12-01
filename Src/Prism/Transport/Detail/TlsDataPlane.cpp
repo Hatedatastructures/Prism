@@ -4,12 +4,14 @@
 #include <Prism/Transport/Detail/TlsInput.hpp>
 
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <new>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 
 
@@ -33,6 +36,58 @@ namespace Prism::Transport::Detail
                 Error == Net::error::interrupted;
         }
     } // namespace
+
+    /** @brief 独立持有空闲聚合；回调只访问自身，可在 plane 销毁后安全完成。 */
+    struct TlsDataPlane::IdleAggregateState final : std::enable_shared_from_this<IdleAggregateState>
+    {
+        explicit IdleAggregateState(Net::any_io_executor Executor) : Timer(std::move(Executor))
+        {
+        }
+
+        auto Release() noexcept -> void
+        {
+            Buffer.reset();
+            Capacity = 0;
+        }
+
+        auto Schedule() noexcept -> void
+        {
+            if (Scheduled || !Buffer)
+                return;
+            try
+            {
+                const auto Started = Generation;
+                Timer.expires_after(std::chrono::seconds(2));
+                Scheduled = true;
+                Timer.async_wait(
+                    [Weak = weak_from_this(), Started](const boost::system::error_code Error)
+                    {
+                        if (const auto State = Weak.lock())
+                            State->Complete(Started, Error);
+                    });
+            }
+            catch (...)
+            {
+                Scheduled = false;
+                Release();
+            }
+        }
+
+        auto Complete(const std::uint64_t Started, const boost::system::error_code Error) noexcept -> void
+        {
+            Scheduled = false;
+            if (!Error && Generation != Started)
+                Schedule();
+            else
+                Release();
+        }
+
+        Net::steady_timer Timer;
+        std::unique_ptr<std::byte[]> Buffer;
+        std::size_t Capacity{0};
+        std::uint64_t Generation{0};
+        bool Scheduled{false};
+    };
 
     TlsDataPlane::TlsDataPlane(Input Value)
         : Engine_(Value.Engine), Owner_(std::move(Value.Owner)), Activity_(std::move(Value.Activity)),
@@ -113,6 +168,7 @@ namespace Prism::Transport::Detail
         { Result.Failure = Fault::FromNative(static_cast<std::error_code>(Error.code())); }
         catch (...) { Result.Failure = {Fault::Code::IoError}; }
         --OutputUsers_;
+        OutputReturned();
         Reservation->Returned();
         co_return Result;
     }
@@ -132,12 +188,18 @@ namespace Prism::Transport::Detail
         { Result = std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code()))); }
         catch (...) { Result = std::unexpected(Fault::Failure{Fault::Code::IoError}); }
         --OutputUsers_;
+        OutputReturned();
         Reservation->Returned();
         co_return Result;
     }
 
     auto TlsDataPlane::EnsureAggregate(const std::size_t Required) noexcept -> bool
     {
+        if (!Aggregate_ && IdleAggregate_)
+        {
+            Aggregate_ = std::move(IdleAggregate_->Buffer);
+            AggregateCapacity_ = std::exchange(IdleAggregate_->Capacity, 0U);
+        }
         const auto Desired = (std::min)(AggregateSize, (std::max)(SmallAggregateSize, Required));
         if (Desired > AggregateCapacity_ && !FlushActive_ && AggregateUsed_ == 0)
         {
@@ -171,12 +233,17 @@ namespace Prism::Transport::Detail
 
     auto TlsDataPlane::FillInput() -> Prism::IoResult
     {
-        // 旧 core 的两个空闲缓冲与尾部存储共同接收原有四 record 批量。
+        // 短读只使用旧 core 的两个空闲缓冲；填满后再启用尾段扩大后续读取。
         // 新读只在上一次余量全部喂入 BIO 后发生，故各段可安全复用。
-        if (InputStage_.size() < InputTailCapacity_)
-            InputStage_.resize(InputTailCapacity_);
-        const std::array<Net::mutable_buffer, 3> Buffers{
-            Scratch_[0], Scratch_[1], Net::buffer(InputStage_.data(), InputTailCapacity_)};
+        const auto ScratchCapacity = Scratch_[0].size() + Scratch_[1].size();
+        if (UseInputTail_)
+        {
+            if (InputStage_.size() < InputTailCapacity_)
+                InputStage_.resize(InputTailCapacity_);
+        }
+        const auto TailSize = UseInputTail_ ? InputTailCapacity_ : 0U;
+        const std::array<Net::mutable_buffer, 3> Buffers{Scratch_[0], Scratch_[1],
+            Net::buffer(InputStage_.data(), TailSize)};
         boost::system::error_code Error;
         const auto Count = Leaf_->NativeSocket().read_some(Buffers, Error);
         if (NeedsAsyncWait(Error))
@@ -198,6 +265,7 @@ namespace Prism::Transport::Detail
         InputOffset_ = 0;
         InputEnd_ = Count;
         PendingInput_ = false;
+        UseInputTail_ = Count >= ScratchCapacity;
         const auto First = StagedInput();
         const auto Rest = Engine_.put_input(First);
         InputOffset_ = First.size() - Rest.size();
@@ -207,21 +275,75 @@ namespace Prism::Transport::Detail
     auto TlsDataPlane::ReleaseIdleBuffers() noexcept -> void
     {
         if (InputOffset_ == InputEnd_)
+        {
             std::vector<std::byte>{}.swap(InputStage_);
+            UseInputTail_ = false;
+        }
         const bool CanReleaseAggregate = OutputUsers_ == 0 && !FlushActive_ && AggregateUsed_ == 0;
         if (CanReleaseAggregate)
         {
             Aggregate_.reset();
             AggregateCapacity_ = 0;
+            if (IdleAggregate_)
+                IdleAggregate_->Release();
         }
+    }
+
+    auto TlsDataPlane::OutputReturned() noexcept -> void
+    {
+        ScheduleIdleAggregate(&MakeIdleAggregate);
+    }
+
+    auto TlsDataPlane::MakeIdleAggregate(Net::any_io_executor Executor) -> std::shared_ptr<IdleAggregateState>
+    {
+        return std::make_shared<IdleAggregateState>(std::move(Executor));
+    }
+
+    auto TlsDataPlane::ScheduleIdleAggregate(const IdleAggregateFactory Factory) noexcept -> void
+    {
+        const bool CanSchedule =
+            InputWaiting_ && Aggregate_ && OutputUsers_ == 0 && !FlushActive_ && AggregateUsed_ == 0;
+        if (!CanSchedule)
+            return;
+        try
+        {
+            if (!IdleAggregate_)
+                IdleAggregate_ = Factory(Executor_);
+        }
+        catch (...)
+        {
+            Aggregate_.reset();
+            AggregateCapacity_ = 0;
+            return;
+        }
+        // 只有已排空且无借用者的聚合可以移交；下一次写会在 EnsureAggregate 取回。
+        IdleAggregate_->Buffer = std::move(Aggregate_);
+        IdleAggregate_->Capacity = std::exchange(AggregateCapacity_, 0U);
+        ++IdleAggregate_->Generation;
+        IdleAggregate_->Schedule();
+    }
+
+    auto TlsDataPlane::RetainedAggregateCapacity() const noexcept -> std::size_t
+    {
+        return AggregateCapacity_ + (IdleAggregate_ ? IdleAggregate_->Capacity : 0U);
     }
 
     auto TlsDataPlane::WaitAndFillInput() -> boost::asio::awaitable<Prism::IoResult>
     {
         ReleaseIdleBuffers();
+        InputWaiting_ = true;
+        struct WaitScope final
+        {
+            bool& Waiting;
+            ~WaitScope()
+            {
+                Waiting = false;
+            }
+        } Scope{InputWaiting_};
         boost::system::error_code WaitError;
         co_await Leaf_->NativeSocket().async_wait(Net::socket_base::wait_read,
             Net::redirect_error(Net::use_awaitable, WaitError));
+        InputWaiting_ = false;
         if (WaitError)
         {
             co_return Prism::IoResult{0, Prism::Fault::FromNative(static_cast<std::error_code>(WaitError))};

@@ -82,7 +82,7 @@ namespace
         bool Providers{false};
         ScenarioResult NoGate;
         std::array<ScenarioResult, 3> Held;
-        bool ShortStream{false};
+        ShortStreamResult ShortStream;
         bool BClosed{false};
         bool BDrained{false};
         bool NativeClosedBeforeDrain{false};
@@ -303,46 +303,18 @@ namespace
         }
     }
 
-    auto RunShortStream(Quic::Client& ClientValue, std::shared_ptr<SignalBus> Events) -> Net::awaitable<bool>
-    {
-        auto Opened = co_await ClientValue.OpenUnidirectionalStream();
-        if (!Opened)
-        {
-            co_return false;
-        }
-        auto Stream = std::move(*Opened);
-        const std::array<std::byte, 1> Payload{std::byte{0x5A}};
-        std::error_code Error;
-        const auto Written = co_await Stream->Write(Payload, Error);
-        if (Error || Written != Payload.size())
-        {
-            (void)Stream->Close();
-            co_return false;
-        }
-        const auto Shutdown = co_await Stream->ShutdownWrite();
-        if (!Shutdown)
-        {
-            (void)Stream->Close();
-            co_return false;
-        }
-        const auto Acknowledged = co_await Stream->WaitForWriteAcknowledgement();
-        (void)Stream->Close();
-        if (!Acknowledged)
-        {
-            co_return false;
-        }
-        Signal(Events, HolEvent::BShortStreamDone);
-        co_return true;
-    }
-
     auto RunShortStreamWithTimeout(Quic::Client& ClientValue, std::shared_ptr<SignalBus> Events,
-        const Clock::time_point Deadline) -> Net::awaitable<bool>
+        const Clock::time_point Deadline) -> Net::awaitable<ShortStreamResult>
     {
         auto Timer = Net::steady_timer(co_await Net::this_coro::executor);
         Timer.expires_at(Deadline);
-        const auto Race = co_await (RunShortStream(ClientValue, std::move(Events)) || WaitForTimer(Timer));
+        auto Result = std::make_shared<ShortStreamResult>();
+        const auto Race =
+            co_await (RunShortStream(ClientValue, std::move(Events), Result) || WaitForTimer(Timer));
         Timer.cancel();
-        co_return Race.index() == 0U && std::get<0>(Race);
+        Result->TimedOut = Race.index() != 0U;
+        Result->Completed = !Result->TimedOut && std::get<0>(Race);
+        co_return *Result;
     }
 
     auto RunScenario(const std::shared_ptr<Harness>& Value, const std::chrono::milliseconds Hold,
@@ -756,7 +728,17 @@ namespace
             EXPECT_TRUE(Scenario.AdvancedBeforeRelease) << Scenario.Hold.count() << "ms";
             EXPECT_TRUE(Scenario.CompletedAfterGate) << Scenario.Hold.count() << "ms";
         }
-        EXPECT_TRUE(Result.ShortStream);
+        EXPECT_TRUE(Result.ShortStream.Completed)
+            << " phase=" << static_cast<int>(Result.ShortStream.Phase)
+            << " timed_out=" << Result.ShortStream.TimedOut
+            << " failure=" << static_cast<int>(Result.ShortStream.Failure.Code)
+            << " native_error=" << Result.ShortStream.Failure.Native.value()
+            << " write_error=" << Result.ShortStream.WriteError.value()
+            << " written=" << Result.ShortStream.Written
+            << " closed_before_ack=" << Result.ShortStream.ClosedBeforeAck
+            << " closed_after_ack_start=" << Result.ShortStream.ClosedAfterAckStart
+            << " closed_after_ack=" << Result.ShortStream.ClosedAfterAck
+            << " retired_after_ack=" << Result.ShortStream.RetiredAfterAck;
         EXPECT_TRUE(Result.BClosed)
             << "native_closed_before_drain=" << Result.NativeClosedBeforeDrain
             << " close_lifecycle_before_drain=" << Result.CloseLifecycleBeforeDrain

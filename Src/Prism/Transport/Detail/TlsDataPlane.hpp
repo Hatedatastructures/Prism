@@ -75,6 +75,8 @@ namespace Prism::Transport::Detail
 
     private:
         friend struct TlsDataPlaneTestAccess;
+        struct IdleAggregateState;
+        using IdleAggregateFactory = std::shared_ptr<IdleAggregateState> (*)(boost::asio::any_io_executor);
         static constexpr std::size_t RecordLimit{16U * 1024U};
         static constexpr std::size_t AggregateSize{68U * 1024U};
         static constexpr std::size_t SmallAggregateSize{1024U};
@@ -97,6 +99,15 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto WaitAndFillInput() -> boost::asio::awaitable<Prism::IoResult>;
         /** @brief 读侧进入等待时归还无借用且无待交付数据的存储。 */
         auto ReleaseIdleBuffers() noexcept -> void;
+        /** @brief 写或半关闭退栈后安排空闲聚合回收。 */
+        auto OutputReturned() noexcept -> void;
+        /** @brief 延迟归还读侧等待期间、没有写者借用的空聚合。 */
+        auto ScheduleIdleAggregate(IdleAggregateFactory Factory) noexcept -> void;
+        /** @brief 创建拥有型空闲聚合状态。 */
+        [[nodiscard]] static auto MakeIdleAggregate(boost::asio::any_io_executor Executor)
+            -> std::shared_ptr<IdleAggregateState>;
+        /** @brief 返回包括延迟归还缓冲在内的聚合容量。 */
+        [[nodiscard]] auto RetainedAggregateCapacity() const noexcept -> std::size_t;
         /** @brief 按需申请或在空闲时扩大聚合存储；扩容失败时可继续使用已有容量。 */
         [[nodiscard]] auto EnsureAggregate(std::size_t Required) noexcept -> bool;
         /** @brief 返回当前尚未送入引擎的第一段连续密文。 */
@@ -120,6 +131,8 @@ namespace Prism::Transport::Detail
         std::size_t InputEnd_{0};
         std::size_t InputTailCapacity_{0};
         bool PendingInput_{false};
+        /** @brief 上次读取填满 scratch 时，下次读取启用尾段。 */
+        bool UseInputTail_{false};
         /** @brief 与两个 core 缓冲拼成原来的四 record 读批量；余量直接保留在原位置。 */
         std::vector<std::byte> InputStage_;
         Prism::Fault::Failure ReadTerminal_{};
@@ -127,6 +140,10 @@ namespace Prism::Transport::Detail
         bool Failed_{false};
         /** @brief 冲刷串行化：同一时刻只允许一个协程执行 FlushAggregate 的索引变更与写循环。 */
         bool FlushActive_{false};
+        /** @brief 读协程仅在底层无缓冲可读等待时置位。 */
+        bool InputWaiting_{false};
+        /** @brief 仅在需要延迟归还时创建；完成回调弱持有它。 */
+        std::shared_ptr<IdleAggregateState> IdleAggregate_;
     };
 
     template<typename Socket>

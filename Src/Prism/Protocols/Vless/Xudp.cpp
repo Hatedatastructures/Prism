@@ -45,6 +45,12 @@ namespace Prism::Vless::Xudp
                     Failure.Code == Prism::Fault::Code::WouldBlock ||
                     Failure.Code == Prism::Fault::Code::Blocked);
         }
+
+        /** @brief 非阻塞发送暂不可用时继续等待异步发送。 */
+        [[nodiscard]] auto IsWouldBlock(const boost::system::error_code Error) noexcept -> bool
+        {
+            return Error == Net::error::would_block || Error == Net::error::try_again;
+        }
     } // namespace
 
     [[nodiscard]] auto TaskScopePhysicallyRetired(const Prism::Lifecycle::TaskStats& Stats) noexcept -> bool
@@ -718,6 +724,9 @@ namespace Prism::Vless::Xudp
             }
             return false;
         }
+        // 非阻塞模式是可选快路径；设置失败时仍保留异步发送。
+        boost::system::error_code ModeError;
+        Value->Socket.non_blocking(true, ModeError);
         ++Value->SocketEpoch;
         (void)Value->Ready.try_send(boost::system::error_code{});
         return true;
@@ -749,8 +758,25 @@ namespace Prism::Vless::Xudp
             co_return Prism::Fault::Code::IoError;
         Value->ExpectedSource = Target;
         boost::system::error_code IoError;
-        const auto Sent = co_await Value->Socket.async_send_to(Net::buffer(Packet.Payload), Target,
-            Net::redirect_error(Net::use_awaitable, IoError));
+        std::size_t Sent = 0U;
+        bool RequiresAsync = !Value->Socket.non_blocking();
+        if (!RequiresAsync)
+        {
+            Sent = Value->Socket.send_to(Net::buffer(Packet.Payload), Target, 0, IoError);
+            if (IsWouldBlock(IoError))
+            {
+                IoError.clear();
+                RequiresAsync = true;
+            }
+        }
+        if (RequiresAsync)
+            Sent = co_await Value->Socket.async_send_to(Net::buffer(Packet.Payload), Target,
+                Net::redirect_error(Net::use_awaitable, IoError));
+        if (!IoError)
+        {
+            if (Sent != Packet.Payload.size())
+                IoError = Net::error::message_size;
+        }
         Value->Up += Sent;
         ++Value->Datagrams;
         MakeTrafficObservation(Root, Value)

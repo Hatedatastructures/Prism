@@ -1,0 +1,61 @@
+{
+  "schema": "PrismMeasurementMatrix/1",
+  "version": "1.7.0",
+  "reference": {
+    "name": "mihomo",
+    "version": "1.19.32",
+    "repositoryPath": "build/Mihomo-v1.19.32-mihomo.exe",
+    "sha256": "04F8D7FC2B314771E1ECBF15951D59F0E1CB7914503C88CFB6972FF6A824E314"
+  },
+  "defaults": {
+    "capacity": {"warmupSeconds": 15, "measureSeconds": 30, "blockBytes": 65536},
+    "udpLadder": {"packetBytes":[64,512,1200],"associations":[1,8,64],"inFlightPerAssociation":[1,8,64]},
+    "latency": {"arrival": "open-loop", "requestsPerSecond": 100, "payloadBytes": 4096},
+    "slowMemory": {"connections": 256, "measureSeconds": 30},
+    "selfTestAaPhysicalCores": {"controller":1,"target":2,"ingress":1,"front":2,"client":2},
+    "xhttpDirectClientPhysicalCores": 4,
+    "frequencyPolicy": {"mode":"observation-only","reason":"PDH performance estimates on this mixed-core host show large spans alongside near-symmetric A/A results; preserve readings, qualify with direct workload stability and resource limits instead."},
+    "comparisonPolicy": {"pairs":6,"firstArmOrder":["prism","mihomo","mihomo","prism","prism","mihomo"],"interval":"two-sided 95% Student t interval on paired log Prism/mihomo goodput with five degrees of freedom","invalidPairs":"retain without replacement; six valid pairs required for interval","aa":"optional environmental observation, not a gate"},
+    "xhttpLoadFidelityFallback": {"enabled":false,"maximumRelativeWorkError":0.02,"requiresPreRegisteredByteSchedule":true,"scope":"equal-work-observation-only; not proof of unbiased capacity"},
+    "validity": {"minimumFrequencySamplesPerCorePerArm": 10, "minimumLoadBearingCpuFraction": 0.15, "minimumActivityCoverageFraction": 0.8, "maximumFrequencySpanPercent": 5, "artifactSuspectSpanPercent": 100, "maximumRoleCpuFraction": 0.7, "maximumHotCoreP95Fraction": 0.85, "maximumScheduleLagP99Periods": 0.5, "maximumAaSymmetricRatio": 1.05, "aaPairs": 3}
+  },
+  "adapterStatus": {
+    "vmess": "self-test-only",
+    "trojan": "latency-and-equal-load-self-test-only",
+    "ss2022-udp": "udp-ladder-8x8-both-arms-functional-pair-identity-invalid",
+    "xudp": "udp-ladder-8x8-both-arms-functional-pair-invalid",
+    "xhttp": "latency-interop-and-controlled-h2-fixture-pending-self-test",
+    "trusttunnel": "credential-id-aligned-both-arms-functional-pair-invalid"
+  },
+  "scenarios": [
+    {"id":"vmess-tcp-none-down-c1-s1-w1-capacity","protocol":"vmess","carrier":"tcp","mux":"none","direction":"down","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vmess-tcp-none-up-c1-s1-w1-capacity","protocol":"vmess","carrier":"tcp","mux":"none","direction":"up","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vmess-tcp-none-duplex-c1-s1-w1-capacity","protocol":"vmess","carrier":"tcp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vmess-tcp-none-duplex-c1-s1-w1-latency","protocol":"vmess","carrier":"tcp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"latency","state":"planned"},
+    {"id":"vmess-tcp-none-down-c256-s1-w1-slow-memory","protocol":"vmess","carrier":"tcp","mux":"none","direction":"down","connections":256,"streams":1,"workers":1,"intent":"slow-memory","state":"planned"},
+    {"id":"vless-xhttp-none-down-c1-s1-w1-capacity","protocol":"vless","carrier":"xhttp","mux":"none","direction":"down","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vless-xhttp-none-up-c1-s1-w1-capacity","protocol":"vless","carrier":"xhttp","mux":"none","direction":"up","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vless-xhttp-none-duplex-c1-s1-w1-capacity","protocol":"vless","carrier":"xhttp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vless-xhttp-none-duplex-c1-s1-w1-latency","protocol":"vless","carrier":"xhttp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"latency","state":"planned"},
+    {"id":"vless-xhttp-none-down-c256-s1-w1-slow-memory","protocol":"vless","carrier":"xhttp","mux":"none","direction":"down","connections":256,"streams":1,"workers":1,"intent":"slow-memory","state":"planned"},
+    {"id":"ss2022-udp-none-duplex-c1-s1-w1-capacity","idTemplate":"ss2022-udp-none-duplex-p{packetBytes}-a{associations}-i{inFlight}-w1-capacity","protocol":"ss2022","carrier":"udp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"capacity","packetBytes":[64,512,1200],"associations":[1,8,64],"inFlightPerAssociation":[1,8,64],"state":"planned"},
+    {"id":"ss2022-udp-none-duplex-c1-s1-w1-latency","protocol":"ss2022","carrier":"udp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"latency","associations":[1,8,64],"state":"planned"},
+    {"id":"ss2022-udp-none-duplex-c256-s1-w1-association-memory","protocol":"ss2022","carrier":"udp","mux":"none","direction":"duplex","connections":256,"streams":1,"workers":1,"intent":"association-memory","state":"planned"},
+    {"id":"vless-xudp-none-duplex-c1-s1-w1-capacity","idTemplate":"vless-xudp-none-duplex-p{packetBytes}-a{associations}-i{inFlight}-w1-capacity","protocol":"vless","carrier":"xudp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"capacity","packetBytes":[64,512,1200],"associations":[1,8,64],"inFlightPerAssociation":[1,8,64],"state":"planned"},
+    {"id":"vless-xudp-none-duplex-c1-s1-w1-latency","protocol":"vless","carrier":"xudp","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"latency","associations":[1,8,64],"state":"planned"},
+    {"id":"vless-xudp-none-duplex-c256-s1-w1-association-memory","protocol":"vless","carrier":"xudp","mux":"none","direction":"duplex","connections":256,"streams":1,"workers":1,"intent":"association-memory","state":"planned"},
+    {"id":"trojan-tls-none-down-c1-s1-w1-capacity","protocol":"trojan","carrier":"tls","mux":"none","direction":"down","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"trojan-tls-none-up-c1-s1-w1-capacity","protocol":"trojan","carrier":"tls","mux":"none","direction":"up","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"trojan-tls-none-duplex-c1-s1-w1-capacity","protocol":"trojan","carrier":"tls","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"trojan-tls-none-duplex-c1-s1-w1-latency","protocol":"trojan","carrier":"tls","mux":"none","direction":"duplex","connections":1,"streams":1,"workers":1,"intent":"latency","state":"planned"},
+    {"id":"trojan-tls-none-down-c256-s1-w1-slow-memory","protocol":"trojan","carrier":"tls","mux":"none","direction":"down","connections":256,"streams":1,"workers":1,"intent":"slow-memory","state":"planned"},
+    {"id":"vmess-tcp-none-duplex-c8-s1-w1-equal-load-cost","protocol":"vmess","carrier":"tcp","mux":"none","direction":"duplex","connections":8,"streams":1,"workers":1,"intent":"equal-load-cost","users":8,"state":"planned"},
+    {"id":"trojan-tls-none-duplex-c8-s1-w1-equal-load-cost","protocol":"trojan","carrier":"tls","mux":"none","direction":"duplex","connections":8,"streams":1,"workers":1,"intent":"equal-load-cost","users":8,"state":"planned"},
+    {"id":"vmess-tcp-none-duplex-c8-s1-w1-overload-recovery","protocol":"vmess","carrier":"tcp","mux":"none","direction":"duplex","connections":8,"streams":1,"workers":1,"intent":"overload-recovery","users":8,"state":"planned"},
+    {"id":"trusttunnel-tls-h2-down-c1-s1-w1-capacity","protocol":"trusttunnel","carrier":"tls","mux":"h2","direction":"down","connections":1,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"trojan-tls-none-up-c64-s1-w1-capacity","protocol":"trojan","carrier":"tls","mux":"none","direction":"up","connections":64,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vless-xhttp-unverified-down-c64-s1-w1-capacity","protocol":"vless","carrier":"xhttp","mux":"unverified","direction":"down","connections":64,"streams":1,"workers":1,"intent":"capacity","state":"planned"},
+    {"id":"vless-xhttp-h2-down-c1-s64-w1-capacity","protocol":"vless","carrier":"xhttp","mux":"h2","direction":"down","connections":1,"streams":64,"streamsPerConnection":64,"workers":1,"intent":"capacity","state":"self-test-pending","clientTopology":"direct-h2-verified-tls"}
+  ],
+  "futureProtocolSlots": ["socks5", "http", "vmess-udp", "vless", "shadowsocks", "anytls", "hysteria2", "tuic", "gun", "websocket", "http2", "http3", "reality", "restls"]
+}

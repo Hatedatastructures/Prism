@@ -125,6 +125,7 @@ target_sources(ByteStreamResourceTest PRIVATE
     Core/DataPlaneWriterTest.cpp
     Core/EstablishedStreamTest.cpp
     Core/BufferPoolResourceTest.cpp
+    Core/RelayIdleLeaseTest.cpp
     Core/IdleTcpRelayTest.cpp
     Core/ScatterResetTest.cpp
 )

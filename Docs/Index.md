@@ -27,6 +27,7 @@
 
 - [构建与测试](Testing.md)：CMake、CTest、可选互操作和性能验收边界。
 - [架构与模块职责](Architecture.md)：当前实现的启动、请求和关闭路径。
+- [源码导读与常见类](Prism/SourceGuide.md) 沿实际调用链定位类的职责、创建者和实现。
 - [Prism 开发入口](Prism/Readme.md)：代码入口与模块路径。
 - [代码风格与接口契约规范](Prism/CodingStyle.md)：命名、排版、接口契约写法、门禁命令与当前基线。
 - [所有权与异步生命周期](Prism/Ownership.md)：异步 I/O、取消、半关闭、关闭和 drain 约定。
