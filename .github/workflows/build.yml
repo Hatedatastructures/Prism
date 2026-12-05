@@ -17,24 +17,49 @@ permissions:
   contents: read
 
 jobs:
-  # 快速门禁：每次 push/PR 都跑（头文件注册 + 镜像漂移警告，不构建）
+  # 每次 push/PR 检查生产边界、源码登记、技能锚点与当前文档。
   gate:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: G7 Header Registration
-        run: pwsh Scripts/CheckCommonHeaders.ps1
+        run: pwsh Scripts/CheckHeads.ps1
 
       - name: Prism Source Contracts
-        run: pwsh Scripts/CheckPrismContracts.ps1
+        run: pwsh Scripts/CheckCtr.ps1
+
+      - name: Install C++ syntax parser
+        run: npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-style" @colbymchenry/codegraph@1.5.0
+
+      - name: Doxygen details in changed source
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          PRISM_DOXYGEN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: >-
+          node Scripts/CheckDoxy.mjs --base "$PRISM_DOXYGEN_BASE"
+          --parser-lib "$RUNNER_TEMP/prism-style/node_modules/@colbymchenry/codegraph-linux-x64/lib"
+
+      - name: Prism Source and Documentation Gates
+        run: |
+          node Scripts/CheckStyle.mjs --parser-lib "$RUNNER_TEMP/prism-style/node_modules/@colbymchenry/codegraph-linux-x64/lib"
+          node Scripts/CheckRules.mjs
+          node Scripts/CheckEdges.mjs
+          node Scripts/CheckReach.mjs
+          node Scripts/CheckDocs.mjs --include-docs
+          node Scripts/CheckCites.mjs --include-docs
+          node Scripts/CheckHooks.mjs
+          pwsh Scripts/Skills.ps1
+          bash Scripts/AuditAsync.sh
 
       - name: Workflow Syntax Check
-        run: pwsh Scripts/CheckWorkflow.ps1
+        run: pwsh Scripts/Workflow.ps1
 
       - name: Prism Gate D Workflow Check
-        run: pwsh Scripts/CheckWorkflow.ps1 -WorkflowPath .github/workflows/prism-gate-d.yml
+        run: pwsh Scripts/Workflow.ps1 -WorkflowPath .github/workflows/prism-gate-d.yml
 
   build-windows:
     needs: gate
@@ -63,7 +88,7 @@ jobs:
             ${{ runner.os }}-cmake-deps-
 
       - name: G7 Header Registration Check
-        run: pwsh Scripts/CheckCommonHeaders.ps1
+        run: pwsh Scripts/CheckHeads.ps1
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G "MinGW Makefiles"
@@ -74,23 +99,23 @@ jobs:
       - name: Run Tests
         shell: pwsh
         run: |
-          $ctestArgs = @('--test-dir', 'build', '--no-tests=error', '--output-on-failure', '--timeout', '60', '-j', '2', '-LE', 'perf|stress|interop')
+          $ctestArgs = @('--test-dir', 'build', '--no-tests=error', '--output-on-failure', '--timeout', '60', '-j', '2', '-LE', 'benchmark|perf|stress|interop')
           & ctest @ctestArgs
           $parallelExit = $LASTEXITCODE
           if ($parallelExit -ne 0) {
             Write-Host "Parallel CTest failed with exit code $parallelExit; rerunning the complete selected suite serially."
-            & ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 1 -LE 'perf|stress|interop' --output-junit build/serial-ctest.xml
-            exit $LASTEXITCODE
+            & ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 1 -LE 'benchmark|perf|stress|interop' --output-junit build/serial-ctest.xml
+            exit $parallelExit
           }
 
       - name: Prism Executable and Configuration
         shell: pwsh
         run: |
           if (-not (Test-Path -LiteralPath build/src/Prism.exe) -or
-              -not (Test-Path -LiteralPath build/src/PrismConfiguration.json)) {
+              -not (Test-Path -LiteralPath build/src/Prism.json)) {
             throw 'The build did not produce the Prism executable and compiled configuration.'
           }
-          Get-FileHash -Algorithm SHA256 -LiteralPath build/src/Prism.exe,build/src/PrismConfiguration.json
+          Get-FileHash -Algorithm SHA256 -LiteralPath build/src/Prism.exe,build/src/Prism.json
 
       - name: Create Archive
         run: |
@@ -132,7 +157,7 @@ jobs:
             ${{ runner.os }}-cmake-deps-
 
       - name: G7 Header Registration Check
-        run: pwsh Scripts/CheckCommonHeaders.ps1
+        run: pwsh Scripts/CheckHeads.ps1
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13
@@ -143,19 +168,19 @@ jobs:
       - name: Run Tests
         run: |
           set +e
-          ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 2 -LE 'perf|stress|interop'
+          ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 2 -LE 'benchmark|perf|stress|interop'
           parallel_exit=$?
           if [ "$parallel_exit" -ne 0 ]; then
             echo "Parallel CTest failed with exit code $parallel_exit; rerunning the complete selected suite serially."
-            ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 1 -LE 'perf|stress|interop' --output-junit build/serial-ctest.xml
-            exit $?
+            ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 1 -LE 'benchmark|perf|stress|interop' --output-junit build/serial-ctest.xml
+            exit "$parallel_exit"
           fi
 
       - name: Prism Executable and Configuration
         run: |
           test -x build/src/Prism
-          test -f build/src/PrismConfiguration.json
-          sha256sum build/src/Prism build/src/PrismConfiguration.json
+          test -f build/src/Prism.json
+          sha256sum build/src/Prism build/src/Prism.json
 
       - name: Create Archive
         run: |
@@ -175,8 +200,60 @@ jobs:
           name: prism-linux-x64
           path: build/src/Prism
 
+  build-linux-asan:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake g++-13 nasm
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++-13 -DPRISM_ENABLE_ASAN=ON
+
+      - name: Build Lifecycle Tests
+        run: >-
+          cmake --build build --parallel 2 --target
+          TlsWriteBatchingTest StreamRelayCancellationTest XhttpErrorCloseMatrix
+          ShutdownRetirementTest ListenerAdmissionTest NativeQuicLoopback
+
+      - name: Run Tests
+        run: >-
+          ctest --test-dir build --no-tests=error --output-on-failure -j 1
+          -R '^(TlsDataPlaneStagedRead|H2WirePumpFlow|NativePathMigration|PrismApplicationShutdown|TcpListener|StreamRelayCancellation|StreamRelayTransfer)\.'
+
+  build-macos:
+    needs: gate
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPRISM_BUILD_TESTING=OFF
+
+      - name: Build Prism
+        run: cmake --build build --config Release --target Prism --parallel 2
+
+      - name: Prism Executable and Configuration
+        run: |
+          test -x build/src/Prism
+          test -f build/src/Prism.json
+          shasum -a 256 build/src/Prism build/src/Prism.json
+
   release:
-    needs: [gate, build-windows, build-linux]
+    needs: [gate, build-windows, build-linux, build-linux-asan, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:

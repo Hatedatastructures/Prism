@@ -8,10 +8,11 @@
 
 namespace Prism::Diagnose::Detail
 {
-    auto IsEnabled(const LogLevel Requested) noexcept -> bool
+    auto IsEnabled(const LogLevel Requested) noexcept
+        -> bool
     {
         auto& Slot = GetSubmissionSlot();
-        if ((Slot.Admission.load(std::memory_order_acquire) & SubmissionSlot::ClosedBit) != 0U)
+        if ((Slot.Admission.load(std::memory_order_acquire) & SubmitSlot::ClosedBit) != 0U)
         {
             return false;
         }
@@ -23,10 +24,10 @@ namespace Prism::Diagnose::Detail
         return IsEnabled(Configured, Requested);
     }
 
-    auto IsEnabled(const ContextState &Context, const LogLevel Requested) noexcept -> bool
+    auto IsEnabled(const LogContext& Context, const LogLevel Requested) noexcept
+        -> bool
     {
-        if ((GetSubmissionSlot().Admission.load(std::memory_order_acquire) &
-                SubmissionSlot::ClosedBit) != 0U)
+        if ((GetSubmissionSlot().Admission.load(std::memory_order_acquire) & SubmitSlot::ClosedBit) != 0U)
         {
             return false;
         }

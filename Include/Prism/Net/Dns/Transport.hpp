@@ -1,20 +1,12 @@
 /**
  * @file Transport.hpp
- * @brief DNS 上游传输层契约：收发概念、可池化概念与共享字节上限
- * @details 传输实现按连接 owner 拆分：
- *          - Detail/UdpTransport.hpp：数据报单发单收（不入池）
- *          - Detail/TcpTransport.hpp：2 字节长度前缀帧（可入池复用）
- *          - Detail/TlsTransport.hpp：DoT（TLS 承载帧，可入池复用）
- *          每次操作消费调用者传入的绝对 AttemptDeadline：解析、建连、收发
- *          与 DoH 分块读写共享同一预算，不逐段重置；socket/stream 与
- *          deadline 定时器由各传输的共享状态拥有，handler 不借用裸 this。
- * @note DoH（HTTP 承载）见 Doh.hpp；连接池见 ConnPool.hpp；
- *       公开 deadline 值见 AttemptDeadline.hpp
+ * @brief DNS 上游传输的收发和连接池概念。
+ * @note 解析、建连和收发共用一次尝试的绝对截止时刻；传输状态持有 socket 和定时器。
  */
 
 #pragma once
 
-#include <Prism/Net/Dns/AttemptDeadline.hpp>
+#include <Prism/Net/Dns/TryExpiry.hpp>
 #include <Prism/Net/Dns/Config.hpp>
 
 #include <boost/system/error_code.hpp>
@@ -29,37 +21,36 @@ namespace Prism::Network::Dns
 
     namespace Net = boost::asio;
 
-    /// 以 error_code 表达成败的结果类型（传输层不抛异常）
+    /**
+     * @brief 以 error_code 表达成功值或失败的结果类型。
+     * @tparam T 成功时的值类型。
+     */
     template <typename T>
     using EcResult = std::expected<T, boost::system::error_code>;
 
     /**
      * @concept TransportLink
-     * @brief 一次 DNS 字节帧的收发单元
-     * @details Send 写入一段 DNS 报文字节（帧封装由实现内部完成），
-     *          Receive 返回剥离封装后的应答字节，Close 释放底层套接字；
-     *          接口只借用 wire/应答缓冲到本次操作完成，不保存引用。
+     * @brief 一次 DNS 字节帧的收发单元。
+     * @tparam T 需要提供收发、关闭和状态查询的传输类型。
+     * @note Send 借用查询报文至操作完成；Receive 返回去除传输封装的应答，Close 关闭底层套接字。
      */
     template <typename T>
-    concept TransportLink = requires(T LinkObject, std::span<const std::uint8_t> Wire,
-                                     Detail::AttemptDeadline Deadline) {
-        LinkObject.Send(Wire, Deadline);
-        LinkObject.Receive(Deadline);
-        LinkObject.Close();
-        LinkObject.IsOpen();
-    };
+    concept TransportLink =
+        requires(T LinkObject, std::span<const std::uint8_t> Wire, Detail::TryExpiry Deadline) {
+            LinkObject.Send(Wire, Deadline);
+            LinkObject.Receive(Deadline);
+            LinkObject.Close();
+            LinkObject.IsOpen();
+        };
 
     /**
      * @concept PoolableTransport
-     * @brief 可入池的传输：在收发之上追加建连能力
-     * @details Connect 建立底层连接（endpoint 由上层解析缓存提供），
-     *          上层据此判定能否复用
+     * @brief 在收发能力上提供建连操作的可池化传输。
+     * @tparam T 需要满足 TransportLink 并提供 Connect 的传输类型。
      */
     template <typename T>
-    concept PoolableTransport =
-        TransportLink<T> && requires(T LinkObject, const Net::ip::tcp::endpoint &Endpoint,
-                                     const Server &ServerConfig, Detail::AttemptDeadline Deadline) {
-            LinkObject.Connect(Endpoint, ServerConfig, Deadline);
-        };
+    concept PoolableTransport = TransportLink<T> &&
+        requires(T LinkObject, const Net::ip::tcp::endpoint& Endpoint, const Server& ServerConfig,
+                 Detail::TryExpiry Deadline) { LinkObject.Connect(Endpoint, ServerConfig, Deadline); };
 
 } // namespace Prism::Network::Dns

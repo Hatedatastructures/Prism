@@ -8,7 +8,8 @@ namespace Prism::Mux::Smux::Detail
 
     auto Build(
         const FrameHeader &Header,
-        const std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>
+        const std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
         Output.reserve(FrameHdrsize + Payload.size());
@@ -46,7 +47,8 @@ namespace Prism::Mux::Smux::Detail
 
     auto BuildPush(
         const std::uint32_t StreamId,
-        const std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>
+        const std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>
     {
         if (Payload.size() > MaxFrameLength)
         {
@@ -62,7 +64,8 @@ namespace Prism::Mux::Smux::Detail
 
     auto ParseHeader(
         const std::span<const std::uint8_t> Data,
-        FrameHeader &Output) -> Error
+        FrameHeader &Output)
+        -> Error
     {
         if (Data.size() < FrameHdrsize)
         {
@@ -99,7 +102,8 @@ namespace Prism::Mux::Smux::Detail
 
     auto ParsePayload(
         FrameHeader &Frame,
-        const std::span<const std::uint8_t> Data) -> Error
+        const std::span<const std::uint8_t> Data)
+        -> Error
     {
         if (Data.size() < Frame.length)
         {

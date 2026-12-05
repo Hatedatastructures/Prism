@@ -1,6 +1,6 @@
 /** @file NativeTls.cpp @brief 前缀识别、TLS 握手与移交实现。 */
 #include <Prism/Transport/NativeTls.hpp>
-#include <Prism/Transport/Preview.hpp>
+#include <Prism/Transport/PreviewIo.hpp>
 
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/experimental/parallel_group.hpp>
@@ -15,18 +15,30 @@
 
 namespace Prism::Transport::Detail
 {
+    /** @brief 保存 TLS 前缀识别的字节、终态和判断结果。 */
     struct TlsPrefix final
     {
+        /** @brief 最多保存两个已读取的前缀字节。 */
         std::array<std::byte, 2> Bytes{};
+
+        /** @brief 前缀中已读取的字节数。 */
         std::size_t Size{0};
+
+        /** @brief 读取、零进度或期限产生的故障。 */
         Fault::Failure Failure;
+
+        /** @brief 已读取两字节且前缀符合 TLS 记录标识。 */
         bool IsTls{false};
     };
 
-    /** @brief prefix 缓冲在本帧拥有；每个 partial 的计时器沿用同一绝对 deadline。 */
-    [[nodiscard]] auto ReadTlsPrefix(
-        SharedTransmission Inbound,
-        const std::chrono::steady_clock::time_point Deadline)
+    /**
+     * @brief 读取最多两个字节并判断是否为 TLS 记录前缀。
+     * @param Inbound 协程共享持有的非空入站载体。
+     * @param Deadline 各次部分读取共同使用的绝对截止时间。
+     * @return 等待结束后交付已读前缀、判断结果及故障；超时和读取终态保留已读字节。
+     */
+    [[nodiscard]] auto ReadTlsPrefix(SharedIoCarrier Inbound,
+                                     const std::chrono::steady_clock::time_point Deadline)
         -> Net::awaitable<TlsPrefix>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -36,9 +48,10 @@ namespace Prism::Transport::Detail
         while (Prefix.Size < Prefix.Bytes.size())
         {
             const auto Buffer = std::span(Prefix.Bytes).subspan(Prefix.Size);
-            auto [Order, Result, TimerError] = co_await Net::experimental::make_parallel_group(
-                Inbound->ReadSome(Buffer, Net::deferred), Timer.async_wait(Net::deferred))
-                .async_wait(Net::experimental::wait_for_one(), Net::use_awaitable);
+            auto [Order, Result, TimerError] =
+                co_await Net::experimental::make_parallel_group(Inbound->ReadSome(Buffer, Net::deferred),
+                                                                Timer.async_wait(Net::deferred))
+                    .async_wait(Net::experimental::wait_for_one(), Net::use_awaitable);
             if (Result.Bytes > Buffer.size())
             {
                 Prefix.Failure = {Fault::Code::InvalidArgument};
@@ -109,8 +122,8 @@ namespace Prism::Transport
         if (!Prefix.IsTls && Prefix.Size != 0 &&
             (Prefix.Bytes[0] != std::byte{0x16} || Prefix.Size == Prefix.Bytes.size()))
         {
-            auto Replayed = PreviewTransport::Create(Request.Inbound,
-                {std::span(Prefix.Bytes).first(Prefix.Size), Request.Bytes, Prefix.Failure});
+            auto Replayed = PreviewIo::Create(
+                Request.Inbound, {std::span(Prefix.Bytes).first(Prefix.Size), Request.Bytes, Prefix.Failure});
             if (!Replayed)
             {
                 Result.Failure = Replayed.error();
@@ -135,8 +148,8 @@ namespace Prism::Transport
             co_return Result;
         }
         Result.Attempted = true;
-        auto Replayed = PreviewTransport::Create(Request.Inbound,
-            {std::span(Prefix.Bytes).first(Prefix.Size), Request.Bytes, {}});
+        auto Replayed = PreviewIo::Create(Request.Inbound,
+                                          {std::span(Prefix.Bytes).first(Prefix.Size), Request.Bytes, {}});
         if (!Replayed)
         {
             Result.Failure = Replayed.error();
@@ -148,12 +161,11 @@ namespace Prism::Transport
             co_return Result;
         }
         auto Handshake = co_await Encrypted::SslHandshake(
-            {std::move(*Replayed), *Request.Context, Deadline, std::move(Request.Bytes)});
+            {std::move(*Replayed), *Request.Context, Deadline});
         Result.Failure = Handshake.Failure;
         if (Result.Failure.Succeeded() && Handshake.Stream)
         {
-            Result.Transport = MakeEncrypted(std::move(Handshake.Stream),
-                std::move(Handshake.Bytes));
+            Result.Transport = MakeEncrypted(std::move(Handshake.Stream));
             co_return Result;
         }
         if (Handshake.Recovered)
@@ -166,7 +178,7 @@ namespace Prism::Transport
         }
         if (Handshake.Stream)
         {
-            if (auto *Inner = Handshake.Stream->next_layer().NextLayer())
+            if (auto* Inner = Handshake.Stream->next_layer().NextLayer())
             {
                 const auto Closed = Inner->Close();
                 if (!Closed)

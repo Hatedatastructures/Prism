@@ -4,7 +4,7 @@
 日期：2026-11-13  
 用途：按需执行的验证方法；最终数值门槛以 [Goal.md](Goal.md) 为唯一权威。
 
-本文件不代表任何代码、协议或平台已经通过验证。它不能扩大当前任务卡授权，也不能替代真实工具权限。主会话依据 [AgentExecution.md](AgentExecution.md) 派发和签收；证据型交付格式见 [TaskTemplates.md](TaskTemplates.md)。
+本文件不代表任何代码、协议或平台已经通过验证。它不能扩大当前任务卡授权，也不能替代真实工具权限。主会话依据 [Dispatch.md](Dispatch.md) 派发和签收；证据型交付格式见 [Tasks.md](Tasks.md)。
 
 ## 读取导航
 

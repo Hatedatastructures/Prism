@@ -1,12 +1,16 @@
+/** @file ValuesTest.cpp @brief 验证基础标识类型和带类型错误的结果。 */
 #include <gtest/gtest.h>
 
+#include <expected>
 #include <type_traits>
 
-#include <Prism/Foundation/Foundation.hpp>
+#include <Prism/Foundation/Error/Expected.hpp>
+#include <Prism/Foundation/Identifier/Id.hpp>
 
 namespace
 {
 
+    /** @brief 检查强类型标识的值和类型不可互换。 */
     TEST(PrismTask2Identifiers, KeepDifferentIdKindsDistinct)
     {
         const auto Builtin = Prism::BuiltinId{7};
@@ -39,35 +43,16 @@ namespace
         static_assert(!std::is_convertible_v<Prism::KindId, Prism::NameId>);
     }
 
+    /** @brief 检查结果分别携带成功值和类型化错误。 */
     TEST(PrismTask2Error, ExpectedCarriesTypedError)
     {
         Prism::Foundation::Expected<int> Success = 42;
-        Prism::Foundation::Expected<int> Failure =
-            std::unexpected(Prism::Foundation::Error::InvalidArgument);
+        Prism::Foundation::Expected<int> Failure = std::unexpected(Prism::Foundation::Error::InvalidArgument);
 
         ASSERT_TRUE(Success);
         EXPECT_EQ(*Success, 42);
         ASSERT_FALSE(Failure);
         EXPECT_EQ(Failure.error(), Prism::Foundation::Error::InvalidArgument);
-    }
-
-    TEST(PrismTask2FoundationValues, ExposeTypedExecutionValues)
-    {
-        EXPECT_EQ(Prism::Memory::Domain::Session, Prism::Memory::Domain::Session);
-        EXPECT_EQ(Prism::Executor::Affinity::Worker, Prism::Executor::Affinity::Worker);
-        EXPECT_EQ(Prism::Cancellation::Mode::Cooperative,
-                  Prism::Cancellation::Mode::Cooperative);
-    }
-
-    TEST(PrismTask2FoundationValues, AggregateIncludesNewFoundationTypes)
-    {
-        Prism::Foundation::Status Status{};
-        EXPECT_TRUE(Status.has_value());
-
-        Prism::Memory::SessionResource<> Resource;
-        EXPECT_NE(Resource.Arena(), nullptr);
-        EXPECT_EQ(Prism::Executor::Affinity::Control, Prism::Executor::Affinity::Control);
-        EXPECT_EQ(Prism::Cancellation::Mode::Required, Prism::Cancellation::Mode::Required);
     }
 
 } // namespace

@@ -1,12 +1,6 @@
 /**
  * @file CodecError.cpp
- * @brief yamux 帧格式错误路径与往返测试（测试库 Codec 层）
- * @details 覆盖：帧头长度边界（空/半帧 → need_more）、版本错误
- *          （非 0x00 → bad_magic）、未知类型（Type 越界 → bad_message）、
- *          类型边界（Data/winupd/ping/go_away 全合法）、流 ID 边界
- *          （0 / 0xFFFFFFFF）、长度边界（0 / 大值）、
- *          SYN/FIN/WinUpd/Ping 往返稳定。
- *          全部为纯函数同步测试，无协程无 I/O。
+ * @brief yamux 帧编解码、边界和错误路径测试。
  */
 
 #include <array>
@@ -41,7 +35,7 @@ namespace
 
     TEST(YamuxCodecError, ParseHeaderBadVersion)
     {
-        auto Wire = YamuxDetail::BuildSyn(1, std::span<const std::uint8_t>{});
+        auto Wire = YamuxDetail::BuildData(Yamux::Flags::Syn, 1, std::span<const std::uint8_t>{});
         Wire[0] = 0x01; // 非法版本（协议仅 0x00）
         Yamux::FrameHeader Output{};
         EXPECT_EQ(YamuxDetail::ParseHeader(Wire, Output), Error::BadMagic);
@@ -49,7 +43,7 @@ namespace
 
     TEST(YamuxCodecError, ParseHeaderUnknownType)
     {
-        auto Wire = YamuxDetail::BuildSyn(1, std::span<const std::uint8_t>{});
+        auto Wire = YamuxDetail::BuildData(Yamux::Flags::Syn, 1, std::span<const std::uint8_t>{});
         Wire[1] = 0x09; // 未知类型（合法区间 0..3）
         Yamux::FrameHeader Output{};
         EXPECT_EQ(YamuxDetail::ParseHeader(Wire, Output), Error::BadMessage);
@@ -60,9 +54,9 @@ namespace
         // 0..3 = Data/winupd/ping/go_away 全部合法
         for (int TypeValue = 0; TypeValue <= 3; ++TypeValue)
         {
-            const Yamux::FrameHeader hdr{
+            const Yamux::FrameHeader Header{
                 .Type = static_cast<Yamux::MessageType>(TypeValue), .flag = Yamux::Flags::None, .StreamId = 1};
-            const auto Wire = YamuxDetail::Build(hdr);
+            const auto Wire = YamuxDetail::Build(Header);
             Yamux::FrameHeader Output{};
             EXPECT_EQ(YamuxDetail::ParseHeader(Wire, Output), Error::None) << "Type " << TypeValue << " 合法";
         }
@@ -107,7 +101,7 @@ namespace
 
     TEST(YamuxCodecError, SynFinRoundtrip)
     {
-        const auto Syn = YamuxDetail::BuildSyn(7, std::span<const std::uint8_t>{});
+        const auto Syn = YamuxDetail::BuildData(Yamux::Flags::Syn, 7, std::span<const std::uint8_t>{});
         Yamux::FrameHeader Output{};
         EXPECT_EQ(YamuxDetail::ParseHeader(Syn, Output), Error::None);
         EXPECT_EQ(Output.Type, Yamux::MessageType::Data);

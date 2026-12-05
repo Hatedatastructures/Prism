@@ -1,9 +1,7 @@
 /**
  * @file Relay.cpp
  * @brief ShadowTLS v3 服务端标准 TLS relay 核心测试
- * @details 使用独立 client/target/server 三端内存传输验证：
- *          ClientHello 转发、ServerHello random 提取、TLS 握手 flight
- *          转换、首个客户端 C 方向 application-data 认证和内层回注。
+ * @details 使用内存传输验证握手转发与内层数据。
  */
 
 #include <boost/asio/awaitable.hpp>
@@ -30,11 +28,11 @@
 
 #include <gtest/gtest.h>
 
-#include <Prism/Protocols/Shadowtls/Detail/ClientHello.hpp>
-#include <Prism/Protocols/Shadowtls/Detail/RecordProtector.hpp>
+#include <Prism/Protocols/Shadowtls/Detail/Hello.hpp>
+#include <Prism/Protocols/Shadowtls/Detail/RecProtect.hpp>
 #include <Prism/Protocols/Shadowtls/Detail/Retirement.hpp>
 #include <Prism/Protocols/Shadowtls/Shadowtls.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 
 namespace
 {
@@ -43,11 +41,12 @@ namespace
 
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using SharedTransmission = Prism::SharedTransmission;
+    using Prism::MemStream;
+    using SharedIoCarrier = Prism::SharedIoCarrier;
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
-    auto ErrorOf(const Shadowtls::Failure &Failure) -> Error
+    auto ErrorOf(const Shadowtls::Failure& Failure)
+        -> Error
     {
         const auto Native = boost::system::error_code(Failure.Native);
         if (&Native.category() == &Prism::ErrorCategory())
@@ -58,7 +57,8 @@ namespace
     }
 
     template <class Value>
-    auto ErrorOf(const Shadowtls::Result<Value> &Outcome) -> Error
+    auto ErrorOf(const Shadowtls::Result<Value>& Outcome)
+        -> Error
     {
         if (Outcome)
         {
@@ -67,76 +67,87 @@ namespace
         return ErrorOf(Outcome.error());
     }
 
+    /** @brief 保存测试协程的完成信号和异常。 */
     struct TaskState final
     {
+        /** @brief 协程完成时发送的信号。 */
         std::shared_ptr<CompletionChannel> Done;
+        /** @brief 协程完成回调保存的异常。 */
         std::shared_ptr<std::exception_ptr> Exception;
     };
-
+    /** @brief 保存服务端中继会话、配置、载体和接入结果。 */
     struct RelayRequest final
     {
         std::shared_ptr<Shadowtls::ServerSession> Relay;
-        SharedTransmission Server;
+        SharedIoCarrier Server;
         Shadowtls::ServerConfig Config;
         std::shared_ptr<std::optional<Shadowtls::Result<Shadowtls::SharedConn>>> Result;
     };
-
+    /** @brief 提供目标端握手要发送的 ServerHello 和负载。 */
     struct TargetHandshakeRequest final
     {
-        SharedTransmission Target;
+        SharedIoCarrier Target;
         std::vector<std::uint8_t> ServerHello;
         std::vector<std::uint8_t> TargetPayload;
     };
-
+    /** @brief 提供目标端异常应用数据场景的载体和 ServerHello。 */
     struct TargetBadApplicationRequest final
     {
-        SharedTransmission Target;
+        SharedIoCarrier Target;
         std::vector<std::uint8_t> ServerHello;
     };
-
+    /** @brief 提供成功中继场景的两端载体、密码和收发数据。 */
     struct SuccessfulRelayRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
-        SharedTransmission TargetClient;
-        SharedTransmission Target;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
+        SharedIoCarrier TargetClient;
+        SharedIoCarrier Target;
         std::string Password;
         std::vector<std::uint8_t> ServerHello;
         std::vector<std::uint8_t> FirstPayload;
         std::vector<std::uint8_t> ResponsePayload;
         std::vector<std::uint8_t> TargetPayload;
     };
-
+    /** @brief 提供异常 ClientHello 场景的载体、密码和拨号计数。 */
     struct BadClientHelloRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::vector<std::uint8_t> ClientHello;
         std::string Password;
         std::shared_ptr<std::size_t> DialCalls;
     };
-
+    /** @brief 提供目标拨号失败场景的载体和客户端握手材料。 */
     struct TargetDialFailureRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::vector<std::uint8_t> ClientHello;
         std::string Password;
     };
-
+    /** @brief 提供异常应用数据场景的载体、握手记录和负载。 */
     struct BadApplicationRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
-        SharedTransmission TargetClient;
-        SharedTransmission Target;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
+        SharedIoCarrier TargetClient;
+        SharedIoCarrier Target;
         std::vector<std::uint8_t> ServerHello;
         std::vector<std::uint8_t> ClientHello;
         std::vector<std::uint8_t> Payload;
     };
 
+    /**
+     * @brief 启动测试协程并保存完成结果。
+     * @tparam Awaitable 测试协程的 awaitable 类型。
+     * @param Executor 驱动协程的执行器。
+     * @param Operation 待启动的测试协程。
+     * @return 可供等待的完成信号和异常存储。
+     */
     template <typename Awaitable>
-    auto SpawnTask(Net::any_io_executor Executor, Awaitable Operation) -> TaskState
+    auto SpawnTask(Net::any_io_executor Executor, Awaitable Operation)
+        -> TaskState
     {
         TaskState State;
         State.Done = std::make_shared<CompletionChannel>(Executor, 1);
@@ -150,11 +161,16 @@ namespace
         return State;
     }
 
-    auto WaitForTask(TaskState State) -> Net::awaitable<void>
+    /**
+     * @brief 等待测试协程完成并传播其异常。
+     * @param State 完成信号和异常存储。
+     * @return 等待完成信号；通道或协程失败时抛出异常。
+     */
+    auto WaitForTask(TaskState State)
+        -> Net::awaitable<void>
     {
         boost::system::error_code WaitError;
-        auto ReceiveOperation = State.Done->async_receive(
-            Net::redirect_error(Net::use_awaitable, WaitError));
+        auto ReceiveOperation = State.Done->async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
         (void)co_await std::move(ReceiveOperation);
         if (WaitError)
         {
@@ -168,9 +184,8 @@ namespace
     }
 
     template <typename Awaitable>
-    auto RunCoroutine(
-        const std::shared_ptr<Net::io_context> &Context,
-        Awaitable Operation) -> void
+    auto RunCoroutine(const std::shared_ptr<Net::io_context>& Context, Awaitable Operation)
+        -> void
     {
         Context->restart();
         auto Failure = std::make_shared<std::exception_ptr>();
@@ -187,15 +202,17 @@ namespace
         }
     }
 
-    auto CloseTransport(SharedTransmission Transport) -> Net::awaitable<void>
+    auto CloseTransport(SharedIoCarrier Transport)
+        -> Net::awaitable<void>
     {
-        if (!Transport) co_return;
-        auto Retired = co_await Shadowtls::Detail::TransportRetirement::RetireAndDrain(
-            std::move(Transport));
+        if (!Transport)
+            co_return;
+        auto Retired = co_await Shadowtls::Detail::Retirement::RetireAndDrain(std::move(Transport));
         EXPECT_EQ(ErrorOf(Retired), Error::None);
     }
 
-    auto ToByteVector(std::span<const std::byte> Bytes) -> std::vector<std::uint8_t>
+    auto ToByteVector(std::span<const std::byte> Bytes)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Result(Bytes.size());
         if (!Bytes.empty())
@@ -205,7 +222,8 @@ namespace
         return Result;
     }
 
-    auto MakeServerHello() -> std::vector<std::uint8_t>
+    auto MakeServerHello()
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Hello(78, 0);
         Hello[0] = 0x03;
@@ -241,9 +259,8 @@ namespace
         return Record;
     }
 
-    auto MakeClientHello(
-        std::string_view Password,
-        std::uint8_t Seed = 0x20) -> std::vector<std::uint8_t>
+    auto MakeClientHello(std::string_view Password, std::uint8_t Seed = 0x20)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Hello(75, 0);
         Hello[0] = 0x03;
@@ -275,22 +292,23 @@ namespace
         std::copy(Hello.begin(), Hello.end(), Record.begin() + 9);
 
         std::span<std::uint8_t, Shadowtls::TlsSessionIdSz> SessionId(
-            Record.data() + Shadowtls::TlsHdrsize + Shadowtls::SessionIdStart,
-            Shadowtls::TlsSessionIdSz);
+            Record.data() + Shadowtls::TlsHdrsize + Shadowtls::SessionIdStart, Shadowtls::TlsSessionIdSz);
         const auto HelloBytes = std::span<const std::uint8_t>(Record).subspan(Shadowtls::TlsHdrsize);
         const auto SessionInput = Shadowtls::Detail::SessionIdInput{Password, HelloBytes, SessionId};
         EXPECT_EQ(Shadowtls::Detail::GenerateSessionId(SessionInput), Error::None);
         return Record;
     }
 
-    auto RunRelay(RelayRequest Request) -> Net::awaitable<void>
+    auto RunRelay(RelayRequest Request)
+        -> Net::awaitable<void>
     {
         auto Result = co_await Request.Relay->Run(Request.Server, Request.Config);
         *Request.Result = std::move(Result);
         co_return;
     }
 
-    auto RunTargetHandshake(TargetHandshakeRequest Request) -> Net::awaitable<void>
+    auto RunTargetHandshake(TargetHandshakeRequest Request)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 4096> Buffer{};
         std::error_code ErrorCode;
@@ -300,16 +318,14 @@ namespace
         EXPECT_FALSE(ErrorCode);
         EXPECT_GT(Count, 0U);
 
-        const auto ServerHelloBytes = std::as_bytes(
-            std::span<const std::uint8_t>(Request.ServerHello));
+        const auto ServerHelloBytes = std::as_bytes(std::span<const std::uint8_t>(Request.ServerHello));
         const auto ServerHelloWrite = co_await Request.Target->WriteSome(ServerHelloBytes);
         const auto ServerHelloWritten = ServerHelloWrite.Bytes;
         ErrorCode = Prism::Fault::ToNative(ServerHelloWrite.Failure);
         EXPECT_FALSE(ErrorCode);
         EXPECT_EQ(ServerHelloWritten, Request.ServerHello.size());
 
-        std::vector<std::uint8_t> TargetRecord(
-            Shadowtls::TlsHdrsize + Request.TargetPayload.size());
+        std::vector<std::uint8_t> TargetRecord(Shadowtls::TlsHdrsize + Request.TargetPayload.size());
         TargetRecord[0] = Shadowtls::TlsContentApplicationData;
         TargetRecord[1] = Shadowtls::TlsRecordVersionMajor;
         TargetRecord[2] = Shadowtls::TlsRecordVersionMinor;
@@ -318,8 +334,7 @@ namespace
         TargetRecord[4] = static_cast<std::uint8_t>(TargetLength);
         std::copy(Request.TargetPayload.begin(), Request.TargetPayload.end(),
                   TargetRecord.begin() + Shadowtls::TlsHdrsize);
-        const auto TargetRecordBytes = std::as_bytes(
-            std::span<const std::uint8_t>(TargetRecord));
+        const auto TargetRecordBytes = std::as_bytes(std::span<const std::uint8_t>(TargetRecord));
         const auto FlightWrite = co_await Request.Target->WriteSome(TargetRecordBytes);
         const auto FlightWritten = FlightWrite.Bytes;
         ErrorCode = Prism::Fault::ToNative(FlightWrite.Failure);
@@ -328,7 +343,8 @@ namespace
         co_return;
     }
 
-    auto RunTargetBadApplication(TargetBadApplicationRequest Request) -> Net::awaitable<void>
+    auto RunTargetBadApplication(TargetBadApplicationRequest Request)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 4096> Buffer{};
         std::error_code ErrorCode;
@@ -338,8 +354,7 @@ namespace
         EXPECT_FALSE(ErrorCode);
         EXPECT_GT(Count, 0U);
 
-        const auto ServerHelloBytes = std::as_bytes(
-            std::span<const std::uint8_t>(Request.ServerHello));
+        const auto ServerHelloBytes = std::as_bytes(std::span<const std::uint8_t>(Request.ServerHello));
         const auto ServerHelloWrite = co_await Request.Target->WriteSome(ServerHelloBytes);
         const auto ServerHelloWritten = ServerHelloWrite.Bytes;
         ErrorCode = Prism::Fault::ToNative(ServerHelloWrite.Failure);
@@ -355,7 +370,7 @@ namespace
         co_await CloseTransport(Request.Target);
         co_return;
     }
-
+    /** @brief 保存成功中继的内部连接、接入结果和任务状态。 */
     struct SuccessfulRelayInnerRequest final
     {
         SuccessfulRelayRequest Request;
@@ -363,17 +378,19 @@ namespace
         TaskState RelayTask;
         TaskState TargetTask;
         std::vector<std::uint8_t> ServerRandom;
-        SharedTransmission ClientConnection;
+        SharedIoCarrier ClientConnection;
     };
 
     /** @brief 验证 relay 返回的 inner transport、响应记录和全部 close owner。 */
-    auto RunSuccessfulRelayInner(SuccessfulRelayInnerRequest Request) -> Net::awaitable<void>
+    auto RunSuccessfulRelayInner(SuccessfulRelayInnerRequest Request)
+        -> Net::awaitable<void>
     {
         co_await WaitForTask(Request.TargetTask);
         co_await WaitForTask(Request.RelayTask);
         EXPECT_TRUE(Request.RelayResult->has_value());
-        if (!Request.RelayResult->has_value()) co_return;
-        const auto &Result = **Request.RelayResult;
+        if (!Request.RelayResult->has_value())
+            co_return;
+        const auto& Result = **Request.RelayResult;
         EXPECT_EQ(ErrorOf(Result), Error::None);
         if (!Result)
         {
@@ -393,8 +410,8 @@ namespace
         EXPECT_FALSE(ErrorCode);
         EXPECT_EQ(ToByteVector(std::span<const std::byte>(InnerBuffer).first(InnerCount)),
                   Request.Request.FirstPayload);
-        const auto ResponseBytes = std::as_bytes(
-            std::span<const std::uint8_t>(Request.Request.ResponsePayload));
+        const auto ResponseBytes =
+            std::as_bytes(std::span<const std::uint8_t>(Request.Request.ResponsePayload));
         const auto ResponseWrite = co_await Request.ClientConnection->WriteSome(ResponseBytes);
         const auto ResponseWritten = ResponseWrite.Bytes;
         ErrorCode = Prism::Fault::ToNative(ResponseWrite.Failure);
@@ -406,14 +423,15 @@ namespace
         ErrorCode = Prism::Fault::ToNative(ResponseRecordRead.Failure);
         EXPECT_FALSE(ErrorCode);
         EXPECT_GT(ResponseRecordCount, Shadowtls::TlsHdrsize + Shadowtls::HmacSize);
-        if (ResponseRecordCount <= Shadowtls::TlsHdrsize + Shadowtls::HmacSize) co_return;
-        const auto ResponseRecord = std::span<const std::byte>(ResponseRecordBuffer).first(ResponseRecordCount);
+        if (ResponseRecordCount <= Shadowtls::TlsHdrsize + Shadowtls::HmacSize)
+            co_return;
+        const auto ResponseRecord =
+            std::span<const std::byte>(ResponseRecordBuffer).first(ResponseRecordCount);
         const auto ResponseRecordBytes = std::span<const std::uint8_t>(
-            reinterpret_cast<const std::uint8_t *>(ResponseRecord.data()), ResponseRecord.size());
+            reinterpret_cast<const std::uint8_t*>(ResponseRecord.data()), ResponseRecord.size());
         std::vector<std::uint8_t> DecodedResponse;
-        Shadowtls::Detail::RecordProtector ResponseDecoder{Shadowtls::Detail::RecordProtectionOptions{
-            Request.Request.Password,
-            std::span<const std::uint8_t>(Request.ServerRandom),
+        Shadowtls::Detail::RecProtect ResponseDecoder{Shadowtls::Detail::RecordProtectionOptions{
+            Request.Request.Password, std::span<const std::uint8_t>(Request.ServerRandom),
             Shadowtls::TagServer}};
         EXPECT_EQ(ResponseDecoder.Decode(ResponseRecordBytes, DecodedResponse), Error::None);
         EXPECT_EQ(DecodedResponse, Request.Request.ResponsePayload);
@@ -424,29 +442,21 @@ namespace
         co_await CloseTransport(Request.Request.Target);
     }
 
-    auto RunSuccessfulRelay(SuccessfulRelayRequest Request) -> Net::awaitable<void>
+    auto RunSuccessfulRelay(SuccessfulRelayRequest Request)
+        -> Net::awaitable<void>
     {
         Shadowtls::ServerOptions Options;
-        Options.DialTarget = [TargetClient = Request.TargetClient](
-                                 std::span<const std::uint8_t>) -> Net::awaitable<Shadowtls::Result<SharedTransmission>>
-        {
-            co_return TargetClient;
-        };
+        Options.DialTarget = [TargetClient = Request.TargetClient](std::span<const std::uint8_t>)
+            -> Net::awaitable<Shadowtls::Result<SharedIoCarrier>> { co_return TargetClient; };
         auto Relay = std::make_shared<Shadowtls::ServerSession>(std::move(Options));
         auto RelayResult = std::make_shared<std::optional<Shadowtls::Result<Shadowtls::SharedConn>>>();
-        const auto RelayTask = SpawnTask(
-            Request.Server->Executor(),
-            RunRelay(RelayRequest{
-                Relay,
-                Request.Server,
-                Shadowtls::ServerConfig{Request.Password},
-                RelayResult}));
-        const auto TargetTask = SpawnTask(
-            Request.Target->Executor(),
-            RunTargetHandshake(TargetHandshakeRequest{
-                Request.Target,
-                Request.ServerHello,
-                Request.TargetPayload}));
+        const auto RelayTask =
+            SpawnTask(Request.Server->Executor(),
+                      RunRelay(RelayRequest{Relay, Request.Server, Shadowtls::ServerConfig{Request.Password},
+                                            RelayResult}));
+        const auto TargetTask = SpawnTask(Request.Target->Executor(),
+                                          RunTargetHandshake(TargetHandshakeRequest{
+                                              Request.Target, Request.ServerHello, Request.TargetPayload}));
 
         const auto ClientHello = MakeClientHello(Request.Password);
         const auto ClientHelloBytes = std::as_bytes(std::span<const std::uint8_t>(ClientHello));
@@ -495,23 +505,20 @@ namespace
         EXPECT_EQ(FlightCount, FlightLength);
         EXPECT_FALSE(ErrorCode);
         EXPECT_EQ(ForwardedFlight,
-                  (std::vector<std::uint8_t>{0x17, 0x03, 0x03, 0x00, 0x07, 0x46, 0x0E, 0xD6, 0xE8,
-                                             0x23, 0xC5, 0x69}));
+                  (std::vector<std::uint8_t>{0x17, 0x03, 0x03, 0x00, 0x07, 0x46, 0x0E, 0xD6, 0xE8, 0x23, 0xC5,
+                                             0x69}));
 
-        const auto ServerRandom = std::span<const std::uint8_t>(Request.ServerHello).subspan(
-            11, Shadowtls::TlsRndSize);
-        Shadowtls::Detail::RecordProtector FlightDecoder{Shadowtls::Detail::RecordProtectionOptions{
-            Request.Password,
-            ServerRandom,
-            Shadowtls::TagServer,
-            Shadowtls::RecordSeed::ServerRandomOnly,
+        const auto ServerRandom =
+            std::span<const std::uint8_t>(Request.ServerHello).subspan(11, Shadowtls::TlsRndSize);
+        Shadowtls::Detail::RecProtect FlightDecoder{Shadowtls::Detail::RecordProtectionOptions{
+            Request.Password, ServerRandom, Shadowtls::TagServer, Shadowtls::RecordSeed::ServerRandomOnly,
             Shadowtls::Detail::ProtectionMode::ServerFlight}};
         std::vector<std::uint8_t> DecodedFlight;
         EXPECT_EQ(FlightDecoder.Decode(ForwardedFlight, DecodedFlight), Error::None);
         EXPECT_EQ(DecodedFlight, Request.TargetPayload);
 
-        Shadowtls::Detail::RecordProtector ClientEncoder{Shadowtls::Detail::RecordProtectionOptions{
-            Request.Password, ServerRandom, Shadowtls::TagClient}};
+        Shadowtls::Detail::RecProtect ClientEncoder{
+            Shadowtls::Detail::RecordProtectionOptions{Request.Password, ServerRandom, Shadowtls::TagClient}};
         std::vector<std::uint8_t> FirstRecord;
         EXPECT_EQ(ClientEncoder.Encode(Request.FirstPayload, FirstRecord), Error::None);
         const auto FirstRecordBytes = std::as_bytes(std::span<const std::uint8_t>(FirstRecord));
@@ -521,33 +528,31 @@ namespace
         EXPECT_EQ(FirstRecordWritten, FirstRecord.size());
         EXPECT_FALSE(ErrorCode);
 
-        co_await RunSuccessfulRelayInner(SuccessfulRelayInnerRequest{
-            Request,
-            RelayResult,
-            RelayTask,
-            TargetTask,
-            std::vector<std::uint8_t>(ServerRandom.begin(), ServerRandom.end()),
-            {}});
+        co_await RunSuccessfulRelayInner(
+            SuccessfulRelayInnerRequest{Request,
+                                        RelayResult,
+                                        RelayTask,
+                                        TargetTask,
+                                        std::vector<std::uint8_t>(ServerRandom.begin(), ServerRandom.end()),
+                                        {}});
     }
 
-    auto RunBadClientHello(BadClientHelloRequest Request) -> Net::awaitable<void>
+    auto RunBadClientHello(BadClientHelloRequest Request)
+        -> Net::awaitable<void>
     {
         Shadowtls::ServerOptions Options;
-        Options.DialTarget = [DialCalls = Request.DialCalls](
-                                 std::span<const std::uint8_t>) -> Net::awaitable<Shadowtls::Result<SharedTransmission>>
+        Options.DialTarget = [DialCalls = Request.DialCalls](std::span<const std::uint8_t>)
+            -> Net::awaitable<Shadowtls::Result<SharedIoCarrier>>
         {
             ++*DialCalls;
             co_return std::unexpected(Shadowtls::FailureFromError(Error::IoError));
         };
         auto Relay = std::make_shared<Shadowtls::ServerSession>(std::move(Options));
         auto RelayResult = std::make_shared<std::optional<Shadowtls::Result<Shadowtls::SharedConn>>>();
-        const auto RelayTask = SpawnTask(
-            Request.Server->Executor(),
-            RunRelay(RelayRequest{
-                Relay,
-                Request.Server,
-                Shadowtls::ServerConfig{Request.Password},
-                RelayResult}));
+        const auto RelayTask =
+            SpawnTask(Request.Server->Executor(),
+                      RunRelay(RelayRequest{Relay, Request.Server, Shadowtls::ServerConfig{Request.Password},
+                                            RelayResult}));
 
         const auto ClientHelloBytes = std::as_bytes(std::span<const std::uint8_t>(Request.ClientHello));
         std::error_code ErrorCode;
@@ -571,23 +576,19 @@ namespace
         co_return;
     }
 
-    auto RunTargetDialFailure(TargetDialFailureRequest Request) -> Net::awaitable<void>
+    auto RunTargetDialFailure(TargetDialFailureRequest Request)
+        -> Net::awaitable<void>
     {
         Shadowtls::ServerOptions Options;
-        Options.DialTarget = [](std::span<const std::uint8_t>)
-            -> Net::awaitable<Shadowtls::Result<SharedTransmission>>
-        {
-            co_return std::unexpected(Shadowtls::FailureFromError(Error::IoError));
-        };
+        Options.DialTarget =
+            [](std::span<const std::uint8_t>) -> Net::awaitable<Shadowtls::Result<SharedIoCarrier>>
+        { co_return std::unexpected(Shadowtls::FailureFromError(Error::IoError)); };
         auto Relay = std::make_shared<Shadowtls::ServerSession>(std::move(Options));
         auto RelayResult = std::make_shared<std::optional<Shadowtls::Result<Shadowtls::SharedConn>>>();
-        const auto RelayTask = SpawnTask(
-            Request.Server->Executor(),
-            RunRelay(RelayRequest{
-                Relay,
-                Request.Server,
-                Shadowtls::ServerConfig{Request.Password},
-                RelayResult}));
+        const auto RelayTask =
+            SpawnTask(Request.Server->Executor(),
+                      RunRelay(RelayRequest{Relay, Request.Server, Shadowtls::ServerConfig{Request.Password},
+                                            RelayResult}));
 
         const auto ClientHelloBytes = std::as_bytes(std::span<const std::uint8_t>(Request.ClientHello));
         std::error_code ErrorCode;
@@ -617,28 +618,21 @@ namespace
         co_return;
     }
 
-    auto RunBadApplication(BadApplicationRequest Request) -> Net::awaitable<void>
+    auto RunBadApplication(BadApplicationRequest Request)
+        -> Net::awaitable<void>
     {
         Shadowtls::ServerOptions Options;
-        Options.DialTarget = [TargetClient = Request.TargetClient](
-                                 std::span<const std::uint8_t>) -> Net::awaitable<Shadowtls::Result<SharedTransmission>>
-        {
-            co_return TargetClient;
-        };
+        Options.DialTarget = [TargetClient = Request.TargetClient](std::span<const std::uint8_t>)
+            -> Net::awaitable<Shadowtls::Result<SharedIoCarrier>> { co_return TargetClient; };
         auto Relay = std::make_shared<Shadowtls::ServerSession>(std::move(Options));
         auto RelayResult = std::make_shared<std::optional<Shadowtls::Result<Shadowtls::SharedConn>>>();
-        const auto RelayTask = SpawnTask(
-            Request.Server->Executor(),
-            RunRelay(RelayRequest{
-                Relay,
-                Request.Server,
-                Shadowtls::ServerConfig{"relay-password"},
-                RelayResult}));
+        const auto RelayTask =
+            SpawnTask(Request.Server->Executor(),
+                      RunRelay(RelayRequest{Relay, Request.Server, Shadowtls::ServerConfig{"relay-password"},
+                                            RelayResult}));
         const auto TargetTask = SpawnTask(
             Request.Target->Executor(),
-            RunTargetBadApplication(TargetBadApplicationRequest{
-                Request.Target,
-                Request.ServerHello}));
+            RunTargetBadApplication(TargetBadApplicationRequest{Request.Target, Request.ServerHello}));
 
         const auto ClientHelloBytes = std::as_bytes(std::span<const std::uint8_t>(Request.ClientHello));
         std::error_code ErrorCode;
@@ -655,10 +649,10 @@ namespace
         EXPECT_EQ(ServerHelloCount, Request.ServerHello.size());
         EXPECT_FALSE(ErrorCode);
 
-        const auto ServerRandom = std::span<const std::uint8_t>(Request.ServerHello).subspan(
-            11, Shadowtls::TlsRndSize);
-        Shadowtls::Detail::RecordProtector WrongEncoder{Shadowtls::Detail::RecordProtectionOptions{
-            "wrong-password", ServerRandom, Shadowtls::TagClient}};
+        const auto ServerRandom =
+            std::span<const std::uint8_t>(Request.ServerHello).subspan(11, Shadowtls::TlsRndSize);
+        Shadowtls::Detail::RecProtect WrongEncoder{
+            Shadowtls::Detail::RecordProtectionOptions{"wrong-password", ServerRandom, Shadowtls::TagClient}};
         std::vector<std::uint8_t> BadRecord;
         EXPECT_EQ(WrongEncoder.Encode(Request.Payload, BadRecord), Error::None);
         const auto BadRecordBytes = std::as_bytes(std::span<const std::uint8_t>(BadRecord));
@@ -689,57 +683,46 @@ TEST(ShadowtlsRelay, RelaysHandshakeAndReturnsAuthenticatedInnerConnection)
     auto Context = std::make_shared<Net::io_context>();
     auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(Context->get_executor());
     auto [TargetClientEndpoint, TargetEndpoint] = MakeMemoryPair(Context->get_executor());
-    const auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-    const auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
-    const auto TargetClient = std::make_shared<MemoryStream>(std::move(TargetClientEndpoint));
-    const auto Target = std::make_shared<MemoryStream>(std::move(TargetEndpoint));
+    const auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+    const auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
+    const auto TargetClient = std::make_shared<MemStream>(std::move(TargetClientEndpoint));
+    const auto Target = std::make_shared<MemStream>(std::move(TargetEndpoint));
 
-    RunCoroutine(
-        Context,
-        RunSuccessfulRelay(SuccessfulRelayRequest{
-            Client,
-            Server,
-            TargetClient,
-            Target,
-            "relay-password",
-            MakeServerHello(),
-            {0x31, 0x32, 0x33, 0x34},
-            {0xA1, 0xA2, 0xA3},
-            {0xD1, 0xD2, 0xD3}}));
+    RunCoroutine(Context,
+                 RunSuccessfulRelay(SuccessfulRelayRequest{Client,
+                                                           Server,
+                                                           TargetClient,
+                                                           Target,
+                                                           "relay-password",
+                                                           MakeServerHello(),
+                                                           {0x31, 0x32, 0x33, 0x34},
+                                                           {0xA1, 0xA2, 0xA3},
+                                                           {0xD1, 0xD2, 0xD3}}));
 }
 
 TEST(ShadowtlsRelay, RejectsBadClientHelloBeforeTargetDial)
 {
     auto Context = std::make_shared<Net::io_context>();
     auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(Context->get_executor());
-    const auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-    const auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+    const auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+    const auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
     const auto DialCalls = std::make_shared<std::size_t>(0);
 
-    RunCoroutine(
-        Context,
-        RunBadClientHello(BadClientHelloRequest{
-            Client,
-            Server,
-            MakeClientHello("wrong-password"),
-            "expected",
-            DialCalls}));
+    RunCoroutine(Context,
+                 RunBadClientHello(BadClientHelloRequest{Client, Server, MakeClientHello("wrong-password"),
+                                                         "expected", DialCalls}));
 }
 
 TEST(ShadowtlsRelay, ReportsTargetDialFailure)
 {
     auto Context = std::make_shared<Net::io_context>();
     auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(Context->get_executor());
-    const auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-    const auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+    const auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+    const auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
 
-    RunCoroutine(
-        Context,
-        RunTargetDialFailure(TargetDialFailureRequest{
-            Client,
-            Server,
-            MakeClientHello("relay-password", 0x31),
-            "relay-password"}));
+    RunCoroutine(Context,
+                 RunTargetDialFailure(TargetDialFailureRequest{
+                     Client, Server, MakeClientHello("relay-password", 0x31), "relay-password"}));
 }
 
 TEST(ShadowtlsRelay, RejectsBadApplicationRecordAfterServerHello)
@@ -747,19 +730,17 @@ TEST(ShadowtlsRelay, RejectsBadApplicationRecordAfterServerHello)
     auto Context = std::make_shared<Net::io_context>();
     auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(Context->get_executor());
     auto [TargetClientEndpoint, TargetEndpoint] = MakeMemoryPair(Context->get_executor());
-    const auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-    const auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
-    const auto TargetClient = std::make_shared<MemoryStream>(std::move(TargetClientEndpoint));
-    const auto Target = std::make_shared<MemoryStream>(std::move(TargetEndpoint));
+    const auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+    const auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
+    const auto TargetClient = std::make_shared<MemStream>(std::move(TargetClientEndpoint));
+    const auto Target = std::make_shared<MemStream>(std::move(TargetEndpoint));
 
-    RunCoroutine(
-        Context,
-        RunBadApplication(BadApplicationRequest{
-            Client,
-            Server,
-            TargetClient,
-            Target,
-            MakeServerHello(),
-            MakeClientHello("relay-password", 0x47),
-            {0x41, 0x42}}));
+    RunCoroutine(Context,
+                 RunBadApplication(BadApplicationRequest{Client,
+                                                         Server,
+                                                         TargetClient,
+                                                         Target,
+                                                         MakeServerHello(),
+                                                         MakeClientHello("relay-password", 0x47),
+                                                         {0x41, 0x42}}));
 }

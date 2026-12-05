@@ -25,8 +25,8 @@
 #include <Prism/Protocols/Hysteria2/Dgram.hpp>
 #include <Prism/Protocols/Hysteria2/Http3Auth.hpp>
 #include <Prism/Protocols/Hysteria2/Types.hpp>
-#include <Prism/Contract/Io/CarrierActivity.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace
 {
@@ -34,42 +34,40 @@ namespace
     namespace Fault = Prism::Fault;
     namespace Hysteria2 = Prism::Hysteria2;
 
-    class TerminalTransmission final : public Prism::Transmission
+    /** @brief 按预设输入和终态完成读取的测试载体。 */
+    class TerminalTransmission final : public Prism::IoCarrier
     {
     public:
         TerminalTransmission(
             Net::any_io_executor Executor,
             std::vector<std::uint8_t> Input,
             Fault::Failure Terminal)
-            : Prism::Transmission(std::move(Executor)),
+            : Prism::IoCarrier(std::move(Executor)),
               Input_(std::move(Input)), Terminal_(std::move(Terminal))
         {
         }
 
-        [[nodiscard]] auto ReadsDone() const noexcept -> std::size_t
+        [[nodiscard]] auto ReadsDone() const noexcept
+            -> std::size_t
         {
             return ReadsDone_;
         }
 
-        auto SetTransportType(const Type Value) noexcept -> void
+        auto SetTransportType(const Type Value) noexcept
+            -> void
         {
             TransportType_ = Value;
         }
 
-        auto SetInput(std::vector<std::uint8_t> Input, Fault::Failure Terminal) -> void
-        {
-            Input_ = std::move(Input);
-            Terminal_ = std::move(Terminal);
-            Offset_ = 0;
-        }
-
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return TransportType_;
         }
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++ReadsDone_;
             const auto Count = (std::min)(Buffer.size(), Input_.size() - Offset_);
@@ -78,28 +76,36 @@ namespace
                 std::memcpy(Buffer.data(), Input_.data() + Offset_, Count);
                 Offset_ += Count;
             }
-            const auto Failure = Offset_ == Input_.size() ? Terminal_ : Fault::Failure{};
-            Prism::Transmission::PostResult(
+            Fault::Failure Failure;
+            if (Offset_ == Input_.size())
+            {
+                Failure = Terminal_;
+            }
+            Prism::IoCarrier::PostResult(
                 Executor(), std::move(Handler), {Count, Failure});
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
+            Prism::IoCarrier::PostResult(
                 Executor(), std::move(Handler), {Buffer.size(), {}});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
@@ -112,23 +118,27 @@ namespace
         Type TransportType_{Type::Tcp};
     };
 
-    [[nodiscard]] auto ResetFailure() -> Fault::Failure
+    [[nodiscard]] auto ResetFailure()
+        -> Fault::Failure
     {
         return {Fault::Code::ConnectionReset,
                 std::make_error_code(std::errc::connection_reset)};
     }
 
-    [[nodiscard]] auto EofFailure() -> Fault::Failure
+    [[nodiscard]] auto EofFailure()
+        -> Fault::Failure
     {
         return {Fault::Code::Eof};
     }
 
-    [[nodiscard]] auto CanceledFailure() -> Fault::Failure
+    [[nodiscard]] auto CanceledFailure()
+        -> Fault::Failure
     {
         return {Fault::Code::Canceled};
     }
 
-    [[nodiscard]] auto TimeoutFailure() -> Fault::Failure
+    [[nodiscard]] auto TimeoutFailure()
+        -> Fault::Failure
     {
         return {Fault::Code::Timeout,
                 std::make_error_code(std::errc::timed_out)};
@@ -146,17 +156,22 @@ namespace
         }
     }
 
-    [[nodiscard]] auto DatagramWire() -> std::vector<std::uint8_t>
+    /** @brief 手工构造标准数据报，供终态顺序测试使用。 */
+    [[nodiscard]] auto StandardDatagramWire()
+        -> std::vector<std::uint8_t>
     {
-        const auto Target = Hysteria2::Address{
-            Hysteria2::AddressType::Ipv4, "127.0.0.1", 443};
-        const std::array<std::uint8_t, 3> Payload{0xA1U, 0xB2U, 0xC3U};
-        return Hysteria2::BuildUdp(
-            Hysteria2::UdpFrameInput{3U, 5U, &Target, Payload});
+        return {0, 0, 0, 3, 0, 5, 0, 1, 13,
+            '1', '2', '7', '.', '0', '.', '0', '.', '1', ':', '4', '4', '3',
+            0xA1U, 0xB2U, 0xC3U};
     }
 
-    /** @brief 关闭传输并等待它自己的所有 I/O 预约退出。 */
-    auto CloseAndDrain(Prism::Transmission &Carrier) -> Net::awaitable<bool>
+    /**
+     * @brief 请求关闭并等待传输活动排空。
+     * @param Carrier 借用的传输，须保持有效至协程结束。
+     * @return 等待结束后，关闭和排空均成功时返回 true，否则返回 false。
+     */
+    auto CloseAndDrain(Prism::IoCarrier &Carrier)
+        -> Net::awaitable<bool>
     {
         const auto Closed = Carrier.Close();
         const auto Activity = Carrier.Activity();
@@ -168,8 +183,13 @@ namespace
         co_return Closed.has_value() && Drained.has_value();
     }
 
-    /** @brief 等待已由上层关闭的底层传输退出。 */
-    auto DrainActivity(Prism::Transmission &Carrier) -> Net::awaitable<bool>
+    /**
+     * @brief 等待已由上层关闭的底层传输活动排空。
+     * @param Carrier 借用的传输，须保持有效至协程结束。
+     * @return 等待结束后，活动存在且排空成功时返回 true，否则返回 false。
+     */
+    auto DrainActivity(Prism::IoCarrier &Carrier)
+        -> Net::awaitable<bool>
     {
         const auto Activity = Carrier.Activity();
         if (!Activity)
@@ -180,7 +200,8 @@ namespace
         co_return Drained.has_value();
     }
 
-    [[nodiscard]] auto HandshakeWire() -> std::vector<std::uint8_t>
+    [[nodiscard]] auto HandshakeWire()
+        -> std::vector<std::uint8_t>
     {
         const auto Auth = Hysteria2::MakeAuthRequest("terminal-test");
         const auto Target = Hysteria2::Address{
@@ -192,61 +213,42 @@ namespace
         return Wire;
     }
 
-    auto RunHandshakeTerminal(Fault::Failure Terminal, const bool CompleteFrame)
+    /**
+     * @brief 在旧连接尚未退役期间验证截断握手终态保持不变。
+     * @param Terminal 注入读取操作的终态。
+     * @return 等待断言及连接活动排空。
+     */
+    auto RunPartialHandshakeTerminal(Fault::Failure Terminal)
         -> Net::awaitable<void>
     {
         const auto Auth = Hysteria2::MakeAuthRequest("terminal-test");
-        const auto ExtraLengthRead = (Auth[1] >> 6U) == 0U ? 0U : 1U;
+        auto ExtraLengthRead = 0U;
+        if ((Auth[1] >> 6U) != 0U)
+        {
+            ExtraLengthRead = 1U;
+        }
         const auto ExpectedReads = 7U + ExtraLengthRead;
         auto Wire = HandshakeWire();
-        if (!CompleteFrame)
-        {
-            Wire.pop_back();
-        }
+        Wire.pop_back();
         auto Raw = std::make_shared<TerminalTransmission>(
             co_await Net::this_coro::executor, std::move(Wire), Terminal);
         auto Connection = std::make_shared<Hysteria2::Conn<>>(Raw, "terminal-test");
 
-        auto [ErrorValue, MessageValue] = co_await Connection->ReadHandshake();
-        EXPECT_EQ(ErrorValue, CompleteFrame
-                                  ? Prism::Error::None
-                                  : ErrorForTerminal(Terminal));
+        const auto Handshake = co_await Connection->ReadHandshake();
+        EXPECT_EQ(Handshake.first, ErrorForTerminal(Terminal));
         EXPECT_EQ(Raw->ReadsDone(), ExpectedReads);
-        if (CompleteFrame)
-        {
-            EXPECT_EQ(MessageValue.Type, Hysteria2::Message::Kind::Tcp);
-            EXPECT_EQ(MessageValue.dst.Host, "127.0.0.1");
-            EXPECT_EQ(MessageValue.dst.Port, 443U);
-        }
-
         const auto Reads = Raw->ReadsDone();
-        if (CompleteFrame)
-        {
-            std::array<std::byte, 8> Buffer{};
-            const auto Read = co_await Connection->ReadSome(Buffer);
-            EXPECT_EQ(Read.Bytes, 0U);
-            EXPECT_EQ(Read.Failure.Code, Terminal.Code);
-            EXPECT_EQ(Read.Failure.Native, Terminal.Native);
-            EXPECT_EQ(Raw->ReadsDone(), Reads);
-            const auto StickyRead = co_await Connection->ReadSome(Buffer);
-            EXPECT_EQ(StickyRead.Bytes, 0U);
-            EXPECT_EQ(StickyRead.Failure.Code, Terminal.Code);
-            EXPECT_EQ(StickyRead.Failure.Native, Terminal.Native);
-            EXPECT_EQ(Raw->ReadsDone(), Reads);
-        }
-        else
-        {
-            const auto RetryResult = co_await Connection->ReadHandshake();
-            EXPECT_EQ(RetryResult.first, ErrorForTerminal(Terminal));
-            EXPECT_EQ(Raw->ReadsDone(), Reads);
-        }
+        const auto RetryResult = co_await Connection->ReadHandshake();
+        EXPECT_EQ(RetryResult.first, ErrorForTerminal(Terminal));
+        EXPECT_EQ(Raw->ReadsDone(), Reads);
         EXPECT_TRUE(co_await CloseAndDrain(*Connection));
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
 
     auto RunHandshakeFieldTerminal(
         Fault::Failure Terminal,
-        const std::size_t FrameBytes) -> Net::awaitable<void>
+        const std::size_t FrameBytes)
+        -> Net::awaitable<void>
     {
         auto Wire = HandshakeWire();
         const auto AuthSize = Hysteria2::MakeAuthRequest("terminal-test").size();
@@ -271,108 +273,23 @@ namespace
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
 
-    auto RunConnectionDatagramTerminal(Fault::Failure Terminal)
-        -> Net::awaitable<void>
-    {
-        auto Raw = std::make_shared<TerminalTransmission>(
-            co_await Net::this_coro::executor, HandshakeWire(), Fault::Failure{});
-        auto Connection = std::make_shared<Hysteria2::Conn<>>(Raw, "terminal-test");
-        const auto [HandshakeError, MessageValue] = co_await Connection->ReadHandshake();
-        EXPECT_EQ(HandshakeError, Prism::Error::None);
-        EXPECT_EQ(MessageValue.Type, Hysteria2::Message::Kind::Tcp);
-
-        const auto Wire = DatagramWire();
-        Raw->SetTransportType(Prism::Transmission::Type::Udp);
-        Raw->SetInput(Wire, Terminal);
-        Hysteria2::Address Source{};
-        std::vector<std::uint8_t> Payload;
-        const auto First = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(First, Prism::Error::None);
-        EXPECT_EQ(Source.Host, "127.0.0.1");
-        EXPECT_EQ(Source.Port, 443U);
-        EXPECT_EQ(Payload, (std::vector<std::uint8_t>{0xA1U, 0xB2U, 0xC3U}));
-        const auto Reads = Raw->ReadsDone();
-
-        const auto Next = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(Next, ErrorForTerminal(Terminal));
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-        const auto Retry = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(Retry, ErrorForTerminal(Terminal));
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-        std::array<std::byte, 8> ReadBuffer{};
-        const auto StickyRead = co_await Connection->ReadSome(ReadBuffer);
-        EXPECT_EQ(StickyRead.Bytes, 0U);
-        EXPECT_EQ(StickyRead.Failure.Code, Terminal.Code);
-        EXPECT_EQ(StickyRead.Failure.Native, Terminal.Native);
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-
-        EXPECT_TRUE(co_await CloseAndDrain(*Connection));
-        EXPECT_TRUE(co_await DrainActivity(*Raw));
-    }
-
-    auto RunConnectionDatagramFailure(
-        Fault::Failure Terminal,
-        const bool Malformed) -> Net::awaitable<void>
-    {
-        auto Raw = std::make_shared<TerminalTransmission>(
-            co_await Net::this_coro::executor, HandshakeWire(), Fault::Failure{});
-        auto Connection = std::make_shared<Hysteria2::Conn<>>(Raw, "terminal-test");
-        const auto [HandshakeError, MessageValue] = co_await Connection->ReadHandshake();
-        EXPECT_EQ(HandshakeError, Prism::Error::None);
-        EXPECT_EQ(MessageValue.Type, Hysteria2::Message::Kind::Tcp);
-
-        auto Wire = DatagramWire();
-        if (Malformed)
-        {
-            Wire[0] = 0x7FU;
-        }
-        else
-        {
-            Wire.resize(3U);
-        }
-        Raw->SetTransportType(Prism::Transmission::Type::Udp);
-        Raw->SetInput(std::move(Wire), Terminal);
-        const auto ReadsBefore = Raw->ReadsDone();
-        Hysteria2::Address Source{};
-        std::vector<std::uint8_t> Payload;
-        const auto First = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(First, Malformed ? Prism::Error::BadMessage : ErrorForTerminal(Terminal));
-        EXPECT_EQ(Raw->ReadsDone(), ReadsBefore + 1U);
-        const auto Reads = Raw->ReadsDone();
-
-        const auto Retry = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(Retry, ErrorForTerminal(Terminal));
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-        const auto StickyRetry = co_await Connection->AsyncReceiveDatagram(Source, Payload);
-        EXPECT_EQ(StickyRetry, ErrorForTerminal(Terminal));
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-
-        std::array<std::byte, 8> ReadBuffer{};
-        const auto StickyRead = co_await Connection->ReadSome(ReadBuffer);
-        EXPECT_EQ(StickyRead.Bytes, 0U);
-        EXPECT_EQ(StickyRead.Failure.Code, Terminal.Code);
-        EXPECT_EQ(StickyRead.Failure.Native, Terminal.Native);
-        EXPECT_EQ(Raw->ReadsDone(), Reads);
-        EXPECT_TRUE(co_await CloseAndDrain(*Connection));
-        EXPECT_TRUE(co_await DrainActivity(*Raw));
-    }
-
     auto RunDgramDatagramTerminal(Fault::Failure Terminal)
         -> Net::awaitable<void>
     {
         auto Raw = std::make_shared<TerminalTransmission>(
-            co_await Net::this_coro::executor, DatagramWire(), Terminal);
-        Raw->SetTransportType(Prism::Transmission::Type::Udp);
+            co_await Net::this_coro::executor, StandardDatagramWire(), Terminal);
+        Raw->SetTransportType(Prism::IoCarrier::Type::Udp);
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         Hysteria2::Address Source{};
-        std::vector<std::uint8_t> Payload;
+        Hysteria2::DatagramPayload Payload;
         std::uint32_t SessionId = 0;
 
         const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(First, Prism::Error::None);
         EXPECT_EQ(Source.Host, "127.0.0.1");
         EXPECT_EQ(Source.Port, 443U);
-        EXPECT_EQ(Payload, (std::vector<std::uint8_t>{0xA1U, 0xB2U, 0xC3U}));
+        EXPECT_EQ(SessionId, 3U);
+        EXPECT_EQ(Payload, (Hysteria2::DatagramPayload{0xA1U, 0xB2U, 0xC3U}));
         const auto Reads = Raw->ReadsDone();
 
         const auto Next = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
@@ -386,28 +303,35 @@ namespace
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
 
-    auto RunDgramPartialDatagramTerminal(
+    /**
+     * @brief 验证无效数据报先于同次读取终态交付。
+     * @param Terminal 底层读取终态。
+     * @param Wire 按值接收的无效数据报。
+     * @return 等待错误、粘滞终态与载体排空检查完成。
+     */
+    auto RunDgramInvalidDatagramTerminal(
         Fault::Failure Terminal,
-        const std::size_t DatagramBytes) -> Net::awaitable<void>
+        std::vector<std::uint8_t> Wire)
+        -> Net::awaitable<void>
     {
-        auto Wire = DatagramWire();
-        EXPECT_LT(DatagramBytes, Wire.size());
-        if (DatagramBytes >= Wire.size())
-        {
-            co_return;
-        }
-        Wire.resize(DatagramBytes);
         auto Raw = std::make_shared<TerminalTransmission>(
             co_await Net::this_coro::executor, std::move(Wire), Terminal);
-        Raw->SetTransportType(Prism::Transmission::Type::Udp);
+        Raw->SetTransportType(Prism::IoCarrier::Type::Udp);
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         Hysteria2::Address Source{};
-        std::vector<std::uint8_t> Payload;
+        Hysteria2::DatagramPayload Payload;
         std::uint32_t SessionId = 0;
 
         const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
-        EXPECT_EQ(First, Prism::Error::NeedMore);
+        EXPECT_EQ(First, Prism::Error::BadMessage);
         EXPECT_EQ(Raw->ReadsDone(), 1U);
+        const auto Pending = Datagram->ReceiveTerminal();
+        EXPECT_TRUE(Pending.has_value());
+        if (Pending)
+        {
+            EXPECT_EQ(Pending->Code, Terminal.Code);
+            EXPECT_EQ(Pending->Native, Terminal.Native);
+        }
         const auto Reads = Raw->ReadsDone();
         const auto Retry = co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(Retry, ErrorForTerminal(Terminal));
@@ -420,7 +344,29 @@ namespace
         EXPECT_TRUE(co_await DrainActivity(*Raw));
     }
 
-    auto RunCoroutine(Net::awaitable<void> Operation) -> void
+    /**
+     * @brief 截断标准数据报并检查接收终态。
+     * @param Terminal 底层读取终态。
+     * @param DatagramBytes 保留的数据报字节数，须小于原始长度。
+     * @return 等待错误与载体排空检查完成。
+     */
+    auto RunDgramPartialDatagramTerminal(
+        Fault::Failure Terminal,
+        const std::size_t DatagramBytes)
+        -> Net::awaitable<void>
+    {
+        auto Wire = StandardDatagramWire();
+        EXPECT_LT(DatagramBytes, Wire.size());
+        if (DatagramBytes >= Wire.size())
+        {
+            co_return;
+        }
+        Wire.resize(DatagramBytes);
+        co_await RunDgramInvalidDatagramTerminal(Terminal, std::move(Wire));
+    }
+
+    auto RunCoroutine(Net::awaitable<void> Operation)
+        -> void
     {
         Net::io_context Io;
         std::exception_ptr Failure;
@@ -433,34 +379,14 @@ namespace
         }
     }
 
-    TEST(Hysteria2ConnTerminalRead, CompleteFramePrecedesEof)
-    {
-        RunCoroutine(RunHandshakeTerminal(EofFailure(), true));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, CompleteFramePrecedesReset)
-    {
-        RunCoroutine(RunHandshakeTerminal(ResetFailure(), true));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, CompleteFramePrecedesCancellation)
-    {
-        RunCoroutine(RunHandshakeTerminal(CanceledFailure(), true));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, CompleteFramePrecedesTimeout)
-    {
-        RunCoroutine(RunHandshakeTerminal(TimeoutFailure(), true));
-    }
-
     TEST(Hysteria2ConnTerminalRead, PartialFrameEofIsSticky)
     {
-        RunCoroutine(RunHandshakeTerminal(EofFailure(), false));
+        RunCoroutine(RunPartialHandshakeTerminal(EofFailure()));
     }
 
     TEST(Hysteria2ConnTerminalRead, PartialFrameResetIsSticky)
     {
-        RunCoroutine(RunHandshakeTerminal(ResetFailure(), false));
+        RunCoroutine(RunPartialHandshakeTerminal(ResetFailure()));
     }
 
     TEST(Hysteria2ConnTerminalRead, PartialHeaderResetMapsIoError)
@@ -508,34 +434,9 @@ namespace
         RunCoroutine(RunHandshakeFieldTerminal(TimeoutFailure(), 7U));
     }
 
-    TEST(Hysteria2ConnTerminalRead, DatagramPacketPrecedesReset)
+    TEST(Hysteria2DgramTerminalRead, DatagramPacketPrecedesEof)
     {
-        RunCoroutine(RunConnectionDatagramTerminal(ResetFailure()));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, DatagramPacketPrecedesCancellation)
-    {
-        RunCoroutine(RunConnectionDatagramTerminal(CanceledFailure()));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, DatagramPacketPrecedesTimeout)
-    {
-        RunCoroutine(RunConnectionDatagramTerminal(TimeoutFailure()));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, MalformedPacketPrecedesStickyReset)
-    {
-        RunCoroutine(RunConnectionDatagramFailure(ResetFailure(), true));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, PartialPacketEofMapsUnexpectedEof)
-    {
-        RunCoroutine(RunConnectionDatagramFailure(EofFailure(), false));
-    }
-
-    TEST(Hysteria2ConnTerminalRead, PartialPacketResetMapsIoError)
-    {
-        RunCoroutine(RunConnectionDatagramFailure(ResetFailure(), false));
+        RunCoroutine(RunDgramDatagramTerminal(EofFailure()));
     }
 
     TEST(Hysteria2DgramTerminalRead, DatagramPacketPrecedesReset)
@@ -553,18 +454,30 @@ namespace
         RunCoroutine(RunDgramDatagramTerminal(TimeoutFailure()));
     }
 
-    TEST(Hysteria2DgramTerminalRead, PartialHeaderKeepsNeedMoreBeforeStickyReset)
+    TEST(Hysteria2DgramTerminalRead, PartialHeaderKeepsBadMessageBeforeStickyEof)
+    {
+        RunCoroutine(RunDgramPartialDatagramTerminal(EofFailure(), 3U));
+    }
+
+    TEST(Hysteria2DgramTerminalRead, PartialHeaderKeepsBadMessageBeforeStickyReset)
     {
         RunCoroutine(RunDgramPartialDatagramTerminal(ResetFailure(), 3U));
     }
 
-    TEST(Hysteria2DgramTerminalRead, PartialAddressKeepsNeedMoreBeforeStickyCancellation)
+    TEST(Hysteria2DgramTerminalRead, InvalidFragmentCountPrecedesStickyReset)
+    {
+        auto Wire = StandardDatagramWire();
+        Wire[7] = 0U;
+        RunCoroutine(RunDgramInvalidDatagramTerminal(ResetFailure(), std::move(Wire)));
+    }
+
+    TEST(Hysteria2DgramTerminalRead, PartialAddressKeepsBadMessageBeforeStickyCancellation)
     {
         RunCoroutine(RunDgramPartialDatagramTerminal(CanceledFailure(), 12U));
     }
 
-    TEST(Hysteria2DgramTerminalRead, PartialPortKeepsNeedMoreBeforeStickyTimeout)
+    TEST(Hysteria2DgramTerminalRead, PartialPortKeepsBadMessageBeforeStickyTimeout)
     {
-        RunCoroutine(RunDgramPartialDatagramTerminal(TimeoutFailure(), 15U));
+        RunCoroutine(RunDgramPartialDatagramTerminal(TimeoutFailure(), 21U));
     }
 } // namespace

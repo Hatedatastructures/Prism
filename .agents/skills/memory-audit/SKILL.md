@@ -5,14 +5,16 @@ description: 修改 Prism PMR 容器、memory resource、对象分配、连接�
 
 # 内存与资源池审计
 
+按[资源与 PMR](../../../Docs/Standards/Ownership.md#资源与-pmr)核对 allocator 来源和释放次序，沿[挂起点与借用](../../../Docs/Standards/Ownership.md#挂起点与借用)核对异步使用期。
+
 ## 审计对象
 
 | 对象 | 当前实现位置 | 生命周期归属 |
 | --- | --- | --- |
 | 进程级内存池 | `Include/Prism/Foundation/Memory/` | 覆盖进程全程 |
 | FrameArena | `Include/Prism/Foundation/Memory/Pointer.hpp` 的 `FrameArena` | 随帧作用域结束 |
-| 回收型内存入口 | `Include/Prism/Foundation/Memory/ReclaimablePool.hpp` | 对象自行回收后归还 |
-| worker 资源 | `Include/Prism/Resource/WorkerResources.hpp` 的 `WorkerMemoryResourceService` | 随 worker 结束 |
+| 回收型内存入口 | `Include/Prism/Foundation/Memory/IdlePool.hpp` | 对象自行回收后归还 |
+| worker 资源 | `Include/Prism/Resource/WorkRes.hpp` 的 `WorkMem` | 随 worker 结束 |
 | session 资源 | 协议侧 `SessionResource`（如 `Include/Prism/Protocols/Mux/Smux/Smux.hpp`） | 随 session 退休 |
 | DNS 连接池 | `Include/Prism/Net/Dns/ConnPool.hpp` | 出站连接可复用 |
 | 缓冲池 | `Src/Prism/Transport/BufferPool.cpp` | 字节块复用 |
@@ -22,7 +24,7 @@ description: 修改 Prism PMR 容器、memory resource、对象分配、连接�
 <!-- prism-anchor:memory-pool-owners
 type=path-set
 -->
-Include/Prism/Foundation/Memory/, Include/Prism/Foundation/Memory/Pointer.hpp, Include/Prism/Foundation/Memory/ReclaimablePool.hpp, Include/Prism/Resource/WorkerResources.hpp, Include/Prism/Protocols/Mux/Smux/Smux.hpp, Include/Prism/Net/Dns/ConnPool.hpp, Src/Prism/Transport/BufferPool.cpp
+Include/Prism/Foundation/Memory/, Include/Prism/Foundation/Memory/Pointer.hpp, Include/Prism/Foundation/Memory/IdlePool.hpp, Include/Prism/Resource/WorkRes.hpp, Include/Prism/Protocols/Mux/Smux/Smux.hpp, Include/Prism/Net/Dns/ConnPool.hpp, Src/Prism/Transport/BufferPool.cpp
 <!-- /prism-anchor -->
 
 ## 审计步骤
@@ -38,7 +40,7 @@ Include/Prism/Foundation/Memory/, Include/Prism/Foundation/Memory/Pointer.hpp, I
 
 ## 越界信号
 
-- detached 协程保存 L3 resource 或引用 L3 容器（分级见 `async-audit`）。
+- detached 协程借用的容器可能先销毁，或容器仍活着但其 session/worker memory resource 可能先销毁。
 - 释放顺序反转导致 allocator、socket 或日志上下文悬空。
 - 为修复分配问题引入线程不安全的全局缓存。
 - 用阻塞锁或同步健康检查阻塞事件循环。
@@ -52,7 +54,7 @@ Include/Prism/Foundation/Memory/, Include/Prism/Foundation/Memory/Pointer.hpp, I
 
 ## 验证
 
-修改 allocator、内存池配置、缓冲池或连接池后，运行对应 memory/lifecycle 测试和 `Scripts/AuditDetached.sh`（Windows 上经 WSL 执行）。报告必须说明 resource 来源、存活范围、异常路径和测量依据。
+修改 allocator、内存池配置、缓冲池或连接池后，运行对应的内存及生命周期测试，并按[异步审计的验证步骤](../async-audit/SKILL.md#验证)运行 detached 检查。报告说明 resource 来源、最后一次访问与释放位置，以及取消和异常路径。
 
 ## 相关入口
 

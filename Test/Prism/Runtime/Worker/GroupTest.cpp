@@ -1,11 +1,11 @@
-#include <Prism/Foundation/Executor/ContextOwner.hpp>
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include <Prism/Runtime/ListenerAdmissionOwner.hpp>
+#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
+#include <Prism/Runtime/AdmitOwner.hpp>
 #include <Prism/Runtime/Process.hpp>
-#include <Prism/Runtime/Session/Control.hpp>
+#include <Prism/Runtime/Session/SessCtrl.hpp>
 #include <Prism/Runtime/Worker.hpp>
-#include <Prism/Runtime/WorkerDispatchResult.hpp>
-#include <Prism/Runtime/WorkerGroup.hpp>
+#include <Prism/Runtime/PostCode.hpp>
+#include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/read.hpp>
@@ -29,46 +29,14 @@
 #include <variant>
 #include <vector>
 
-#include "../Listener/ListenerTestSupport.hpp"
-#include "WorkerTestSupport.hpp"
+#include "../Listener/ListenHelp.hpp"
+#include "WorkHelp.hpp"
+
+#include "DrainSock.hpp"
 
 namespace
 {
-
-    using Prism::GenerationId;
-    using Prism::ProcessId;
-    using Prism::WorkerId;
-    using Prism::Runtime::Process;
-    using Prism::Runtime::Worker;
-    using Prism::Runtime::WorkerDispatchResult;
-    using Prism::Runtime::WorkerTestAccess;
-
-    /** @brief 两 worker 回环链路的 executor、上游端口与工厂调用计数。 */
-    struct WorkerDrainEchoState final
-    {
-        Net::any_io_executor Executor;
-        std::uint16_t EchoPort{0};
-        std::array<std::atomic<std::size_t>, 2> SessionFactories{};
-    };
-
-    struct WorkerDrainAcceptRequest final
-    {
-        std::shared_ptr<WorkerDrainEchoState> State;
-        Prism::Contract::StreamAcceptInput Input;
-    };
-
-    /** @brief 把真实 listener 入站流装配成指向本地 echo 的 Forward plane。 */
-    auto AcceptWorkerDrainEcho(WorkerDrainAcceptRequest Request)
-        -> Net::awaitable<Prism::Contract::AcceptOutcome>
-    {
-        Prism::Contract::ProtocolDataPlane Plane;
-        Plane.Root = Prism::Contract::StreamDataPlane{std::move(Request.Input.Inbound)};
-        Plane.Target.Route = Prism::Network::RouteKind::Forward;
-        Plane.Target.Host = *Prism::Network::ParseHost("127.0.0.1");
-        Plane.Target.Port = Request.State->EchoPort;
-        co_return Plane;
-    }
-
+    /** @brief 持有工作线程排空测试的拨号目标和回显状态。 */
     struct WorkerDrainDialRequest final
     {
         std::shared_ptr<WorkerDrainEchoState> State;
@@ -77,9 +45,9 @@ namespace
 
     /** @brief 通过真实 TCP dialer 建立 echo 上游。 */
     auto DialWorkerDrainEcho(WorkerDrainDialRequest Request)
-        -> Net::awaitable<std::expected<Prism::SharedTransmission, Prism::Fault::Failure>>
+        -> Net::awaitable<std::expected<Prism::SharedIoCarrier, Prism::Fault::Failure>>
     {
-        Prism::Network::StreamEgress Dialer({Request.State->Executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({Request.State->Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect(Request.Target);
         if (!Dialed)
             co_return std::unexpected(Dialed.error());
@@ -92,12 +60,12 @@ namespace
         std::shared_ptr<WorkerDrainEchoState> State;
 
         auto operator()(const Prism::Network::Target& Target) const
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Network::DialStream, Prism::Fault::Failure>>
         {
             auto Dialed = co_await DialWorkerDrainEcho(WorkerDrainDialRequest{State, Target});
             if (!Dialed)
                 co_return std::unexpected(Dialed.error());
-            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+            co_return Prism::Network::DialStream{std::move(*Dialed)};
         }
     };
 
@@ -105,7 +73,7 @@ namespace
     struct WorkerDrainSessionFactory final
     {
         std::shared_ptr<WorkerDrainEchoState> State;
-        Prism::Runtime::WorkerGroup* Workers{nullptr};
+        Prism::Runtime::WorkGroup* Workers{nullptr};
 
         auto operator()(Prism::Runtime::SessionAdmission Admission) const
             -> std::shared_ptr<Prism::Runtime::Session>
@@ -116,7 +84,7 @@ namespace
                 State->SessionFactories[WorkerIndex].fetch_add(1, std::memory_order_relaxed);
             }
             auto Options = MakeListenerWorkerSessionOptions(Workers, WorkerIndex);
-            Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFactory>(
+            Options.Services->AcceptProtocol = std::make_shared<Prism::Testing::StreamFact>(
                 [State = State](Prism::Contract::StreamAcceptInput Input)
                 { return AcceptWorkerDrainEcho(WorkerDrainAcceptRequest{State, std::move(Input)}); });
             Options.Services->Dial = WorkerDrainDialFactory{State};
@@ -144,7 +112,8 @@ namespace
 
     /** @brief 在绝对等待窗口内读取固定 payload 或确认 peer 关闭。 */
     [[nodiscard]] auto ReadEchoOrClose(Tcp::socket& Socket, const std::string& Expected,
-        const std::chrono::milliseconds Timeout) -> Net::awaitable<SocketReadProbe>
+        const std::chrono::milliseconds Timeout)
+        -> Net::awaitable<SocketReadProbe>
     {
         std::array<char, 64> Buffer{};
         if (Expected.size() > Buffer.size())
@@ -152,12 +121,14 @@ namespace
         boost::system::error_code ReadError;
         Net::steady_timer Timer(co_await Net::this_coro::executor);
         Timer.expires_after(Timeout);
-        auto Read = [&]() -> Net::awaitable<std::size_t>
+        auto Read = [&]()
+            -> Net::awaitable<std::size_t>
         {
             co_return co_await Net::async_read(Socket, Net::buffer(Buffer.data(), Expected.size()),
                 Net::transfer_exactly(Expected.size()), Net::redirect_error(Net::use_awaitable, ReadError));
         };
-        auto Wait = [&]() -> Net::awaitable<void>
+        auto Wait = [&]()
+            -> Net::awaitable<void>
         {
             boost::system::error_code TimerError;
             co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError));
@@ -177,7 +148,7 @@ namespace
     struct WorkerDrainEchoProbe final
     {
         Prism::Runtime::Process& Process;
-        Prism::Runtime::TcpListener& Listener;
+        Prism::Runtime::TcpListen& Listener;
         Net::io_context& Io;
         std::shared_ptr<Tcp::acceptor> EchoAcceptor;
         std::shared_ptr<WorkerDrainEchoState> State;
@@ -206,9 +177,9 @@ namespace
         Net::io_context& Io;
         Tcp::acceptor& Acceptor;
         Tcp::socket& Client;
-        std::shared_ptr<Prism::Runtime::Detail::ListenerConnectionGate::Quota> Quota;
+        std::shared_ptr<Prism::Runtime::Detail::ConnGate::Quota> Quota;
         Prism::Runtime::AffinityBalancer& Balancer;
-        std::shared_ptr<Prism::Runtime::GenerationPublication> Publication;
+        std::shared_ptr<Prism::Runtime::GenPublish> Publication;
         const std::function<void(Prism::Fault::Code)>& OnFailure;
         std::shared_ptr<SessionIdentityEvents> DrainCompleted;
         WorkerId Worker{1};
@@ -222,7 +193,8 @@ namespace
     };
 
     /** @brief 并发运行 Worker drain 并通过 owning channel 发布真实 typed 结果。 */
-    auto RunWorkerAdmissionReceiptDrain(WorkerAdmissionReceiptProbe& Probe) -> Net::awaitable<void>
+    auto RunWorkerAdmissionReceiptDrain(WorkerAdmissionReceiptProbe& Probe)
+        -> Net::awaitable<void>
     {
         Probe.Drain =
             co_await Probe.ProcessValue.Workers().DrainWorker(Probe.Worker, Probe.ProcessValue.Generation());
@@ -230,8 +202,17 @@ namespace
         (void)Probe.DrainCompleted->try_send(boost::system::error_code{});
     }
 
+    auto RunStoppedWorkerShutdown(Process& Owner,
+        std::optional<std::expected<void, Prism::Fault::Failure>>& Outcome)
+        -> Net::awaitable<void>
+    {
+        Outcome = co_await Owner.Workers().Shutdown(
+            std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    }
+
     /** @brief 先保留未注册 admission，再验证 worker fence 等待真实拒绝 carrier 退役。 */
-    auto RunWorkerAdmissionReceiptProbe(WorkerAdmissionReceiptProbe& Probe) -> Net::awaitable<void>
+    auto RunWorkerAdmissionReceiptProbe(WorkerAdmissionReceiptProbe& Probe)
+        -> Net::awaitable<void>
     {
         const auto Connected = co_await ConnectToListener(Probe.Client, Probe.Acceptor.local_endpoint());
         if (!Connected)
@@ -241,9 +222,9 @@ namespace
             co_await Probe.Acceptor.async_accept(Net::redirect_error(Net::use_awaitable, AcceptError));
         if (AcceptError)
             co_return;
-        auto Prepared = Prism::Runtime::Detail::ListenerAdmissionOwner::Prepare(std::move(Accepted),
-            Prism::Runtime::Detail::ListenerAdmissionOwner::Dependencies{Probe.Io.get_executor(), Probe.Quota,
-                Probe.Balancer, &Probe.ProcessValue.Workers(), Probe.Publication, Probe.OnFailure});
+        auto Prepared = Prism::Runtime::Detail::AdmitOwner::Prepare(std::move(Accepted),
+            Prism::Runtime::Detail::AdmitOwner::Dependencies{Probe.Io.get_executor(), Probe.Quota,
+                Probe.Balancer, &Probe.ProcessValue.Workers(), Probe.Publication});
         if (!Prepared)
             co_return;
         Probe.Prepared.emplace(std::move(*Prepared));
@@ -261,12 +242,14 @@ namespace
         Probe.Prepared->RejectionDrain->Start();
         Net::steady_timer Deadline(Probe.Io);
         Deadline.expires_after(std::chrono::seconds(2));
-        const auto Wait = [&]() -> Net::awaitable<void>
+        const auto Wait = [&]()
+            -> Net::awaitable<void>
         {
             boost::system::error_code Error;
             co_await Probe.DrainCompleted->async_receive(Net::redirect_error(Net::use_awaitable, Error));
         };
-        const auto Timeout = [&]() -> Net::awaitable<void>
+        const auto Timeout = [&]()
+            -> Net::awaitable<void>
         {
             boost::system::error_code Error;
             co_await Deadline.async_wait(Net::redirect_error(Net::use_awaitable, Error));
@@ -345,7 +328,8 @@ namespace
     }
 
     /** @brief 轮转到 Worker1 的新连接必须在工厂前被 admission fence 拒绝。 */
-    auto ProbeFencedWorker1(WorkerDrainEchoProbe& Probe, const Tcp::endpoint Endpoint) -> Net::awaitable<void>
+    auto ProbeFencedWorker1(WorkerDrainEchoProbe& Probe, const Tcp::endpoint Endpoint)
+        -> Net::awaitable<void>
     {
         Tcp::socket Client(Probe.Io);
         const auto Connected = co_await ConnectToListener(Client, Endpoint);
@@ -384,7 +368,8 @@ namespace
     }
 
     /** @brief 运行单 worker drain、另一 worker 回显及 listener 最终排空场景。 */
-    auto RunWorkerDrainEchoProbe(WorkerDrainEchoProbe& Probe) -> Net::awaitable<void>
+    auto RunWorkerDrainEchoProbe(WorkerDrainEchoProbe& Probe)
+        -> Net::awaitable<void>
     {
         const auto Start = co_await Probe.Listener.Start(Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
         Probe.ListenerStarted = Start == Prism::Fault::Code::Success;
@@ -522,12 +507,12 @@ namespace
         Net::co_spawn(Io, RunWorkerDrainEchoAcceptor(EchoAcceptor, Io.get_executor(), EchoStopped),
             Net::detached);
 
-        Prism::Runtime::TcpListener::Options ListenerOptions;
+        Prism::Runtime::TcpListen::Options ListenerOptions;
         ListenerOptions.Executor = Io.get_executor();
         ListenerOptions.Workers = &ProcessValue.Workers();
         ListenerOptions.Publication = Options.Publication;
         ListenerOptions.Factory = WorkerDrainSessionFactory{State, &ProcessValue.Workers()};
-        auto Listener = std::make_shared<Prism::Runtime::TcpListener>(std::move(ListenerOptions));
+        auto Listener = std::make_shared<Prism::Runtime::TcpListen>(std::move(ListenerOptions));
         WorkerDrainEchoProbe Probe{ProcessValue, *Listener, Io, EchoAcceptor, State, EchoStopped, {},
             "worker-drain-echo"};
         RunCoro(Io, RunWorkerDrainEchoProbe(Probe));
@@ -562,7 +547,7 @@ namespace
         Tcp::acceptor Acceptor(Io, Tcp::endpoint(Net::ip::address_v4::loopback(), 0));
         Tcp::socket Client(Io);
         auto Quota =
-            std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(0, Io.get_executor());
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(0, Io.get_executor());
         Prism::Runtime::AffinityBalancer Balancer(2);
         const std::function<void(Prism::Fault::Code)> OnFailure = [](Prism::Fault::Code) {};
         auto DrainCompleted = std::make_shared<SessionIdentityEvents>(Io.get_executor(), 1U);
@@ -647,11 +632,28 @@ namespace
         EXPECT_EQ(WorkerValue->Dispatch(GenerationId{18}, [] {}), WorkerDispatchResult::Accepted);
         EXPECT_EQ(WorkerValue->Dispatch(GenerationId{18}, [] {}), WorkerDispatchResult::Full);
 
-        WorkerTestAccess::CloseMailbox(*WorkerValue);
+        WorkHelp::CloseMailbox(*WorkerValue);
         EXPECT_EQ(WorkerValue->Dispatch(GenerationId{18}, [] {}), WorkerDispatchResult::Closed);
 
         WorkerValue->Stop();
         EXPECT_EQ(WorkerValue->Dispatch(GenerationId{18}, [] {}), WorkerDispatchResult::WorkerUnavailable);
+    }
+
+    TEST(WorkerGroup, ShutdownReportsStoppedExecutorWithoutWaitingForItsQueue)
+    {
+        Net::io_context Io;
+        Process::Options Options;
+        Options.Generation = GenerationId{19};
+        Options.WorkerCount = 1;
+        Process ProcessValue(Options);
+        auto* WorkerValue = ProcessValue.Workers().Find(WorkerId{1});
+        ASSERT_NE(WorkerValue, nullptr);
+        WorkerValue->Resources().Execution->Io.stop();
+        std::optional<std::expected<void, Prism::Fault::Failure>> Outcome;
+        RunCoro(Io, RunStoppedWorkerShutdown(ProcessValue, Outcome));
+        ASSERT_TRUE(Outcome.has_value());
+        ASSERT_FALSE(*Outcome);
+        EXPECT_EQ(Outcome->error().Code, Prism::Fault::Code::Blocked);
     }
 
     TEST(WorkerGroup, SessionControlObservesWorkerRegistryCancellation)
@@ -665,7 +667,7 @@ namespace
         auto* WorkerValue = ProcessValue.Workers().Find(WorkerId{1});
         ASSERT_NE(WorkerValue, nullptr);
         {
-            Prism::Runtime::SessionControl Control;
+            Prism::Runtime::SessCtrl Control;
             ASSERT_TRUE(Control.Bind(WorkerValue->Executor(), WorkerValue->TaskRegistry()));
             EXPECT_FALSE(Control.IsCancelled());
 
@@ -673,7 +675,8 @@ namespace
             EXPECT_TRUE(Control.IsCancelled());
             Prism::Lifecycle::TaskRequest FollowUp;
             EXPECT_FALSE(
-                Control.Start(std::move(FollowUp), []() -> boost::asio::awaitable<void> { co_return; }()));
+                Control.Start(std::move(FollowUp), []()
+                    -> boost::asio::awaitable<void> { co_return; }()));
         }
     }
 
@@ -689,8 +692,8 @@ namespace
         ASSERT_NE(WorkerValue, nullptr);
         EXPECT_EQ(&WorkerValue->TaskRegistry(), WorkerValue->Resources().Tasks.get());
         {
-            Prism::Runtime::SessionControl FirstControl;
-            Prism::Runtime::SessionControl SecondControl;
+            Prism::Runtime::SessCtrl FirstControl;
+            Prism::Runtime::SessCtrl SecondControl;
             ASSERT_TRUE(FirstControl.Bind(WorkerValue->Executor(), WorkerValue->TaskRegistry()));
             ASSERT_TRUE(SecondControl.Bind(WorkerValue->Executor(), WorkerValue->TaskRegistry()));
 
@@ -702,9 +705,11 @@ namespace
             SecondRequest.Context.SessionId = Prism::SessionId{102};
 
             EXPECT_TRUE(FirstControl.Start(std::move(FirstRequest),
-                []() -> boost::asio::awaitable<void> { co_return; }()));
+                []()
+                    -> boost::asio::awaitable<void> { co_return; }()));
             EXPECT_TRUE(SecondControl.Start(std::move(SecondRequest),
-                []() -> boost::asio::awaitable<void> { co_return; }()));
+                []()
+                    -> boost::asio::awaitable<void> { co_return; }()));
             EXPECT_NE(FirstControl.CurrentIdentity().TaskId, SecondControl.CurrentIdentity().TaskId);
             EXPECT_EQ(WorkerValue->Snapshot().ActiveTasks, 2U);
 
@@ -717,7 +722,8 @@ namespace
             FollowUp.Context.WorkerId = WorkerId{1};
             FollowUp.Context.Generation = GenerationId{21};
             EXPECT_TRUE(SecondControl.Start(std::move(FollowUp),
-                []() -> boost::asio::awaitable<void> { co_return; }()));
+                []()
+                    -> boost::asio::awaitable<void> { co_return; }()));
 
             WorkerValue->Stop();
             EXPECT_TRUE(SecondControl.IsCancelled());
@@ -726,8 +732,8 @@ namespace
 
     TEST(WorkerResources, EmptyStopAndDestructorReleaseExecutionAndPmrOwner)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        std::weak_ptr<Prism::Executor::ContextOwner> Weak;
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        std::weak_ptr<Prism::Executor::IoCtxOwner> Weak;
         {
             Worker Value(Worker::Options{.Storage = Storage});
             Weak = Value.Resources().Execution;
@@ -742,14 +748,14 @@ namespace
 
     TEST(WorkerResources, RetainsInjectedStorageWithoutExternalOwner)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        std::weak_ptr<Prism::Executor::ClosingStorage> WeakStorage = Storage;
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        std::weak_ptr<Prism::Executor::CloseStore> WeakStorage = Storage;
         {
             Worker Value(Worker::Options{.Storage = Storage});
             Storage.reset();
 
             const auto ContextStorage =
-                Prism::Executor::ContextOwner::Storage(Value.Executor());
+                Prism::Executor::IoCtxOwner::Storage(Value.Executor());
             EXPECT_EQ(ContextStorage, WeakStorage.lock());
             Value.Stop();
         }
@@ -758,8 +764,8 @@ namespace
 
     TEST(WorkerResources, QueuedNotificationAndEmptyStopDoNotPinDestroyedWorkerContext)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        std::weak_ptr<Prism::Executor::ContextOwner> Weak;
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        std::weak_ptr<Prism::Executor::IoCtxOwner> Weak;
         {
             Worker Value(Worker::Options{.Storage = Storage});
             Weak = Value.Resources().Execution;

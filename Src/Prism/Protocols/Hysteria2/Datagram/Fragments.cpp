@@ -19,7 +19,8 @@
 
 namespace Prism::Hysteria2::Detail
 {
-    auto VarintSize(const std::uint64_t Value) noexcept -> std::size_t
+    auto VarintSize(const std::uint64_t Value) noexcept
+        -> std::size_t
     {
         if (Value <= 63U) return 1U;
         if (Value <= 16383U) return 2U;
@@ -31,7 +32,8 @@ namespace Prism::Hysteria2::Detail
     auto ReadVarint(
         const std::span<const std::uint8_t> Data,
         std::size_t &Offset,
-        std::uint64_t &Value) noexcept -> bool
+        std::uint64_t &Value) noexcept
+        -> bool
     {
         if (Offset >= Data.size()) return false;
         const auto First = Data[Offset];
@@ -88,7 +90,8 @@ namespace Prism::Hysteria2::Detail
     }
 
     auto ReferenceUdpFragmentReassembler::KeyHash::operator()(
-        const Key &Value) const noexcept -> std::size_t
+        const Key &Value) const noexcept
+        -> std::size_t
     {
         return (static_cast<std::size_t>(Value.SessionId) << 16U) | Value.PacketId;
     }
@@ -112,7 +115,8 @@ namespace Prism::Hysteria2::Detail
     }
 
     auto ReferenceUdpFragmentReassembler::Valid(
-        const ReferenceUdpFragmentView &Fragment) noexcept -> bool
+        const ReferenceUdpFragmentView &Fragment) noexcept
+        -> bool
     {
         return Fragment.FragmentCount != 0U && !Fragment.Address.empty() &&
             Fragment.Address.size() <= 2048U &&
@@ -122,14 +126,16 @@ namespace Prism::Hysteria2::Detail
     }
 
     auto ReferenceUdpFragmentReassembler::Complete(
-        const ReferenceUdpFragmentView &Fragment) -> ReferenceUdpPacket
+        const ReferenceUdpFragmentView &Fragment)
+        -> ReferenceUdpPacket
     {
         return {Fragment.SessionId, Fragment.PacketId, std::string(Fragment.Address),
             std::vector<std::uint8_t>(Fragment.Payload.begin(), Fragment.Payload.end())};
     }
 
     auto ReferenceUdpFragmentReassembler::Expire(
-        const std::chrono::steady_clock::time_point Now) -> void
+        const std::chrono::steady_clock::time_point Now)
+        -> void
     {
         for (auto Entry = Pending_.begin(); Entry != Pending_.end();)
         {
@@ -143,7 +149,8 @@ namespace Prism::Hysteria2::Detail
         }
     }
 
-    auto ReferenceUdpFragmentReassembler::EvictOldest() -> void
+    auto ReferenceUdpFragmentReassembler::EvictOldest()
+        -> void
     {
         auto Oldest = Pending_.end();
         for (auto Entry = Pending_.begin(); Entry != Pending_.end(); ++Entry)
@@ -157,7 +164,8 @@ namespace Prism::Hysteria2::Detail
     auto ReferenceUdpFragmentReassembler::Create(
         const Key &Identity,
         const ReferenceUdpFragmentView &Fragment,
-        const std::chrono::steady_clock::time_point Now) -> PendingMap::iterator
+        const std::chrono::steady_clock::time_point Now)
+        -> PendingMap::iterator
     {
         while (Pending_.size() >= MaxPendingUdpPackets) EvictOldest();
         PendingPacket Packet;
@@ -211,7 +219,8 @@ namespace Prism::Hysteria2::Detail
 
     auto ReferenceUdpFragmentReassembler::CanStore(
         const std::size_t CurrentSize,
-        const std::size_t NewSize) const noexcept -> bool
+        const std::size_t NewSize) const noexcept
+        -> bool
     {
         return NewSize <= MaxUdpPayloadSize - (std::min)(CurrentSize, MaxUdpPayloadSize) &&
             NewSize <= MaxPendingUdpBytes - (std::min)(PendingBytes_, MaxPendingUdpBytes);
@@ -219,7 +228,8 @@ namespace Prism::Hysteria2::Detail
 
     auto ReferenceUdpFragmentReassembler::SamePayload(
         const std::vector<std::uint8_t> &Stored,
-        const std::span<const std::uint8_t> Incoming) noexcept -> bool
+        const std::span<const std::uint8_t> Incoming) noexcept
+        -> bool
     {
         return Stored.size() == Incoming.size() &&
             std::equal(Stored.begin(), Stored.end(), Incoming.begin());
@@ -239,7 +249,8 @@ namespace Prism::Hysteria2::Detail
         return Result;
     }
 
-    auto ReferenceUdpFragmentReassembler::Remove(PendingMap::iterator Entry) -> void
+    auto ReferenceUdpFragmentReassembler::Remove(PendingMap::iterator Entry)
+        -> void
     {
         PendingBytes_ -= Entry->second.PayloadSize;
         Pending_.erase(Entry);

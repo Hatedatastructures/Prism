@@ -7,15 +7,16 @@
 namespace Prism::Application
 {
 
-    auto ConnectWorkerDial(
-        std::shared_ptr<Prism::Network::Services::WorkerDialService> Dial,
-        const Prism::Network::Target &Target)
-        -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Prism::Fault::Failure>>
+    auto ConnectWorkerDial(std::shared_ptr<Prism::Network::Services::WorkerDial> Dial,
+                           const Prism::Network::Target& Target)
+        -> Net::awaitable<std::expected<Prism::Network::DialStream, Prism::Fault::Failure>>
     {
         auto Socket = co_await Dial->Connect(Target);
         if (!Socket)
+        {
             co_return std::unexpected(Socket.error());
-        co_return Prism::Middleware::Context::DialStream{std::move(*Socket)};
+        }
+        co_return Prism::Network::DialStream{std::move(*Socket)};
     }
 
     auto MakeWorkerSessionServices(WorkerSessionServicesPreparation Request)
@@ -31,7 +32,7 @@ namespace Prism::Application
         for (std::size_t Index = 0; Index < Request.Dials.size(); ++Index)
         {
             const auto WorkerId = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
-            const auto *Worker = Request.Workers->Find(WorkerId);
+            const auto* Worker = Request.Workers->Find(WorkerId);
             if (!Worker || !Worker->Resources().Bytes || !Worker->RelayBuffers() || !Request.Dials[Index])
             {
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});

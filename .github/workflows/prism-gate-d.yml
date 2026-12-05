@@ -117,7 +117,7 @@ jobs:
 
       - name: Run Interop Classifier Tests
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File Scripts/Interop/InteropRunner.Tests.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File Scripts/Interop/Iop.Tests.ps1
 
       - name: Run External Interop Matrix
         shell: pwsh

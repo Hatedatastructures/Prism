@@ -8,6 +8,7 @@ import (
 	"strings"
 )
 
+// main 校验固定 HTTP CONNECT 请求和成功响应向量。
 func main() {
 	request := "CONNECT example.com:443 HTTP/1.1\r\n" +
 		"Host: example.com:443\r\nProxy-Connection: Keep-Alive\r\n\r\n"

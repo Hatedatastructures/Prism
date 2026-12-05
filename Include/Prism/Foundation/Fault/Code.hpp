@@ -1,14 +1,6 @@
 /**
  * @file Code.hpp
- * @brief 全局错误码枚举定义
- * @details 定义系统通用的错误码枚举及基础辅助函数。
- * 遵循热路径无异常原则，网络 I/O、协议解析等热路径
- * 必须使用错误码返回值进行流控。错误码按功能分组：
- * 通用(1-10)、网络(11-18)、协议(19-25)、安全(26-32)、
- * 系统(33-36)、多路复用(38-44)、SS2022(45-48)、
- * Reality(49-57)、UDP(58-59)。
- * @note 异常仅用于启动阶段或致命错误。
- * @warning Describe() 返回静态字面量，保证零分配。
+ * @brief 领域错误码及其静态描述和状态检查。
  */
 #pragma once
 
@@ -20,11 +12,9 @@ namespace Prism::Fault
 
     /**
      * @enum Code
-     * @brief 全局错误码
-     * @details 表示系统运行时可能出现的所有错误情况，
-     * 遵循热路径无异常原则。零值表示成功，非零值表示
-     * 各类错误。
-     * @note Count 仅用于内部统计，不应用于错误处理。
+     * @brief 表示成功及各类领域错误。
+     * @details 零值表示成功。
+     * @note Count 是内部边界值，不用于错误处理。
      */
     enum class Code : std::int32_t
     {
@@ -34,7 +24,7 @@ namespace Prism::Fault
         GenericError = 1,
         /** @brief 解析错误 */
         ParseError = 2,
-        /** @brief 到达文件末尾 */
+        /** @brief 到达输入末尾 */
         Eof = 3,
         /** @brief 操作将阻塞 */
         WouldBlock = 4,
@@ -88,7 +78,7 @@ namespace Prism::Fault
         Socks5Authfail = 28,
         /** @brief 文件打开失败 */
         FileOpenfail = 29,
-        /** @brief 配置解析错误 */
+        /** @brief 配置解析失败或配置无效 */
         ConfigErr = 30,
         /** @brief 端口已被占用 */
         PortBusy = 31,
@@ -126,7 +116,7 @@ namespace Prism::Fault
         InvalidPsk = 46,
         /** @brief 客户端时间戳超出有效窗口 */
         TimestampExpired = 47,
-        /** @brief Salt 重放检测 */
+        /** @brief 检测到 Salt 重放或请求标识、版本冲突 */
         ReplayDetected = 48,
 
         /** @brief Reality 未配置 */
@@ -167,15 +157,13 @@ namespace Prism::Fault
     }; // enum class Code
 
     /**
-     * @brief 获取错误码的零分配描述
-     * @param Value 错误码枚举值
-     * @return 错误描述字符串视图，生命周期与程序相同
-     * @details 将错误码转换为人类可读的字符串描述，
-     * 返回的字符串视图指向静态存储期数据，可安全用于
-     * 日志和诊断。对于未知错误码返回 "unknown"。
-     * @note 该函数为 constexpr，可在编译时求值。
+     * @brief 获取错误码的静态描述，不分配内存。
+     * @param Value 错误码枚举值。
+     * @return 静态字符串视图；未知错误码返回 "unknown"。
+     * @details 支持编译期求值。
      */
-    [[nodiscard]] constexpr auto Describe(const Code Value) noexcept -> std::string_view
+    [[nodiscard]] constexpr auto Describe(const Code Value) noexcept
+        -> std::string_view
     {
         switch (Value)
         {
@@ -248,25 +236,23 @@ namespace Prism::Fault
     }
 
     /**
-     * @brief 检查错误码是否表示成功
-     * @param Value 错误码枚举值
-     * @return 表示成功时返回 true，否则返回 false
-     * @details 语义等价于 Value == Code::Success，
-     * 使用此函数可提高代码表达力。
+     * @brief 检查错误码是否表示成功。
+     * @param Value 错误码枚举值。
+     * @return 值为 Success 时返回 true，否则返回 false。
      */
-    [[nodiscard]] constexpr auto Succeeded(const Code Value) noexcept -> bool
+    [[nodiscard]] constexpr auto Succeeded(const Code Value) noexcept
+        -> bool
     {
         return Value == Code::Success;
     }
 
     /**
-     * @brief 检查错误码是否表示失败
-     * @param Value 错误码枚举值
-     * @return 表示失败时返回 true，否则返回 false
-     * @details Succeeded() 的互补函数，语义等价于
-     * Value != Code::Success。
+     * @brief 检查错误码是否表示失败。
+     * @param Value 错误码枚举值。
+     * @return 值不为 Success 时返回 true，否则返回 false。
      */
-    [[nodiscard]] constexpr auto Failed(const Code Value) noexcept -> bool
+    [[nodiscard]] constexpr auto Failed(const Code Value) noexcept
+        -> bool
     {
         return !Succeeded(Value);
     }

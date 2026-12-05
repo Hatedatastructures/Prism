@@ -1,7 +1,7 @@
 /** @file Retirement.cpp @brief 单条入站传输的真实 close/drain 实现。 */
 #include <Prism/Contract/Ingress/Admission/Transport/Retirement.hpp>
 
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <boost/system/system_error.hpp>
 
 #include <exception>
@@ -16,20 +16,21 @@ namespace Prism::Contract
     {
         try
         {
-            if (Exception) std::rethrow_exception(Exception);
+            if (Exception)
+                std::rethrow_exception(Exception);
         }
-        catch (const boost::system::system_error &Error)
+        catch (const boost::system::system_error& Error)
         {
             return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
         }
-        catch (const std::system_error &Error)
+        catch (const std::system_error& Error)
         {
             return Prism::Fault::FromNative(Error.code());
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             return {Prism::Fault::Code::ResourceUnavailable,
-                std::make_error_code(std::errc::not_enough_memory)};
+                    std::make_error_code(std::errc::not_enough_memory)};
         }
         catch (...)
         {
@@ -38,13 +39,13 @@ namespace Prism::Contract
         return {Prism::Fault::Code::GenericError};
     }
 
-    auto DrainAdmissionTransport(
-        const Prism::SharedTransmission &Transport)
+    auto DrainAdmissionTransport(const Prism::SharedIoCarrier& Transport)
         -> Net::awaitable<AdmissionRetirementResult>
     {
         AdmissionRetirementResult Result;
-        if (!Transport) co_return Result;
-        std::shared_ptr<Prism::Contract::CarrierActivity> Activity;
+        if (!Transport)
+            co_return Result;
+        std::shared_ptr<Prism::Contract::CarrAct> Activity;
         try
         {
             Activity = Transport->Activity();
@@ -56,42 +57,41 @@ namespace Prism::Contract
             }
             Activity->Seal();
             const auto Drained = co_await Activity->Drain();
-            if (!Drained) PreserveAdmissionFailure(Result.Error, Drained.error());
+            if (!Drained)
+                PreserveAdmissionFailure(Result.Error, Drained.error());
         }
         catch (...)
         {
-            PreserveAdmissionFailure(Result.Error,
-                AdmissionFailureFromException(std::current_exception()));
+            PreserveAdmissionFailure(Result.Error, AdmissionFailureFromException(std::current_exception()));
         }
         if (!Activity || !Activity->IsRetired())
         {
             Result.Complete = false;
-            PreserveAdmissionFailure(Result.Error,
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            PreserveAdmissionFailure(Result.Error, Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         co_return Result;
     }
 
-    auto RetireAdmissionTransport(
-        const Prism::SharedTransmission &Transport,
-        bool &CancelAttempted,
-        bool &CloseAttempted)
+    auto RetireAdmissionTransport(const Prism::SharedIoCarrier& Transport, bool& CancelAttempted,
+                                  bool& CloseAttempted)
         -> Net::awaitable<AdmissionRetirementResult>
     {
         AdmissionRetirementResult Result;
-        if (!Transport) co_return Result;
+        if (!Transport)
+            co_return Result;
         if (!CancelAttempted)
         {
             CancelAttempted = true;
             try
             {
                 const auto Cancel = Transport->Cancel();
-                if (!Cancel) PreserveAdmissionFailure(Result.Error, Cancel.error());
+                if (!Cancel)
+                    PreserveAdmissionFailure(Result.Error, Cancel.error());
             }
             catch (...)
             {
                 PreserveAdmissionFailure(Result.Error,
-                    AdmissionFailureFromException(std::current_exception()));
+                                         AdmissionFailureFromException(std::current_exception()));
             }
         }
         if (!CloseAttempted)
@@ -100,12 +100,13 @@ namespace Prism::Contract
             try
             {
                 const auto Closed = Transport->Close();
-                if (!Closed) PreserveAdmissionFailure(Result.Error, Closed.error());
+                if (!Closed)
+                    PreserveAdmissionFailure(Result.Error, Closed.error());
             }
             catch (...)
             {
                 PreserveAdmissionFailure(Result.Error,
-                    AdmissionFailureFromException(std::current_exception()));
+                                         AdmissionFailureFromException(std::current_exception()));
             }
         }
 

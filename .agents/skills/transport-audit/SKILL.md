@@ -1,19 +1,20 @@
 ---
 name: transport-audit
-description: 修改 Prism 传输 framing、padding、预览、流控、连接模式，或 smux、yamux、h2mux、singmux 的帧与流状态、窗口、读写循环，或双向转发、relay、EOF、半关闭、空闲超时、流量统计时使用。
+description: 修改 Prism 传输分帧、padding、流控、多路复用、双向转发、半关闭、流量统计或 UDP 出站关联时使用。检查帧和流状态、背压、超时与结束次序。
 ---
 
 # 传输数据面审计
 
-## 三层边界
+## 数据面职责
 
-数据面改动先确定落在哪一层。三层的 owner、失败模式和必查项不同，不要跨层套用检查项：
+先从改动路径找到 owner，再按相关行选择检查项。
 
-| 层 | 当前实现位置 | 必查项 |
+| 路径 | 当前实现位置 | 必查项 |
 | --- | --- | --- |
-| 传输层 | `Include/Prism/Transport/` 与 `Src/Prism/Transport/`，含 `Pad/`、`Io/`、`Activity/` | 帧长与分片顺序、最大帧与最大缓冲、padding 开销、读写背压与 partial write、活动预约 |
+| 传输层 | `Include/Prism/Transport/` 与 `Src/Prism/Transport/`，含 `Io/`、`Activity/` | 帧长与分片顺序、最大帧与最大缓冲、读写背压与短写、活动预约 |
 | 多路复用 | `Include/Prism/Protocols/Mux/` 与 `Src/Prism/Protocols/Mux/` | 帧头边界与整数溢出、stream 状态机、窗口更新与背压、mux 级关闭的残留 |
-| 隧道转发 | `Src/Prism/Transport/RelayLane.cpp`、`Src/Prism/Transport/RelaySession.cpp`、`Src/Prism/Net/Relay.cpp`、`Src/Prism/Net/UdpRelay.cpp`、`Src/Prism/Runtime/Session/DataPlane/Relay.cpp`、`Src/Prism/Runtime/Session/DataPlane/NativeRelay.cpp` | 双向 EOF 与半关闭、部分读写、relay 退出后的释放顺序、空闲超时与统计刷入 |
+| TCP 隧道转发 | `Src/Prism/Transport/RelayLane.cpp`、`Src/Prism/Transport/RelaySess.cpp`、`Src/Prism/Net/Relay.cpp`、`Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp` | 双向 EOF 与半关闭、部分读写、relay 退出后的释放顺序、空闲超时与统计刷入 |
+| UDP 出站 | `Src/Prism/Net/Datagram/AssocFact.cpp`、`Src/Prism/Net/Datagram/UdpEgress.cpp` | 数据报边界、来源过滤、关联容量、取消与真实排空 |
 
 协议 mux owner 管理帧和流状态；底层 transport、Runtime 调度及 Composition 装配分别由各自模块负责。修改前核对模块 CMake 和真实调用者，不把跨模块关闭责任挪进 mux。
 
@@ -28,13 +29,13 @@ H2Mux, SingMux, Smux, Yamux
 <!-- prism-anchor:transport-data-plane-owners
 type=path-set
 -->
-Include/Prism/Transport/, Src/Prism/Transport/, Src/Prism/Transport/RelayLane.cpp, Src/Prism/Transport/RelaySession.cpp, Src/Prism/Net/Relay.cpp, Src/Prism/Net/UdpRelay.cpp, Src/Prism/Runtime/Session/DataPlane/Relay.cpp, Src/Prism/Runtime/Session/DataPlane/NativeRelay.cpp
+Include/Prism/Transport/, Src/Prism/Transport/, Src/Prism/Transport/RelayLane.cpp, Src/Prism/Transport/RelaySess.cpp, Src/Prism/Net/Relay.cpp, Src/Prism/Net/Datagram/AssocFact.cpp, Src/Prism/Net/Datagram/UdpEgress.cpp, Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp
 <!-- /prism-anchor -->
 
-## 三层共用检查项
+## 通用检查
 
 1. 所有长度字段都有上限，截断帧与恶意长度不会导致越界读取或异常分配。
-2. `co_await` 之后重新取得引用、迭代器、`span` 和 socket。
+2. 核对跨 `co_await` 借用的存活依据。恢复后重新取得可能失效的引用、迭代器、`span` 和 socket。
 3. 关闭路径幂等，存在唯一最终关闭者，不遗留 stream、timer、channel 或 detached 任务。
 4. 读写协程并发修改状态时有 strand、executor 或原子协议。
 5. 统计与日志不泄露明文、密钥或不必要的目标信息。
@@ -62,7 +63,12 @@ Include/Prism/Transport/, Src/Prism/Transport/, Src/Prism/Transport/RelayLane.cp
 - 分别审查读方向和写方向，不把一个方向的 EOF 当作另一方向立即失败。
 - TCP half-close、全关闭、超时和取消时的剩余数据语义。
 - 空闲 timer 与真实流量更新竞争，导致过早驱逐或永不超时。
-- 违反 `Docs/Prism/Ownership.md` 的载体链借用约定：存在未消费的预读数据、粘滞终态、读超时或需要处理数据的协议层时，不得继续使用该载体的数据面。
+- 走底层 socket 前，按[载体链借用约定](../../../Docs/Standards/Ownership.md#关闭次序)逐层查预读、粘滞终态、读超时和协议处理。任一项限制透传时，继续通过对应载体读写。两向 I/O 退出后释放预约，再等待原载体关闭和 drain。
+
+## UDP 出站
+
+- 核对数据报的长度边界和回复的来源过滤。区分上行字节数和收到的回复结果。
+- 沿关联的创建、容量检查、取消和关闭路径，确认在途收发退栈后才释放关联和 socket。用 `Test/Prism/Net/Datagram/` 的用例核对真实收发、错误来源、超时和未决操作收尾。
 
 ## 验证
 
@@ -70,4 +76,4 @@ Include/Prism/Transport/, Src/Prism/Transport/, Src/Prism/Transport/RelayLane.cp
 
 ## 相关入口
 
-协程和生命周期见 `async-audit`，错误链见 `error-leak-audit`，所有权与载体链约定见 `Docs/Prism/Ownership.md`。代码风格与接口契约见 `prism-coding-style`。
+协程和生命周期见 `async-audit`，错误链见 `error-leak-audit`，所有权与载体链约定见 `Docs/Standards/Ownership.md`。代码风格与接口契约见 `prism-coding-style`。

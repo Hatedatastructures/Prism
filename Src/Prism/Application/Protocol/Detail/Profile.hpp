@@ -4,17 +4,17 @@
  */
 
 #pragma once
-#include <Prism/Contract/Ingress/StreamFactory.hpp>
+#include <Prism/Contract/Ingress/StrmFact.hpp>
 
-#include <Prism/Application/Application.hpp>
-#include <Prism/Application/Configuration/Configuration.hpp>
+#include <Prism/Application/App.hpp>
+#include <Prism/Application/Configuration/Config.hpp>
 #include <Prism/Application/Startup/Detail/Errors.hpp>
-#include <Prism/Composition/Protocol/ProtocolCatalog.hpp>
-#include <Prism/Composition/Provider/ProviderCatalog.hpp>
-#include <Prism/Composition/Recognition/CandidateFactory.hpp>
-#include <Prism/Application/AccountCatalog.hpp>
-#include <Prism/Composition/Recognition/ProfileBuilder.hpp>
-#include <Prism/Composition/Recognition/TlsCandidateFactory.hpp>
+#include <Prism/Composition/Protocol/ProtoCat.hpp>
+#include <Prism/Composition/Provider/ProvCat.hpp>
+#include <Prism/Composition/Recognition/CandFact.hpp>
+#include <Prism/Application/AcctCat.hpp>
+#include <Prism/Composition/Recognition/ProfBuild.hpp>
+#include <Prism/Composition/Recognition/TlsFactory.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Runtime/Session/Services.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -42,32 +42,45 @@ namespace Prism::Application::ProtocolProfile
     namespace Recognition = Prism::Composition::Recognition;
     namespace Core = Prism::Recognition;
     namespace Provider = Prism::Composition::Provider;
+
     /**
-     * @brief TCP profile cold assembly 的借用服务上下文。
-     * @details Configuration/Generation/ProviderBindings 仅在同步装配期间借用；返回的
-     *          registry/profile/resolver 必须拥有其 callback、shared service 和 protocol owner，
-     *          不得捕获本结构或内部引用到异步运行期。Datagrams/Streams/Dial 的 shared handles
-     *          按值注入，executor 由其 service owner 提供。
+     * @brief TCP profile 同步装配使用的服务上下文。
+     * @details 返回对象不得捕获本结构及其引用。
      * @note 本上下文不执行 I/O、没有 cancellation/half-close；失败由 StartupError 映射，
      *       成功后的 acceptor/root/stream Close/Drain 归 protocol/runtime owner。
      */
     struct ProtocolFactoryContext final
     {
-        const Configuration::PrismConfiguration& ConfigurationValue;
-        const Configuration::ConfigurationGeneration& Generation;
-        const AccountCatalog& Accounts;
+        /** @brief 同步装配期间借用的配置。 */
+        const Configuration::PrismCfg& ConfigurationValue;
+        /** @brief 同步装配期间借用的代次。 */
+        const Configuration::ConfigGen& Generation;
+        /** @brief 同步装配期间借用的账户目录。 */
+        const AcctCat& Accounts;
+        /** @brief 共享 TLS 上下文。 */
         std::shared_ptr<Net::ssl::context> NativeTls;
-        Prism::Middleware::Builtin::DialMiddleware::DialFn Dial;
-        Provider::BoundCatalog* ProviderBindings{nullptr};
+        /** @brief 按值注入的拨号能力。 */
+        Prism::Network::DialStreamFn Dial;
+        /** @brief 同步装配期间借用的绑定目录。 */
+        Provider::BoundCat* ProviderBindings{nullptr};
+        /** @brief 按值注入的数据报服务句柄。 */
         Prism::Contract::DatagramServices Datagrams;
+        /** @brief 按值注入的流服务句柄。 */
         Prism::Contract::StreamServices Streams;
     };
 
-    [[nodiscard]] inline auto FindCarrier(const Configuration::PrismConfiguration& ConfigurationValue,
-        const std::string_view CarrierId) noexcept -> const Prism::Contract::CarrierConfiguration*
+    /**
+     * @brief 按标识查找配置中的 carrier。
+     * @param ConfigurationValue 借用的配置。
+     * @param CarrierId 同步借用的 carrier 标识。
+     * @return 找到时返回配置内的指针，否则为空；使用期间配置及其 carrier 列表须保持有效。
+     */
+    [[nodiscard]] inline auto FindCarrier(const Configuration::PrismCfg& ConfigurationValue,
+                                          const std::string_view CarrierId) noexcept
+        -> const Prism::Contract::CarrConfig*
     {
         const auto It = std::find_if(ConfigurationValue.Carriers.begin(), ConfigurationValue.Carriers.end(),
-            [CarrierId](const auto& Carrier) { return Carrier.Id == CarrierId; });
+                                     [CarrierId](const auto& Carrier) { return Carrier.Id == CarrierId; });
         if (It == ConfigurationValue.Carriers.end())
         {
             return nullptr;
@@ -75,7 +88,13 @@ namespace Prism::Application::ProtocolProfile
         return &*It;
     }
 
-    [[nodiscard]] inline auto ClampCandidatePriority(const std::int32_t Priority) noexcept -> std::uint16_t
+    /**
+     * @brief 将候选优先级限制到无符号 16 位范围。
+     * @param Priority 原始优先级。
+     * @return 小于等于零时为零，超过 65535 时为 65535，否则返回原值。
+     */
+    [[nodiscard]] inline auto ClampCandidatePriority(const std::int32_t Priority) noexcept
+        -> std::uint16_t
     {
         if (Priority <= 0)
         {
@@ -86,34 +105,41 @@ namespace Prism::Application::ProtocolProfile
 
     /**
      * @brief 一个 TCP binding 的 recognition 元数据借用视图。
-     * @details string_view/span 只在同步 Append 调用期间有效；Append 复制这些值到
-     *          RecognitionDefinition，不捕获配置地址到异步运行期。该值不拥有协议、网络
-     *          或 executor，也没有取消、半关闭和最终关闭责任。
+     * @details 字符串和 span 须保活至 Append 返回。
      */
     struct RecognitionCandidateSource final
     {
+        /** @brief 借用的 carrier scheme。 */
         std::string_view Scheme{};
+        /** @brief 借用的服务端名称匹配列表。 */
         std::span<const std::string> ServerNames{};
+        /** @brief 借用的 ALPN 匹配列表。 */
         std::span<const std::string> Alpn{};
+        /** @brief 候选的匹配优先级。 */
         std::uint16_t Priority{0};
+        /** @brief 候选是否允许作为回落项。 */
         bool Fallback{false};
+        /** @brief 借用的 carrier 标识。 */
         std::string_view CarrierId{};
+        /** @brief 借用的协议绑定标识。 */
         std::string_view BindingId{};
+        /** @brief 对应绑定是否启用 UDP。 */
         bool UdpEnabled{false};
     };
 
     /**
      * @class RecognitionCandidateAssembler
-     * @brief 把配置 binding 转换为唯一的 cold candidate definition。
-     * @details Result 由调用者拥有并借用到 assembler 销毁；Append 同步复制输入，失败只
-     *          返回空 candidate id。该 assembler 不执行 I/O、不提供 cancellation/executor，
-     *          也不拥有后续 acceptor、stream、半关闭或最终关闭。
+     * @brief 把配置 binding 转换为 cold candidate definition。
+     * @details 不拥有结果，调用者须保持其有效。
      */
     class RecognitionCandidateAssembler final
     {
     public:
-        explicit RecognitionCandidateAssembler(Recognition::RecognitionDefinition& Result)
-            : Result_(Result)
+        /**
+         * @brief 绑定输出候选定义。
+         * @param Result 借用的输出对象，须活到 assembler 不再使用它。
+         */
+        explicit RecognitionCandidateAssembler(Recognition::RecognitionDefinition& Result) : Result_(Result)
         {
         }
 
@@ -124,14 +150,15 @@ namespace Prism::Application::ProtocolProfile
          * @return 成功返回唯一 id；invalid id 或未知协议返回空值，无 typed 资源发布。
          * @note 纯 cold CPU 操作，无 I/O、取消、executor、stream half-close 或关闭者。
          */
-        [[nodiscard]] auto Append(const Prism::Contract::ProtocolConfiguration& Configured,
-            RecognitionCandidateSource Source) -> std::optional<Core::CandidateId>
+        [[nodiscard]] auto Append(const Prism::Contract::ProtConfig& Configured,
+                                  RecognitionCandidateSource Source)
+            -> std::optional<Core::CandidateId>
         {
             if (NextId_ == Core::InvalidCandidate)
             {
                 return std::nullopt;
             }
-            const auto Protocol = Prism::Composition::Protocol::ProtocolCatalog::Find(Configured.Builtin);
+            const auto Protocol = Prism::Composition::Protocol::ProtoCat::Find(Configured.Builtin);
             if (!Protocol || Protocol->Kind != Prism::Composition::Protocol::DescriptorKind::Protocol ||
                 !Protocol->SupportsTcp)
             {
@@ -166,18 +193,34 @@ namespace Prism::Application::ProtocolProfile
         }
 
     private:
+        /** @brief 借用的候选定义输出。 */
         Recognition::RecognitionDefinition& Result_;
+        /** @brief 下一个待分配的候选标识。 */
         Core::CandidateId NextId_{1};
     };
 
-    [[nodiscard]] inline auto BindingRecognitionName(
-        const Prism::Contract::RecognitionRouteConfiguration& Recognition) noexcept -> std::string_view
+    /**
+     * @brief 借用识别路由的匹配文本。
+     * @param Recognition 提供匹配文本的路由配置。
+     * @return 指向配置中 Pattern 的视图；使用期间原字符串须保持有效。
+     */
+    [[nodiscard]] inline auto
+    BindingRecognitionName(const Prism::Contract::RecognitionRouteConfiguration& Recognition) noexcept
+        -> std::string_view
     {
         return std::string_view(Recognition.Pattern);
     }
 
-    inline auto AppendBindingRecognitionRoute(Recognition::RecognitionDefinition& Result,
-        const Prism::Contract::RecognitionRouteConfiguration& Recognition, const Core::CandidateId Candidate)
+    /**
+     * @brief 在匹配文本非空时追加候选路由。
+     * @param[in,out] Result 接收路由的识别定义。
+     * @param Recognition 同步借用的路由配置。
+     * @param Candidate 路由指向的候选标识。
+     */
+    inline auto
+    AppendBindingRecognitionRoute(Recognition::RecognitionDefinition& Result,
+                                  const Prism::Contract::RecognitionRouteConfiguration& Recognition,
+                                  const Core::CandidateId Candidate)
         -> void
     {
         const auto Name = BindingRecognitionName(Recognition);
@@ -194,8 +237,8 @@ namespace Prism::Application::ProtocolProfile
      * @note 同步 cold assembly，无 cancellation/executor、stream half-close 或最终关闭者；
      *       后续 acceptor/root/stream 由正式 protocol/runtime owner 管理。
      */
-    [[nodiscard]] inline auto MakeTcpRecognitionConfig(
-        const Configuration::PrismConfiguration& ConfigurationValue)
+    [[nodiscard]] inline auto
+    MakeTcpRecognitionConfig(const Configuration::PrismCfg& ConfigurationValue)
         -> Recognition::RecognitionDefinition
     {
         Recognition::RecognitionDefinition Result;
@@ -246,9 +289,16 @@ namespace Prism::Application::ProtocolProfile
                 if (!Binding.CarrierId)
                 {
                     const auto Priority = ClampCandidatePriority(Binding.Priority);
-                    const auto Candidate = Candidates.Append(Configured, RecognitionCandidateSource{
-                        {}, {}, {}, Priority, Binding.Recognition.Fallback, {}, Binding.Id,
-                        Binding.UdpEnabled});
+                    const auto Candidate =
+                        Candidates.Append(Configured,
+                                          RecognitionCandidateSource{{},
+                                                                     {},
+                                                                     {},
+                                                                     Priority,
+                                                                     Binding.Recognition.Fallback,
+                                                                     {},
+                                                                     Binding.Id,
+                                                                     Binding.UdpEnabled});
                     if (Candidate)
                     {
                         AppendBindingRecognitionRoute(Result, Binding.Recognition, *Candidate);
@@ -266,16 +316,18 @@ namespace Prism::Application::ProtocolProfile
                 const auto CarrierPriority = ClampCandidatePriority(Carrier->Match.Priority);
                 const auto Priority = (std::max)(BindingPriority, CarrierPriority);
                 const auto CarrierDescriptor =
-                    Prism::Composition::Protocol::ProtocolCatalog::Find(Carrier->Builtin);
+                    Prism::Composition::Protocol::ProtoCat::Find(Carrier->Builtin);
                 const bool NativeFallback = CarrierDescriptor &&
                     CarrierDescriptor->Kind == Prism::Composition::Protocol::DescriptorKind::Carrier &&
                     CarrierDescriptor->Carrier == Prism::Composition::Protocol::CarrierKind::Native &&
                     Carrier->Match.ServerNames.empty() && Carrier->Match.Alpn.empty() &&
                     BindingRoute.empty() && !Binding.Recognition.Fallback;
-                const auto Candidate = Candidates.Append(Configured, RecognitionCandidateSource{
-                    Carrier->Builtin, Carrier->Match.ServerNames, Carrier->Match.Alpn, Priority,
-                    Binding.Recognition.Fallback || Carrier->Match.Fallback || NativeFallback,
-                    Carrier->Id, Binding.Id, Binding.UdpEnabled});
+                const auto Candidate = Candidates.Append(
+                    Configured,
+                    RecognitionCandidateSource{
+                        Carrier->Builtin, Carrier->Match.ServerNames, Carrier->Match.Alpn, Priority,
+                        Binding.Recognition.Fallback || Carrier->Match.Fallback || NativeFallback,
+                        Carrier->Id, Binding.Id, Binding.UdpEnabled});
                 if (Candidate)
                 {
                     AppendBindingRecognitionRoute(Result, Binding.Recognition, *Candidate);
@@ -290,11 +342,18 @@ namespace Prism::Application::ProtocolProfile
         return Result;
     }
 
-    /** @brief 将一个 TCP listener 的识别选择编译为唯一候选 Profile 输入。 */
-    [[nodiscard]] inline auto ApplyListenerRecognition(
-        Recognition::RecognitionDefinition& Definition,
-        const Configuration::ListenerEndpoint& Endpoint,
-        const std::size_t Index) -> std::expected<void, StartupError>
+    /**
+     * @brief 按 listener 配置设置识别模式和候选。
+     * @param[in,out] Definition 待更新的识别定义。
+     * @param Endpoint 同步借用的 listener 配置。
+     * @param Index listener 在配置中的位置，用于错误路径。
+     * @return 模式和候选有效时成功；模式或指定候选无效时返回启动错误。
+     * @details 固定候选时保留同载体的握手后路由。
+     */
+    [[nodiscard]] inline auto ApplyListenerRecognition(Recognition::RecognitionDefinition& Definition,
+                                                       const Configuration::ListenerEndpoint& Endpoint,
+                                                       const std::size_t Index)
+        -> std::expected<void, StartupError>
     {
         const auto& Selection = Endpoint.Recognition;
         if (Selection.Mode == "MixedTrial")
@@ -310,8 +369,7 @@ namespace Prism::Application::ProtocolProfile
         if (Selection.Mode != "Configured")
         {
             return std::unexpected(Startup::MakeStartupError(
-                StartupErrorCode::Generation,
-                "Listeners.Tcp[" + std::to_string(Index) + "].Recognition.Mode",
+                StartupErrorCode::Generation, "Listeners.Tcp[" + std::to_string(Index) + "].Recognition.Mode",
                 "unsupported TCP listener recognition mode"));
         }
 
@@ -324,7 +382,7 @@ namespace Prism::Application::ProtocolProfile
         {
             const auto Id = static_cast<Core::CandidateId>(Selection.ConfiguredCandidate);
             Candidate = std::find_if(Definition.Candidates.begin(), Definition.Candidates.end(),
-                [Id](const auto& Value) { return Value.Id == Id; });
+                                     [Id](const auto& Value) { return Value.Id == Id; });
         }
         if (Candidate == Definition.Candidates.end())
         {
@@ -335,12 +393,30 @@ namespace Prism::Application::ProtocolProfile
         }
 
         const auto SelectedId = Candidate->Id;
+        const auto CarrierId = Candidate->CarrierId;
+        const auto Scheme = Candidate->Scheme;
         auto Selected = std::move(*Candidate);
-        Definition.Candidates.clear();
-        Definition.Candidates.push_back(std::move(Selected));
+        std::vector<Recognition::CandidateDefinition> Candidates;
+        Candidates.push_back(std::move(Selected));
+        if (!CarrierId.empty())
+        {
+            for (auto& Other : Definition.Candidates)
+            {
+                if (Other.Id != SelectedId && Other.CarrierId == CarrierId && Other.Scheme == Scheme)
+                    Candidates.push_back(std::move(Other));
+            }
+        }
+        Definition.Candidates = std::move(Candidates);
         std::erase_if(Definition.Routes,
-            [SelectedId](const auto& Route) { return Route.Candidate != SelectedId; });
-        if (Definition.DefaultCandidate != SelectedId)
+                      [&Definition](const auto& Route)
+                      {
+                          return std::none_of(Definition.Candidates.begin(), Definition.Candidates.end(),
+                                              [&Route](const auto& Value)
+                                              { return Value.Id == Route.Candidate; });
+                      });
+        if (std::none_of(Definition.Candidates.begin(), Definition.Candidates.end(),
+                         [&Definition](const auto& Value)
+                         { return Value.Id == Definition.DefaultCandidate; }))
         {
             Definition.DefaultCandidate = Core::InvalidCandidate;
         }

@@ -7,61 +7,51 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 #include <Prism/Protocols/Reality/Detail/SessionId.hpp>
-#include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
+#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
 
 namespace
 {
     namespace Reality = Prism::Reality;
 } // namespace
 
-TEST(RealityCodecDeep, Base64UrlBranches)
-    {
-        // 1 字节余数编码（i + 1 == Size 分支）
-        const std::array<std::uint8_t, 4> four{1, 2, 3, 4};
-        const auto enc4 = Reality::Detail::Base64urlEncode(four);
-        EXPECT_EQ(enc4.size(), 6u);
-        // 2 字节余数编码
-        const std::array<std::uint8_t, 2> two{'a', 'b'};
-        const auto enc2 = Reality::Detail::Base64urlEncode(two);
-        EXPECT_EQ(enc2.size(), 3u);
-        // 3 字节整块 + 2 余数
-        const std::array<std::uint8_t, 5> five{1, 2, 3, 4, 5};
-        const auto enc5 = Reality::Detail::Base64urlEncode(five);
-        EXPECT_EQ(enc5.size(), 7u);
-        // 3 字节余数分支（i + 2 == Size）
-        std::array<std::uint8_t, 8> eight{};
-        eight.fill(0x55);
-        EXPECT_EQ(Reality::Detail::Base64urlEncode(eight).size(), 11u);
-        // 往返一致性
-        const auto dec = Reality::Detail::Base64urlDecode(enc5);
-        EXPECT_EQ(dec.size(), 5u);
-        EXPECT_EQ(dec[0], 1u);
+TEST(RealityCodecDeep, Base64UrlDecodesKnownVectors)
+{
+    EXPECT_EQ(Reality::Detail::Base64urlDecode("AQIDBA"),
+              (std::vector<std::uint8_t>{1, 2, 3, 4}));
+    EXPECT_EQ(Reality::Detail::Base64urlDecode("YWI"),
+              (std::vector<std::uint8_t>{'a', 'b'}));
+    EXPECT_EQ(Reality::Detail::Base64urlDecode("AQIDBAU"),
+              (std::vector<std::uint8_t>{1, 2, 3, 4, 5}));
+    EXPECT_EQ(Reality::Detail::Base64urlDecode("VVVVVVVVVVU"),
+              (std::vector<std::uint8_t>(8, 0x55)));
+    EXPECT_EQ(Reality::Detail::Base64urlDecode("-___"),
+              (std::vector<std::uint8_t>{0xfb, 0xff, 0xff}));
 
-        // 非法字符解码 → 空
-        EXPECT_TRUE(Reality::Detail::Base64urlDecode("a!b").empty());
-        // 大写字母解码分支
-        const auto up = Reality::Detail::Base64urlDecode("QUJD");
-        EXPECT_EQ(up.size(), 3u);
-        EXPECT_EQ(up[0], 'A');
-        // 数字与小写分支
-        const auto dn = Reality::Detail::Base64urlDecode("YWJj");
-        EXPECT_EQ(dn.size(), 3u);
-        EXPECT_EQ(dn[0], 'a');
+    // 非法字符解码 → 空
+    EXPECT_TRUE(Reality::Detail::Base64urlDecode("a!b").empty());
+    // 大写字母解码分支
+    const auto Uppercase = Reality::Detail::Base64urlDecode("QUJD");
+    EXPECT_EQ(Uppercase.size(), 3u);
+    EXPECT_EQ(Uppercase[0], 'A');
+    // 数字与小写分支
+    const auto Lowercase = Reality::Detail::Base64urlDecode("YWJj");
+    EXPECT_EQ(Lowercase.size(), 3u);
+    EXPECT_EQ(Lowercase[0], 'a');
 
-        // ParseShortId：大写 hex 分支 + 非法长度 + 成功
-        std::array<std::uint8_t, Reality::MaxShortIdLen> sid{};
-        EXPECT_FALSE(Reality::Detail::ParseShortId("ABCD1234", sid));
-        EXPECT_EQ(sid[0], 0xAB);
-        EXPECT_TRUE(Reality::Detail::ParseShortId("ABC", sid));
-        EXPECT_TRUE(Reality::Detail::ParseShortId("ZZ", sid));
-    }
+    // ParseShortId：大写 hex 分支 + 非法长度 + 成功
+    std::array<std::uint8_t, Reality::MaxShortIdLen> ShortId{};
+    EXPECT_FALSE(Reality::Detail::ParseShortId("ABCD1234", ShortId));
+    EXPECT_EQ(ShortId[0], 0xAB);
+    EXPECT_TRUE(Reality::Detail::ParseShortId("ABC", ShortId));
+    EXPECT_TRUE(Reality::Detail::ParseShortId("ZZ", ShortId));
+}
 
 TEST(RealityCodecDeep, EmptyShortIdDecodesToZeroFilledBytes)
-    {
-        std::array<std::uint8_t, Reality::MaxShortIdLen> sid{};
-        sid.fill(0xA5);
-        EXPECT_FALSE(Reality::Detail::ParseShortId("", sid));
-        EXPECT_EQ(sid, (std::array<std::uint8_t, Reality::MaxShortIdLen>{}));
-    }
-
+{
+    std::array<std::uint8_t, Reality::MaxShortIdLen> ShortId{};
+    ShortId.fill(0xA5);
+    EXPECT_FALSE(Reality::Detail::ParseShortId("", ShortId));
+    EXPECT_EQ(ShortId, (std::array<std::uint8_t, Reality::MaxShortIdLen>{}));
+}

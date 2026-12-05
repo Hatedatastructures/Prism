@@ -22,76 +22,160 @@ namespace Prism::Transport
     class BufferPool;
 
     /**
-     * @brief 独占一个池分片；移动转移所有权，销毁时归还原 worker 的池。
-     * @details Bytes 只借用到租约归还；调用者必须先等待全部引用该 span 的 I/O 完成。
-     *          租约保活块与池状态，即使 BufferPool owner 先销毁也可安全归还。
-     *          租约及池状态只在同一 worker executor 串行使用；不执行取消或网络关闭。
+     * @brief 独占池中的一个缓冲分片。
+     * @details 租约及池状态须在同一执行域串行使用。
+     * @note 归还前须等待借用该缓冲的所有 I/O 完成；租约会保活池状态。
      */
     class BufferLease final
     {
     public:
+        /**
+         * @brief 禁止复制租约，缓冲分片只能移交。
+         * @param 1 不可复制的源租约。
+         */
         BufferLease(const BufferLease&) = delete;
-        auto operator=(const BufferLease&) -> BufferLease& = delete;
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 不可复制的源租约。
+         * @return 此重载已删除，不能调用。
+         */
+        auto operator=(const BufferLease&)
+            -> BufferLease& = delete;
+        /**
+         * @brief 移交缓冲租约。
+         * @param Other 移出分片的租约。
+         */
         BufferLease(BufferLease&& Other) noexcept;
-        auto operator=(BufferLease&& Other) noexcept -> BufferLease&;
+
+        /**
+         * @brief 归还当前分片并接管另一租约。
+         * @param Other 移出分片的租约。
+         * @return 当前租约。
+         */
+        auto operator=(BufferLease&& Other) noexcept
+            -> BufferLease&;
+
+        /** @brief 归还仍持有的分片。 */
         ~BufferLease();
 
-        [[nodiscard]] auto Bytes() noexcept -> std::span<std::byte>;
-        [[nodiscard]] auto Bytes() const noexcept -> std::span<const std::byte>;
+        /**
+         * @brief 借用可写缓冲。
+         * @return 租约持有分片期间有效的视图；移出后为空。
+         */
+        [[nodiscard]] auto Bytes() noexcept
+            -> std::span<std::byte>;
+
+        /**
+         * @brief 借用只读缓冲。
+         * @return 租约持有分片期间有效的视图；移出后为空。
+         */
+        [[nodiscard]] auto Bytes() const noexcept
+            -> std::span<const std::byte>;
 
     private:
         friend class BufferPool;
+        /**
+         * @brief 接管已预约的分片及其池状态。
+         * @param State 按值持有的池状态，保活缓冲块。
+         * @param Block 池状态持有的缓冲块。
+         * @param Mask 对应已预约分片的位掩码。
+         */
         BufferLease(std::shared_ptr<Detail::BufferPoolState> State, Detail::BufferBlock& Block,
-            unsigned Mask) noexcept;
-        auto Release() noexcept -> void;
+                    unsigned Mask) noexcept;
+        /** @brief 归还所持分片；调用前须确保借用该缓冲的 I/O 已完成。 */
+        auto Release() noexcept
+            -> void;
 
+        /** @brief 保活缓冲块及归还逻辑的共享池状态。 */
         std::shared_ptr<Detail::BufferPoolState> State_;
+        /** @brief 被池状态持有的缓冲块；租约移出后为空。 */
         Detail::BufferBlock* Block_;
+        /** @brief 所持分片在缓冲块内的字节偏移。 */
         std::size_t Offset_;
+        /** @brief 所持分片的字节长度。 */
         std::size_t Length_;
+        /** @brief 归还分片时清除的预约位掩码。 */
         unsigned Mask_;
     };
 
     /**
-     * @brief 每个 worker 独占的有界块池；64 KiB 块可分成四个 16 KiB 租约。
-     * @details 存储按需从进程共享 BytePool 取得，容量计入其全局预算；块元数据不计入字节预算。
-     *          绑定 executor 的生产池在最后一片归还后保留热块，空闲 5 秒自动 Trim；未绑定 executor
-     *          的孤立池立即归还。Trim 同样归还全部没有租约的块。
-     *          池与租约不使用 mutex，均须在所属 worker executor 串行访问。
-     *          池不拥有 socket，不执行取消或半关闭；I/O owner 须先 drain 再归还租约。
+     * @brief worker 独占的有界缓冲池，支持整块或分片租约。
+     * @details 池和租约须在所属执行域串行访问。
+     * @note 存储计入共享字节池预算；归还租约前须先排空使用它的 I/O。
+     *       绑定执行器时可保留空闲块并在空闲 5 秒后回收。
      */
     class BufferPool final
     {
     public:
+        /** @brief 小分片大小，单位为字节。 */
         static constexpr std::size_t SmallSize = 16U * 1024U;
+        /** @brief 整块大小，单位为字节。 */
         static constexpr std::size_t BlockSize = 64U * 1024U;
+
+        /** @brief 缓冲租约的大小类别。 */
         enum class SizeClass
         {
+            /** @brief 16 KiB 分片。 */
             Small,
+            /** @brief 64 KiB 整块。 */
             Block
         };
 
-        /** @brief 持有共享预算池；可选 executor 开启空闲热块保留。空句柄在 Acquire 时返回 InvalidArgument。
-         * @details 构造时仅分配控制状态；分配失败抛出 std::bad_alloc，由创建边界处理。 */
+        /**
+         * @brief 创建使用共享预算的缓冲池。
+         * @param Backing 共享字节池；为空时申请返回参数错误。
+         * @param Executor 可选执行器；非空时启用空闲块延迟回收。
+         * @note 构造控制状态时分配失败会抛出异常。
+         */
         explicit BufferPool(std::shared_ptr<Prism::Memory::BytePool> Backing,
-            boost::asio::any_io_executor Executor = {});
+                            boost::asio::any_io_executor Executor = {});
+        /**
+         * @brief 禁止复制缓冲池。
+         * @param 1 不可复制的源池。
+         */
         BufferPool(const BufferPool&) = delete;
-        auto operator=(const BufferPool&) -> BufferPool& = delete;
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 不可复制的源池。
+         * @return 此重载已删除，不能调用。
+         */
+        auto operator=(const BufferPool&)
+            -> BufferPool& = delete;
+        /** @brief 释放本对象对池状态的引用；活动租约继续保活状态。 */
         ~BufferPool();
 
-        /** @brief 借用指定大小；保留共享池的原始 Failure，元数据分配失败为 ResourceUnavailable。 */
+        /**
+         * @brief 申请指定大小的缓冲租约。
+         * @param Size 需要的分片或整块类别。
+         * @return 成功返回租约；类别无效、共享池失败或分配失败时返回原因。
+         */
         [[nodiscard]] auto Acquire(SizeClass Size) noexcept
             -> std::expected<BufferLease, Prism::Fault::Failure>;
         /** @brief 释放当前没有租约的块；仍在 I/O 中的租约保持有效。 */
-        auto Trim() noexcept -> void;
-        /** @brief 返回当前预约的共享池块容量；不含元数据，不等于进程已提交的内存。 */
-        [[nodiscard]] auto CapacityBytes() const noexcept -> std::size_t;
-        /** @brief 返回本 worker 活跃的本地分片和整块租约数。 */
-        [[nodiscard]] auto ActiveLeases() const noexcept -> std::size_t;
-        /** @brief 再借一个整块后仍会为共享预算保留至少一个块。 */
-        [[nodiscard]] auto HasBlockHeadroom() const noexcept -> bool;
+        auto Trim() noexcept
+            -> void;
+        /**
+         * @brief 查询当前持有的共享池块容量。
+         * @return 块容量，单位为字节，不含元数据。
+         */
+        [[nodiscard]] auto CapacityBytes() const noexcept
+            -> std::size_t;
+        /**
+         * @brief 查询当前分片和整块租约数。
+         * @return 本池的活动租约数。
+         */
+        [[nodiscard]] auto ActiveLeases() const noexcept
+            -> std::size_t;
+        /**
+         * @brief 按共享预算和本地空闲块检查扩展余量。
+         * @return 当前观察满足预留策略时为 true，否则为 false。
+         * @details 结果不保证后续申请一定成功。
+         */
+        [[nodiscard]] auto HasBlockHeadroom() const noexcept
+            -> bool;
 
     private:
+        /** @brief 被池和活动租约共享持有的块及归还状态。 */
         std::shared_ptr<Detail::BufferPoolState> State_;
     };
 } // namespace Prism::Transport

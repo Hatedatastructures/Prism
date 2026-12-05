@@ -1,14 +1,10 @@
 /**
  * @file Deep.cpp
- * @brief Trojan Codec 剩余分支深度测试
- * @details 覆盖 EncodeAddress ipv6 分支、ParseRequest 的 ipv4/ipv6
- *          need_more 与 ipv6 成功路径，以及 Parser 的 need_more /
- *          bad_magic / bad_auth 错误分支。
+ * @brief Trojan 地址、请求和数据报编解码测试。
  */
 
 #include <boost/asio/buffer.hpp>
 
-#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -16,10 +12,10 @@
 #include <vector>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Protocols/Trojan/AddressCodec.hpp>
-#include <Prism/Protocols/Trojan/BeastCodec.hpp>
-#include <Prism/Protocols/Trojan/CredentialCodec.hpp>
-#include <Prism/Protocols/Trojan/RequestCodec.hpp>
+#include <Prism/Protocols/Trojan/AddrCodec.hpp>
+#include <Prism/Protocols/Trojan/Parser.hpp>
+#include <Prism/Protocols/Trojan/CredCodec.hpp>
+#include <Prism/Protocols/Trojan/ReqCodec.hpp>
 #include <Prism/Protocols/Trojan/Types.hpp>
 #include <Prism/Protocols/Trojan/UdpCodec.hpp>
 #include <gtest/gtest.h>
@@ -32,9 +28,12 @@ namespace
     using Prism::make_error_code;
 
     /**
-     * @brief 从初始值列表构造字节向量
+     * @brief 从初始值列表构造字节向量。
+     * @param List 待复制的字节。
+     * @return 包含全部输入字节的向量。
      */
-    auto MakeBytes(std::initializer_list<std::uint8_t> List) -> std::vector<std::uint8_t>
+    auto MakeBytes(std::initializer_list<std::uint8_t> List)
+        -> std::vector<std::uint8_t>
     {
         return std::vector<std::uint8_t>(List);
     }
@@ -59,6 +58,14 @@ namespace
         {
             EXPECT_TRUE((Char >= '0' && Char <= '9') || (Char >= 'a' && Char <= 'f'));
         }
+    }
+
+    TEST(TrojanCodecDeep, CredentialMatchesSha224KnownVectors)
+    {
+        EXPECT_EQ(Trojan::Credential(""),
+            "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f");
+        EXPECT_EQ(Trojan::Credential("abc"),
+            "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7");
     }
 
     TEST(TrojanCodecDeep, ParseRequestAddressBranches)
@@ -146,32 +153,26 @@ namespace
         Ok.push_back('\n');
         EXPECT_EQ(Parser.Put(Net::buffer(Ok), ErrorCode), Ok.size());
         EXPECT_TRUE(Parser.IsDone());
-        EXPECT_TRUE(Parser.Get().Valid);
-        EXPECT_FALSE(Parser.Get().Udp);
+        EXPECT_EQ(Parser.Get().Cmd, Trojan::Command::Connect);
         EXPECT_EQ(Parser.Get().Target.Host, "8.8.8.8");
 
-        // UDP 命令 → UDP 标志
+        // UDP 命令保持原始命令值。
         Parser.Reset();
         Ok[57 + 1] = 0x03; // cmd = udp_associate
         EXPECT_EQ(Parser.Put(Net::buffer(Ok), ErrorCode), Ok.size());
-        EXPECT_TRUE(Parser.Get().Udp);
+        EXPECT_EQ(Parser.Get().Cmd, Trojan::Command::UdpAssociate);
     }
 
     TEST(TrojanCodecDeep, OwnerContractsPreservePublicWireComposition)
     {
         const auto Credential = Trojan::Credential("pw");
-        Trojan::Address Target{
-            Trojan::AddressType::Domain,
-            "example.com",
-            443};
+        Trojan::Address Target{Trojan::AddressType::Domain, "example.com", 443};
 
         std::vector<std::uint8_t> AddressWire;
         EXPECT_TRUE(Trojan::EncodeAddress(Target, AddressWire));
         Trojan::Address ParsedAddress;
         std::size_t AddressConsumed = 0;
-        EXPECT_EQ(
-            Trojan::ParseAddress(AddressWire, ParsedAddress, AddressConsumed),
-            Error::None);
+        EXPECT_EQ(Trojan::ParseAddress(AddressWire, ParsedAddress, AddressConsumed), Error::None);
         EXPECT_EQ(ParsedAddress.Host, Target.Host);
         EXPECT_EQ(ParsedAddress.Port, Target.Port);
         EXPECT_EQ(AddressConsumed, AddressWire.size());
@@ -180,45 +181,23 @@ namespace
         const auto UdpWire = Trojan::BuildUdpPkt(Target, Payload);
         Trojan::Address ParsedUdpAddress;
         std::span<const std::uint8_t> ParsedPayload;
-        EXPECT_EQ(
-            Trojan::ParseUdpPkt(UdpWire, ParsedUdpAddress, ParsedPayload),
-            Error::None);
+        EXPECT_EQ(Trojan::ParseUdpPkt(UdpWire, ParsedUdpAddress, ParsedPayload), Error::None);
         EXPECT_EQ(ParsedUdpAddress.Host, Target.Host);
-        const std::vector<std::uint8_t> ParsedPayloadBytes(
-            ParsedPayload.begin(),
-            ParsedPayload.end());
+        const std::vector<std::uint8_t> ParsedPayloadBytes(ParsedPayload.begin(), ParsedPayload.end());
         EXPECT_EQ(ParsedPayloadBytes, Payload);
 
-        const auto RequestWire = Trojan::BuildRequest(
-            Credential,
-            Trojan::Command::Connect,
-            Target);
+        const auto RequestWire = Trojan::BuildRequest(Credential, Trojan::Command::Connect, Target);
         Trojan::RequestHeader Request;
         std::size_t RequestConsumed = 0;
-        EXPECT_EQ(
-            Trojan::ParseRequest(RequestWire, Request, RequestConsumed),
-            Error::None);
+        EXPECT_EQ(Trojan::ParseRequest(RequestWire, Request, RequestConsumed), Error::None);
         EXPECT_EQ(Request.Target.Host, Target.Host);
         EXPECT_EQ(Request.Target.Port, Target.Port);
         EXPECT_EQ(RequestConsumed, RequestWire.size());
 
-        Trojan::Message Message;
-        Message.Target = Target;
-        Trojan::Serializer Serializer("pw");
-        Serializer.Reset(Message);
-        std::vector<std::uint8_t> Serialized;
-        std::array<std::uint8_t, 17> Buffer{};
         std::error_code ErrorCode;
-        while (!Serializer.IsDone())
-        {
-            const auto Count = Serializer.Get(Net::buffer(Buffer), ErrorCode);
-            ASSERT_FALSE(ErrorCode);
-            Serialized.insert(Serialized.end(), Buffer.begin(), Buffer.begin() + Count);
-        }
-        EXPECT_EQ(Serialized, RequestWire);
-
         Trojan::Parser Parser("pw");
-        EXPECT_EQ(Parser.Put(Net::buffer(Serialized), ErrorCode), Serialized.size());
+        EXPECT_EQ(Parser.Put(Net::buffer(RequestWire), ErrorCode), RequestWire.size());
+        EXPECT_FALSE(ErrorCode);
         EXPECT_TRUE(Parser.IsDone());
         EXPECT_EQ(Parser.Get().Target.Host, Target.Host);
     }

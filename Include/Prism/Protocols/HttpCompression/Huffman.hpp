@@ -1,8 +1,6 @@
 /**
  * @file Huffman.hpp
  * @brief HTTP/2 与 HTTP/3 共用的 RFC 7541 Huffman 编解码接口。
- * @details 输入按调用期间借用；解码失败时回滚追加输出，定长接口以返回值
- *          报告写入长度，缓冲不足或 wire 数据无效时返回失败。
  */
 #pragma once
 
@@ -14,24 +12,45 @@
 
 namespace Prism::HttpCompression
 {
-    /** @brief 解码 RFC 7541 Huffman 字节并追加输出，失败时恢复原输出长度。 */
-    [[nodiscard]] auto HuffmanDecode(
-        std::span<const std::uint8_t> Input,
-        std::vector<std::uint8_t> &Output) -> bool;
+    /**
+     * @brief 解码 RFC 7541 Huffman 字节并追加输出。
+     * @param Input 待解码的字节，调用期间保持有效。
+     * @param[in,out] Output 接收解码结果；返回 false 时恢复原有长度。
+     * @return 解码成功返回 true，编码无效返回 false。
+     * @note 扩容异常会传播，输出可能已追加部分结果。
+     */
+    [[nodiscard]] auto HuffmanDecode(std::span<const std::uint8_t> Input,
+        std::vector<std::uint8_t>& Output)
+        -> bool;
 
-    /** @brief 将 Huffman 字节解码到调用方缓冲，失败时将 OutN 置零。 */
-    [[nodiscard]] auto HuffmanDecodeTo(
-        std::span<const std::uint8_t> Input,
-        std::span<std::uint8_t> Output,
-        std::size_t &OutN) -> bool;
+    /**
+     * @brief 将 Huffman 字节解码到调用方缓冲。
+     * @param Input 待解码的字节，调用期间保持有效。
+     * @param[out] Output 接收解码结果；失败时可能保留本次部分写入。
+     * @param[out] OutN 成功时写入的字节数；失败时置零。
+     * @return 解码成功返回 true，编码无效或缓冲不足返回 false。
+     */
+    [[nodiscard]] auto HuffmanDecodeTo(std::span<const std::uint8_t> Input,
+        std::span<std::uint8_t> Output, std::size_t& OutN)
+        -> bool;
 
-    /** @brief 将文本编码到调用方缓冲，缓冲不足时返回零。 */
-    [[nodiscard]] auto HuffmanEncodeTo(
-        std::string_view Input,
-        std::span<std::uint8_t> Output) -> std::size_t;
+    /**
+     * @brief 将文本编码到调用方缓冲。
+     * @param Input 待编码的字节，调用期间保持有效。
+     * @param[out] Output 接收编码结果的缓冲。
+     * @return 写入的字节数；空输入、缓冲不足或编码位数溢出时返回零。
+     * @note 每个输入字节最多需要四个输出字节。
+     */
+    [[nodiscard]] auto HuffmanEncodeTo(std::string_view Input, std::span<std::uint8_t> Output)
+        -> std::size_t;
 
-    /** @brief 编码 RFC 7541 Huffman 字节并追加输出。 */
-    [[nodiscard]] auto HuffmanEncode(
-        std::string_view Input,
-        std::vector<std::uint8_t> &Output) -> bool;
+    /**
+     * @brief 编码 RFC 7541 Huffman 字节并追加输出。
+     * @param Input 待编码的字节，调用期间保持有效。
+     * @param[in,out] Output 接收编码结果，保留原有内容。
+     * @return 编码完成时返回 true。
+     * @note 扩容异常会传播，输出可能已追加部分结果。
+     */
+    [[nodiscard]] auto HuffmanEncode(std::string_view Input, std::vector<std::uint8_t>& Output)
+        -> bool;
 }

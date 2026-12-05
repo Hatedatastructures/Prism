@@ -15,11 +15,18 @@ namespace Prism::Protocols
             boost::asio::ip::udp::endpoint, Prism::Fault::Failure>>
     {
         if (Target.Host.Empty() || Target.Port == 0)
+        {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-        if (Services.Resolve) co_return co_await Services.Resolve(std::move(Target));
+        }
+        if (Services.Resolve)
+        {
+            co_return co_await Services.Resolve(std::move(Target));
+        }
         const auto Address = Prism::Network::IpAddress(Target.Host);
         if (!Address)
+        {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+        }
         co_return boost::asio::ip::udp::endpoint(*Address, Target.Port);
     }
 } // namespace Prism::Protocols

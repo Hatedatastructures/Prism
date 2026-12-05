@@ -1,0 +1,776 @@
+/**
+ * @file 账户、用户组和操作工作台的检索、目录与详情。
+ */
+.access-page {
+    display: grid;
+    gap: 0.875rem;
+    min-width: 0;
+    font-family: var(--font-ui);
+}
+
+.access-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.875rem;
+    min-width: 0;
+}
+
+.access-toolbar-search {
+    flex: 0 1 24rem;
+    min-height: 2.5rem;
+    padding-block: 3px;
+}
+
+.access-filters {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control);
+    background: var(--surface-subtle);
+}
+
+.access-filters > button {
+    min-height: 2rem;
+    padding-inline: 0.75rem;
+    border: 1px solid transparent;
+    color: var(--muted);
+}
+
+.access-filters > button[aria-pressed='true'] {
+    border-color: var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-card);
+}
+
+.access-summary {
+    min-width: 0;
+    overflow: clip;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.access-summary-values {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin: 0;
+}
+
+.access-summary-reading {
+    min-width: 0;
+    padding: 0.625rem 1rem 0.7rem;
+}
+
+.access-summary-reading + .access-summary-reading {
+    border-inline-start: 1px solid var(--line);
+}
+
+.access-summary-reading dt,
+.access-summary-hint,
+.access-summary-scope,
+.access-note {
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+}
+
+.access-summary-reading dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.access-summary-reading dd:first-of-type {
+    color: var(--ink);
+    font-size: 1.2rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+}
+
+.access-summary-scope {
+    margin: 0;
+    padding: 0.4rem 1rem;
+    border-block-start: 1px solid var(--line);
+}
+
+.access-note {
+    margin: 0;
+}
+
+.access-workspace {
+    --access-inset: 1rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.access-directory,
+.access-detail {
+    min-width: 0;
+}
+
+.access-directory:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.access-directory-header {
+    display: flex;
+    min-height: 2.75rem;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem var(--access-inset);
+    border-block-end: 1px solid var(--line);
+    border-start-start-radius: calc(var(--radius) - 1px);
+    border-start-end-radius: calc(var(--radius) - 1px);
+    background: var(--surface-subtle);
+}
+
+.access-directory-header h2 {
+    color: var(--ink);
+    font-size: 0.875rem;
+    font-weight: 650;
+}
+
+.access-directory-count {
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.access-directory > [data-slot='alert'],
+.access-directory > [role='status'] {
+    margin: 0.75rem var(--access-inset);
+    width: auto;
+}
+
+.access-directory-list {
+    display: grid;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.access-directory-list > li {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    border-block-end: 1px solid var(--line);
+}
+
+.access-directory-entry {
+    position: relative;
+    display: block;
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+    border-inline-start: 2px solid transparent;
+    padding: 0.65rem calc(var(--access-inset) + 0.875rem) 0.65rem calc(var(--access-inset) - 2px);
+    background: transparent;
+    color: var(--ink);
+    text-align: start;
+    transition: background-color var(--motion-quick), border-color var(--motion-quick);
+}
+
+.access-directory-entry::after {
+    position: absolute;
+    inset-block-start: calc(50% - 3px);
+    inset-inline-end: var(--access-inset);
+    width: 6px;
+    height: 6px;
+    border-block-start: 1px solid currentColor;
+    border-inline-end: 1px solid currentColor;
+    color: var(--muted);
+    content: '';
+    rotate: 45deg;
+}
+
+.access-directory-entry:hover {
+    background: var(--surface-subtle);
+}
+
+.access-directory-entry[aria-pressed='true'] {
+    border-inline-start-color: var(--accent);
+    background: var(--surface-selected);
+}
+
+.access-directory-entry[aria-pressed='true']::after {
+    color: var(--ink);
+}
+
+.access-directory-entry:focus-visible,
+.access-related-link:focus-visible,
+.access-record-fields > summary:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.access-directory-title {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.access-directory-name {
+    display: block;
+    min-width: 0;
+    color: var(--ink);
+    font-size: 0.9375rem;
+    font-weight: 650;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.access-directory-id,
+.access-directory-meta {
+    display: block;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.access-directory-id {
+    margin-block-start: 0.15rem;
+    font-family: var(--font-mono);
+}
+
+.access-directory-meta {
+    margin-block-start: 0.25rem;
+}
+
+.access-inline-status {
+    flex: none;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    white-space: nowrap;
+}
+
+.access-directory-more {
+    display: flex;
+    padding: 0.75rem var(--access-inset);
+}
+
+.access-operation-entry .access-directory-entry {
+    padding-block-end: 0.3rem;
+}
+
+.access-record-fields {
+    min-width: 0;
+    padding: 0 1rem 0.5rem var(--access-inset);
+}
+
+.access-record-fields > summary {
+    width: fit-content;
+    padding-block: 0.2rem;
+    border-radius: var(--radius-small);
+    color: var(--muted);
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.access-operation-entry:has(> .access-directory-entry[aria-pressed='true']) .access-record-fields {
+    border-inline-start: 2px solid var(--accent);
+    padding-inline-start: calc(var(--access-inset) - 2px);
+    background: var(--surface-selected);
+}
+
+.access-unassigned {
+    border-block-end: 1px solid var(--line);
+}
+
+.access-mobile-back {
+    padding: 0.5rem var(--access-inset);
+    border-block-end: 1px solid var(--line);
+    border-start-start-radius: calc(var(--radius) - 1px);
+    border-start-end-radius: calc(var(--radius) - 1px);
+    background: var(--surface-subtle);
+}
+
+.access-inspector {
+    min-width: 0;
+}
+
+.access-inspector-header {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.55rem 1rem;
+    padding: 1rem var(--access-inset) 0.7rem;
+}
+
+.access-inspector-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.access-object-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: 1.5rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.access-section-title {
+    margin-block-end: 0.35rem;
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    font-weight: 650;
+}
+
+.access-identity {
+    margin: 0.25rem 0 0;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.access-inspector > [data-slot='tabs'] {
+    min-width: 0;
+    gap: 0;
+}
+
+.access-tabs {
+    display: flex;
+    width: 100%;
+    height: auto;
+    min-height: 2.5rem;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0 1.125rem;
+    border-block-end: 1px solid var(--line);
+    border-radius: 0;
+    padding: 0 var(--access-inset);
+    background: transparent;
+}
+
+.access-tabs [data-slot='tabs-trigger'] {
+    height: auto;
+    min-height: 2.5rem;
+    padding: 0.4rem 0;
+    border-width: 0;
+    border-radius: 0;
+    color: var(--muted);
+}
+
+.access-tabs [data-slot='tabs-trigger'][data-state='active'] {
+    background: transparent;
+    color: var(--ink);
+    font-weight: 650;
+}
+
+.access-tabs [data-slot='tabs-trigger']::after {
+    bottom: 0;
+    height: 2px;
+    background: var(--accent);
+}
+
+.access-tabs [data-slot='tabs-trigger']:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.access-tab-content {
+    min-width: 0;
+    padding: 1rem var(--access-inset);
+}
+
+.access-overview:not([hidden]),
+.access-operation-result:not([hidden]) {
+    display: grid;
+    align-content: start;
+    gap: 1rem;
+}
+
+.access-account-facts {
+    display: grid;
+    min-width: 0;
+    margin: 0;
+}
+
+.access-identity-row {
+    display: flex;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+    padding-block-end: 0.65rem;
+    border-block-end: 1px solid var(--line);
+}
+
+.access-related-link {
+    display: inline-flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+}
+
+.access-related-link:hover {
+    text-decoration-color: currentColor;
+}
+
+.access-related-link > svg {
+    flex: none;
+}
+
+.access-stat-section {
+    min-width: 0;
+    padding-block: 0.75rem;
+}
+
+.access-stat-section + .access-stat-section {
+    border-block-start: 1px solid var(--line);
+}
+
+.access-current-values,
+.access-traffic-values,
+.access-activity-facts,
+.access-operation-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 1rem;
+    min-width: 0;
+    margin: 0;
+}
+
+.access-fact {
+    min-width: 0;
+}
+
+.access-fact dt {
+    color: var(--muted);
+    font-size: 0.78rem;
+}
+
+.access-fact dd {
+    margin: 0.2rem 0 0;
+    color: var(--ink);
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.access-current-values .access-fact dd,
+.access-traffic-values .access-fact dd {
+    font-size: 1.125rem;
+    line-height: 1.35;
+}
+
+.access-session-preview {
+    min-width: 0;
+    border-block-start: 1px solid var(--line);
+}
+
+.access-session-preview-heading,
+.access-members-toolbar {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem 0.75rem;
+}
+
+.access-session-preview-heading {
+    margin-block-start: 0.75rem;
+}
+
+.access-session-preview-scope {
+    margin: 0;
+    padding-block: 0.3rem 0.65rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+}
+
+.access-data-table thead {
+    background: var(--surface-subtle);
+}
+
+.access-data-table th {
+    height: 2.25rem;
+}
+
+.access-member-search {
+    position: relative;
+    width: min(100%, 22rem);
+}
+
+.access-member-search > svg {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: 0.65rem;
+    color: var(--muted);
+    pointer-events: none;
+    translate: 0 -50%;
+}
+
+.access-member-search > input {
+    padding-inline-start: 2.1rem;
+}
+
+.access-operation-outcome {
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.access-operation-reading {
+    display: grid;
+    gap: 0.625rem;
+    padding: 0.875rem 1rem;
+}
+
+.access-operation-heading,
+.access-operation-actions {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.35rem 0.75rem;
+}
+
+.access-operation-state {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    color: var(--ink);
+    font-size: 1.25rem;
+    font-weight: 675;
+    line-height: 1.3;
+}
+
+.access-operation-state::before {
+    width: 0.5rem;
+    height: 0.5rem;
+    flex: none;
+    border-radius: 50%;
+    background: var(--muted);
+    content: '';
+}
+
+.access-operation-state[data-tone='good']::before {
+    background: var(--success);
+}
+
+.access-operation-state[data-tone='warning']::before {
+    background: var(--warning);
+}
+
+.access-operation-state[data-tone='danger']::before {
+    background: var(--danger-text);
+}
+
+.access-operation-raw,
+.access-operation-message {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.access-operation-raw {
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+.access-operation-message {
+    color: var(--ink-soft);
+    font-size: 0.9375rem;
+    line-height: 1.55;
+}
+
+.access-operation-actions {
+    align-items: center;
+    padding: 0.55rem 1rem;
+    border-block-start: 1px solid var(--line);
+    border-end-start-radius: calc(var(--radius) - 1px);
+    border-end-end-radius: calc(var(--radius) - 1px);
+    background: var(--surface-subtle);
+}
+
+.access-operation-context {
+    min-width: 0;
+    padding-block-end: 0.75rem;
+    border-block-end: 1px solid var(--line);
+}
+
+.access-operation-context:last-child {
+    border-block-end: 0;
+}
+
+.access-section-heading {
+    margin: 0 0 0.55rem;
+    color: var(--ink);
+    font-size: 0.875rem;
+    font-weight: 650;
+}
+
+@media (min-width: 768px) {
+    .access-workspace {
+        --access-inset: 1.125rem;
+    }
+
+    .access-detail {
+        border-block-start: 1px solid var(--line);
+    }
+
+    .access-directory-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .access-directory-list > li:nth-child(odd) {
+        border-inline-end: 1px solid var(--line);
+    }
+
+    .access-current-values {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .access-traffic-values {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@media (min-width: 1280px) {
+    .access-workspace {
+        grid-template-columns: 18rem minmax(0, 1fr);
+    }
+
+    .access-directory {
+        border-inline-end: 1px solid var(--line);
+    }
+
+    .access-directory-header {
+        border-start-end-radius: 0;
+    }
+
+    .access-detail {
+        --access-inset: 1.25rem;
+        border-block-start: 0;
+    }
+
+    .access-directory-list {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .access-directory-list > li:nth-child(odd) {
+        border-inline-end: 0;
+    }
+
+    .access-account-facts {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
+    }
+
+    .access-stat-section {
+        padding-inline-end: 0.75rem;
+    }
+
+    .access-stat-section + .access-stat-section {
+        padding-inline: 0.875rem 0;
+        border-block-start: 0;
+        border-inline-start: 1px solid var(--line);
+    }
+
+    .access-account-facts .access-traffic-values {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .access-operation-facts {
+        grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 767px) {
+    .access-page[data-mobile-view='detail'] > .access-toolbar {
+        display: none;
+    }
+
+    .access-page[data-mobile-view='detail'] > .access-summary {
+        order: 1;
+    }
+
+    .access-toolbar-search {
+        flex: 1 1 100%;
+    }
+
+    .access-summary-values {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .access-summary-reading:nth-child(odd) {
+        border-inline-start: 0;
+    }
+
+    .access-summary-reading:nth-child(n + 3) {
+        border-block-start: 1px solid var(--line);
+    }
+
+    .access-summary-reading:not(:has(.access-summary-hint)) {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0.35rem;
+        padding-block: 0.45rem;
+    }
+
+    .access-inspector-header {
+        padding-block: 0.75rem 0.5rem;
+    }
+
+    .access-object-title {
+        font-size: 1.35rem;
+    }
+
+    .access-tabs {
+        gap: 0 clamp(0.5rem, 2.5vw, 0.875rem);
+    }
+
+    .access-tabs [data-slot='tabs-trigger'] {
+        font-size: 0.8125rem;
+    }
+
+    .access-operation-facts > :first-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .access-directory-entry {
+        transition: none;
+    }
+}

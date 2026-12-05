@@ -1,8 +1,8 @@
 /** @file Usage.cpp @brief 将账户持久请求调度到 SQLite owner 执行域。 */
 
 #include <Prism/Application/Storage/Sqlite/Detail/Usage.hpp>
-#include <Prism/Application/Storage/StorageRuntime.hpp>
-#include <Prism/Application/Storage/UsageLedger.hpp>
+#include <Prism/Application/Storage/StoreRun.hpp>
+#include <Prism/Application/Storage/UseLedger.hpp>
 
 #include <stdexcept>
 #include <utility>
@@ -10,7 +10,7 @@
 namespace Prism::Application::Storage
 {
 
-    SqliteUsagePersistence::SqliteUsagePersistence(std::shared_ptr<StorageRuntime> Owner)
+    Usage::Usage(std::shared_ptr<StoreRun> Owner)
         : Owner_(std::move(Owner))
     {
         if (!Owner_)
@@ -19,54 +19,45 @@ namespace Prism::Application::Storage
         }
     }
 
-    auto SqliteUsagePersistence::ResolveCycle(Account::UsageCycleRequest Request)
+    auto Usage::ResolveCycle(Account::UsageCycleRequest Request)
         -> boost::asio::awaitable<std::expected<Account::UsageCycle, Fault::Failure>>
     {
         const auto Owner = Owner_;
-        co_return co_await Owner->Domain()->Execute([Owner, Request = std::move(Request)]
-        {
-            return UsageLedger(Owner->Ledger()).ResolveCycle(Request);
-        });
+        co_return co_await Owner->Domain()->Execute(
+            [Owner, Request = std::move(Request)]
+            { return UseLedger(Owner->Ledger()).ResolveCycle(Request); });
     }
 
-    auto SqliteUsagePersistence::Read(Account::UsageReadRequest Request)
+    auto Usage::Read(Account::UsageReadRequest Request)
         -> boost::asio::awaitable<std::expected<Account::UsageSnapshot, Fault::Failure>>
     {
         const auto Owner = Owner_;
         co_return co_await Owner->Domain()->Execute([Owner, Request = std::move(Request)]
-        {
-            return UsageLedger(Owner->Ledger()).Read(Request);
-        });
+                                                    { return UseLedger(Owner->Ledger()).Read(Request); });
     }
 
-    auto SqliteUsagePersistence::Reserve(Account::UsageReservationRequest Request)
+    auto Usage::Reserve(Account::UsageReservationRequest Request)
         -> boost::asio::awaitable<std::expected<Account::UsageReservation, Fault::Failure>>
     {
         const auto Owner = Owner_;
-        co_return co_await Owner->Domain()->Execute([Owner, Request = std::move(Request)]
-        {
-            return UsageLedger(Owner->Ledger()).Reserve(Request);
-        });
+        co_return co_await Owner->Domain()->Execute(
+            [Owner, Request = std::move(Request)] { return UseLedger(Owner->Ledger()).Reserve(Request); });
     }
 
-    auto SqliteUsagePersistence::Settle(Account::UsageSettlementRequest Request)
+    auto Usage::Settle(Account::UsageSettlementRequest Request)
         -> boost::asio::awaitable<std::expected<Account::UsageSnapshot, Fault::Failure>>
     {
         const auto Owner = Owner_;
         co_return co_await Owner->Domain()->Execute([Owner, Request = std::move(Request)]
-        {
-            return UsageLedger(Owner->Ledger()).Settle(Request);
-        });
+                                                    { return UseLedger(Owner->Ledger()).Settle(Request); });
     }
 
-    auto SqliteUsagePersistence::Adjust(Account::UsageAdjustmentRequest Request)
+    auto Usage::Adjust(Account::UsageAdjustmentRequest Request)
         -> boost::asio::awaitable<std::expected<Account::UsageSnapshot, Fault::Failure>>
     {
         const auto Owner = Owner_;
         co_return co_await Owner->Domain()->Execute([Owner, Request = std::move(Request)]
-        {
-            return UsageLedger(Owner->Ledger()).Adjust(Request);
-        });
+                                                    { return UseLedger(Owner->Ledger()).Adjust(Request); });
     }
 
 } // namespace Prism::Application::Storage

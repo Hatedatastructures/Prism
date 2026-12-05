@@ -10,8 +10,7 @@ namespace Prism::Network::Dns::Detail
     {
         if (Wire.size() > MaxFrameBytes)
         {
-            return std::unexpected(
-                boost::system::errc::make_error_code(boost::system::errc::message_size));
+            return std::unexpected(boost::system::errc::make_error_code(boost::system::errc::message_size));
         }
         std::vector<std::uint8_t> Frame;
         Frame.reserve(Wire.size() + 2);

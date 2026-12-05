@@ -9,12 +9,11 @@
 
 namespace Prism::Network::Dns
 {
-    Cache::Cache(const CacheOptions Options)
-        : Options_(Options), Unlimited_(Options.MaxEntries == 0)
+    Cache::Cache(const CacheOptions Options) : Options_(Options), Unlimited_(Options.MaxEntries == 0)
     {
     }
 
-    auto Cache::Get(const std::string &Domain, const std::uint16_t QTypeValue)
+    auto Cache::Get(const std::string& Domain, const std::uint16_t QTypeValue)
         -> std::optional<IpList>
     {
         const auto Key = KeyView(Domain, QTypeValue);
@@ -23,7 +22,7 @@ namespace Prism::Network::Dns
         {
             return std::nullopt;
         }
-        Entry &EntryValue = Slots_[It->second];
+        Entry& EntryValue = Slots_[It->second];
         if (std::chrono::steady_clock::now() >= EntryValue.Expire)
         {
             if (Options_.Policy == StalePolicy::Discard)
@@ -46,7 +45,8 @@ namespace Prism::Network::Dns
         return EntryValue.Ips;
     }
 
-    auto Cache::Put(const PutInput &Input) -> void
+    auto Cache::Put(const PutInput& Input)
+        -> void
     {
         auto Ttl = Input.Ttl;
         if (Options_.TtlMax > std::chrono::seconds{0})
@@ -61,7 +61,8 @@ namespace Prism::Network::Dns
         Store(Input, Ttl);
     }
 
-    auto Cache::PutNegative(const std::string &Domain, const std::uint16_t QTypeValue) -> void
+    auto Cache::PutNegative(const std::string& Domain, const std::uint16_t QTypeValue)
+        -> void
     {
         PutInput Input;
         Input.Domain = Domain;
@@ -71,13 +72,14 @@ namespace Prism::Network::Dns
         Store(Input, Options_.NegativeTtl);
     }
 
-    auto Cache::EvictExpired() -> std::size_t
+    auto Cache::EvictExpired()
+        -> std::size_t
     {
         const auto Now = std::chrono::steady_clock::now();
         std::size_t Evicted = 0;
         for (auto It = Index_.begin(); It != Index_.end();)
         {
-            const Entry &EntryValue = Slots_[It->second];
+            const Entry& EntryValue = Slots_[It->second];
             if (Now >= EntryValue.Expire)
             {
                 It = Drop(It);
@@ -95,12 +97,14 @@ namespace Prism::Network::Dns
         return Evicted;
     }
 
-    auto Cache::Size() const -> std::size_t
+    auto Cache::Size() const
+        -> std::size_t
     {
         return Index_.size();
     }
 
-    auto Cache::Clear() -> void
+    auto Cache::Clear()
+        -> void
     {
         Index{}.swap(Index_);
         Oldest_ = NoSlot;
@@ -111,18 +115,18 @@ namespace Prism::Network::Dns
         LiveCount_ = 0;
     }
 
-    auto Cache::MakeKey(const std::string &Domain, const std::uint16_t QTypeValue)
+    auto Cache::MakeKey(const std::string& Domain, const std::uint16_t QTypeValue)
         -> std::string
     {
         return Domain + ':' + std::to_string(QTypeValue);
     }
 
-    auto Cache::KeyView(const std::string &Domain, const std::uint16_t QTypeValue)
+    auto Cache::KeyView(const std::string& Domain, const std::uint16_t QTypeValue)
         -> std::string_view
     {
         if (Domain.size() + 6 <= KeyBuf_.size())
         {
-            auto *Cursor = KeyBuf_.data();
+            auto* Cursor = KeyBuf_.data();
             std::memcpy(Cursor, Domain.data(), Domain.size());
             Cursor += Domain.size();
             *Cursor++ = ':';
@@ -133,9 +137,10 @@ namespace Prism::Network::Dns
         return HeapKey_;
     }
 
-    auto Cache::Unlink(const std::size_t Slot) noexcept -> void
+    auto Cache::Unlink(const std::size_t Slot) noexcept
+        -> void
     {
-        auto &EntryValue = Slots_[Slot];
+        auto& EntryValue = Slots_[Slot];
         if (!EntryValue.Linked)
         {
             return;
@@ -161,10 +166,11 @@ namespace Prism::Network::Dns
         EntryValue.Linked = false;
     }
 
-    auto Cache::Promote(const std::size_t Slot) noexcept -> void
+    auto Cache::Promote(const std::size_t Slot) noexcept
+        -> void
     {
         Unlink(Slot);
-        auto &EntryValue = Slots_[Slot];
+        auto& EntryValue = Slots_[Slot];
         EntryValue.Previous = Newest_;
         EntryValue.Next = NoSlot;
         EntryValue.Linked = true;
@@ -179,7 +185,8 @@ namespace Prism::Network::Dns
         Newest_ = Slot;
     }
 
-    auto Cache::EvictOldest() -> void
+    auto Cache::EvictOldest()
+        -> void
     {
         if (Oldest_ == NoSlot)
         {
@@ -192,7 +199,8 @@ namespace Prism::Network::Dns
         }
     }
 
-    auto Cache::Drop(const Index::iterator EntryValue) -> Index::iterator
+    auto Cache::Drop(const Index::iterator EntryValue)
+        -> Index::iterator
     {
         const auto Slot = EntryValue->second;
         Unlink(Slot);
@@ -204,7 +212,8 @@ namespace Prism::Network::Dns
         return Next;
     }
 
-    auto Cache::Store(const PutInput &Input, const std::chrono::seconds Ttl) -> void
+    auto Cache::Store(const PutInput& Input, const std::chrono::seconds Ttl)
+        -> void
     {
         const auto Key = MakeKey(Input.Domain, Input.QType);
         const auto Now = std::chrono::steady_clock::now();

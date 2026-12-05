@@ -15,7 +15,7 @@ function(AddPrismGoTool TargetName OutputName SourceDirectory BuildByDefault)
         OUTPUT "${_Output}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${_PRISM_GO_BINARY_DIR}"
         COMMAND "${PRISM_GO_EXECUTABLE}" build -o "${_Output}" "./${SourceDirectory}"
-        DEPENDS "${_Source}" "${_PRISM_GO_SOURCE_DIR}/go.mod" "${_PRISM_GO_SOURCE_DIR}/go.sum"
+        DEPENDS "${_Source}" "${_PRISM_GO_SOURCE_DIR}/go.mod" "${_PRISM_GO_SOURCE_DIR}/go.sum" ${ARGN}
         WORKING_DIRECTORY "${_PRISM_GO_SOURCE_DIR}"
         VERBATIM)
     if(BuildByDefault)
@@ -46,7 +46,8 @@ foreach(_Index RANGE 0 ${_GoCmpLast})
 endforeach()
 
 # 外部客户端与服务端由 Scripts/Interop/RunMatrix.ps1 驱动。
-AddPrismGoTool(GoTestHysteria2 hysteria2 hysteria2 ${PRISM_ENABLE_INTEROP})
+AddPrismGoTool(GoTestHysteria2 hysteria2 hysteria2 ${PRISM_ENABLE_INTEROP}
+    "${_PRISM_GO_SOURCE_DIR}/hysteria2/reload.go")
 AddPrismGoTool(GoTestTuic tuic tuic ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestShadowtls shadowtls shadowtls ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestHysteria2Server hysteria2_server hysteria2_server ${PRISM_ENABLE_INTEROP})
@@ -62,7 +63,8 @@ AddPrismGoTool(GoTestWebsocket websocket websocket ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestAnytls anytls anytls ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestGun gun gun ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestGunGrpc gun_grpc gun_grpc ${PRISM_ENABLE_INTEROP})
-AddPrismGoTool(GoTestXhttp xhttp xhttp ${PRISM_ENABLE_INTEROP})
+AddPrismGoTool(GoTestXhttp xhttp xhttp ${PRISM_ENABLE_INTEROP}
+    "${_PRISM_GO_SOURCE_DIR}/xhttp/HalfClose.go")
 AddPrismGoTool(GoTestTrusttunnel trusttunnel trusttunnel ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestSs2022Client ss2022_client Interop/Ss2022Client ${PRISM_ENABLE_INTEROP})
 AddPrismGoTool(GoTestSs2022Server ss2022_server Interop/Ss2022Server ${PRISM_ENABLE_INTEROP})

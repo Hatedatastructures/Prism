@@ -1,8 +1,7 @@
 /**
  * @file X25519.hpp
  * @brief X25519 值结果与密钥对生成。
- * @details 输入同步借用，成功 expected 拥有输出密钥；调用者负责最终秘密擦除。
- *          原语无取消、半关闭、连接关闭或 executor 行为。
+ * @details 输入借用至同步调用返回。
  */
 #pragma once
 
@@ -28,37 +27,47 @@ namespace Prism::Crypto
     /** @brief 调用者拥有的 X25519 私钥与公钥，最终秘密擦除由调用者负责。 */
     struct X25519Keypair final
     {
-        std::array<std::uint8_t, X25519Klen> PrivateKey{}; ///< 私钥标量。
-        std::array<std::uint8_t, X25519Klen> PublicKey{}; ///< 对应公钥。
+        /** @brief 私钥标量。 */
+        std::array<std::uint8_t, X25519Klen> PrivateKey{};
+        /** @brief 对应公钥。 */
+        std::array<std::uint8_t, X25519Klen> PublicKey{};
     };
 
-    /** @brief 调用者拥有的 Ed25519 完整私钥与公钥。 */
+    /** @brief 调用者拥有的 Ed25519 完整私钥与公钥，私钥擦除由调用者负责。 */
     struct Ed25519Keypair final
     {
-        std::array<std::uint8_t, Ed25519Plen> PrivateKey{}; ///< 种子与公钥。
-        std::array<std::uint8_t, Ed25519Klen> PublicKey{}; ///< 公钥。
+        /** @brief 包含种子与公钥的完整私钥。 */
+        std::array<std::uint8_t, Ed25519Plen> PrivateKey{};
+        /** @brief 对应公钥。 */
+        std::array<std::uint8_t, Ed25519Klen> PublicKey{};
     };
 
     /**
-     * @brief 从同步借用的 32 字节私钥推导公钥；成功结果拥有输出。
-     * @return 非法输入长度返回 InvalidArgument，不返回全零哨兵。
+     * @brief 从私钥推导 X25519 公钥。
+     * @param PrivateKey 调用期间借用的 32 字节私钥。
+     * @return 成功返回公钥；输入长度无效时返回 InvalidArgument。
      * @note 原生 public_from_private 对合法长度不提供失败返回值。
      */
     [[nodiscard]] auto DerivePubkey(std::span<const std::uint8_t> PrivateKey)
         -> std::expected<std::array<std::uint8_t, X25519Klen>, Fault::Failure>;
 
     /**
-     * @brief 使用统一 CSPRNG 生成密钥对；失败立即返回且局部私钥可靠擦除。
-     * @return 成功 expected 拥有密钥对；随机源和推导错误原样返回。
+     * @brief 使用随机源生成 X25519 密钥对。
+     * @return 成功返回密钥对；随机源或公钥推导失败时返回错误，调用者负责擦除返回的私钥。
+     * @details 临时私钥在返回时擦除。
      */
-    [[nodiscard]] auto GenerateKeypair() -> std::expected<X25519Keypair, Fault::Failure>;
+    [[nodiscard]] auto GenerateKeypair()
+        -> std::expected<X25519Keypair, Fault::Failure>;
 
     /**
-     * @brief 对同步借用的本方私钥与对端公钥执行 X25519；结果拥有共享秘密。
-     * @return 长度非法返回 InvalidArgument；低阶点或原生失败返回 Kexfail。
-     * @details 拒绝全零共享秘密并擦除局部副本，调用者无需用全零哨兵判断错误。
+     * @brief 使用本方私钥和对端公钥派生 X25519 共享秘密。
+     * @param PrivateKey 调用期间借用的 32 字节私钥。
+     * @param PeerPubkey 调用期间借用的 32 字节对端公钥。
+     * @return 成功返回非零共享秘密；长度无效返回 InvalidArgument，派生失败返回 Kexfail。
+     *         调用者负责擦除返回的秘密。
+     * @details 临时共享秘密在返回时擦除。
      */
     [[nodiscard]] auto X25519(std::span<const std::uint8_t> PrivateKey,
-        std::span<const std::uint8_t> PeerPubkey)
+                              std::span<const std::uint8_t> PeerPubkey)
         -> std::expected<std::array<std::uint8_t, X25519Slen>, Fault::Failure>;
-}
+} // namespace Prism::Crypto

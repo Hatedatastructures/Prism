@@ -1,45 +1,66 @@
 /**
  * @file AnswerTest.cpp
- * @brief DNS 应答热路径扫描器（AnswerScan）测试
- * @details 覆盖：手写 golden wire 字节（A/AAAA/压缩指针/三段 TTL）、
- *          NXDOMAIN 与 TC 标志上浮、非匹配类型与非法 rdata 跳过、
- *          截断/畸形输入拒绝（含压缩指针循环）、与 Message::Unpack 语义对齐
- * @note 全部离线字节操作，无网络
+ * @brief 测试 DNS 应答校验、地址关联和错误输入处理。
+ * @details 核对压缩指针、TTL 和解析结果。
+ * @note 全部使用离线字节输入。
  */
 
 #include <Prism/Net/Dns/Answer.hpp>
-#include <Prism/Net/Dns/Format.hpp>
+#include <Prism/Net/Dns/QueryKey.hpp>
 
 #include <boost/asio/ip/address.hpp>
 
+#include <array>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 namespace
 {
-    /** @brief 现有离线 scanner 用例共享的真实冷构造池，输入和断言保持原场景。 */
-    auto AnswerPool() -> Prism::Memory::BytePool&
-    {
-        static Prism::Memory::BytePool Pool({.BlockSize = 64 * 1024, .BlockCount = 2});
-        return Pool;
-    }
-
     namespace Net = boost::asio;
-    using Prism::Network::Dns::AnswerSet;
-    using Prism::Network::Dns::Message;
     using Prism::Network::Dns::QType;
-    using Prism::Network::Dns::ScanAnswers;
 
-    void PutU16(std::vector<std::uint8_t> &out, const std::uint16_t v)
+    /** @brief 持有当前问题和独立字节池的应答测试夹具。 */
+    class AnswerTest : public ::testing::Test
+    {
+    protected:
+        AnswerTest()
+            : Query_(MakeQuery()), Pool_({.BlockSize = 64 * 1024, .BlockCount = 2})
+        {
+        }
+
+        /**
+         * @brief 创建与黄金应答匹配的查询身份。
+         * @return 拥有域名和查询参数的身份。
+         */
+        [[nodiscard]] static auto MakeQuery()
+            -> Prism::Network::Dns::QueryKey
+        {
+            auto Domain = Prism::Network::DomainName::Parse("www.example.com");
+            if (!Domain)
+            {
+                throw std::logic_error("Invalid DNS test domain");
+            }
+            return {std::move(*Domain), {.Id = 0x1234, .Type = QType::A}};
+        }
+
+        /** @brief 当前 A 查询的拥有型身份。 */
+        Prism::Network::Dns::QueryKey Query_;
+        /** @brief 当前用例独占的字节池。 */
+        Prism::Memory::BytePool Pool_;
+    };
+
+    void PutU16(std::vector<std::uint8_t>& out, const std::uint16_t v)
     {
         out.push_back(static_cast<std::uint8_t>(v >> 8));
         out.push_back(static_cast<std::uint8_t>(v & 0xFF));
     }
 
-    void PutU32(std::vector<std::uint8_t> &out, const std::uint32_t v)
+    void PutU32(std::vector<std::uint8_t>& out, const std::uint32_t v)
     {
         out.push_back(static_cast<std::uint8_t>(v >> 24));
         out.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFF));
@@ -48,7 +69,7 @@ namespace
     }
 
     /// 追加 "www.example.com" 的标签编码（16 字节，末尾不含根零）
-    void PutQuestionName(std::vector<std::uint8_t> &out)
+    void PutQuestionName(std::vector<std::uint8_t>& out)
     {
         out.push_back(3);
         out.insert(out.end(), {'w', 'w', 'w'});
@@ -58,237 +79,336 @@ namespace
         out.insert(out.end(), {'c', 'o', 'm'});
     }
 
-    /// 构造 golden 应答：Id=0x1234，问题段 www.example.com/A，
-    /// Answer 段以压缩指针回指问题名，rdata 1.2.3.4，TTL=60
+    /**
+     * @brief 构造包含压缩名称和 A 记录的测试应答。
+     * @param Rcode 合并到标志字段的响应码。
+     * @param Truncated 是否设置截断标志。
+     * @param AnswerCount 要写入的应答记录数。
+     * @return 编码后的 DNS 报文字节。
+     */
     auto MakeGoldenAnswer(const std::uint8_t Rcode = 0, const bool Truncated = false,
-                          const std::uint16_t AnswerCount = 1) -> std::vector<std::uint8_t>
+                          const std::uint16_t AnswerCount = 1)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> out;
-        PutU16(out, 0x1234);                                    // id
+        PutU16(out, 0x1234); // id
         std::uint16_t Flags = 0x8180u | Rcode;
         if (Truncated)
         {
             Flags |= 0x0200u;
         }
-        PutU16(out, Flags);                                    // QR|RD|RA|TC|rcode
-        PutU16(out, 1);                                         // qdcount
-        PutU16(out, AnswerCount);                               // ancount
-        PutU16(out, 0);                                         // nscount
-        PutU16(out, 0);                                         // arcount
+        PutU16(out, Flags);       // QR|RD|RA|TC|rcode
+        PutU16(out, 1);           // qdcount
+        PutU16(out, AnswerCount); // ancount
+        PutU16(out, 0);           // nscount
+        PutU16(out, 0);           // arcount
         PutQuestionName(out);
-        out.push_back(0);                                       // 根零
-        PutU16(out, 1);                                         // qtype A
-        PutU16(out, 1);                                         // qclass IN
+        out.push_back(0); // 根零
+        PutU16(out, 1);   // qtype A
+        PutU16(out, 1);   // qclass IN
         for (std::uint16_t Index = 0; Index < AnswerCount; ++Index)
         {
-            PutU16(out, 0xC00Cu);                               // 压缩指针 → 问题名（偏移 12）
-            PutU16(out, 1);                                     // type A
-            PutU16(out, 1);                                     // class IN
-            PutU32(out, 60);                                    // ttl
-            PutU16(out, 4);                                     // rdlength
-            out.insert(out.end(), {1, 2, 3, 4});                // 1.2.3.4
+            PutU16(out, 0xC00Cu);                // 压缩指针 → 问题名（偏移 12）
+            PutU16(out, 1);                      // type A
+            PutU16(out, 1);                      // class IN
+            PutU32(out, 60);                     // ttl
+            PutU16(out, 4);                      // rdlength
+            out.insert(out.end(), {1, 2, 3, 4}); // 1.2.3.4
         }
         return out;
     }
 } // namespace
 
-TEST(DnsAnswer, TestGoldenWireNormalAnswer)
+TEST_F(AnswerTest, AcceptsGoldenResponse)
 {
     const auto Wire = MakeGoldenAnswer();
-    const auto Scan = ScanAnswers(Wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_EQ(Scan->Id, 0x1234u);
-    EXPECT_FALSE(Scan->Truncated);
-    EXPECT_EQ(Scan->Rcode, 0u);
-    ASSERT_EQ(Scan->Ips.Size(), 1u);
-    EXPECT_EQ(Scan->Ips[0], Net::ip::make_address_v4("1.2.3.4"));
-    EXPECT_EQ(Scan->MinTtl, 60u);
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_});
+    ASSERT_TRUE(Result);
+    EXPECT_EQ(Result->Id, 0x1234U);
+    ASSERT_EQ(Result->Ips.Size(), 1U);
+    EXPECT_EQ(Result->Ips[0], Net::ip::make_address_v4("1.2.3.4"));
+    EXPECT_TRUE(Result->HasTtl);
+    EXPECT_EQ(Result->MinTtl, 60U);
 }
 
-TEST(DnsAnswer, TestGoldenWireNxDomain)
+TEST_F(AnswerTest, AcceptsMultipleCompressedAnswers)
 {
-    const auto Wire = MakeGoldenAnswer(3, false, 0);
-    const auto Scan = ScanAnswers(Wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_EQ(Scan->Rcode, 3u);
-    EXPECT_TRUE(Scan->Ips.Empty());
+    auto Wire = MakeGoldenAnswer(0, false, 2);
+    Wire.back() = 5;
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_});
+    ASSERT_TRUE(Result);
+    ASSERT_EQ(Result->Ips.Size(), 2U);
+    EXPECT_EQ(Result->Ips[0], Net::ip::make_address_v4("1.2.3.4"));
+    EXPECT_EQ(Result->Ips[1], Net::ip::make_address_v4("1.2.3.5"));
 }
 
-TEST(DnsAnswer, TestTruncatedFlagRaised)
+TEST_F(AnswerTest, RejectsEveryTruncatedGoldenResponse)
 {
-    const auto Wire = MakeGoldenAnswer(0, true, 0);
-    const auto Scan = ScanAnswers(Wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_TRUE(Scan->Truncated);
-}
-
-TEST(DnsAnswer, TestQtypeFilterCollectsMatchingOnly)
-{
-    // Answer 段两条记录：CNAME（压缩指针名 + target "a.example.com"）+ A
-    std::vector<std::uint8_t> wire = MakeGoldenAnswer();
-    // 追加一条 CNAME 记录（rdata 指针指向自身 question 名，len 2）
-    PutU16(wire, 0xC00Cu);
-    PutU16(wire, 5);  // type CNAME
-    PutU16(wire, 1);
-    PutU32(wire, 30);
-    PutU16(wire, 2);
-    PutU16(wire, 0xC00Cu);
-    // 修正 ancount: 1 → 2
-    wire[7] = 2;
-
-    const auto ScanA = ScanAnswers(wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(ScanA.has_value());
-    ASSERT_EQ(ScanA->Ips.Size(), 1u); // 仅 A 记录
-    EXPECT_EQ(ScanA->MinTtl, 30u);    // CNAME 的 TTL=30 参与最小值
-
-    // qtype=CNAME：A 不收集（Scan 仅按传入 qtype 收集）
-    const auto ScanCname = ScanAnswers(wire, {QType::Cname, AnswerPool()});
-    ASSERT_TRUE(ScanCname.has_value());
-    EXPECT_TRUE(ScanCname->Ips.Empty());
-}
-
-TEST(DnsAnswer, TestMinTtlSpansAllSections)
-{
-    // Answer TTL=120、Authority TTL=30（NS, rdlen 0）、Additional TTL=300（A, rdlen 0）
-    // → 三段最小 30
-    auto wire = MakeGoldenAnswer();
-    wire[39] = 0;
-    wire[40] = 0;
-    wire[41] = 0;
-    wire[42] = 120; // answer 记录的 TTL 60 → 120
-
-    auto AppendRecord = [&](std::uint16_t type, std::uint32_t ttl) {
-        PutU16(wire, 0xC00Cu);
-        PutU16(wire, type);
-        PutU16(wire, 1);
-        PutU32(wire, ttl);
-        PutU16(wire, 0); // rdlength 0
-    };
-    AppendRecord(2, 30);  // NS in authority
-    AppendRecord(1, 300); // A in additional（rdlength 0 → 不收集地址）
-    wire[8] = 0;
-    wire[9] = 1;  // nscount=1
-    wire[10] = 0;
-    wire[11] = 1; // arcount=1
-
-    const auto Scan = ScanAnswers(wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_EQ(Scan->MinTtl, 30u);
-}
-
-TEST(DnsAnswer, TestWrongRdataLengthSkipped)
-{
-    // A 记录 rdlength=3（≠4）→ 与 ExtractIps 语义一致：跳过不收集
-    auto wire = MakeGoldenAnswer();
-    wire[43] = 0;
-    wire[44] = 3; // rdlength 4 → 3（多出的尾字节被忽略）
-    const auto Scan = ScanAnswers(wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_TRUE(Scan->Ips.Empty());
-}
-
-TEST(DnsAnswer, TestTruncatedInputRejected)
-{
-    // <12 字节
-    const std::vector<std::uint8_t> tiny{1, 2, 3};
-    EXPECT_FALSE(ScanAnswers(tiny, {QType::A, AnswerPool()}).has_value());
-    // 头部声明 1 个问题但无数据
-    const std::vector<std::uint8_t> headerOnly = {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
-    EXPECT_FALSE(ScanAnswers(headerOnly, {QType::A, AnswerPool()}).has_value());
-    // 记录声明 rdlength 超出报文
-    auto wire = MakeGoldenAnswer();
-    wire[43] = 0xFF;
-    wire[44] = 0xFF;
-    EXPECT_FALSE(ScanAnswers(wire, {QType::A, AnswerPool()}).has_value());
-}
-
-TEST(DnsAnswer, TestCompressionPointerLoopGuard)
-{
-    // 问题段名字自指（0xC00C 指向自身）→ 指针循环必须拒绝
-    std::vector<std::uint8_t> wire;
-    PutU16(wire, 0x1234);
-    PutU16(wire, 0x8180);
-    PutU16(wire, 1);
-    PutU16(wire, 0);
-    PutU16(wire, 0);
-    PutU16(wire, 0);
-    PutU16(wire, 0xC00C); // 指向自身偏移 12
-    PutU16(wire, 1);
-    PutU16(wire, 1);
-    EXPECT_FALSE(ScanAnswers(wire, {QType::A, AnswerPool()}).has_value());
-}
-
-TEST(DnsAnswer, TestAaaaGoldenWire)
-{
-    // AAAA 记录：rdata 16 字节 2001:db8::1
-    std::vector<std::uint8_t> wire;
-    PutU16(wire, 0x0102);
-    PutU16(wire, 0x8180);
-    PutU16(wire, 0); // qdcount 0
-    PutU16(wire, 1);
-    PutU16(wire, 0);
-    PutU16(wire, 0);
-    wire.push_back(0);       // 根名
-    PutU16(wire, 28);        // type AAAA
-    PutU16(wire, 1);
-    PutU32(wire, 3600);
-    PutU16(wire, 16);
-    // 2001:db8::1 的 16 字节 rdata
-    for (const auto b : {0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
-                         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01})
+    const auto Wire = MakeGoldenAnswer();
+    for (std::size_t Length = 0; Length < Wire.size(); ++Length)
     {
-        wire.push_back(static_cast<std::uint8_t>(b));
+        SCOPED_TRACE(Length);
+        const auto Result = Prism::Network::Dns::CheckAnswers(
+            std::span<const std::uint8_t>(Wire).first(Length), {Query_, Pool_});
+        ASSERT_FALSE(Result);
+        EXPECT_EQ(Result.error().Code, Prism::Fault::Code::ProtocolError);
     }
-
-    const auto Scan = ScanAnswers(wire, {QType::Aaaa, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    ASSERT_EQ(Scan->Ips.Size(), 1u);
-    EXPECT_EQ(Scan->Ips[0], Net::ip::make_address_v6("2001:db8::1"));
-    EXPECT_EQ(Scan->MinTtl, 3600u);
 }
 
-TEST(DnsAnswer, TestOptRecordExcludedFromMinTtl)
+TEST_F(AnswerTest, RejectsWrongQuestionIdentity)
 {
-    // Additional 段 OPT（type 41）：TTL 字段实为扩展标志位（RFC 6891），
-    // 不得污染最小 TTL；IP 收集不受影响
-    std::vector<std::uint8_t> wire = MakeGoldenAnswer();
-    PutU16(wire, 0);          // 根名
-    PutU16(wire, 41);         // type OPT
-    PutU16(wire, 4096);       // class = UDP payload size
-    PutU32(wire, 0x00008000); // 扩展标志（DO 位）
-    PutU16(wire, 0);          // rdlength
-    wire[10] = 0;
-    wire[11] = 1;             // arcount=1
+    auto Domain = Prism::Network::DomainName::Parse("other.example.com");
+    ASSERT_TRUE(Domain);
+    const Prism::Network::Dns::QueryKey WrongName(
+        std::move(*Domain), {.Id = 0x1234, .Type = QType::A});
+    const auto Wire = MakeGoldenAnswer();
+    const auto WrongNameResult = Prism::Network::Dns::CheckAnswers(Wire, {WrongName, Pool_});
+    ASSERT_FALSE(WrongNameResult);
+    EXPECT_EQ(WrongNameResult.error().Code, Prism::Fault::Code::ProtocolError);
 
-    const auto Scan = ScanAnswers(wire, {QType::A, AnswerPool()});
-    ASSERT_TRUE(Scan.has_value());
-    EXPECT_EQ(Scan->MinTtl, 60u); // 不被 OPT 的标志位拉成 0/32768
-    ASSERT_EQ(Scan->Ips.Size(), 1u);
+    auto CorrectDomain = Prism::Network::DomainName::Parse("www.example.com");
+    ASSERT_TRUE(CorrectDomain);
+    const Prism::Network::Dns::QueryKey WrongType(
+        std::move(*CorrectDomain), {.Id = 0x1234, .Type = QType::Aaaa});
+    const auto WrongTypeResult = Prism::Network::Dns::CheckAnswers(Wire, {WrongType, Pool_});
+    ASSERT_FALSE(WrongTypeResult);
+    EXPECT_EQ(WrongTypeResult.error().Code, Prism::Fault::Code::ProtocolError);
 }
 
-TEST(DnsAnswer, TestAgreesWithMessageUnpack)
+TEST_F(AnswerTest, RejectsMalformedAndUnrelatedResponses)
 {
-    // 与完整物化路径语义对齐：同一应答，ScanAnswers 与 Unpack+ExtractIps 一致
-    Message m = Message::MakeQuery(*Prism::Network::DomainName::Parse("www.example.com"), QType::A);
-    m.Id = 0x1234;
-    m.Rd = true;
-    m.Qr = true;
-    m.Ra = true;
-    Prism::Network::Dns::Record a;
-    a.Name = "www.example.com";
-    a.Type = QType::A;
-    a.Ttl = 42;
-    a.Rdata = {9, 8, 7, 6};
-    m.Answers.push_back(a);
-    const auto Wire = m.Pack();
 
-    const auto Scan = ScanAnswers(Wire, {QType::A, AnswerPool()});
-    const auto Unpacked = Message::Unpack(Wire);
-    ASSERT_TRUE(Scan.has_value());
-    ASSERT_TRUE(Unpacked.has_value());
-    EXPECT_EQ(Scan->Id, Unpacked->Id);
-    EXPECT_EQ(Scan->MinTtl, *Prism::Network::Dns::RecordTtl(*Unpacked));
-    const auto Ips = Prism::Network::Dns::ExtractIps(*Unpacked);
-    ASSERT_EQ(Scan->Ips.Size(), Ips.size());
-    EXPECT_EQ(Scan->Ips[0], Ips[0]);
+    auto WrongId = MakeGoldenAnswer();
+    WrongId[1] ^= 1U;
+    auto NoQuestion = MakeGoldenAnswer();
+    NoQuestion[5] = 0;
+    auto TrailingByte = MakeGoldenAnswer();
+    TrailingByte.push_back(0);
+    auto InvalidAddressLength = MakeGoldenAnswer();
+    InvalidAddressLength[44] = 3;
+    InvalidAddressLength.pop_back();
+    auto SelfAlias = MakeGoldenAnswer();
+    PutU16(SelfAlias, 0xC00CU);
+    PutU16(SelfAlias, 5);
+    PutU16(SelfAlias, 1);
+    PutU32(SelfAlias, 30);
+    PutU16(SelfAlias, 2);
+    PutU16(SelfAlias, 0xC00CU);
+    SelfAlias[7] = 2;
+
+    auto MalformedOpt = MakeGoldenAnswer();
+    PutU16(MalformedOpt, 0);
+    PutU16(MalformedOpt, 41);
+    PutU16(MalformedOpt, 4096);
+    PutU32(MalformedOpt, 0x00008000U);
+    PutU16(MalformedOpt, 0);
+    MalformedOpt[11] = 1;
+
+    const std::array Cases{WrongId, NoQuestion, TrailingByte, InvalidAddressLength, SelfAlias, MalformedOpt};
+    for (std::size_t Index = 0; Index < Cases.size(); ++Index)
+    {
+        SCOPED_TRACE(Index);
+        const auto Result = Prism::Network::Dns::CheckAnswers(Cases[Index], {Query_, Pool_});
+        ASSERT_FALSE(Result);
+        EXPECT_EQ(Result.error().Code, Prism::Fault::Code::ProtocolError);
+    }
+}
+
+TEST_F(AnswerTest, ReportsNegativeAndTruncatedResponses)
+{
+    const auto NegativeWire = MakeGoldenAnswer(3, false, 0);
+    const auto Negative = Prism::Network::Dns::CheckAnswers(NegativeWire, {Query_, Pool_});
+    ASSERT_TRUE(Negative);
+    EXPECT_EQ(Negative->Rcode, 3U);
+    EXPECT_TRUE(Negative->Ips.Empty());
+
+    const auto TruncatedWire = MakeGoldenAnswer(0, true, 0);
+    const auto Truncated = Prism::Network::Dns::CheckAnswers(TruncatedWire, {Query_, Pool_});
+    ASSERT_TRUE(Truncated);
+    EXPECT_TRUE(Truncated->Truncated);
+}
+
+TEST_F(AnswerTest, AcceptsAaaaAnswer)
+{
+    auto Domain = Prism::Network::DomainName::Parse("www.example.com");
+    ASSERT_TRUE(Domain);
+    const Prism::Network::Dns::QueryKey Query(
+        std::move(*Domain), {.Id = 0x1234, .Type = QType::Aaaa});
+    std::vector<std::uint8_t> Wire;
+    PutU16(Wire, 0x1234);
+    PutU16(Wire, 0x8180);
+    PutU16(Wire, 1);
+    PutU16(Wire, 1);
+    PutU16(Wire, 0);
+    PutU16(Wire, 0);
+    PutQuestionName(Wire);
+    Wire.push_back(0);
+    PutU16(Wire, 28);
+    PutU16(Wire, 1);
+    PutU16(Wire, 0xC00CU);
+    PutU16(Wire, 28);
+    PutU16(Wire, 1);
+    PutU32(Wire, 3600);
+    PutU16(Wire, 16);
+    Wire.insert(Wire.end(), {0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0,
+                             0, 0, 0, 0, 0, 0, 0, 1});
+
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query, Pool_});
+    ASSERT_TRUE(Result);
+    ASSERT_EQ(Result->Ips.Size(), 1U);
+    EXPECT_EQ(Result->Ips[0], Net::ip::make_address_v6("2001:db8::1"));
+    EXPECT_EQ(Result->MinTtl, 3600U);
+}
+
+TEST_F(AnswerTest, ResolvesCnameOwnerAndKeepsMinimumTtl)
+{
+    auto Wire = MakeGoldenAnswer(0, false, 0);
+    Wire[7] = 2;
+    PutU16(Wire, 0xC00CU);
+    PutU16(Wire, 5);
+    PutU16(Wire, 1);
+    PutU32(Wire, 30);
+    PutU16(Wire, 8);
+    const auto AliasOffset = Wire.size();
+    Wire.push_back(5);
+    Wire.insert(Wire.end(), {'a', 'l', 'i', 'a', 's'});
+    PutU16(Wire, 0xC010U);
+    PutU16(Wire, static_cast<std::uint16_t>(0xC000U | AliasOffset));
+    PutU16(Wire, 1);
+    PutU16(Wire, 1);
+    PutU32(Wire, 42);
+    PutU16(Wire, 4);
+    Wire.insert(Wire.end(), {9, 8, 7, 6});
+
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_});
+    ASSERT_TRUE(Result);
+    ASSERT_EQ(Result->Ips.Size(), 1U);
+    EXPECT_EQ(Result->Ips[0], Net::ip::make_address_v4("9.8.7.6"));
+    EXPECT_EQ(Result->MinTtl, 30U);
+}
+
+TEST_F(AnswerTest, ObservesAllSectionTtlButIgnoresAdditionalAddress)
+{
+    auto Wire = MakeGoldenAnswer();
+    Wire[42] = 120;
+    PutU16(Wire, 0xC00CU);
+    PutU16(Wire, 2);
+    PutU16(Wire, 1);
+    PutU32(Wire, 30);
+    PutU16(Wire, 2);
+    PutU16(Wire, 0xC010U);
+    PutU16(Wire, 0xC00CU);
+    PutU16(Wire, 1);
+    PutU16(Wire, 1);
+    PutU32(Wire, 300);
+    PutU16(Wire, 4);
+    Wire.insert(Wire.end(), {9, 8, 7, 6});
+    Wire[9] = 1;
+    Wire[11] = 1;
+
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_});
+    ASSERT_TRUE(Result);
+    EXPECT_EQ(Result->MinTtl, 30U);
+    ASSERT_EQ(Result->Ips.Size(), 1U);
+    EXPECT_EQ(Result->Ips[0], Net::ip::make_address_v4("1.2.3.4"));
+}
+
+TEST_F(AnswerTest, ExcludesOptFlagsFromTtl)
+{
+    auto Wire = MakeGoldenAnswer();
+    Wire.push_back(0);
+    PutU16(Wire, 41);
+    PutU16(Wire, 4096);
+    PutU32(Wire, 0x00008000U);
+    PutU16(Wire, 0);
+    Wire[11] = 1;
+
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_});
+    ASSERT_TRUE(Result);
+    EXPECT_EQ(Result->MinTtl, 60U);
+    ASSERT_EQ(Result->Ips.Size(), 1U);
+}
+
+TEST_F(AnswerTest, RejectsTruncationAndCompressionLoop)
+{
+    const std::vector<std::uint8_t> Short{1, 2, 3};
+    const std::vector<std::uint8_t> HeaderOnly{
+        0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0};
+    auto Overrun = MakeGoldenAnswer();
+    Overrun[43] = 0xFF;
+    Overrun[44] = 0xFF;
+    auto Loop = HeaderOnly;
+    PutU16(Loop, 0xC00CU);
+    PutU16(Loop, 1);
+    PutU16(Loop, 1);
+    const std::array Cases{Short, HeaderOnly, Overrun, Loop};
+    for (const auto& Wire : Cases)
+    {
+        EXPECT_FALSE(Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool_}));
+    }
+}
+
+TEST_F(AnswerTest, ReturnsAddressLeaseAfterResultRetires)
+{
+    Prism::Memory::BytePool Pool({.BlockSize = 64 * 1024, .BlockCount = 2});
+    const auto Before = Pool.Snapshot();
+    const auto Wire = MakeGoldenAnswer(0, false, 9);
+    {
+        const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool});
+        ASSERT_TRUE(Result);
+        ASSERT_EQ(Result->Ips.Size(), 9U);
+        EXPECT_GT(Pool.Snapshot().UsedBytes, Before.UsedBytes);
+    }
+    const auto After = Pool.Snapshot();
+    EXPECT_EQ(After.UsedBytes, Before.UsedBytes);
+    EXPECT_GT(After.AllocationCount, Before.AllocationCount);
+    EXPECT_EQ(After.AllocationCount - Before.AllocationCount,
+              After.ReleaseCount - Before.ReleaseCount);
+}
+
+TEST_F(AnswerTest, ReturnsAliasLeaseAfterMalformedRecord)
+{
+    Prism::Memory::BytePool Pool({.BlockSize = 64 * 1024, .BlockCount = 2});
+    const auto Before = Pool.Snapshot();
+    auto Wire = MakeGoldenAnswer(0, false, 0);
+    Wire[7] = 10;
+    for (std::size_t Index = 0; Index < 9; ++Index)
+    {
+        PutU16(Wire, 0xC00CU);
+        PutU16(Wire, 5);
+        PutU16(Wire, 1);
+        PutU32(Wire, 60);
+        PutU16(Wire, 2);
+        PutU16(Wire, 0xC010U);
+    }
+    PutU16(Wire, 0xC00CU);
+    PutU16(Wire, 1);
+    PutU16(Wire, 1);
+    PutU32(Wire, 60);
+    PutU16(Wire, 3);
+    Wire.insert(Wire.end(), {1, 2, 3});
+
+    const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool});
+    ASSERT_FALSE(Result);
+    EXPECT_EQ(Result.error().Code, Prism::Fault::Code::ProtocolError);
+    const auto After = Pool.Snapshot();
+    EXPECT_GT(After.AllocationCount, Before.AllocationCount);
+    EXPECT_EQ(After.UsedBytes, Before.UsedBytes);
+    EXPECT_EQ(After.AllocationCount - Before.AllocationCount,
+              After.ReleaseCount - Before.ReleaseCount);
+}
+
+TEST_F(AnswerTest, ReportsPoolExhaustionWithoutLeaking)
+{
+    Prism::Memory::BytePool Pool({.BlockSize = 64 * 1024, .BlockCount = 1});
+    const auto Wire = MakeGoldenAnswer(0, false, 9);
+    {
+        auto Held = Pool.TryAcquire(0);
+        ASSERT_TRUE(Held);
+        const auto Result = Prism::Network::Dns::CheckAnswers(Wire, {Query_, Pool});
+        ASSERT_FALSE(Result);
+        EXPECT_EQ(Result.error().Code, Prism::Fault::Code::ResourceUnavailable);
+        EXPECT_EQ(Pool.Snapshot().UsedBytes, Pool.BlockSize());
+    }
+    EXPECT_EQ(Pool.Snapshot().UsedBytes, 0U);
 }

@@ -1,9 +1,6 @@
 /**
  * @file WriteLoop.hpp
- * @brief 多路复用会话的底层写入细节
- * @details 将会话帧的 uint8_t 视图适配到 Prism Transmission 的
- *          byte 视图，保留会话层统一的协议错误映射。每次部分写沿唯一
- *          typed 前门 Raw->WriteSome 启动，已完成字节先消费再判定终态。
+ * @brief 多路复用会话的底层帧写入。
  */
 
 #pragma once
@@ -13,7 +10,7 @@
 
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Mux::Detail
 {
@@ -21,20 +18,22 @@ namespace Prism::Mux::Detail
     /** @brief 一个帧写入的协议结果与原始传输终态。 */
     struct FrameWriteResult final
     {
+        /** @brief 会话使用的协议错误码。 */
         ProtocolEc ErrorCode{};
+        /** @brief 底层传输终态或本地构造的失败。 */
         Prism::Fault::Failure Terminal{};
     };
 
     /**
      * @brief 写入一个帧缓冲并保留底层终态。
-     * @param Raw 底层传输（借用；调用方保活到协程返回）
-     * @param Buffer 待写入帧（借用至协程返回）
-     * @return 原协议错误码与原始失败；成功时两项均成功
-     * @details 单次部分写消费 IoResult 的 Bytes 与 Failure；零字节或 over-report
-     *          按 BrokenPipe 报告，不复制缓冲区。
+     * @param Raw 按值持有的底层传输共享句柄。
+     * @param Buffer 待写入帧，须保持有效且不变至协程完成。
+     * @return 等待写入结束；返回协议错误与传输终态，成功时两项均成功。
+     * @details 失败优先；零字节或超报为 BrokenPipe。
      */
     [[nodiscard]] auto WriteFrame(
-        SharedTransmission Raw,
-        std::span<const std::uint8_t> Buffer) -> Net::awaitable<FrameWriteResult>;
+        SharedIoCarrier Raw,
+        std::span<const std::uint8_t> Buffer)
+        -> Net::awaitable<FrameWriteResult>;
 
 } // namespace Prism::Mux::Detail

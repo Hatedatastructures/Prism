@@ -1,6 +1,6 @@
 /** @file Admission.cpp @brief QUIC 包分类、预约与协议接纳实现。 */
 #include <Prism/Boundary/Quic/Connection/Detail/State.hpp>
-#include <Prism/Foundation/Identifier/SessionIdAllocator.hpp>
+#include <Prism/Foundation/Identifier/SessIdGen.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -17,7 +17,14 @@ namespace Prism::Boundary
     namespace
     {
 
-        [[nodiscard]] auto IsQuicInitialPacket(const std::span<const std::byte> Payload) noexcept -> bool
+        /**
+         * @brief 检查数据报首字节是否具有 QUIC Initial 标识位。
+         * @param Payload 同步借用的数据报字节。
+         * @return 首字节符合长头、固定比特和 Initial 类型时为 true，否则为 false。
+         * @note 此检查不证明数据报其余部分有效。
+         */
+        [[nodiscard]] auto IsQuicInitialPacket(const std::span<const std::byte> Payload) noexcept
+            -> bool
         {
             if (Payload.empty())
             {
@@ -29,14 +36,16 @@ namespace Prism::Boundary
 
     } // namespace
 
-    auto QuicConnectionRegistry::Handle(const BoundaryPacketView& Packet,
+    auto QuicReg::Handle(
+        const BoundaryPacketView& Packet,
         const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Ingress)
         -> QuicAdmissionDisposition
     {
         return State_->Handle(Packet, Ingress, *this);
     }
 
-    auto QuicConnectionRegistry::TryHandleKnown(const BoundaryPacketView& Packet) -> QuicAdmissionDisposition
+    auto QuicReg::TryHandleKnown(const BoundaryPacketView& Packet)
+        -> QuicAdmissionDisposition
     {
         if (Packet.Classification.Kind != DatagramKind::Quic)
         {
@@ -45,14 +54,19 @@ namespace Prism::Boundary
         return State_->Handle(Packet, {}, *this);
     }
 
-    auto QuicConnectionRegistry::State::Handle(const BoundaryPacketView& Packet,
+    auto QuicReg::State::Handle(
+        const BoundaryPacketView& Packet,
         const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Ingress,
-        QuicConnectionRegistry& Registry) -> QuicAdmissionDisposition
+        QuicReg& Registry)
+        -> QuicAdmissionDisposition
     {
         if (Closed_.load(std::memory_order_acquire) || Draining_.load(std::memory_order_acquire))
         {
             return QuicAdmissionDisposition::NotHandled;
         }
+
+        RetryRegistry_ = Registry.weak_from_this();
+        RetryPendingClose(false);
 
         if (Packet.Classification.ConnectionIdBytes.empty())
         {
@@ -64,7 +78,7 @@ namespace Prism::Boundary
             // Initial 不允许通过 peer fallback 进入既有 owner。
             if (IsQuicInitialPacket(Packet.Payload))
                 return QuicAdmissionDisposition::Rejected;
-            return DispatchAndPrune(It, Packet);
+            return DispatchAndPrune(It, Packet, false);
         }
 
         const auto It = Entries_.find(Packet.Classification.ConnectionIdBytes);
@@ -74,15 +88,17 @@ namespace Prism::Boundary
             {
                 return QuicAdmissionDisposition::NotHandled;
             }
-            return DispatchAndPrune(It, Packet);
+            return DispatchAndPrune(It, Packet, false);
         }
 
         return HandleUnknownConnection(Packet, Ingress, Registry);
     }
 
-    auto QuicConnectionRegistry::State::HandleUnknownConnection(const BoundaryPacketView& Packet,
+    auto QuicReg::State::HandleUnknownConnection(
+        const BoundaryPacketView& Packet,
         const std::shared_ptr<const Prism::Contract::QuicIngressBindingSnapshot>& Ingress,
-        QuicConnectionRegistry& Registry) -> QuicAdmissionDisposition
+        QuicReg& Registry)
+        -> QuicAdmissionDisposition
     {
         const auto IsInitial = IsQuicInitialPacket(Packet.Payload);
         const auto Existing = FindPeer(Packet.Peer);
@@ -96,7 +112,7 @@ namespace Prism::Boundary
             auto Lease = Owner->LeaseValue;
             if (!Lease->State().HandshakeReady)
             {
-                return DispatchAndPrune(Existing, Packet);
+                return DispatchAndPrune(Existing, Packet, false);
             }
 
             return QuicAdmissionDisposition::NotHandled;
@@ -126,7 +142,7 @@ namespace Prism::Boundary
         }
 
         const Cid ClientCid(Packet.Classification.ConnectionIdBytes.begin(),
-            Packet.Classification.ConnectionIdBytes.end());
+                            Packet.Classification.ConnectionIdBytes.end());
         const auto ServerCid = AllocateServerConnectionId(ClientCid);
         if (!ServerCid)
         {
@@ -150,9 +166,12 @@ namespace Prism::Boundary
         Prism::Contract::QuicServerConnectionId ServerBytes{};
         std::copy(ServerCid->begin(), ServerCid->end(), ServerBytes.begin());
         Prism::Contract::QuicAcceptRequest AcceptRequest{
-            std::vector<std::byte>(ClientCid.begin(), ClientCid.end()), Packet.Peer,
-            CloseObserver(Reservation, Registry.weak_from_this()), std::move(Metadata),
-            std::move(*GenerationUse), ServerBytes};
+            std::vector<std::byte>(ClientCid.begin(), ClientCid.end()),
+            Packet.Peer,
+            CloseObserver(Reservation, Registry.weak_from_this()),
+            std::move(Metadata),
+            std::move(*GenerationUse),
+            ServerBytes};
         auto Created = Ingress->Factory()->Create(std::move(AcceptRequest));
 
         if (!Created || !Created->Identity())
@@ -172,57 +191,80 @@ namespace Prism::Boundary
             return QuicAdmissionDisposition::Rejected;
         }
 
-        try
-        {
-            CloseOwner_.AddConnectionId(*Owner, *ServerCid);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return RejectAdmissionOwner(Owner);
-        }
+        const AdmissionPublication Publication{Owner, Lease, Reservation, ClientCid, *ServerCid, Packet.Peer};
+        if (PublishAdmissionAliases(Publication) != QuicAdmissionDisposition::Accepted)
+            return QuicAdmissionDisposition::Rejected;
 
-        const auto InsertedIt = InsertOwnerAliases(ClientCid, *ServerCid, Entry{Owner, Packet.Peer});
-        if (InsertedIt == Entries_.end())
+        const auto Migration = InstallPeerChange(Owner, Registry);
+        if (!Migration)
         {
-            return RejectAdmissionOwner(Owner);
-        }
-        if (!Reservation->RetainOwner())
-        {
-            EraseAliases(Lease->Identity());
-            CloseOwner_.Retire(Lease->Identity());
-            UpdatePhysicalRetirement();
+            CloseRejectedAdmissionOwner(Owner);
             return QuicAdmissionDisposition::Rejected;
         }
 
         Lease->Start();
         Notify(QuicConnectionRegistryStage::ServerStarted, true);
         const auto Client = Entries_.find(ClientCid);
-        const auto Disposition =
-            Client != Entries_.end() ? DispatchAndPrune(Client, Packet) : QuicAdmissionDisposition::Rejected;
-        if (Disposition != QuicAdmissionDisposition::Accepted)
+        if (Client == Entries_.end())
         {
             CloseRejectedAdmissionOwner(Owner);
+            return QuicAdmissionDisposition::Rejected;
         }
-
+        const auto Disposition = DispatchAndPrune(Client, Packet, true);
+        if (Disposition == QuicAdmissionDisposition::NotHandled)
+            CloseRejectedAdmissionOwner(Owner);
         return Disposition;
     }
 
-    auto QuicConnectionRegistry::State::RejectAdmissionOwner(
+    auto QuicReg::State::PublishAdmissionAliases(const AdmissionPublication& Input)
+        -> QuicAdmissionDisposition
+    {
+        try
+        {
+            CloseOwner_.AddConnectionId(*Input.Owner, Input.ServerCid);
+        }
+        catch (...)
+        {
+            return RejectAdmissionOwner(Input.Owner);
+        }
+
+        auto InsertedIt = Entries_.end();
+        try
+        {
+            InsertedIt = InsertOwnerAliases(Input.ClientCid, Input.ServerCid, Entry{Input.Owner, Input.Peer});
+        }
+        catch (...)
+        {
+            return RejectAdmissionOwner(Input.Owner);
+        }
+        if (InsertedIt == Entries_.end())
+        {
+            return RejectAdmissionOwner(Input.Owner);
+        }
+        if (!Input.Reservation->RetainOwner())
+        {
+            EraseAliases(Input.Lease->Identity());
+            CloseOwner_.Retire(Input.Lease->Identity());
+            UpdatePhysicalRetirement();
+            return QuicAdmissionDisposition::Rejected;
+        }
+        return QuicAdmissionDisposition::Accepted;
+    }
+
+    auto QuicReg::State::RejectAdmissionOwner(
         const std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner>& Owner) noexcept
         -> QuicAdmissionDisposition
     {
-        (void)CloseOwner_.RequestClose(*Owner);
+        (void)RequestOwnerClose(Owner);
         return QuicAdmissionDisposition::Rejected;
     }
 
-    auto QuicConnectionRegistry::State::CloseRejectedAdmissionOwner(
-        const std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner>& Owner) -> void
+    auto QuicReg::State::CloseRejectedAdmissionOwner(
+        const std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner>& Owner)
+        -> void
     {
-        if (!CloseOwner_.RequestClose(*Owner))
-        {
-            return;
-        }
         EraseAliases(Owner->LeaseValue->Identity());
+        (void)RequestOwnerClose(Owner);
         UpdatePhysicalRetirement();
     }
 } // namespace Prism::Boundary

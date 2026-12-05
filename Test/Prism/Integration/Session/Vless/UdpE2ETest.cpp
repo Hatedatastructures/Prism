@@ -1,15 +1,12 @@
 /**
  * @file UdpE2ETest.cpp
- * @brief VLESS UDP 命令纵向链路测试（阶段 4 遗留：复用 Dgram 编排）
- * @details 与 SOCKS5 UDP 共用 runtime `udp_service` 抽象：
- *          Client TCP 握手（cmd=udp）→ 流上 UDP 帧 → UdpTunnel
- *          解帧 → 真实 UDP socket 转发 → 上游 echo → 封帧写回流。
- *          覆盖：多包往返、空闲超时、流 EOF 终止。
+ * @brief VLESS UDP 接入和数据报中继测试。
+ * @details 覆盖往返、空闲和流 EOF 终止。
  */
 
 #include <gtest/gtest.h>
 #include <Prism/Contract/Services/Datagram.hpp>
-#include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
+#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -36,18 +33,17 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
 #include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Vless/Vless.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -57,15 +53,14 @@ namespace
     namespace Network = Prism::Network;
     namespace Vless = Prism::Vless;
     namespace Fault = Prism::Fault;
-    namespace Middleware = Prism::Middleware;
     using Prism::Error;
-    using Prism::SharedTransmission;
-    using Prism::Middleware::Context;
+    using Prism::SharedIoCarrier;
     using Tcp = Net::ip::tcp;
     using Udp = Net::ip::udp;
 
     using UdpEchoDone = Net::experimental::channel<void(boost::system::error_code, bool)>;
 
+    /** @brief 持有 UDP 回显套接字、完成信号及打开或运行错误。 */
     struct VlessUdpEchoOwner final
     {
         std::shared_ptr<Udp::socket> Socket;
@@ -74,7 +69,11 @@ namespace
         boost::system::error_code OpenError;
     };
 
-    /** @brief 驱动 VLESS UDP 回环上游并回显收到的数据报。 */
+    /**
+     * @brief 回显收到的 UDP 数据报，直至收发出错。
+     * @param Owner 借用的上游状态，须存活至协程结束。
+     * @return 等待上游协程结束。
+     */
     auto RunVlessUdpEchoServer(const VlessUdpEchoOwner &Owner)
         -> Net::awaitable<void>
     {
@@ -100,7 +99,11 @@ namespace
         }
     }
 
-    /** @brief 首包静默、随后送出空包双回复与合法回复，并注入伪造来源。 */
+    /**
+     * @brief 忽略首包，回显第二包两次和第三包一次，并注入伪造来源。
+     * @param Owner 借用的上游状态，须存活至协程结束。
+     * @return 等待三次接收处理结束；收发出错时提前结束。
+     */
     auto RunVlessUdpBurstServer(const VlessUdpEchoOwner &Owner)
         -> Net::awaitable<void>
     {
@@ -138,7 +141,8 @@ namespace
     }
 
     /** @brief 启动 VLESS UDP 回环上游并返回其关闭 owner。 */
-    auto StartVlessUdpEcho(Net::io_context &Io) -> VlessUdpEchoOwner
+    auto StartVlessUdpEcho(Net::io_context &Io)
+        -> VlessUdpEchoOwner
     {
         VlessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
@@ -163,7 +167,8 @@ namespace
     }
 
     /** @brief 启动不按请求一问一答的固定场景 UDP 上游。 */
-    auto StartVlessUdpBurstEcho(Net::io_context &Io) -> VlessUdpEchoOwner
+    auto StartVlessUdpBurstEcho(Net::io_context &Io)
+        -> VlessUdpEchoOwner
     {
         VlessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
@@ -185,7 +190,8 @@ namespace
     }
 
     /** @brief 关闭 VLESS UDP 回环上游并等待其协程结束。 */
-    auto StopVlessUdpEcho(VlessUdpEchoOwner &Owner) -> Net::awaitable<void>
+    auto StopVlessUdpEcho(VlessUdpEchoOwner &Owner)
+        -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
         Owner.Socket->close(ErrorCode);
@@ -196,10 +202,17 @@ namespace
         }
     }
 
-    /** @brief 等待 VLESS UDP echo 和 listener 的真实关闭完成。 */
+    /**
+     * @brief 等待 echo 协程及 listener 的 Shutdown 调用结束。
+     * @param Echo 借用的 echo 状态，须存活至等待结束。
+     * @param Listener 借用的 listener，须存活至等待结束。
+     * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
+     * @return 等待两项清理尝试；存在已记录异常时重新抛出。
+     */
     auto FinishVlessUdpFlow(
-        VlessUdpEchoOwner &Echo, Runtime::TcpListener &Listener,
-        std::exception_ptr &FirstFailure) -> Net::awaitable<void>
+        VlessUdpEchoOwner &Echo, Runtime::TcpListen &Listener,
+        std::exception_ptr &FirstFailure)
+        -> Net::awaitable<void>
     {
         try
         {
@@ -230,7 +243,8 @@ namespace
     }
 
     /** @brief 启动 VLESS UDP 测试 listener，并统一处理启动结果。 */
-    auto StartVlessUdpListener(Runtime::TcpListener &Listener) -> Net::awaitable<bool>
+    auto StartVlessUdpListener(Runtime::TcpListen &Listener)
+        -> Net::awaitable<bool>
     {
         const auto Result = co_await Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
@@ -240,13 +254,13 @@ namespace
 
     /**
      * @brief 通过 VLESS UDP listener 建立承载连接。
-     * @param Ioc 拨号 executor 所属的 io_context。
-     * @param Listener 同步借用其本地 endpoint；协程返回前不保存引用。
-     * @return 连接所有者或保留分类与原生原因的失败值；调用者拥有返回的 transmission。
+     * @param Ioc 借用的事件循环，须存活至拨号结束。
+     * @param Listener 借用的 listener，须存活至拨号结束。
+     * @return 等待拨号完成；成功交付共享连接，失败交付原始错误。
      */
     auto DialVlessUdpListener(
-        Net::io_context &Ioc, Runtime::TcpListener &Listener)
-        -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+        Net::io_context &Ioc, Runtime::TcpListen &Listener)
+        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -255,7 +269,7 @@ namespace
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedTransmission Connection =
+        SharedIoCarrier Connection =
             std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
@@ -263,7 +277,8 @@ namespace
     /** @brief 关闭 VLESS UDP client connection，并保存首个关闭异常。 */
     auto CloseVlessUdpConnection(
         Vless::SharedDgram &Proxy,
-        std::exception_ptr &FirstFailure) -> void
+        std::exception_ptr &FirstFailure)
+        -> void
     {
         try
         {
@@ -287,7 +302,8 @@ namespace
     using TrafficRecorder = Prism::Testing::TrafficRecorder;
 
     /** @brief 生成固定测试 UUID（Vless::UuidLen == 16）。 */
-    inline auto TestUuid() -> std::array<std::uint8_t, Vless::UuidLen>
+    inline auto TestUuid()
+        -> std::array<std::uint8_t, Vless::UuidLen>
     {
         return MakeUuid();
     }
@@ -296,7 +312,8 @@ namespace
     /** @brief 构造启用 UDP 数据面的 VLESS 服务端接入工厂。 */
     auto MakeAcceptVlessUdp(Prism::Contract::DatagramServices Datagrams,
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState,
-        Net::any_io_executor Executor) -> std::shared_ptr<Prism::Contract::StreamFactory>
+        Net::any_io_executor Executor)
+        -> std::shared_ptr<Prism::Contract::StrmFact>
     {
         Vless::ServerConfig Configuration;
         Configuration.uuid = TestUuid();
@@ -319,6 +336,7 @@ namespace
         return Services;
     }
 
+    /** @brief 创建使用测试回显端、空闲期限和流量观察的 UDP 会话。 */
     struct VlessUdpSessionFactory final
     {
         std::uint16_t EchoPort;
@@ -343,7 +361,11 @@ namespace
         }
     };
 
-    /** @brief 验证流承载 UDP 被服务端收口，而不是解析无长度的裸流。 */
+    /**
+     * @brief 观察流读取是否在看门狗到期前结束或出错。
+     * @param Proxy 借用的非空连接引用，须存活至等待结束。
+     * @return 读取先完成且字节数为零或有错误时返回 true，否则返回 false。
+     */
     auto WaitForStreamRejection(const Vless::SharedDgram &Proxy)
         -> Net::awaitable<bool>
     {
@@ -364,19 +386,21 @@ namespace
     }
 
 
+    /** @brief 组织 UDP 回显场景；自身和借用对象须保持至协程结束。 */
     struct VlessUdpEchoScenario final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessUdpEchoOwner &Echo;
         std::uint16_t EchoPort;
         const std::vector<std::uint8_t> &Payload;
         bool &HandshakeOk;
     };
 
+    /** @brief 组织 UDP 数据包交换；借用对象须保持至协程结束。 */
     struct VlessUdpPacketExchange final
     {
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         Vless::SharedDgram Proxy;
         const std::vector<std::uint8_t> &Payload;
     };
@@ -458,20 +482,22 @@ namespace
         CloseVlessUdpConnection(Proxy, FirstFailure);
         co_await FinishVlessUdpFlow(Scenario.Echo, Scenario.Listener, FirstFailure);
     }
+    /** @brief 组织控制流关闭场景；借用对象须保持至协程结束。 */
     struct VlessUdpStreamCloseFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessUdpEchoOwner &Echo;
         std::uint16_t EchoPort;
         bool &Closed;
         bool SendEof;
     };
 
+    /** @brief 组织 UDP 连续发送场景；借用对象须保持至协程结束。 */
     struct VlessUdpBurstFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessUdpEchoOwner &Echo;
         std::uint16_t EchoPort;
         std::exception_ptr &FirstFailure;
@@ -479,7 +505,8 @@ namespace
     };
 
     /** @brief 不等待请求对应回包地连续发送 VLESS 数据报并验证多回包与来源过滤。 */
-    auto RunVlessUdpBurstFlow(VlessUdpBurstFlow Flow) -> Net::awaitable<void>
+    auto RunVlessUdpBurstFlow(VlessUdpBurstFlow Flow)
+        -> Net::awaitable<void>
     {
         Flow.Completed = co_await StartVlessUdpListener(Flow.Listener);
         Vless::SharedDgram Proxy;
@@ -655,8 +682,8 @@ namespace
         auto UpstreamFailure = Echo.Failure;
 
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(5), Recorder},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -683,7 +710,7 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(2), Recorder},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -707,8 +734,8 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
 
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::milliseconds(120), {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -730,8 +757,8 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
 
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(5), {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(

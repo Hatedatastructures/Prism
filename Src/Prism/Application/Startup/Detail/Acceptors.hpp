@@ -5,10 +5,10 @@
 #pragma once
 
 #include <Prism/Application/Protocol/Detail/Profile.hpp>
-#include <Prism/Composition/Provider/ProviderCatalog.hpp>
-#include <Prism/Composition/Provider/TlsCarrierProvider.hpp>
-#include <Prism/Composition/Protocol/ProtocolCatalog.hpp>
-#include <Prism/Composition/Recognition/CandidateRegistry.hpp>
+#include <Prism/Composition/Provider/ProvCat.hpp>
+#include <Prism/Composition/Provider/TlsProvCat.hpp>
+#include <Prism/Composition/Protocol/ProtoCat.hpp>
+#include <Prism/Composition/Recognition/CandReg.hpp>
 
 #include <optional>
 #include <memory>
@@ -19,8 +19,13 @@
 
 namespace Prism::Application::ProtocolProfile
 {
-    [[nodiscard]] inline auto MakeCarrierStartupError(
-        const Prism::Contract::ProviderFailure& Failure) -> StartupError
+    /**
+     * @brief 将载体准备或绑定错误转换为启动错误。
+     * @param Failure 载体错误及配置位置。
+     * @return 按错误类别和载体路径构造的启动错误。
+     */
+    [[nodiscard]] inline auto MakeCarrierStartupError(const Prism::Contract::ProvFail& Failure)
+        -> StartupError
     {
         auto Code = StartupErrorCode::InvalidConfiguration;
         if (Failure.Code == Prism::Contract::ProviderError::MissingTls ||
@@ -34,17 +39,22 @@ namespace Prism::Application::ProtocolProfile
         {
             Code = StartupErrorCode::Runtime;
         }
-        return Startup::MakeStartupError(Code,
-            "Carriers." + Failure.Instance + "." + Failure.Path,
-            "typed TLS carrier preparation or binding failed");
+        return Startup::MakeStartupError(Code, "Carriers." + Failure.Instance + "." + Failure.Path,
+                                         "typed TLS carrier preparation or binding failed");
     }
 
-    [[nodiscard]] inline auto RegisterTlsCarriers(
-        Recognition::CandidateRegistry& Registry,
-        const ProtocolFactoryContext& Context) -> std::expected<void, StartupError>
+    /**
+     * @brief 准备、冻结并绑定载体，再注册到候选表。
+     * @param[in,out] Registry 接收载体候选的注册表。
+     * @param Context 同步借用的配置、代次和服务上下文。
+     * @return 全部步骤成功返回成功；准备、绑定、注册或接管失败返回启动错误。
+     * @note 注册后接管失败时，Registry 可能已经改变。
+     */
+    [[nodiscard]] inline auto RegisterTlsCarriers(Recognition::CandReg& Registry,
+                                                  const ProtocolFactoryContext& Context)
+        -> std::expected<void, StartupError>
     {
-        const auto ResolveSecret = [&Context](const std::string_view Reference)
-            -> std::optional<std::string>
+        const auto ResolveSecret = [&Context](const std::string_view Reference) -> std::optional<std::string>
         {
             const auto Secret = Context.Generation.LookupSecret(Reference);
             if (Secret.empty())
@@ -54,11 +64,11 @@ namespace Prism::Application::ProtocolProfile
             return std::string(reinterpret_cast<const char*>(Secret.data()), Secret.size());
         };
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState;
-        if (Context.ProviderBindings) UseState = Context.ProviderBindings->UseState();
+        if (Context.ProviderBindings)
+            UseState = Context.ProviderBindings->UseState();
         Prism::Composition::Provider::TlsCarrierPreparationServices Services{
-            Context.NativeTls, Context.Dial, ResolveSecret,
-            std::move(UseState)};
-        auto Prepared = Prism::Composition::Provider::TlsCarrierProviderCatalog::Prepare(
+            Context.NativeTls, Context.Dial, ResolveSecret, std::move(UseState)};
+        auto Prepared = Prism::Composition::Provider::TlsProvCat::Prepare(
             Context.ConfigurationValue.Carriers, std::move(Services));
         if (!Prepared)
         {
@@ -81,8 +91,8 @@ namespace Prism::Application::ProtocolProfile
         }
         if (Context.ProviderBindings)
         {
-            auto Adopted = Context.ProviderBindings->AdoptCarrierOwner("Tls",
-                std::static_pointer_cast<Prism::Contract::CarrierCatalogOwner>(*Bound));
+            auto Adopted = Context.ProviderBindings->AdoptCarrierOwner(
+                "Tls", std::static_pointer_cast<Prism::Contract::CarrCatOwn>(*Bound));
             if (!Adopted)
             {
                 return std::unexpected(MakeCarrierStartupError(Adopted.error()));
@@ -91,91 +101,134 @@ namespace Prism::Application::ProtocolProfile
         return {};
     }
 
-    [[nodiscard]] inline auto RegisterProviderCandidate(
-        Recognition::CandidateRegistry& Registry,
-        const Prism::Contract::ProtocolConfiguration& Configured,
-        const ProtocolFactoryContext& Context) -> std::expected<void, StartupError>
+    /**
+     * @brief 将已绑定的协议实例及其 mux 候选登记到识别表。
+     * @param[in,out] Registry 接收候选的注册表。
+     * @param Configured 需要登记的协议配置。
+     * @param Context 同步借用的绑定和配置上下文。
+     * @return 登记成功返回成功；缺少绑定或登记失败返回启动错误。
+     */
+    [[nodiscard]] inline auto
+    RegisterProviderCandidate(Recognition::CandReg& Registry,
+                              const Prism::Contract::ProtConfig& Configured,
+                              const ProtocolFactoryContext& Context)
+        -> std::expected<void, StartupError>
     {
         const Prism::Composition::Provider::BoundInstance* Entry = nullptr;
         if (Context.ProviderBindings)
         {
             Entry = Context.ProviderBindings->Find(Configured.Id);
         }
-        if(!Entry)return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
-            "Protocols."+Configured.Id,"prepared protocol instance is not bound"));
+        if (!Entry)
+            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Bind,
+                                                             "Protocols." + Configured.Id,
+                                                             "prepared protocol instance is not bound"));
         const auto Muxes = Context.ProviderBindings->MuxesForProtocol(Configured.Id);
         const Recognition::ProviderCandidateInputs Inputs{*Entry, Muxes};
-        if(!Registry.RegisterConfiguredProvider(Configured.Id,Inputs))
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
-                "Protocols."+Configured.Id,"protocol instance candidate registration failed"));
+        if (!Registry.RegisterConfiguredProvider(Configured.Id, Inputs))
+            return std::unexpected(
+                Startup::MakeStartupError(StartupErrorCode::Runtime, "Protocols." + Configured.Id,
+                                          "protocol instance candidate registration failed"));
         return {};
     }
 
-    [[nodiscard]] inline auto RegisterTcpCandidate(
-        Recognition::CandidateRegistry& Registry,
-        const Prism::Contract::ProtocolConfiguration& Configured,
-        const ProtocolFactoryContext& Context) -> std::expected<void,StartupError>
+    /**
+     * @brief 验证 TCP 协议描述并登记其已绑定候选。
+     * @param[in,out] Registry 接收候选的注册表。
+     * @param Configured 需要登记的协议配置。
+     * @param Context 同步借用的绑定和配置上下文。
+     * @return 支持且登记成功时返回成功，否则返回启动错误。
+     */
+    [[nodiscard]] inline auto RegisterTcpCandidate(Recognition::CandReg& Registry,
+                                                   const Prism::Contract::ProtConfig& Configured,
+                                                   const ProtocolFactoryContext& Context)
+        -> std::expected<void, StartupError>
     {
-        const auto Descriptor=Prism::Composition::Protocol::ProtocolCatalog::Find(Configured.Builtin);
-        if(!Descriptor || Descriptor->Kind!=Prism::Composition::Protocol::DescriptorKind::Protocol ||
-            !Descriptor->SupportsTcp || !Provider::ProviderCatalog::Handles(Configured.Builtin))
+        const auto Descriptor = Prism::Composition::Protocol::ProtoCat::Find(Configured.Builtin);
+        if (!Descriptor || Descriptor->Kind != Prism::Composition::Protocol::DescriptorKind::Protocol ||
+            !Descriptor->SupportsTcp || !Provider::ProvCat::Handles(Configured.Builtin))
         {
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::UnsupportedService,
-                "Protocols."+Configured.Id,"configured TCP protocol has no prepared provider binding"));
+            return std::unexpected(
+                Startup::MakeStartupError(StartupErrorCode::UnsupportedService, "Protocols." + Configured.Id,
+                                          "configured TCP protocol has no prepared provider binding"));
         }
-        return RegisterProviderCandidate(Registry,Configured,Context);
+        return RegisterProviderCandidate(Registry, Configured, Context);
     }
 
+    /**
+     * @brief 为配置的 TCP 协议和载体构建候选注册表。
+     * @param Context 同步借用的协议构造上下文。
+     * @return 成功返回注册表；描述缺失或载体、协议登记失败返回启动错误。
+     * @note 支持 QUIC 的描述在此 TCP 候选循环中跳过。
+     */
     [[nodiscard]] inline auto MakeTcpCandidateRegistry(const ProtocolFactoryContext& Context)
-        ->std::expected<Recognition::CandidateRegistry,StartupError>
+        -> std::expected<Recognition::CandReg, StartupError>
     {
-        Recognition::CandidateRegistry Registry;
+        Recognition::CandReg Registry;
         const auto RegisteredCarriers = RegisterTlsCarriers(Registry, Context);
-        if(!RegisteredCarriers)return std::unexpected(RegisteredCarriers.error());
-        for(const auto& Configured:Context.ConfigurationValue.Protocols)
+        if (!RegisteredCarriers)
+            return std::unexpected(RegisteredCarriers.error());
+        for (const auto& Configured : Context.ConfigurationValue.Protocols)
         {
-            const auto Descriptor=Prism::Composition::Protocol::ProtocolCatalog::Find(Configured.Builtin);
-            if(!Descriptor)return std::unexpected(Startup::MakeStartupError(
-                StartupErrorCode::UnsupportedService,"Protocols."+Configured.Id,
-                "configured protocol has no static descriptor"));
-            if(Descriptor->SupportsQuic)continue;
-            const auto Registered=RegisterTcpCandidate(Registry,Configured,Context);
-            if(!Registered)return std::unexpected(Registered.error());
+            const auto Descriptor = Prism::Composition::Protocol::ProtoCat::Find(Configured.Builtin);
+            if (!Descriptor)
+                return std::unexpected(Startup::MakeStartupError(
+                    StartupErrorCode::UnsupportedService, "Protocols." + Configured.Id,
+                    "configured protocol has no static descriptor"));
+            if (Descriptor->SupportsQuic)
+                continue;
+            const auto Registered = RegisterTcpCandidate(Registry, Configured, Context);
+            if (!Registered)
+                return std::unexpected(Registered.error());
         }
         return Registry;
     }
 
-    [[nodiscard]] inline auto MakeProfileBuildError(
-        const Core::ProfileError Error,
-        const std::size_t ListenerIndex) -> StartupError
+    /**
+     * @brief 将识别 profile 构建错误转换为启动错误。
+     * @param Error 原始 profile 错误。
+     * @param ListenerIndex 配置中 TCP 监听器的索引。
+     * @return 包含监听器配置路径的启动错误。
+     */
+    [[nodiscard]] inline auto MakeProfileBuildError(const Core::ProfileError Error,
+                                                    const std::size_t ListenerIndex)
+        -> StartupError
     {
-        auto Code=StartupErrorCode::Generation;
-        if(Error==Core::ProfileError::QuicCandidateRequiresGateway)Code=StartupErrorCode::UnsupportedService;
-        return Startup::MakeStartupError(Code,
-            "Listeners.Tcp[" + std::to_string(ListenerIndex) + "].Recognition",
-            "Prism TCP recognition profile build failed: "+std::string(Core::ToStringView(Error)));
+        auto Code = StartupErrorCode::Generation;
+        if (Error == Core::ProfileError::QuicCandidateRequiresGateway)
+            Code = StartupErrorCode::UnsupportedService;
+        return Startup::MakeStartupError(
+            Code, "Listeners.Tcp[" + std::to_string(ListenerIndex) + "].Recognition",
+            "Prism TCP recognition profile build failed: " + std::string(Core::ToStringView(Error)));
     }
 
+    /**
+     * @brief 构建所有 TCP 监听器的识别 profile。
+     * @param Context 同步借用的协议构造上下文。
+     * @return 成功返回共享只读目录；候选、监听器选择或构建失败返回启动错误。
+     */
     [[nodiscard]] inline auto MakeTcpProfiles(const ProtocolFactoryContext& Context)
         -> std::expected<std::shared_ptr<const Prism::Runtime::ListenerRecognitionCatalog>, StartupError>
     {
-        auto Registry=MakeTcpCandidateRegistry(Context);
-        if(!Registry)return std::unexpected(Registry.error());
-        auto Factory=Registry->MakeFactory();
+        auto Registry = MakeTcpCandidateRegistry(Context);
+        if (!Registry)
+            return std::unexpected(Registry.error());
+        auto Factory = Registry->MakeFactory();
         auto Catalog = std::make_shared<Prism::Runtime::ListenerRecognitionCatalog>();
         const auto& Endpoints = Context.ConfigurationValue.Listeners.Tcp;
         for (std::size_t Index = 0; Index < Endpoints.size(); ++Index)
         {
             auto Definition = MakeTcpRecognitionConfig(Context.ConfigurationValue);
             const auto Selected = ApplyListenerRecognition(Definition, Endpoints[Index], Index);
-            if (!Selected) return std::unexpected(Selected.error());
-            auto Built = Recognition::ProfileBuilder::Build(std::move(Definition), Factory);
-            if (!Built) return std::unexpected(MakeProfileBuildError(Built.error(), Index));
+            if (!Selected)
+                return std::unexpected(Selected.error());
+            auto Built = Recognition::ProfBuild::Build(std::move(Definition), Factory);
+            if (!Built)
+                return std::unexpected(MakeProfileBuildError(Built.error(), Index));
             Catalog->Entries.emplace(Endpoints[Index].Id,
-                Prism::Runtime::ListenerRecognitionBinding{
-                    std::move(Built->Profile), std::move(Built->Resolver)});
+                                     Prism::Runtime::ListenerRecognitionBinding{std::move(Built->Profile),
+                                                                                std::move(Built->Resolver)});
         }
-        return std::shared_ptr<const Prism::Runtime::ListenerRecognitionCatalog>{
-            std::move(Catalog)};
+        return std::shared_ptr<const Prism::Runtime::ListenerRecognitionCatalog>{std::move(Catalog)};
     }
 } // namespace Prism::Application::ProtocolProfile

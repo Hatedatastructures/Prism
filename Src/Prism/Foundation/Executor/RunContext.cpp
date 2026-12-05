@@ -8,7 +8,8 @@
 
 namespace Prism::Executor
 {
-    auto RunContext(boost::asio::io_context& Context) -> std::exception_ptr
+    auto RunContext(boost::asio::io_context& Context)
+        -> std::exception_ptr
     {
         const auto Fatal = FatalState::Bind(Context);
         try

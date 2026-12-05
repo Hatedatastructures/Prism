@@ -1,15 +1,16 @@
 /**
  * @file CloseTest.cpp
- * @brief TUIC admission close, datagram and owner release tests.
+ * @brief 测试 TUIC 准入关闭、数据报排空和 owner 释放。
  */
-#include "AdmissionSupport.hpp"
+#include "AdmitHelp.hpp"
 
 namespace
 {
+    /** @brief 保存数据报关闭首次排空和重试的观察结果。 */
     struct DatagramCloseRetryProbe final
     {
         Net::any_io_executor Executor;
-        std::shared_ptr<Prism::Tuic::ConnectionAdmission> Admission;
+        std::shared_ptr<Prism::Tuic::ConnAdmit> Admission;
         std::shared_ptr<Prism::Testing::TuicAssociation::Probe> Association;
         std::optional<Prism::Fault::Failure> FirstFailure;
         std::optional<Prism::Fault::Failure> RetryFailure;
@@ -20,8 +21,37 @@ namespace
         std::size_t ActiveAtFirstReturn{0};
     };
 
+    [[nodiscard]] auto RetryFailureCode(
+        const std::optional<Prism::Fault::Failure> &Failure)
+        -> int
+    {
+        if (Failure)
+        {
+            return static_cast<int>(Failure->Code);
+        }
+        return -1;
+    }
+
+    [[nodiscard]] auto RetryFailureNative(
+        const std::optional<Prism::Fault::Failure> &Failure)
+        -> int
+    {
+        if (Failure)
+        {
+            return Failure->Native.value();
+        }
+        return -1;
+    }
+
+    /**
+     * @brief 记录数据报排空重试的完成结果。
+     * @param Probe 保存观察结果的共享状态。
+     * @param Error 协程抛出的异常；没有异常时为空。
+     * @param Result 排空结果；失败时保存错误。
+     */
     auto FinishDatagramRetry(const std::shared_ptr<DatagramCloseRetryProbe>& Probe, std::exception_ptr Error,
-        std::expected<void, Prism::Fault::Failure> Result) -> void
+        std::expected<void, Prism::Fault::Failure> Result)
+        -> void
     {
         if (Error)
             Probe->Exception = std::move(Error);
@@ -30,8 +60,15 @@ namespace
         Probe->RetryCompleted = true;
     }
 
+    /**
+     * @brief 记录首次排空结果并在移除模拟关闭失败后发起重试。
+     * @param Probe 保存观察结果和关联状态的共享对象。
+     * @param Error 协程抛出的异常；没有异常时为空。
+     * @param Result 首次排空结果；失败时保存错误。
+     */
     auto FinishFirstDatagramDrain(const std::shared_ptr<DatagramCloseRetryProbe>& Probe,
-        std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result) -> void
+        std::exception_ptr Error, std::expected<void, Prism::Fault::Failure> Result)
+        -> void
     {
         if (Error)
             Probe->Exception = std::move(Error);
@@ -45,7 +82,12 @@ namespace
             { FinishDatagramRetry(Probe, std::move(RetryError), std::move(RetryResult)); });
     }
 
-    auto StartDatagramCloseRetry(const std::shared_ptr<DatagramCloseRetryProbe>& Probe) -> void
+    /**
+     * @brief 首次调用时关闭准入并启动数据报排空。
+     * @param Probe 保存准入对象和观察结果的共享状态。
+     */
+    auto StartDatagramCloseRetry(const std::shared_ptr<DatagramCloseRetryProbe>& Probe)
+        -> void
     {
         if (std::exchange(Probe->Started, true))
             return;
@@ -60,7 +102,7 @@ namespace
     struct SuspendedRelayProbe final
     {
         Net::any_io_executor Executor;
-        std::weak_ptr<Prism::Tuic::ConnectionAdmission> Admission;
+        std::weak_ptr<Prism::Tuic::ConnAdmit> Admission;
         std::shared_ptr<Gate> RelayGate;
         std::shared_ptr<Gate> RelayCompleted;
         boost::system::error_code RelayError;
@@ -73,7 +115,8 @@ namespace
 
     /** @brief 记录原生 gate 的取消错误并唤醒测试等待者。 */
     auto RecordRelayCancellation(const std::shared_ptr<SuspendedRelayProbe>& Probe,
-        boost::system::error_code Error) -> void
+        boost::system::error_code Error)
+        -> void
     {
         Probe->RelayError = Error;
         Probe->RelayErrorCategory = Error.category().name();
@@ -83,7 +126,8 @@ namespace
     }
 
     /** @brief 仅在 relay gate 已登记后关闭 admission owner。 */
-    auto CloseSuspendedRelayOwner(const std::shared_ptr<SuspendedRelayProbe>& Probe) -> void
+    auto CloseSuspendedRelayOwner(const std::shared_ptr<SuspendedRelayProbe>& Probe)
+        -> void
     {
         Probe->GateRegisteredAtClose = Probe->GateRegistered;
         if (auto Admission = Probe->Admission.lock())
@@ -112,7 +156,7 @@ namespace
     struct SuspendedDatagramProbe final
     {
         Net::any_io_executor Executor;
-        std::weak_ptr<Prism::Tuic::ConnectionAdmission> Admission;
+        std::weak_ptr<Prism::Tuic::ConnAdmit> Admission;
         std::shared_ptr<Gate> ExchangeGate;
         std::shared_ptr<Gate> ExchangeCompleted;
         boost::system::error_code ExchangeError;
@@ -130,7 +174,8 @@ namespace
 
     /** @brief 记录 datagram gate 取消并唤醒完整等待协程。 */
     auto RecordExchangeCancellation(const std::shared_ptr<SuspendedDatagramProbe>& Probe,
-        boost::system::error_code Error) -> void
+        boost::system::error_code Error)
+        -> void
     {
         Probe->ExchangeError = Error;
         Probe->ExchangeErrorCategory = Error.category().name();
@@ -140,7 +185,8 @@ namespace
     }
 
     /** @brief 在 gate 注册后关闭 admission 与关联 owner。 */
-    auto CloseSuspendedDatagramOwner(const std::shared_ptr<SuspendedDatagramProbe>& Probe) -> void
+    auto CloseSuspendedDatagramOwner(const std::shared_ptr<SuspendedDatagramProbe>& Probe)
+        -> void
     {
         Probe->GateRegisteredAtClose = Probe->GateRegistered;
         if (Probe->StopBeforeClose && Probe->Context)
@@ -154,7 +200,8 @@ namespace
 
     /** @brief 等待 association send 的取消回调退栈。 */
     auto WaitForDatagramCancellation(const std::shared_ptr<SuspendedDatagramProbe>& Probe,
-        std::vector<std::uint8_t> Payload) -> Net::awaitable<bool>
+        std::vector<std::uint8_t> Payload)
+        -> Net::awaitable<bool>
     {
         ++Probe->ExchangeCalls;
         EXPECT_EQ(std::string(Payload.begin(), Payload.end()), "request-payload");
@@ -171,7 +218,8 @@ namespace
 
     /** @brief 保存唯一终结报告，忽略单独的字节增量事件。 */
     auto RecordDatagramReport(const std::shared_ptr<SuspendedDatagramProbe>& Probe,
-        Prism::Tuic::DatagramSessionReport Report) -> void
+        Prism::Tuic::DatagramSessionReport Report)
+        -> void
     {
         EXPECT_EQ(Report.AccountId, Prism::AccountId{42});
         if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes)
@@ -192,7 +240,8 @@ namespace
 
     /** @brief 保存上传结果与会话终结统计。 */
     auto RecordUploadFailureReport(const std::shared_ptr<UploadFailureObservation>& Observation,
-        Prism::Tuic::DatagramSessionReport Report) -> void
+        Prism::Tuic::DatagramSessionReport Report)
+        -> void
     {
         EXPECT_EQ(Report.AccountId, Prism::AccountId{42});
         if (Report.Kind == Prism::Foundation::TrafficEventKind::Bytes)
@@ -354,8 +403,8 @@ TEST(TuicAdmission, WouldBlockDatagramCloseIsRetryableWithoutPersistentFailure)
     EXPECT_GT(Probe->ActiveAtFirstReturn, 0U);
     EXPECT_TRUE(Probe->RetryCompleted);
     EXPECT_FALSE(Probe->RetryFailure)
-        << "code=" << (Probe->RetryFailure ? static_cast<int>(Probe->RetryFailure->Code) : -1)
-        << " native=" << (Probe->RetryFailure ? Probe->RetryFailure->Native.value() : -1);
+        << "code=" << RetryFailureCode(Probe->RetryFailure)
+        << " native=" << RetryFailureNative(Probe->RetryFailure);
     EXPECT_EQ(Probe->Association->Active, 0U);
     EXPECT_EQ(Probe->Association->Closed, 1U);
     EXPECT_EQ(Probe->Association->Drained, 1U);
@@ -390,7 +439,7 @@ TEST(TuicAdmission, AssociationCloseFailureIsReportedAfterRealDrain)
     };
     Harness.Install(std::move(Services));
     auto Admission = Harness.TakeAdmission();
-    const auto Weak = std::weak_ptr<Prism::Tuic::ConnectionAdmission>(Admission);
+    const auto Weak = std::weak_ptr<Prism::Tuic::ConnAdmit>(Admission);
     AssociationProbe->OnSend = [Weak](auto, auto)
     {
         if (auto Owner = Weak.lock())
@@ -521,7 +570,7 @@ TEST(TuicAdmission, PreservesRejectedOwnerCloseFailureUntilSameOwnerRetrySucceed
 TEST(TuicAdmission, RetriesRejectedCloseReceiptsAfterExecutorRestart)
 {
     Net::io_context Io;
-    auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
+    auto Storage = std::make_shared<Prism::Executor::CloseStore>();
     auto& Ownership = Net::use_service<Prism::Executor::ContextOwnership>(Io);
     Ownership.Storage = Storage;
     AdmissionHarness Harness(Io);
@@ -596,6 +645,7 @@ TEST(TuicAdmission, RetriesRejectedCloseReceiptsAfterExecutorRestart)
     EXPECT_EQ(Storage->Pending(), StorageBaseline);
     Harness.CloseAndDrain();
 }
+
 TEST(TuicAdmission, LastOwnerReleaseDestroysAdmissionOnConnectionExecutor)
 {
     Net::io_context Io;

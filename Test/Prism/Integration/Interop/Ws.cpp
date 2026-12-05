@@ -3,8 +3,8 @@
  * @brief Prism WebSocket 与独立 Go RFC 6455 reference 的双向 TCP 互操作端点
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include "../../Protocols/Ws/Admission/FactorySupport.hpp"
+#include <Prism/Net/Services/DialEgress.hpp>
+#include "../../Protocols/Ws/Admission/FactHelp.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -26,7 +26,7 @@
 #include <string>
 #include <string_view>
 
-#include <Prism/Protocols/Ws/Ws.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
 namespace
@@ -37,19 +37,22 @@ namespace
 
     constexpr std::string_view Payload{"prism-websocket-external-interop-payload"};
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Mode{"client"};
         std::string Address{"127.0.0.1:19093"};
     };
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -64,7 +67,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -93,7 +97,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -119,10 +124,11 @@ namespace
     /**
      * @brief 在原 executor 关闭 WS 装饰链，并等待每层真实活动退栈。
      * @param Transport 按值保活稳定的装饰链；调用者已停止读写与移交。
-     * @return 保留首次控制或 drain 失败；无半关闭、无线程外释放。
+     * @return 关闭结果；关闭成功而排空失败时返回首次排空错误。
+     * @note 请求关闭并等待各层排空，不执行写端半关闭。
      */
-    [[nodiscard]] auto CloseAndDrain(Prism::SharedTransmission Transport)
-        -> Net::awaitable<Prism::Transmission::ControlResult>
+    [[nodiscard]] auto CloseAndDrain(Prism::SharedIoCarrier Transport)
+        -> Net::awaitable<Prism::IoCarrier::ControlResult>
     {
         auto Result = Transport->Close();
         for (auto *Layer = Transport.get(); Layer; Layer = Layer->NextLayer())
@@ -136,7 +142,13 @@ namespace
         co_return Result;
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 连接 WebSocket 服务端并校验回显。
+     * @param OptionsValue 按值持有的运行选项。
+     * @return 场景成功返回 0，通信或回显失败返回 1，地址格式错误返回 2。
+     */
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         if (!Server)
@@ -144,7 +156,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed WebSocket server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         const auto Host = Prism::Network::ParseHost(Server->Host);
         if (!Host)
         {
@@ -195,7 +207,13 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 接受一个 WebSocket 连接并回显固定载荷。
+     * @param OptionsValue 按值持有的运行选项。
+     * @return 场景成功返回 0，监听或通信失败返回 1，地址格式错误返回 2。
+     */
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -270,7 +288,14 @@ namespace
         co_return 0;
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    /**
+     * @brief 按运行模式执行客户端或服务端场景。
+     * @param OptionsValue 按值持有的运行选项；server 以外的模式执行客户端场景。
+     * @param ExitCode 借用的退出码输出，须保持有效直至协程结束。
+     * @return 执行所选场景并写入退出码的异步任务。
+     */
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "server")
         {
@@ -284,7 +309,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

@@ -1,8 +1,8 @@
 /**
  * @file EgressTest.cpp
- * @brief Network::DatagramEgress 的真实 UDP 交换、超时进度和来源过滤测试。
+ * @brief Network::UdpEgress 的真实 UDP 交换、超时进度和来源过滤测试。
  */
-#include <Prism/Net/Datagram/Egress.hpp>
+#include <Prism/Net/Datagram/UdpEgress.hpp>
 #include <Prism/Net/Host.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -36,15 +36,22 @@ namespace
     namespace Net = boost::asio;
     using Udp = Net::ip::udp;
 
-    auto RunIo(Net::io_context& Io, Net::awaitable<void> Operation) -> void
+    /**
+     * @brief 驱动测试协程，在其完成时停止事件循环并传递异常。
+     * @param Io 借用的事件循环，须在调用期间保持有效。
+     * @param Operation 要启动的测试协程。
+     * @note 此辅助函数不单独等待事件循环中的其他任务。
+     */
+    auto RunIo(Net::io_context& Io, Net::awaitable<void> Operation)
+        -> void
     {
         std::exception_ptr Failure;
         Net::co_spawn(Io, std::move(Operation),
-            [&Failure, &Io](std::exception_ptr Error)
-            {
-                Failure = std::move(Error);
-                Io.stop();
-            });
+                      [&Failure, &Io](std::exception_ptr Error)
+                      {
+                          Failure = std::move(Error);
+                          Io.stop();
+                      });
         Io.run();
         if (Failure)
         {
@@ -52,13 +59,15 @@ namespace
         }
     }
 
-    [[nodiscard]] auto Bytes(const std::string_view Payload) -> std::vector<std::uint8_t>
+    [[nodiscard]] auto Bytes(const std::string_view Payload)
+        -> std::vector<std::uint8_t>
     {
         return {Payload.begin(), Payload.end()};
     }
 
     [[nodiscard]] auto Request(const std::uint16_t Port, const std::string_view Payload,
-        const std::chrono::milliseconds Timeout) -> Prism::Contract::DatagramExchangeRequest
+                               const std::chrono::milliseconds Timeout)
+        -> Prism::Contract::DatagramExchangeRequest
     {
         const auto Parsed = Prism::Network::ParseHost("127.0.0.1");
         if (!Parsed)
@@ -66,12 +75,13 @@ namespace
             throw std::runtime_error("invalid test host");
         }
         return Prism::Contract::DatagramExchangeRequest{.Target = Prism::Network::Target{*Parsed, Port},
-            .Payload = Bytes(Payload),
-            .Timeout = Timeout};
+                                                        .Payload = Bytes(Payload),
+                                                        .Timeout = Timeout};
     }
 
     [[nodiscard]] auto RequestIpv6(const std::uint16_t Port, const std::string_view Payload,
-        const std::chrono::milliseconds Timeout) -> Prism::Contract::DatagramExchangeRequest
+                                   const std::chrono::milliseconds Timeout)
+        -> Prism::Contract::DatagramExchangeRequest
     {
         const auto Parsed = Prism::Network::ParseHost("::1");
         if (!Parsed)
@@ -79,12 +89,13 @@ namespace
             throw std::runtime_error("invalid IPv6 test host");
         }
         return Prism::Contract::DatagramExchangeRequest{.Target = Prism::Network::Target{*Parsed, Port},
-            .Payload = Bytes(Payload),
-            .Timeout = Timeout};
+                                                        .Payload = Bytes(Payload),
+                                                        .Timeout = Timeout};
     }
 
     [[nodiscard]] auto OpenBoundUdpSocket(Net::io_context& Io, const Net::ip::address& Address,
-        boost::system::error_code& ErrorValue) -> Udp::socket
+                                          boost::system::error_code& ErrorValue)
+        -> Udp::socket
     {
         const Udp::endpoint Endpoint(Address, 0);
         Udp::socket Socket(Io);
@@ -96,6 +107,7 @@ namespace
         return Socket;
     }
 
+    /** @brief 持有 UDP socket 并按测试脚本收发数据报。 */
     class ScriptedUdpServer final
     {
     public:
@@ -103,17 +115,26 @@ namespace
         {
         }
 
-        [[nodiscard]] auto LocalEndpoint() const -> Udp::endpoint
+        [[nodiscard]] auto LocalEndpoint() const
+            -> Udp::endpoint
         {
             return Socket_.local_endpoint();
         }
 
-        auto Close(boost::system::error_code& ErrorValue) -> void
+        auto Close(boost::system::error_code& ErrorValue)
+            -> void
         {
             Socket_.close(ErrorValue);
         }
 
-        auto ReceiveExpected(const std::string_view Expected) -> Net::awaitable<Udp::endpoint>
+        /**
+         * @brief 接收一个数据报并检查预期内容。
+         * @param Expected 借用的预期字节，须存活至协程完成。
+         * @return 等待接收后返回来源端点；接收异常向调用方传播。
+         * @note 服务端对象须存活至协程完成。
+         */
+        auto ReceiveExpected(const std::string_view Expected)
+            -> Net::awaitable<Udp::endpoint>
         {
             Udp::endpoint Peer;
             const auto Size =
@@ -126,10 +147,18 @@ namespace
             co_return Peer;
         }
 
-        auto Send(const Udp::endpoint& Peer, const std::string_view Payload) -> Net::awaitable<void>
+        /**
+         * @brief 向指定端点发送一个数据报。
+         * @param Peer 借用的目的端点，须存活至协程完成。
+         * @param Payload 借用的发送字节，须存活且不变至协程完成。
+         * @return 等待发送结束；发送异常向调用方传播。
+         * @note 服务端对象须存活至协程完成。
+         */
+        auto Send(const Udp::endpoint& Peer, const std::string_view Payload)
+            -> Net::awaitable<void>
         {
             (void)co_await Socket_.async_send_to(Net::buffer(Payload.data(), Payload.size()), Peer,
-                Net::use_awaitable);
+                                                 Net::use_awaitable);
         }
 
     private:
@@ -137,7 +166,8 @@ namespace
         std::array<std::uint8_t, 65535U> ReceiveBuffer_{};
     };
 
-    auto EchoOnce(Udp::socket& Socket, const std::string_view Expected) -> Net::awaitable<void>
+    auto EchoOnce(Udp::socket& Socket, const std::string_view Expected)
+        -> Net::awaitable<void>
     {
         std::array<std::uint8_t, 128> Bytes{};
         Udp::endpoint Peer;
@@ -159,7 +189,8 @@ namespace
         (void)co_await Socket.async_send_to(Net::buffer(Bytes.data(), Size), Peer, Net::use_awaitable);
     }
 
-    auto EchoLargeOnce(Udp::socket& Socket, const std::string_view Expected) -> Net::awaitable<void>
+    auto EchoLargeOnce(Udp::socket& Socket, const std::string_view Expected)
+        -> Net::awaitable<void>
     {
         std::vector<std::uint8_t> Bytes(Expected.size());
         Udp::endpoint Peer;
@@ -178,7 +209,8 @@ namespace
         EXPECT_EQ(Result.Uploaded, Payload.size());
     }
 
-    auto ReceiveOnly(Udp::socket& Socket, const std::string_view Expected) -> Net::awaitable<void>
+    auto ReceiveOnly(Udp::socket& Socket, const std::string_view Expected)
+        -> Net::awaitable<void>
     {
         std::array<std::uint8_t, 128> Bytes{};
         Udp::endpoint Peer;
@@ -187,6 +219,7 @@ namespace
         EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(Bytes.data()), Size), Expected);
     }
 
+    /** @brief 保存跨两次请求的正常及过期回复脚本。 */
     struct StaleReplyScript final
     {
         std::string_view FirstRequest;
@@ -206,8 +239,9 @@ namespace
         co_await Server.Send(SecondPeer, Script.FreshReply);
     }
 
-    auto RunStaleReplyClient(std::shared_ptr<Prism::Network::DatagramEgress> Egress,
-        const Udp::endpoint TargetEndpoint, const StaleReplyScript& Script) -> Net::awaitable<void>
+    auto RunStaleReplyClient(std::shared_ptr<Prism::Network::UdpEgress> Egress,
+                             const Udp::endpoint TargetEndpoint, const StaleReplyScript& Script)
+        -> Net::awaitable<void>
     {
         const auto First = co_await Egress->Exchange(
             Request(TargetEndpoint.port(), Script.FirstRequest, std::chrono::seconds(1)));
@@ -216,7 +250,7 @@ namespace
         EXPECT_EQ(First.Payload, Bytes(Script.FirstReply));
         EXPECT_EQ(First.Uploaded, Script.FirstRequest.size());
 
-        // Current contract accepts the first exact-target datagram without request correlation.
+        // 当前实现只核对来源端点，不将响应与请求关联。
         const auto Second = co_await Egress->Exchange(
             Request(TargetEndpoint.port(), Script.SecondRequest, std::chrono::seconds(1)));
         EXPECT_FALSE(Second.Failure.Failed());
@@ -225,8 +259,9 @@ namespace
         EXPECT_EQ(Second.Uploaded, Script.SecondRequest.size());
     }
 
-    auto RunOversizedIpv6Upload(std::shared_ptr<Prism::Network::DatagramEgress> Egress,
-        const Udp::endpoint TargetEndpoint, const std::string Payload) -> Net::awaitable<void>
+    auto RunOversizedIpv6Upload(std::shared_ptr<Prism::Network::UdpEgress> Egress,
+                                const Udp::endpoint TargetEndpoint, const std::string Payload)
+        -> Net::awaitable<void>
     {
         const auto Result =
             co_await Egress->Exchange(RequestIpv6(TargetEndpoint.port(), Payload, std::chrono::seconds(1)));
@@ -237,6 +272,7 @@ namespace
         EXPECT_TRUE(Result.Payload.empty());
     }
 
+    /** @brief 描述并发数据报交换的目标、请求和回复。 */
     struct ConcurrentExchangeCase final
     {
         Udp::endpoint Target;
@@ -244,6 +280,7 @@ namespace
         std::string Reply;
     };
 
+    /** @brief 记录并发交换及服务端协程的活动和完成数量。 */
     struct ConcurrentExchangeProbe final
     {
         std::atomic<std::size_t> Active{0};
@@ -251,6 +288,7 @@ namespace
         std::atomic<std::size_t> ServerCoroutinesCompleted{0};
     };
 
+    /** @brief 在并发交换作用域内维护活动计数。 */
     class ActiveExchangeGuard final
     {
     public:
@@ -265,14 +303,17 @@ namespace
         }
 
         ActiveExchangeGuard(const ActiveExchangeGuard&) = delete;
-        auto operator=(const ActiveExchangeGuard&) -> ActiveExchangeGuard& = delete;
+
+        auto operator=(const ActiveExchangeGuard&)
+            -> ActiveExchangeGuard& = delete;
 
     private:
         std::atomic<std::size_t>& Active_;
     };
 
-    auto RunConcurrentExchange(std::shared_ptr<Prism::Network::DatagramEgress> Egress,
-        const ConcurrentExchangeCase& Case, ConcurrentExchangeProbe& Probe) -> Net::awaitable<void>
+    auto RunConcurrentExchange(std::shared_ptr<Prism::Network::UdpEgress> Egress,
+                               const ConcurrentExchangeCase& Case, ConcurrentExchangeProbe& Probe)
+        -> Net::awaitable<void>
     {
         ActiveExchangeGuard Guard(Probe.Active);
         const auto Result =
@@ -285,7 +326,8 @@ namespace
     }
 
     auto RunConcurrentServers(std::vector<ScriptedUdpServer>& Servers,
-        const std::array<ConcurrentExchangeCase, 8U>& Cases, ConcurrentExchangeProbe& Probe)
+                              const std::array<ConcurrentExchangeCase, 8U>& Cases,
+                              ConcurrentExchangeProbe& Probe)
         -> Net::awaitable<void>
     {
         std::array<Udp::endpoint, 8U> Peers;
@@ -303,18 +345,20 @@ namespace
         Probe.ServerCoroutinesCompleted.fetch_add(1U, std::memory_order_relaxed);
     }
 
-    auto RunConcurrentClients(std::shared_ptr<Prism::Network::DatagramEgress> Egress,
-        const std::array<ConcurrentExchangeCase, 8U>& Cases, ConcurrentExchangeProbe& Probe)
+    auto RunConcurrentClients(std::shared_ptr<Prism::Network::UdpEgress> Egress,
+                              const std::array<ConcurrentExchangeCase, 8U>& Cases,
+                              ConcurrentExchangeProbe& Probe)
         -> Net::awaitable<void>
     {
         using Net::experimental::awaitable_operators::operator&&;
         co_await (RunConcurrentExchange(Egress, Cases[0], Probe) &&
-            RunConcurrentExchange(Egress, Cases[1], Probe) &&
-            RunConcurrentExchange(Egress, Cases[2], Probe) &&
-            RunConcurrentExchange(Egress, Cases[3], Probe) &&
-            RunConcurrentExchange(Egress, Cases[4], Probe) &&
-            RunConcurrentExchange(Egress, Cases[5], Probe) &&
-            RunConcurrentExchange(Egress, Cases[6], Probe) && RunConcurrentExchange(Egress, Cases[7], Probe));
+                  RunConcurrentExchange(Egress, Cases[1], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[2], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[3], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[4], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[5], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[6], Probe) &&
+                  RunConcurrentExchange(Egress, Cases[7], Probe));
     }
 
     TEST(DatagramEgress, RealUdpEchoPreservesPayloadAndSource)
@@ -322,7 +366,7 @@ namespace
         Net::io_context Io;
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto TargetEndpoint = Target.local_endpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         auto Exchange = [Egress, TargetEndpoint]() -> Net::awaitable<void>
         {
             constexpr std::string_view Payload = "datagram-egress-echo";
@@ -343,7 +387,7 @@ namespace
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         Udp::socket Wrong(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto TargetEndpoint = Target.local_endpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         auto Exchange = [Egress, TargetEndpoint]() -> Net::awaitable<void>
         {
             constexpr std::string_view Payload = "matching-source";
@@ -362,7 +406,7 @@ namespace
         Net::io_context Io;
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto TargetEndpoint = Target.local_endpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         auto Exchange = [Egress, TargetEndpoint]() -> Net::awaitable<void>
         {
             constexpr std::string_view Payload = "timeout-progress";
@@ -381,7 +425,7 @@ namespace
         Net::io_context Io;
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto TargetEndpoint = Target.local_endpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         const std::string Payload(65507U, 'L');
         auto Exchange = [Egress, TargetEndpoint, Payload]() -> Net::awaitable<void>
         {
@@ -400,7 +444,7 @@ namespace
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         ScriptedUdpServer Server(std::move(Target));
         const auto TargetEndpoint = Server.LocalEndpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         constexpr std::string_view FirstRequest = "first-request";
         constexpr std::string_view FirstReply = "first-reply";
         constexpr std::string_view SecondRequest = "second-request";
@@ -409,7 +453,7 @@ namespace
         const StaleReplyScript Script{FirstRequest, FirstReply, SecondRequest, StaleReply, FreshReply};
         using Net::experimental::awaitable_operators::operator&&;
         RunIo(Io,
-            (RunStaleReplyServer(Server, Script) && RunStaleReplyClient(Egress, TargetEndpoint, Script)));
+              (RunStaleReplyServer(Server, Script) && RunStaleReplyClient(Egress, TargetEndpoint, Script)));
     }
 
     TEST(DatagramEgress, StaleReplyFromWrongSourceIsIgnored)
@@ -419,17 +463,17 @@ namespace
         Udp::socket Wrong(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         ScriptedUdpServer Server(std::move(Target));
         const auto TargetEndpoint = Server.LocalEndpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         constexpr std::string_view RequestPayload = "wrong-source-request";
         constexpr std::string_view StalePayload = "stale-from-wrong-source";
         constexpr std::string_view ReplyPayload = "target-source-reply";
 
         auto ServerScript = [&Server, &Wrong, RequestPayload, StalePayload,
-                                ReplyPayload]() -> Net::awaitable<void>
+                             ReplyPayload]() -> Net::awaitable<void>
         {
             const auto Peer = co_await Server.ReceiveExpected(RequestPayload);
             (void)co_await Wrong.async_send_to(Net::buffer(StalePayload.data(), StalePayload.size()), Peer,
-                Net::use_awaitable);
+                                               Net::use_awaitable);
             co_await Server.Send(Peer, ReplyPayload);
         };
         auto ClientScript = [Egress, TargetEndpoint, RequestPayload, ReplyPayload]() -> Net::awaitable<void>
@@ -451,7 +495,7 @@ namespace
         Udp::socket Target(Io, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         ScriptedUdpServer Server(std::move(Target));
         const auto TargetEndpoint = Server.LocalEndpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         constexpr std::string_view RequestPayload = "duplicate-request";
         constexpr std::string_view FirstReply = "first-datagram";
         constexpr std::string_view DuplicateReply = "second-datagram";
@@ -500,12 +544,12 @@ namespace
         ASSERT_EQ(RequestPayloads.size(), Cases.size());
         ASSERT_EQ(ReplyPayloads.size(), Cases.size());
 
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
-        // RunConcurrentServers verifies Active==8 before reverse replies when the external allocator probe is enabled.
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
+        // 服务端在逆序回复前检查八个交换均在进行中。
         ConcurrentExchangeProbe Probe;
         using Net::experimental::awaitable_operators::operator&&;
         RunIo(Io,
-            (RunConcurrentServers(Servers, Cases, Probe) && RunConcurrentClients(Egress, Cases, Probe)));
+              (RunConcurrentServers(Servers, Cases, Probe) && RunConcurrentClients(Egress, Cases, Probe)));
         EXPECT_EQ(Probe.Active.load(std::memory_order_relaxed), 0U);
         EXPECT_EQ(Probe.Completed.load(std::memory_order_relaxed), Cases.size());
         EXPECT_EQ(Probe.ServerCoroutinesCompleted.load(std::memory_order_relaxed), 1U);
@@ -529,7 +573,7 @@ namespace
         }
         ScriptedUdpServer Server(std::move(Target));
         const auto TargetEndpoint = Server.LocalEndpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         const std::string Payload(65527U, 'V');
 
         auto ServerScript = [&Server, &Payload]() -> Net::awaitable<void>
@@ -564,7 +608,7 @@ namespace
             GTEST_SKIP() << "IPv6 loopback UDP is unavailable: " << OpenError.message();
         }
         const auto TargetEndpoint = Target.local_endpoint();
-        auto Egress = std::make_shared<Prism::Network::DatagramEgress>(nullptr);
+        auto Egress = std::make_shared<Prism::Network::UdpEgress>(nullptr);
         const std::string Payload(65528U, 'O');
         RunIo(Io, RunOversizedIpv6Upload(Egress, TargetEndpoint, Payload));
 #endif

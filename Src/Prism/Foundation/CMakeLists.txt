@@ -1,81 +1,68 @@
 set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/ByteSpan.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Error.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/FlatBuffer.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Foundation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Parser.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Cancellation/Mode.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Error/Expected.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Exception/Deviant.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Exception/Network.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Exception/Protocol.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Exception/Security.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/Affinity.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/ClosingStorage.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/ContextOwner.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/ExecutorReclaimer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/CloseStore.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/IoCtxOwner.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/ExecReaper.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/FatalState.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/PreparedAction.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/PrepAction.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Executor/RunContext.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/Code.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/Compatible.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/Category.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/Failure.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/FailureState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/FailState.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Fault/Handling.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Generation/Lifetime.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Identifier/Id.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Identifier/SessionIdAllocator.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Identifier/SessIdGen.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/BytePool.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/BytePoolModels.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/PoolModels.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Container.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/CowMap.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Domain.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/MemoryAllocationSnapshot.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/AllocStats.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/OwnedBytes.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Pointer.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/Pool.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/ReclaimablePool.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/ProcessMemory.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/TrackingResource.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/IdlePool.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/ProcMemUse.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/TrackRes.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Memory/BytePool/State.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Storage/Sqlite.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/TrafficSink.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/WorkerCount.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Aead.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/FlowSink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/WorkCount.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/AeadCtx.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Base64.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Blake3.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Block.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Crypto.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Hkdf.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Operation.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Random.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/SecretScope.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/Sha224.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/SecretWipe.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Crypto/X25519.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/ContextState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/LogContext.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Facade.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FieldCatalog.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FieldTable.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FieldCodec.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FormattingLimits.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Observability.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/PrefixCache.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/FmtLimits.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Observe.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/PrefixBuf.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/RenderMode.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/RuntimeOptions.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/SubmissionReceipt.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/LogOptions.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/SubmitAck.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Context/Epoch.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Context/Storage.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Submission/Request.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Submission/SubReq.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Submission/Message.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/Submission/Slot.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/ForwardResponseFields.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/ForwardResponseFraming.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/HeaderFields.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Rate/TokenBucket.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/RspFields.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/RspFraming.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Http/ReqFields.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/Case.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/FixedText.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/Redaction.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/TraceSelection.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/TraceFlags.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/Truncate.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Text/View.hpp"
 )
@@ -84,78 +71,76 @@ PrismAddStaticTarget(PrismFoundation
     SOURCES
         Error.cpp
         Exception/Deviant.cpp
-        Executor/ClosingStorage.cpp
-        Executor/ContextOwner.cpp
-        Executor/ExecutorReclaimer.cpp
+        Executor/CloseStore.cpp
+        Executor/IoCtxOwner.cpp
+        Executor/ExecReaper.cpp
         Executor/FatalState.cpp
-        Executor/PreparedAction.cpp
+        Executor/PrepAction.cpp
         Executor/RunContext.cpp
         Memory/BytePool.cpp
-        Memory/Detail/BytePoolState.cpp
+        Memory/Detail/ByteState.cpp
         Memory/Container.cpp
-        Memory/Pool.cpp
-        Memory/TrackingResource.cpp
-        Fault/Compatible.cpp
-        Fault/FailureState.cpp
+        Memory/TrackRes.cpp
+        Fault/Category.cpp
+        Fault/FailState.cpp
         Fault/Handling.cpp
         Generation/Lifetime.cpp
-        FlatBuffer.cpp
-        Identifier/SessionIdAllocator.cpp
-        Memory/ProcessMemory.cpp
+        Identifier/SessIdGen.cpp
+        Memory/ProcMemUse.cpp
         Storage/Sqlite.cpp
-        Utility/Crypto/Aead.cpp
+        Utility/Crypto/AeadCtx.cpp
         Utility/Crypto/Base64.cpp
-        Utility/Crypto/Blake3.cpp
-        Utility/Crypto/Block.cpp
         Utility/Crypto/Hkdf.cpp
         Utility/Crypto/Operation.cpp
-        Utility/Crypto/SecretScope.cpp
-        Utility/Crypto/Sha224.cpp
+        Utility/Crypto/SecretWipe.cpp
         Utility/Crypto/X25519.cpp
         Utility/Diagnose/FieldCodec.cpp
         Utility/Diagnose/Facade.cpp
-        Utility/Diagnose/ContextState.cpp
-        Utility/Diagnose/Detail/DeferredMessage.cpp
-        Utility/Diagnose/FormatValidation.cpp
-        Utility/Diagnose/PrefixCache.cpp
-        Utility/Diagnose/RuntimeOptions.cpp
-        Utility/Diagnose/SubmissionSlot.cpp
-        Utility/Diagnose/Detail/ContextStorage.cpp
-        Utility/Diagnose/EwmaMeter.cpp
-        Utility/Diagnose/HdrHistogram.cpp
-        Utility/Diagnose/SampleTracer.cpp
+        Utility/Diagnose/LogContext.cpp
+        Utility/Diagnose/Detail/DelayMsg.cpp
+        Utility/Diagnose/FmtCheck.cpp
+        Utility/Diagnose/PrefixBuf.cpp
+        Utility/Diagnose/LogOptions.cpp
+        Utility/Diagnose/SubmitSlot.cpp
+        Utility/Diagnose/Detail/CtxStore.cpp
+        Utility/Diagnose/HdrHist.cpp
+        Utility/Diagnose/SampleRing.cpp
         Utility/Text/FixedText.cpp
         Utility/Text/Redaction.cpp
         Utility/Text/Truncate.cpp
-        Utility/TrafficSink.cpp
-        Utility/Http/ForwardResponseFields.cpp
-        Utility/Http/ForwardResponseFraming.cpp
-        Utility/Http/HeaderFields.cpp
-        Utility/Rate/TokenBucket.cpp
+        Utility/FlowSink.cpp
+        Utility/Http/RspFields.cpp
+        Utility/Http/RspFraming.cpp
+        Utility/Http/ReqFields.cpp
     HEADERS
         ${PrismFoundationHeaders}
     PRIVATE_HEADERS
 )
 
 set(PrismDiagnoseBackendHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/BackendLifecycle.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Foundation/Utility/Diagnose/BackLife.hpp"
 )
 
 PrismAddStaticTarget(PrismDiagnoseBackend
     SOURCES
-        Utility/Diagnose/BackendLifecycle.cpp
+        Utility/Diagnose/BackLife.cpp
+        Utility/Diagnose/Detail/PathSink.cpp
         Utility/Diagnose/Record.cpp
     HEADERS
         ${PrismDiagnoseBackendHeaders}
     PRIVATE_HEADERS
-        Utility/Diagnose/Detail/AsyncBackendState.hpp
-        Utility/Diagnose/Detail/AsyncSubmission.hpp
-        Utility/Diagnose/Detail/BackendBridge.hpp
-        Utility/Diagnose/Detail/BackendLifecycleOwner.hpp
-        Utility/Diagnose/Detail/BackendWorker.hpp
-        Utility/Diagnose/Detail/ContextDecoder.hpp
-        Utility/Diagnose/Detail/ContextSnapshot.hpp
-        Utility/Diagnose/Detail/PathSinkOwner.hpp
+        Utility/Diagnose/Detail/BackState.hpp
+        Utility/Diagnose/Detail/AsyncQueue.hpp
+        Utility/Diagnose/Detail/BackBridge.hpp
+        Utility/Diagnose/Detail/BackOwner.hpp
+        Utility/Diagnose/Detail/BackPrep.hpp
+        Utility/Diagnose/Detail/BackWorker.hpp
+        Utility/Diagnose/Detail/CtxDecoder.hpp
+        Utility/Diagnose/Detail/CtxSnap.hpp
+        Utility/Diagnose/Detail/EpochGate.hpp
+        Utility/Diagnose/Detail/PathSink.hpp
+        Utility/Diagnose/Detail/PathRot.hpp
         Utility/Diagnose/Detail/Record.hpp
         Utility/Diagnose/Detail/SinkSet.hpp
+        Utility/Diagnose/Detail/SnapPool.hpp
 )

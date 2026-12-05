@@ -1,9 +1,9 @@
 /** @file Socks5.cpp @brief SOCKS5 连接工厂握手实现。 */
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Protocols/Socks5/MessageCodec.hpp>
+#include <Prism/Protocols/Socks5/MsgCodec.hpp>
 #include <Prism/Protocols/Socks5/Reply.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
 
@@ -15,7 +15,8 @@
 namespace Prism::Socks5
 {
 
-    auto ToReplyCode(Prism::Fault::Code Status) -> ReplyCode
+    auto ToReplyCode(Prism::Fault::Code Status)
+        -> ReplyCode
     {
         if (!Prism::Fault::Failed(Status))
         {
@@ -35,8 +36,9 @@ namespace Prism::Socks5
         }
     }
 
-    auto SendConnectDeferredReply(Prism::SharedTransmission Carrier, Prism::Diagnose::ContextState Trace,
-        Prism::Fault::Failure Status) -> Net::awaitable<Prism::Fault::Failure>
+    auto SendConnectDeferredReply(Prism::SharedIoCarrier Carrier, Prism::Diagnose::LogContext Trace,
+                                  Prism::Fault::Failure Status)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         if (!Carrier)
         {
@@ -81,11 +83,11 @@ namespace Prism::Socks5
     {
         if (!Params.Upstream)
         {
-            co_return std::unexpected(
-                Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
+            co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
         }
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Params.Upstream);
-        if (!Prepared) co_return std::unexpected(Prepared.error());
+        auto Prepared = co_await Prism::Contract::InboundAdm::Prepare(Params.Upstream);
+        if (!Prepared)
+            co_return std::unexpected(Prepared.error());
         auto Admission = std::move(*Prepared);
         Request RequestValue;
         RequestValue.Cmd = Params.Cmd;
@@ -98,8 +100,7 @@ namespace Prism::Socks5
         }
         catch (...)
         {
-            CreationFailure = Prism::Contract::InboundAdmission::ExceptionFailure(
-                std::current_exception());
+            CreationFailure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
         }
         if (CreationFailure)
         {
@@ -118,7 +119,7 @@ namespace Prism::Socks5
         catch (...)
         {
             Handshake = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         if (!Handshake)
         {
@@ -129,14 +130,12 @@ namespace Prism::Socks5
         co_return SharedConn(std::move(Connection));
     }
 
-    [[nodiscard]] auto ConnectPacket(
-        SharedTransmission Upstream,
-        const ClientConfig &Config,
-        const Address &Target)
+    [[nodiscard]] auto ConnectPacket(SharedIoCarrier Upstream, const ClientConfig& Config,
+                                     const Address& Target)
         -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
     {
-        auto Connection = co_await Connect(
-            ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
+        auto Connection =
+            co_await Connect(ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
         if (!Connection)
         {
             co_return std::unexpected(Connection.error());
@@ -144,15 +143,12 @@ namespace Prism::Socks5
         co_return std::make_shared<Dgram<>>(std::move(*Connection));
     }
 
-    [[nodiscard]] auto Accept(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+    [[nodiscard]] auto Accept(SharedIoCarrier Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
     {
         if (!Upstream)
         {
-            co_return std::unexpected(
-                Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
+            co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
         }
         auto Connection = std::make_shared<Conn<>>(std::move(Upstream));
         auto Handshake = std::expected<Request, Prism::Fault::Failure>{
@@ -164,7 +160,7 @@ namespace Prism::Socks5
         catch (...)
         {
             Handshake = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         if (!Handshake)
         {
@@ -174,9 +170,7 @@ namespace Prism::Socks5
         co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(Connection))};
     }
 
-    [[nodiscard]] auto AcceptPacket(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+    [[nodiscard]] auto AcceptPacket(SharedIoCarrier Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
     {
         auto Accepted = co_await Accept(std::move(Upstream), Config);
@@ -187,12 +181,10 @@ namespace Prism::Socks5
         if (Accepted->RequestValue.Cmd != Command::UdpAssociate)
         {
             (void)Accepted->Connection->Close();
-            co_return std::unexpected(
-                Prism::Protocol::Common::FailureFromProtocolError(Error::BadMessage));
+            co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadMessage));
         }
-        co_return AcceptedDatagram{
-            std::move(Accepted->RequestValue),
-            std::make_shared<Dgram<>>(std::move(Accepted->Connection))};
+        co_return AcceptedDatagram{std::move(Accepted->RequestValue),
+                                   std::make_shared<Dgram<>>(std::move(Accepted->Connection))};
     }
 
 } // namespace Prism::Socks5

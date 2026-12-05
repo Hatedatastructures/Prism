@@ -1,8 +1,7 @@
 /**
  * @file EndTest.cpp
  * @brief Trusttunnel datagram 字段与同读终态的顺序回归。
- * @details 固定字段按长度判断完整性；payload 没有长度字段，一次正字节 ReadSome
- *          即构成完整 datagram。完成 datagram 与终态同读时先交付 datagram，随后保持终态。
+ * @details 完整数据报先于同读终态交付。
  */
 
 #include <gtest/gtest.h>
@@ -26,8 +25,8 @@
 #include <vector>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Trusttunnel/TransportTypes.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Protocols/Trusttunnel/Dgram.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace
 {
@@ -35,40 +34,44 @@ namespace
     namespace Fault = Prism::Fault;
     namespace Trusttunnel = Prism::Trusttunnel;
 
-    class ScriptedDatagramTransmission final : public Prism::Transmission
+    /** @brief 按输入顺序交付字节，并在末尾交付一次指定终态的测试传输。 */
+    class ScriptedDatagramTransmission final : public Prism::IoCarrier
     {
     public:
-        ScriptedDatagramTransmission(
-            ExecutorType Executor,
-            std::vector<std::byte> Input,
-            Fault::Failure Terminal)
-            : Transmission(Executor), Executor_(std::move(Executor)),
-              Input_(std::move(Input)), Terminal_(std::move(Terminal))
+        ScriptedDatagramTransmission(ExecutorType Executor, std::vector<std::byte> Input,
+                                     Fault::Failure Terminal)
+            : IoCarrier(Executor), Executor_(std::move(Executor)), Input_(std::move(Input)),
+              Terminal_(std::move(Terminal))
         {
         }
 
-        [[nodiscard]] auto ReadCount() const noexcept -> std::size_t
+        [[nodiscard]] auto ReadCount() const noexcept
+            -> std::size_t
         {
             return ReadCount_;
         }
 
-        [[nodiscard]] auto CloseCount() const noexcept -> std::size_t
+        [[nodiscard]] auto CloseCount() const noexcept
+            -> std::size_t
         {
             return CloseCount_;
         }
 
-        [[nodiscard]] auto WriteShutdownCount() const noexcept -> std::size_t
+        [[nodiscard]] auto WriteShutdownCount() const noexcept
+            -> std::size_t
         {
             return WriteShutdownCount_;
         }
 
-        [[nodiscard]] auto Executor() const -> ExecutorType override
+        [[nodiscard]] auto Executor() const
+            -> ExecutorType override
         {
             return Executor_;
         }
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++ReadCount_;
             const auto Count = (std::min)(Buffer.size(), Input_.size() - Offset_);
@@ -87,44 +90,54 @@ namespace
             {
                 Failure = {Fault::Code::WouldBlock};
             }
-            Prism::Transmission::PostResult(
-                Executor_, std::move(Handler), {Count, Failure});
+            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {Count, Failure});
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor_, std::move(Handler), {Buffer.size(), {}});
+            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {Buffer.size(), {}});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             ++WriteShutdownCount_;
-            Prism::Transmission::PostResult(Executor_, std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             ++CloseCount_;
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
 
     private:
+        /** @brief 投递测试读写回执的执行器。 */
         ExecutorType Executor_;
+        /** @brief 依次交付的输入字节。 */
         std::vector<std::byte> Input_;
+        /** @brief 输入结束时交付的结果。 */
         Fault::Failure Terminal_;
+        /** @brief 输入中已交付的字节数。 */
         std::size_t Offset_{0};
+        /** @brief 已发起的读取次数。 */
         std::size_t ReadCount_{0};
+        /** @brief 底层关闭调用次数。 */
         std::size_t CloseCount_{0};
+        /** @brief 底层写半关闭调用次数。 */
         std::size_t WriteShutdownCount_{0};
+        /** @brief 是否已经交付指定终态。 */
         bool TerminalDelivered_{false};
     };
-
+    /** @brief 汇总数据报终态、重试读取和关闭排空结果。 */
     struct DatagramTerminalOutcome final
     {
         bool FirstSucceeded{false};
@@ -141,13 +154,17 @@ namespace
         bool RawDrainSucceeded{false};
     };
 
+    /** @brief 终态测试的输入和结果存储。 */
     struct DatagramTerminalRequest final
     {
+        /** @brief 待交付的编码字节。 */
         std::vector<std::byte> Wire;
+        /** @brief 输入结束时交付的终态。 */
         Fault::Failure Terminal;
-        DatagramTerminalOutcome *Outcome{nullptr};
+        /** @brief 借用的结果存储，须保持有效至测试协程完成。 */
+        DatagramTerminalOutcome* Outcome{nullptr};
     };
-
+    /** @brief 描述数据报终态测试预期的结果、地址、负载和读取次数。 */
     struct DatagramTerminalExpectation final
     {
         bool FirstSucceeded{false};
@@ -157,7 +174,7 @@ namespace
         std::vector<std::uint8_t> Payload;
         std::size_t RawReads{0};
     };
-
+    /** @brief 汇总数据报半关闭、接收、重试和排空结果。 */
     struct DatagramHalfCloseOutcome final
     {
         bool ShutdownSucceeded{false};
@@ -178,7 +195,8 @@ namespace
         bool RawDrainSucceeded{false};
     };
 
-    [[nodiscard]] auto MakeCompleteDatagramWire() -> std::vector<std::byte>
+    [[nodiscard]] auto MakeCompleteDatagramWire()
+        -> std::vector<std::byte>
     {
         constexpr std::string_view Host = "dns.google";
         constexpr std::string_view Payload = "dns-query";
@@ -198,14 +216,16 @@ namespace
         return Wire;
     }
 
-    [[nodiscard]] auto MakeAddressOnlyWire() -> std::vector<std::byte>
+    [[nodiscard]] auto MakeAddressOnlyWire()
+        -> std::vector<std::byte>
     {
         auto Wire = MakeCompleteDatagramWire();
         Wire.resize(1U + std::string_view{"dns.google"}.size() + 2U);
         return Wire;
     }
 
-    [[nodiscard]] auto ToU8(std::string_view Text) -> std::vector<std::uint8_t>
+    [[nodiscard]] auto ToU8(std::string_view Text)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Bytes;
         Bytes.reserve(Text.size());
@@ -216,13 +236,17 @@ namespace
         return Bytes;
     }
 
-    auto RunDatagramTerminal(DatagramTerminalRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 接收数据报，重复读取终态并排空传输。
+     * @param Request 提供输入、终态和借用的结果存储。
+     * @return 等待接收与排空结束；创建失败时提前结束。
+     */
+    auto RunDatagramTerminal(DatagramTerminalRequest Request)
+        -> Net::awaitable<void>
     {
         auto Raw = std::make_shared<ScriptedDatagramTransmission>(
-            co_await Net::this_coro::executor, std::move(Request.Wire),
-            std::move(Request.Terminal));
-        auto Created = Trusttunnel::Dgram::Create(
-            Trusttunnel::DgramRequest{Raw});
+            co_await Net::this_coro::executor, std::move(Request.Wire), std::move(Request.Terminal));
+        auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{Raw});
         EXPECT_TRUE(Created);
         if (!Created)
         {
@@ -230,9 +254,8 @@ namespace
             co_return;
         }
         auto Datagram = std::move(*Created);
-        auto &Outcome = *Request.Outcome;
-        const auto First = co_await Datagram->AsyncReceiveFrom(
-            Outcome.Host, Outcome.Port, Outcome.Payload);
+        auto& Outcome = *Request.Outcome;
+        const auto First = co_await Datagram->AsyncReceiveFrom(Outcome.Host, Outcome.Port, Outcome.Payload);
         Outcome.FirstSucceeded = static_cast<bool>(First);
         if (!First)
         {
@@ -271,33 +294,36 @@ namespace
         }
     }
 
-    auto RunDatagramHalfClose(DatagramHalfCloseOutcome &Outcome) -> Net::awaitable<void>
+    auto RunDatagramHalfClose(DatagramHalfCloseOutcome& Outcome)
+        -> Net::awaitable<void>
     {
         auto Raw = std::make_shared<ScriptedDatagramTransmission>(
-            co_await Net::this_coro::executor, MakeCompleteDatagramWire(),
-            Fault::Failure{Fault::Code::Eof});
+            co_await Net::this_coro::executor, MakeCompleteDatagramWire(), Fault::Failure{Fault::Code::Eof});
         auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{Raw});
         EXPECT_TRUE(Created);
-        if (!Created) co_return;
+        if (!Created)
+            co_return;
         auto Datagram = std::move(*Created);
 
         const auto Shutdown = co_await Datagram->WriteShutdown();
         Outcome.ShutdownSucceeded = static_cast<bool>(Shutdown);
-        if (!Shutdown) Outcome.ShutdownFailure = Shutdown.error();
+        if (!Shutdown)
+            Outcome.ShutdownFailure = Shutdown.error();
         Outcome.WriteShutdownCount = Raw->WriteShutdownCount();
 
-        const auto Received = co_await Datagram->AsyncReceiveFrom(
-            Outcome.Host, Outcome.Port, Outcome.Payload);
+        const auto Received =
+            co_await Datagram->AsyncReceiveFrom(Outcome.Host, Outcome.Port, Outcome.Payload);
         Outcome.ReceiveSucceeded = static_cast<bool>(Received);
-        if (!Received) Outcome.ReceiveFailure = Received.error();
+        if (!Received)
+            Outcome.ReceiveFailure = Received.error();
         Outcome.ReadsAfterReceive = Raw->ReadCount();
 
         std::string RetryHost;
         std::uint16_t RetryPort = 0;
         std::vector<std::uint8_t> RetryPayload;
-        const auto Retry = co_await Datagram->AsyncReceiveFrom(
-            RetryHost, RetryPort, RetryPayload);
-        if (!Retry) Outcome.RetryFailure = Retry.error();
+        const auto Retry = co_await Datagram->AsyncReceiveFrom(RetryHost, RetryPort, RetryPayload);
+        if (!Retry)
+            Outcome.RetryFailure = Retry.error();
         Outcome.ReadsAfterRetry = Raw->ReadCount();
         Outcome.CloseCountBeforeClose = Raw->CloseCount();
 
@@ -318,12 +344,13 @@ namespace
         }
     }
 
-    auto RunCoroutine(Net::awaitable<void> Operation) -> void
+    auto RunCoroutine(Net::awaitable<void> Operation)
+        -> void
     {
         Net::io_context Io;
         std::exception_ptr Failure;
         Net::co_spawn(Io, std::move(Operation),
-            [&Failure](std::exception_ptr ErrorValue) { Failure = std::move(ErrorValue); });
+                      [&Failure](std::exception_ptr ErrorValue) { Failure = std::move(ErrorValue); });
         Io.run();
         if (Failure)
         {
@@ -331,9 +358,9 @@ namespace
         }
     }
 
-    auto ExpectDatagramTerminal(
-        const DatagramTerminalOutcome &Outcome,
-        const DatagramTerminalExpectation &Expected) -> void
+    auto ExpectDatagramTerminal(const DatagramTerminalOutcome& Outcome,
+                                const DatagramTerminalExpectation& Expected)
+        -> void
     {
         EXPECT_EQ(Outcome.FirstSucceeded, Expected.FirstSucceeded);
         if (Expected.FirstSucceeded)
@@ -385,8 +412,7 @@ namespace
     {
         const Fault::Failure Eof{Fault::Code::Eof};
         DatagramTerminalOutcome Outcome;
-        RunCoroutine(RunDatagramTerminal({
-            {std::byte{3}, std::byte{0x64}}, Eof, &Outcome}));
+        RunCoroutine(RunDatagramTerminal({{std::byte{3}, std::byte{0x64}}, Eof, &Outcome}));
         ExpectDatagramTerminal(Outcome, {false, Eof, {}, 0U, {}, 2U});
     }
 
@@ -395,8 +421,7 @@ namespace
         const Fault::Failure Reset{Fault::Code::ConnectionReset,
                                    std::make_error_code(std::errc::connection_reset)};
         DatagramTerminalOutcome Outcome;
-        RunCoroutine(RunDatagramTerminal({
-            {std::byte{3}, std::byte{0x64}}, Reset, &Outcome}));
+        RunCoroutine(RunDatagramTerminal({{std::byte{3}, std::byte{0x64}}, Reset, &Outcome}));
         ExpectDatagramTerminal(Outcome, {false, Reset, {}, 0U, {}, 2U});
     }
 

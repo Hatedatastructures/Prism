@@ -1,6 +1,6 @@
 /** @file Queries.cpp @brief Operations 运行快照查询实现。 */
 #include <Prism/Application/Operations/Snapshot/Detail/Queries.hpp>
-#include <Prism/Runtime/Session/Registry.hpp>
+#include <Prism/Runtime/Session/SessReg.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -15,16 +15,16 @@ namespace Prism::Application::OperationsStartup
 {
 
     [[nodiscard]] auto MakeOperationsGeneration(
-        const std::shared_ptr<Application::RuntimeState> &State,
+        const std::shared_ptr<App::AppState> &State,
         const Prism::Operations::GenerationQuery &QueryValue)
-        -> Prism::Operations::QueryResult
+        -> Prism::Operations::QueryRes
     {
         const auto Generation = State->ActiveGenerationSnapshot();
         if (!State->Process || !Generation ||
             (QueryValue.Process && QueryValue.Process != State->Process->Id()) ||
             (QueryValue.Id && QueryValue.Id != Generation->Id()))
         {
-            return Prism::Operations::QueryResult::Unavailable(QueryValue.Correlation);
+            return Prism::Operations::QueryRes::Unavailable(QueryValue.Correlation);
         }
         Prism::Statistics::GenerationSnapshot Snapshot;
         Snapshot.Id = Generation->Id();
@@ -38,17 +38,18 @@ namespace Prism::Application::OperationsStartup
         {
             Snapshot.Health = *Health;
         }
-        return Prism::Operations::QueryResult::Generation(
+        return Prism::Operations::QueryRes::Generation(
             QueryValue.Correlation, std::move(Snapshot));
     }
 
-    [[nodiscard]] auto MakeOperationsSessions(const std::shared_ptr<Application::RuntimeState>& State,
-        const Prism::Operations::SessionQuery& QueryValue) -> Prism::Operations::QueryResult
+    [[nodiscard]] auto MakeOperationsSessions(const std::shared_ptr<App::AppState>& State,
+        const Prism::Operations::SessionQuery& QueryValue)
+        -> Prism::Operations::QueryRes
     {
         Prism::Operations::Page<Prism::Operations::SessionSnapshot> Page;
         if (State->Listeners.empty() || !State->Process)
         {
-            return Prism::Operations::QueryResult::Sessions(QueryValue.Correlation, std::move(Page));
+            return Prism::Operations::QueryRes::Sessions(QueryValue.Correlation, std::move(Page));
         }
         const auto Snapshot = State->Listeners.front()->Registry().Snapshot();
         for (const auto& [RawId, Source] : *Snapshot)
@@ -74,7 +75,8 @@ namespace Prism::Application::OperationsStartup
             Item.Worker = Source.Worker;
             Item.Generation = Source.Generation;
             Item.StartedAt = Source.StartedAtUnixMilliseconds;
-            Item.Identity = Source.identity; Item.SourceAddress = Source.peer;
+            Item.Identity = Source.identity;
+            Item.SourceAddress = Source.peer;
             Item.Protocol = std::to_string(Source.Protocol);
             Item.Target = Source.Target;
             Item.Active = true;
@@ -92,20 +94,21 @@ namespace Prism::Application::OperationsStartup
         {
             Page.NextCursor = QueryValue.Page.Cursor;
         }
-        return Prism::Operations::QueryResult::Sessions(QueryValue.Correlation, std::move(Page));
+        return Prism::Operations::QueryRes::Sessions(QueryValue.Correlation, std::move(Page));
     }
 
-    [[nodiscard]] auto MakeOperationsAccounts(const std::shared_ptr<Application::RuntimeState>& State,
-        const Prism::Operations::AccountQuery& QueryValue) -> Prism::Operations::QueryResult
+    [[nodiscard]] auto MakeOperationsAccounts(const std::shared_ptr<App::AppState>& State,
+        const Prism::Operations::AccountQuery& QueryValue)
+        -> Prism::Operations::QueryRes
     {
         Prism::Operations::Page<Prism::Operations::AccountSnapshot> Page;
         if (!State || !State->GenerationPublisher)
-            return Prism::Operations::QueryResult::Unavailable(QueryValue.Correlation);
+            return Prism::Operations::QueryRes::Unavailable(QueryValue.Correlation);
         const auto Publication = State->GenerationPublisher->Read();
-        const auto Generation = std::dynamic_pointer_cast<const RuntimeGenerationSnapshot>(
+        const auto Generation = std::dynamic_pointer_cast<const RunGenSnap>(
             Publication.Active);
         if (!Generation || !Generation->Accounts.Store || !Publication.Accounts)
-            return Prism::Operations::QueryResult::Unavailable(QueryValue.Correlation);
+            return Prism::Operations::QueryRes::Unavailable(QueryValue.Correlation);
         const OperationsAccountQuerySnapshot Snapshot{
             State, Generation, Publication.Accounts};
         Generation->Accounts.Store->ForEach([&](const auto& Binding)
@@ -117,12 +120,12 @@ namespace Prism::Application::OperationsStartup
         });
         if (!Page.Items.empty()) Page.NextCursor = Page.Items.back().Id.Value();
         else Page.NextCursor = QueryValue.Page.Cursor;
-        return Prism::Operations::QueryResult::Accounts(QueryValue.Correlation, std::move(Page));
+        return Prism::Operations::QueryRes::Accounts(QueryValue.Correlation, std::move(Page));
     }
 
     [[nodiscard]] auto MakeOperationsAccount(
         const OperationsAccountQuerySnapshot &Snapshot,
-        const std::shared_ptr<const Prism::Account::AccountBinding>& Binding)
+        const std::shared_ptr<const Prism::Account::AcctBind>& Binding)
         -> Prism::Operations::AccountSnapshot
     {
         Prism::Operations::AccountSnapshot Item;
@@ -141,8 +144,9 @@ namespace Prism::Application::OperationsStartup
         return Item;
     }
 
-    [[nodiscard]] auto MakeOperationsWorkers(const std::shared_ptr<Application::RuntimeState>& State,
-        const Prism::Operations::WorkerQuery& QueryValue) -> Prism::Operations::QueryResult
+    [[nodiscard]] auto MakeOperationsWorkers(const std::shared_ptr<App::AppState>& State,
+        const Prism::Operations::WorkerQuery& QueryValue)
+        -> Prism::Operations::QueryRes
     {
         Prism::Operations::Page<Prism::Operations::WorkerSnapshot> Page;
         if (State->Process)
@@ -185,13 +189,18 @@ namespace Prism::Application::OperationsStartup
                         State->Traffic->AggregationFailures(Source.Id);
                 }
                 Item.ActiveTasks = Source.ActiveTasks;
-                Item.MailboxDepth = Source.MailboxSize; Item.MailboxCapacity = Source.MailboxCapacity;
-                Item.StartedTasks = Source.StartedTasks; Item.CompletedTasks = Source.CompletedTasks;
-                Item.CancelledTasks = Source.CancelledTasks; Item.DispatchAccepted = Source.DispatchAccepted;
-                Item.DispatchFull = Source.DispatchFull; Item.DispatchClosed = Source.DispatchClosed;
+                Item.MailboxDepth = Source.MailboxSize;
+                Item.MailboxCapacity = Source.MailboxCapacity;
+                Item.StartedTasks = Source.StartedTasks;
+                Item.CompletedTasks = Source.CompletedTasks;
+                Item.CancelledTasks = Source.CancelledTasks;
+                Item.DispatchAccepted = Source.DispatchAccepted;
+                Item.DispatchFull = Source.DispatchFull;
+                Item.DispatchClosed = Source.DispatchClosed;
                 Item.DispatchUnavailable = Source.DispatchWorkerUnavailable;
                 Item.DispatchGenerationRejected = Source.DispatchGenerationRejected;
-                Item.CommandsExecuted = Source.CommandsExecuted; Item.CommandsFailed = Source.CommandsFailed;
+                Item.CommandsExecuted = Source.CommandsExecuted;
+                Item.CommandsFailed = Source.CommandsFailed;
                 Page.Items.push_back(std::move(Item));
             }
         }
@@ -203,11 +212,12 @@ namespace Prism::Application::OperationsStartup
         {
             Page.NextCursor = QueryValue.Page.Cursor;
         }
-        return Prism::Operations::QueryResult::Workers(QueryValue.Correlation, std::move(Page));
+        return Prism::Operations::QueryRes::Workers(QueryValue.Correlation, std::move(Page));
     }
 
-    [[nodiscard]] auto MakeOperationsHealth(const std::shared_ptr<Application::RuntimeState>& State,
-        const Prism::Operations::HealthQuery& QueryValue) -> Prism::Operations::QueryResult
+    [[nodiscard]] auto MakeOperationsHealth(const std::shared_ptr<App::AppState>& State,
+        const Prism::Operations::HealthQuery& QueryValue)
+        -> Prism::Operations::QueryRes
     {
         Prism::Operations::HealthSnapshot Health;
         const auto Phase = State->Phase.load(std::memory_order_acquire);
@@ -253,15 +263,23 @@ namespace Prism::Application::OperationsStartup
             Health.Ready = true;
         }
         if (Phase == RuntimePhase::Ready && !Health.Ready)
-            Health.Status = Health.TcpReady ? Prism::Operations::HealthStatus::Degraded :
-                                             Prism::Operations::HealthStatus::Unhealthy;
+        {
+            if (Health.TcpReady)
+            {
+                Health.Status = Prism::Operations::HealthStatus::Degraded;
+            }
+            else
+            {
+                Health.Status = Prism::Operations::HealthStatus::Unhealthy;
+            }
+        }
         if (State->Traffic)
         {
             Health.ProcessRetirementFailures.Session = State->Traffic->SessionRetirementFailures();
             Health.ProcessRetirementFailures.Stream = State->Traffic->StreamRetirementFailures();
             Health.ProcessRetirementFailures.Task = State->Traffic->TaskRetirementFailures();
         }
-        return Prism::Operations::QueryResult::Health(QueryValue.Correlation, std::move(Health));
+        return Prism::Operations::QueryRes::Health(QueryValue.Correlation, std::move(Health));
     }
 
 }

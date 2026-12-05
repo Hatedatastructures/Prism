@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+// reloadExchange 设置读取截止时间，发送数据报并校验回显载荷。
+// 连接由调用方关闭。
 func reloadExchange(conn net.PacketConn, target net.Addr, payload string) error {
 	if err := conn.SetReadDeadline(time.Now().Add(8 * time.Second)); err != nil {
 		return err
@@ -33,6 +35,7 @@ func reloadExchange(conn net.PacketConn, target net.Addr, payload string) error 
 	return nil
 }
 
+// tryReloadAssociation 创建客户端和数据报关联，交换一次载荷后关闭两者。
 func tryReloadAssociation(server, password, serverName string, target net.Addr, payload string) error {
 	client, err := newClientWithServerName(server, password, serverName)
 	if err != nil {
@@ -49,6 +52,8 @@ func tryReloadAssociation(server, password, serverName string, target net.Addr, 
 	return reloadExchange(conn, target, payload)
 }
 
+// runReload 验证重载前后旧关联、新配置和过期配置的行为。
+// 它等待标准输入信号后继续，并在退出时关闭客户端与回显端。
 func runReload(server, password string) error {
 	if password == "" {
 		return errors.New("reload fixture credential missing")

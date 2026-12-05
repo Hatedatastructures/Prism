@@ -1,8 +1,8 @@
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
 /**
  * @file SS2022E2ETest.cpp
- * @brief Shadowsocks2022 纵向链路测试（链 P：代理协议 L3 经 adapter 接入缝）
+ * @brief Shadowsocks2022 TCP 接入、回显和识别预读测试。
  */
 
 #include <gtest/gtest.h>
@@ -29,20 +29,20 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Composition/Recognition/CandidateFactory.hpp>
-#include <Prism/Composition/Recognition/ProfileBuilder.hpp>
+#include <Prism/Composition/Recognition/CandFact.hpp>
+#include <Prism/Composition/Recognition/ProfBuild.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
+#include <Prism/Net/Dialer/Stream.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
+#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -55,14 +55,24 @@ namespace
     namespace Runtime = Prism::Runtime;
     namespace Shadowsocks2022 = Prism::Shadowsocks2022;
     using Tcp = Net::ip::tcp;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
 
-    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RuntimeTestHelpers.hpp>）
+    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RunHelp.hpp>）
     using Prism::Testing::AcceptEchoLoop;
     using Prism::Testing::ChainState;
     using ConnectResult = Prism::Testing::ConnectResult;
     using Prism::Testing::RunCoro;
     using Prism::Testing::TcpEchoServer;
+
+    [[nodiscard]] auto SelectWriteFailure(const Fault::Failure &WriteFailure)
+        -> Fault::Failure
+    {
+        if (WriteFailure.Failed())
+        {
+            return WriteFailure;
+        }
+        return Fault::Failure{Fault::Code::ProtocolError};
+    }
 
     inline constexpr std::array<std::uint8_t, 16> E2ePsk{
         0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
@@ -80,11 +90,12 @@ namespace
     auto DialSs2022Upstream(
         const std::shared_ptr<ss2022_chain_state> &State,
         const Network::Target &Target)
-        -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
     {
         co_return co_await Prism::Testing::DialUpstream(State, Target);
     }
 
+    /** @brief 提供 SS2022 会话工厂的链路、配置和流量观察输入。 */
     struct Ss2022SessionRequest final
     {
         std::shared_ptr<ss2022_chain_state> State;
@@ -104,8 +115,8 @@ namespace
         if (Request.UseRecognition)
         {
             constexpr Recognition::CandidateId CandidateId{17};
-            auto Built = Composition::ProfileBuilder::Build(
-                Composition::CandidateFactory::MakeSs2022(
+            auto Built = Composition::ProfBuild::Build(
+                Composition::CandFact::MakeSs2022(
                     Composition::CandidateOptions{CandidateId}, Binding),
                 Composition::ProfileBuilderOptions{
                     .Mode = Recognition::RecognitionMode::Configured,
@@ -122,11 +133,11 @@ namespace
             Options.Services->AcceptProtocol = std::move(Binding);
         }
         Options.Services->Dial = [State = std::move(Request.State)](const Network::Target &Target)
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
         {
             auto Dialed = co_await DialSs2022Upstream(State, Target);
             if (!Dialed) co_return std::unexpected(Dialed.error());
-            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+            co_return Prism::Network::DialStream{std::move(*Dialed)};
         };
         if (Request.Traffic)
         {
@@ -135,9 +146,9 @@ namespace
         return std::make_shared<Runtime::Session>(std::move(Options));
     }
 
-    /** @brief 生成测试中的真实 connection-refused 上游服务。 */
     /** @brief 构造连接拒绝用 SS2022 binding 与上游服务。 */
-    auto MakeRefusedSs2022Session() -> std::shared_ptr<Runtime::Session>
+    auto MakeRefusedSs2022Session()
+        -> std::shared_ptr<Runtime::Session>
     {
         Runtime::SessionOptions Options;
         Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
@@ -145,16 +156,17 @@ namespace
         Options.Services->AcceptProtocol = Prism::Testing::MakeSs2022Binding(
             Shadowsocks2022::ServerConfig{E2ePsk});
         Options.Services->Dial = [](const Network::Target &)
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream, Fault::Failure>>
+            -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
         {
             co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused});
         };
         return std::make_shared<Runtime::Session>(std::move(Options));
     }
 
+    /** @brief 组织 SS2022 建连场景；借用对象须保持至协程结束。 */
     struct Ss2022ConnectScenario final
     {
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         Tcp::acceptor &EchoAcceptor;
         std::shared_ptr<ss2022_chain_state> State;
         Shadowsocks2022::Address Target;
@@ -162,8 +174,14 @@ namespace
         ConnectResult &Output;
     };
 
-    /** @brief 运行 SS2022 listener、代理握手、上游 echo 与真实 listener stop。 */
-    auto RunSs2022ConnectScenario(Ss2022ConnectScenario Scenario) -> Net::awaitable<void>
+    /**
+     * @brief 运行 SS2022 监听、握手和上游回显场景。
+     * @param Scenario 按值接收的场景参数；其中的引用须保持有效直至协程结束。
+     * @return 执行场景和监听器收口尝试的异步任务。
+     * @note 写入和读取失败未全部写入 Output.Failure。
+     */
+    auto RunSs2022ConnectScenario(Ss2022ConnectScenario Scenario)
+        -> Net::awaitable<void>
     {
         const auto StartResult = co_await Scenario.Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
@@ -173,7 +191,7 @@ namespace
             co_return;
         }
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({Scenario.EchoAcceptor.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Scenario.EchoAcceptor.get_executor(), {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -235,20 +253,22 @@ namespace
         Scenario.EchoAcceptor.close(CloseError);
     }
 
+    /** @brief 组织拨号拒绝场景；借用对象须保持至协程结束。 */
     struct Ss2022RefusedScenario final
     {
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         bool &SawClose;
     };
 
-    /** @brief 保留连接拒绝后的 SOCKS client close 检查与 listener 停止顺序。 */
-    auto RunSs2022RefusedScenario(Ss2022RefusedScenario Scenario) -> Net::awaitable<void>
+    /** @brief 观察 SS2022 上游拒绝后的读取结果并请求停止监听器。 */
+    auto RunSs2022RefusedScenario(Ss2022RefusedScenario Scenario)
+        -> Net::awaitable<void>
     {
         const auto StartResult = co_await Scenario.Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(StartResult, Fault::Code::Success);
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -271,21 +291,23 @@ namespace
         Scenario.Listener.Stop();
     }
 
+    /** @brief 组织流量报告场景；借用对象须保持至协程结束。 */
     struct Ss2022TrafficScenario final
     {
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         Tcp::acceptor &EchoAcceptor;
         std::shared_ptr<Prism::Testing::TrafficRecorder> Recorder;
     };
 
     /** @brief 完成 SS2022 echo 后收集唯一 traffic recorder 的事件与字节数。 */
-    auto RunSs2022TrafficScenario(Ss2022TrafficScenario Scenario) -> Net::awaitable<void>
+    auto RunSs2022TrafficScenario(Ss2022TrafficScenario Scenario)
+        -> Net::awaitable<void>
     {
         const auto StartResult = co_await Scenario.Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(StartResult, Fault::Code::Success);
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Raw = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Raw)
@@ -333,6 +355,7 @@ namespace
         Scenario.EchoAcceptor.close(CloseError);
     }
 
+    /** @brief 配置流水线请求的填充和空记录。 */
     struct Ss2022PipelinedOptions final
     {
         std::uint16_t Padding;
@@ -372,15 +395,22 @@ namespace
         return Wire;
     }
 
-    [[nodiscard]] auto ReadSs2022Exact(const SharedTransmission& Client, std::span<std::uint8_t> Destination)
+    [[nodiscard]] auto ReadSs2022Exact(const SharedIoCarrier& Client, std::span<std::uint8_t> Destination)
         -> Net::awaitable<Prism::IoResult>
     {
         co_return co_await Client->ReadExact(std::as_writable_bytes(Destination));
     }
 
+    /**
+     * @brief 读取并解码 SS2022 回显，校验内容与预期一致。
+     * @param Client 借用的客户端句柄，须保持有效直至协程结束。
+     * @param Expected 借用的预期载荷，须保持有效直至协程结束。
+     * @return 匹配时返回回显；读取或协议检查失败时返回错误。
+     */
     [[nodiscard]] auto ReadSs2022Echo(
-        const SharedTransmission &Client,
-        std::string_view Expected) -> Net::awaitable<std::expected<std::string, Fault::Failure>>
+        const SharedIoCarrier &Client,
+        std::string_view Expected)
+        -> Net::awaitable<std::expected<std::string, Fault::Failure>>
     {
         constexpr std::size_t SaltSize = 16U;
         std::array<std::uint8_t, SaltSize + Shadowsocks2022::RespFixedHdrSize> Head{};
@@ -468,7 +498,13 @@ namespace
         co_return Echo;
     }
 
-    [[nodiscard]] auto WaitForSs2022PeerClose(const SharedTransmission &Client)
+    /**
+     * @brief 等待对端 EOF 或五秒期限。
+     * @param Client 借用的客户端句柄，须保持有效直至协程结束。
+     * @return 零字节 EOF 返回成功，其他读取结果返回 ProtocolError，超时返回 Timeout。
+     * @note 超时时请求关闭客户端。
+     */
+    [[nodiscard]] auto WaitForSs2022PeerClose(const SharedIoCarrier &Client)
         -> Net::awaitable<std::expected<void, Fault::Failure>>
     {
         using boost::asio::experimental::awaitable_operators::operator||;
@@ -489,6 +525,7 @@ namespace
         co_return std::expected<void, Fault::Failure>{};
     }
 
+    /** @brief 记录流水线场景的错误、回显和关闭状态。 */
     struct Ss2022PipelinedOutcome final
     {
         Fault::Failure Failure{};
@@ -497,15 +534,15 @@ namespace
     };
 
     /** @brief 单次写入握手和 nonce=2 record，并消费 recognition 预读后的真实回放。 */
-    auto DriveSs2022PipelinedScenario(const SharedTransmission& Client, Ss2022PipelinedOutcome& Output,
-        Ss2022PipelinedOptions Options) -> Net::awaitable<void>
+    auto DriveSs2022PipelinedScenario(const SharedIoCarrier& Client, Ss2022PipelinedOutcome& Output,
+        Ss2022PipelinedOptions Options)
+        -> Net::awaitable<void>
     {
         const auto Wire = MakePipelinedSs2022Request(PipelinedSs2022Payload, Options);
         auto Write = co_await Client->WriteExact(std::as_bytes(std::span(Wire)));
         if (Write.Failure.Failed() || Write.Bytes != Wire.size())
         {
-            Output.Failure =
-                Write.Failure.Failed() ? Write.Failure : Fault::Failure{Fault::Code::ProtocolError};
+            Output.Failure = SelectWriteFailure(Write.Failure);
             co_return;
         }
         const auto HalfClose = co_await Client->WriteShutdown();
@@ -531,9 +568,10 @@ namespace
         Output.Closed = true;
     }
 
+    /** @brief 组织流水线场景；借用对象须保持至协程结束。 */
     struct Ss2022PipelinedScenario final
     {
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         Tcp::acceptor& EchoAcceptor;
         std::shared_ptr<ss2022_chain_state> State;
         Ss2022PipelinedOutcome& Output;
@@ -541,7 +579,8 @@ namespace
     };
 
     /** @brief 经 configured recognition 跑真实 TCP SS2022 合包握手、record 和关闭。 */
-    auto RunSs2022PipelinedScenario(Ss2022PipelinedScenario Scenario) -> Net::awaitable<void>
+    auto RunSs2022PipelinedScenario(Ss2022PipelinedScenario Scenario)
+        -> Net::awaitable<void>
     {
         const auto StartResult =
             co_await Scenario.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
@@ -551,7 +590,7 @@ namespace
             co_return;
         }
         const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto Client = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (Client)
         {
@@ -589,8 +628,8 @@ namespace
         Net::co_spawn(ioc.get_executor(), Prism::Testing::AcceptEchoLoop(echo_acceptor),
                       [](const std::exception_ptr &) {});
 
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = [StateObj, scfg](Prism::Runtime::SessionAdmission)
             {
@@ -643,8 +682,8 @@ namespace
     TEST(TcpListener, SS2022TcpConnectDialRefused)
     {
         Net::io_context ioc;
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = [](Prism::Runtime::SessionAdmission)
             {
@@ -666,8 +705,8 @@ namespace
         auto recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
         Net::co_spawn(ioc.get_executor(), Prism::Testing::AcceptEchoLoop(echo_acceptor),
                       [](const std::exception_ptr &) {});
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = [StateObj, recorder](Prism::Runtime::SessionAdmission)
             {
@@ -699,7 +738,7 @@ namespace
                     std::make_shared<ss2022_chain_state>(ss2022_chain_state{ioc.get_executor(), echo_port});
                 Net::co_spawn(ioc.get_executor(), Prism::Testing::AcceptEchoLoop(echo_acceptor),
                     [](const std::exception_ptr&) {});
-                Runtime::TcpListener listener(Runtime::TcpListener::Options{.Executor = ioc.get_executor(),
+                Runtime::TcpListen listener(Runtime::TcpListen::Options{.Executor = ioc.get_executor(),
                     .Factory =
                         [State](Prism::Runtime::SessionAdmission)
                     {

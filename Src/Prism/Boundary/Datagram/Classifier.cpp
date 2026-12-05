@@ -10,12 +10,13 @@
 
 namespace Prism::Boundary
 {
-    auto DatagramClassifier::Classify(std::span<const std::byte> Payload) const -> DatagramClassification
+    auto DatagramClassifier::Classify(std::span<const std::byte> Payload) const
+        -> DatagramClassification
     {
         if (Payload.empty())
         {
-            return DatagramClassification{DatagramKind::Invalid, 0, DatagramRoute::Malformed,
-                QuicHeaderError::Empty, 0, {}};
+            return DatagramClassification{DatagramKind::Invalid,  0, DatagramRoute::Malformed,
+                                          QuicHeaderError::Empty, 0, {}};
         }
 
         const auto First = std::to_integer<std::uint8_t>(Payload.front());
@@ -33,7 +34,7 @@ namespace Prism::Boundary
         {
             return QuicCidRegistration::Invalid;
         }
-        QuicConnectionId Key;
+        QuicCid Key;
         if (!Key.assign(ConnectionId))
         {
             return QuicCidRegistration::Invalid;
@@ -43,20 +44,17 @@ namespace Prism::Boundary
         if (Inserted)
         {
             RegisteredLengths_ |= static_cast<std::uint32_t>(1U << Key.size());
+            return QuicCidRegistration::Inserted;
         }
-        return Inserted ? QuicCidRegistration::Inserted : QuicCidRegistration::AlreadyRegistered;
+        return QuicCidRegistration::AlreadyRegistered;
     }
 
-    auto DatagramClassifier::RegisterQuicCid(std::span<const std::byte> ConnectionId) -> bool
-    {
-        return TryRegisterQuicCid(ConnectionId) == QuicCidRegistration::Inserted;
-    }
-
-    auto DatagramClassifier::RemoveQuicCid(std::span<const std::byte> ConnectionId) -> void
+    auto DatagramClassifier::RemoveQuicCid(std::span<const std::byte> ConnectionId)
+        -> void
     {
         if (!ConnectionId.empty())
         {
-            QuicConnectionId Key;
+            QuicCid Key;
             if (!Key.assign(ConnectionId))
             {
                 return;
@@ -70,12 +68,14 @@ namespace Prism::Boundary
         }
     }
 
-    auto DatagramClassifier::QuicCidCount() const noexcept -> std::size_t
+    auto DatagramClassifier::QuicCidCount() const noexcept
+        -> std::size_t
     {
         return RegisteredCids_.size();
     }
 
-    auto DatagramClassifier::CidHash::operator()(const QuicConnectionId& Key) const noexcept -> std::size_t
+    auto DatagramClassifier::CidHash::operator()(const QuicCid& Key) const noexcept
+        -> std::size_t
     {
         constexpr std::uint64_t Offset = 14695981039346656037ULL;
         constexpr std::uint64_t Prime = 1099511628211ULL;
@@ -89,11 +89,15 @@ namespace Prism::Boundary
         return static_cast<std::size_t>(Hash);
     }
 
-    auto DatagramClassifier::MakeOrdinary(const QuicHeaderError Error) noexcept -> DatagramClassification
+    auto DatagramClassifier::MakeOrdinary(const QuicHeaderError Error) noexcept
+        -> DatagramClassification
     {
-        return DatagramClassification{DatagramKind::Ordinary, 0,
-            Error == QuicHeaderError::None ? DatagramRoute::Ordinary : DatagramRoute::Malformed, Error, 0,
-            {}};
+        auto Route = DatagramRoute::Malformed;
+        if (Error == QuicHeaderError::None)
+        {
+            Route = DatagramRoute::Ordinary;
+        }
+        return DatagramClassification{DatagramKind::Ordinary, 0, Route, Error, 0, {}};
     }
 
     auto DatagramClassifier::ClassifyLongHeader(std::span<const std::byte> Payload) const
@@ -189,23 +193,33 @@ namespace Prism::Boundary
         return QuicHeaderError::None;
     }
 
-    auto DatagramClassifier::HashPrefix(std::span<const std::byte> Payload) noexcept -> std::uint64_t
+    auto DatagramClassifier::HashPrefix(std::span<const std::byte> Payload) noexcept
+        -> std::uint64_t
     {
         constexpr std::uint64_t Offset = 14695981039346656037ULL;
         constexpr std::uint64_t Prime = 1099511628211ULL;
         std::uint64_t Hash = Offset;
-        const auto Count = Payload.size() < 8U ? Payload.size() : 8U;
+        auto Count = Payload.size();
+        if (Count > 8U)
+        {
+            Count = 8U;
+        }
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
             Hash ^= std::to_integer<std::uint8_t>(Payload[Index]);
             Hash *= Prime;
         }
-        return Hash == 0U ? 1U : Hash;
+        if (Hash == 0U)
+        {
+            return 1U;
+        }
+        return Hash;
     }
 
-    auto DatagramClassifier::IsRegistered(std::span<const std::byte> ConnectionId) const -> bool
+    auto DatagramClassifier::IsRegistered(std::span<const std::byte> ConnectionId) const
+        -> bool
     {
-        QuicConnectionId Key;
+        QuicCid Key;
         if (!Key.assign(ConnectionId))
         {
             return false;
@@ -216,14 +230,14 @@ namespace Prism::Boundary
     auto DatagramClassifier::FindExactShortCid(std::span<const std::byte> Payload) const noexcept
         -> std::span<const std::byte>
     {
-        for (std::size_t Length = QuicConnectionId::Capacity; Length > 0; --Length)
+        for (std::size_t Length = QuicCid::Capacity; Length > 0; --Length)
         {
             if ((RegisteredLengths_ & (1U << Length)) == 0U || Payload.size() < 1U + Length)
             {
                 continue;
             }
             const auto Candidate = Payload.subspan(1U, Length);
-            QuicConnectionId Key;
+            QuicCid Key;
             (void)Key.assign(Candidate);
             if (RegisteredCids_.contains(Key))
             {
@@ -234,14 +248,26 @@ namespace Prism::Boundary
     }
 
     auto DatagramClassifier::MakeQuic(const std::uint32_t Version, std::span<const std::byte> ConnectionId,
-        const bool Registered) -> DatagramClassification
+                                      const bool Registered)
+        -> DatagramClassification
     {
         DatagramClassification Result;
         Result.Kind = DatagramKind::Quic;
-        Result.Route = Registered ? DatagramRoute::RegisteredCid : DatagramRoute::UnknownCid;
+        if (Registered)
+        {
+            Result.Route = DatagramRoute::RegisteredCid;
+        }
+        else
+        {
+            Result.Route = DatagramRoute::UnknownCid;
+        }
         Result.Version = Version;
         (void)Result.ConnectionIdBytes.assign(ConnectionId);
-        Result.ConnectionId = ConnectionId.empty() ? 0U : HashPrefix(ConnectionId);
+        Result.ConnectionId = 0U;
+        if (!ConnectionId.empty())
+        {
+            Result.ConnectionId = HashPrefix(ConnectionId);
+        }
         return Result;
     }
 } // namespace Prism::Boundary

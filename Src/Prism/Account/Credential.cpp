@@ -10,7 +10,8 @@
 
 namespace Prism::Account
 {
-    auto CredentialView::IsValid() const noexcept -> bool
+    auto CredentialView::IsValid() const noexcept
+        -> bool
     {
         switch (Kind_)
         {
@@ -27,7 +28,7 @@ namespace Prism::Account
         return false;
     }
 
-    Credential::Credential(const CredentialKind Kind, SecureBytes Bytes)
+    Credential::Credential(const CredentialKind Kind, SecretBuf Bytes)
         : Kind_(Kind), Bytes_(std::move(Bytes))
     {
         if (!View().IsValid())
@@ -46,8 +47,14 @@ namespace Prism::Account
         for (std::size_t Index = 0; Index < Length; ++Index)
         {
             std::uint8_t LeftByte = 0U, RightByte = 0U;
-            if (Index < Left.Size()) { LeftByte = std::to_integer<std::uint8_t>(Left.Bytes()[Index]); }
-            if (Index < Right.Size()) { RightByte = std::to_integer<std::uint8_t>(Right.Bytes()[Index]); }
+            if (Index < Left.Size())
+            {
+                LeftByte = std::to_integer<std::uint8_t>(Left.Bytes()[Index]);
+            }
+            if (Index < Right.Size())
+            {
+                RightByte = std::to_integer<std::uint8_t>(Right.Bytes()[Index]);
+            }
             Difference = static_cast<std::uint8_t>(Difference | (LeftByte ^ RightByte));
         }
         return Difference == 0;

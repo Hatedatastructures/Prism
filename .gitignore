@@ -14,7 +14,7 @@ _external/
 !.gitattributes
 !.clang-format
 !.clang-tidy
-!.clang-tidy-safe
+!.tidy-safe
 !.claude
 !.agents
 .claude/plan/
@@ -63,8 +63,8 @@ tools/restlstest/main.go
 # 只保留正式报告与目录索引；新增运行报告默认被忽略，正式报告需显式加入白名单。
 /Scripts/Performance/*
 !/Scripts/Performance/README.md
-!/Scripts/Performance/NativeGateBaselineReport.md
-!/Scripts/Performance/NativeM1TransportRewrite-20261106.md
+!/Scripts/Performance/GateBase.md
+!/Scripts/Performance/NativeM1-20261106.md
 !/Scripts/Performance/TransportAllProtocols-20261112.md
 
 # 本机任务工作区：任务卡、交接 State 和临时交接材料，不进入版本控制。

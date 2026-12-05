@@ -6,8 +6,7 @@
 
 namespace Prism::Memory
 {
-    ResourceScope::ResourceScope(ResourcePointer Value) noexcept
-        : Previous_(Detail::ThreadResource)
+    ResourceScope::ResourceScope(ResourcePointer Value) noexcept : Previous_(Detail::ThreadResource)
     {
         Detail::ThreadResource = Value;
     }
@@ -17,7 +16,8 @@ namespace Prism::Memory
         Detail::ThreadResource = Previous_;
     }
 
-    auto CurrentResource() -> ResourcePointer
+    auto CurrentResource()
+        -> ResourcePointer
     {
         if (Detail::ThreadResource)
         {
@@ -26,11 +26,12 @@ namespace Prism::Memory
         return std::pmr::get_default_resource();
     }
 
-    auto EffectiveMr(ResourcePointer mr) noexcept -> ResourcePointer
+    auto EffectiveMr(ResourcePointer Value) noexcept
+        -> ResourcePointer
     {
-        if (mr)
+        if (Value)
         {
-            return mr;
+            return Value;
         }
         return CurrentResource();
     }

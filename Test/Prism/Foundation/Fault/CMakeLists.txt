@@ -1,11 +1,11 @@
-# fault 子模块测试
+# 故障与错误码测试。
 AddPrismTest(CoreError.cpp)
 target_link_libraries(CoreError PRIVATE PrismFoundation PrismTestSupport)
 AddPrismTest(CoreFault.cpp)
 target_link_libraries(CoreFault PRIVATE PrismFoundation PrismTestSupport)
-AddPrismTest(FaultCoverage.cpp)
+AddPrismTest(Coverage.cpp FaultCoverage)
 target_link_libraries(FaultCoverage PRIVATE PrismFoundation PrismTestSupport)
-AddPrismTest(ErrorCodeTest.cpp PrismErrorTest)
+AddPrismTest(CodeTest.cpp PrismErrorTest)
 target_link_libraries(PrismErrorTest PRIVATE PrismFoundation PrismTestSupport)
-AddPrismTest(FailureTest.cpp PrismFaultTest)
+AddPrismTest(FailTest.cpp PrismFaultTest)
 target_link_libraries(PrismFaultTest PRIVATE PrismFoundation PrismTestSupport)

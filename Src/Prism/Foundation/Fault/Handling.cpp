@@ -9,7 +9,8 @@
 
 namespace Prism::Fault
 {
-    auto ToNative(const Failure &Value) noexcept -> std::error_code
+    auto ToNative(const Failure& Value) noexcept
+        -> std::error_code
     {
         if (Value.Native)
         {
@@ -19,17 +20,18 @@ namespace Prism::Fault
         {
             return {};
         }
-        return make_error_code(Value.Code);
+        return MakeErrorCode(Value.Code);
     }
 
-    auto ToCode(const boost::system::error_code &ErrorValue) noexcept -> Code
+    auto ToCode(const boost::system::error_code& ErrorValue) noexcept
+        -> Code
     {
         if (!ErrorValue)
         {
             return Code::Success;
         }
 
-        if (&ErrorValue.category() == &boost::system::Category())
+        if (&ErrorValue.category() == &Prism::Fault::BoostCategory())
         {
             return Detail::MapFaultCategoryValue(ErrorValue.value());
         }
@@ -81,7 +83,8 @@ namespace Prism::Fault
         return Code::IoError;
     }
 
-    auto ToCode(const std::error_code &ErrorValue) noexcept -> Code
+    auto ToCode(const std::error_code& ErrorValue) noexcept
+        -> Code
     {
         if (!ErrorValue)
         {
@@ -93,8 +96,7 @@ namespace Prism::Fault
             return Detail::MapFaultCategoryValue(ErrorValue.value());
         }
         // 使用 Boost.System 官方类别转换得到的 std 类别对象身份，不检查消息或数值猜测。
-        static const auto &ProtocolCategory =
-            static_cast<const std::error_category &>(Prism::ErrorCategory());
+        static const auto& ProtocolCategory = static_cast<const std::error_category&>(Prism::ErrorCategory());
         if (&ErrorValue.category() == &ProtocolCategory)
         {
             return Detail::MapProtocolCategoryValue(ErrorValue.value());
@@ -108,15 +110,15 @@ namespace Prism::Fault
         static const auto EcNet = std::make_error_code(std::errc::network_unreachable);
         static const auto EcCancel = std::make_error_code(std::errc::operation_canceled);
         // 通过 Asio 官方工厂保留目标平台对应的 category/value，不复制平台数值。
-        static const auto AsioEof = static_cast<std::error_code>(
-            boost::asio::error::make_error_code(boost::asio::error::eof));
+        static const auto AsioEof =
+            static_cast<std::error_code>(boost::asio::error::make_error_code(boost::asio::error::eof));
         static const auto AsioOperationAborted = static_cast<std::error_code>(
             boost::asio::error::make_error_code(boost::asio::error::operation_aborted));
-        static const auto AsioChannelCancelled = static_cast<std::error_code>(
-            boost::asio::experimental::error::make_error_code(
+        static const auto AsioChannelCancelled =
+            static_cast<std::error_code>(boost::asio::experimental::error::make_error_code(
                 boost::asio::experimental::error::channel_cancelled));
-        static const auto AsioTimedOut = static_cast<std::error_code>(
-            boost::asio::error::make_error_code(boost::asio::error::timed_out));
+        static const auto AsioTimedOut =
+            static_cast<std::error_code>(boost::asio::error::make_error_code(boost::asio::error::timed_out));
         static const auto AsioConnectionRefused = static_cast<std::error_code>(
             boost::asio::error::make_error_code(boost::asio::error::connection_refused));
         static const auto AsioConnectionReset = static_cast<std::error_code>(
@@ -130,23 +132,74 @@ namespace Prism::Fault
         static const auto AsioNoBufferSpace = static_cast<std::error_code>(
             boost::asio::error::make_error_code(boost::asio::error::no_buffer_space));
 
-        if (ErrorValue == EcRefused) { return Code::ConnectionRefused; }
-        if (ErrorValue == EcReset) { return Code::ConnectionReset; }
-        if (ErrorValue == EcAborted) { return Code::ConnectionAborted; }
-        if (ErrorValue == EcTimeout) { return Code::Timeout; }
-        if (ErrorValue == EcHost) { return Code::HostNoreply; }
-        if (ErrorValue == EcNet) { return Code::NetNoreply; }
-        if (ErrorValue == EcCancel) { return Code::Canceled; }
-        if (ErrorValue == AsioEof) { return Code::Eof; }
-        if (ErrorValue == AsioOperationAborted) { return Code::Canceled; }
-        if (ErrorValue == AsioChannelCancelled) { return Code::Canceled; }
-        if (ErrorValue == AsioTimedOut) { return Code::Timeout; }
-        if (ErrorValue == AsioConnectionRefused) { return Code::ConnectionRefused; }
-        if (ErrorValue == AsioConnectionReset) { return Code::ConnectionReset; }
-        if (ErrorValue == AsioConnectionAborted) { return Code::ConnectionAborted; }
-        if (ErrorValue == AsioHostUnreachable) { return Code::HostNoreply; }
-        if (ErrorValue == AsioNetworkUnreachable) { return Code::NetNoreply; }
-        if (ErrorValue == AsioNoBufferSpace) { return Code::ResourceUnavailable; }
+        if (ErrorValue == EcRefused)
+        {
+            return Code::ConnectionRefused;
+        }
+        if (ErrorValue == EcReset)
+        {
+            return Code::ConnectionReset;
+        }
+        if (ErrorValue == EcAborted)
+        {
+            return Code::ConnectionAborted;
+        }
+        if (ErrorValue == EcTimeout)
+        {
+            return Code::Timeout;
+        }
+        if (ErrorValue == EcHost)
+        {
+            return Code::HostNoreply;
+        }
+        if (ErrorValue == EcNet)
+        {
+            return Code::NetNoreply;
+        }
+        if (ErrorValue == EcCancel)
+        {
+            return Code::Canceled;
+        }
+        if (ErrorValue == AsioEof)
+        {
+            return Code::Eof;
+        }
+        if (ErrorValue == AsioOperationAborted)
+        {
+            return Code::Canceled;
+        }
+        if (ErrorValue == AsioChannelCancelled)
+        {
+            return Code::Canceled;
+        }
+        if (ErrorValue == AsioTimedOut)
+        {
+            return Code::Timeout;
+        }
+        if (ErrorValue == AsioConnectionRefused)
+        {
+            return Code::ConnectionRefused;
+        }
+        if (ErrorValue == AsioConnectionReset)
+        {
+            return Code::ConnectionReset;
+        }
+        if (ErrorValue == AsioConnectionAborted)
+        {
+            return Code::ConnectionAborted;
+        }
+        if (ErrorValue == AsioHostUnreachable)
+        {
+            return Code::HostNoreply;
+        }
+        if (ErrorValue == AsioNetworkUnreachable)
+        {
+            return Code::NetNoreply;
+        }
+        if (ErrorValue == AsioNoBufferSpace)
+        {
+            return Code::ResourceUnavailable;
+        }
 
         return Code::IoError;
     }

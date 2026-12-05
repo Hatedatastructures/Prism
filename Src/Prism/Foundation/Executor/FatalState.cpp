@@ -7,14 +7,18 @@
 
 namespace Prism::Executor
 {
-    auto FatalState::Publish(std::exception_ptr Error) noexcept -> void
+    auto FatalState::Publish(std::exception_ptr Error) noexcept
+        -> void
     {
-        if (!Error) return;
+        if (!Error)
+            return;
         bool Empty = false;
-        if (!Claimed_.compare_exchange_strong(Empty, true, std::memory_order_acq_rel)) return;
+        if (!Claimed_.compare_exchange_strong(Empty, true, std::memory_order_acq_rel))
+            return;
         Error_ = std::move(Error);
         Ready_.store(true, std::memory_order_release);
-        if (auto* Origin = Origin_.load(std::memory_order_acquire)) Origin->stop();
+        if (auto* Origin = Origin_.load(std::memory_order_acquire))
+            Origin->stop();
         else
         {
             std::shared_ptr<FatalState> None;
@@ -22,7 +26,8 @@ namespace Prism::Executor
         }
     }
 
-    auto FatalState::Detach() noexcept -> void
+    auto FatalState::Detach() noexcept
+        -> void
     {
         Origin_.store(nullptr, std::memory_order_release);
     }
@@ -33,18 +38,21 @@ namespace Prism::Executor
         State->Self_ = State;
     }
 
-    auto FatalContext::shutdown() -> void
+    auto FatalContext::shutdown()
+        -> void
     {
         State->Detach();
     }
 
-    auto FatalState::For(const Net::any_io_executor& Executor) -> std::shared_ptr<FatalState>
+    auto FatalState::For(const Net::any_io_executor& Executor)
+        -> std::shared_ptr<FatalState>
     {
         auto& Context = Net::query(Executor, Net::execution::context);
         return Net::use_service<FatalContext>(Context).State;
     }
 
-    auto FatalState::Bind(Net::io_context& Context) -> std::shared_ptr<FatalState>
+    auto FatalState::Bind(Net::io_context& Context)
+        -> std::shared_ptr<FatalState>
     {
         auto State = For(Context.get_executor());
         State->Origin_.store(&Context, std::memory_order_release);

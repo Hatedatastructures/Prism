@@ -3,10 +3,10 @@
  * @brief Layering 基准 WebSocket 客户端与服务端工厂绑定实现。
  */
 #include "WsFactory.hpp"
-#include "../../Protocols/Ws/Admission/FactorySupport.hpp"
+#include "../../Protocols/Ws/Admission/FactHelp.hpp"
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Ws/Ws.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
 
 #include <utility>
 
@@ -14,7 +14,7 @@ namespace Prism::Tests::Integration::Layering
 {
     namespace WebSocket = Prism::Ws;
 
-    auto CarrierBenchmarkWsFactory::ClientConnect(Prism::SharedTransmission Upstream) const
+    auto WsFactory::ClientConnect(Prism::SharedIoCarrier Upstream) const
         -> Net::awaitable<TransportResult>
     {
         auto Connected = co_await WebSocket::Connect(
@@ -29,10 +29,10 @@ namespace Prism::Tests::Integration::Layering
             co_return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::InvalidArgument});
         }
-        co_return Prism::SharedTransmission(std::move(Connected->Connection));
+        co_return Prism::SharedIoCarrier(std::move(Connected->Connection));
     }
 
-    auto CarrierBenchmarkWsFactory::ServerAccept(Prism::SharedTransmission Upstream) const
+    auto WsFactory::ServerAccept(Prism::SharedIoCarrier Upstream) const
         -> Net::awaitable<TransportResult>
     {
         auto Accepted = co_await WebSocket::Accept(
@@ -47,6 +47,6 @@ namespace Prism::Tests::Integration::Layering
             co_return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::InvalidArgument});
         }
-        co_return Prism::SharedTransmission(std::move(Accepted->Connection));
+        co_return Prism::SharedIoCarrier(std::move(Accepted->Connection));
     }
 } // namespace Prism::Tests::Integration::Layering

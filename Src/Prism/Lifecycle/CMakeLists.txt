@@ -1,22 +1,22 @@
 PrismAddStaticTarget(PrismLifecycle
     SOURCES
-        CancellationDomain.cpp
-        DrainBarrier.cpp
-        DrainNotification.cpp
-        Task/IdSet.cpp
-        Task/Registry.cpp
+        CancelTree.cpp
+        DrainFence.cpp
+        DrainNote.cpp
+        Task/TaskReg.cpp
         Task/Registry/State.cpp
-        Task/Retirement/Receipt.cpp
+        Task/Retirement/TaskRetAck.cpp
         Task/State.cpp
     HEADERS
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/CancellationDomain.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/DrainBarrier.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/IdSet.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/Registry.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/CancelTree.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/DrainFence.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/TaskReg.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/Registry/State.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/Retirement/Receipt.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/Retirement/TaskRetAck.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/State.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/Submission.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/SubmitCore.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Lifecycle/Task/SubmitImpl.hpp"
     PRIVATE_HEADERS
-        Detail/DrainNotification.hpp
+        Detail/DrainNote.hpp
 )

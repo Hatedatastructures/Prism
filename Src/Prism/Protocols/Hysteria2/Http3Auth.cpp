@@ -26,14 +26,16 @@ namespace Prism::Hysteria2
         auto AddHeader(
             Prism::Http3::HeaderBlock &Headers,
             const std::string_view Name,
-            std::string Value) -> void
+            std::string Value)
+            -> void
         {
             Headers.Fields.push_back({std::string(Name), std::move(Value)});
         }
 
         [[nodiscard]] auto ParseUnsigned(
             const std::string_view Value,
-            std::uint64_t &Output) -> bool
+            std::uint64_t &Output)
+            -> bool
         {
             if (Value.empty())
             {
@@ -47,7 +49,8 @@ namespace Prism::Hysteria2
     auto WriteAuthFrameVarint(
         std::span<std::byte> Output,
         std::size_t &Offset,
-        const std::uint64_t Value) -> bool
+        const std::uint64_t Value)
+        -> bool
     {
         std::size_t Width = 1;
         std::uint8_t Prefix = 0;
@@ -94,7 +97,8 @@ namespace Prism::Hysteria2
     auto ParseAuthRequestWire(
         const std::span<const std::uint8_t> Data,
         WireAuthRequest &Output,
-        const Prism::Memory::ResourcePointer Resource) -> bool
+        const Prism::Memory::ResourcePointer Resource)
+        -> bool
     {
         Output = {};
         auto Fields = Prism::Http3::Qpack::DecodeHeaderBlock(Data, Resource);
@@ -171,7 +175,8 @@ namespace Prism::Hysteria2
                !Output.Credential.empty();
     }
 
-    auto BuildAuthRequest(ClientAuthOptions Options) -> Prism::Http3::RequestHead
+    auto BuildAuthRequest(ClientAuthOptions Options)
+        -> Prism::Http3::RequestHead
     {
         auto Owner = std::make_shared<Prism::Memory::SessionResource<>>();
         Prism::Http3::HeaderBlock Headers(Owner);
@@ -250,7 +255,8 @@ namespace Prism::Hysteria2
 
     auto BuildAuthFailureResponse(
         const std::int64_t StreamId,
-        const AuthError Error) -> Prism::Http3::ResponseHead
+        const AuthError Error)
+        -> Prism::Http3::ResponseHead
     {
         std::uint16_t Status = 0;
         switch (Error)
@@ -281,18 +287,19 @@ namespace Prism::Hysteria2
             StreamId, Status, std::move(Headers), true};
     }
 
-    Http3AuthSession::Http3AuthSession(Http3AuthSessionOptions Options)
+    Http3Auth::Http3Auth(Http3AuthSessionOptions Options)
         : Options_(std::move(Options))
     {
     }
 
-    Http3AuthSession::~Http3AuthSession() noexcept
+    Http3Auth::~Http3Auth() noexcept
     {
         assert(Closed_ || OwnerThread_ == std::thread::id{} ||
                OwnerThread_ == std::this_thread::get_id());
     }
 
-    auto Http3AuthSession::BindOwnerThread() noexcept -> void
+    auto Http3Auth::BindOwnerThread() noexcept
+        -> void
     {
         if (OwnerThread_ == std::thread::id{})
         {
@@ -301,7 +308,7 @@ namespace Prism::Hysteria2
         assert(OwnerThread_ == std::this_thread::get_id());
     }
 
-    auto Http3AuthSession::HandleRequest(Prism::Http3::RequestEvent Request)
+    auto Http3Auth::HandleRequest(Prism::Http3::RequestEvent Request)
         -> std::expected<Prism::Http3::ResponseHead, AuthError>
     {
         BindOwnerThread();
@@ -407,7 +414,7 @@ namespace Prism::Hysteria2
             Request.StreamId, 233, std::move(Headers), false};
     }
 
-    auto Http3AuthSession::AcquireStream()
+    auto Http3Auth::AcquireStream()
         -> std::expected<Prism::Account::StreamLease, AuthError>
     {
         BindOwnerThread();
@@ -431,7 +438,8 @@ namespace Prism::Hysteria2
         return std::move(*Lease);
     }
 
-    auto Http3AuthSession::Close() noexcept -> void
+    auto Http3Auth::Close() noexcept
+        -> void
     {
         BindOwnerThread();
         if (Closed_)

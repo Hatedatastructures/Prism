@@ -1,6 +1,6 @@
 /** @file Parser.cpp @brief HTTP/1.1 请求解析与 CONNECT 序列化实现。 */
 #include <Prism/Protocols/Http1/Parser.hpp>
-#include <Prism/Protocols/Http1/Detail/ParserSupport.hpp>
+#include <Prism/Protocols/Http1/Detail/ParseHelp.hpp>
 
 #include <cctype>
 #include <charconv>
@@ -16,12 +16,14 @@ namespace Prism::Http11
 
     namespace detail
     {
-        auto ToLower(const char Character) noexcept -> char
+        auto ToLower(const char Character) noexcept
+            -> char
         {
             return static_cast<char>(std::tolower(static_cast<unsigned char>(Character)));
         }
 
-        auto Iequals(const std::string_view Left, const std::string_view Right) noexcept -> bool
+        auto Iequals(const std::string_view Left, const std::string_view Right) noexcept
+            -> bool
         {
             if (Left.size() != Right.size())
             {
@@ -37,12 +39,14 @@ namespace Prism::Http11
             return true;
         }
 
-        auto IstartsWith(const std::string_view Value, const std::string_view Prefix) noexcept -> bool
+        auto IstartsWith(const std::string_view Value, const std::string_view Prefix) noexcept
+            -> bool
         {
             return Value.size() >= Prefix.size() && Iequals(Value.substr(0, Prefix.size()), Prefix);
         }
 
-        auto IsTokenChar(const char Character) noexcept -> bool
+        auto IsTokenChar(const char Character) noexcept
+            -> bool
         {
             const auto Byte = static_cast<unsigned char>(Character);
             if ((Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z') ||
@@ -54,13 +58,15 @@ namespace Prism::Http11
             return Punctuation.find(Character) != std::string_view::npos;
         }
 
-        [[nodiscard]] auto IsFieldValueChar(const char Character) noexcept -> bool
+        [[nodiscard]] auto IsFieldValueChar(const char Character) noexcept
+            -> bool
         {
             const auto Byte = static_cast<unsigned char>(Character);
             return Byte == '\t' || (Byte >= 0x20U && Byte != 0x7fU);
         }
 
-        auto ParsePort(const std::string_view Text) noexcept -> std::optional<std::uint16_t>
+        auto ParsePort(const std::string_view Text) noexcept
+            -> std::optional<std::uint16_t>
         {
             if (Text.empty())
             {
@@ -78,7 +84,8 @@ namespace Prism::Http11
         auto ParseAuthority(
             const std::string_view Authority,
             const std::uint16_t DefaultPort,
-            const bool RequirePort) -> std::optional<ProxyTarget>
+            const bool RequirePort)
+            -> std::optional<ProxyTarget>
         {
             if (Authority.empty() || Authority.find('@') != std::string_view::npos)
             {
@@ -146,8 +153,14 @@ namespace Prism::Http11
             {
                 return std::nullopt;
             }
-            const auto Port = PortText.empty() ? std::optional<std::uint16_t>{DefaultPort}
-                                               : ParsePort(PortText);
+            const auto Port = [&PortText, DefaultPort]() -> std::optional<std::uint16_t>
+            {
+                if (PortText.empty())
+                {
+                    return std::optional<std::uint16_t>{DefaultPort};
+                }
+                return ParsePort(PortText);
+            }();
             if (!Port)
             {
                 return std::nullopt;
@@ -177,7 +190,14 @@ namespace Prism::Http11
 
             const auto Remainder = Target.substr(PrefixSize);
             const auto End = Remainder.find_first_of("/?#");
-            const auto Authority = End == std::string_view::npos ? Remainder : Remainder.substr(0, End);
+            const auto Authority = [&Remainder, End]() -> std::string_view
+            {
+                if (End == std::string_view::npos)
+                {
+                    return Remainder;
+                }
+                return Remainder.substr(0, End);
+            }();
             if (Authority.empty())
             {
                 return std::nullopt;
@@ -185,7 +205,8 @@ namespace Prism::Http11
             return std::pair{Authority, DefaultPort};
         }
 
-        auto OriginForm(const std::string_view Target) -> std::optional<std::string>
+        auto OriginForm(const std::string_view Target)
+            -> std::optional<std::string>
         {
             const auto Absolute = AbsoluteAuthority(Target);
             if (!Absolute)
@@ -194,9 +215,14 @@ namespace Prism::Http11
             }
             const auto SchemeEnd = Target.find("://");
             const auto AuthorityEnd = Target.find_first_of("/?#", SchemeEnd + 3U);
-            const auto PathOffset = AuthorityEnd == std::string_view::npos
-                                        ? Target.size()
-                                        : AuthorityEnd;
+            const auto PathOffset = [&Target, AuthorityEnd]() -> std::string_view::size_type
+            {
+                if (AuthorityEnd == std::string_view::npos)
+                {
+                    return Target.size();
+                }
+                return AuthorityEnd;
+            }();
             const auto Remainder = Target.substr(PathOffset);
             if (Remainder.empty())
             {
@@ -214,7 +240,8 @@ namespace Prism::Http11
         }
     } // namespace detail
 
-    auto IsRequestHead(const std::string_view Raw) noexcept -> bool
+    auto IsRequestHead(const std::string_view Raw) noexcept
+        -> bool
     {
         if (Raw.empty() || Raw.size() > MaxHdrSize)
         {
@@ -226,9 +253,14 @@ namespace Prism::Http11
             return false;
         }
         const auto FirstSpace = Raw.find(' ');
-        const auto SecondSpace = FirstSpace == std::string_view::npos
-            ? std::string_view::npos
-            : Raw.find(' ', FirstSpace + 1U);
+        const auto SecondSpace = [&Raw, FirstSpace]() -> std::string_view::size_type
+        {
+            if (FirstSpace == std::string_view::npos)
+            {
+                return std::string_view::npos;
+            }
+            return Raw.find(' ', FirstSpace + 1U);
+        }();
         if (FirstSpace == std::string_view::npos || FirstSpace >= LineEnd ||
             SecondSpace == std::string_view::npos || SecondSpace >= LineEnd)
         {
@@ -258,8 +290,22 @@ namespace Prism::Http11
         while (!Headers.empty())
         {
             const auto Next = Headers.find("\r\n");
-            const auto Line = Next == std::string_view::npos ? Headers : Headers.substr(0, Next);
-            Headers = Next == std::string_view::npos ? std::string_view{} : Headers.substr(Next + 2U);
+            const auto Line = [&Headers, Next]() -> std::string_view
+            {
+                if (Next == std::string_view::npos)
+                {
+                    return Headers;
+                }
+                return Headers.substr(0, Next);
+            }();
+            if (Next == std::string_view::npos)
+            {
+                Headers = std::string_view{};
+            }
+            else
+            {
+                Headers = Headers.substr(Next + 2U);
+            }
             if (Line.empty() || Line.front() == ' ' || Line.front() == '\t')
             {
                 return false;
@@ -287,7 +333,8 @@ namespace Prism::Http11
         return true;
     }
 
-    auto ParseRequest(std::string_view Raw, HttpRequest& Request) -> Fault::Code
+    auto ParseRequest(std::string_view Raw, HttpRequest& Request)
+        -> Fault::Code
     {
         Request = {};
         if (Raw.size() > MaxHdrSize)
@@ -332,8 +379,14 @@ namespace Prism::Http11
         }
         Request.HdrEnd = HeadersEnd + 4U;
         const auto HeaderBlockStart = LineEnd + 2U;
-        const auto HeaderBlockSize = HeadersEnd >= HeaderBlockStart
-            ? HeadersEnd - HeaderBlockStart : std::size_t{0};
+        const auto HeaderBlockSize = [HeadersEnd, HeaderBlockStart]() -> std::size_t
+        {
+            if (HeadersEnd >= HeaderBlockStart)
+            {
+                return HeadersEnd - HeaderBlockStart;
+            }
+            return std::size_t{0};
+        }();
         auto ParsedHeaders = HeaderFields::Parse(
             Raw.substr(HeaderBlockStart, HeaderBlockSize));
         if (!ParsedHeaders)
@@ -346,7 +399,8 @@ namespace Prism::Http11
         return Fault::Code::Success;
     }
 
-    auto ResolveTarget(const HttpRequest& Request) -> std::optional<ProxyTarget>
+    auto ResolveTarget(const HttpRequest& Request)
+        -> std::optional<ProxyTarget>
     {
         if (Request.Target.find('#') != std::string_view::npos ||
             detail::IstartsWith(Request.Target, "https://"))
@@ -387,7 +441,8 @@ namespace Prism::Http11
     }
 
     auto MakeConnectRequest(std::string_view Host, const std::uint16_t Port,
-        const std::string_view Authorization) -> std::string
+        const std::string_view Authorization)
+        -> std::string
     {
         std::string Request;
         Request.reserve(64U + Authorization.size());
@@ -403,7 +458,8 @@ namespace Prism::Http11
         return Request;
     }
 
-    auto ParseStatusCode(std::string_view Raw) -> int
+    auto ParseStatusCode(std::string_view Raw)
+        -> int
     {
         if (!Raw.starts_with("HTTP/"))
         {

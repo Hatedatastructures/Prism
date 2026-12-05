@@ -1,10 +1,11 @@
 /**
  * @file EndTest.cpp
- * @brief Hysteria2 完整 UDPMessage 先交付、同读终态后停止 admission 子会话。
+ * @brief Hysteria2 数据报终态、并发交换与子会话退休测试。
  */
 
 #include <gtest/gtest.h>
-#include "AssociationSupport.hpp"
+#include "AssocKit.hpp"
+#include "SendProbe.hpp"
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/bind_executor.hpp>
@@ -31,24 +32,26 @@
 #include <vector>
 
 #include <Prism/Account/Account.hpp>
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Protocols/Hysteria2/Admission.hpp>
+#include <Prism/Protocols/Hysteria2/ConnAdmit.hpp>
 #include <Prism/Protocols/Hysteria2/Dgram.hpp>
-#include <Prism/Protocols/Hysteria2/Datagram/Session.hpp>
+#include <Prism/Protocols/Hysteria2/Datagram/DgramSess.hpp>
 #include <Prism/Protocols/Hysteria2/Datagram/Fragments.hpp>
 #include <Prism/Protocols/Http3/Auth.hpp>
-#include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <Prism/Protocols/Quic/Datagram/DgramLink.hpp>
+#include <TestSupport/Prism/ProvAcct.hpp>
+
+#include "UdpWire.hpp"
 
 namespace
 {
     namespace Net = boost::asio;
-    namespace Hysteria = Prism::Hysteria2;
 
+    /** @brief 配置数据报读取测试的输入与终态。 */
     struct DatagramReadPlan final
     {
         std::vector<std::byte> Datagram;
@@ -57,6 +60,7 @@ namespace
         std::vector<std::byte> SecondDatagram;
     };
 
+    /** @brief 按预设数据报和终态运行的测试提供者。 */
     class ScriptedDatagramProvider final : public Prism::Quic::DatagramProvider
     {
     public:
@@ -69,14 +73,16 @@ namespace
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Executor_;
         }
 
         [[nodiscard]] auto Receive(
             const std::span<std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+            std::error_code &ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             ++ReceiveCalls_;
             LastReceiveCapacity_ = Buffer.size();
@@ -109,7 +115,8 @@ namespace
 
         [[nodiscard]] auto Send(
             const std::span<const std::byte> Buffer,
-            std::error_code &ErrorCode) -> Net::awaitable<std::size_t> override
+            std::error_code &ErrorCode)
+            -> Net::awaitable<std::size_t> override
         {
             ++SendCalls_;
             ErrorCode.clear();
@@ -133,18 +140,21 @@ namespace
             co_return Buffer.size();
         }
 
-        auto Close() -> void override
+        auto Close()
+            -> void override
         {
             ++CloseCalls_;
             Closed_ = true;
         }
 
-        auto Cancel() -> void override
+        auto Cancel()
+            -> void override
         {
             ++CancelCalls_;
         }
 
-        [[nodiscard]] auto IsClosed() const noexcept -> bool override
+        [[nodiscard]] auto IsClosed() const noexcept
+            -> bool override
         {
             return Closed_;
         }
@@ -171,23 +181,26 @@ namespace
         bool Closed_{false};
     };
 
+    /** @brief 保存测试使用的账户目录和认证会话。 */
     struct AuthFixture final
     {
-        std::shared_ptr<Prism::Testing::ProviderAccounts> Directory;
-        std::shared_ptr<Hysteria::Http3AuthSession> Session;
+        std::shared_ptr<Prism::Testing::ProvAcct> Directory;
+        std::shared_ptr<Hysteria::Http3Auth> Session;
     };
 
-    auto MakeAuthFixture(Net::any_io_executor Executor) -> AuthFixture
+    auto MakeAuthFixture(Net::any_io_executor Executor)
+        -> AuthFixture
     {
         auto Directory = Prism::Testing::ProviderAccount(
             Prism::Account::Credential::Token("secret"), Prism::AccountId{42},
             {.MaxConnections = 1, .MaxStreams = 1});
         auto Authenticator = Directory->Authenticator;
-        return {Directory, std::make_shared<Hysteria::Http3AuthSession>(
+        return {Directory, std::make_shared<Hysteria::Http3Auth>(
             Hysteria::Http3AuthSessionOptions{std::move(Executor), Authenticator})};
     }
 
-    auto MakeAuthRequest() -> Prism::Http3::RequestEvent
+    auto MakeAuthRequest()
+        -> Prism::Http3::RequestEvent
     {
         auto Owner = std::make_shared<Prism::Memory::SessionResource<>>();
         Prism::Http3::HeaderBlock Headers(Owner);
@@ -200,37 +213,7 @@ namespace
         return {0, Prism::Http3::RequestHead{std::move(Headers), true}};
     }
 
-    [[nodiscard]] auto MakeStandardDatagram(
-        const std::span<const std::uint8_t> Payload,
-        const bool Malformed = false,
-        const std::uint32_t SessionId = 7U) -> std::vector<std::byte>
-    {
-        constexpr std::string_view Target{"example.com:443"};
-        std::vector<std::uint8_t> Wire;
-        const Hysteria::Detail::ReferenceUdpBuildInput Input{
-            .SessionId = SessionId,
-            .PacketId = 9U,
-            .FragmentId = 0U,
-            .FragmentCount = 1U,
-            .Address = Target,
-            .Payload = Payload};
-        if (!Hysteria::Detail::BuildReferenceUdpFragment(Input, Wire))
-        {
-            return {};
-        }
-        if (Malformed && Wire.size() > 7U)
-        {
-            Wire[7] = 0U;
-        }
-        std::vector<std::byte> Result;
-        Result.reserve(Wire.size());
-        for (const auto Byte : Wire)
-        {
-            Result.push_back(static_cast<std::byte>(Byte));
-        }
-        return Result;
-    }
-
+    /** @brief 记录数据报会话准入、完成和资源状态。 */
     struct DatagramSessionOutcome final
     {
         bool Authenticated{false};
@@ -254,6 +237,10 @@ namespace
         std::size_t CancelCalls{0U};
         bool ProviderClosed{false};
         bool ProviderInitiallyClosed{false};
+        bool RetryDrain{false};
+        bool RetiredAndCredit{false};
+        std::size_t AssociationOpened{0U}, AssociationClosed{0U}, AssociationDrained{0U};
+        std::size_t AssociationActive{0U}, DrainAttempts{0U};
     };
 
     enum class DatagramShape : std::uint8_t
@@ -261,26 +248,48 @@ namespace
         Complete,
         Partial,
         Malformed,
+        RetryDrain,
     };
 
+    /**
+     * @brief 为数据报会话收集 association 和报告结果。
+     * @details 回调借用本对象和结果存储。
+     */
     class DatagramSessionServicesProbe final
     {
     public:
-        explicit DatagramSessionServicesProbe(DatagramSessionOutcome &Outcome)
-            : Outcome_(Outcome)
+        explicit DatagramSessionServicesProbe(DatagramSessionOutcome& Outcome) : Outcome_(Outcome)
         {
         }
 
-        auto Factory() -> std::shared_ptr<Prism::Contract::DatagramAssociationFactory>
+        auto Factory()
+            -> std::shared_ptr<Prism::Contract::DatagramAssociationFactory>
         {
             auto Probe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
+            Probe_ = Probe;
+            Probe->DrainFailures = 0U;
+            if (Outcome_.RetryDrain)
+            {
+                Probe->DrainFailures = 1U;
+            }
             Probe->OnResolve = [this] { ++Outcome_.ResolveCalls; };
             Probe->OnSend = [this] { ++Outcome_.ExchangeCalls; };
             Probe->Reply = [](std::span<const std::uint8_t>) { return std::vector<std::uint8_t>{0xA5U}; };
             return std::make_shared<Prism::Testing::Hysteria2::AssociationFactory>(std::move(Probe));
         }
 
-        auto Report(Hysteria::DatagramSessionReport ReportValue) -> void
+        /**
+         * @brief 取得最近创建的探针指针。
+         * @return 借用的指针引用，本对象销毁时失效。
+         */
+        auto Snapshot() const
+            -> const std::shared_ptr<Prism::Testing::Hysteria2::AssociationProbe>&
+        {
+            return Probe_;
+        }
+
+        auto Report(Hysteria::DatagramSessionReport ReportValue)
+            -> void
         {
             if (ReportValue.Kind != Prism::Foundation::TrafficEventKind::Completed)
             {
@@ -295,17 +304,20 @@ namespace
         }
 
     private:
-        DatagramSessionOutcome &Outcome_;
+        DatagramSessionOutcome& Outcome_;
+        std::shared_ptr<Prism::Testing::Hysteria2::AssociationProbe> Probe_;
     };
 
     auto RunDatagramSession(
         const Prism::Fault::Failure Terminal,
         const DatagramShape Shape,
-        const bool InitiallyClosed = false) -> DatagramSessionOutcome
+        const bool InitiallyClosed = false)
+        -> DatagramSessionOutcome
     {
         Net::io_context Io;
         auto Fixture = MakeAuthFixture(Io.get_executor());
         DatagramSessionOutcome Outcome;
+        Outcome.RetryDrain = Shape == DatagramShape::RetryDrain;
         const auto Authenticated = Fixture.Session->HandleRequest(MakeAuthRequest());
         Outcome.Authenticated = Authenticated.has_value();
         if (!Authenticated)
@@ -337,7 +349,7 @@ namespace
         {
             ServiceProbe->Report(std::move(Report));
         };
-        auto Child = Hysteria::DatagramSession::Create({
+        auto Child = Hysteria::DgramSess::Create({
             Io.get_executor(), Provider, std::move(*Lease), Fixture.Session->AccountId(),
             std::move(Services), [&Outcome](std::exception_ptr Error)
             {
@@ -349,7 +361,14 @@ namespace
         {
             Child->Start();
             Io.run();
+            Outcome.RetiredAndCredit = Child->IsRetired() && Fixture.Session->AcquireStream().has_value();
         }
+        const auto& Association = ServiceProbe->Snapshot();
+        Outcome.AssociationOpened = Association->Opened;
+        Outcome.AssociationClosed = Association->Closed;
+        Outcome.AssociationDrained = Association->Drained;
+        Outcome.AssociationActive = Association->Active;
+        Outcome.DrainAttempts = Association->DrainAttempts;
         Outcome.ReceiveCalls = Provider->ReceiveCalls_;
         Outcome.DataReceiveCalls = Provider->DataReceiveCalls_;
         Outcome.ClosedReceiveCalls = Provider->ClosedReceiveCalls_;
@@ -362,18 +381,19 @@ namespace
     }
 
     auto VerifyMalformedDatagramStickyNativeTerminal(
-        Net::any_io_executor Executor) -> Net::awaitable<void>
+        Net::any_io_executor Executor)
+        -> Net::awaitable<void>
     {
         const auto Native = std::make_error_code(std::errc::connection_reset);
         const std::array<std::uint8_t, 3> Payload{0x61U, 0x62U, 0x63U};
         auto Provider = std::make_shared<ScriptedDatagramProvider>(
             std::move(Executor), DatagramReadPlan{
                 MakeStandardDatagram(Payload, true), Native});
-        auto Adapter = std::make_shared<Prism::Quic::DatagramAdapter>(Provider);
+        auto Adapter = std::make_shared<Prism::Quic::DgramLink>(Provider);
         auto Datagram = std::make_shared<Hysteria::Dgram<>>(
-            Adapter, true);
+            Adapter);
         Hysteria::Address Source;
-        std::vector<std::uint8_t> ReceivedPayload;
+        Hysteria::DatagramPayload ReceivedPayload;
         std::uint32_t SessionId = 0;
 
         EXPECT_EQ(
@@ -413,17 +433,18 @@ namespace
         EXPECT_GE(Provider->CloseCalls_, 1U);
     }
 
-    auto VerifyOversizedStandardDatagram(Net::any_io_executor Executor) -> Net::awaitable<void>
+    auto VerifyOversizedStandardDatagram(Net::any_io_executor Executor)
+        -> Net::awaitable<void>
     {
         const std::array<std::uint8_t, 1> Payload{0x61U};
         auto Wire = MakeStandardDatagram(Payload);
         Wire.resize(Hysteria::Detail::MaxDatagramFrameSize + 16U);
         auto Provider = std::make_shared<ScriptedDatagramProvider>(
             std::move(Executor), DatagramReadPlan{std::move(Wire), {}});
-        auto Adapter = std::make_shared<Prism::Quic::DatagramAdapter>(Provider);
-        auto Datagram = std::make_shared<Hysteria::Dgram<>>(Adapter, true);
+        auto Adapter = std::make_shared<Prism::Quic::DgramLink>(Provider);
+        auto Datagram = std::make_shared<Hysteria::Dgram<>>(Adapter);
         Hysteria::Address Source;
-        std::vector<std::uint8_t> Received;
+        Hysteria::DatagramPayload Received;
         std::uint32_t SessionId = 0;
 
         EXPECT_EQ(co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId), Prism::Error::BadLength);
@@ -435,50 +456,6 @@ namespace
         EXPECT_TRUE(co_await Adapter->Activity()->Drain());
     }
 
-    class ConcurrentDatagramProbe final
-    {
-    public:
-        explicit ConcurrentDatagramProbe(Net::any_io_executor Executor)
-            : Release_(Executor, 1), Started_(std::move(Executor), 1)
-        {
-        }
-
-        auto Send(std::size_t Index, std::vector<std::uint8_t> Payload) -> Net::awaitable<bool>
-        {
-            (void)Payload;
-            if (Index == 0U)
-            {
-                FirstStarted_ = true;
-                (void)Started_.try_send(boost::system::error_code{}, true);
-                boost::system::error_code ErrorValue;
-                (void)co_await Release_.async_receive(Net::redirect_error(Net::use_awaitable, ErrorValue));
-                if (ErrorValue) co_return false;
-            }
-            else
-            {
-                if (!FirstStarted_)
-                {
-                    boost::system::error_code ErrorValue;
-                    (void)co_await Started_.async_receive(Net::redirect_error(Net::use_awaitable, ErrorValue));
-                    if (ErrorValue) co_return false;
-                }
-                SecondStarted_ = true;
-            }
-            co_return true;
-        }
-
-        auto ReleaseFirst() -> void
-        {
-            (void)Release_.try_send(boost::system::error_code{}, true);
-        }
-
-        bool FirstStarted_{false};
-        bool SecondStarted_{false};
-
-    private:
-        Net::experimental::channel<void(boost::system::error_code, bool)> Release_;
-        Net::experimental::channel<void(boost::system::error_code, bool)> Started_;
-    };
 }
 
 TEST(Hysteria2DatagramTerminal, OversizedStandardDatagramIsRejectedAfterTruncation)
@@ -527,6 +504,20 @@ TEST(Hysteria2DatagramSessionTerminal, CompleteDatagramIsExchangedBeforeEof)
     EXPECT_GE(Outcome.CancelCalls, 1U);
 }
 
+TEST(Hysteria2DatagramSessionTerminal, RetryableChildDrainContinuesWithoutRootFailure)
+{
+    const auto Outcome =
+        RunDatagramSession(Prism::Fault::Failure{Prism::Fault::Code::Eof}, DatagramShape::RetryDrain);
+    EXPECT_TRUE(Outcome.CompletionCalled);
+    EXPECT_FALSE(Outcome.CompletionError);
+    EXPECT_TRUE(Outcome.RetiredAndCredit);
+    EXPECT_EQ(Outcome.AssociationOpened, 1U);
+    EXPECT_EQ(Outcome.AssociationClosed, 1U);
+    EXPECT_EQ(Outcome.AssociationDrained, 1U);
+    EXPECT_EQ(Outcome.AssociationActive, 0U);
+    EXPECT_GE(Outcome.DrainAttempts, 2U);
+}
+
 TEST(Hysteria2DatagramSessionTerminal, SlowAssociationDoesNotBlockAnotherReply)
 {
     Net::io_context Io;
@@ -541,7 +532,8 @@ TEST(Hysteria2DatagramSessionTerminal, SlowAssociationDoesNotBlockAnotherReply)
         .Datagram = MakeStandardDatagram(FirstPayload, false, 11U),
         .Terminal = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Eof}),
         .SecondDatagram = MakeStandardDatagram(SecondPayload, false, 22U)});
-    auto Probe = std::make_shared<ConcurrentDatagramProbe>(Io.get_executor());
+    auto Probe =
+        std::make_shared<Prism::Testing::Hysteria2Terminal::SendProbe>(Io.get_executor());
     Provider->OnSend_ = [Probe] { Probe->ReleaseFirst(); };
     Hysteria::AdmissionServices Services;
     auto AssociationProbe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
@@ -553,7 +545,7 @@ TEST(Hysteria2DatagramSessionTerminal, SlowAssociationDoesNotBlockAnotherReply)
     bool Completed = false;
     bool TimedOut = false;
     std::exception_ptr CompletionError;
-    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+    auto Child = Hysteria::DgramSess::Create({Io.get_executor(), Provider, std::move(*Lease),
         Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
         {
             Completed = true;
@@ -610,7 +602,8 @@ TEST(Hysteria2DatagramSessionTerminal, FailedReplyCancelsAndDrainsOtherExchange)
         .Terminal = Prism::Fault::ToNative(Prism::Fault::Failure{Prism::Fault::Code::Eof}),
         .SecondDatagram = MakeStandardDatagram(SecondPayload, false, 22U)});
     Provider->RejectSends_ = true;
-    auto Probe = std::make_shared<ConcurrentDatagramProbe>(Io.get_executor());
+    auto Probe =
+        std::make_shared<Prism::Testing::Hysteria2Terminal::SendProbe>(Io.get_executor());
     Hysteria::AdmissionServices Services;
     auto AssociationProbe = std::make_shared<Prism::Testing::Hysteria2::AssociationProbe>();
     AssociationProbe->BeforeSend = [Probe](std::size_t Index, std::vector<std::uint8_t> Payload)
@@ -620,7 +613,7 @@ TEST(Hysteria2DatagramSessionTerminal, FailedReplyCancelsAndDrainsOtherExchange)
     bool Completed = false;
     bool TimedOut = false;
     std::exception_ptr CompletionError;
-    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+    auto Child = Hysteria::DgramSess::Create({Io.get_executor(), Provider, std::move(*Lease),
         Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
         {
             Completed = true;
@@ -683,7 +676,7 @@ TEST(Hysteria2DatagramSessionTerminal, PeerCloseDoesNotMaskSubsequentReplyFailur
     std::optional<Prism::Fault::Failure> Published;
     std::exception_ptr Completion;
     bool Completed = false;
-    auto Child = Hysteria::DatagramSession::Create({Io.get_executor(), Provider, std::move(*Lease),
+    auto Child = Hysteria::DgramSess::Create({Io.get_executor(), Provider, std::move(*Lease),
         Fixture.Session->AccountId(), std::move(Services), [&](std::exception_ptr Error)
         {
             Completed = true;

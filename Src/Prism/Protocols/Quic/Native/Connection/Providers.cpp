@@ -1,11 +1,13 @@
 /**
  * @file Providers.cpp
  * @brief 原生 QUIC stream/datagram provider owner。
- * @details 外部 Provider 持弱连接、共享状态和独立 Io/PMR owner；连接等待队列
- *          只持 State，避免 executor 队列反向强 pin context。关闭完成后即使原
- *          Native 已释放，channel 析构仍有有效 executor；没有整 Runtime/Worker pin。
+ * @details 句柄弱持有连接并共享状态。
+ * @note 连接等待队列只持有 State，避免反向强持有 provider。
+ * @note 关联的独立执行器和 PMR owner 可查到时由句柄持有，不保留整个 Runtime 或 Worker。
+ * @note 对外部执行上下文，调用方须负责保活，直到相关 channel 销毁。
  */
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/Detail/ConnDefs.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/error.hpp>
@@ -28,11 +30,25 @@
 
 namespace Prism::Quic::Detail
 {
-    NativeStream::NativeStream(std::weak_ptr<NativeConnection> OwnerValue,
+    NativeStream::NativeStream(std::weak_ptr<NativeConn> OwnerValue,
         std::shared_ptr<StreamState> StateValue)
-        : Context_(StateValue ? Prism::Executor::ContextOwner::Find(StateValue->Executor) : nullptr),
+        : Context_([&]() -> std::shared_ptr<Prism::Executor::IoCtxOwner>
+          {
+              if (StateValue)
+              {
+                  return Prism::Executor::IoCtxOwner::Find(StateValue->Executor);
+              }
+              return nullptr;
+          }()),
           Owner_(std::move(OwnerValue)), State_(std::move(StateValue)),
-          Activity_(State_ ? std::make_shared<NativeStreamActivity>(State_) : nullptr)
+          Activity_([&]() -> std::shared_ptr<StreamAct>
+          {
+              if (State_)
+              {
+                  return std::make_shared<StreamAct>(State_);
+              }
+              return nullptr;
+          }())
     {
         if (State_)
         {
@@ -40,9 +56,16 @@ namespace Prism::Quic::Detail
         }
     }
 
-    NativeDatagram::NativeDatagram(std::weak_ptr<NativeConnection> OwnerValue,
+    NativeDatagram::NativeDatagram(std::weak_ptr<NativeConn> OwnerValue,
         std::shared_ptr<DatagramState> StateValue, Net::any_io_executor ProtocolExecutor)
-        : Context_(ProtocolExecutor ? Prism::Executor::ContextOwner::Find(ProtocolExecutor) : nullptr),
+        : Context_([&]() -> std::shared_ptr<Prism::Executor::IoCtxOwner>
+          {
+              if (ProtocolExecutor)
+              {
+                  return Prism::Executor::IoCtxOwner::Find(ProtocolExecutor);
+              }
+              return nullptr;
+          }()),
           Owner_(std::move(OwnerValue)), State_(std::move(StateValue)),
           ProtocolExecutor_(std::move(ProtocolExecutor))
     {
@@ -52,27 +75,27 @@ namespace Prism::Quic::Detail
     /** @brief 队列动作按状态、连接、原 executor context 的逆序析构。 */
     struct StreamProviderActionOwner final
     {
-        std::shared_ptr<Prism::Executor::ContextOwner> Context;
-        std::shared_ptr<NativeConnection> Connection;
+        std::shared_ptr<Prism::Executor::IoCtxOwner> Context;
+        std::shared_ptr<NativeConn> Connection;
         std::shared_ptr<StreamState> State;
     };
 
     /** @brief 数据报关闭/取消动作固定 channel、Native 与原 executor context。 */
     struct DatagramProviderActionOwner final
     {
-        std::shared_ptr<Prism::Executor::ContextOwner> Context;
-        std::shared_ptr<NativeConnection> Connection;
+        std::shared_ptr<Prism::Executor::IoCtxOwner> Context;
+        std::shared_ptr<NativeConn> Connection;
         std::shared_ptr<DatagramState> State;
     };
 
     /** @brief 原 executor 完成单条 stream 的关闭命令并保留实际 callback receipt。 */
     struct StreamProviderCloseActionOwner final
     {
-        NativeStreamActivity::CloseOperation Reservation;
-        std::shared_ptr<NativeStreamActivity> Activity;
+        StreamAct::CloseOperation Reservation;
+        std::shared_ptr<StreamAct> Activity;
         std::shared_ptr<StreamState> State;
-        NativeConnection::OperationReservation ConnectionReservation;
-        std::shared_ptr<NativeConnection> Connection;
+        NativeCore::OperationReservation ConnectionReservation;
+        std::shared_ptr<NativeConn> Connection;
     };
 
     inline auto CloseStreamProvider(StreamProviderCloseActionOwner Action) -> void
@@ -116,7 +139,7 @@ namespace Prism::Quic::Detail
     }
 
     /** @brief 原 executor 关闭本连接的数据报状态，不关闭公共入口 socket。 */
-    inline auto CloseDatagramProvider(std::shared_ptr<NativeConnection> Owner,
+    inline auto CloseDatagramProvider(std::shared_ptr<NativeConn> Owner,
         std::shared_ptr<DatagramState> State) -> void
     {
         if (!State || State->Closed)
@@ -156,7 +179,9 @@ namespace Prism::Quic::Detail
         }
 
         CrossReceiveWaiter(const CrossReceiveWaiter&) = delete;
+
         auto operator=(const CrossReceiveWaiter&) -> CrossReceiveWaiter& = delete;
+
         auto operator=(CrossReceiveWaiter&&) -> CrossReceiveWaiter& = delete;
 
         CrossReceiveWaiter(CrossReceiveWaiter&& Other) noexcept : State_(std::move(Other.State_))
@@ -195,6 +220,7 @@ namespace Prism::Quic::Detail
         return Received;
     }
 
+    /** @brief 记录跨执行器数据报事件的处理结果。 */
     struct CrossEventOutcome final
     {
         enum class Kind : std::uint8_t
@@ -211,6 +237,7 @@ namespace Prism::Quic::Detail
         std::error_code Error;
     };
 
+    /** @brief 携带跨执行器接收的借用缓冲、状态和取消代次。 */
     struct CrossEventInput final
     {
         std::span<std::byte> Buffer;
@@ -260,10 +287,11 @@ namespace Prism::Quic::Detail
         return {};
     }
 
+    /** @brief 保存跨执行器等待的事件输入、连接和预约状态。 */
     struct CrossWaitInput final
     {
         CrossEventInput Event;
-        std::shared_ptr<NativeConnection> Connection;
+        std::shared_ptr<NativeConn> Connection;
         bool Reserved{false};
     };
 
@@ -369,9 +397,16 @@ namespace Prism::Quic::Detail
         co_return std::unexpected(std::move(Failure));
     }
 
-    /** @brief 在 provider 执行器上等待整个数据报操作，并传播调用者取消。 */
+    /**
+     * @brief 在 provider 执行器上等待数据报操作，并传播调用者取消。
+     * @param Executor 驱动操作的执行器。
+     * @param Work 按值接收的待执行操作。
+     * @param[out] ErrorCode 接收错误，须保持有效至协程完成。
+     * @return 等待操作结束并返回字节数；起始时已取消或捕获异常时返回零并设置错误。
+     */
     [[nodiscard]] static auto RunDatagramOnExecutor(Net::any_io_executor Executor,
-        Net::awaitable<std::size_t> Work, std::error_code& ErrorCode) -> Net::awaitable<std::size_t>
+        Net::awaitable<std::size_t> Work, std::error_code& ErrorCode)
+        -> Net::awaitable<std::size_t>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -386,15 +421,25 @@ namespace Prism::Quic::Detail
         }
         catch (const boost::system::system_error& Error)
         {
-            ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
-                ? ToStdError(Prism::Error::Canceled)
-                : static_cast<std::error_code>(Error.code());
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+            {
+                ErrorCode = ToStdError(Prism::Error::Canceled);
+            }
+            else
+            {
+                ErrorCode = static_cast<std::error_code>(Error.code());
+            }
         }
         catch (const std::system_error& Error)
         {
-            ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
-                ? ToStdError(Prism::Error::Canceled)
-                : Error.code();
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+            {
+                ErrorCode = ToStdError(Prism::Error::Canceled);
+            }
+            else
+            {
+                ErrorCode = std::error_code{Error.code()};
+            }
         }
         catch (const std::bad_alloc&)
         {
@@ -435,7 +480,7 @@ namespace Prism::Quic::Detail
         return ReadOwned(std::move(*Reservation), Buffer, ErrorCode);
     }
 
-    auto NativeStream::ReadOwned(NativeStreamActivity::Operation Reservation,
+    auto NativeStream::ReadOwned(StreamAct::Operation Reservation,
         const std::span<std::byte> Buffer, std::error_code& ErrorCode) -> Net::awaitable<std::size_t>
     {
         const auto Provider = std::static_pointer_cast<NativeStream>(Reservation.Carrier());
@@ -446,7 +491,7 @@ namespace Prism::Quic::Detail
         }
         const auto State = Provider->State_;
         const auto Connection = Provider->Owner_.lock();
-        std::optional<NativeConnection::OperationReservation> NativeReservation;
+        std::optional<NativeCore::OperationReservation> NativeReservation;
         if (Connection)
         {
             NativeReservation.emplace(Connection);
@@ -559,7 +604,7 @@ namespace Prism::Quic::Detail
         return WriteOwned(std::move(*Reservation), Buffer, ErrorCode);
     }
 
-    auto NativeStream::WriteOwned(NativeStreamActivity::Operation Reservation,
+    auto NativeStream::WriteOwned(StreamAct::Operation Reservation,
         const std::span<const std::byte> Buffer, std::error_code& ErrorCode) -> Net::awaitable<std::size_t>
     {
         const auto Provider = std::static_pointer_cast<NativeStream>(Reservation.Carrier());
@@ -575,7 +620,7 @@ namespace Prism::Quic::Detail
             ErrorCode = ToStdError(Prism::Error::BrokenPipe);
             co_return 0;
         }
-        NativeConnection::OperationReservation NativeReservation{Connection};
+        NativeCore::OperationReservation NativeReservation{Connection};
         if (!NativeReservation)
         {
             ErrorCode = ToStdError(Prism::Error::BrokenPipe);
@@ -644,7 +689,7 @@ namespace Prism::Quic::Detail
             Activity_->Seal();
             return {};
         }
-        NativeConnection::OperationReservation ConnectionReservation{Connection};
+        NativeCore::OperationReservation ConnectionReservation{Connection};
         if (!ConnectionReservation)
         {
             Activity_->RollbackClose();
@@ -702,7 +747,7 @@ namespace Prism::Quic::Detail
     }
 
     auto NativeStream::ShutdownOwned(std::shared_ptr<NativeStream> Owner,
-        NativeStreamActivity::Operation Reservation) -> Net::awaitable<StreamProvider::ShutdownResult>
+        StreamAct::Operation Reservation) -> Net::awaitable<StreamProvider::ShutdownResult>
     {
         (void)Reservation;
         if (!Owner || !Owner->State_)
@@ -711,7 +756,7 @@ namespace Prism::Quic::Detail
         }
         const auto State = Owner->State_;
         const auto Connection = Owner->Owner_.lock();
-        std::optional<NativeConnection::OperationReservation> NativeReservation;
+        std::optional<NativeCore::OperationReservation> NativeReservation;
         if (Connection)
         {
             NativeReservation.emplace(Connection);
@@ -782,7 +827,7 @@ namespace Prism::Quic::Detail
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         const auto State = Provider->State_;
         const auto Connection = Provider->Owner_.lock();
-        std::optional<NativeConnection::OperationReservation> Reservation;
+        std::optional<NativeCore::OperationReservation> Reservation;
         if (Connection)
         {
             Reservation.emplace(Connection);
@@ -837,7 +882,7 @@ namespace Prism::Quic::Detail
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         const auto State = Provider->State_;
         const auto Connection = Provider->Owner_.lock();
-        std::optional<NativeConnection::OperationReservation> Reservation;
+        std::optional<NativeCore::OperationReservation> Reservation;
         if (Connection)
         {
             Reservation.emplace(Connection);
@@ -934,9 +979,14 @@ namespace Prism::Quic::Detail
                     Net::redirect_error(Net::use_awaitable, QueueError)));
             if (QueueError)
             {
-                ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
-                    ? ToStdError(Prism::Error::Canceled)
-                    : static_cast<std::error_code>(QueueError);
+                if (Cancellation.cancelled() != Net::cancellation_type::none)
+                {
+                    ErrorCode = ToStdError(Prism::Error::Canceled);
+                }
+                else
+                {
+                    ErrorCode = static_cast<std::error_code>(QueueError);
+                }
                 co_return 0;
             }
             co_return Buffer.size();
@@ -964,7 +1014,7 @@ namespace Prism::Quic::Detail
             return;
         }
         DatagramProviderActionOwner Action{Context_, std::move(Connection), State_};
-        NativeConnection::OperationReservation Activity{Action.Connection};
+        NativeCore::OperationReservation Activity{Action.Connection};
         if (!Activity)
         {
             return;
@@ -986,7 +1036,7 @@ namespace Prism::Quic::Detail
             return;
         }
         DatagramProviderActionOwner Action{Context_, std::move(Connection), State_};
-        NativeConnection::OperationReservation Activity{Action.Connection};
+        NativeCore::OperationReservation Activity{Action.Connection};
         if (!Activity)
         {
             return;

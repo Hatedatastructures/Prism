@@ -1,21 +1,13 @@
 /**
  * @file WirePump.hpp
- * @brief HTTP/2 承载 整块 wire 写泵：单写协程串行驱动 H2 装配 + TLS 数据面。
- * @details 所有 wire 写（DATA 装配、控制帧、冲刷、close_notify）都由泵内唯一写协程
- *          串行执行；生产者（WriteData/Finish/FlushControl）只按序投递事件并等待装配完成。
- *          写完成语义为字节已进入批次（所有权移交），与 WireWriter 时代一致；
- *          teardown 按事件队列自然排空：END_STREAM 数据先于 close_notify 上 wire。
- *          背压：批次+事件队列是唯一在飞缓冲，窗口不足时写协程挂起在 AwaitWritable；
- *          读 driver 从不因 wire 背压挂起（FlushControl 不等待物理写），避免双向死锁。
- *          所有权：首次投递时启动写协程并以 shared_from_this 保活；Close 封死新写入，
- *          写协程排空批次后退出；Drain/IsRetired 反映写协程真实退栈。
+ * @brief HTTP/2 数据和控制帧的单协程写泵。
  */
 #pragma once
 
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
-#include <Prism/Transport/IByteStream.hpp>
+#include <Prism/Transport/ByteStream.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -38,153 +30,365 @@ namespace Prism::Http2::Detail
 {
     namespace Net = boost::asio;
 
-    /// h2 会话共享指针。
+    /** @brief 共享持有的 HTTP/2 会话。 */
     using SharedH2Session = std::shared_ptr<Session>;
 
     /**
-     * @class WirePump
-     * @brief HTTP/2 承载 的整块 wire 写 owner。
+     * @brief 持有 HTTP/2 写入队列和底层数据面。
+     * @details 写协程串行更新状态并优先冲刷控制帧。
+     * @note 调用者须保持写泵存活，直到发起的异步操作结束。
      */
     class WirePump final : public std::enable_shared_from_this<WirePump>
     {
     public:
+        /** @brief 等待事件写入或退休的结果。 */
         using WriteResult = std::expected<void, Prism::Fault::Failure>;
+        /**
+         * @brief 首次 wire 失败的一次性通知回调。
+         * @param 1 首个 wire 失败。
+         */
         using FailureCallback = std::function<void(Prism::Fault::Failure)>;
+        /** @brief 交付单个事件完成结果的通道。 */
         using CompletionChannel =
             Net::experimental::channel<void(boost::system::error_code, Prism::Fault::Failure)>;
 
+        /** @brief 触发物理冲刷的批次字节阈值。 */
         static constexpr std::size_t FlushThreshold{96U * 1024U};
+        /** @brief 每连接排队、批次、在途和会话待写字节的总预算。 */
+        static constexpr std::size_t WireBudget{4U * 1024U * 1024U};
+        /** @brief 为高优先级控制帧保留的 wire 字节。 */
+        static constexpr std::size_t ControlReserve{128U * 1024U};
+        /** @brief 为一帧最大 DATA 及其 9 字节帧头保留的空间。 */
+        static constexpr std::size_t FrameReserve{64U * 1024U + 9U};
+        /** @brief 当前事件加排队事件的数量上限。 */
+        static constexpr std::size_t EventLimit{1024U};
 
+        /**
+         * @brief 绑定底层数据面、会话和失败回调。
+         * @param Endpoint 按值共享持有的 wire 数据面。
+         * @param Session 提供帧编码、窗口和 executor 的会话。
+         * @param OnFailure 首次 wire 失败时调用一次的回调。
+         */
         WirePump(
-            std::shared_ptr<Prism::Transport::IByteStream> Endpoint,
+            std::shared_ptr<Prism::Transport::ByteStream> Endpoint,
             SharedH2Session Session,
             FailureCallback OnFailure);
 
+        /**
+         * @brief 禁止复制写泵。
+         * @param 1 不可复制的源对象。
+         */
         WirePump(const WirePump &) = delete;
-        auto operator=(const WirePump &) -> WirePump & = delete;
 
         /**
-         * @brief 写入一段流数据：投递装配事件并等待全部帧进入批次（所有权移交）。
-         * @details Data 借用至返回；完成后字节由事件副本与批次持有，与 WireWriter 契约一致。
+         * @brief 禁止复制赋值。
+         * @param 1 不可复制的源对象。
+         * @return 此操作不可调用。
+         */
+        auto operator=(const WirePump &)
+            -> WirePump & = delete;
+
+        /**
+         * @brief 复制并按序装配一段流数据。
+         * @param StreamId 目标流标识。
+         * @param Data 待复制数据，须保持有效且不变至协程完成。
+         * @return 等待装配结束；返回已装配字节数及错误。
+         * @details 成功不保证已物理写出。
          */
         [[nodiscard]] auto WriteData(std::int32_t StreamId, std::span<const std::byte> Data)
             -> Net::awaitable<Prism::IoResult>;
 
         /**
-         * @brief 两段载荷拼接进同一数据事件：前缀与正文共享一次装配与完成等待。
-         * @details 用于 gRPC 信封等协议前缀必须与载荷保序的场景；语义与两次 WriteData 等价，
-         *          但只有一次事件拷贝与一次完成交接。
+         * @brief 前缀与正文按同一数据事件保序装配，可超过单事件副本预算。
+         * @param StreamId 目标流标识。
+         * @param Prefix 前缀；投递时复制到泵内，须保持有效且不变至协程完成。
+         * @param Data 借用的正文；须保持有效且不变至协程完成，取消不提前解除借用。
+         * @return 等待装配回执；返回已装配的前缀和正文字节数及错误，成功不保证物理写完。
+         * @details 正文只按已装配部分计入 wire 预算。
          */
         [[nodiscard]] auto WriteDataParts(std::int32_t StreamId, std::span<const std::byte> Prefix,
-            std::span<const std::byte> Data) -> Net::awaitable<Prism::IoResult>;
+            std::span<const std::byte> Data)
+            -> Net::awaitable<Prism::IoResult>;
 
         /**
-         * @brief 把已编码的控制帧字节按事件序插入 DATA 流之后。
-         * @details 用于 gRPC trailers 等必须与最终 DATA 严格保序的控制帧；与 FlushControl
-         *          的优先控制通道不同，本入口走常规事件队列，排在既有数据之后。
-         *          Bytes 借用至返回；完成后字节由事件副本与批次持有。
+         * @brief 按事件顺序提交结束流的头字段。
+         * @param StreamId 目标流标识。
+         * @param Headers 按值移交的头字段。
+         * @return 等待写入底层；成功表示头字段已写出，失败返回错误。
          */
-        [[nodiscard]] auto WriteControlOrdered(std::span<const std::byte> Bytes)
+        [[nodiscard]] auto FinishHeaders(std::int32_t StreamId, HeaderList Headers)
             -> Net::awaitable<WriteResult>;
 
-        /** @brief 写 END_STREAM 空 DATA 帧；按事件序排在已提交数据之后。 */
-        [[nodiscard]] auto Finish(std::int32_t StreamId) -> Net::awaitable<WriteResult>;
+        /**
+         * @brief 写 END_STREAM 空 DATA 帧；按事件序排在已提交数据之后。
+         * @param StreamId 目标流标识。
+         * @return 等待写入底层；成功表示结束帧已写出，失败返回错误。
+         */
+        [[nodiscard]] auto Finish(std::int32_t StreamId)
+            -> Net::awaitable<WriteResult>;
 
         /**
-         * @brief 写半关闭：按事件序在已提交数据之后发送 close_notify。
-         * @details teardown 必须使用本入口而不是 Encrypted->WriteShutdown——接管后旧 TLS 异步
-         *          机器已封止驱动权，绕过泵会形成双驱动。
+         * @brief 在已提交数据后请求底层写半关闭。
+         * @return 等待半关闭处理；成功表示底层半关闭完成，失败返回错误。
+         * @details 接管后须由写泵驱动底层关闭。
          */
-        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto ShutdownWrite()
+            -> Net::awaitable<WriteResult>;
 
         /**
-         * @brief 把会话 TxBuffer 中的控制帧投递进写协程；读泵在 Feed 后调用。
-         * @details 本入口绝不挂起调用协程——写协程独立承担 wire 背压，读 driver 不会
-         *          停止消费入站数据（否则窗口更新停摆形成双向死锁）。
+         * @brief 将会话中的控制帧移交给写泵。
+         * @return 等待移交结果；成功不保证控制帧已写到底层，失败返回错误。
+         * @details 此操作不等待底层写入。
          */
-        [[nodiscard]] auto FlushControl() -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto FlushControl()
+            -> Net::awaitable<WriteResult>;
 
-        /** @brief 封止新写入；写协程排空存量后退出。 */
-        auto Close() noexcept -> void;
+        /**
+         * @brief 同步收集当前控制帧并唤醒写协程。
+         * @return 成功表示控制帧已移交；失败返回原因。
+         * @details 须在会话 executor 调用，不等待底层写。
+         */
+        [[nodiscard]] auto PostControl()
+            -> WriteResult;
 
-        [[nodiscard]] auto CloseFailure() const noexcept -> Prism::Fault::Failure;
+        /**
+         * @brief 记录输入方向终态并唤醒空闲写协程。
+         * @param Failure 输入终态；成功值按 EOF 处理。
+         * @details 第一次通知生效；现有信用可继续使用。
+         */
+        auto NotifyInputClosed(Prism::Fault::Failure Failure) noexcept
+            -> void;
 
-        /** @brief 写协程真实退栈后为真；保持 WireWriter 时代的退休查询语义。 */
-        [[nodiscard]] auto IsRetired() const noexcept -> bool;
+        /**
+         * @brief 标记未完成写入为取消并唤醒写泵，不直接取消底层在途写。
+         * @return 存在待处理写入且已标记时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto CancelPending() noexcept
+            -> bool;
 
-        /** @brief 封止并等待写协程排空存量退栈。 */
-        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        /** @brief 封止新写入并唤醒写协程；尚未装配的数据事件可能以连接中止结束。 */
+        auto Close() noexcept
+            -> void;
 
-        /** @brief 供读路径借用的已选定数据面。 */
-        [[nodiscard]] auto Plane() noexcept -> Prism::Transport::IByteStream *;
+        /**
+         * @brief 查询记录的首个 wire 失败。
+         * @return 已记录的首个失败；无失败时返回成功值。
+         */
+        [[nodiscard]] auto CloseFailure() const noexcept
+            -> Prism::Fault::Failure;
+
+        /**
+         * @brief 查询写协程是否已真实退栈。
+         * @return 写协程已完成退休回调时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool;
+
+        /**
+         * @brief 封止新写入并等待写协程退出。
+         * @return 等待退休；无失败时成功，否则返回记录的首个错误。
+         * @details 取消不会提前解除退休等待。
+         */
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
+        /**
+         * @brief 获取供读路径借用的已选定数据面。
+         * @return 数据面指针；未设置时为空，使用期间须保持写泵存活。
+         */
+        [[nodiscard]] auto Plane() noexcept
+            -> Prism::Transport::ByteStream *;
 
     private:
+        /** @brief 写泵处理的事件类别。 */
         enum class EventKind : std::uint8_t
         {
+            /** @brief 装配一段 DATA 载荷。 */
             Data,
-            Control,
+            /** @brief 提交结束流的头字段。 */
+            Headers,
+            /** @brief 写空的 END_STREAM DATA 帧。 */
             EndStream,
+            /** @brief 冲刷已提交数据后半关闭底层写入端。 */
             Shutdown,
         };
 
+        /**
+         * @brief 保存写泵中排队的流事件及其完成状态。
+         * @note 发起借用写入的协程完成前，正文须保持有效且不变。
+         */
         struct Event final
         {
+            /** @brief 本事件的处理类别。 */
             EventKind Kind{EventKind::Data};
+            /** @brief 目标 HTTP/2 流 ID。 */
             std::int32_t StreamId{0};
+            /** @brief 泵内持有的 DATA 正文或前缀副本。 */
             std::vector<std::byte> Payload;
+            /** @brief 调用方借用的 DATA 正文。 */
+            std::span<const std::byte> Borrowed;
+            /** @brief 按值移交的结束头字段。 */
+            HeaderList Headers;
+            /** @brief 已装配的数据字节数。 */
             std::size_t Offset{0};
+            /** @brief 本事件占用的 wire 预算字节数。 */
+            std::size_t Reservation{0};
+            /** @brief 向等待者交付事件结果的通道。 */
             std::shared_ptr<CompletionChannel> Done;
         };
 
-        /** @brief 记录首个 wire 失败并一次性通知关闭链。 */
-        auto RecordFailure(Prism::Fault::Failure Failure) noexcept -> void;
-
-        /** @brief 投递事件并按需要在连接 executor 上启动写协程。 */
-        [[nodiscard]] auto PostEvent(std::shared_ptr<Event> Value) -> WriteResult;
-
-        /** @brief 幂等启动写协程；写协程内共享 owner 保活到退栈。 */
-        auto StartWriter() -> void;
-
-        /** @brief 写协程主循环：按序装配事件、冲刷批次、排空后退休。 */
-        [[nodiscard]] auto RunWriter() -> Net::awaitable<void>;
-
-        /** @brief 冲刷批次到 wire：双缓冲交换后同步写尽；写协程内唯一调用点。 */
-        [[nodiscard]] auto FlushBatch() -> Net::awaitable<WriteResult>;
+        /**
+         * @brief 记录首个 wire 失败并一次性通知关闭链。
+         * @param Failure 要记录的失败。
+         */
+        auto RecordFailure(Prism::Fault::Failure Failure) noexcept
+            -> void;
 
         /**
-         * @brief 冲刷控制帧批次：控制帧（WINDOW_UPDATE/SETTINGS/RST）对流控 DATA 有严格优先权。
-         * @details h2 流控的正确性要求信用更新不被对端接收窗口耗尽而阻塞的 DATA 挡住——
-         *          否则形成"写协程等信用、信用在写协程队列里"的结构死锁。控制帧独立小批次，
-         *          任何 DATA 等待点之前先冲刷控制帧；与 DATA 的相对顺序由装配程序序保持：
-         *          控制帧先到 wire 不构成协议违规（RFC 7540 帧间只要求单帧原子）。
+         * @brief 校验预算后排入事件。
+         * @param Value 要移交所有权的事件。
+         * @return 成功表示事件已入队；失败返回原因。
+         * @details 需要时启动写协程。
          */
-        [[nodiscard]] auto FlushControlBatch() -> Net::awaitable<WriteResult>;
+        [[nodiscard]] auto PostEvent(std::shared_ptr<Event> Value)
+            -> WriteResult;
 
-        /** @brief 把 TxBuffer 的控制帧移到控制批次；返回是否产生了控制字节。 */
-        [[nodiscard]] auto DrainControl() noexcept -> bool;
+        /** @brief 幂等启动由共享 owner 保活的写协程。 */
+        auto StartWriter() noexcept
+            -> void;
 
-        /** @brief 装配当前 DATA 事件的下一帧；返回 false 表示需要等待或事件完结前失败。 */
-        [[nodiscard]] auto AssembleDataFrame(Event &Current) -> Net::awaitable<bool>;
+        /**
+         * @brief 发布写协程退休状态。
+         * @param Error 写协程未捕获异常；空表示正常退出。
+         */
+        auto RetireWriter(std::exception_ptr Error) noexcept
+            -> void;
 
-        /** @brief 冲刷一块 wire 字节到已选定端点。 */
-        [[nodiscard]] auto WriteWire(std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>;
+        /**
+         * @brief 检查全部待写字节加额外值是否在预算内。
+         * @param Additional 本次拟增加的字节数。
+         * @param Limit 本次检查使用的总字节上限。
+         * @return 合计未超限时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto WithinBudget(std::size_t Additional, std::size_t Limit) const noexcept
+            -> bool;
 
-        /** @brief 失败事件并推进到下一个。 */
-        auto CompleteEvent(std::shared_ptr<Event> &Current, Prism::Fault::Failure Failure) noexcept -> void;
+        /**
+         * @brief 失败当前及全部排队事件。
+         * @param Failure 交付给等待者的失败；已有失败优先。
+         */
+        auto FailOutstanding(Prism::Fault::Failure Failure) noexcept
+            -> void;
 
-        std::shared_ptr<Prism::Transport::IByteStream> Endpoint_;
+        /**
+         * @brief 记录资源超限并返回首个失败。
+         * @return 已记录的首个失败。
+         */
+        [[nodiscard]] auto RejectOverBudget() noexcept
+            -> Prism::Fault::Failure;
+
+        /**
+         * @brief 按事件队列顺序装配、冲刷并等待关闭。
+         * @return 等待写协程退出；退出原因由退休状态和首败字段记录。
+         */
+        [[nodiscard]] auto RunWriter()
+            -> Net::awaitable<void>;
+
+        /**
+         * @brief 处理当前事件。
+         * @return 等待当前事件处理；DATA 成功可能早于物理写出，失败时返回原因。
+         */
+        [[nodiscard]] auto RunEvent()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 装配当前 DATA 事件。
+         * @return 等待 DATA 装配结束；成功表示所有权已移交，失败时返回原因。
+         */
+        [[nodiscard]] auto RunDataEvent()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 收集控制帧后提交当前结束头字段。
+         * @return 等待头字段写出结束；失败时返回原因。
+         */
+        [[nodiscard]] auto RunHeadersEvent()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 依次冲刷控制批次和 DATA 批次。
+         * @return 等待全部已交换字节写出；失败时返回原因。
+         * @details 控制帧优先。
+         */
+        [[nodiscard]] auto FlushBatch()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 在等待 DATA 信用前优先冲刷控制帧批次。
+         * @return 等待控制帧写入结束；成功表示批次已写完，失败返回错误。
+         */
+        [[nodiscard]] auto FlushControlBatch()
+            -> Net::awaitable<WriteResult>;
+
+        /**
+         * @brief 装配当前 DATA 事件的下一帧。
+         * @param[in,out] Current 正在装配的数据事件。
+         * @return 等待装配或唤醒；true 表示继续或重试，false 表示发生失败或关闭。
+         */
+        [[nodiscard]] auto AssembleDataFrame(Event &Current)
+            -> Net::awaitable<bool>;
+
+        /**
+         * @brief 冲刷一块 wire 字节到已选定端点。
+         * @param Chunk 只借用至等待返回的 wire 字节。
+         * @return 等待后交付实际写入字节数及失败状态。
+         */
+        [[nodiscard]] auto WriteWire(std::span<const std::byte> Chunk)
+            -> Net::awaitable<Prism::IoResult>;
+
+        /**
+         * @brief 完成当前事件并释放其预算。
+         * @param[in,out] Current 要完成的当前事件。
+         * @param Failure 交付给等待者的终态。
+         */
+        auto CompleteEvent(std::shared_ptr<Event> &Current, Prism::Fault::Failure Failure) noexcept
+            -> void;
+
+        /** @brief 接管后的唯一 wire 数据面。 */
+        std::shared_ptr<Prism::Transport::ByteStream> Endpoint_;
+        /** @brief 提供帧编码和窗口状态的会话。 */
         SharedH2Session Session_;
+        /** @brief 首次 wire 失败时消费的一次性回调。 */
         FailureCallback OnFailure_;
+        /** @brief 等待装配的事件队列。 */
         std::deque<std::shared_ptr<Event>> Events_;
+        /** @brief 当前正在处理的事件。 */
+        std::shared_ptr<Event> Current_;
+        /** @brief 队列和当前事件保留的预算字节数。 */
+        std::size_t EventBytes_{0};
+        /** @brief 等待物理写出的 DATA 帧批次。 */
         std::vector<std::byte> Batch_;
+        /** @brief 优先于 DATA 写出的控制帧批次。 */
         std::vector<std::byte> ControlBatch_;
+        /** @brief 正在底层写出的 wire 字节。 */
         std::vector<std::byte> Inflight_;
+        /** @brief 唤醒写协程的事件通道。 */
         std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> Wake_;
+        /** @brief 在写协程退休时关闭的 drain 屏障。 */
         std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> Idle_;
+        /** @brief 是否已封止新事件。 */
         bool Closed_{false};
+        /** @brief 是否已收到输入方向终态。 */
+        bool InputClosed_{false};
+        /** @brief 输入方向的首个终态。 */
+        Prism::Fault::Failure InputFailure_{};
+        /** @brief 是否已启动写协程。 */
         bool WriterStarted_{false};
+        /** @brief 写协程是否已真实退栈。 */
         std::atomic_bool Retired_{false};
+        /** @brief 是否已调用首败通知回调。 */
         bool FailureNotified_{false};
+        /** @brief 粘滞保留的首个 wire 失败。 */
         Prism::Fault::Failure FirstFailure_{};
     };
 

@@ -1,7 +1,6 @@
 /** @file WriterTest.cpp @brief 验证 writer 满槽、归还复用及独立半关闭。 */
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/WriteDriver.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/WritePort.hpp>
 #include <Prism/Transport/Writer.hpp>
 
 #include <boost/asio/associated_cancellation_slot.hpp>
@@ -27,192 +26,19 @@
 #include <utility>
 #include <vector>
 
+#include "WriteProbe.hpp"
+
 namespace
 {
-    namespace Net = boost::asio;
-
-    struct WriteObservation final
-    {
-        const std::byte* Data{nullptr};
-        std::size_t Size{0};
-    };
-
-    class MemoryDriver final : public Prism::Transport::WriteDriver
-    {
-    public:
-        explicit MemoryDriver(std::shared_ptr<Prism::MemoryStream> Value, bool HoldFirst = false)
-            : Stream_(std::move(Value)), HoldFirst_(HoldFirst)
-        {
-        }
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-        {
-            return Stream_->Executor();
-        }
-        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override
-        {
-            return Stream_->Activity();
-        }
-        auto WritePartial(std::span<const std::byte> Buffer, Completion Handler) -> void override
-        {
-            if (Closed_)
-                ++WritesAfterClose_;
-            Writes_.push_back({Buffer.data(), Buffer.size()});
-            if (HoldFirst_)
-            {
-                HoldFirst_ = false;
-                Pending_.emplace(PendingWrite{Buffer, std::move(Handler)});
-                return;
-            }
-            Stream_->WriteSome(Buffer, std::move(Handler));
-        }
-        auto WriteShutdown(Completion Handler) -> void override
-        {
-            Stream_->WriteShutdown(std::move(Handler));
-        }
-        [[nodiscard]] auto Cancel() -> ControlResult override
-        {
-            return Stream_->Cancel();
-        }
-        [[nodiscard]] auto Close() -> ControlResult override
-        {
-            Closed_ = true;
-            return Stream_->Close();
-        }
-        [[nodiscard]] auto WriteObservations() const noexcept -> const std::vector<WriteObservation>&
-        {
-            return Writes_;
-        }
-        [[nodiscard]] auto HasPendingWrite() const noexcept -> bool
-        {
-            return Pending_.has_value();
-        }
-        auto ReleaseFirst() -> void
-        {
-            if (!Pending_)
-                return;
-            auto Pending = std::move(*Pending_);
-            Pending_.reset();
-            Stream_->WriteSome(Pending.Buffer, std::move(Pending.Handler));
-        }
-        [[nodiscard]] auto WritesAfterClose() const noexcept -> std::size_t
-        {
-            return WritesAfterClose_;
-        }
-
-    private:
-        struct PendingWrite final
-        {
-            std::span<const std::byte> Buffer;
-            Completion Handler;
-        };
-        std::shared_ptr<Prism::MemoryStream> Stream_;
-        std::vector<WriteObservation> Writes_;
-        std::optional<PendingWrite> Pending_;
-        bool HoldFirst_{false}, Closed_{false};
-        std::size_t WritesAfterClose_{0};
-    };
-
-    class DelayedWriteDriver final : public Prism::Transport::WriteDriver
-    {
-    public:
-        explicit DelayedWriteDriver(std::shared_ptr<Prism::MemoryStream> Value)
-            : Stream_(std::move(Value)), NativeReturned_(Stream_->Executor(), 1)
-        {
-        }
-
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-        {
-            return Stream_->Executor();
-        }
-        [[nodiscard]] auto Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity> override
-        {
-            return Stream_->Activity();
-        }
-        auto WritePartial(std::span<const std::byte> Buffer, Completion Handler) -> void override
-        {
-            PendingBuffer_ = Buffer;
-            Pending_.emplace(PendingWrite{Buffer, std::move(Handler)});
-            auto Cancellation = Net::get_associated_cancellation_slot(Pending_->Handler);
-            if (Cancellation.is_connected())
-            {
-                Cancellation.assign(
-                    [this](Net::cancellation_type Type)
-                    {
-                        if (Type != Net::cancellation_type::none)
-                            CancellationObserved_ = true;
-                    });
-            }
-        }
-        auto WriteShutdown(Completion Handler) -> void override
-        {
-            Stream_->WriteShutdown(std::move(Handler));
-        }
-        [[nodiscard]] auto Cancel() -> ControlResult override
-        {
-            return Stream_->Cancel();
-        }
-        [[nodiscard]] auto Close() -> ControlResult override
-        {
-            return Stream_->Close();
-        }
-        [[nodiscard]] auto HasPendingWrite() const noexcept -> bool
-        {
-            return Pending_.has_value();
-        }
-        [[nodiscard]] auto PendingData() const noexcept -> const std::byte*
-        {
-            return PendingBuffer_.data();
-        }
-        [[nodiscard]] auto CancellationObserved() const noexcept -> bool
-        {
-            return CancellationObserved_;
-        }
-        [[nodiscard]] auto NativeHandlerReturned() const noexcept -> bool
-        {
-            return NativeHandlerReturned_;
-        }
-        auto CompleteNativeCancellation() -> void
-        {
-            if (!Pending_)
-                return;
-            auto Pending = std::move(*Pending_);
-            Pending_.reset();
-            Net::post(Stream_->Executor(),
-                [this, Pending = std::move(Pending)]() mutable
-                {
-                    auto Cancellation = Net::get_associated_cancellation_slot(Pending.Handler);
-                    if (Cancellation.is_connected())
-                        Cancellation.clear();
-                    Pending.Handler({0, {Prism::Fault::Code::Canceled}});
-                    NativeHandlerReturned_ = true;
-                    PendingBuffer_ = {};
-                    (void)NativeReturned_.try_send(boost::system::error_code{});
-                });
-        }
-        [[nodiscard]] auto WaitForNativeReturn() -> Net::awaitable<void>
-        {
-            co_await NativeReturned_.async_receive(Net::use_awaitable);
-        }
-
-    private:
-        struct PendingWrite final
-        {
-            std::span<const std::byte> Buffer;
-            Completion Handler;
-        };
-        std::shared_ptr<Prism::MemoryStream> Stream_;
-        Net::experimental::channel<void(boost::system::error_code)> NativeReturned_;
-        std::optional<PendingWrite> Pending_;
-        std::span<const std::byte> PendingBuffer_;
-        bool CancellationObserved_{false}, NativeHandlerReturned_{false};
-    };
-
+    /** @brief 收集多次写入的完成结果并通知等待者。 */
     struct CompletionGroup final
     {
         explicit CompletionGroup(Net::any_io_executor Executor) : Changed(std::move(Executor), 1)
         {
         }
-        auto Record(std::size_t Index, Prism::IoResult Result) -> void
+
+        auto Record(std::size_t Index, Prism::IoResult Result)
+            -> void
         {
             Results[Index] = std::move(Result);
             ++Count;
@@ -222,7 +48,7 @@ namespace
         std::size_t Count{0};
         Net::experimental::channel<void(boost::system::error_code)> Changed;
     };
-
+    /** @brief 观察大块写入的用户回调及源缓冲生命周期。 */
     struct ActiveLargeWriteCompletion final
     {
         std::shared_ptr<CompletionGroup> Group;
@@ -230,7 +56,8 @@ namespace
         std::weak_ptr<std::vector<std::byte>> Source;
         bool UserCompleted{false};
 
-        auto Deliver(std::shared_ptr<std::vector<std::byte>>& RetainedSource, Prism::IoResult Result) -> void
+        auto Deliver(std::shared_ptr<std::vector<std::byte>>& RetainedSource, Prism::IoResult Result)
+            -> void
         {
             const auto Owner = Driver.lock();
             EXPECT_TRUE(Owner);
@@ -251,19 +78,18 @@ namespace
             co_await Group->Changed.async_receive(Net::use_awaitable);
     }
 
-    auto RunCloseWithOptionalPending(bool Pending) -> Net::awaitable<void>
+    auto RunCloseWithOptionalPending(bool Pending)
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto Pair = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(Pair.first));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 1U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(Pair.first));
         auto Driver = std::make_shared<MemoryDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 1> Payload{std::byte{7}};
         if (Pending)
-            Writer.Write(Payload,
+            Writer.WriteBorrowed(Payload,
                 Net::bind_executor(Executor,
                     [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
         EXPECT_TRUE(Writer.Close());
@@ -277,27 +103,25 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
     }
 
-    auto RunFullSlotsAndShutdown() -> Net::awaitable<void>
+    auto RunFullSlotsAndShutdown()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 64U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 64> Payload{}, Received{};
         for (std::size_t Index = 0; Index < Payload.size(); ++Index)
         {
             Payload[Index] = static_cast<std::byte>(Index + 1U);
-            Writer.Write(std::span(Payload).subspan(Index, 1),
+            Writer.WriteBorrowed(std::span(Payload).subspan(Index, 1),
                 Net::bind_executor(Executor,
                     [Group, Index](Prism::IoResult Result) { Group->Record(Index, std::move(Result)); }));
         }
-        EXPECT_LE(Pool->UsedBytes(), 4U * 64U * 1024U);
-        Writer.Write(std::span(Payload).first(1),
+        Writer.WriteBorrowed(std::span(Payload).first(1),
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(64, std::move(Result)); }));
         Writer.WriteShutdown(Net::bind_executor(Executor,
@@ -320,30 +144,27 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunReusedSlot() -> Net::awaitable<void>
+    auto RunReusedSlot()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 1U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 1> Payload{std::byte{42}}, Received{};
-        Writer.Write(Payload,
+        Writer.WriteBorrowed(Payload,
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
         const auto First = co_await Peer->ReadExact(Received);
         EXPECT_EQ(First.Bytes, 1U);
         co_await AwaitCompletions(Group, 1);
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
-        Writer.Write(Payload,
+        Writer.WriteBorrowed(Payload,
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(1, std::move(Result)); }));
         Writer.WriteShutdown(Net::bind_executor(Executor,
@@ -361,33 +182,28 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunMultiChunkWrite() -> Net::awaitable<void>
+    auto RunMultiChunkWrite()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 2U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 1> Prefix{std::byte{9}};
         std::vector<std::byte> Payload(70U * 1024U), Received(Payload.size() + Prefix.size());
         for (std::size_t Index = 0; Index < Payload.size(); ++Index)
             Payload[Index] = static_cast<std::byte>(Index % 251U);
-        Writer.Write(Prefix,
+        Writer.WriteBorrowed(Prefix,
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
-        const auto PoolBytesAfterPrefix = Pool->UsedBytes();
-        EXPECT_GT(PoolBytesAfterPrefix, 0U);
-        Writer.Write(Payload,
+        Writer.WriteBorrowed(Payload,
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(1, std::move(Result)); }));
-        EXPECT_EQ(Pool->UsedBytes(), PoolBytesAfterPrefix);
         Writer.WriteShutdown(Net::bind_executor(Executor,
             [Group](Prism::IoResult Result) { Group->Record(2, std::move(Result)); }));
         const auto Read = co_await Peer->ReadExact(Received);
@@ -420,29 +236,27 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunQueuedLargeCancellation() -> Net::awaitable<void>
+    auto RunQueuedLargeCancellation()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 2U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local, true);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 1> ActivePayload{std::byte{7}}, Received{};
         std::vector<std::byte> QueuedPayload(70U * 1024U, std::byte{42});
         Net::cancellation_signal Cancellation;
-        Writer.Write(ActivePayload,
+        Writer.WriteBorrowed(ActivePayload,
             Net::bind_executor(Executor,
                 [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
         EXPECT_TRUE(Driver->HasPendingWrite());
-        Writer.Write(QueuedPayload,
+        Writer.WriteBorrowed(QueuedPayload,
             Net::bind_cancellation_slot(Cancellation.slot(),
                 Net::bind_executor(Executor,
                     [Group](Prism::IoResult Result) { Group->Record(1, std::move(Result)); })));
@@ -466,46 +280,17 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunLargeWriteWithoutPool() -> Net::awaitable<void>
+    auto RunActiveLargeCancellation()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Driver = std::make_shared<MemoryDriver>(Local);
-        Prism::Transport::Writer Writer(std::shared_ptr<Prism::Memory::BytePool>{}, Driver);
-        auto Group = std::make_shared<CompletionGroup>(Executor);
-        std::vector<std::byte> Payload(70U * 1024U, std::byte{42});
-        std::vector<std::byte> Received(Payload.size());
-        Writer.Write(Payload,
-            Net::bind_executor(Executor,
-                [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
-        const auto Read = co_await Peer->ReadExact(Received);
-        EXPECT_EQ(Read.Bytes, Payload.size());
-        EXPECT_TRUE(Read.Failure.Succeeded());
-        EXPECT_EQ(Received, Payload);
-        co_await AwaitCompletions(Group, 1);
-        EXPECT_EQ(Group->Results[0].Bytes, Payload.size());
-        EXPECT_TRUE(Group->Results[0].Failure.Succeeded());
-        EXPECT_TRUE(Writer.Close());
-        EXPECT_TRUE(co_await Writer.Drain());
-        EXPECT_TRUE(Peer->Close());
-        EXPECT_TRUE(co_await Peer->Activity()->Drain());
-    }
-
-    auto RunActiveLargeCancellation() -> Net::awaitable<void>
-    {
-        const auto Executor = co_await Net::this_coro::executor;
-        auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 1U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<DelayedWriteDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         auto Source = std::make_shared<std::vector<std::byte>>(70U * 1024U, std::byte{42});
         const auto* SourceData = Source->data();
@@ -516,7 +301,7 @@ namespace
         Delivery->Source = SourceLifetime;
         auto RetainedSource = Source;
         Net::cancellation_signal Cancellation;
-        Writer.Write(*Source,
+        Writer.WriteBorrowed(*Source,
             Net::bind_cancellation_slot(Cancellation.slot(),
                 Net::bind_executor(Executor,
                     [Delivery, RetainedSource = std::move(RetainedSource)](Prism::IoResult Result) mutable
@@ -545,19 +330,17 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunBorrowedSmallWriteWithoutCopy() -> Net::awaitable<void>
+    auto RunBorrowedSmallWriteUsesCallerBuffer()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 1U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local, true);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         const std::array<std::byte, 4> Payload{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
         std::array<std::byte, 4> Received{};
@@ -566,7 +349,6 @@ namespace
                 [Group](Prism::IoResult Result) { Group->Record(0, std::move(Result)); }));
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
         EXPECT_TRUE(Driver->HasPendingWrite());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
         EXPECT_EQ(Driver->WriteObservations().size(), 1U);
         if (!Driver->WriteObservations().empty())
         {
@@ -586,19 +368,17 @@ namespace
         EXPECT_TRUE(co_await Writer.Drain());
         EXPECT_TRUE(Peer->Close());
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
     }
 
-    auto RunBorrowedFullQueue() -> Net::awaitable<void>
+    auto RunBorrowedFullQueue()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 64U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<MemoryDriver>(Local, true);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         std::array<std::byte, 64> Payload{}, Received{};
         for (std::size_t Index = 0; Index < Payload.size(); ++Index)
@@ -615,7 +395,6 @@ namespace
             [Group](Prism::IoResult Result) { Group->Record(65, std::move(Result)); }));
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
         EXPECT_TRUE(Driver->HasPendingWrite());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
         Driver->ReleaseFirst();
         const auto Read = co_await Peer->ReadExact(Received);
         EXPECT_EQ(Read.Bytes, Payload.size());
@@ -635,7 +414,6 @@ namespace
         }
         EXPECT_EQ(Group->Results[64].Failure.Code, Prism::Fault::Code::ResourceUnavailable);
         EXPECT_TRUE(Group->Results[65].Failure.Succeeded());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
 
         EXPECT_TRUE(Writer.Close());
         EXPECT_TRUE(co_await Writer.Drain());
@@ -643,16 +421,15 @@ namespace
         EXPECT_TRUE(co_await Peer->Activity()->Drain());
     }
 
-    auto RunActiveBorrowedCancellation() -> Net::awaitable<void>
+    auto RunActiveBorrowedCancellation()
+        -> Net::awaitable<void>
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto [LocalValue, PeerValue] = Prism::MakeMemoryPair(Executor);
-        auto Local = std::make_shared<Prism::MemoryStream>(std::move(LocalValue));
-        auto Peer = std::make_shared<Prism::MemoryStream>(std::move(PeerValue));
-        auto Pool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockSize = 64U * 1024U, .BlockCount = 1U});
+        auto Local = std::make_shared<Prism::MemStream>(std::move(LocalValue));
+        auto Peer = std::make_shared<Prism::MemStream>(std::move(PeerValue));
         auto Driver = std::make_shared<DelayedWriteDriver>(Local);
-        Prism::Transport::Writer Writer(Pool, Driver);
+        Prism::Transport::Writer Writer(Driver);
         auto Group = std::make_shared<CompletionGroup>(Executor);
         const std::array<std::byte, 4> Payload{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}};
         Net::cancellation_signal Cancellation;
@@ -664,7 +441,6 @@ namespace
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
         EXPECT_TRUE(Driver->HasPendingWrite());
         EXPECT_EQ(Driver->PendingData(), Payload.data());
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
 
         Cancellation.emit(Net::cancellation_type::all);
         co_await Net::post(Writer.Activity()->Executor(), Net::use_awaitable);
@@ -678,7 +454,6 @@ namespace
         co_await AwaitCompletions(Group, 1);
         EXPECT_EQ(Group->Results[0].Bytes, 0U);
         EXPECT_EQ(Group->Results[0].Failure.Code, Prism::Fault::Code::Canceled);
-        EXPECT_EQ(Pool->UsedBytes(), 0U);
 
         EXPECT_TRUE(Writer.Close());
         EXPECT_TRUE(co_await Writer.Drain());
@@ -718,17 +493,6 @@ TEST(TransportWriter, LargeWriteRetainsEveryChunk)
         std::rethrow_exception(Error);
 }
 
-TEST(TransportWriter, LargeWriteDoesNotRequireSmallWritePool)
-{
-    Net::io_context Io;
-    std::exception_ptr Error;
-    Net::co_spawn(Io, RunLargeWriteWithoutPool(),
-        [&Error](std::exception_ptr Value) { Error = std::move(Value); });
-    Io.run();
-    if (Error)
-        std::rethrow_exception(Error);
-}
-
 TEST(TransportWriter, QueuedLargeWriteCancellationDoesNotReachDriver)
 {
     Net::io_context Io;
@@ -751,11 +515,11 @@ TEST(TransportWriter, ActiveLargeWriteCancellationWaitsForNativeHandler)
         std::rethrow_exception(Error);
 }
 
-TEST(TransportWriter, BorrowedSmallWriteDoesNotCopyOrAcquirePool)
+TEST(TransportWriter, BorrowedSmallWriteUsesCallerBuffer)
 {
     Net::io_context Io;
     std::exception_ptr Error;
-    Net::co_spawn(Io, RunBorrowedSmallWriteWithoutCopy(),
+    Net::co_spawn(Io, RunBorrowedSmallWriteUsesCallerBuffer(),
         [&Error](std::exception_ptr Value) { Error = std::move(Value); });
     Io.run();
     if (Error)

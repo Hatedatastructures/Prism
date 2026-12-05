@@ -1,9 +1,10 @@
-AddPrismTest(ProviderRetireTest.cpp)
+AddPrismTest(RetireTest.cpp ProviderRetireTest)
+target_sources(ProviderRetireTest PRIVATE MuxProbe.hpp)
 target_link_libraries(ProviderRetireTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolProviderLifecycle PrismProtocolQuic
     PrismProtocolVless PrismProtocolsCommon PrismRuntime PrismTestSupport PrismTransport)
-AddPrismTest(BindingLifetimeTest.cpp)
-target_sources(BindingLifetimeTest PRIVATE BindingRetentionTest.cpp)
+AddPrismTest(LifeTest.cpp BindingLifetimeTest)
+target_sources(BindingLifetimeTest PRIVATE Retain.cpp)
 target_link_libraries(BindingLifetimeTest PRIVATE
     PrismProtocolsCommon PrismFoundation PrismAccount PrismIoContracts PrismDatagramContract
     PrismNetworkModel PrismRuntime PrismTransport PrismProtocolSocks5 PrismProtocolShadowsocks2022
@@ -17,10 +18,10 @@ if(DEFINED BindingLifetimeTest_TESTS AND BindingLifetimeTest_TESTS)
 endif()
 ]=])
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_binding_lifetime_labels_file}")
-AddPrismTest(DrainHoldTest.cpp ProviderDrainHoldTest)
-target_sources(ProviderDrainHoldTest PRIVATE RootTransportDrainTest.cpp)
+AddPrismTest(HoldTest.cpp ProviderDrainHoldTest)
+target_sources(ProviderDrainHoldTest PRIVATE RootDrain.cpp)
 target_link_libraries(ProviderDrainHoldTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolProviderLifecycle
     PrismProtocolsCommon PrismTestSupport PrismTransport)
-AddPrismTest(DrainCoordTest.cpp ProviderDrainCoordTest)
+AddPrismTest(CoordTest.cpp ProviderDrainCoordTest)
 target_link_libraries(ProviderDrainCoordTest PRIVATE PrismProtocolsCommon PrismTestSupport)

@@ -1,3 +1,4 @@
+// Package main 提供基于 HTTP/2 CONNECT 的 TrustTunnel 互操作参考端。
 package main
 
 import (
@@ -22,10 +23,12 @@ import (
 
 const payload = "prism-trusttunnel-http2-external-interop-payload"
 
+// authorization 返回测试账户的 Basic 认证头。
 func authorization() string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte("user:password"))
 }
 
+// loadSelfSigned 生成仅用于本次参考服务的短期自签名证书。
 func loadSelfSigned() (tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -51,6 +54,7 @@ func loadSelfSigned() (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
+// runServer 接收带测试认证的 HTTP/2 CONNECT 并回显请求体。
 func runServer(addr string) error {
 	certificate, err := loadSelfSigned()
 	if err != nil {
@@ -85,6 +89,7 @@ func runServer(addr string) error {
 	return nil
 }
 
+// runClient 发送 HTTP/2 CONNECT 并验证固定载荷的回显。
 func runClient(addr string) error {
 	transport := &http2.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // reference endpoint uses an ephemeral certificate.
@@ -116,6 +121,7 @@ func runClient(addr string) error {
 	return nil
 }
 
+// main 根据命令行选择参考服务端或客户端。
 func main() {
 	addr := flag.String("addr", "127.0.0.1:19097", "TLS address")
 	mode := flag.String("mode", "client", "client or server")

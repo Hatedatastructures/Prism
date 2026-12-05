@@ -1,9 +1,6 @@
 /**
  * @file Outbound.hpp
- * @brief 出站拨号上下文（路由 + Dialer 组合）
- * @details 统一出站入口：
- *          - Dial(Target)：按路由表解析目标 → Dialer 拨号
- *          - 供 Middleware/builtin/Dial 中间件注入（T4）
+ * @brief 实验用的路由查询和出站拨号组合。
  */
 
 #pragma once
@@ -16,37 +13,34 @@
 #include <boost/asio/awaitable.hpp>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include "../Route/Route.hpp"
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Experiments::Outbound
 {
 
     namespace Net = boost::asio;
 
-    /**
-     * @struct Target
-     * @brief 拨号目标
-     */
+    /** @brief 描述一次实验出站拨号。 */
     struct Target
     {
-        std::string_view Host;      ///< 目标主机
-        std::uint16_t Port{0};      ///< 目标端口
-        bool Positive{false};       ///< 是否强制正向（不查反向路由）
+        /** @brief 目标主机或域名。 */
+        std::string_view Host;
+        /** @brief 目标端口。 */
+        std::uint16_t Port{0};
+        /** @brief 是否跳过反向路由查询。 */
+        bool Positive{false};
     };
 
-    /**
-     * @class Outbound
-     * @brief 出站拨号器（路由感知）
-     */
+    /** @brief 根据实验路由表选择目标并拨号。 */
     class Outbound
     {
     public:
         /**
-         * @brief 构造
-         * @param ex 执行器
-         * @param routes 路由表（共享所有权）
+         * @brief 创建实验出站拨号器。
+         * @param Executor 拨号执行器。
+         * @param Routes 共享的实验路由表。
          */
         explicit Outbound(Net::any_io_executor Executor,
                           std::shared_ptr<Prism::Experiments::Routing::RouteTable> Routes)
@@ -55,14 +49,14 @@ namespace Prism::Experiments::Outbound
         }
 
         /**
-         * @brief 拨号（按路由解析目标）
-         * @param tgt 拨号目标
-         * @param ec 错误码输出
-         * @return 连接成功的传输；失败返回 nullptr
-         * @details 反向映射命中 → 用映射端点；否则用原目标。
+         * @brief 按目标及路由选择端点并拨号。
+         * @param TargetValue 借用的拨号目标，目标及其主机文本须保持至协程完成。
+         * @param[out] ErrorCode 接收地址或拨号错误，成功时为空。
+         * @return 等待拨号结束并返回载体；失败时返回空指针。
+         * @details 未强制正向时查询路由表。
          */
-        [[nodiscard]] auto Dial(const Target &TargetValue, std::error_code &ErrorCode)
-            -> Net::awaitable<SharedTransmission>
+        [[nodiscard]] auto Dial(const Target& TargetValue, std::error_code& ErrorCode)
+            -> Net::awaitable<SharedIoCarrier>
         {
             std::string_view DialHost = TargetValue.Host;
             std::uint16_t DialPort = TargetValue.Port;
@@ -79,7 +73,7 @@ namespace Prism::Experiments::Outbound
                 ErrorCode = make_error_code(Error::BadAddress);
                 co_return nullptr;
             }
-            Prism::Network::StreamEgress Dialer({Ex_, {}, std::chrono::seconds(10)});
+            Prism::Network::DialEgress Dialer({Ex_, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect(
                 {Prism::Network::ParseHost(DialHost).value_or(Prism::Network::Host{}), DialPort});
             if (!Dialed)
@@ -92,7 +86,9 @@ namespace Prism::Experiments::Outbound
         }
 
     private:
+        /** @brief 执行拨号操作的执行器。 */
         Net::any_io_executor Ex_;
+        /** @brief 共享的路由表，可为空。 */
         std::shared_ptr<Prism::Experiments::Routing::RouteTable> Routes_;
     };
 

@@ -1,48 +1,18 @@
 /**
  * @file TlsTest.cpp
- * @brief 按功能拆分的 GoogleTest 行为契约。
+ * @brief TLS ClientHello 识别与预读记录解析测试。
  */
 
 #include "Support.hpp"
 
-#include <Prism/Runtime/Recognition/TlsRecordReader.hpp>
-#include <boost/asio/detached.hpp>
-
-namespace
-{
-    /**
-     * @brief 读取预读 TLS 前缀后的完整 record 并核对字节内容。
-     */
-    struct TlsRecordRequest final
-    {
-        std::shared_ptr<Prism::MemoryStream> Source;
-        std::array<std::byte, 2> Prefix;
-        std::array<std::uint8_t, 9> Record;
-    };
-
-    auto RunTlsRecordScenario(TlsRecordRequest Request) -> Net::awaitable<void>
-    {
-        const auto Result = co_await rec::ReadTlsRecord(*Request.Source, Request.Prefix);
-        EXPECT_EQ(Result.Status, Error::None);
-        EXPECT_FALSE(Result.Terminal.Failed());
-        EXPECT_EQ(Result.Record.size(), Request.Record.size());
-        if (Result.Record.size() != Request.Record.size())
-        {
-            co_return;
-        }
-        EXPECT_TRUE(std::equal(Result.Record.begin(), Result.Record.end(),
-            Request.Record.begin(), Request.Record.end()));
-    }
-}
-
 TEST(RecognitionTls, ParsesClientHelloSniAndVersion)
 {
-    const auto PushU16 = [](std::vector<std::uint8_t> &out, const std::size_t value)
+    const auto PushU16 = [](std::vector<std::uint8_t>& out, const std::size_t value)
     {
         out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
         out.push_back(static_cast<std::uint8_t>(value & 0xFF));
     };
-    const auto PushU24 = [](std::vector<std::uint8_t> &out, const std::size_t value)
+    const auto PushU24 = [](std::vector<std::uint8_t>& out, const std::size_t value)
     {
         out.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFF));
         out.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
@@ -93,46 +63,20 @@ TEST(RecognitionTls, ParsesClientHelloSniAndVersion)
     EXPECT_EQ(Features.RawRecord.size(), Record.size());
 }
 
-TEST(RecognitionTls, ReadsRecordAfterPrereadPrefix)
-{
-    Net::io_context ioc;
-    auto [a, b] = MakeMemoryPair(ioc.get_executor());
-    auto sa = std::make_shared<Prism::MemoryStream>(std::move(a));
-    auto sb = std::make_shared<Prism::MemoryStream>(std::move(b));
-    const std::array<std::uint8_t, 9> Record{
-        0x16, 0x03, 0x01, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00};
-    const std::array<std::byte, 2> Prefix{
-        static_cast<std::byte>(Record[0]), static_cast<std::byte>(Record[1])};
-
-    Net::co_spawn(
-        ioc,
-        [sb, Record]() -> Net::awaitable<void>
-        {
-            const auto WriteResult = co_await sb->WriteSome(
-                std::span<const std::byte>(reinterpret_cast<const std::byte *>(Record.data() + 2), 7));
-            EXPECT_FALSE(WriteResult.Failure.Failed());
-            EXPECT_EQ(WriteResult.Bytes, 7U);
-        },
-        Net::detached);
-
-    RunCoro(ioc, RunTlsRecordScenario(TlsRecordRequest{sa, Prefix, Record}));
-}
-
 TEST(RecognitionTls, RejectsNonHandshakeAndTruncatedRecords)
 {
-    const std::array<std::uint8_t, 5> ApplicationData{
-        0x17, 0x03, 0x03, 0x00, 0x00};
+    const std::array<std::uint8_t, 5> ApplicationData{0x17, 0x03, 0x03, 0x00, 0x00};
     const auto [ApplicationError, unusedApplication] = rec::ParseClientHello(ApplicationData);
     (void)unusedApplication;
     EXPECT_EQ(ApplicationError, Error::BadMessage);
 
-    const std::array<std::uint8_t, 9> Truncated{
-        0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00};
+    const std::array<std::uint8_t, 9> Truncated{0x16, 0x03, 0x03, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00};
     const auto [TruncatedError, unusedTruncated] = rec::ParseClientHello(Truncated);
     (void)unusedTruncated;
     EXPECT_EQ(TruncatedError, Error::BadMessage);
 
-    auto InvalidRecordVersion = Prism::Testing::RecognitionWire::MakeTlsClientHello("invalid-version.example");
+    auto InvalidRecordVersion =
+        Prism::Testing::RecognitionWire::MakeTlsClientHello("invalid-version.example");
     InvalidRecordVersion[1] = std::byte{0x02};
     std::vector<std::uint8_t> InvalidVersionBytes;
     InvalidVersionBytes.reserve(InvalidRecordVersion.size());

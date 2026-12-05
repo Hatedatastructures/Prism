@@ -1,6 +1,6 @@
 ---
 name: transport-audit
-description: 修改 Prism 传输 framing、padding、预览、流控、连接模式，或 smux、yamux、h2mux、singmux 的帧与流状态、窗口、读写循环，或双向转发、relay、EOF、半关闭、空闲超时、流量统计时使用。
+description: 修改 Prism 传输分帧、padding、流控、多路复用、双向转发、半关闭、流量统计或 UDP 出站关联时使用。检查帧和流状态、背压、超时与结束次序。
 ---
 
 # 传输数据面审计（Claude Code 适配层）
@@ -9,4 +9,4 @@ description: 修改 Prism 传输 framing、padding、预览、流控、连接模
 
 Codex 及其它读取 `.agents/skills` 的代理直接加载权威副本。Claude Code 当前只从 `.claude/skills` 发现技能，因此保留本壳作为入口。
 
-相关仓库规范见 `Docs/Prism/CodingStyle.md` 与 `Docs/Prism/Ownership.md`。
+相关仓库规范见 `Docs/Standards/Coding.md` 与 `Docs/Standards/Ownership.md`。

@@ -10,9 +10,12 @@
 namespace Prism::Operations::Web
 {
     /**
-     * @brief 在同步调用内借用已验证 catalog；返回独立拥有的 HTTP 正文。
-     * @details 调用者先验证 Host、Origin、loopback 和 GET method；本函数不执行文件读取、I/O 或取消。
-     *          API 路径及未知路径返回空值，调用方必须交回明确的 API/404 分发，禁止 SPA 兜底。
+     * @brief 从已加载资源构造完整 HTTP 响应。
+     * @param Resources 同步借用的已验证资源清单。
+     * @param Target 同步借用的请求目标。
+     * @return 找到资源时返回拥有型响应；API 或未知路径返回空值。
+     * @details 此函数不读取文件。
+     * @note 调用前须验证 Host、Origin、loopback 和 GET；空结果由调用方分派 API 或 404。
      */
     [[nodiscard]] auto MakeResourceResponse(const Catalog& Resources, std::string_view Target)
         -> std::optional<std::string>;

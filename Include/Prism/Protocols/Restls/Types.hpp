@@ -1,11 +1,7 @@
 /**
  * @file Types.hpp
- * @brief Restls 协议基础类型
- * @details Restls 是 TLS 探测抵抗伪装方案（对齐 restls-Client-go）：
- *          - 服务端使用 BLAKE3 keyed 派生 ServerMask，保护首个 TLS 记录；
- *          - 每条应用数据记录包含 8 字节 auth_mac 和 4 字节 XOR mask；
- *          - 方向标签固定为 Server-to-Client 或 Client-to-Server。
- *          本测试库实现纯逻辑认证编解码，不包含真实 TLS 传输。
+ * @brief Restls 协议基础类型。
+ * @details 包含错误结果、记录常量和服务端配置。
  * @note 参考 restls-Client-go 协议规范。
  */
 
@@ -20,7 +16,7 @@
 #include <span>
 #include <string>
 #include <boost/asio/awaitable.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -31,119 +27,153 @@
 namespace Prism::Restls
 {
     namespace Net = boost::asio;
+
     /**
-     * @brief Restls 单一失败事实：协议分类与原生 I/O cause。
-     * @details 协议解析失败只设置 Code；传输与结构失败保留 Native 的 category/value，
-     *          Bytes 记录失败前真实完成的 wire 进度。调用方按值接收，不借用连接或 executor；
-     *          取消与最终关闭由传输 owner 承担。
+     * @brief 保存 Restls 错误分类、原生原因和字节进度。
      */
     struct Failure final
     {
-        Prism::Error Code{Prism::Error::None}; ///< Restls 协议或传输分类。
-        std::error_code Native{}; ///< 真实底层 I/O cause；无原生 cause 时为空。
-        std::size_t Bytes{0}; ///< 失败前已由底层传输完成的 wire 字节数。
+        /** @brief Restls 协议或传输错误分类。 */
+        Prism::Error Code{Prism::Error::None};
+        /** @brief 原生 I/O 错误原因，可为空。 */
+        std::error_code Native{};
+        /** @brief 失败前由底层传输完成的字节数。 */
+        std::size_t Bytes{0};
 
-        /** @brief 检查协议与原生 cause 均为空。 */
-        [[nodiscard]] auto Succeeded() const noexcept -> bool;
+        /**
+         * @brief 检查结果是否成功。
+         * @return 协议码为 None 且没有原生错误时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto Succeeded() const noexcept
+            -> bool;
 
-        /** @brief 检查失败分类或原生 cause 是否存在。 */
-        [[nodiscard]] auto Failed() const noexcept -> bool;
+        /**
+         * @brief 检查结果是否包含错误。
+         * @return 协议码非 None 或存在原生错误时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto Failed() const noexcept
+            -> bool;
     };
 
+    /**
+     * @brief 表示 Restls 操作的结果。
+     * @tparam Value 操作成功时的结果类型。
+     */
     template <class Value>
     using Result = std::expected<Value, Failure>;
 
-    /** @brief 将 Restls 失败映射到唯一 data-plane Failure 并保留原生 cause。 */
-    [[nodiscard]] auto ToFaultFailure(const Failure &Value) noexcept
+    /**
+     * @brief 将 Restls 错误转换为通用传输错误。
+     * @param Value 要转换的错误及进度。
+     * @return 映射后的错误分类和原生原因；返回值不包含字节进度。
+     */
+    [[nodiscard]] auto ToFaultFailure(const Failure& Value) noexcept
         -> Prism::Fault::Failure;
 
-    /** @brief 构造只含协议分类的失败值；不制造伪造的原生 cause。 */
-    [[nodiscard]] auto ProtocolFailure(Prism::Error Code) noexcept -> Failure;
+    /**
+     * @brief 根据协议码构造结果。
+     * @param Code 协议错误分类。
+     * @return 包含协议码、空原生原因和零字节进度的结果。
+     */
+    [[nodiscard]] auto ProtocolFailure(Prism::Error Code) noexcept
+        -> Failure;
 
-    /** @brief 保留最早失败；只有主操作成功时才采用关闭或 Drain 的失败。 */
+    /**
+     * @brief 选择主操作和清理过程中的首个失败。
+     * @param Primary 主操作结果。
+     * @param Cleanup 清理过程结果。
+     * @return 主操作失败时返回 Primary，否则返回 Cleanup。
+     */
     [[nodiscard]] auto PreserveFirstFailure(Failure Primary, Failure Cleanup) noexcept
         -> Failure;
 
-    /// 握手阶段 MAC 长度（ServerMask，保持现有导出名称兼容）
+    /** @brief 握手掩码长度（字节）。 */
     inline constexpr std::size_t HsMaclen = 16;
 
-    /// 应用数据 MAC 长度（auth_mac，保持现有导出名称兼容）
+    /** @brief 应用数据认证码长度（字节）。 */
     inline constexpr std::size_t AppdataMaclen = 8;
 
-    /// XOR 掩码长度（保持现有导出名称兼容）
+    /** @brief XOR 掩码长度（字节）。 */
     inline constexpr std::size_t MaskLen = 4;
 
-    /// 认证头总长度，等于 auth_mac 加 XOR mask
+    /** @brief 认证码和 XOR 掩码的总长度（字节）。 */
     inline constexpr std::size_t AuthHdrlen = AppdataMaclen + MaskLen;
 
-    /// TLS 记录头长度
+    /** @brief TLS 记录头长度（字节）。 */
     inline constexpr std::size_t TlsHdrlen = 5;
 
-    /// TLS ApplicationData 记录类型
+    /** @brief TLS 应用数据记录的类型值。 */
     inline constexpr std::uint8_t TlsApplicationData = 0x17;
 
-    /// 单个 Restls 记录的明文上限（不含认证头）
+    /** @brief 单个 Restls 记录的明文长度上限（字节，不含认证头）。 */
     inline constexpr std::size_t MaxDataLength = 16 * 1024;
 
-    /// 单个 Restls TLS 记录的最大负载长度
+    /** @brief 单个 Restls TLS 记录的负载长度上限（字节）。 */
     inline constexpr std::size_t MaxRecordPayload = AuthHdrlen + MaxDataLength;
 
-    /// ActNoop 命令
+    /** @brief 无操作命令的编码值。 */
     inline constexpr std::uint8_t CmdTypeNoop = 0x00;
 
-    /// ActResponse 命令
+    /** @brief 响应命令的编码值。 */
     inline constexpr std::uint8_t CmdTypeResponse = 0x01;
 
-    /// Restls response command 的控制 payload（不属于代理数据面）。
+    /** @brief 识别随机响应数据的固定标记。 */
     inline constexpr std::string_view RandomResponseMagic = "restls-random-response";
 
-    /// 服务端到客户端的方向标签（对齐 mihomo restls wire）
+    /** @brief 服务端到客户端的方向标签。 */
     inline constexpr std::string_view DirToclient = "server-to-client";
-    /// 客户端到服务端的方向标签（对齐 mihomo restls wire）
+    /** @brief 客户端到服务端的方向标签。 */
     inline constexpr std::string_view DirToserver = "client-to-server";
 
-    /// BLAKE3 DeriveKey 使用的固定上下文
+    /** @brief BLAKE3 密钥派生使用的固定上下文。 */
     inline constexpr std::string_view SecretCtx = "restls-traffic-key";
 
-    /// 数据流方向；枚举值参与认证输入，数值保持现有 wire 语义
+    /** @brief 表示记录认证所使用的数据流方向。 */
     enum class FlowDirection : std::uint8_t
     {
-        /// 服务端 → 客户端
+        /** @brief 服务端到客户端。 */
         ToClient,
-        /// 客户端 → 服务端
+        /** @brief 客户端到服务端。 */
         ToServer,
     };
 
     /**
      * @struct Handover
-     * @brief Restls 握手完成后交给数据传输层的所有 wire 状态
-     * @details 对齐生产握手输出：首个服务端加密记录需要先应用 ServerMask，
-     * 首个客户端 ApplicationData 的 auth_mac 需要包含 ClientFinished。
+     * @brief 保存 Restls 握手阶段使用的记录数据。
      */
     struct Handover final
     {
-        std::array<std::uint8_t, 32> ServerRandom{}; ///< TLS ServerHello random
-        std::vector<std::uint8_t> ClientFinished;     ///< 首个客户端加密记录
-        std::vector<std::uint8_t> FirstEncrypted;     ///< 首个服务端加密记录
+        /** @brief TLS ServerHello 随机数。 */
+        std::array<std::uint8_t, 32> ServerRandom{};
+        /** @brief 首个客户端加密记录。 */
+        std::vector<std::uint8_t> ClientFinished;
+        /** @brief 首个服务端加密记录。 */
+        std::vector<std::uint8_t> FirstEncrypted;
     };
 
     /** @brief Restls 服务端握手配置，由冷路径按值拥有。 */
     struct ServerConfig final
     {
+        /** @brief 服务端认证使用的密码。 */
         std::string password;
+        /** @brief 是否启用 TLS 1.3 加密关闭记录的结束判定。 */
         bool Tls13{false};
     };
 
-    /** @brief Restls 拨号能力由单个服务端会话按值拥有。 */
-    using DialTargetFn = std::function<Net::awaitable<std::expected<SharedTransmission,
-        Prism::Fault::Failure>>(std::span<const std::uint8_t>)>;
+    /**
+     * @brief 根据客户端 ClientHello 异步建立目标连接。
+     * @note 输入字节借用至返回的协程完成；成功返回载体，失败返回错误。
+     */
+    using DialTargetFn = std::function<Net::awaitable<std::expected<SharedIoCarrier, Prism::Fault::Failure>>(
+        std::span<const std::uint8_t>)>;
 
     /** @brief 供 Restls 服务端会话持有的类型化回调。 */
     struct ServerOptions final
     {
+        /** @brief 目标连接拨号回调。 */
         DialTargetFn DialTarget;
     };
 
     /** @brief Restls 对外字节流句柄；协议状态由 Detail 私有 owner 持有。 */
-    using SharedConn = std::shared_ptr<Prism::Transmission>;
+    using SharedConn = std::shared_ptr<Prism::IoCarrier>;
 } // namespace Prism::Restls

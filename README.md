@@ -21,7 +21,7 @@ Prism 在同一服务中配置代理协议入口、账户认证和上游转发�
 
 Prism 的互操作样例使用 Mihomo。客户端配置语法请以 [Mihomo 官方配置文档](https://wiki.metacubex.one/config/) 为准；常用的[代理节点通用字段](https://wiki.metacubex.one/en/config/proxies/)、[SOCKS5](https://wiki.metacubex.one/en/config/proxies/socks/)、[Hysteria2](https://wiki.metacubex.one/en/config/proxies/hysteria2/) 和 [TUIC](https://wiki.metacubex.one/en/config/proxies/tuic/) 参考页也可直接查看。不同 Clash 派生客户端的协议支持和字段可能不同，请同时核对所用客户端文档。
 
-仓库根目录的 [`PrismClient.yaml`](PrismClient.yaml) 和 [`PrismConfigurationMatrix.json`](PrismConfigurationMatrix.json) 是互操作测试 fixture，不是通用生产配置；手动 runner 和验证边界见[协议支持说明](Docs/Tutorial/Protocols.md)。
+仓库根目录的 [`Client.yaml`](Client.yaml) 和 [`Matrix.json`](Matrix.json) 是互操作测试 fixture，不是通用生产配置；手动 runner 和验证边界见[协议支持说明](Docs/Tutorial/Protocols.md)。
 
 ## 从源码构建并发起请求
 
@@ -71,7 +71,7 @@ curl --proxy socks5h://127.0.0.1:1080 \
   --head --fail --show-error https://example.com/
 ```
 
-收到 HTTP 响应表示这次请求通过了 SOCKS5 认证、代理连接和上游 TLS/HTTP 往返。示例使用外部站点，因此 DNS、网络策略或目标站点不可达时，请求也会失败；这不等同于本地配置解析失败。演示凭据只允许配合回环监听；生产部署请改用 `SecretRef`，见[配置说明](Docs/Tutorial/Configuration.md)。更多诊断见[故障排查](Docs/Tutorial/Troubleshooting.md)。
+收到 HTTP 响应表示这次请求通过了 SOCKS5 认证、代理连接和上游 TLS/HTTP 往返。示例使用外部站点，因此 DNS、网络策略或目标站点不可达时，请求也会失败；这不等同于本地配置解析失败。演示凭据只允许配合回环监听；生产部署请改用 `SecretRef`，见[配置说明](Docs/Tutorial/Config.md)。更多诊断见[故障排查](Docs/Tutorial/Debug.md)。
 
 ### 可选 Web 控制台
 
@@ -87,10 +87,10 @@ cmake --build build --config Release --target PrismWeb
 ## 文档
 
 - [文档索引](Docs/Index.md)：用户指南和开发资料入口。
-- [快速开始](Docs/Tutorial/GettingStarted.md)：源码构建、启动和首个请求。
-- [配置](Docs/Tutorial/Configuration.md)：完整 SOCKS5 示例、账户凭据和配置边界。
+- [快速开始](Docs/Tutorial/Start.md)：源码构建、启动和首个请求。
+- [配置](Docs/Tutorial/Config.md)：完整 SOCKS5 示例、账户凭据和配置边界。
 - [协议支持](Docs/Tutorial/Protocols.md)：协议类别、传输方式和 binding 要求。
-- [管理 API 与 Web 控制台](Docs/Tutorial/Operations.md)、[部署](Docs/Tutorial/Deployment.md)、[故障排查](Docs/Tutorial/Troubleshooting.md)、[常见问题](Docs/Tutorial/Faq.md)。
-- 开发者资料：[架构](Docs/Architecture.md)、[构建与测试](Docs/Testing.md)、[异步所有权](Docs/Prism/Ownership.md)。
+- [管理 API 与 Web 控制台](Docs/Tutorial/Operations.md)、[部署](Docs/Tutorial/Deployment.md)、[故障排查](Docs/Tutorial/Debug.md)、[常见问题](Docs/Tutorial/Faq.md)。
+- 开发者资料：[架构](Docs/Design.md)、[构建与测试](Docs/Testing.md)、[异步所有权](Docs/Standards/Ownership.md)。
 
 许可证：[MIT](LICENSE)。

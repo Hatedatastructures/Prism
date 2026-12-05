@@ -2,109 +2,86 @@
  * @file Session.cpp
  * @brief Hysteria2 数据报会话生命周期测试。
  */
-#include "DgramSupport.hpp"
+#include "DgramKit.hpp"
 #include <array>
 
 namespace
 {
+    /** @brief 保存数据报拒绝流操作测试的连接和对端。 */
     struct StreamDatagramRejectRequest final
     {
         std::shared_ptr<Dgram> Datagram;
-        std::shared_ptr<MemoryStream> Peer;
+        std::shared_ptr<MemStream> Peer;
     };
 
     /**
      * @brief 验证 stream-backed 数据报的收发均被拒绝。
      * @param Request 数据报 owner 与对端流。
      */
-    auto RunStreamDatagramReject(StreamDatagramRejectRequest Request) -> Net::awaitable<void>
+    auto RunStreamDatagramReject(StreamDatagramRejectRequest Request)
+        -> Net::awaitable<void>
     {
         Address Source;
-        std::vector<std::uint8_t> Payload;
+        Hysteria2::DatagramPayload Payload;
         std::uint32_t SessionId = 0;
         EXPECT_EQ(co_await Request.Datagram->AsyncReceiveFrom(Source, Payload, SessionId), Error::Unsupported);
         EXPECT_EQ((co_await Request.Datagram->AsyncSendTo(
             MakeAddress(AddressType::Ipv4, "127.0.0.1", 53),
-            AsU8Span(std::string_view{"payload"}), 0)).Native,
+            AsU8(std::string_view{"payload"}), 0)).Native,
             static_cast<std::error_code>(Prism::make_error_code(Error::Unsupported)));
-        Request.Datagram->Close();
-        Request.Peer->Close();
+        co_await CloseProvider(Request.Datagram);
+        const auto Closed = Request.Peer->Close();
+        EXPECT_TRUE(Closed);
+        if (!Closed)
+        {
+            co_return;
+        }
+        EXPECT_TRUE(co_await Request.Peer->AwaitCloseDispatch());
+        const auto Activity = Request.Peer->Activity();
+        EXPECT_TRUE(Activity);
+        if (Activity)
+        {
+            EXPECT_TRUE(co_await Activity->Drain());
+            EXPECT_TRUE(Activity->IsRetired());
+        }
     }
 
-    /**
-     * @brief 验证 stream-backed 数据报发送被拒绝。
-     * @param Request 数据报 owner 与对端流。
-     */
-    auto RunStreamDatagramSendReject(StreamDatagramRejectRequest Request) -> Net::awaitable<void>
-    {
-        EXPECT_EQ((co_await Request.Datagram->AsyncSendTo(
-            MakeAddress(AddressType::Ipv4, "93.184.216.34", 443),
-            AsU8Span(std::string_view{"payload"}), 0)).Native,
-            static_cast<std::error_code>(Prism::make_error_code(Error::Unsupported)));
-        Request.Datagram->Close();
-        Request.Peer->Close();
-    }
-
-    struct RawDatagramRequest final
-    {
-        std::shared_ptr<Dgram> Client;
-        std::shared_ptr<Dgram> Server;
-        std::string Payload;
-    };
-
-    /**
-     * @brief 发送并接收一个真实 UDP 数据报，核对地址和完整 payload。
-     * @param Request UDP 两端与拥有型 payload。
-     */
-    auto RunRawDatagram(RawDatagramRequest Request) -> Net::awaitable<void>
-    {
-        const auto SendError = co_await Request.Client->AsyncSendTo(
-            MakeAddress(AddressType::Domain, "example.com", 443),
-            AsU8Span(std::string_view(Request.Payload)), 0);
-        EXPECT_TRUE(SendError.Succeeded());
-        Address Target;
-        std::vector<std::uint8_t> Received;
-        std::uint32_t SessionId = 0;
-        const auto ReceiveError = co_await Request.Server->AsyncReceiveFrom(Target, Received, SessionId);
-        EXPECT_EQ(ReceiveError, Error::None);
-        EXPECT_EQ(Target.Host, "example.com");
-        EXPECT_EQ(std::string(Received.begin(), Received.end()), Request.Payload);
-        Request.Server->Close();
-        Request.Client->Close();
-    }
-
+    /** @brief 保存无效报文测试的提供者、输入和预期错误。 */
     struct InvalidWireRequest final
     {
-        std::shared_ptr<MemoryDatagramProvider> ClientProvider;
-        std::shared_ptr<MemoryDatagramProvider> ServerProvider;
+        std::shared_ptr<MemDgram> ClientProvider;
+        std::shared_ptr<MemDgram> ServerProvider;
         std::vector<std::uint8_t> Wire;
         Error Expected{Error::BadMessage};
     };
 
+    /** @brief 保存服务端无效数据报测试的连接和预期错误。 */
     struct InvalidWireServerRequest final
     {
         std::shared_ptr<Dgram> Datagram;
         Error Expected;
     };
 
-    auto RunInvalidWireServer(InvalidWireServerRequest Request) -> Net::awaitable<void>
+    auto RunInvalidWireServer(InvalidWireServerRequest Request)
+        -> Net::awaitable<void>
     {
         Address Source;
-        std::vector<std::uint8_t> Payload;
+        Hysteria2::DatagramPayload Payload;
         std::uint32_t SessionId = 0;
         const auto ErrorValue = co_await Request.Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
         EXPECT_EQ(ErrorValue, Request.Expected);
-        Request.Datagram->Close();
+        co_await CloseProvider(Request.Datagram);
     }
 
     /**
      * @brief 通过真实数据报 provider 注入非法 wire 并等待解析结果。
      * @param Request 数据报提供者、完整 wire 和预期错误。
      */
-    auto RunInvalidWire(InvalidWireRequest Request) -> Net::awaitable<void>
+    auto RunInvalidWire(InvalidWireRequest Request)
+        -> Net::awaitable<void>
     {
         auto Datagram = std::make_shared<Dgram>(
-            std::make_shared<DatagramAdapter>(Request.ServerProvider));
+            std::make_shared<DgramLink>(Request.ServerProvider));
         const auto ServerDone = SpawnServer(
             Datagram->Executor(),
             RunInvalidWireServer(InvalidWireServerRequest{Datagram, Request.Expected}));
@@ -113,43 +90,30 @@ namespace
         const auto Sent = co_await Request.ClientProvider->Send(Data, ErrorCode);
         EXPECT_FALSE(ErrorCode);
         EXPECT_EQ(Sent, Data.size());
+        if (ErrorCode || Sent != Data.size())
+        {
+            Request.ClientProvider->Close();
+        }
         const auto ServerCompleted = co_await ServerDone->async_receive(Net::use_awaitable);
         EXPECT_TRUE(ServerCompleted);
         Request.ClientProvider->Close();
+        EXPECT_TRUE(Request.ClientProvider->IsClosed());
+        EXPECT_TRUE(Request.ServerProvider->IsClosed());
     }
 
-    struct PeerClosedRequest final
-    {
-        std::shared_ptr<Dgram> Datagram;
-        std::shared_ptr<MemoryStream> Peer;
-    };
-
-    /**
-     * @brief 验证对端 EOF 后数据报 owner 的错误收口。
-     * @param Request 数据报 owner 与对端流。
-     */
-    auto RunPeerClosed(PeerClosedRequest Request) -> Net::awaitable<void>
-    {
-        Request.Peer->Close();
-        Address Source;
-        std::vector<std::uint8_t> Payload;
-        std::uint32_t SessionId = 0;
-        const auto ErrorValue = co_await Request.Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
-        EXPECT_EQ(ErrorValue, Error::Unsupported);
-        Request.Datagram->Close();
-    }
-
+    /** @brief 保存数据报测试的客户端和服务端连接。 */
     struct AssociationPair final
     {
         std::shared_ptr<Dgram> Client;
         std::shared_ptr<Dgram> Server;
     };
 
-    auto ExerciseInterleavedAssociations(AssociationPair Pair) -> Net::awaitable<void>
+    auto ExerciseInterleavedAssociations(AssociationPair Pair)
+        -> Net::awaitable<void>
     {
         const auto Target = MakeAddress(AddressType::Domain, "example.com", 443);
-        const std::vector<std::uint8_t> FirstPayload{1U};
-        const std::vector<std::uint8_t> SecondPayload{2U};
+        const Hysteria2::DatagramPayload FirstPayload(1200U, 0x31U);
+        const Hysteria2::DatagramPayload SecondPayload{2U};
         const auto FirstSend = co_await Pair.Client->AsyncSendTo(Target, FirstPayload, 11U);
         const auto SecondSend = co_await Pair.Client->AsyncSendTo(Target, SecondPayload, 22U);
         EXPECT_TRUE(FirstSend.Succeeded());
@@ -158,8 +122,8 @@ namespace
 
         Address FirstTarget;
         Address SecondTarget;
-        std::vector<std::uint8_t> FirstReceived;
-        std::vector<std::uint8_t> SecondReceived;
+        Hysteria2::DatagramPayload FirstReceived;
+        Hysteria2::DatagramPayload SecondReceived;
         std::uint32_t FirstSession = 0;
         std::uint32_t SecondSession = 0;
         const auto FirstRead = co_await Pair.Server->AsyncReceiveFrom(
@@ -183,7 +147,7 @@ namespace
         if (SecondReply.Failed() || FirstReply.Failed()) co_return;
 
         Address EchoTarget;
-        std::vector<std::uint8_t> Echo;
+        Hysteria2::DatagramPayload Echo;
         std::uint32_t EchoSession = 0;
         EXPECT_EQ(co_await Pair.Client->AsyncReceiveFrom(EchoTarget, Echo, EchoSession), Error::None);
         EXPECT_EQ(EchoSession, 22U);
@@ -203,7 +167,7 @@ namespace
             EXPECT_TRUE(Sent.Succeeded());
             if (Sent.Failed()) co_return;
             Address ReceivedEndpoint;
-            std::vector<std::uint8_t> ReceivedPayload;
+            Hysteria2::DatagramPayload ReceivedPayload;
             std::uint32_t ReceivedSession = 0;
             const auto Read = co_await Pair.Server->AsyncReceiveFrom(
                 ReceivedEndpoint, ReceivedPayload, ReceivedSession);
@@ -220,15 +184,13 @@ namespace
             static_cast<std::error_code>(Prism::make_error_code(Error::BadAddress)));
     }
 
-    auto RunInterleavedAssociations(AssociationPair Pair) -> Net::awaitable<void>
+    auto RunInterleavedAssociations(AssociationPair Pair)
+        -> Net::awaitable<void>
     {
         std::exception_ptr Failure;
         try { co_await ExerciseInterleavedAssociations(Pair); }
         catch (...) { Failure = std::current_exception(); }
-        EXPECT_TRUE(Pair.Client->Close());
-        EXPECT_TRUE(Pair.Server->Close());
-        EXPECT_TRUE(co_await Pair.Client->Activity()->Drain());
-        EXPECT_TRUE(co_await Pair.Server->Activity()->Drain());
+        co_await CloseProviders(Pair.Client, Pair.Server);
         if (Failure) std::rethrow_exception(Failure);
     }
 }
@@ -236,9 +198,9 @@ namespace
 TEST(Hysteria2DgramSession, InterleavedAssociationsKeepReplyIdentity)
 {
     Net::io_context IoContext;
-    auto [ClientProvider, ServerProvider] = MemoryDatagramProvider::MakePair(IoContext.get_executor());
-    auto Client = std::make_shared<Dgram>(std::make_shared<DatagramAdapter>(ClientProvider), true);
-    auto Server = std::make_shared<Dgram>(std::make_shared<DatagramAdapter>(ServerProvider), true);
+    auto [ClientProvider, ServerProvider] = MemDgram::MakePair(IoContext.get_executor());
+    auto Client = std::make_shared<Dgram>(std::make_shared<DgramLink>(ClientProvider));
+    auto Server = std::make_shared<Dgram>(std::make_shared<DgramLink>(ServerProvider));
     std::exception_ptr Failure;
     bool Completed = false;
     Net::co_spawn(IoContext, RunInterleavedAssociations({Client, Server}),
@@ -249,6 +211,8 @@ TEST(Hysteria2DgramSession, InterleavedAssociationsKeepReplyIdentity)
         });
     IoContext.run();
     EXPECT_TRUE(Completed);
+    EXPECT_TRUE(ClientProvider->IsClosed());
+    EXPECT_TRUE(ServerProvider->IsClosed());
     if (Failure) std::rethrow_exception(Failure);
 }
 
@@ -257,80 +221,29 @@ TEST(Hysteria2DgramSession, StreamBackedDatagramIsRejected)
         Net::io_context IoContext;
         auto [ClientMemory, ServerMemory] =
             MakeMemoryPair(IoContext.get_executor());
-        auto Peer = std::make_shared<MemoryStream>(std::move(ServerMemory));
+        auto Peer = std::make_shared<MemStream>(std::move(ServerMemory));
         auto Datagram = std::make_shared<Dgram>(
-            std::make_shared<MemoryStream>(std::move(ClientMemory)));
+            std::make_shared<MemStream>(std::move(ClientMemory)));
         RunCoroutine(IoContext, RunStreamDatagramReject(
             StreamDatagramRejectRequest{Datagram, Peer}));
     }
 
-    TEST(Hysteria2DgramSession, StreamBackedSendIsRejected)
-    {
-        Net::io_context IoContext;
-        auto [ClientMemory, ServerMemory] =
-            MakeMemoryPair(IoContext.get_executor());
-        auto Peer = std::make_shared<MemoryStream>(std::move(ServerMemory));
-        auto Datagram = std::make_shared<Dgram>(
-            std::make_shared<MemoryStream>(std::move(ClientMemory)));
-        RunCoroutine(IoContext, RunStreamDatagramSendReject(
-            StreamDatagramRejectRequest{Datagram, Peer}));
-    }
-
-    TEST(Hysteria2DgramSession, RawUdpDatagramKeepsFrameBoundary)
-    {
-        Net::io_context IoContext;
-        auto RawServer = std::make_shared<Unreliable>(
-            IoContext.get_executor());
-        auto RawClient = std::make_shared<Unreliable>(
-            IoContext.get_executor());
-        boost::system::error_code OpenError;
-        RawServer->NativeSocket().open(
-            Net::ip::udp::v4(),
-            OpenError);
-        RawServer->NativeSocket().bind(
-            {Net::ip::address_v4::loopback(), 0},
-            OpenError);
-        EXPECT_FALSE(OpenError);
-        const auto ServerEndpoint = RawServer->NativeSocket().local_endpoint();
-        EXPECT_TRUE(
-            RawClient->Connect(
-                "127.0.0.1:" +
-                std::to_string(ServerEndpoint.port())));
-        auto Server = std::make_shared<Dgram>(RawServer);
-        auto Client = std::make_shared<Dgram>(RawClient);
-        const std::string Payload = "udp-payload-without-truncation";
-        RunCoroutine(IoContext, RunRawDatagram(
-            RawDatagramRequest{Client, Server, Payload}));
-    }
-
-    TEST(Hysteria2DgramSession, BadKindRejected)
+    TEST(Hysteria2DgramSession, ZeroFragmentCountRejected)
     {
         Net::io_context IoContext;
         auto [ClientProvider, ServerProvider] =
-            MemoryDatagramProvider::MakePair(IoContext.get_executor());
-        const std::vector<std::uint8_t> Wire{0x01, 0, 0, 0, 0, 0, 0, 0, 0};
+            MemDgram::MakePair(IoContext.get_executor());
+        const std::vector<std::uint8_t> Wire{0, 0, 0, 0, 0, 0, 0, 0, 1};
         RunCoroutine(IoContext, RunInvalidWire(
             InvalidWireRequest{ClientProvider, ServerProvider, Wire, Error::BadMessage}));
     }
 
-    TEST(Hysteria2DgramSession, BadAtypRejected)
+    TEST(Hysteria2DgramSession, InvalidEndpointRejected)
     {
         Net::io_context IoContext;
         auto [ClientProvider, ServerProvider] =
-            MemoryDatagramProvider::MakePair(IoContext.get_executor());
-        // UDP Kind + Session/packet Id(8) + 非法 ATYP
-        const auto Wire = BuildReceiveWire(ReceiveWireRequest{0x99, {}, 0, {}});
+            MemDgram::MakePair(IoContext.get_executor());
+        const std::vector<std::uint8_t> Wire{0, 0, 0, 0, 0, 0, 0, 1, 3, 'b', 'a', 'd'};
         RunCoroutine(IoContext, RunInvalidWire(
-            InvalidWireRequest{ClientProvider, ServerProvider, Wire, Error::BadMessage}));
-    }
-
-    TEST(Hysteria2DgramSession, PeerClosedEof)
-    {
-        Net::io_context IoContext;
-        auto [ClientMemory, ServerMemory] =
-            MakeMemoryPair(IoContext.get_executor());
-        auto Peer = std::make_shared<MemoryStream>(std::move(ClientMemory));
-        auto Datagram = std::make_shared<Dgram>(
-            std::make_shared<MemoryStream>(std::move(ServerMemory)));
-        RunCoroutine(IoContext, RunPeerClosed(PeerClosedRequest{Datagram, Peer}));
+            InvalidWireRequest{ClientProvider, ServerProvider, Wire, Error::BadAddress}));
     }

@@ -3,7 +3,7 @@
  * @brief Prism 独立进程入口与当前可执行路径解析。
  */
 
-#include <Prism/Application/Application.hpp>
+#include <Prism/Application/App.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 
 #include <array>
@@ -33,17 +33,16 @@ namespace Prism::Application::Main
     {
 #if defined(_WIN32)
         std::array<wchar_t, 32768> Buffer{};
-        const auto Count = GetModuleFileNameW(nullptr, Buffer.data(),
-            static_cast<DWORD>(Buffer.size()));
+        const auto Count = GetModuleFileNameW(nullptr, Buffer.data(), static_cast<DWORD>(Buffer.size()));
         if (Count == 0)
         {
-            return std::unexpected(Prism::Fault::FromNative(std::error_code(
-                static_cast<int>(GetLastError()), std::system_category())));
+            return std::unexpected(Prism::Fault::FromNative(
+                std::error_code(static_cast<int>(GetLastError()), std::system_category())));
         }
         if (Count >= Buffer.size())
         {
-            return std::unexpected(Prism::Fault::FromNative(
-                std::make_error_code(std::errc::filename_too_long)));
+            return std::unexpected(
+                Prism::Fault::FromNative(std::make_error_code(std::errc::filename_too_long)));
         }
         return std::filesystem::path(std::wstring_view(Buffer.data(), Count));
 #elif defined(__linux__)
@@ -85,7 +84,7 @@ namespace
                 Name.push_back('_');
             }
         }
-        const auto *Value = std::getenv(Name.c_str());
+        const auto* Value = std::getenv(Name.c_str());
         if (Value == nullptr || *Value == '\0')
         {
             return std::nullopt;
@@ -95,13 +94,14 @@ namespace
 
 } // namespace
 
-auto main(int Argc, char *Argv[]) -> int
+auto main(int Argc, char* Argv[])
+    -> int
 {
     const auto Executable = Prism::Application::Main::ExecutablePath();
     if (!Executable)
     {
-        std::cerr << "无法确定当前 Prism 可执行文件位置，原生错误值："
-                  << Executable.error().Native.value() << '\n';
+        std::cerr << "无法确定当前 Prism 可执行文件位置，原生错误值：" << Executable.error().Native.value()
+                  << '\n';
         return EXIT_FAILURE;
     }
     std::filesystem::path ConfigurationPath;
@@ -111,12 +111,12 @@ auto main(int Argc, char *Argv[]) -> int
     }
     else
     {
-        ConfigurationPath = Executable->parent_path() / "PrismConfiguration.json";
+        ConfigurationPath = Executable->parent_path() / "Prism.json";
     }
     Prism::Application::Options Options;
     Options.ConfigurationPath = std::move(ConfigurationPath);
     Options.SecretResolver = ResolvePrismSecret;
     Options.OperationsWebDirectory = Executable->parent_path().parent_path() / "Web";
-    Prism::Application::Application App(std::move(Options));
+    Prism::Application::App App(std::move(Options));
     return App.Run();
 }

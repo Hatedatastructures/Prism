@@ -3,7 +3,7 @@
  * @brief Hysteria2 互操作进程入口、命令行选项和 listener 地址解析。
  */
 
-#include "Hysteria2Support.hpp"
+#include "Hy2Support.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -21,7 +21,8 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
 {
     namespace
     {
-        [[nodiscard]] auto ParsePort(const std::string_view Value) -> std::optional<std::uint16_t>
+        [[nodiscard]] auto ParsePort(const std::string_view Value)
+            -> std::optional<std::uint16_t>
         {
             std::uint32_t Port = 0;
             if (Value.empty())
@@ -37,7 +38,8 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
         }
     }
 
-    [[nodiscard]] auto SplitHostPort(const std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(const std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -66,7 +68,8 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseOptions(const int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(const int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -89,7 +92,8 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
         return Result;
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Udp)
         {
@@ -102,7 +106,8 @@ namespace Prism::Testing::Integration::Hysteria2::Interop
     }
 }
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     namespace Interop = Prism::Testing::Integration::Hysteria2::Interop;
     const auto Options = Interop::ParseOptions(Argc, Argv);

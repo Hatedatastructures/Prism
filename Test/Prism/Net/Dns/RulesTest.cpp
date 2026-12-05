@@ -1,12 +1,10 @@
 /**
  * @file RulesTest.cpp
- * @brief DNS 规则引擎层测试 + Resolver 规则管道集成测试
- * @details 覆盖：精确/通配符匹配语义（至少消耗一级子域）、根通配符、
- *          精确优先于通配符、Block/Rewrite/Negative 动作、CNAME 合并、
- *          黑名单；Resolver 侧验证规则在缓存/上游之前生效且无需网络
+ * @brief 验证 DNS 规则匹配及解析器中的规则处理。
+ * @details 覆盖通配符、规则动作和黑名单。
  */
 
-#include "ResolverTestSupport.hpp"
+#include "ResHelp.hpp"
 
 #include <Prism/Net/Dns/Resolver.hpp>
 #include <Prism/Net/Dns/Rules.hpp>
@@ -27,8 +25,9 @@ namespace
     using Prism::Network::Dns::RulesEngine;
     using Prism::Network::Dns::RulesOptions;
 
-    auto MakeRule(const std::string &Domain, std::vector<Net::ip::address> Addresses,
-                  const bool Negative = false) -> AddressRule
+    auto MakeRule(const std::string& Domain, std::vector<Net::ip::address> Addresses,
+                  const bool Negative = false)
+        -> AddressRule
     {
         AddressRule Rule;
         Rule.Domain = Domain;
@@ -37,8 +36,7 @@ namespace
         return Rule;
     }
 
-    auto MakeRules(std::vector<AddressRule> AddressRules = {},
-                   std::vector<CnameRule> CnameRules = {},
+    auto MakeRules(std::vector<AddressRule> AddressRules = {}, std::vector<CnameRule> CnameRules = {},
                    std::vector<std::string> Blacklist = {}) -> RulesOptions
     {
         RulesOptions Options;
@@ -80,10 +78,9 @@ TEST(DnsRules, TestRootWildcard)
 
 TEST(DnsRules, TestExactWinsOverWildcard)
 {
-    RulesEngine engine(MakeRules(
-        {MakeRule("*.example.com", {Net::ip::make_address("9.9.9.9")}),
-         MakeRule("special.example.com", {Net::ip::make_address("8.8.8.8")})},
-        {}, {}));
+    RulesEngine engine(MakeRules({MakeRule("*.example.com", {Net::ip::make_address("9.9.9.9")}),
+                                  MakeRule("special.example.com", {Net::ip::make_address("8.8.8.8")})},
+                                 {}, {}));
     auto special = engine.Match(*Prism::Network::DomainName::Parse("special.example.com"));
     ASSERT_TRUE(special != nullptr);
     ASSERT_EQ(special->Addresses.size(), 1u);
@@ -97,10 +94,9 @@ TEST(DnsRules, TestExactWinsOverWildcard)
 
 TEST(DnsRules, TestDeeperWildcardWins)
 {
-    RulesEngine engine(MakeRules(
-        {MakeRule("*.example.com", {Net::ip::make_address("1.1.1.1")}),
-         MakeRule("*.www.example.com", {Net::ip::make_address("2.2.2.2")})},
-        {}, {}));
+    RulesEngine engine(MakeRules({MakeRule("*.example.com", {Net::ip::make_address("1.1.1.1")}),
+                                  MakeRule("*.www.example.com", {Net::ip::make_address("2.2.2.2")})},
+                                 {}, {}));
     auto hit = engine.Match(*Prism::Network::DomainName::Parse("cdn.www.example.com"));
     ASSERT_TRUE(hit != nullptr);
     EXPECT_EQ(hit->Addresses[0], Net::ip::make_address("2.2.2.2"));
@@ -146,11 +142,8 @@ TEST(DnsRules, TestResolverBlockRule)
     Prism::Network::Dns::Resolver r(ioc.get_executor(), cfg);
 
     ResolveFailure Failure;
-    RunCoro(ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                CaptureResolveResult(co_await r.AsyncResolve("sub.blocked.test"), Failure);
-            });
+    RunCoro(ioc, [&]() -> Net::awaitable<void>
+            { CaptureResolveResult(co_await r.AsyncResolve("sub.blocked.test"), Failure); });
     EXPECT_EQ(Failure.Code, Prism::Fault::Code::Blocked);
 }
 
@@ -158,17 +151,13 @@ TEST(DnsRules, TestResolverRewriteRule)
 {
     Net::io_context ioc;
     Config cfg;
-    cfg.AddressRules.push_back(
-        MakeRule("app.test", {Net::ip::make_address("10.0.0.42")}));
+    cfg.AddressRules.push_back(MakeRule("app.test", {Net::ip::make_address("10.0.0.42")}));
     Prism::Network::Dns::Resolver r(ioc.get_executor(), cfg);
 
     std::vector<Net::ip::address> addrs;
     ResolveFailure Failure;
-    RunCoro(ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                CaptureResolveResult(co_await r.AsyncResolve("app.test"), addrs, Failure);
-            });
+    RunCoro(ioc, [&]() -> Net::awaitable<void>
+            { CaptureResolveResult(co_await r.AsyncResolve("app.test"), addrs, Failure); });
     EXPECT_TRUE(Failure.Succeeded());
     ASSERT_EQ(addrs.size(), 1u);
     EXPECT_EQ(addrs[0], Net::ip::make_address("10.0.0.42"));
@@ -185,11 +174,8 @@ TEST(DnsRules, TestResolverNegativeRule)
 
     std::vector<Net::ip::address> addrs;
     ResolveFailure Failure;
-    RunCoro(ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                CaptureResolveResult(co_await r.AsyncResolve("null.test"), addrs, Failure);
-            });
+    RunCoro(ioc, [&]() -> Net::awaitable<void>
+            { CaptureResolveResult(co_await r.AsyncResolve("null.test"), addrs, Failure); });
     // Negative 语义：成功 + 空 IP 列表（NXDOMAIN），不写缓存
     EXPECT_TRUE(Failure.Succeeded());
     EXPECT_TRUE(addrs.empty());
@@ -204,11 +190,8 @@ TEST(DnsRules, TestResolverLiteralBlacklist)
     Prism::Network::Dns::Resolver r(ioc.get_executor(), cfg);
 
     ResolveFailure Failure;
-    RunCoro(ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                CaptureResolveResult(co_await r.AsyncResolve("6.6.6.6"), Failure);
-            });
+    RunCoro(ioc, [&]() -> Net::awaitable<void>
+            { CaptureResolveResult(co_await r.AsyncResolve("6.6.6.6"), Failure); });
     EXPECT_EQ(Failure.Code, Prism::Fault::Code::Blocked);
     // 黑名单字面量不入缓存
     EXPECT_EQ(r.Size(), 0u);
@@ -219,8 +202,7 @@ TEST(DnsRules, TestResolverDisableIpv6FiltersStaticResults)
     Net::io_context ioc;
     Config cfg;
     cfg.DisableIpv6 = true;
-    cfg.AddressRules.push_back(
-        MakeRule("v6-only.test", {Net::ip::make_address("::1")}));
+    cfg.AddressRules.push_back(MakeRule("v6-only.test", {Net::ip::make_address("::1")}));
     Prism::Network::Dns::Resolver r(ioc.get_executor(), cfg);
 
     ResolveFailure literalFailure;
@@ -247,11 +229,8 @@ TEST(DnsRules, TestResolverCnameRedirect)
 
     std::vector<Net::ip::address> addrs;
     ResolveFailure Failure;
-    RunCoro(ioc,
-            [&]() -> Net::awaitable<void>
-            {
-                CaptureResolveResult(co_await r.AsyncResolve("alias.test"), addrs, Failure);
-            });
+    RunCoro(ioc, [&]() -> Net::awaitable<void>
+            { CaptureResolveResult(co_await r.AsyncResolve("alias.test"), addrs, Failure); });
     // CNAME 跳转到目标后按字面量快速路径解析
     EXPECT_TRUE(Failure.Succeeded());
     ASSERT_EQ(addrs.size(), 1u);

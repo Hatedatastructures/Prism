@@ -1,12 +1,12 @@
 /**
  * @file Resolver.hpp
  * @brief DNS 解析服务的轻量公开门面。
- * @details 门面只持有共享 ResolverState；异步调用返回 awaitable 前复制输入并固定状态所有者。
+ * @details 门面持有共享解析状态。
  */
 #pragma once
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dns/AddressList.hpp>
+#include <Prism/Net/Dns/AddrList.hpp>
 #include <Prism/Net/Dns/Config.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -23,36 +23,54 @@
 namespace Prism::Network::Dns
 {
     namespace Net = boost::asio;
+
     namespace Detail
     {
-        class ResolverState;
+        class ResState;
     }
 
     /**
      * @class Resolver
      * @brief DNS 解析服务门面。
-     * @details ResolverState 拥有缓存、规则、上游、执行器 owner 和维护任务；调用方停止新查询
-     *          并排空在途查询后等待 Shutdown。完成前解析状态、维护协程和受管理 Context 均保持有效。
-     *          只有由 ContextOwner 注册的 executor 才会自动固定 Context；外部 executor 的 context 由调用方
-     *          保持运行至 Shutdown 完成。Resolver 不拥有上游 socket 的最终关闭权；TCP、DoT、DoH 连接由
-     *          QueryExecutor/ConnPool 持有。
+     * @details 共享状态持有缓存、规则和维护任务。
+     * @note 仅 IoCtxOwner 注册的 executor 自动固定 context；外部 context 由调用方保活至 Shutdown 完成。
      */
     class Resolver
     {
     public:
-        /** @brief 用默认 DNS 策略构造解析器。 */
+        /**
+         * @brief 用默认 DNS 策略构造解析器。
+         * @param Executor 解析器使用的执行器。
+         */
         explicit Resolver(Net::any_io_executor Executor);
 
-        /** @brief 接管执行器与配置快照；共享状态持有解析状态及 Context owner。 */
-        explicit Resolver(Net::any_io_executor Executor, const Config &ConfigValue);
+        /**
+         * @brief 接收执行器并复制配置快照。
+         * @param Executor 解析器使用的执行器。
+         * @param ConfigValue 待复制的 DNS 配置。
+         */
+        explicit Resolver(Net::any_io_executor Executor, const Config& ConfigValue);
 
-        Resolver(const Resolver &) = delete;
-        auto operator=(const Resolver &) -> Resolver & = delete;
+        /**
+         * @brief 禁止复制解析器门面。
+         * @param 1 被禁止复制的解析器。
+         */
+        Resolver(const Resolver&) = delete;
+
+        /**
+         * @brief 禁止复制赋值解析器门面。
+         * @param 1 被禁止复制的解析器。
+         * @return 此操作已禁用。
+         */
+        auto operator=(const Resolver&)
+            -> Resolver& = delete;
+
+        /** @brief 销毁门面；已创建的异步操作仍持有解析状态。 */
         ~Resolver();
 
         /**
          * @brief 停止维护协程并等待其真实退栈。
-         * @return 维护停止结果；调度拒绝、执行异常或未真实完成均作为 类型化失败 保留。
+         * @return 等待结束后返回维护停止结果；调度拒绝、执行异常或未真实完成时保留类型化失败。
          * @note 调用方必须先停止新解析并排空在途查询；executor context 至少存活到 awaitable 完成。
          */
         [[nodiscard]] auto Shutdown()
@@ -61,29 +79,41 @@ namespace Prism::Network::Dns
         /**
          * @brief 解析域名或 IP 字面量。
          * @param Host 域名或数值地址；在返回 awaitable 前复制为自有字符串。
-         * @return 独占、有界地址列表，或保留领域类别和原生 cause 的失败；规则 Negative 为成功空表。
-         * @details 查询在 Resolver 的串行 executor 执行，并在完成前切回调用者 executor；取消作为 typed
-         *          Canceled 返回，状态 owner 与复制后的输入存活到 awaitable 结束。
+         * @return 等待结束后返回独占有界地址列表，或保留领域类别和原生 cause 的失败；规则 Negative 为成功空表。
+         * @details 查询在串行 executor 执行。
+         * @note 返回前切回调用者 executor；解析流程捕获的取消映射为 Canceled。状态和输入保活至操作结束。
          */
         [[nodiscard]] auto AsyncResolve(std::string_view Host)
-            -> Net::awaitable<std::expected<AddressList, Prism::Fault::Failure>>;
+            -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>;
 
-        /** @brief 按数值地址检查已冻结规则中的黑名单。 */
-        [[nodiscard]] auto IsBlacklisted(const Net::ip::address &Address) const -> bool;
+        /**
+         * @brief 按数值地址检查已冻结规则中的黑名单。
+         * @param Address 待检查的地址。
+         * @return 地址被黑名单匹配时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsBlacklisted(const Net::ip::address& Address) const
+            -> bool;
 
-        /** @brief 返回域名规范化结果；不访问共享解析状态。 */
-        [[nodiscard]] static auto Normalize(std::string_view Domain) -> std::string;
+        /**
+         * @brief 读取缓存命中数；须在解析器的串行执行域调用。
+         * @return 累计命中次数。
+         */
+        [[nodiscard]] auto HitCount() const noexcept
+            -> std::uint64_t;
 
-        /** @brief 返回缓存命中数；须在 解析器的串行执行域读取。 */
-        [[nodiscard]] auto HitCount() const noexcept -> std::uint64_t;
+        /**
+         * @brief 读取缓存条目数；须在解析器的串行执行域调用。
+         * @return 当前缓存条目数。
+         */
+        [[nodiscard]] auto Size() const noexcept
+            -> std::size_t;
 
-        /** @brief 返回当前缓存条目数；须在 解析器的串行执行域读取。 */
-        [[nodiscard]] auto Size() const noexcept -> std::size_t;
-
-        /** @brief 清空缓存；须在 解析器的串行执行域调用。 */
-        auto Clear() -> void;
+        /** @brief 清空缓存；须在解析器的串行执行域调用。 */
+        auto Clear()
+            -> void;
 
     private:
-        std::shared_ptr<Detail::ResolverState> State_;
+        /** @brief 保存缓存、规则及维护任务的共享解析状态。 */
+        std::shared_ptr<Detail::ResState> State_;
     };
 } // namespace Prism::Network::Dns

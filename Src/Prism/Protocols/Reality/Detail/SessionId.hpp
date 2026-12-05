@@ -1,9 +1,8 @@
 /**
  * @file SessionId.hpp
  * @brief Reality SessionId 认证密封、解析与 ShortId 编解码。
- * @details 负责 SessionId 的 AES-256-GCM wire 语义：Nonce 使用
- *          ClientRandom[20:32]，AAD 为 ClientHello 且 SessionId 区清零。
- *          同时拥有 ShortId 的十六进制解析。
+ * @details Nonce 使用 ClientRandom 后 12 字节。
+ * @note AAD 使用清零 SessionId 区的 ClientHello。
  * @note 明文固定为 16 字节，密文固定为 32 字节（16 字节密文加 16 字节 tag）。
  */
 
@@ -23,9 +22,8 @@
 #include <vector>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Reality/CarrierTypes.hpp>
-#include <Prism/Protocols/Reality/Detail/CarrierHandshake.hpp>
-#include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
+#include <Prism/Protocols/Reality/CarrTypes.hpp>
+#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
 
 namespace Prism::Reality::Detail
 {
@@ -33,7 +31,13 @@ namespace Prism::Reality::Detail
     namespace AuthenticationDetail
     {
 
-        [[nodiscard]] inline auto HexNibble(const char Character) noexcept -> int
+        /**
+         * @brief 解析一个十六进制字符。
+         * @param Character 待解析字符。
+         * @return 有效字符返回 0 到 15，否则返回 -1。
+         */
+        [[nodiscard]] inline auto HexNibble(const char Character) noexcept
+            -> int
         {
             if (Character >= '0' && Character <= '9')
             {
@@ -52,39 +56,46 @@ namespace Prism::Reality::Detail
 
     } // namespace AuthenticationDetail
 
-    /// SessionId 密封输入（AuthKey、ClientRandom、明文和 ClientHello AAD）。
+    /** @brief 借用 SessionId 密封所需的密钥、随机数、明文和 ClientHello。 */
     struct SessionIdSealInput
     {
-        std::span<const std::uint8_t> AuthKey;      ///< 32 字节认证密钥。
-        std::span<const std::uint8_t> ClientRandom; ///< TLS ClientRandom（32 字节）。
-        std::span<const std::uint8_t> plain;         ///< 明文（16 字节）。
-        std::span<const std::uint8_t> hello;         ///< ClientHello 原始消息（AAD）。
+        /** @brief 32 字节认证密钥。 */
+        std::span<const std::uint8_t> AuthKey;
+        /** @brief 32 字节 TLS ClientRandom。 */
+        std::span<const std::uint8_t> ClientRandom;
+        /** @brief 16 字节明文。 */
+        std::span<const std::uint8_t> plain;
+        /** @brief 原始 ClientHello 消息，用于构造 AAD。 */
+        std::span<const std::uint8_t> hello;
     };
 
-    /// SessionId 解析输入（AuthKey、ClientRandom、密文和 ClientHello AAD）。
+    /** @brief 借用 SessionId 解密所需的密钥、随机数、密文和 ClientHello。 */
     struct SessionIdOpenInput
     {
-        std::span<const std::uint8_t> AuthKey;      ///< 32 字节认证密钥。
-        std::span<const std::uint8_t> ClientRandom; ///< TLS ClientRandom（32 字节）。
-        std::span<const std::uint8_t> cipher;        ///< 32 字节密文（16 字节密文加 tag）。
-        std::span<const std::uint8_t> hello;         ///< ClientHello 原始消息（AAD）。
+        /** @brief 32 字节认证密钥。 */
+        std::span<const std::uint8_t> AuthKey;
+        /** @brief 32 字节 TLS ClientRandom。 */
+        std::span<const std::uint8_t> ClientRandom;
+        /** @brief 16 字节密文及其 16 字节认证标签。 */
+        std::span<const std::uint8_t> cipher;
+        /** @brief 原始 ClientHello 消息，用于构造 AAD。 */
+        std::span<const std::uint8_t> hello;
     };
 
     /**
      * @brief Seal SessionId（客户端侧，对齐 mihomo reality.go）。
-     * @param Input 密封输入。
-     * @param Output 输出 32 字节密文（16 字节密文加 16 字节 tag）。
-     * @return 成功返回 false。
+     * @param Input 借用的密封输入，调用期间保持有效。
+     * @param[out] Output 输出 32 字节密文和标签；失败时清零。
+     * @return 密封成功返回 false，输入无效或加密失败返回 true。
      */
-    [[nodiscard]] inline auto SealSessionId(
-        const SessionIdSealInput &Input,
-        std::array<std::uint8_t, SessionIdAuthLen> &Output) -> bool
+    [[nodiscard]] inline auto SealSessionId(const SessionIdSealInput& Input,
+                                            std::array<std::uint8_t, SessionIdAuthLen>& Output)
+        -> bool
     {
         Output.fill(0);
         constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
-        if (Input.AuthKey.size() != KeyLen || Input.plain.size() != 16 ||
-            Input.ClientRandom.size() != 32 || Input.hello.size() < 39 + 32 ||
-            Input.hello.size() > MaxInt)
+        if (Input.AuthKey.size() != KeyLen || Input.plain.size() != 16 || Input.ClientRandom.size() != 32 ||
+            Input.hello.size() < 39 + 32 || Input.hello.size() > MaxInt)
         {
             return true;
         }
@@ -92,7 +103,7 @@ namespace Prism::Reality::Detail
         std::vector<std::uint8_t> AAD(Input.hello.begin(), Input.hello.end());
         std::memset(AAD.data() + 39, 0, 32);
 
-        EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
         if (!ctx)
         {
             return true;
@@ -134,26 +145,25 @@ namespace Prism::Reality::Detail
 
     /**
      * @brief Open SessionId（服务端侧）。
-     * @param Input 解析输入。
-     * @param Output 输出 16 字节明文。
-     * @return 成功返回 false。
+     * @param Input 借用的解密输入，调用期间保持有效。
+     * @param[out] Output 输出 16 字节明文；失败时清零。
+     * @return 解密成功返回 false，输入无效或认证解密失败返回 true。
      */
-    [[nodiscard]] inline auto OpenSessionId(
-        const SessionIdOpenInput &Input,
-        std::array<std::uint8_t, 16> &Output) -> bool
+    [[nodiscard]] inline auto OpenSessionId(const SessionIdOpenInput& Input,
+                                            std::array<std::uint8_t, 16>& Output)
+        -> bool
     {
         Output.fill(0);
         constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
         if (Input.AuthKey.size() != KeyLen || Input.cipher.size() != SessionIdAuthLen ||
-            Input.ClientRandom.size() != 32 || Input.hello.size() < 39 + 32 ||
-            Input.hello.size() > MaxInt)
+            Input.ClientRandom.size() != 32 || Input.hello.size() < 39 + 32 || Input.hello.size() > MaxInt)
         {
             return true;
         }
         std::vector<std::uint8_t> AAD(Input.hello.begin(), Input.hello.end());
         std::memset(AAD.data() + 39, 0, 32);
 
-        EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+        EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
         if (!ctx)
         {
             return true;
@@ -177,7 +187,7 @@ namespace Prism::Reality::Detail
         if (Ok)
         {
             Ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16,
-                                     const_cast<std::uint8_t *>(Input.cipher.data()) + 16) == 1;
+                                     const_cast<std::uint8_t*>(Input.cipher.data()) + 16) == 1;
         }
         if (Ok)
         {
@@ -196,12 +206,12 @@ namespace Prism::Reality::Detail
     /**
      * @brief 解析十六进制 ShortId（最多 8 字节）。
      * @param Hex 偶数长度十六进制字符串。
-     * @param Output 输出 ShortId（不足 8 字节的高位补零）。
-     * @return 成功返回 false。
+     * @param Output 接收 ShortId；成功时不足 8 字节在末尾补零，失败时可能部分写入。
+     * @return 解析成功返回 false，长度或字符无效时返回 true。
      */
-    [[nodiscard]] inline auto ParseShortId(
-        std::string_view Hex,
-        std::array<std::uint8_t, MaxShortIdLen> &Output) -> bool
+    [[nodiscard]] inline auto ParseShortId(std::string_view Hex,
+                                           std::array<std::uint8_t, MaxShortIdLen>& Output)
+        -> bool
     {
         Output.fill(0);
         if (Hex.size() > 16 || Hex.size() % 2 != 0)
@@ -222,64 +232,66 @@ namespace Prism::Reality::Detail
         return false;
     }
 
-        struct AuthenticatedClient final
+    /** @brief 保存认证通过的客户端握手材料。 */
+    struct AuthenticatedClient final
+    {
+        /** @brief 派生得到的认证密钥。 */
+        std::array<std::uint8_t, KeyLen> AuthKey{};
+        /** @brief 后续服务端握手回显的客户端 SessionId。 */
+        std::array<std::uint8_t, SessionIdAuthLen> SessionId{};
+    };
+
+    /**
+     * @brief 校验 SessionId 和 ShortId，构造服务端握手的认证材料。
+     * @param Request 包含客户端握手数据和服务端配置的请求。
+     * @return 认证成功返回材料；格式、名称、密钥交换或认证失败时返回对应错误。
+     */
+    [[nodiscard]] inline auto AuthenticateClient(const PreparedRequest& Request)
+        -> std::expected<AuthenticatedClient, Prism::Fault::Failure>
+    {
+        if (Request.Random.size() != 32 || Request.SessionId.size() != SessionIdAuthLen ||
+            Request.X25519Key.size() != KeyLen || Request.RawMessage.empty() ||
+            Request.Config.ShortIds.empty())
         {
-            std::array<std::uint8_t, KeyLen> AuthKey{};
-            ClientHelloView Client;
-        };
-
-        /** @brief 校验 SessionId/ShortId 并构造后续 ServerHello 所需的认证材料。 */
-        [[nodiscard]] inline auto AuthenticateClient(const PreparedRequest &Request)
-            -> std::expected<AuthenticatedClient, Prism::Fault::Failure>
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+        }
+        if (!Request.Config.ServerNames.empty() &&
+            std::find(Request.Config.ServerNames.begin(), Request.Config.ServerNames.end(),
+                      Request.ServerName) == Request.Config.ServerNames.end())
         {
-            if (Request.Random.size() != 32 ||
-                Request.SessionId.size() != SessionIdAuthLen ||
-                Request.X25519Key.size() != KeyLen || Request.RawMessage.empty() ||
-                Request.Config.ShortIds.empty())
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-            }
-            if (!Request.Config.ServerNames.empty() &&
-                std::find(Request.Config.ServerNames.begin(), Request.Config.ServerNames.end(),
-                          Request.ServerName) == Request.Config.ServerNames.end())
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Badsni});
-            }
-
-            std::array<std::uint8_t, KeyLen> AuthShared{};
-            AuthenticatedClient Result;
-            if (X25519Shared(Request.Config.PrivateKey, Request.X25519Key, AuthShared))
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Kexfail});
-            }
-            if (DeriveAuthKey(AuthShared, Request.Random, Result.AuthKey))
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Kdferr});
-            }
-
-            std::array<std::uint8_t, 16> SessionPlain{};
-            if (OpenSessionId(
-                    SessionIdOpenInput{
-                        Result.AuthKey, Request.Random, Request.SessionId, Request.RawMessage},
-                    SessionPlain) ||
-                SessionPlain[0] != 0x01)
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unauth});
-            }
-
-            std::array<std::uint8_t, MaxShortIdLen> ShortId{};
-            std::copy_n(SessionPlain.data() + 8, ShortId.size(), ShortId.data());
-            if (std::find(Request.Config.ShortIds.begin(), Request.Config.ShortIds.end(), ShortId) ==
-                Request.Config.ShortIds.end())
-            {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unauth});
-            }
-
-            std::copy(Request.Random.begin(), Request.Random.end(), Result.Client.Random.begin());
-            std::copy(Request.SessionId.begin(), Request.SessionId.end(), Result.Client.SessionId.begin());
-            std::copy(Request.X25519Key.begin(), Request.X25519Key.end(), Result.Client.PublicKey.begin());
-            return Result;
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Badsni});
         }
 
+        std::array<std::uint8_t, KeyLen> AuthShared{};
+        AuthenticatedClient Result;
+        if (X25519Shared(Request.Config.PrivateKey, Request.X25519Key, AuthShared))
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Kexfail});
+        }
+        if (DeriveAuthKey(AuthShared, Request.Random, Result.AuthKey))
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Kdferr});
+        }
+
+        std::array<std::uint8_t, 16> SessionPlain{};
+        if (OpenSessionId(
+                SessionIdOpenInput{Result.AuthKey, Request.Random, Request.SessionId, Request.RawMessage},
+                SessionPlain) ||
+            SessionPlain[0] != 0x01)
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unauth});
+        }
+
+        std::array<std::uint8_t, MaxShortIdLen> ShortId{};
+        std::copy_n(SessionPlain.data() + 8, ShortId.size(), ShortId.data());
+        if (std::find(Request.Config.ShortIds.begin(), Request.Config.ShortIds.end(), ShortId) ==
+            Request.Config.ShortIds.end())
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unauth});
+        }
+
+        std::copy(Request.SessionId.begin(), Request.SessionId.end(), Result.SessionId.begin());
+        return Result;
+    }
 
 } // namespace Prism::Reality::Detail

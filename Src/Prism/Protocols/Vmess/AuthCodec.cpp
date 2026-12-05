@@ -38,12 +38,14 @@ namespace Prism::Vmess
             return Previous(OuterIn);
         }
 
-        [[nodiscard]] auto BaseKdf(std::span<const std::uint8_t> Message) -> std::array<std::uint8_t, 32>
+        [[nodiscard]] auto BaseKdf(std::span<const std::uint8_t> Message)
+            -> std::array<std::uint8_t, 32>
         {
             return detail::HmacSha256(detail::AsBytes(KdfInnerMarker), Message);
         }
 
-        auto AppendKdfStage(KdfFunction& Chain, std::span<const std::uint8_t> Path) -> void
+        auto AppendKdfStage(KdfFunction& Chain, std::span<const std::uint8_t> Path)
+            -> void
         {
             Chain = KdfStage{Chain, detail::XorPad(Path, 0x36), detail::XorPad(Path, 0x5C)};
         }
@@ -62,7 +64,7 @@ namespace Prism::Vmess
             }
             unsigned int Len = 0;
             const auto* Result = HMAC(EVP_sha256(), Key.data(), static_cast<int>(Key.size()), Data.data(),
-                Data.size(), Output.data(), &Len);
+                                      Data.size(), Output.data(), &Len);
             if (Result == nullptr || Len != Output.size())
             {
                 return {};
@@ -70,7 +72,8 @@ namespace Prism::Vmess
             return Output;
         }
 
-        [[nodiscard]] auto Md5(std::span<const std::uint8_t> Data) -> std::array<std::uint8_t, 16>
+        [[nodiscard]] auto Md5(std::span<const std::uint8_t> Data)
+            -> std::array<std::uint8_t, 16>
         {
             std::array<std::uint8_t, 16> Output{};
             unsigned int Len = 0;
@@ -78,7 +81,8 @@ namespace Prism::Vmess
             return Output;
         }
 
-        [[nodiscard]] auto Sha256(std::span<const std::uint8_t> Data) -> std::array<std::uint8_t, 32>
+        [[nodiscard]] auto Sha256(std::span<const std::uint8_t> Data)
+            -> std::array<std::uint8_t, 32>
         {
             std::array<std::uint8_t, 32> Output{};
             unsigned int Len = 0;
@@ -99,21 +103,24 @@ namespace Prism::Vmess
             return Output;
         }
 
-        [[nodiscard]] auto ValidAesGcmInput(const SealInput& Input) noexcept -> bool
+        [[nodiscard]] auto ValidAesGcmInput(const SealInput& Input) noexcept
+            -> bool
         {
             constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
             return Input.Key.size() == 16 && Input.Nonce.size() == 12 && Input.Plain.size() <= MaxInt &&
                 Input.Aad.size() <= MaxInt;
         }
 
-        [[nodiscard]] auto ValidAesGcmInput(const OpenInput& Input) noexcept -> bool
+        [[nodiscard]] auto ValidAesGcmInput(const OpenInput& Input) noexcept
+            -> bool
         {
             constexpr auto MaxInt = static_cast<std::size_t>((std::numeric_limits<int>::max)());
             return Input.Key.size() == 16 && Input.Nonce.size() == 12 && Input.Cipher.size() <= MaxInt &&
                 Input.Aad.size() <= MaxInt;
         }
 
-        [[nodiscard]] auto AesGcmSeal(const SealInput& Input) -> std::vector<std::uint8_t>
+        [[nodiscard]] auto AesGcmSeal(const SealInput& Input)
+            -> std::vector<std::uint8_t>
         {
             if (!ValidAesGcmInput(Input))
             {
@@ -133,13 +140,13 @@ namespace Prism::Vmess
             if (Ok && !Input.Aad.empty())
             {
                 Ok = EVP_EncryptUpdate(Context, nullptr, &Len, Input.Aad.data(),
-                         static_cast<int>(Input.Aad.size())) == 1;
+                                       static_cast<int>(Input.Aad.size())) == 1;
             }
             int OutLen = 0;
             if (Ok)
             {
                 Ok = EVP_EncryptUpdate(Context, Output.data(), &Len, Input.Plain.data(),
-                         static_cast<int>(Input.Plain.size())) == 1;
+                                       static_cast<int>(Input.Plain.size())) == 1;
                 OutLen = Len;
             }
             if (Ok)
@@ -161,7 +168,8 @@ namespace Prism::Vmess
             return Output;
         }
 
-        [[nodiscard]] auto AesGcmOpen(const OpenInput& Input) -> std::vector<std::uint8_t>
+        [[nodiscard]] auto AesGcmOpen(const OpenInput& Input)
+            -> std::vector<std::uint8_t>
         {
             if (Input.Cipher.size() < 16)
             {
@@ -169,7 +177,8 @@ namespace Prism::Vmess
             }
             const auto CipherLen = Input.Cipher.size() - 16;
             const OpenInput ValidInput{Input.Key, Input.Nonce,
-                std::span<const std::uint8_t>(Input.Cipher).subspan(0, CipherLen), Input.Aad};
+                                       std::span<const std::uint8_t>(Input.Cipher).subspan(0, CipherLen),
+                                       Input.Aad};
             if (!ValidAesGcmInput(ValidInput))
             {
                 return {};
@@ -188,19 +197,19 @@ namespace Prism::Vmess
             if (Ok && !Input.Aad.empty())
             {
                 Ok = EVP_DecryptUpdate(Context, nullptr, &Len, Input.Aad.data(),
-                         static_cast<int>(Input.Aad.size())) == 1;
+                                       static_cast<int>(Input.Aad.size())) == 1;
             }
             int OutLen = 0;
             if (Ok && CipherLen > 0)
             {
                 Ok = EVP_DecryptUpdate(Context, Output.data(), &Len, Input.Cipher.data(),
-                         static_cast<int>(CipherLen)) == 1;
+                                       static_cast<int>(CipherLen)) == 1;
                 OutLen = Len;
             }
             if (Ok)
             {
                 Ok = EVP_CIPHER_CTX_ctrl(Context, EVP_CTRL_GCM_SET_TAG, 16,
-                         const_cast<std::uint8_t*>(Input.Cipher.data()) + CipherLen) == 1;
+                                         const_cast<std::uint8_t*>(Input.Cipher.data()) + CipherLen) == 1;
             }
             if (Ok)
             {
@@ -226,7 +235,8 @@ namespace Prism::Vmess
             return Output;
         }
 
-        [[nodiscard]] auto Fnv1a32(std::span<const std::uint8_t> Data) -> std::uint32_t
+        [[nodiscard]] auto Fnv1a32(std::span<const std::uint8_t> Data)
+            -> std::uint32_t
         {
             std::uint32_t H = 0x811C9DC5;
             for (const auto Byte : Data)
@@ -238,7 +248,8 @@ namespace Prism::Vmess
         }
 
         [[nodiscard]] auto AesEcbEncrypt(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 16> Plain) -> std::array<std::uint8_t, 16>
+                                         std::span<const std::uint8_t, 16> Plain)
+            -> std::array<std::uint8_t, 16>
         {
             std::array<std::uint8_t, 16> Out{};
             EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
@@ -268,7 +279,8 @@ namespace Prism::Vmess
         }
 
         [[nodiscard]] auto AesEcbDecrypt(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 16> Cipher) -> std::array<std::uint8_t, 16>
+                                         std::span<const std::uint8_t, 16> Cipher)
+            -> std::array<std::uint8_t, 16>
         {
             std::array<std::uint8_t, 16> Out{};
             EVP_CIPHER_CTX* Ctx = EVP_CIPHER_CTX_new();
@@ -297,7 +309,8 @@ namespace Prism::Vmess
             return {};
         }
 
-        [[nodiscard]] auto HexNibble(const char Character) noexcept -> int
+        [[nodiscard]] auto HexNibble(const char Character) noexcept
+            -> int
         {
             if (Character >= '0' && Character <= '9')
             {
@@ -314,7 +327,8 @@ namespace Prism::Vmess
             return -1;
         }
 
-        [[nodiscard]] auto Crc32(std::span<const std::uint8_t> Data) -> std::uint32_t
+        [[nodiscard]] auto Crc32(std::span<const std::uint8_t> Data)
+            -> std::uint32_t
         {
             std::uint32_t Crc = 0xFFFFFFFFU;
             for (const auto Byte : Data)
@@ -335,7 +349,8 @@ namespace Prism::Vmess
             return Crc ^ 0xFFFFFFFFU;
         }
 
-        [[nodiscard]] auto EncodeTimestamp(std::int64_t Ts) -> std::array<std::uint8_t, 8>
+        [[nodiscard]] auto EncodeTimestamp(std::int64_t Ts)
+            -> std::array<std::uint8_t, 8>
         {
             std::array<std::uint8_t, 8> Output{};
             const auto U = static_cast<std::uint64_t>(Ts);
@@ -348,7 +363,8 @@ namespace Prism::Vmess
 
     } // namespace detail
 
-    [[nodiscard]] auto CmdKeyFromUuid(std::span<const std::uint8_t, 16> Uuid) -> std::array<std::uint8_t, 16>
+    [[nodiscard]] auto CmdKeyFromUuid(std::span<const std::uint8_t, 16> Uuid)
+        -> std::array<std::uint8_t, 16>
     {
         std::array<std::uint8_t, 16 + 36> Input{};
         std::copy(Uuid.begin(), Uuid.end(), Input.begin());
@@ -357,7 +373,8 @@ namespace Prism::Vmess
         return detail::Md5(Input);
     }
 
-    [[nodiscard]] auto ParseUuid(std::string_view Uuid, std::span<std::uint8_t, 16> Output) -> bool
+    [[nodiscard]] auto ParseUuid(std::string_view Uuid, std::span<std::uint8_t, 16> Output)
+        -> bool
     {
         if (Uuid.size() != 36)
         {
@@ -392,7 +409,8 @@ namespace Prism::Vmess
     }
 
     [[nodiscard]] auto CreateAuthId(std::span<const std::uint8_t, 16> CmdKey, std::int64_t TimeSec,
-        std::span<const std::uint8_t, 4> RandomBytes) -> std::array<std::uint8_t, 16>
+                                    std::span<const std::uint8_t, 4> RandomBytes)
+        -> std::array<std::uint8_t, 16>
     {
         std::array<std::uint8_t, 16> Plain{};
         const auto Ts = detail::EncodeTimestamp(TimeSec);
@@ -410,7 +428,8 @@ namespace Prism::Vmess
     }
 
     [[nodiscard]] auto SealAuthHeader(std::span<const std::uint8_t, 16> CmdKey, const AuthHeaderInput& Input,
-        const RandomSource& Source) -> std::vector<std::uint8_t>
+                                      const RandomSource& Source)
+        -> std::vector<std::uint8_t>
     {
         if (Input.Body.size() > (std::numeric_limits<std::uint16_t>::max)())
         {
@@ -433,12 +452,12 @@ namespace Prism::Vmess
         }
 
         std::array<std::uint8_t, 2> LenPlain{static_cast<std::uint8_t>(Input.Body.size() >> 8),
-            static_cast<std::uint8_t>(Input.Body.size() & 0xFF)};
+                                             static_cast<std::uint8_t>(Input.Body.size() & 0xFF)};
         const auto LenKey = Kdf(CmdKey, KdfHeaderLenKey, AuthId, Nonce8);
         const auto LenIv = Kdf(CmdKey, KdfHeaderLenIv, AuthId, Nonce8);
-        const auto LenEnc =
-            detail::AesGcmSeal(detail::SealInput{std::span<const std::uint8_t>(LenKey.data(), 16),
-                std::span<const std::uint8_t>(LenIv.data(), 12), LenPlain, AuthId});
+        const auto LenEnc = detail::AesGcmSeal(
+            detail::SealInput{std::span<const std::uint8_t>(LenKey.data(), 16),
+                              std::span<const std::uint8_t>(LenIv.data(), 12), LenPlain, AuthId});
         if (LenEnc.size() != 18)
         {
             return {};
@@ -446,9 +465,9 @@ namespace Prism::Vmess
 
         const auto HdrKey = Kdf(CmdKey, KdfHeaderKey, AuthId, Nonce8);
         const auto HdrIv = Kdf(CmdKey, KdfHeaderIv, AuthId, Nonce8);
-        const auto HdrEnc =
-            detail::AesGcmSeal(detail::SealInput{std::span<const std::uint8_t>(HdrKey.data(), 16),
-                std::span<const std::uint8_t>(HdrIv.data(), 12), Input.Body, AuthId});
+        const auto HdrEnc = detail::AesGcmSeal(
+            detail::SealInput{std::span<const std::uint8_t>(HdrKey.data(), 16),
+                              std::span<const std::uint8_t>(HdrIv.data(), 12), Input.Body, AuthId});
         if (HdrEnc.size() != Input.Body.size() + 16)
         {
             return {};
@@ -469,12 +488,12 @@ namespace Prism::Vmess
         return SealAuthHeader(CmdKey, Input, {});
     }
 
-    auto ValidateAuthId(std::span<const std::uint8_t, 16> CmdKey,
-        std::span<const std::uint8_t, 16> AuthId) -> Error
+    auto ValidateAuthId(std::span<const std::uint8_t, 16> CmdKey, std::span<const std::uint8_t, 16> AuthId)
+        -> Error
     {
         const auto AuthKey = Kdf(CmdKey, KdfAuthId);
         const auto AuthPlain = detail::AesEcbDecrypt(std::span<const std::uint8_t, 16>(AuthKey.data(), 16),
-            std::span<const std::uint8_t, 16>(AuthId.data(), 16));
+                                                     std::span<const std::uint8_t, 16>(AuthId.data(), 16));
         const auto ExpectedCrc =
             detail::Crc32(std::span<const std::uint8_t>(AuthPlain.data(), TimestampLen + AuthRandomLen));
         std::uint32_t CrcDifference = 0;
@@ -518,7 +537,8 @@ namespace Prism::Vmess
     }
 
     [[nodiscard]] auto OpenAuthHeader(std::span<const std::uint8_t, 16> CmdKey,
-        std::span<const std::uint8_t> Header, std::vector<std::uint8_t>& Output) -> Error
+                                      std::span<const std::uint8_t> Header, std::vector<std::uint8_t>& Output)
+        -> Error
     {
         constexpr std::size_t AuthIdLength = 16;
         constexpr std::size_t LengthCipherLength = 18;
@@ -539,9 +559,9 @@ namespace Prism::Vmess
         const auto Nonce8 = Header.subspan(BodyOffset - NonceLength, NonceLength);
         const auto LenKey = Kdf(CmdKey, KdfHeaderLenKey, AuthId, Nonce8);
         const auto LenIv = Kdf(CmdKey, KdfHeaderLenIv, AuthId, Nonce8);
-        const auto LenPlain =
-            detail::AesGcmOpen(detail::OpenInput{std::span<const std::uint8_t>(LenKey.data(), 16),
-                std::span<const std::uint8_t>(LenIv.data(), 12), LenEnc, AuthId});
+        const auto LenPlain = detail::AesGcmOpen(
+            detail::OpenInput{std::span<const std::uint8_t>(LenKey.data(), 16),
+                              std::span<const std::uint8_t>(LenIv.data(), 12), LenEnc, AuthId});
         if (LenPlain.size() != 2)
         {
             return Error::BadAuth;

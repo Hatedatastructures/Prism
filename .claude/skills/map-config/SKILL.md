@@ -9,4 +9,4 @@ description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校
 
 Codex 及其它读取 `.agents/skills` 的代理直接加载权威副本。Claude Code 当前只从 `.claude/skills` 发现技能，因此保留本壳作为入口。
 
-相关仓库规范见 `Docs/Prism/CodingStyle.md` 与 `Docs/Prism/Ownership.md`。
+相关仓库规范见 `Docs/Standards/Coding.md` 与 `Docs/Standards/Ownership.md`。

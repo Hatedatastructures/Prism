@@ -22,7 +22,7 @@ description: 修改 Prism AEAD、X25519、HKDF、BLAKE3、密钥派生、随机�
 
 <!-- prism-anchor:shadowsocks2022-salt
 type=symbol-set
-source=Include/Prism/Protocols/Shadowsocks2022/Connection/Handshake.hpp, Include/Prism/Protocols/Shadowsocks2022/KeyDerivation.hpp
+source=Include/Prism/Protocols/Shadowsocks2022/Connection/ConnHs.hpp, Include/Prism/Protocols/Shadowsocks2022/KeyDerive.hpp
 -->
 Salt
 <!-- /prism-anchor -->
@@ -43,7 +43,7 @@ Nonce
 
 <!-- prism-anchor:trojan-auth-material
 type=symbol-set
-source=Include/Prism/Protocols/Trojan/CredentialCodec.hpp
+source=Include/Prism/Protocols/Trojan/CredCodec.hpp
 -->
 Password
 <!-- /prism-anchor -->
@@ -72,7 +72,7 @@ Uuid
 - 不要求所有 HKDF salt 都随机或所有 info 都采用同一格式。
 - 不用密码哈希替代协议规定的密码、UUID、PSK 或密钥派生流程。
 - 不把固定算法、固定窗口或"浏览器行为"当作密码学正确性。
-- 不记录密钥、明文认证材料或可重放的完整握手数据；完整清单见 `Docs/Prism/CodingStyle.md` 的"敏感数据"。
+- 不记录密钥、明文认证材料或可重放的完整握手数据；完整清单见 `Docs/Standards/Coding.md` 的"敏感数据"。
 - 不统一写死 72 小时之类的重放时间窗口；窗口必须来自协议、配置或现有实现。
 - 不把只对确实需要跨会话去重的协议持久化历史状态；会话 nonce 不应被无依据地持久化。
 - 不用无界容器做防重放缓存；必须有容量和过期策略。

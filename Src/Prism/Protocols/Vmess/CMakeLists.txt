@@ -3,11 +3,11 @@ PrismAddStaticTarget(PrismProtocolVmess
         AuthCodec.cpp
         ChunkCodec.cpp
         Detail/Target.cpp
-        RequestCodec.cpp
-        ResponseCodec.cpp
+        ReqCodec.cpp
+        RespCodec.cpp
         Binding.cpp
         Vmess.cpp
-        IngressFactory.cpp
+        IngressFac.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/AuthCrypto.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/AuthHeader.hpp
@@ -15,19 +15,23 @@ PrismAddStaticTarget(PrismProtocolVmess
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/AuthKdf.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ChunkCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ChunkMask.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Activity.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Connection.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Chunk.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Handshake.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Io.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Session.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Credentials.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Datagram/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ShakeXof.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnAct.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ChunkMeta.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/Conn.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnRun.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnOps.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnChunk.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ChunkRead.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnHs.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Connection/ConnSess.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Creds.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Datagram/DgramSess.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Dgram.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/IngressFactory.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/RequestCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ResponseCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/IngressFac.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/ReqCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/RespCodec.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Types.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vmess/Vmess.hpp
     PRIVATE_HEADERS

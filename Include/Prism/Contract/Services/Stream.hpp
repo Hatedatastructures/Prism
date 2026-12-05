@@ -1,57 +1,98 @@
-/** @file Stream.hpp @brief 通用拨号与双向流转发的独立 owning 能力端口。 */
+/**
+ * @file Stream.hpp
+ * @brief 通用拨号和双向流中继的资源接口。
+ */
 #pragma once
-#include <Prism/Net/Target.hpp>
-#include <Prism/Transport/Transmission.hpp>
+
 #include <Prism/Account/Lease.hpp>
-#include <Prism/Contract/Ingress/RequestMetadata.hpp>
+#include <Prism/Contract/Ingress/ReqMeta.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Foundation/Utility/TrafficSink.hpp>
+#include <Prism/Foundation/Utility/FlowSink.hpp>
+#include <Prism/Net/Target.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+
 #include <boost/asio/awaitable.hpp>
-#include <cstddef>
+
 #include <chrono>
+#include <cstddef>
 #include <expected>
 #include <memory>
 #include <string>
+
 namespace Prism::Contract
 {
+    /** @brief 建立出站流载体的接口。 */
     class StreamEgress
     {
     public:
-        virtual ~StreamEgress()=default;
-        /** @brief 接管目标，取消随 coroutine 传播；成功返回 owning transport，caller 负责半关闭与最终关闭。
-         *         失败返回 `Failure{Code, Native}` 且不携带传输，失败侧 socket 已由拨号 owner 关闭。 */
+        /** @brief 释放出站接口。 */
+        virtual ~StreamEgress() = default;
+
+        /**
+         * @brief 连接指定目标并交付出站载体。
+         * @param Target 按值接管的目标地址。
+         * @return 等待拨号结束；成功返回载体，失败返回错误且不交付载体。
+         * @note 取消传递给拨号操作；成功后由调用方负责半关闭和最终关闭。
+         * @note 拨号失败时由拨号所有者关闭失败侧 socket。
+         */
         [[nodiscard]] virtual auto Connect(Prism::Network::Target Target)
-            -> boost::asio::awaitable<std::expected<Prism::SharedTransmission,Prism::Fault::Failure>> = 0;
+            -> boost::asio::awaitable<std::expected<Prism::SharedIoCarrier, Prism::Fault::Failure>> = 0;
     };
-    /** @brief child 的 owning 拨号、idle/buffer 和观察快照；无 Runtime/worker/registry 查找。 */
+
+    /**
+     * @brief 保存子流拨号、中继配置和流量观察所需的资源。
+     * @note 本结构不查找运行时或注册表。
+     */
     struct StreamServices final
     {
+        /** @brief 子流共享持有的出站拨号接口。 */
         std::shared_ptr<StreamEgress> Egress;
-        std::shared_ptr<Prism::Foundation::TrafficSink> Traffic;
+        /** @brief 子流共享持有的流量观察对象。 */
+        std::shared_ptr<Prism::Foundation::FlowSink> Traffic;
+        /** @brief 中继的空闲超时。 */
         std::chrono::milliseconds IdleTimeout{0};
+        /** @brief 中继缓冲的字节预算。 */
         std::size_t BufferSize{16 * 1024};
-        /** @brief 同一实际网络 owner 的共享块池，供子流分段缓冲；不查全局服务。 */
+        /** @brief 网络所有者提供的共享字节块池，供子流分段缓冲。 */
         std::shared_ptr<Prism::Memory::BytePool> Bytes;
     };
+
+    /** @brief 按值移交给流中继的载体、租约和观察信息。 */
     struct StreamRelayRequest final
     {
-        Prism::SharedTransmission Inbound,Outbound;
+        /** @brief 入站方向的共享载体。 */
+        Prism::SharedIoCarrier Inbound;
+        /** @brief 出站方向的共享载体。 */
+        Prism::SharedIoCarrier Outbound;
+        /** @brief 子流的目标地址。 */
         Prism::Network::Target Target;
+        /** @brief 子流所属账户的标识。 */
         Prism::AccountId AccountId;
+        /** @brief 子流关联的身份标识。 */
         std::string Identity;
+        /** @brief 移交给中继持有的子流租约。 */
         Prism::Account::StreamLease Lease;
-        /** @brief 真实 admission 元数据；取消和最终关闭仍由 owning relay/lease 负责。 */
-        Prism::Contract::RequestMetadata Metadata{};
-        /** @brief 前置写入且已成功的字节，避免协议准备阶段被 relay 统计遗漏。 */
+        /** @brief 准入时生成的请求观察信息。 */
+        Prism::Contract::ReqMeta Metadata{};
+        /** @brief 协议准备期间已成功写入的上传字节数。 */
         std::size_t InitialUploadBytes{0};
     };
+
+    /** @brief 接管两端流载体并执行双向中继的接口。 */
     class StreamRelay
     {
     public:
-        virtual ~StreamRelay()=default;
-        /** @brief 接管两端与已获得的唯一 stream lease，保留半关闭；最终关闭并在退栈后归还租约。 */
+        /** @brief 释放中继接口。 */
+        virtual ~StreamRelay() = default;
+
+        /**
+         * @brief 接管两端载体和子流租约并执行双向中继。
+         * @param Request 按值移交的载体、租约和观察信息。
+         * @return 等待中继结束；成功无值，失败时返回中继错误。
+         * @note 中继负责半关闭和最终关闭，租约随协程退栈归还。
+         */
         [[nodiscard]] virtual auto Run(StreamRelayRequest Request)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> = 0;
     };

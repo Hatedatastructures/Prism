@@ -28,12 +28,12 @@
 #include <variant>
 #include <vector>
 
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Net/HostText.hpp>
 #include <Prism/Protocols/Trojan/Dgram.hpp>
-#include <Prism/Protocols/Trojan/Datagram/Session.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Protocols/Trojan/Datagram/DgramSess.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -43,33 +43,36 @@ namespace
     using Udp = Net::ip::udp;
 
     /** @brief 在指定 executor 上异步交付脚本化载体结果。 */
-    class ScriptedCarrier final : public Prism::Transmission
+    class ScriptedCarrier final : public Prism::IoCarrier
     {
     public:
         ScriptedCarrier(Net::any_io_executor Executor, std::vector<std::uint8_t> Wire,
-            Prism::Fault::Failure Terminal = {Prism::Fault::Code::Eof})
-            : Prism::Transmission(std::move(Executor)), Wire_(std::move(Wire)),
-              Terminal_(Terminal)
+                        Prism::Fault::Failure Terminal = {Prism::Fault::Code::Eof})
+            : Prism::IoCarrier(std::move(Executor)), Wire_(std::move(Wire)), Terminal_(Terminal)
         {
         }
 
-        [[nodiscard]] auto ReadCalls() const noexcept -> std::size_t
+        [[nodiscard]] auto ReadCalls() const noexcept
+            -> std::size_t
         {
             return ReadCalls_;
         }
 
-        [[nodiscard]] auto IsClosed() const noexcept -> bool
+        [[nodiscard]] auto IsClosed() const noexcept
+            -> bool
         {
             return Closed_;
         }
 
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Tcp;
         }
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++ReadCalls_;
             const auto Available = Wire_.size() - Offset_;
@@ -79,31 +82,35 @@ namespace
                 std::memcpy(Buffer.data(), Wire_.data() + Offset_, Count);
                 Offset_ += Count;
             }
-            const auto Failure = Offset_ == Wire_.size()
-                ? Terminal_ : Prism::Fault::Failure{};
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{Count, Failure});
+            Prism::Fault::Failure Failure;
+            if (Offset_ == Wire_.size())
+            {
+                Failure = Terminal_;
+            }
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), Prism::IoResult{Count, Failure});
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{Buffer.size(), {}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), Prism::IoResult{Buffer.size(), {}});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), Prism::IoResult{0, {}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             Closed_ = true;
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
@@ -116,6 +123,7 @@ namespace
         bool Closed_{false};
     };
 
+    /** @brief 记录完整数据包与载体终态交付后的会话结果。 */
     struct CompletePacketTerminalScenario final
     {
         Prism::Fault::Failure CarrierTerminal;
@@ -123,70 +131,76 @@ namespace
     };
 
     /** @brief 构造 Trojan IPv4 数据报帧。 */
-    auto MakeFrame(std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>
+    auto MakeFrame(std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>
     {
-        std::vector<std::uint8_t> Wire{
-            0x01, 127, 0, 0, 1, 0, 53,
-            static_cast<std::uint8_t>(Payload.size() >> 8),
-            static_cast<std::uint8_t>(Payload.size()), '\r', '\n'};
+        std::vector<std::uint8_t> Wire{0x01,
+                                       127,
+                                       0,
+                                       0,
+                                       1,
+                                       0,
+                                       53,
+                                       static_cast<std::uint8_t>(Payload.size() >> 8),
+                                       static_cast<std::uint8_t>(Payload.size()),
+                                       '\r',
+                                       '\n'};
         Wire.insert(Wire.end(), Payload.begin(), Payload.end());
         return Wire;
     }
 
     /** @brief 构造声明四字节载荷、实际仅带两字节并同读 EOF 的帧。 */
-    auto MakePartialPayloadFrame() -> std::vector<std::uint8_t>
+    auto MakePartialPayloadFrame()
+        -> std::vector<std::uint8_t>
     {
         return {0x01, 127, 0, 0, 1, 0, 53, 0, 4, '\r', '\n', 0x41, 0x42};
     }
 
     /** @brief 构造数据报测试使用的原生连接重置。 */
-    [[nodiscard]] auto ResetFailure() -> Prism::Fault::Failure
+    [[nodiscard]] auto ResetFailure()
+        -> Prism::Fault::Failure
     {
-        return {Prism::Fault::Code::ConnectionReset,
-            std::make_error_code(std::errc::connection_reset)};
+        return {Prism::Fault::Code::ConnectionReset, std::make_error_code(std::errc::connection_reset)};
     }
 
-    /** @brief 接收一次 UDP egress；超时分支让缺包回归有界失败。 */
+    /** @brief 接收一次 UDP egress 并保存载荷。 */
     auto ReceiveOne(Udp::socket& Socket, std::vector<std::uint8_t>& Payload)
         -> Net::awaitable<bool>
     {
         std::array<std::uint8_t, 64> Buffer{};
         Udp::endpoint Sender;
-        const auto Count = co_await Socket.async_receive_from(
-            Net::buffer(Buffer), Sender, Net::use_awaitable);
+        const auto Count =
+            co_await Socket.async_receive_from(Net::buffer(Buffer), Sender, Net::use_awaitable);
         Payload.assign(Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
         co_return true;
     }
 
     /** @brief 仅用于封闭 egress 接收等待，不修改会话的处理期限。 */
-    auto WaitForTimeout(Net::steady_timer& Timer) -> Net::awaitable<bool>
+    auto WaitForTimeout(Net::steady_timer& Timer)
+        -> Net::awaitable<bool>
     {
         co_await Timer.async_wait(Net::use_awaitable);
         co_return false;
     }
 
     /** @brief 在接收或固定 deadline 先完成时返回对应分支。 */
-    auto ReceiveOneBeforeDeadline(
-        Udp::socket& Socket,
-        Net::steady_timer& Timer,
-        std::vector<std::uint8_t>& Payload) -> Net::awaitable<bool>
+    auto ReceiveOneBeforeDeadline(Udp::socket& Socket, Net::steady_timer& Timer,
+                                  std::vector<std::uint8_t>& Payload)
+        -> Net::awaitable<bool>
     {
         using Net::experimental::awaitable_operators::operator||;
-        const auto Outcome = co_await (
-            ReceiveOne(Socket, Payload) || WaitForTimeout(Timer));
+        const auto Outcome = co_await (ReceiveOne(Socket, Payload) || WaitForTimeout(Timer));
         co_return Outcome.index() == 0U && std::get<0>(Outcome);
     }
 
     /** @brief 完整 packet 先进入真实 UDP egress，随后保留载体终态。 */
-    auto RunCompletePacketBeforeTerminal(
-        Net::io_context& IoContext,
-        CompletePacketTerminalScenario Scenario) -> Net::awaitable<void>
+    auto RunCompletePacketBeforeTerminal(Net::io_context& IoContext, CompletePacketTerminalScenario Scenario)
+        -> Net::awaitable<void>
     {
         const std::array<std::uint8_t, 4> ExpectedPayload{0x41, 0x00, 0xFE, 0x7F};
-        auto Carrier = std::make_shared<ScriptedCarrier>(
-            IoContext.get_executor(), MakeFrame(ExpectedPayload), Scenario.CarrierTerminal);
-        Udp::socket Sink(IoContext,
-            Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        auto Carrier = std::make_shared<ScriptedCarrier>(IoContext.get_executor(), MakeFrame(ExpectedPayload),
+                                                         Scenario.CarrierTerminal);
+        Udp::socket Sink(IoContext, Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         const auto SinkEndpoint = Sink.local_endpoint();
         Net::steady_timer ReceiveDeadline(IoContext);
         ReceiveDeadline.expires_after(std::chrono::milliseconds(250));
@@ -194,10 +208,10 @@ namespace
         std::size_t ResolveCalls = 0;
         std::string ResolvedHost;
         std::uint16_t ResolvedPort = 0;
-        Trojan::DatagramSession::Options Options;
+        Trojan::DgramSess::Options Options;
         Options.Services.IdleTimeout = std::chrono::milliseconds(100);
-        Options.Services.Resolve = [&ResolveCalls, &ResolvedHost, &ResolvedPort, SinkEndpoint](
-            Prism::Network::Target Target)
+        Options.Services.Resolve = [&ResolveCalls, &ResolvedHost, &ResolvedPort,
+                                    SinkEndpoint](Prism::Network::Target Target)
             -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
         {
             ++ResolveCalls;
@@ -208,7 +222,7 @@ namespace
         };
 
         auto Datagram = std::make_shared<Trojan::Dgram<>>(Carrier);
-        auto Created = Trojan::DatagramSession::Create(Datagram, std::move(Options));
+        auto Created = Trojan::DgramSess::Create(Datagram, std::move(Options));
         EXPECT_TRUE(Created.has_value());
         if (!Created)
         {
@@ -217,9 +231,8 @@ namespace
         auto Session = std::move(*Created);
         std::vector<std::uint8_t> ReceivedPayload;
         using Net::experimental::awaitable_operators::operator&&;
-        const auto [RunResult, Received] = co_await (
-            Session->Run() &&
-            ReceiveOneBeforeDeadline(Sink, ReceiveDeadline, ReceivedPayload));
+        const auto [RunResult, Received] =
+            co_await (Session->Run() && ReceiveOneBeforeDeadline(Sink, ReceiveDeadline, ReceivedPayload));
 
         EXPECT_EQ(RunResult.has_value(), !Scenario.SessionResult.Failed());
         if (Scenario.SessionResult.Failed() && !RunResult)
@@ -231,9 +244,8 @@ namespace
         EXPECT_EQ(ResolveCalls, 1U);
         EXPECT_EQ(ResolvedHost, "127.0.0.1");
         EXPECT_EQ(ResolvedPort, 53U);
-        EXPECT_TRUE(std::equal(
-            ReceivedPayload.begin(), ReceivedPayload.end(),
-            ExpectedPayload.begin(), ExpectedPayload.end()));
+        EXPECT_TRUE(std::equal(ReceivedPayload.begin(), ReceivedPayload.end(), ExpectedPayload.begin(),
+                               ExpectedPayload.end()));
         EXPECT_EQ(ReceivedPayload.size(), ExpectedPayload.size());
         EXPECT_EQ(Carrier->ReadCalls(), 5U);
 
@@ -248,18 +260,19 @@ namespace
     }
 
     /** @brief partial 载荷不交付 packet，且下一次读取保持原终态。 */
-    auto RunPartialPayloadTerminalIsSticky(
-        Net::io_context& IoContext,
-        Prism::Fault::Failure Terminal) -> Net::awaitable<void>
+    auto RunPartialPayloadTerminalIsSticky(Net::io_context& IoContext, Prism::Fault::Failure Terminal)
+        -> Net::awaitable<void>
     {
-        auto Carrier = std::make_shared<ScriptedCarrier>(
-            IoContext.get_executor(), MakePartialPayloadFrame(), Terminal);
+        auto Carrier =
+            std::make_shared<ScriptedCarrier>(IoContext.get_executor(), MakePartialPayloadFrame(), Terminal);
         auto Datagram = std::make_shared<Trojan::Dgram<>>(Carrier);
         Trojan::Address Source;
         std::vector<std::uint8_t> Payload;
-        const auto ExpectedFailure = Terminal.Code == Prism::Fault::Code::Eof
-            ? Prism::Fault::Failure{Prism::Fault::Code::BadMessage}
-            : Terminal;
+        auto ExpectedFailure = Terminal;
+        if (Terminal.Code == Prism::Fault::Code::Eof)
+        {
+            ExpectedFailure = Prism::Fault::Failure{Prism::Fault::Code::BadMessage};
+        }
 
         const auto First = co_await Datagram->AsyncReceiveFrom(Source, Payload);
         EXPECT_EQ(First.PayloadBytes, 0U);
@@ -287,14 +300,12 @@ namespace
     }
 
     /** @brief 使用完整 coroutine 调度推进一次测试操作。 */
-    auto RunCoroutine(Net::io_context& IoContext, Net::awaitable<void> Operation) -> void
+    auto RunCoroutine(Net::io_context& IoContext, Net::awaitable<void> Operation)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Operation),
-            [&Exception](std::exception_ptr Error)
-            {
-                Exception = std::move(Error);
-            });
+                      [&Exception](std::exception_ptr Error) { Exception = std::move(Error); });
         IoContext.run();
         if (Exception)
         {
@@ -306,37 +317,32 @@ namespace
 TEST(TrojanDatagramSessionTerminal, CompletePacketPrecedesEof)
 {
     Net::io_context IoContext;
-    RunCoroutine(IoContext, RunCompletePacketBeforeTerminal(IoContext, {
-        {Prism::Fault::Code::Eof}, {}}));
+    RunCoroutine(IoContext, RunCompletePacketBeforeTerminal(IoContext, {{Prism::Fault::Code::Eof}, {}}));
 }
 
 TEST(TrojanDatagramSessionTerminal, CompletePacketPrecedesNativeReset)
 {
     Net::io_context IoContext;
-    const auto Reset = Prism::Fault::FromNative(
-        std::make_error_code(std::errc::connection_reset));
+    const auto Reset = Prism::Fault::FromNative(std::make_error_code(std::errc::connection_reset));
     RunCoroutine(IoContext, RunCompletePacketBeforeTerminal(IoContext, {Reset, Reset}));
 }
 
 TEST(TrojanDatagramSessionTerminal, CompletePacketPrecedesCanceledTerminal)
 {
     Net::io_context IoContext;
-    const Prism::Fault::Failure Canceled{
-        Prism::Fault::Code::Canceled,
-        std::make_error_code(std::errc::operation_canceled)};
+    const Prism::Fault::Failure Canceled{Prism::Fault::Code::Canceled,
+                                         std::make_error_code(std::errc::operation_canceled)};
     RunCoroutine(IoContext, RunCompletePacketBeforeTerminal(IoContext, {Canceled, Canceled}));
 }
 
 TEST(TrojanDatagramSessionTerminal, PartialPayloadEofIsSticky)
 {
     Net::io_context IoContext;
-    RunCoroutine(IoContext, RunPartialPayloadTerminalIsSticky(
-        IoContext, {Prism::Fault::Code::Eof}));
+    RunCoroutine(IoContext, RunPartialPayloadTerminalIsSticky(IoContext, {Prism::Fault::Code::Eof}));
 }
 
 TEST(TrojanDatagramSessionTerminal, PartialPayloadNativeResetIsSticky)
 {
     Net::io_context IoContext;
-    RunCoroutine(IoContext, RunPartialPayloadTerminalIsSticky(
-        IoContext, ResetFailure()));
+    RunCoroutine(IoContext, RunPartialPayloadTerminalIsSticky(IoContext, ResetFailure()));
 }

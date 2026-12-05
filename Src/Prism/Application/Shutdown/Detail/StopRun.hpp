@@ -1,0 +1,375 @@
+/**
+ * @file StopRun.hpp
+ * @brief 应用停机、回滚和最终资源释放。
+ */
+#pragma once
+
+#include <Prism/Application/Startup/Detail/AppState.hpp>
+#include <Prism/Application/Shutdown/Detail/BoundOp.hpp>
+#include <Prism/Application/Shutdown/Detail/Coord.hpp>
+#include <Prism/Application/Shutdown/Detail/DrainStage.hpp>
+#include <Prism/Application/Shutdown/Detail/AdminDrain.hpp>
+#include <Prism/Application/Shutdown/Detail/GenRetire.hpp>
+#include <Prism/Application/Shutdown/Detail/Failure.hpp>
+#include <Prism/Application/Shutdown/Detail/Types.hpp>
+#include <Prism/Application/Startup/Detail/Errors.hpp>
+#include <Prism/Application/Startup/Detail/WorkFail.hpp>
+#include <Prism/Application/Storage/Detail/Lifecycle.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Runtime/WorkGroup.hpp>
+
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <boost/asio/use_awaitable.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
+#include <system_error>
+#include <utility>
+
+namespace Prism::Application::Shutdown
+{
+    namespace Net = boost::asio;
+
+    /**
+     * @brief 在 root Asio 运行循环退出后 join worker 和管理 controller 并关闭 Diagnose backend。
+     * @param State 已完成异步停机的应用状态。
+     * @details 只能由应用控制线程调用。
+     */
+    inline auto FinalizeRuntimeResources(const std::shared_ptr<App::AppState>& State) noexcept
+        -> void
+    {
+        if (State->ResourcesFinalized.load(std::memory_order_acquire)) return;
+        const auto OperationsDrained = State->OperationsShutdown.load(std::memory_order_acquire) ==
+            ShutdownStage::Completed;
+        if (State->ManagementController && OperationsDrained)
+        {
+            const auto ManagementJoined = Detail::JoinManagementController(State);
+            if (!ManagementJoined)
+            {
+                MarkShutdownDrainFailed(State, ManagementJoined.error());
+                State->FinalizeFailedShutdown();
+                return;
+            }
+        }
+        const auto WorkerDrainMissing = State->Process && State->WorkersStarted &&
+            !State->WorkerShutdownSucceeded.load(std::memory_order_acquire);
+        const auto OperationsDrainMissing = State->ManagementController && !OperationsDrained;
+        const auto DataPlaneDrained = State->DataPlaneShutdown.load(std::memory_order_acquire) ==
+            ShutdownStage::Completed;
+        if (!DataPlaneDrained || WorkerDrainMissing || OperationsDrainMissing ||
+            State->ClosingResources->IsSealed() ||
+            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+        {
+            MarkShutdownDrainFailed(State);
+            State->FinalizeFailedShutdown();
+            return;
+        }
+        State->ManagementController.reset();
+        if (State->Process)
+        {
+            State->StopWorkers();
+        }
+        if (State->Diagnose)
+        {
+            State->Diagnose->BeginShutdown();
+        }
+        State->Services.reset();
+        State->Traffic.reset();
+        State->DnsResolver.reset();
+        State->Generation.reset();
+        State->Accounts = {};
+        try
+        {
+            StorageLifecycle::Join(State);
+        }
+        catch (const std::exception &)
+        {
+            MarkShutdownDrainFailed(State,
+                ShutdownOperation::FailureFromException(std::current_exception()));
+            State->FinalizeFailedShutdown();
+            return;
+        }
+        State->StorageOwner.reset();
+        if (State->Diagnose)
+        {
+            const auto Receipt = State->Diagnose->FinalizeShutdown();
+            if (Receipt.Status == Prism::Diagnose::SubmissionStatus::Failed)
+            {
+                State->ObservationFailures.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        State->Diagnose.reset();
+        State->WorkerContexts.clear();
+        State->RootContext = Prism::Diagnose::LogContext::Empty();
+        State->ClosingResources->Collect();
+        if (State->ClosingResources->IsSealed() ||
+            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+        {
+            MarkShutdownDrainFailed(State);
+            State->FinalizeFailedShutdown();
+            return;
+        }
+        State->Process.reset();
+        State->ClosingResources->Collect();
+        if (State->ClosingResources->IsSealed() ||
+            State->ClosingResources->HasPendingExcept(State->FailedOwner.get()))
+        {
+            MarkShutdownDrainFailed(State);
+            State->FinalizeFailedShutdown();
+            return;
+        }
+        State->ResourcesFinalized.store(true, std::memory_order_release);
+        if (State->FailedOwnerRetained.load(std::memory_order_acquire))
+        {
+            State->FinalizeFailedShutdown();
+            State->ClosingResources->Collect();
+        }
+    }
+
+    /**
+     * @brief 在原关闭期限内重试未完成的数据面；历史失败与物理回执分开保存。
+     * @param State 借用至等待结束的运行时；不能为空。
+     * @param Deadline 原始关闭流程的绝对期限。
+     * @param Last 最近一次数据面排空结果。
+     * @return 等待期限内最后一次重试结束，返回物理数据面结果。
+     */
+    [[nodiscard]] inline auto RetryDataPlaneWithinDeadline(
+        const std::shared_ptr<App::AppState>& State, const ShutdownDeadline Deadline,
+        ShutdownOutcome Last)
+        -> Net::awaitable<ShutdownOutcome>
+    {
+        auto Executor = co_await Net::this_coro::executor;
+        Net::steady_timer RetryTimer(Executor);
+        while (State->DataPlaneShutdown.load(std::memory_order_acquire) != ShutdownStage::Completed)
+        {
+            if (State->WorkerFatal.load(std::memory_order_acquire) ||
+                State->ControlContext->Fatal->HasFailure() || State->ClosingResources->IsSealed()) break;
+            const auto Now = std::chrono::steady_clock::now();
+            if (Now >= Deadline) break;
+            RetryTimer.expires_at((std::min)(Deadline, Now + std::chrono::milliseconds{10}));
+            boost::system::error_code Error;
+            co_await RetryTimer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+            {
+                const auto Cause = MarkShutdownDrainFailed(
+                    State, Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                co_return std::unexpected(Cause);
+            }
+            if (std::chrono::steady_clock::now() >= Deadline) break;
+            Last = co_await DrainApplicationDataPlane(State, Deadline);
+        }
+        co_return Last;
+    }
+
+    /**
+     * @brief 从 worker 或控制执行域的致命状态提取关闭首因。
+     * @param State 调用期间借用的运行时；为空时不返回故障。
+     * @return 发现致命状态时返回故障，否则返回空值。
+     */
+    [[nodiscard]] inline auto FindShutdownFatalCause(
+        const std::shared_ptr<App::AppState>& State) noexcept
+        -> std::optional<Prism::Fault::Failure>
+    {
+        if (!State || (!State->WorkerFatal.load(std::memory_order_acquire) &&
+            !State->ControlContext->Fatal->HasFailure())) return {};
+        if (State->ShutdownFailure) return State->ShutdownFailure;
+        auto ExceptionValue = State->ControlContext->Fatal->Error();
+        if (!ExceptionValue && State->WorkerFatal.load(std::memory_order_acquire))
+            ExceptionValue = Startup::Detail::FindWorkerFailure(State);
+        if (ExceptionValue) return ShutdownOperation::FailureFromException(ExceptionValue);
+        return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+    }
+
+    /**
+     * @brief 排空应用数据面及管理服务。
+     * @param State 按值保活的运行时；为空时返回阻断故障。
+     * @return 等待排空和必要重试结束；成功无值，失败返回记录的首因。
+     */
+    [[nodiscard]] inline auto ShutdownRuntime(
+        std::shared_ptr<App::AppState> State)
+        -> Net::awaitable<ShutdownOutcome>
+    {
+        if (!State)
+        {
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
+        std::optional<Prism::Fault::Failure> FatalCause;
+        if (const auto Cause = FindShutdownFatalCause(State))
+        {
+            FatalCause = MarkShutdownDrainFailed(State, *Cause);
+        }
+        const ShutdownDeadline Deadline =
+            std::chrono::steady_clock::now() + State->ShutdownTimeout;
+        auto DataPlane = co_await DrainApplicationDataPlane(State, Deadline);
+        const auto Operations = co_await DrainOperationsServer(State, Deadline);
+        if (!DataPlane)
+        {
+            DataPlane = co_await RetryDataPlaneWithinDeadline(State, Deadline, std::move(DataPlane));
+        }
+        if (FatalCause)
+        {
+            co_return std::unexpected(*FatalCause);
+        }
+        if (!DataPlane)
+        {
+            co_return std::unexpected(State->ShutdownFailure.value_or(DataPlane.error()));
+        }
+        if (!Operations)
+        {
+            co_return std::unexpected(State->ShutdownFailure.value_or(Operations.error()));
+        }
+        co_return ShutdownOutcome{};
+    }
+
+    /**
+     * @brief 执行应用停机并尝试发布唯一终态。
+     * @param State 按值保活的非空运行时。
+     * @return 等待停机与终态发布尝试结束；发布失败记录在运行时。
+     */
+    [[nodiscard]] inline auto RunShutdownAndPublish(
+        std::shared_ptr<App::AppState> State)
+        -> Net::awaitable<void>
+    {
+        auto Outcome = ShutdownOutcome{};
+        try
+        {
+            Outcome = co_await ShutdownRuntime(State);
+        }
+        catch (...)
+        {
+            const auto ExceptionValue = std::current_exception();
+            const auto Cause = ShutdownOperation::FailureFromException(ExceptionValue);
+            Outcome = std::unexpected(State->RecordShutdownFailure(Cause));
+            State->ControlContext->Fatal->Publish(ExceptionValue);
+        }
+        const auto Published = co_await PublishShutdownResult(State, std::move(Outcome));
+        if (!Published)
+        {
+            (void)State->RecordShutdownFailure(Published.error());
+        }
+        co_return;
+    }
+
+    /**
+     * @brief 启动已取得关闭责任的唯一 driver。
+     * @param State 非空运行时；完成回调按值保活该状态。
+     */
+    inline auto StartShutdownDriver(const std::shared_ptr<App::AppState>& State)
+        -> void
+    {
+        Net::co_spawn(State->ShutdownCoordinator, RunShutdownAndPublish(State),
+            Net::bind_executor(State->ShutdownCoordinator,
+                [State](std::exception_ptr Error) noexcept { OnShutdownDriverComplete(State, Error); }));
+    }
+
+    /**
+     * @brief 驱动启动失败后的停机并尝试释放运行时资源。
+     * @param State 调用期间借用的运行时；为空时不操作。
+     */
+    inline auto RunStartupRollback(
+        const std::shared_ptr<App::AppState> &State) noexcept
+        -> void
+    {
+        if (!State)
+        {
+            return;
+        }
+        try
+        {
+            if (State->Io.stopped() && State->StopCompleted.load(std::memory_order_acquire))
+            {
+                FinalizeRuntimeResources(State);
+                return;
+            }
+            State->Io.restart();
+            // 未发布的 worker 仍拥有构造期任务；封止准入后驱动原 executor 才能真实 Drain。
+            if (State->Process && !State->WorkersStarted)
+            {
+                const auto Count = State->Process->Workers().Size();
+                for (std::size_t Index = 0; Index < Count; ++Index)
+                {
+                    auto *Worker = State->Process->Workers().Find(
+                        Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)});
+                    if (Worker)
+                    {
+                        Worker->CloseAdmission();
+                    }
+                }
+                State->StartWorkers(Count);
+            }
+            if (TryClaimShutdown(State))
+            {
+                StartShutdownDriver(State);
+            }
+            while (!State->Io.stopped())
+            {
+                if (State->Io.run_one() == 0U)
+                {
+                    break;
+                }
+            }
+            if (!State->StopCompleted.load(std::memory_order_acquire))
+            {
+                auto Cause = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+                if (const auto ExceptionValue = State->ControlContext->Fatal->Error())
+                {
+                    Cause = ShutdownOperation::FailureFromException(ExceptionValue);
+                }
+                (void)State->RecordShutdownFailure(Cause);
+                State->StopCompleted.store(true, std::memory_order_release);
+            }
+            FinalizeRuntimeResources(State);
+        }
+        catch (...)
+        {
+            const auto ExceptionValue = std::current_exception();
+            (void)State->RecordShutdownFailure(
+                ShutdownOperation::FailureFromException(ExceptionValue));
+            State->StopCompleted.store(true, std::memory_order_release);
+            State->ControlContext->Fatal->Publish(ExceptionValue);
+            State->Io.stop();
+            FinalizeRuntimeResources(State);
+        }
+    }
+
+    /**
+     * @brief 尝试取得关闭责任并启动停机 driver。
+     * @param State 调用期间借用的运行时；为空或关闭责任已取得时不操作。
+     */
+    inline auto ScheduleShutdown(
+        const std::shared_ptr<App::AppState> &State) noexcept
+        -> void
+    {
+        if (!State)
+        {
+            return;
+        }
+        try
+        {
+            if (!TryClaimShutdown(State))
+            {
+                return;
+            }
+            StartShutdownDriver(State);
+        }
+        catch (...)
+        {
+            const auto ExceptionValue = std::current_exception();
+            (void)State->RecordShutdownFailure(
+                ShutdownOperation::FailureFromException(ExceptionValue));
+            State->StopCompleted.store(true, std::memory_order_release);
+            State->ControlContext->Fatal->Publish(ExceptionValue);
+        }
+    }
+} // namespace Prism::Application::Shutdown

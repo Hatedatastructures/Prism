@@ -11,7 +11,7 @@
 ```text
 执行 Docs/Plan/Goal.md，使用 Prism Goal Pack v3.0 的协作规则。以下文档路径均相对仓库根。你是主会话负责人，负责目标、派发、检查、整合与最终签收；让分析、复现、实现、验证和反证审查按实际问题协作，不把多人合作变成重复写报告。
 
-先读取短 Goal、Docs/Plan/AgentExecution.md 的必读部分及现有 TaskWorkspace/TransportAllProtocols/State.md，核对本地源码差异、有效项目规则、工具能力、构建配置、基线产物和已有证据。状态不存在时才用 Docs/Plan/Templates/State.template.md 初始化到 TaskWorkspace/TransportAllProtocols/State.md；不得覆盖已有真实状态。详细验证和模板按当前任务读取，不每轮重新通读全部文档。
+先读取短 Goal、Docs/Plan/Dispatch.md 的必读部分及现有 TaskWorkspace/TransportAllProtocols/State.md，核对本地源码差异、有效项目规则、工具能力、构建配置、基线产物和已有证据。状态不存在时才用 Docs/Plan/Templates/State.md 初始化到 TaskWorkspace/TransportAllProtocols/State.md；不得覆盖已有真实状态。详细验证和模板按当前任务读取，不每轮重新通读全部文档。
 
 每次启动、恢复或更新 State 前，检查阶段轮转条件：如果当前阶段结束，或 State.md 超过 200 行 / 64 KiB，主会话必须先按 P10 自行轮转，将 State 归档到 TaskWorkspace/TransportAllProtocols/Phases/YYYYMMDD-<slug>.md，修正归档链接，再用当前身份、当前事实和当前任务重写精简 State.md。轮转完成后继续任务，不等待确认，不删除归档。
 
@@ -141,7 +141,7 @@ Bug 复现先确认触发条件、可达路径和预期契约，尽量保留失�
 
 | 示例任务 | 可涉及的模块 | 要交付的决定依据 |
 |---|---|---|
-| 核验小块 I/O 固定成本是否解释差距 | relay、Transmission、activity、executor、timer、统计 | 每次操作频次与成本、替代解释、最小消融及端到端确认方法 |
+| 核验小块 I/O 固定成本是否解释差距 | relay、IoCarrier、activity、executor、timer、统计 | 每次操作频次与成本、替代解释、最小消融及端到端确认方法 |
 | 判别高峰后内存来自保留还是未释放 | BytePool、worker resources、连接、队列、drain | 活跃量与保留量分离、重复峰值恢复趋势、关闭链及可证伪结论 |
 | 判断 worker 扩展平台期来自哪里 | listener、mailbox、调度、TLS/QUIC、网络、负载端 | 资源上限、每线程工作与等待、饱和点、真实可改善部分 |
 | 检查取消与半关闭变更 | 协议 owner、relay、transport、I/O completion | 触发时序、契约、最小复现和变更后的反例覆盖 |

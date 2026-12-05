@@ -1,15 +1,10 @@
 /**
  * @file H2CodecTest.cpp
- * @brief HTTP/2 自包含实现测试（T2-6）
- * @details 覆盖：
- *          - 帧头编解码（长度/类型/标志/流 ID 边界）
- *          - 帧载荷编解码（SETTINGS/WINDOW_UPDATE/RST/GOAWAY）
- *          - HPACK 静态表索引/字面量编解码
- *          - 会话状态机（Feed/Collect 往返、流生命周期、坏帧拒绝）
+ * @brief HTTP/2 帧、HPACK 编解码和会话数据预留测试。
  */
 
 #include <Prism/Protocols/Http2/Detail/Codec.hpp>
-#include <Prism/Protocols/Http2/Detail/StaticTable.hpp>
+#include <Prism/Protocols/Http2/Detail/HpackTable.hpp>
 #include <Prism/Protocols/Http2/Detail/Frame.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
 
@@ -31,6 +26,11 @@ namespace
     using Prism::Http2::Header;
     using Prism::Http2::HeaderList;
 
+    /**
+     * @brief 创建服务端会话，送入客户端前言并检查解析结果。
+     * @param IoContext 提供会话执行器的事件循环。
+     * @return 已送入前言的服务端共享会话。
+     */
     [[nodiscard]] auto MakePrefacedServer(Net::io_context &IoContext)
         -> std::shared_ptr<H2::Session>
     {
@@ -56,21 +56,21 @@ namespace
         auto Frame = H2::Detail::BuildFrame({FrameType::Data, H2::Detail::FlagEndStream, 5, Payload});
         ASSERT_EQ(Frame.size(), H2::Detail::FrameHeaderSize + 100);
 
-        const auto h = H2::Detail::ParseFrameHeader(Frame);
-        ASSERT_TRUE(h.has_value());
-        EXPECT_EQ(h->Length, 100u);
-        EXPECT_EQ(h->Type, FrameType::Data);
-        EXPECT_EQ(h->Flags, H2::Detail::FlagEndStream);
-        EXPECT_EQ(h->StreamId, 5u);
+        const auto Header = H2::Detail::ParseFrameHeader(Frame);
+        ASSERT_TRUE(Header.has_value());
+        EXPECT_EQ(Header->Length, 100u);
+        EXPECT_EQ(Header->Type, FrameType::Data);
+        EXPECT_EQ(Header->Flags, H2::Detail::FlagEndStream);
+        EXPECT_EQ(Header->StreamId, 5u);
     }
 
     TEST(H2Frame, StreamIdBoundary)
     {
         // 31 位上限 0x7FFFFFFF
         auto Frame = H2::Detail::BuildFrame({FrameType::Data, 0, 0x7FFFFFFF, {}});
-        const auto h = H2::Detail::ParseFrameHeader(Frame);
-        ASSERT_TRUE(h.has_value());
-        EXPECT_EQ(h->StreamId, 0x7FFFFFFFu);
+        const auto Header = H2::Detail::ParseFrameHeader(Frame);
+        ASSERT_TRUE(Header.has_value());
+        EXPECT_EQ(Header->StreamId, 0x7FFFFFFFu);
     }
 
     TEST(H2Frame, TruncatedHeader)
@@ -130,13 +130,13 @@ namespace
         H2::Detail::HpackEncoder Encoder;
         H2::Detail::HpackDecoder Decoder;
 
-        HeaderList headers = {
+        HeaderList Headers = {
             {":method", "GET"},   // 静态表索引 2
             {":path", "/"},       // 静态表索引 4
             {":authority", "example.com"}, // 名引用 1 + 值字面量
             {"custom-Header", "custom-value"}, // 新名字面量
         };
-        auto Block = Encoder.Encode(headers);
+        auto Block = Encoder.Encode(Headers);
         auto Decoded = Decoder.Decode(Block);
         ASSERT_TRUE(Decoded.has_value());
         ASSERT_EQ(Decoded->size(), 4u);
@@ -166,7 +166,9 @@ namespace
         constexpr auto FirstFramePayload = H2::Detail::DefaultFramePayload;
         std::vector<std::byte> Data(FirstFramePayload + 1U);
         for (std::size_t Index = 0; Index < Data.size(); ++Index)
+        {
             Data[Index] = static_cast<std::byte>(Index & 0xFFU);
+        }
 
         EXPECT_EQ(Client->SubmitData(StreamId, Data, true), H2::SubmitDataStatus::Accepted);
         EXPECT_EQ(Client->WritableBytes(StreamId), 0U);
@@ -209,22 +211,22 @@ namespace
     {
         std::vector<std::byte> Output;
         H2::Detail::EncodeInt({10, 7, 0x80}, Output);
-        std::size_t off = 0;
-        const auto Decoded10 = H2::Detail::DecodeInt(Output, 7, off);
+        std::size_t Offset = 0;
+        const auto Decoded10 = H2::Detail::DecodeInt(Output, 7, Offset);
         ASSERT_TRUE(Decoded10.has_value());
         EXPECT_EQ(*Decoded10, 10u);
 
         Output.clear();
         H2::Detail::EncodeInt({200, 7, 0x80}, Output); // 需多字节
-        off = 0;
-        const auto Decoded200 = H2::Detail::DecodeInt(Output, 7, off);
+        Offset = 0;
+        const auto Decoded200 = H2::Detail::DecodeInt(Output, 7, Offset);
         ASSERT_TRUE(Decoded200.has_value());
         EXPECT_EQ(*Decoded200, 200u);
 
         Output.clear();
         H2::Detail::EncodeInt({16384, 6, 0x40}, Output);
-        off = 0;
-        const auto Decoded16384 = H2::Detail::DecodeInt(Output, 6, off);
+        Offset = 0;
+        const auto Decoded16384 = H2::Detail::DecodeInt(Output, 6, Offset);
         ASSERT_TRUE(Decoded16384.has_value());
         EXPECT_EQ(*Decoded16384, 16384u);
     }

@@ -19,7 +19,7 @@ namespace Prism::HttpCompression
     namespace
     {
 
-        /// HPACK huffman 编码表（RFC 7541 附录 B）
+        /** @brief RFC 7541 附录 B 的 Huffman 编码表。 */
         constexpr std::array<std::uint32_t, 256> HuffmanCodes = {
             0x1ff8,    0x7fffd8,  0xfffffe2, 0xfffffe3, 0xfffffe4, 0xfffffe5, 0xfffffe6, 0xfffffe7,
             0xfffffe8, 0xffffea,  0x3ffffffc, 0xfffffe9, 0xfffffea, 0x3ffffffd, 0xfffffeb, 0xfffffec,
@@ -54,7 +54,7 @@ namespace Prism::HttpCompression
             0x3ffffeb, 0x7ffffe6, 0x3ffffec,  0x3ffffed, 0x7ffffe7,  0x7ffffe8,  0x7ffffe9,  0x7ffffea,
             0x7ffffeb, 0xffffffe, 0x7ffffec,  0x7ffffed, 0x7ffffee,  0x7ffffef,  0x7fffff0,  0x3ffffee};
 
-        /// HPACK huffman 码长表（RFC 7541 附录 B）
+        /** @brief RFC 7541 附录 B 的 Huffman 码长表。 */
         constexpr std::array<std::uint8_t, 256> HuffmanLens = {
             13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28,
             28, 28, 28, 28, 28, 28, 28, 28, 6,  10, 10, 12, 13, 6,  8,  11, 10, 10, 8,  11, 8,  6,  6,  6,
@@ -66,14 +66,17 @@ namespace Prism::HttpCompression
             23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23,
             26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25, 19, 21, 26, 27, 27, 26, 27, 24,
             21, 21, 26, 26, 28, 27, 27, 27, 20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23,
-             26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26};
+            26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26};
 
-        /// HPACK huffman 快速查表：len ≤ 8 的符号按 (len, Code) 直接命中，O(1) 解码
-        /// 构建方式：对每个符号（len ≤ 8），在对应 len 表中 Code 位置写入符号索引
-        constexpr auto BuildHuffmanLookup() -> std::array<std::array<std::int16_t, 256>, 9>
+        /**
+         * @brief 构造最多八位码字的符号查找表。
+         * @return 按码长和码字索引的表，未使用的位置为 -1。
+         */
+        constexpr auto BuildHuffmanLookup()
+            -> std::array<std::array<std::int16_t, 256>, 9>
         {
             std::array<std::array<std::int16_t, 256>, 9> Lookup{};
-            for (auto &Row : Lookup)
+            for (auto& Row : Lookup)
             {
                 Row.fill(-1);
             }
@@ -88,12 +91,16 @@ namespace Prism::HttpCompression
             }
             return Lookup;
         }
+        /** @brief 最多八位码字的符号查找表。 */
         constexpr auto HuffmanLookup = BuildHuffmanLookup();
 
-        /// 快速 huffman 符号解码：len ≤ 8 查表，否则线性扫描
-        [[nodiscard]] auto HuffmanFindSym(
-            const std::uint32_t Code,
-            const std::uint16_t Len)
+        /**
+         * @brief 按码字和码长查找 Huffman 符号。
+         * @param Code 待查找的码字。
+         * @param Len 码字长度，以位计。
+         * @return 匹配的符号编号；没有匹配时返回 -1。
+         */
+        [[nodiscard]] auto HuffmanFindSym(const std::uint32_t Code, const std::uint16_t Len)
             -> std::int16_t
         {
             if (Len <= 8)
@@ -112,18 +119,12 @@ namespace Prism::HttpCompression
 
     } // namespace
 
-    /**
-     * @brief huffman 解码：位累积式查表（RFC 7541 附录 B，MSB 优先）
-     * @param Input 编码后的字节序列
-     * @param Output 解码结果（成功时追加，失败时回滚本次追加）
-     * @return 是否解码成功
-     */
-    [[nodiscard]] auto HuffmanDecode(
-        std::span<const std::uint8_t> Input,
-        std::vector<std::uint8_t> &Output) -> bool
+    [[nodiscard]] auto HuffmanDecode(std::span<const std::uint8_t> Input, std::vector<std::uint8_t>& Output)
+        -> bool
     {
         const auto InitialSize = Output.size();
-        const auto Fail = [&]() -> bool
+        const auto Fail = [&]()
+            -> bool
         {
             Output.resize(InitialSize);
             return false;
@@ -186,20 +187,12 @@ namespace Prism::HttpCompression
         return true;
     }
 
-    /**
-     * @brief huffman 解码到定长缓冲（热路径零分配版本）
-     * @param Input 编码字节
-     * @param Output 栈缓冲
-     * @param OutN 输出字节数
-     * @return 是否解码成功
-     * @note 与 HuffmanDecode 逻辑一致，但写入固定 span 避免堆分配
-     */
-    [[nodiscard]] auto HuffmanDecodeTo(
-        std::span<const std::uint8_t> Input,
-        const std::span<std::uint8_t> Output,
-        std::size_t &OutN) -> bool
+    [[nodiscard]] auto HuffmanDecodeTo(std::span<const std::uint8_t> Input,
+        const std::span<std::uint8_t> Output, std::size_t& OutN)
+        -> bool
     {
-        const auto Fail = [&]() -> bool
+        const auto Fail = [&]()
+            -> bool
         {
             OutN = 0;
             return false;
@@ -265,17 +258,7 @@ namespace Prism::HttpCompression
         return true;
     }
 
-    /**
-     * @brief huffman 编码到定长缓冲（MSB 优先，RFC 7541 附录 B）
-     * @param Input 待编码的字符串
-     * @param Output 输出缓冲
-     * @return 编码字节数；缓冲不足返回 0
-     * @note 最坏膨胀 30 bit/符号，调用方预留 Input.size()*4
-     *       字节即可保证不失败（热路径栈缓冲零分配）。
-     */
-    [[nodiscard]] auto HuffmanEncodeTo(
-        std::string_view Input,
-        std::span<std::uint8_t> Output)
+    [[nodiscard]] auto HuffmanEncodeTo(std::string_view Input, std::span<std::uint8_t> Output)
         -> std::size_t
     {
         std::size_t TotalBits = 0;
@@ -307,7 +290,7 @@ namespace Prism::HttpCompression
             const auto Length = HuffmanLens[Symbol];
             Acc = (Acc << Length) | HuffmanCodes[Symbol];
             AccBits += Length;
-            // 防止 64 位溢出：累积超 32 位即冲刷整字节
+            // 每次累积后写出完整字节，只保留不足一字节的尾部。
             while (AccBits >= 8)
             {
                 if (EncodedCount >= Output.size())
@@ -318,7 +301,7 @@ namespace Prism::HttpCompression
                 AccBits -= 8;
             }
         }
-        // 尾部不足 8 位：高位补 1 填充（RFC 7541 5.2 EOS 前缀）
+        // 尾部不足 8 位时在低位补 1，形成 EOS 前缀。
         if (AccBits > 0)
         {
             if (EncodedCount >= Output.size())
@@ -331,15 +314,8 @@ namespace Prism::HttpCompression
         return EncodedCount;
     }
 
-    /**
-     * @brief huffman 编码：按符号输出码字（MSB 优先，RFC 7541 附录 B）
-     * @param Input 待编码的字符串
-     * @param Output 编码结果（追加写入）
-     * @return 是否编码成功
-     */
-    [[nodiscard]] auto HuffmanEncode(
-        std::string_view Input,
-        std::vector<std::uint8_t> &Output) -> bool
+    [[nodiscard]] auto HuffmanEncode(std::string_view Input, std::vector<std::uint8_t>& Output)
+        -> bool
     {
         std::uint64_t Acc = 0;
         std::uint32_t AccBits = 0;
@@ -349,14 +325,14 @@ namespace Prism::HttpCompression
             const auto Length = HuffmanLens[Symbol];
             Acc = (Acc << Length) | HuffmanCodes[Symbol];
             AccBits += Length;
-            // 防止 64 位溢出：累积超 32 位即冲刷整字节
+            // 每次累积后写出完整字节，只保留不足一字节的尾部。
             while (AccBits >= 8)
             {
                 Output.push_back(static_cast<std::uint8_t>(Acc >> (AccBits - 8)));
                 AccBits -= 8;
             }
         }
-        // 尾部不足 8 位：高位补 1 填充（RFC 7541 5.2 EOS 前缀）
+        // 尾部不足 8 位时在低位补 1，形成 EOS 前缀。
         if (AccBits > 0)
         {
             const auto OverBits = AccBits;

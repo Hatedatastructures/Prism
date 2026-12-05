@@ -16,7 +16,8 @@ namespace Prism::Foundation
         Release();
     }
 
-    auto GenerationUseLease::operator=(GenerationUseLease&& Other) noexcept -> GenerationUseLease&
+    auto GenerationUseLease::operator=(GenerationUseLease&& Other) noexcept
+        -> GenerationUseLease&
     {
         if (this != &Other)
         {
@@ -26,7 +27,8 @@ namespace Prism::Foundation
         return *this;
     }
 
-    auto GenerationUseLease::Release() noexcept -> void
+    auto GenerationUseLease::Release() noexcept
+        -> void
     {
         if (Owner_)
         {
@@ -46,8 +48,8 @@ namespace Prism::Foundation
         auto State = State_.load(std::memory_order_acquire);
         while ((State & AdmissionClosed) == 0U && (State & UseCountMask) != UseCountMask)
         {
-            if (State_.compare_exchange_weak(
-                State, State + 1U, std::memory_order_acq_rel, std::memory_order_acquire))
+            if (State_.compare_exchange_weak(State, State + 1U, std::memory_order_acq_rel,
+                                             std::memory_order_acquire))
             {
                 return GenerationUseLease{std::move(Owner)};
             }
@@ -55,7 +57,8 @@ namespace Prism::Foundation
         return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
     }
 
-    auto GenerationUseState::CloseAdmissionIfUnused() noexcept -> bool
+    auto GenerationUseState::CloseAdmissionIfUnused() noexcept
+        -> bool
     {
         auto State = State_.load(std::memory_order_acquire);
         while ((State & AdmissionClosed) == 0U)
@@ -64,8 +67,8 @@ namespace Prism::Foundation
             {
                 return false;
             }
-            if (State_.compare_exchange_weak(
-                State, State | AdmissionClosed, std::memory_order_acq_rel, std::memory_order_acquire))
+            if (State_.compare_exchange_weak(State, State | AdmissionClosed, std::memory_order_acq_rel,
+                                             std::memory_order_acquire))
             {
                 return true;
             }
@@ -73,7 +76,8 @@ namespace Prism::Foundation
         return (State & UseCountMask) == 0U;
     }
 
-    auto GenerationUseState::Release() noexcept -> void
+    auto GenerationUseState::Release() noexcept
+        -> void
     {
         State_.fetch_sub(1U, std::memory_order_acq_rel);
     }

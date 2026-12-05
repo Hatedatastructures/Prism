@@ -8,8 +8,13 @@
 
 namespace Prism::Hysteria2
 {
-    /** @brief 仅识别协议数据报载体表示对端关闭的原生终态。 */
-    [[nodiscard]] inline auto IsDatagramPeerClose(const Prism::Fault::Failure Failure) noexcept -> bool
+    /**
+     * @brief 识别数据报载体表示对端关闭的终态。
+     * @param Failure 待检查的失败信息。
+     * @return 分类为 IoError 且原生错误为 BrokenPipe 时返回 true，否则返回 false。
+     */
+    [[nodiscard]] inline auto IsDatagramPeerClose(const Prism::Fault::Failure Failure) noexcept
+        -> bool
     {
         return Failure.Code == Prism::Fault::Code::IoError &&
             Failure.Native == static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe));

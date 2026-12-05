@@ -17,38 +17,58 @@ namespace Prism::Network::Dns::Detail
     /** @brief 拥有解压后的 DNS 名称；空名称表示根，借用只持续至值销毁或修改。 */
     struct DecodedName final
     {
+        /** @brief 展开后名称的小写字符存储。 */
         std::array<char, 253> Bytes{};
+        /** @brief 已写入的名称字节数；零表示根名称。 */
         std::size_t Size{0};
 
-        [[nodiscard]] auto View() const & noexcept -> std::string_view
+        /**
+         * @brief 借用已解码的名称字符。
+         * @return 指向本对象的视图；对象修改或销毁后不得继续使用。
+         */
+        [[nodiscard]] auto View() const& noexcept
+            -> std::string_view
         {
             return {Bytes.data(), Size};
         }
 
-        auto View() const && -> std::string_view = delete;
+        /**
+         * @brief 禁止从临时名称获取借用视图。
+         * @return 此操作已禁用。
+         */
+        auto View() const&&
+            -> std::string_view = delete;
     };
 
     /** @brief 同步读取状态；所有偏移都属于借用的同一完整 DNS 报文。 */
     struct NameCursor final
     {
+        /** @brief 借用的完整 DNS 报文；游标使用期间须保持有效且不变。 */
         std::span<const std::uint8_t> Data;
+        /** @brief 下次读取在完整报文中的字节偏移。 */
         std::size_t Offset{0};
     };
 
     /** @brief 压缩指针的有界跳转预算；向前和自引用指针直接拒绝。 */
     inline constexpr std::size_t MaxNameJumps = 128;
 
-    /** @brief 追加一个标签，保留根名称并限制标签和完整展开名称的大小。 */
-    [[nodiscard]] inline auto AppendLabel(DecodedName &Name,
-                                           const std::span<const std::uint8_t> Label) noexcept -> bool
+    /**
+     * @brief 将一个标签追加到已解码名称，字母转换为小写。
+     * @param Name 接收标签的名称，调用方须保证 Size 不超过存储容量。
+     * @param Label 调用期间借用的标签字节。
+     * @return 标签非空、长度合法且字符均可接受时为 true，否则为 false。
+     * @note 字符非法时可能已追加分隔符和部分标签；调用方须丢弃该部分结果。
+     */
+    [[nodiscard]] inline auto AppendLabel(DecodedName& Name,
+                                          const std::span<const std::uint8_t> Label) noexcept
+        -> bool
     {
         std::size_t Separator = 0;
         if (Name.Size != 0)
         {
             Separator = 1;
         }
-        if (Label.empty() || Label.size() > 63 ||
-            Label.size() + Separator > Name.Bytes.size() - Name.Size)
+        if (Label.empty() || Label.size() > 63 || Label.size() + Separator > Name.Bytes.size() - Name.Size)
         {
             return false;
         }
@@ -75,10 +95,10 @@ namespace Prism::Network::Dns::Detail
     /**
      * @brief 读取完整域名；仅成功时推进原游标，无动态分配或异常。
      * @param Cursor 同步借用完整报文；输出拥有展开后的名字，不借用输入字节。
-     * @return 越界、保留标签编码、过长名称、错误指针返回 ProtocolError。
-     * @details 无 executor、取消或关闭资源；完整报文至少应包含当前名字的终结字节。
+     * @return 成功返回拥有的解码名称；越界、保留标签编码、过长名称或错误指针返回 ProtocolError。
+     * @note 完整报文至少应包含当前名字的终结字节。
      */
-    [[nodiscard]] inline auto ReadName(NameCursor &Cursor) noexcept
+    [[nodiscard]] inline auto ReadName(NameCursor& Cursor) noexcept
         -> std::expected<DecodedName, Fault::Failure>
     {
         const auto Invalid = std::unexpected(Fault::Failure{Fault::Code::ProtocolError, {}});
@@ -96,8 +116,8 @@ namespace Prism::Network::Dns::Detail
                 {
                     return Invalid;
                 }
-                const auto Destination = (static_cast<std::size_t>(Length & 0x3Fu) << 8) |
-                                         Cursor.Data[Current + 1];
+                const auto Destination =
+                    (static_cast<std::size_t>(Length & 0x3Fu) << 8) | Cursor.Data[Current + 1];
                 if (Destination >= Current)
                 {
                     return Invalid;

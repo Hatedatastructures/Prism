@@ -11,57 +11,65 @@
 namespace Prism::Operations
 {
 
-    [[nodiscard]] auto Redact(std::string_view Detail) -> std::string
+    [[nodiscard]] auto Redact(std::string_view Detail)
+        -> std::string
     {
         return Prism::Text::RedactSensitiveText(Detail);
     }
 
-    [[nodiscard]] auto Redact(const EventSnapshot &EventValue) -> EventSnapshot
+    [[nodiscard]] auto Redact(const EventSnapshot& EventValue)
+        -> EventSnapshot
     {
         auto Result = EventValue;
         Result.Detail = Redact(Result.Detail);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const Prism::Statistics::EventPage &PageValue)
+    [[nodiscard]] auto Redact(const Prism::Statistics::EventPage& PageValue)
         -> Prism::Statistics::EventPage
     {
         auto Result = PageValue;
-        for (auto &Item : Result.Items)
+        for (auto& Item : Result.Items)
         {
             Item = Redact(Item);
         }
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const HealthSnapshot &Value) -> HealthSnapshot
+    [[nodiscard]] auto Redact(const HealthSnapshot& Value)
+        -> HealthSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const GenerationSnapshot &Value) -> GenerationSnapshot
+    [[nodiscard]] auto Redact(const GenerationSnapshot& Value)
+        -> GenerationSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const ProcessSnapshot &Value) -> ProcessSnapshot
+    [[nodiscard]] auto Redact(const ProcessSnapshot& Value)
+        -> ProcessSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const WorkerSnapshot &Value) -> WorkerSnapshot
+    [[nodiscard]] auto Redact(const WorkerSnapshot& Value)
+        -> WorkerSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const AccountSnapshot &Value) -> AccountSnapshot
+    [[nodiscard]] auto Redact(const AccountSnapshot& Value)
+        -> AccountSnapshot
     {
         auto Result = Value;
         Result.Label = Redact(Result.Label);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const SessionSnapshot &Value) -> SessionSnapshot
+    [[nodiscard]] auto Redact(const SessionSnapshot& Value)
+        -> SessionSnapshot
     {
         auto Result = Value;
         Result.Protocol = Redact(Result.Protocol);
@@ -69,36 +77,42 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const StreamSnapshot &Value) -> StreamSnapshot
+    [[nodiscard]] auto Redact(const StreamSnapshot& Value)
+        -> StreamSnapshot
     {
         auto Result = Value;
         Result.Protocol = Redact(Result.Protocol);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const TaskSnapshot &Value) -> TaskSnapshot
+    [[nodiscard]] auto Redact(const TaskSnapshot& Value)
+        -> TaskSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const CommandResult &Value) -> CommandResult
+    [[nodiscard]] auto Redact(const CommandResult& Value)
+        -> CommandResult
     {
         auto Result = Value;
         Result.Message = Redact(Result.Message);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const MetricsSnapshot &Value) -> MetricsSnapshot
+    [[nodiscard]] auto Redact(const MetricsSnapshot& Value)
+        -> MetricsSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const ConfigurationSnapshot &Value) -> ConfigurationSnapshot
+    [[nodiscard]] auto Redact(const ConfigurationSnapshot& Value)
+        -> ConfigurationSnapshot
     {
         return Value;
     }
 
-    [[nodiscard]] auto Redact(const LatencySummary &Value) -> LatencySummary
+    [[nodiscard]] auto Redact(const LatencySummary& Value)
+        -> LatencySummary
     {
         auto Result = Value;
         Result.Name = Redact(Result.Name);
@@ -106,32 +120,36 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const MemoryAllocationSnapshot &Value) -> MemoryAllocationSnapshot
+    [[nodiscard]] auto Redact(const MemoryAllocationSnapshot& Value)
+        -> MemoryAllocationSnapshot
     {
         auto Result = Value;
         Result.Coverage = Redact(Result.Coverage);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const WorkerMemorySnapshot &Value) -> WorkerMemorySnapshot
+    [[nodiscard]] auto Redact(const WorkerMemorySnapshot& Value)
+        -> WorkerMemorySnapshot
     {
         auto Result = Value;
         Result.Allocations = Redact(Result.Allocations);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const MemorySnapshot &Value) -> MemorySnapshot
+    [[nodiscard]] auto Redact(const MemorySnapshot& Value)
+        -> MemorySnapshot
     {
         auto Result = Value;
         Result.ProcessAllocations = Redact(Result.ProcessAllocations);
-        for (auto &Worker : Result.WorkerAllocations)
+        for (auto& Worker : Result.WorkerAllocations)
         {
             Worker = Redact(Worker);
         }
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const IngressSnapshot &Value) -> IngressSnapshot
+    [[nodiscard]] auto Redact(const IngressSnapshot& Value)
+        -> IngressSnapshot
     {
         auto Result = Value;
         Result.Id = Redact(Result.Id);
@@ -141,18 +159,19 @@ namespace Prism::Operations
         {
             *Result.BoundAddress = Redact(*Result.BoundAddress);
         }
-        for (auto &Protocol : Result.Protocols)
+        for (auto& Protocol : Result.Protocols)
         {
             Protocol = Redact(Protocol);
         }
-        for (auto &Carrier : Result.Carriers)
+        for (auto& Carrier : Result.Carriers)
         {
             Carrier = Redact(Carrier);
         }
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const ProtocolSnapshot &Value) -> ProtocolSnapshot
+    [[nodiscard]] auto Redact(const ProtocolSnapshot& Value)
+        -> ProtocolSnapshot
     {
         auto Result = Value;
         Result.Id = Redact(Result.Id);
@@ -164,7 +183,8 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const GroupSnapshot &Value) -> GroupSnapshot
+    [[nodiscard]] auto Redact(const GroupSnapshot& Value)
+        -> GroupSnapshot
     {
         auto Result = Value;
         Result.Id = Redact(Result.Id);
@@ -172,7 +192,8 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const OperationSnapshot &Value) -> OperationSnapshot
+    [[nodiscard]] auto Redact(const OperationSnapshot& Value)
+        -> OperationSnapshot
     {
         auto Result = Value;
         Result.Command = Redact(Result.Command);
@@ -181,7 +202,8 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const TraceSpanSnapshot &Value) -> TraceSpanSnapshot
+    [[nodiscard]] auto Redact(const TraceSpanSnapshot& Value)
+        -> TraceSpanSnapshot
     {
         auto Result = Value;
         Result.Name = Redact(Result.Name);
@@ -191,10 +213,11 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const TracePageSnapshot &Value) -> TracePageSnapshot
+    [[nodiscard]] auto Redact(const TracePageSnapshot& Value)
+        -> TracePageSnapshot
     {
         auto Result = Value;
-        for (auto &Span : Result.Items)
+        for (auto& Span : Result.Items)
         {
             Span = Redact(Span);
         }
@@ -202,36 +225,39 @@ namespace Prism::Operations
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const OverviewSnapshot &Value) -> OverviewSnapshot
+    [[nodiscard]] auto Redact(const OverviewSnapshot& Value)
+        -> OverviewSnapshot
     {
         auto Result = Value;
         Result.Phase = Redact(Result.Phase);
         Result.RecognitionAdmission = Redact(Result.RecognitionAdmission);
-        for (auto &Stage : Result.LatencyStages)
+        for (auto& Stage : Result.LatencyStages)
         {
             Stage = Redact(Stage);
         }
         Result.Memory = Redact(Result.Memory);
-        for (auto &Protocol : Result.Protocols)
+        for (auto& Protocol : Result.Protocols)
         {
             Protocol = Redact(Protocol);
         }
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const ManagementPayload &Value) -> ManagementPayload
+    [[nodiscard]] auto Redact(const ManagementPayload& Value)
+        -> ManagementPayload
     {
         auto Result = Value;
-        std::visit([](auto &Payload) { Payload = Redact(Payload); }, Result);
+        std::visit([](auto& Payload) { Payload = Redact(Payload); }, Result);
         return Result;
     }
 
-    [[nodiscard]] auto Redact(const QueryResult &Value) -> QueryResult
+    [[nodiscard]] auto Redact(const QueryRes& Value)
+        -> QueryRes
     {
         auto Result = Value;
         Result.Message = Redact(Result.Message);
         std::visit(
-            [](auto &Payload)
+            [](auto& Payload)
             {
                 using PayloadType = std::remove_cvref_t<decltype(Payload)>;
                 if constexpr (!std::is_same_v<PayloadType, std::monostate>)

@@ -5,14 +5,14 @@
 
 #include <gtest/gtest.h>
 
-#include <Prism/Operations/HttpRequest.hpp>
+#include <Prism/Operations/HttpReq.hpp>
 #include <Prism/Operations/HttpServer.hpp>
-#include <Prism/Operations/ManagementModels.hpp>
+#include <Prism/Operations/AdminModel.hpp>
 #include <Prism/Operations/Models.hpp>
-#include <Prism/Operations/ResponseDeliveryReceipt.hpp>
-#include <Prism/Operations/Routes/RequestParser.hpp>
-#include <Prism/Operations/Routes/RouteDispatch.hpp>
-#include "AuthSupport.hpp"
+#include <Prism/Operations/ReplyDone.hpp>
+#include <Prism/Operations/Routes/ReqParser.hpp>
+#include <Prism/Operations/Routes/Dispatch.hpp>
+#include "AuthHelp.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -48,15 +48,24 @@ namespace
     using Prism::Operations::HttpServer;
     using Prism::Operations::RequestParserDetail::ParseStatus;
     using Prism::Operations::Query;
-    using Prism::Operations::QueryResult;
+    using Prism::Operations::QueryRes;
     using Prism::Operations::Router;
     using HttpExchange = Prism::Testing::OperationsHttp::Exchange;
     using Prism::Testing::OperationsHttp::MakeServer;
     using Prism::Testing::OperationsHttp::MakeTestBootstrap;
     using Prism::Testing::OperationsHttp::RunExchange;
 
+    /**
+     * @brief 使用事件循环驱动测试协程并取得结果。
+     * @tparam Value 协程结果类型。
+     * @param Io 须处于可重启状态并驱动至完成回调的事件循环。
+     * @param Operation 按值接收的异步操作。
+     * @return 协程结果；完成回调报告异常时重新抛出。
+     * @note 若事件循环提前退出且回调未执行，结果仍会被无条件解引用。
+     */
     template <typename Value>
-    auto RunAwaitable(Net::io_context &Io, Net::awaitable<Value> Operation) -> Value
+    auto RunAwaitable(Net::io_context& Io, Net::awaitable<Value> Operation)
+        -> Value
     {
         Io.restart();
         std::optional<Value> Result;
@@ -78,16 +87,22 @@ namespace
         return std::move(*Result);
     }
 
-    auto ExecuteCommand(Router &RouterValue, Command CommandValue)
+    /**
+     * @brief 创建发送回执并执行管理命令。
+     * @param RouterValue 借用的路由器，须保持有效直至协程结束。
+     * @param CommandValue 按值接收的命令。
+     * @return 路由器交付的命令结果。
+     */
+    auto ExecuteCommand(Router& RouterValue, Command CommandValue)
         -> Net::awaitable<CommandResult>
     {
         const auto Executor = co_await Net::this_coro::executor;
-        auto Delivery = Prism::Operations::ResponseDeliveryReceipt::Create(Executor);
+        auto Delivery = Prism::Operations::ReplyDone::Create(Executor);
         co_return co_await RouterValue.ExecuteAsync(std::move(CommandValue), std::move(Delivery));
     }
 
-
-    [[nodiscard]] auto MakeDegradedHealth(Query QueryValue) -> Net::awaitable<QueryResult>
+    [[nodiscard]] auto MakeDegradedHealth(Query QueryValue)
+        -> Net::awaitable<QueryRes>
     {
         const auto Correlation = Prism::Operations::CorrelationOf(QueryValue);
         HealthSnapshot Health;
@@ -96,10 +111,11 @@ namespace
         Health.TcpReady = true;
         Health.UdpReady = false;
         Health.QuicReady = true;
-        co_return QueryResult::Health(Correlation, Health);
+        co_return QueryRes::Health(Correlation, Health);
     }
 
-    auto MakeStreamQuerySnapshot(Query QueryValue) -> Net::awaitable<QueryResult>
+    auto MakeStreamQuerySnapshot(Query QueryValue)
+        -> Net::awaitable<QueryRes>
     {
         const auto QueryData = std::get<Prism::Operations::StreamQuery>(QueryValue.Value);
         Prism::Operations::StreamSnapshot Stream;
@@ -115,9 +131,10 @@ namespace
         Stream.Traffic = Prism::Statistics::TrafficValue{5U, 7U, 1U, 0U};
         Prism::Operations::Page<Prism::Operations::StreamSnapshot> Page;
         Page.Items.push_back(std::move(Stream));
-        co_return QueryResult::Streams(QueryData.Correlation, std::move(Page));
+        co_return QueryRes::Streams(QueryData.Correlation, std::move(Page));
     }
 
+    /** @brief 记录空闲连接场景的关闭、超时和异常结果。 */
     struct IdleSocketOutcome final
     {
         bool Closed{false};
@@ -126,15 +143,17 @@ namespace
         std::exception_ptr Failure;
     };
 
+    /** @brief 保存空闲连接场景输入；Server 和 Io 由调用方保活至协程结束。 */
     struct IdleSocketRequest final
     {
-        HttpServer &Server;
-        Net::io_context &Io;
+        HttpServer& Server;
+        Net::io_context& Io;
         std::shared_ptr<IdleSocketOutcome> Result;
         std::shared_ptr<Net::steady_timer> Watchdog;
     };
 
-    auto RunIdleSocketScenario(IdleSocketRequest Request) -> Net::awaitable<void>
+    auto RunIdleSocketScenario(IdleSocketRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Started = co_await Request.Server.Start();
         if (!Started)
@@ -155,14 +174,12 @@ namespace
             co_return;
         }
         std::array<char, 1> Buffer{};
-        co_await Socket.async_read_some(
-            Net::buffer(Buffer), Net::redirect_error(Net::use_awaitable, Error));
+        co_await Socket.async_read_some(Net::buffer(Buffer), Net::redirect_error(Net::use_awaitable, Error));
         Request.Result->Closed = static_cast<bool>(Error);
         const auto Drain = co_await Request.Server.Drain(HttpServer::Deadline::max());
         if (Drain.Failure.Failed() || Drain.RemainingConnections != 0U)
         {
-            Request.Result->Failure =
-                std::make_exception_ptr(std::runtime_error("server_drain_failed"));
+            Request.Result->Failure = std::make_exception_ptr(std::runtime_error("server_drain_failed"));
         }
         Request.Result->Completed = true;
         boost::system::error_code CloseError;
@@ -170,10 +187,16 @@ namespace
         (void)Request.Watchdog->cancel();
     }
 
-    auto RunIdleSocketWatchdog(
-        Net::io_context &Io,
-        const std::shared_ptr<IdleSocketOutcome> &Result,
-        const std::shared_ptr<Net::steady_timer> &Watchdog) -> Net::awaitable<void>
+    /**
+     * @brief 等待看门狗并在场景未完成时停止事件循环。
+     * @param Io 借用的事件循环，须保持有效直至协程结束。
+     * @param Result 借用的结果 shared_ptr 引用及对象须保持有效直至协程结束。
+     * @param Watchdog 借用的计时器 shared_ptr 引用及对象须保持有效直至协程结束。
+     * @return 等待计时器完成或取消以及相应状态更新。
+     */
+    auto RunIdleSocketWatchdog(Net::io_context& Io, const std::shared_ptr<IdleSocketOutcome>& Result,
+                               const std::shared_ptr<Net::steady_timer>& Watchdog)
+        -> Net::awaitable<void>
     {
         Watchdog->expires_after(std::chrono::milliseconds{250});
         boost::system::error_code Error;
@@ -185,6 +208,7 @@ namespace
         }
     }
 
+    /** @brief 记录连接排空场景的完成、超时和异常结果。 */
     struct DrainSocketOutcome final
     {
         bool Drained{false};
@@ -192,15 +216,17 @@ namespace
         std::exception_ptr Failure;
     };
 
+    /** @brief 保存排空连接场景输入；Server 和 Io 由调用方保活至协程结束。 */
     struct DrainSocketRequest final
     {
-        HttpServer &Server;
-        Net::io_context &Io;
+        HttpServer& Server;
+        Net::io_context& Io;
         std::shared_ptr<DrainSocketOutcome> Result;
         std::shared_ptr<Net::steady_timer> Watchdog;
     };
 
-    auto RunDrainSocketScenario(DrainSocketRequest Request) -> Net::awaitable<void>
+    auto RunDrainSocketScenario(DrainSocketRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Started = co_await Request.Server.Start();
         if (!Started)
@@ -230,10 +256,16 @@ namespace
         Request.Io.stop();
     }
 
-    auto RunDrainSocketWatchdog(
-        Net::io_context &Io,
-        const std::shared_ptr<DrainSocketOutcome> &Result,
-        const std::shared_ptr<Net::steady_timer> &Watchdog) -> Net::awaitable<void>
+    /**
+     * @brief 等待看门狗并在尚未排空时停止事件循环。
+     * @param Io 借用的事件循环，须保持有效直至协程结束。
+     * @param Result 借用的结果 shared_ptr 引用及对象须保持有效直至协程结束。
+     * @param Watchdog 借用的计时器 shared_ptr 引用及对象须保持有效直至协程结束。
+     * @return 等待计时器完成或取消以及相应状态更新。
+     */
+    auto RunDrainSocketWatchdog(Net::io_context& Io, const std::shared_ptr<DrainSocketOutcome>& Result,
+                                const std::shared_ptr<Net::steady_timer>& Watchdog)
+        -> Net::awaitable<void>
     {
         Watchdog->expires_after(std::chrono::milliseconds{250});
         boost::system::error_code Error;
@@ -245,7 +277,14 @@ namespace
         }
     }
 
-    auto RunIdempotentDrainScenario(HttpServer &Server, bool &Completed)
+    /**
+     * @brief 启动后重复请求关闭接纳和排空。
+     * @param Server 借用的服务，须保持有效直至协程结束。
+     * @param[out] Completed 执行完重复调用后设为 true；启动失败时不修改。
+     * @return 等待重复调用结束；启动失败时提前返回。
+     * @note 关闭和排空结果被忽略，Completed 不代表这些操作成功。
+     */
+    auto RunIdempotentDrainScenario(HttpServer& Server, bool& Completed)
         -> Net::awaitable<void>
     {
         const auto Started = co_await Server.Start();
@@ -264,7 +303,7 @@ namespace
 
 TEST(OperationsHttpParser, AcceptsBoundedHealthRequest)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     const auto Result = Prism::Operations::RequestParserDetail::ParseRequest(
         "GET /Operations/Health?correlation=7 HTTP/1.1\r\nHost: localhost\r\n\r\n", Request);
 
@@ -276,23 +315,22 @@ TEST(OperationsHttpParser, AcceptsBoundedHealthRequest)
 
 TEST(OperationsHttpParser, RejectsMalformedAndOversizedRequests)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     EXPECT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(
                   "GET /Operations/Health HTTP/1.0\r\nHost: localhost\r\n\r\n", Request),
               ParseStatus::Malformed);
-    EXPECT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(
-                  "GET /Operations/Health HTTP/1.1\r\n\r\n", Request),
+    EXPECT_EQ(Prism::Operations::RequestParserDetail::ParseRequest("GET /Operations/Health HTTP/1.1\r\n\r\n",
+                                                                   Request),
               ParseStatus::Malformed);
 
     const std::string Oversized(Prism::Operations::MaxRequestBytes + 1U, 'x');
-    EXPECT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(
-                  Oversized, Request),
+    EXPECT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(Oversized, Request),
               ParseStatus::Oversized);
 }
 
 TEST(OperationsHttpRoutes, RegistersReloadAsATypedCommand)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     Request.Method = "POST";
     Request.Target = "/Operations/Reload";
     Request.Correlation = "9";
@@ -303,9 +341,9 @@ TEST(OperationsHttpRoutes, RegistersReloadAsATypedCommand)
     const auto Route = Prism::Operations::RouteDispatch::BuildRoute(Request, NextCorrelation);
 
     ASSERT_TRUE(Route.has_value());
-    const auto *CommandValue = std::get_if<Prism::Operations::Command>(&*Route);
+    const auto* CommandValue = std::get_if<Prism::Operations::Command>(&*Route);
     ASSERT_NE(CommandValue, nullptr);
-    const auto *Reload = std::get_if<Prism::Operations::ReloadCommand>(&CommandValue->Value);
+    const auto* Reload = std::get_if<Prism::Operations::ReloadCommand>(&CommandValue->Value);
     ASSERT_NE(Reload, nullptr);
     EXPECT_EQ(Reload->BaseGeneration, Prism::GenerationId{4});
     EXPECT_EQ(Reload->Mode, Prism::Operations::ReloadMode::Apply);
@@ -315,7 +353,7 @@ TEST(OperationsHttpRoutes, RegistersReloadAsATypedCommand)
 
 TEST(OperationsHttpRoutes, RejectsReloadQueryParameters)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     Request.Method = "POST";
     Request.Target = "/Operations/Reload?correlation=9";
     Request.Correlation = "9";
@@ -332,19 +370,18 @@ TEST(OperationsHttpRoutes, RejectsReloadQueryParameters)
 
 TEST(OperationsHttpRoutes, PreservesCancelStreamAndTaskSelectors)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     Request.Method = "POST";
-    Request.Target =
-        "/Operations/Processes/1/Workers/2/Sessions/44/Tasks/8/Cancel?"
-        "generation=3&stream=7&parent_task=6&correlation=10";
+    Request.Target = "/Operations/Processes/1/Workers/2/Sessions/44/Tasks/8/Cancel?"
+                     "generation=3&stream=7&parent_task=6&correlation=10";
 
     std::atomic<std::uint64_t> NextCorrelation{1};
     const auto Route = Prism::Operations::RouteDispatch::BuildRoute(Request, NextCorrelation);
 
     ASSERT_TRUE(Route.has_value());
-    const auto *CommandValue = std::get_if<Prism::Operations::Command>(&*Route);
+    const auto* CommandValue = std::get_if<Prism::Operations::Command>(&*Route);
     ASSERT_NE(CommandValue, nullptr);
-    const auto *Cancel = std::get_if<Prism::Operations::CancelCommand>(&CommandValue->Value);
+    const auto* Cancel = std::get_if<Prism::Operations::CancelCommand>(&CommandValue->Value);
     ASSERT_NE(Cancel, nullptr);
     EXPECT_EQ(Cancel->Process, Prism::ProcessId{1});
     EXPECT_EQ(Cancel->Generation, Prism::GenerationId{3});
@@ -356,13 +393,12 @@ TEST(OperationsHttpRoutes, PreservesCancelStreamAndTaskSelectors)
     EXPECT_EQ(Cancel->Correlation, Prism::RequestId{10});
 
     Request.Target = "/Operations/Processes/1/Sessions/44/Streams/7/Reset?"
-        "generation=3&worker=2&parent_task=6&task=8&correlation=11";
+                     "generation=3&worker=2&parent_task=6&task=8&correlation=11";
     const auto StreamRoute = Prism::Operations::RouteDispatch::BuildRoute(Request, NextCorrelation);
     ASSERT_TRUE(StreamRoute.has_value());
-    const auto *StreamCommand = std::get_if<Prism::Operations::Command>(&*StreamRoute);
+    const auto* StreamCommand = std::get_if<Prism::Operations::Command>(&*StreamRoute);
     ASSERT_NE(StreamCommand, nullptr);
-    const auto *StreamReset = std::get_if<Prism::Operations::StreamResetCommand>(
-        &StreamCommand->Value);
+    const auto* StreamReset = std::get_if<Prism::Operations::StreamResetCommand>(&StreamCommand->Value);
     ASSERT_NE(StreamReset, nullptr);
     EXPECT_EQ(StreamReset->Process, Prism::ProcessId{1});
     EXPECT_EQ(StreamReset->Generation, Prism::GenerationId{3});
@@ -376,7 +412,7 @@ TEST(OperationsHttpRoutes, PreservesCancelStreamAndTaskSelectors)
 
 TEST(OperationsHttpRoutes, RejectsStreamResetWithoutExactParentAndTaskScope)
 {
-    Prism::Operations::HttpRequest Request;
+    Prism::Operations::HttpReq Request;
     Request.Method = "POST";
     Request.Target = "/Operations/Processes/1/Sessions/44/Streams/7/Reset?correlation=11";
 
@@ -390,21 +426,20 @@ TEST(OperationsHttpServer, RoutesHealthWithCorrelationAndRedactedValues)
 {
     Net::io_context Io;
     Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{[](Query QueryValue) -> Net::awaitable<QueryResult>
-            {
-                const auto Correlation = Prism::Operations::CorrelationOf(QueryValue);
-                HealthSnapshot Health;
-                Health.Status = Prism::Operations::HealthStatus::Healthy;
-                Health.Ready = true;
-                co_return QueryResult::Health(Correlation, Health);
-            },
-            {}});
+                       Prism::Operations::RouterHandlers{
+                           [](Query QueryValue) -> Net::awaitable<QueryRes>
+                           {
+                               const auto Correlation = Prism::Operations::CorrelationOf(QueryValue);
+                               HealthSnapshot Health;
+                               Health.Status = Prism::Operations::HealthStatus::Healthy;
+                               Health.Ready = true;
+                               co_return QueryRes::Health(Correlation, Health);
+                           },
+                           {}});
     auto Server = MakeServer(std::move(RouterValue), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Health?correlation=7 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server, "GET /Operations/Health?correlation=7 HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 200"), std::string::npos);
@@ -415,15 +450,13 @@ TEST(OperationsHttpServer, RoutesHealthWithCorrelationAndRedactedValues)
 TEST(OperationsHttpServer, ReturnsTypedStreamSnapshotFromQueryOwner)
 {
     Net::io_context Io;
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{MakeStreamQuerySnapshot, {}});
+    Router RouterValue(Io.get_executor(), Prism::Operations::RouterHandlers{MakeStreamQuerySnapshot, {}});
     auto Server = MakeServer(std::move(RouterValue), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Processes/1/Sessions/2/Streams/3?generation=4&worker=5&correlation=71 "
-        "HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server,
+                    "GET /Operations/Processes/1/Sessions/2/Streams/3?generation=4&worker=5&correlation=71 "
+                    "HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 200"), std::string::npos);
@@ -439,15 +472,11 @@ TEST(OperationsHttpServer, ReturnsTypedStreamSnapshotFromQueryOwner)
 TEST(OperationsHttpServer, ExposesIndependentTcpUdpAndQuicReadiness)
 {
     Net::io_context Io;
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{MakeDegradedHealth,
-            {}});
+    Router RouterValue(Io.get_executor(), Prism::Operations::RouterHandlers{MakeDegradedHealth, {}});
     auto Server = MakeServer(std::move(RouterValue), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Health?correlation=70 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server, "GET /Operations/Health?correlation=70 HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("\"correlation\":\"70\""), std::string::npos);
@@ -463,10 +492,8 @@ TEST(OperationsHttpServer, FailsClosedWhenHandlerIsUnavailable)
     Net::io_context Io;
     auto Server = MakeServer(Router(Io.get_executor()), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server, "GET /Operations/Health HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 503"), std::string::npos);
@@ -476,23 +503,24 @@ TEST(OperationsHttpServer, FailsClosedWhenHandlerIsUnavailable)
 TEST(OperationsHttpServer, RedactsQueryValuesBeforeJsonSerialization)
 {
     Net::io_context Io;
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{[](Query QueryValue) -> Net::awaitable<QueryResult>
+    Router RouterValue(
+        Io.get_executor(),
+        Prism::Operations::RouterHandlers{
+            [](Query QueryValue) -> Net::awaitable<QueryRes>
             {
                 const auto QueryData = std::get<Prism::Operations::AccountQuery>(QueryValue.Value);
                 AccountSnapshot Account;
                 Account.Id = Prism::AccountId{3};
                 Account.Label = "token=operations-secret";
-                co_return QueryResult::Accounts(QueryData.Correlation,
+                co_return QueryRes::Accounts(
+                    QueryData.Correlation,
                     Prism::Operations::Page<AccountSnapshot>{{Account}, Account.Id.Value(), false});
             },
             {}});
     auto Server = MakeServer(std::move(RouterValue), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Accounts?correlation=8 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server, "GET /Operations/Accounts?correlation=8 HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("<redacted>"), std::string::npos);
@@ -504,10 +532,7 @@ TEST(OperationsHttpServer, RejectsMalformedRequestsAtTheWireBoundary)
     Net::io_context Io;
     auto Server = MakeServer(Router(Io.get_executor()), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Health HTTP/1.1\r\n\r\n");
+    const auto Exchange = RunExchange(Io, Server, "GET /Operations/Health HTTP/1.1\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 400"), std::string::npos);
@@ -517,61 +542,55 @@ TEST(OperationsHttpServer, RejectsMalformedRequestsAtTheWireBoundary)
 TEST(OperationsHttpServer, RoutesAcceptedCommandsWithOperationId)
 {
     Net::io_context Io;
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{{}, [](Command CommandValue,
-            Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
+    Router RouterValue(
+        Io.get_executor(),
+        Prism::Operations::RouterHandlers{
+            {},
+            [](Command CommandValue, Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
             { co_return CommandResult::Accepted(Prism::Operations::CorrelationOf(CommandValue)); }});
     auto Server = MakeServer(std::move(RouterValue), Io);
-    const std::string Body =
-        R"({"mode":"apply","base_generation":"4","configuration":{}})";
+    const std::string Body = R"({"mode":"apply","base_generation":"4","configuration":{}})";
     const std::string Request =
         std::string{"POST /Operations/Reload HTTP/1.1\r\nHost: localhost\r\nX-Correlation-Id: 11\r\n"} +
-        "Content-Type: application/json\r\nContent-Length: " + std::to_string(Body.size()) + "\r\n\r\n" + Body;
+        "Content-Type: application/json\r\nContent-Length: " + std::to_string(Body.size()) + "\r\n\r\n" +
+        Body;
     auto AuthenticatedRequest = Request;
     const auto HeaderEnd = AuthenticatedRequest.find("\r\n\r\n");
     ASSERT_NE(HeaderEnd, std::string::npos);
-    AuthenticatedRequest.insert(
-        HeaderEnd + 2U, "Authorization: Bearer test-token\r\n");
-    Prism::Operations::HttpRequest ParsedRequest;
-    ASSERT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(
-        AuthenticatedRequest, ParsedRequest), ParseStatus::Complete);
+    AuthenticatedRequest.insert(HeaderEnd + 2U, "Authorization: Bearer test-token\r\n");
+    Prism::Operations::HttpReq ParsedRequest;
+    ASSERT_EQ(Prism::Operations::RequestParserDetail::ParseRequest(AuthenticatedRequest, ParsedRequest),
+              ParseStatus::Complete);
     EXPECT_EQ(ParsedRequest.Correlation, "11");
     EXPECT_EQ(ParsedRequest.Body, Body);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        Request);
+    const auto Exchange = RunExchange(Io, Server, Request);
 
     EXPECT_FALSE(Exchange.Error);
-    EXPECT_NE(Exchange.Response.find("HTTP/1.1 202"), std::string::npos)
-        << Exchange.Response;
-    EXPECT_NE(Exchange.Response.find("\"correlation\":\"11\""), std::string::npos)
-        << Exchange.Response;
-    EXPECT_NE(Exchange.Response.find("\"operation\":\"1\""), std::string::npos)
-        << Exchange.Response;
+    EXPECT_NE(Exchange.Response.find("HTTP/1.1 202"), std::string::npos) << Exchange.Response;
+    EXPECT_NE(Exchange.Response.find("\"correlation\":\"11\""), std::string::npos) << Exchange.Response;
+    EXPECT_NE(Exchange.Response.find("\"operation\":\"1\""), std::string::npos) << Exchange.Response;
 }
 
 TEST(OperationsHttpServer, RoutesGetOperationStatus)
 {
     Net::io_context Io;
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{{}, [](Command CommandValue,
-            Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
+    Router RouterValue(
+        Io.get_executor(),
+        Prism::Operations::RouterHandlers{
+            {},
+            [](Command CommandValue, Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
             { co_return CommandResult::Accepted(Prism::Operations::CorrelationOf(CommandValue)); }});
 
     Prism::Operations::ReloadCommand Reload;
     Reload.Correlation = Prism::RequestId{214};
-    const auto Accepted =
-        RunAwaitable(Io, ExecuteCommand(RouterValue, Command{Reload}));
+    const auto Accepted = RunAwaitable(Io, ExecuteCommand(RouterValue, Command{Reload}));
     ASSERT_EQ(Accepted.Status, Prism::Operations::CommandStatus::Accepted);
     ASSERT_EQ(Accepted.Operation, Prism::Operations::OperationId{1});
 
     auto Server = MakeServer(std::move(RouterValue), Io);
     const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Operations/1?correlation=215 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        Io, Server, "GET /Operations/Operations/1?correlation=215 HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 202"), std::string::npos);
@@ -583,25 +602,25 @@ TEST(OperationsHttpServer, OmitsEventDetailsWhenIncludeDetailsIsFalse)
 {
     Net::io_context Io;
     std::atomic<bool> ReceivedIncludeDetails{true};
-    Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{[&ReceivedIncludeDetails](Query QueryValue) -> Net::awaitable<QueryResult>
+    Router RouterValue(
+        Io.get_executor(),
+        Prism::Operations::RouterHandlers{
+            [&ReceivedIncludeDetails](Query QueryValue) -> Net::awaitable<QueryRes>
             {
-                const auto &QueryData = std::get<Prism::Operations::ManagementQuery>(QueryValue.Value);
-                const auto &EventsRead = std::get<Prism::Operations::EventsRead>(QueryData.Value);
+                const auto& QueryData = std::get<Prism::Operations::ManagementQuery>(QueryValue.Value);
+                const auto& EventsRead = std::get<Prism::Operations::EventsRead>(QueryData.Value);
                 ReceivedIncludeDetails.store(EventsRead.IncludeDetails, std::memory_order_release);
-                Prism::Operations::EventSnapshot Event{
-                    .Sequence = 1, .Detail = "api_key=event-secret"};
-                co_return QueryResult::Events(QueryData.Correlation,
-                    Prism::Statistics::EventPage{{Event}, 1, false});
+                Prism::Operations::EventSnapshot Event{.Sequence = 1, .Detail = "api_key=event-secret"};
+                co_return QueryRes::Events(QueryData.Correlation,
+                                              Prism::Statistics::EventPage{{Event}, 1, false});
             },
             {}});
     auto Server = MakeServer(std::move(RouterValue), Io);
 
-    const auto Exchange = RunExchange(
-        Io,
-        Server,
-        "GET /Operations/Events?include_details=false&correlation=216 HTTP/1.1\r\n"
-        "Host: localhost\r\n\r\n");
+    const auto Exchange =
+        RunExchange(Io, Server,
+                    "GET /Operations/Events?include_details=false&correlation=216 HTTP/1.1\r\n"
+                    "Host: localhost\r\n\r\n");
 
     EXPECT_FALSE(Exchange.Error);
     EXPECT_NE(Exchange.Response.find("HTTP/1.1 200 OK"), std::string::npos);
@@ -614,13 +633,9 @@ TEST(OperationsHttpServer, OmitsEventDetailsWhenIncludeDetailsIsFalse)
 TEST(OperationsHttpServer, RejectsNonLoopbackBindAtTheApiBoundary)
 {
     Net::io_context Io;
-    HttpServer Server(HttpServer::Options{
-        Io.get_executor(),
-        Tcp::endpoint(Tcp::v4(), 0),
-        Router(Io.get_executor()),
-        std::chrono::milliseconds{5000},
-        std::chrono::milliseconds{5000},
-        MakeTestBootstrap()});
+    HttpServer Server(HttpServer::Options{Io.get_executor(), Tcp::endpoint(Tcp::v4(), 0),
+                                          Router(Io.get_executor()), std::chrono::milliseconds{5000},
+                                          std::chrono::milliseconds{5000}, MakeTestBootstrap()});
     bool Completed = false;
     bool Rejected = false;
     std::exception_ptr Failure;
@@ -679,32 +694,26 @@ TEST(OperationsHttpServer, DrainBeforeStartIsTerminal)
 TEST(OperationsHttpServer, ConfiguredReadDeadlineClosesAnIdleAcceptedSocket)
 {
     Net::io_context Io;
-    HttpServer::Options Options{
-        Io.get_executor(),
-        Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
-        Router(Io.get_executor()),
-        std::chrono::milliseconds{5000},
-        std::chrono::milliseconds{5000},
-        MakeTestBootstrap()};
+    HttpServer::Options Options{Io.get_executor(),
+                                Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
+                                Router(Io.get_executor()),
+                                std::chrono::milliseconds{5000},
+                                std::chrono::milliseconds{5000},
+                                MakeTestBootstrap()};
     Options.ReadDeadline = std::chrono::milliseconds{25};
     HttpServer Server(std::move(Options));
 
     const auto Result = std::make_shared<IdleSocketOutcome>();
     const auto Watchdog = std::make_shared<Net::steady_timer>(Io);
 
-    Net::co_spawn(
-        Io,
-        RunIdleSocketScenario(IdleSocketRequest{Server, Io, Result, Watchdog}),
-        [Result](std::exception_ptr Error)
-        {
-            Result->Failure = std::move(Error);
-            Result->Completed = true;
-        });
+    Net::co_spawn(Io, RunIdleSocketScenario(IdleSocketRequest{Server, Io, Result, Watchdog}),
+                  [Result](std::exception_ptr Error)
+                  {
+                      Result->Failure = std::move(Error);
+                      Result->Completed = true;
+                  });
 
-    Net::co_spawn(
-        Io,
-        RunIdleSocketWatchdog(Io, Result, Watchdog),
-        Net::detached);
+    Net::co_spawn(Io, RunIdleSocketWatchdog(Io, Result, Watchdog), Net::detached);
 
     Io.run();
 
@@ -721,18 +730,10 @@ TEST(OperationsHttpServer, DrainClosesAllAcceptedSockets)
     const auto Result = std::make_shared<DrainSocketOutcome>();
     const auto Watchdog = std::make_shared<Net::steady_timer>(Io);
 
-    Net::co_spawn(
-        Io,
-        RunDrainSocketScenario(DrainSocketRequest{Server, Io, Result, Watchdog}),
-        [Result](std::exception_ptr Error)
-        {
-            Result->Failure = std::move(Error);
-        });
+    Net::co_spawn(Io, RunDrainSocketScenario(DrainSocketRequest{Server, Io, Result, Watchdog}),
+                  [Result](std::exception_ptr Error) { Result->Failure = std::move(Error); });
 
-    Net::co_spawn(
-        Io,
-        RunDrainSocketWatchdog(Io, Result, Watchdog),
-        Net::detached);
+    Net::co_spawn(Io, RunDrainSocketWatchdog(Io, Result, Watchdog), Net::detached);
 
     Io.run();
 
@@ -748,14 +749,12 @@ TEST(OperationsHttpServer, StopAndDrainAreIdempotent)
     bool Completed = false;
     std::exception_ptr Failure;
 
-    Net::co_spawn(
-        Io,
-        RunIdempotentDrainScenario(Server, Completed),
-        [&](std::exception_ptr Error)
-        {
-            Failure = std::move(Error);
-            Io.stop();
-        });
+    Net::co_spawn(Io, RunIdempotentDrainScenario(Server, Completed),
+                  [&](std::exception_ptr Error)
+                  {
+                      Failure = std::move(Error);
+                      Io.stop();
+                  });
     Io.run();
 
     EXPECT_FALSE(Failure);

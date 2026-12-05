@@ -1,249 +1,220 @@
 /**
  * @file FormatTest.cpp
- * @brief DNS wire format 编解码层测试
- * @details 覆盖：查询/响应报文 Pack-Unpack 往返、域名压缩指针、
- *          压缩指针循环防护、截断输入拒绝、TCP 帧封装、
- *          NormalizeName 规范化、MinTtl 与 ExtractIps 过滤语义
+ * @brief 测试生产 DNS 查询编码与 TCP 帧收发。
  */
 
-#include <Prism/Net/Dns/Answer.hpp>
+#include <Prism/Net/Dns/Detail/TcpLink.hpp>
+#include <Prism/Net/Dns/Detail/Wire.hpp>
+#include <Prism/Net/Dns/QueryKey.hpp>
 
+#include <boost/asio.hpp>
+#include <boost/system/errc.hpp>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdint>
+#include <exception>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
+    namespace Dns = Prism::Network::Dns;
     namespace Net = boost::asio;
-    using Prism::Network::Dns::Message;
-    using Prism::Network::Dns::QType;
-    using Prism::Network::Dns::Question;
-    using Prism::Network::Dns::Record;
+    using Tcp = Net::ip::tcp;
 
-    /// 构造 A 记录 RDATA（4 字节大端 IPv4）
-    auto MakeV4Rdata(const std::array<std::uint8_t, 4> &Bytes)
-        -> std::vector<std::uint8_t>
+    /** @brief 单线程事件循环拥有测试套接字及其完成结果。 */
+    struct FrameCase final
     {
-        return {Bytes.begin(), Bytes.end()};
+        explicit FrameCase(std::vector<std::uint8_t> Bytes)
+            : Acceptor(Io, Tcp::endpoint(Net::ip::address_v4::loopback(), 0)),
+              Transport(Io.get_executor()), Wire(std::move(Bytes))
+        {
+        }
+
+        Net::io_context Io;
+        Tcp::acceptor Acceptor;
+        Dns::TcpLink Transport;
+        std::vector<std::uint8_t> Wire;
+        boost::system::error_code ConnectError;
+        std::optional<Dns::EcResult<std::vector<std::uint8_t>>> ReceiveResult;
+        std::exception_ptr ServerFailure;
+        std::exception_ptr ClientFailure;
+        bool ServerDone{false};
+        bool ClientDone{false};
+    };
+
+    /**
+     * @brief 发送指定帧后关闭本端，令接收方读到 EOF。
+     * @param Case 持有 listener 和输入，存活至事件循环排空。
+     * @return 写入协程退出后返回。
+     */
+    [[nodiscard]] auto SendFrame(FrameCase& Case)
+        -> Net::awaitable<void>
+    {
+        auto Socket = co_await Case.Acceptor.async_accept(Net::use_awaitable);
+        co_await Net::async_write(Socket, Net::buffer(Case.Wire), Net::use_awaitable);
     }
 
-    /// 构造 AAAA 记录 RDATA（16 字节，前缀 2001:db8:: 风格填充）
-    auto MakeV6Rdata() -> std::vector<std::uint8_t>
+    /**
+     * @brief 通过生产 TCP 传输连接并读取一个帧。
+     * @param Case 持有传输和结果，存活至事件循环排空。
+     * @return 连接或接收退出后返回。
+     */
+    [[nodiscard]] auto ReceiveFrame(FrameCase& Case)
+        -> Net::awaitable<void>
     {
-        std::vector<std::uint8_t> Output(16);
-        Output[0] = 0x20;
-        Output[1] = 0x01;
-        return Output;
-    }
-} // namespace
-
-TEST(DnsFormat, TestQueryPackUnpackRoundtrip)
-{
-    const auto query = Message::MakeQuery(*Prism::Network::DomainName::Parse("WWW.Example.COM."), QType::A);
-    EXPECT_TRUE(query.Rd);
-    // 规范化：小写、去末尾点号
-    EXPECT_EQ(query.Questions.size(), 1u);
-    EXPECT_EQ(query.Questions[0].Name, "www.example.com");
-    EXPECT_EQ(query.Questions[0].QueryType, QType::A);
-
-    const auto bytes = query.Pack();
-    EXPECT_GE(bytes.size(), 17u); // 12 头部 + 至少 1 个问题段
-
-    const auto parsed = Message::Unpack(bytes);
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(parsed->Id, query.Id);
-    EXPECT_FALSE(parsed->Qr);
-    EXPECT_TRUE(parsed->Rd);
-    ASSERT_EQ(parsed->Questions.size(), 1u);
-    EXPECT_EQ(parsed->Questions[0].Name, "www.example.com");
-    EXPECT_EQ(parsed->Questions[0].QueryType, QType::A);
-    EXPECT_EQ(parsed->Questions[0].QClass, 1u);
-}
-
-TEST(DnsFormat, TestResponseRoundtripAndExtractIps)
-{
-    Message resp;
-    resp.Id = 0x1234;
-    resp.Qr = true;
-    resp.Ra = true;
-    resp.Rcode = 0;
-    resp.Questions.push_back({"example.com", QType::A, 1});
-
-    Record aRec;
-    aRec.Name = "example.com";
-    aRec.Type = QType::A;
-    aRec.Ttl = 300;
-    aRec.Rdata = MakeV4Rdata({1, 2, 3, 4});
-    resp.Answers.push_back(aRec);
-
-    Record aaaaRec;
-    aaaaRec.Name = "example.com";
-    aaaaRec.Type = QType::Aaaa;
-    aaaaRec.Ttl = 120;
-    aaaaRec.Rdata = MakeV6Rdata();
-    resp.Answers.push_back(aaaaRec);
-
-    const auto parsed = Message::Unpack(resp.Pack());
-    ASSERT_TRUE(parsed.has_value());
-    EXPECT_TRUE(parsed->Qr);
-    EXPECT_TRUE(parsed->Ra);
-    ASSERT_EQ(parsed->Answers.size(), 2u);
-    EXPECT_EQ(parsed->Answers[0].Ttl, 300u);
-    EXPECT_EQ(parsed->Answers[1].Ttl, 120u);
-
-    const auto ips = Prism::Network::Dns::ExtractIps(*parsed);
-    ASSERT_EQ(ips.size(), 2u);
-    EXPECT_EQ(ips[0], Net::ip::make_address_v4("1.2.3.4"));
-    EXPECT_TRUE(ips[1].is_v6());
-    // 最小 TTL 跨三段记录取最小值
-    EXPECT_EQ(*Prism::Network::Dns::RecordTtl(*parsed), 120u);
-}
-
-TEST(DnsFormat, TestNameCompression)
-{
-    // 同名双应答：第二条 Name 应编码为 2 字节压缩指针
-    Message withDup;
-    withDup.Questions.push_back({"www.example.com", QType::A, 1});
-    for (int i = 0; i < 2; ++i)
-    {
-        Record rec;
-        rec.Name = "www.example.com";
-        rec.Type = QType::A;
-        rec.Ttl = 60;
-        rec.Rdata = MakeV4Rdata({10, 0, 0, static_cast<std::uint8_t>(i + 1)});
-        withDup.Answers.push_back(rec);
+        const auto Deadline = Dns::Detail::TryExpiry::FromBudget(std::chrono::seconds(2));
+        const auto Endpoint = Case.Acceptor.local_endpoint();
+        const Dns::Server Server;
+        Case.ConnectError = co_await Case.Transport.Connect(Endpoint, Server, Deadline);
+        if (Case.ConnectError)
+        {
+            co_return;
+        }
+        Case.ReceiveResult.emplace(co_await Case.Transport.Receive(Deadline));
     }
 
-    // 同长度不同名双应答作为无压缩基线
-    Message noDup;
-    noDup.Questions.push_back({"www.example.com", QType::A, 1});
-    const char *names[] = {"www.example.com", "www.example.org"};
-    for (const auto *n : names)
+    /**
+     * @brief 等待帧收发和两个完成回调退出。
+     * @param Case 拥有本次收发资源和结果。
+     */
+    auto RunFrameCase(FrameCase& Case)
+        -> void
     {
-        Record rec;
-        rec.Name = n;
-        rec.Type = QType::A;
-        rec.Ttl = 60;
-        rec.Rdata = MakeV4Rdata({10, 0, 0, 9});
-        noDup.Answers.push_back(rec);
+        Net::co_spawn(Case.Io, SendFrame(Case), [&Case](std::exception_ptr Error) {
+            Case.ServerFailure = std::move(Error);
+            Case.ServerDone = true;
+        });
+        Net::co_spawn(Case.Io, ReceiveFrame(Case), [&Case](std::exception_ptr Error) {
+            Case.ClientFailure = std::move(Error);
+            Case.ClientDone = true;
+            Case.Transport.Close();
+            boost::system::error_code Ignore;
+            Case.Acceptor.close(Ignore);
+        });
+        Case.Io.run();
     }
-
-    const auto dupBytes = withDup.Pack();
-    const auto baseBytes = noDup.Pack();
-    // "www.example.com" 完整编码 17 字节，压缩指针仅 2 字节 → 省 15 字节
-    EXPECT_EQ(baseBytes.size() - dupBytes.size(), 15u);
-
-    // 压缩报文必须能正确往返（指针解码还原完整名字）
-    const auto parsed = Message::Unpack(dupBytes);
-    ASSERT_TRUE(parsed.has_value());
-    ASSERT_EQ(parsed->Answers.size(), 2u);
-    EXPECT_EQ(parsed->Answers[0].Name, "www.example.com");
-    EXPECT_EQ(parsed->Answers[1].Name, "www.example.com");
-    EXPECT_EQ(parsed->Answers[1].Rdata, MakeV4Rdata({10, 0, 0, 2}));
 }
 
-TEST(DnsFormat, TestCompressionPointerLoopGuard)
+TEST(DnsFormat, EncodesCanonicalQueryBytes)
 {
-    // 自指指针：offset 0xC00C 指向自身位置 → 必须在跳转上限内失败而非死循环
-    std::vector<std::uint8_t> evil(12, 0);
-    evil[4] = 0;
-    evil[5] = 1; // qdcount=1
-    evil.push_back(0xC0);
-    evil.push_back(0x0C); // 指针指向自己所在的 offset 12
-    evil.push_back(0x00);
-    evil.push_back(0x01);
-    evil.push_back(0x00);
-    evil.push_back(0x01);
-
-    const auto parsed = Message::Unpack(evil);
-    EXPECT_FALSE(parsed.has_value());
+    auto Domain = Prism::Network::DomainName::Parse("WWW.Example.COM.");
+    ASSERT_TRUE(Domain);
+    Dns::QueryKey Query(std::move(*Domain), {.Id = 0x1234, .Type = Dns::QType::Aaaa});
+    constexpr std::array<std::uint8_t, 33> Expected{
+        0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+        3, 'w', 'w', 'w', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+        3, 'c', 'o', 'm', 0, 0, 28, 0, 1};
+    std::array<std::uint8_t, 64> Output;
+    Output.fill(0xA5);
+    const auto Encoded = Query.Encode(Output);
+    ASSERT_TRUE(Encoded);
+    ASSERT_EQ(*Encoded, Expected.size());
+    EXPECT_TRUE(std::equal(Expected.begin(), Expected.end(), Output.begin()));
+    EXPECT_EQ(Output[Expected.size()], 0xA5);
 }
 
-TEST(DnsFormat, TestTruncatedInputRejected)
+TEST(DnsFormat, RejectsShortBufferWithoutPartialWrite)
 {
-    const auto query = Message::MakeQuery(*Prism::Network::DomainName::Parse("a.b"), QType::A);
-    auto bytes = query.Pack();
-
-    // 短于头部
-    EXPECT_FALSE(Message::Unpack(std::span<const std::uint8_t>(bytes.data(), 11)).has_value());
-    // 头部声明的问题段被截断
-    bytes.resize(14);
-    EXPECT_FALSE(Message::Unpack(bytes).has_value());
-    // 空输入
-    EXPECT_FALSE(Message::Unpack({}).has_value());
+    auto Domain = Prism::Network::DomainName::Parse("www.example.com");
+    ASSERT_TRUE(Domain);
+    Dns::QueryKey Query(std::move(*Domain), {.Id = 0x1234, .Type = Dns::QType::A});
+    std::array<std::uint8_t, 32> Output;
+    Output.fill(0xA5);
+    const auto Encoded = Query.Encode(Output);
+    ASSERT_FALSE(Encoded);
+    EXPECT_EQ(Encoded.error().Code, Prism::Fault::Code::ResourceUnavailable);
+    EXPECT_TRUE(std::all_of(Output.begin(), Output.end(), [](auto Byte) { return Byte == 0xA5; }));
 }
 
-TEST(DnsFormat, TestTcpFrameRoundtrip)
+TEST(DnsFormat, RejectsUnsupportedClassAndOpcode)
 {
-    const auto query = Message::MakeQuery(*Prism::Network::DomainName::Parse("tcp.example.com"), QType::Aaaa);
-    const auto framed = Prism::Network::Dns::PackTcp(query);
-
-    // 前缀长度与实际一致
-    const auto Len = static_cast<std::size_t>((framed[0] << 8) | framed[1]);
-    EXPECT_EQ(framed.size(), Len + 2);
-
-    const auto parsed = Prism::Network::Dns::UnpackTcp(framed);
-    ASSERT_TRUE(parsed.has_value());
-    ASSERT_EQ(parsed->Questions.size(), 1u);
-    EXPECT_EQ(parsed->Questions[0].Name, "tcp.example.com");
-    EXPECT_EQ(parsed->Questions[0].QueryType, QType::Aaaa);
-
-    // 长度前缀声明超出实际 → 拒绝
-    auto bad = framed;
-    bad[1] = 0xFF;
-    EXPECT_FALSE(Prism::Network::Dns::UnpackTcp(bad).has_value());
-    // 不足 2 字节
-    EXPECT_FALSE(Prism::Network::Dns::UnpackTcp(std::span<const std::uint8_t>(framed.data(), 1))
-                     .has_value());
+    auto Domain = Prism::Network::DomainName::Parse("www.example.com");
+    ASSERT_TRUE(Domain);
+    Dns::QueryKey Query(std::move(*Domain), {.Id = 0x1234, .Type = Dns::QType::A});
+    std::array<std::uint8_t, 64> Output;
+    Output.fill(0xA5);
+    Query.Parameters.Class = 2;
+    const auto WrongClass = Query.Encode(Output);
+    ASSERT_FALSE(WrongClass);
+    EXPECT_EQ(WrongClass.error().Code, Prism::Fault::Code::InvalidArgument);
+    Query.Parameters.Class = 1;
+    Query.Parameters.Opcode = 1;
+    const auto WrongOpcode = Query.Encode(Output);
+    ASSERT_FALSE(WrongOpcode);
+    EXPECT_EQ(WrongOpcode.error().Code, Prism::Fault::Code::InvalidArgument);
+    EXPECT_TRUE(std::all_of(Output.begin(), Output.end(), [](auto Byte) { return Byte == 0xA5; }));
 }
 
-TEST(DnsFormat, TestMinTtlSpansAllSections)
+TEST(DnsFormat, EncodesMaximumDomainWithoutOverwritingTail)
 {
-    Message m;
-    Record ans;
-    ans.Name = "x.com";
-    ans.Type = QType::A;
-    ans.Ttl = 500;
-    ans.Rdata = MakeV4Rdata({1, 1, 1, 1});
-    m.Answers.push_back(ans);
-
-    Record auth;
-    auth.Name = "x.com";
-    auth.Type = QType::Ns;
-    auth.Ttl = 42;
-    auth.Rdata = {3, 'n', 's', 2, 'c', 'o', 'm', 0};
-    m.Authority.push_back(auth);
-
-    EXPECT_EQ(*Prism::Network::Dns::RecordTtl(m), 42u);
-    // Ns 记录不参与 IP 提取
-    EXPECT_TRUE(Prism::Network::Dns::ExtractIps(m).size() == 1);
+    const auto Text = std::string(63, 'a') + '.' + std::string(63, 'b') + '.' +
+                      std::string(63, 'c') + '.' + std::string(61, 'd');
+    ASSERT_EQ(Text.size(), 253U);
+    auto Domain = Prism::Network::DomainName::Parse(Text);
+    ASSERT_TRUE(Domain);
+    Dns::QueryKey Query(std::move(*Domain), {.Id = 0xABCD, .Type = Dns::QType::A});
+    std::array<std::uint8_t, 272> Output;
+    Output.fill(0xA5);
+    const auto Encoded = Query.Encode(Output);
+    ASSERT_TRUE(Encoded);
+    EXPECT_EQ(*Encoded, 271U);
+    EXPECT_EQ(Output[12], 63U);
+    EXPECT_EQ(Output[76], 63U);
+    EXPECT_EQ(Output[140], 63U);
+    EXPECT_EQ(Output[204], 61U);
+    EXPECT_EQ(Output[271], 0xA5);
 }
 
-TEST(DnsFormat, TestExtractIpsSkipsMalformed)
+TEST(DnsFormat, EncodesTcpLengthAndPayload)
 {
-    Message m;
-    Record badLen;
-    badLen.Name = "y.com";
-    badLen.Type = QType::A;
-    badLen.Ttl = 60;
-    badLen.Rdata = {1, 2, 3}; // A 记录 RDATA 必须 4 字节
-    m.Answers.push_back(badLen);
+    const std::vector<std::uint8_t> Wire{1, 2, 3};
+    const std::vector<std::uint8_t> Expected{0, 3, 1, 2, 3};
+    const auto Frame = Dns::Detail::MakeTcpFrame(Wire);
+    ASSERT_TRUE(Frame);
+    EXPECT_EQ(*Frame, Expected);
+}
 
-    Record cname;
-    cname.Name = "y.com";
-    cname.Type = QType::Cname;
-    cname.Ttl = 60;
-    cname.Rdata = {1, 'z', 0};
-    m.Answers.push_back(cname);
-
-    Record ok;
-    ok.Name = "y.com";
-    ok.Type = QType::A;
-    ok.Ttl = 60;
-    ok.Rdata = MakeV4Rdata({9, 9, 9, 9});
-    m.Answers.push_back(ok);
-
-    const auto ips = Prism::Network::Dns::ExtractIps(m);
-    ASSERT_EQ(ips.size(), 1u);
-    EXPECT_EQ(ips[0], Net::ip::make_address_v4("9.9.9.9"));
+TEST(DnsFormat, TcpReceiveCompletesOrRejectsTruncatedFrames)
+{
+    const std::array<std::vector<std::uint8_t>, 4> Wires{
+        std::vector<std::uint8_t>{0},
+        std::vector<std::uint8_t>{0, 4, 1, 2},
+        std::vector<std::uint8_t>{0, 0},
+        std::vector<std::uint8_t>{0, 3, 1, 2, 3}};
+    for (std::size_t Index = 0; Index < Wires.size(); ++Index)
+    {
+        SCOPED_TRACE(Index);
+        FrameCase Case(Wires[Index]);
+        RunFrameCase(Case);
+        ASSERT_TRUE(Case.ClientDone);
+        ASSERT_TRUE(Case.ServerDone);
+        ASSERT_FALSE(Case.ClientFailure);
+        ASSERT_FALSE(Case.ServerFailure);
+        ASSERT_FALSE(Case.ConnectError);
+        ASSERT_TRUE(Case.ReceiveResult);
+        if (Index < 2)
+        {
+            ASSERT_FALSE(*Case.ReceiveResult);
+            EXPECT_EQ(Case.ReceiveResult->error(), Net::error::eof);
+        }
+        else if (Index == 2)
+        {
+            ASSERT_FALSE(*Case.ReceiveResult);
+            EXPECT_EQ(Case.ReceiveResult->error(),
+                boost::system::errc::make_error_code(boost::system::errc::bad_message));
+        }
+        else
+        {
+            ASSERT_TRUE(*Case.ReceiveResult);
+            EXPECT_EQ(Case.ReceiveResult->value(), (std::vector<std::uint8_t>{1, 2, 3}));
+        }
+        EXPECT_FALSE(Case.Transport.IsOpen());
+        EXPECT_FALSE(Case.Acceptor.is_open());
+    }
 }

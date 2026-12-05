@@ -24,6 +24,7 @@ namespace Prism::Network::Dns
 
     namespace
     {
+        /** @brief 保存服务器地址解析出的主机和可选端口。 */
         struct ServerAddressParts final
         {
             std::string_view Host;
@@ -40,8 +41,8 @@ namespace Prism::Network::Dns
             }
             std::uint32_t Number = 0;
             const auto Parsed = std::from_chars(Value.data(), Value.data() + Value.size(), Number);
-            if (Parsed.ec != std::errc{} || Parsed.ptr != Value.data() + Value.size() ||
-                Number == 0 || Number > 65535)
+            if (Parsed.ec != std::errc{} || Parsed.ptr != Value.data() + Value.size() || Number == 0 ||
+                Number > 65535)
             {
                 return std::nullopt;
             }
@@ -81,21 +82,27 @@ namespace Prism::Network::Dns
         }
     }
 
-    auto ParseServer(std::string_view Input) -> Server
+    auto ParseServer(std::string_view Input)
+        -> Server
     {
         Server ServerConfig;
+
+        /** @brief 关联服务器协议前缀、协议类型及默认端口。 */
         struct SchemeMapping final
         {
             std::string_view Prefix;
             Protocol Proto;
             std::uint16_t DefaultPort;
         };
+
         static constexpr SchemeMapping Mappings[] = {
-            {"udp://", Protocol::Udp, 53}, {"tcp://", Protocol::Tcp, 53},
-            {"tls://", Protocol::Tls, 853}, {"https://", Protocol::Https, 443},
+            {"udp://", Protocol::Udp, 53},
+            {"tcp://", Protocol::Tcp, 53},
+            {"tls://", Protocol::Tls, 853},
+            {"https://", Protocol::Https, 443},
         };
 
-        for (const auto &Mapping : Mappings)
+        for (const auto& Mapping : Mappings)
         {
             if (!Input.starts_with(Mapping.Prefix))
             {

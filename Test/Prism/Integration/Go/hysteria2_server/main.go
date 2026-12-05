@@ -1,4 +1,4 @@
-// Package main 提供固定版本 quic-go HTTP/3 Hysteria2 reference server。
+// Package main 提供基于固定版本 quic-go 的 Hysteria2 HTTP/3 参考服务端。
 package main
 
 import (
@@ -26,10 +26,13 @@ import (
 
 const tcpRequestFrameType = 0x401
 
+// authHandler 保存 HTTP/3 认证使用的预期凭据。
 type authHandler struct {
+	// password 是请求中需要匹配的认证值。
 	password string
 }
 
+// ServeHTTP 校验认证请求的方法、主机、路径和凭据，并返回对应状态。
 func (h authHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.Host != "hysteria" || r.URL.Path != "/auth" ||
 		r.Header.Get("Hysteria-Auth") != h.password {
@@ -42,6 +45,8 @@ func (h authHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(233)
 }
 
+// readVarint 从 offset 解析 QUIC 变长整数，成功时推进偏移。
+// offset 须非空且非负；字节不足时返回 false。
 func readVarint(data []byte, offset *int) (uint64, bool) {
 	if *offset >= len(data) {
 		return 0, false
@@ -59,6 +64,8 @@ func readVarint(data []byte, offset *int) (uint64, bool) {
 	return value, true
 }
 
+// validUDPMessage 检查最小长度和目标地址字段是否完整。
+// 它不校验载荷内容或认证状态。
 func validUDPMessage(data []byte) bool {
 	if len(data) < 8 {
 		return false
@@ -71,6 +78,8 @@ func validUDPMessage(data []byte) bool {
 	return destinationLength <= uint64(len(data)-offset)
 }
 
+// handleDatagrams 持续回写通过长度检查的数据报，收发失败时退出。
+// 它不执行认证，也不关闭连接。
 func handleDatagrams(ctx context.Context, connection *quic.Conn) {
 	for {
 		message, err := connection.ReceiveDatagram(ctx)
@@ -86,6 +95,8 @@ func handleDatagrams(ctx context.Context, connection *quic.Conn) {
 	}
 }
 
+// appendVarint 以 QUIC 变长整数格式追加数值，返回结果缓冲。
+// 调用方须保证 value 不超过 2^62-1。
 func appendVarint(out []byte, value uint64) []byte {
 	if value <= 63 {
 		return append(out, byte(value))
@@ -100,6 +111,7 @@ func appendVarint(out []byte, value uint64) []byte {
 		byte(value>>24), byte(value>>16), byte(value>>8), byte(value))
 }
 
+// writeTCPResponse 向流写入一次成功响应和填充，返回写入错误。
 func writeTCPResponse(stream *quic.Stream) error {
 	padding := strings.Repeat("a", 128)
 	response := appendVarint([]byte{0}, 0)
@@ -109,6 +121,8 @@ func writeTCPResponse(stream *quic.Stream) error {
 	return err
 }
 
+// handleTCPStream 校验请求长度并跳过目标地址与填充，再回写流数据。
+// 它不拨号目标地址，结束时关闭流。
 func handleTCPStream(stream *quic.Stream) {
 	defer stream.Close()
 	reader := quicvarint.NewReader(stream)
@@ -136,6 +150,7 @@ func handleTCPStream(stream *quic.Stream) {
 	_, _ = io.Copy(stream, stream)
 }
 
+// makeTLSConfig 生成自签名证书并构造服务端 TLS 配置。
 func makeTLSConfig() (*tls.Config, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -171,6 +186,7 @@ func makeTLSConfig() (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"}}, nil
 }
 
+// main 创建 QUIC 和 HTTP/3 服务，接纳连接并分发流和数据报。
 func main() {
 	listen := flag.String("listen", "127.0.0.1:19089", "Hysteria2 listen address")
 	password := flag.String("password", "hysteria2_password", "Hysteria2 password")

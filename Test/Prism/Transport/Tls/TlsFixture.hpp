@@ -43,19 +43,35 @@ namespace Prism::Test::TlsFixture
 {
     namespace Net = boost::asio;
 
+    /** @brief 完整传输载荷的字节数。 */
     constexpr std::size_t PayloadBytes = 1024ULL * 1024ULL * 1024ULL;
+
+    /** @brief 每次写入的明文字节数。 */
     constexpr std::size_t WriteBytes = 16ULL * 1024ULL;
+
+    /** @brief 测量前预热传输的字节数。 */
     constexpr std::size_t WarmupBytes = 64ULL * 1024ULL * 1024ULL;
+
+    /** @brief 每种场景的重复次数。 */
     constexpr std::size_t Repeats = 3;
+
+    /** @brief 测试块首部存储偏移的字节数。 */
     constexpr std::size_t ChunkHeaderBytes = sizeof(std::uint64_t);
+
+    /** @brief 测试要求协商出的密码套件。 */
     constexpr std::string_view ExpectedCipher = "TLS_AES_128_GCM_SHA256";
+
+    /** @brief 测试要求协商出的 TLS 版本。 */
     constexpr std::string_view ExpectedVersion = "TLSv1.3";
 
-    /** @brief 协商后的公开 TLS 身份；只来自真实 SSL 对象。 */
+    /** @brief 从 SSL 对象读取的协议、密码套件和验证结果。 */
     struct TlsMetadata final
     {
+        /** @brief SSL 对象报告的协议版本。 */
         std::string Version;
+        /** @brief 当前密码套件；未设置时记录占位文本。 */
         std::string Cipher;
+        /** @brief SSL_get_verify_result 是否等于 X509_V_OK。 */
         bool PeerVerified{false};
     };
 
@@ -63,27 +79,46 @@ namespace Prism::Test::TlsFixture
     class TlsContexts final
     {
     public:
+        /** @brief 加载仓库证书并配置服务端与客户端 TLS 1.3 上下文。 */
         TlsContexts();
 
+        /** @brief 持有服务端证书和私钥的 TLS 上下文。 */
         Net::ssl::context Server;
+
+        /** @brief 使用仓库证书验证对端的客户端 TLS 上下文。 */
         Net::ssl::context Client;
     };
 
+    /** @brief 持有服务端和对端测试 socket。 */
     struct SocketPair final
     {
+        /** @brief 回环连接的服务端套接字。 */
         Net::ip::tcp::socket Server;
+
+        /** @brief 回环连接的对端套接字。 */
         Net::ip::tcp::socket Peer;
     };
 
+    /** @brief 保存测试 socket 的缓冲区和无延迟设置。 */
     struct SocketOptionsObservation final
     {
+        /** @brief 系统读回的接收缓冲大小，单位为字节。 */
         int ReceiveBuffer{0};
+
+        /** @brief 系统读回的发送缓冲大小，单位为字节。 */
         int SendBuffer{0};
+
+        /** @brief 系统读回的 TCP_NODELAY 开关。 */
         bool NoDelay{false};
     };
 
-    /** @brief 生产 TLS leaf 只设置 TCP_NODELAY；SO_RCVBUF/SO_SNDBUF 保持 OS 默认并读回记录。 */
-    inline auto ConfigureProductionTlsSocketOptions(Net::ip::tcp::socket& Socket) -> SocketOptionsObservation
+    /**
+     * @brief 设置 TCP_NODELAY 并读回 socket 选项。
+     * @param[in,out] Socket 待配置的连接；缓冲区大小不由本函数设置。
+     * @return 接收缓冲、发送缓冲和 TCP_NODELAY 的读回值；设置或读取失败时抛出异常。
+     */
+    inline auto ConfigureProductionTlsSocketOptions(Net::ip::tcp::socket& Socket)
+        -> SocketOptionsObservation
     {
         boost::system::error_code Error;
         Socket.set_option(Net::ip::tcp::no_delay(true), Error);
@@ -104,20 +139,40 @@ namespace Prism::Test::TlsFixture
         return {Receive.value(), Send.value(), NoDelay.value()};
     }
 
-    /** @brief 记录两端实际读回的 socket 选项，避免把默认缓冲区误写成显式设置。 */
+    /**
+     * @brief 描述两端实际读回的套接字选项。
+     * @param Server 服务端读回的选项。
+     * @param Peer 对端读回的选项。
+     * @return 包含 TCP_NODELAY 和系统默认缓冲区大小的文本。
+     */
     inline auto DescribeSocketOptions(const SocketOptionsObservation& Server,
-        const SocketOptionsObservation& Peer) -> std::string
+                                      const SocketOptionsObservation& Peer)
+        -> std::string
     {
         std::ostringstream Text;
-        Text << "production-tls-leaf; TCP_NODELAY=" << (Server.NoDelay ? '1' : '0') << '/'
-             << (Peer.NoDelay ? '1' : '0') << "; buffers=OS-default (not set); "
+        char ServerNoDelay = '0';
+        if (Server.NoDelay)
+        {
+            ServerNoDelay = '1';
+        }
+        char PeerNoDelay = '0';
+        if (Peer.NoDelay)
+        {
+            PeerNoDelay = '1';
+        }
+        Text << "production-tls-leaf; TCP_NODELAY=" << ServerNoDelay << '/'
+             << PeerNoDelay << "; buffers=OS-default (not set); "
              << "receiveBuffer=" << Server.ReceiveBuffer << '/' << Peer.ReceiveBuffer
              << "; sendBuffer=" << Server.SendBuffer << '/' << Peer.SendBuffer;
         return Text.str();
     }
 
-    /** @brief Windows 读取当前进程 user+kernel 100ns 计数；其他平台使用进程 CPU 时钟。 */
-    inline auto ProcessCpuNanoseconds() -> std::uint64_t
+    /**
+     * @brief 读取当前进程的 CPU 时间。
+     * @return CPU 纳秒数；平台时钟读取失败时返回零。
+     */
+    inline auto ProcessCpuNanoseconds()
+        -> std::uint64_t
     {
 #ifdef _WIN32
         FILETIME Creation{};
@@ -142,7 +197,13 @@ namespace Prism::Test::TlsFixture
 #endif
     }
 
-    inline auto ConnectLoopback(const Net::any_io_executor& Executor) -> SocketPair
+    /**
+     * @brief 同步建立一对回环 TCP socket。
+     * @param Executor 监听及连接使用的执行器。
+     * @return 服务端和客户端 socket；连接失败时抛出异常。
+     */
+    inline auto ConnectLoopback(const Net::any_io_executor& Executor)
+        -> SocketPair
     {
         Net::ip::tcp::acceptor Acceptor(Executor, {Net::ip::address_v4::loopback(), 0});
         Net::ip::tcp::socket Peer(Executor);
@@ -150,8 +211,13 @@ namespace Prism::Test::TlsFixture
         return {Acceptor.accept(), std::move(Peer)};
     }
 
-    /** @brief 生成 16 KiB 模板；前 8 字节由每个逻辑写覆盖为绝对 offset。 */
-    inline auto MakeChunkTemplate(const std::uint64_t Seed) -> std::vector<std::byte>
+    /**
+     * @brief 生成带偏移头空间的 16 KiB 明文模板。
+     * @param Seed 生成模板内容使用的种子。
+     * @return 拥有型块；前八字节留给后续写入偏移。
+     */
+    inline auto MakeChunkTemplate(const std::uint64_t Seed)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Result(WriteBytes);
         std::uint64_t State = 0x9E3779B97F4A7C15ULL ^ Seed;
@@ -165,15 +231,27 @@ namespace Prism::Test::TlsFixture
         return Result;
     }
 
-    inline auto SetChunkOffset(std::vector<std::byte>& Chunk, const std::uint64_t Offset) -> void
+    /**
+     * @brief 将偏移写入块首部。
+     * @param[in,out] Chunk 待更新的块；长度不足八字节时抛出异常。
+     * @param Offset 以本机字节序写入的偏移。
+     */
+    inline auto SetChunkOffset(std::vector<std::byte>& Chunk, const std::uint64_t Offset)
+        -> void
     {
         if (Chunk.size() < ChunkHeaderBytes)
             throw std::logic_error("chunk smaller than its offset header");
         std::memcpy(Chunk.data(), &Offset, ChunkHeaderBytes);
     }
 
-    /** @brief 计时区内只读取 8 字节顺序证据；整块明文另由低频采样和独立 pass 校验。 */
-    inline auto MatchesChunkHeader(const std::vector<std::byte>& Actual, const std::uint64_t Offset) -> bool
+    /**
+     * @brief 检查块首部记录的偏移。
+     * @param Actual 待检查的块。
+     * @param Offset 预期偏移。
+     * @return 首部完整且偏移一致时返回 true，否则返回 false。
+     */
+    inline auto MatchesChunkHeader(const std::vector<std::byte>& Actual, const std::uint64_t Offset)
+        -> bool
     {
         if (Actual.size() < ChunkHeaderBytes)
             return false;
@@ -182,7 +260,12 @@ namespace Prism::Test::TlsFixture
         return Header == Offset;
     }
 
-    /** @brief 校验 offset 头与整个明文 chunk，检测顺序错误、重复或截断。 */
+    /**
+     * @brief 比较预期块与实际块的全部字节。
+     * @param Expected 含预期首部和载荷的块。
+     * @param Actual 待检查的块。
+     * @return 长度及内容均相同时返回 true，否则返回 false。
+     */
     inline auto MatchesChunk(const std::vector<std::byte>& Expected, const std::vector<std::byte>& Actual)
         -> bool
     {
@@ -190,15 +273,25 @@ namespace Prism::Test::TlsFixture
             std::memcmp(Expected.data(), Actual.data(), Expected.size()) == 0;
     }
 
-    /** @brief 只读取真实 SSL 对象的版本、cipher 和客户端证书验证结果。 */
-    inline auto InspectTls(SSL* Ssl) -> TlsMetadata
+    /**
+     * @brief 读取 SSL 对象的版本、密码套件和对端验证结果。
+     * @param Ssl 借用的 SSL 对象；为空时抛出异常。
+     * @return 协商信息及验证结果；版本或密码套件不符合预期时抛出异常。
+     * @note PeerVerified 只反映 SSL_get_verify_result 的当前返回值。
+     */
+    inline auto InspectTls(SSL* Ssl)
+        -> TlsMetadata
     {
         if (!Ssl)
             throw std::runtime_error("TLS metadata requested from a null SSL");
         const auto* Cipher = SSL_get_current_cipher(Ssl);
         TlsMetadata Result;
         Result.Version = SSL_get_version(Ssl);
-        Result.Cipher = Cipher ? SSL_CIPHER_get_name(Cipher) : "<none>";
+        Result.Cipher = "<none>";
+        if (Cipher)
+        {
+            Result.Cipher = SSL_CIPHER_get_name(Cipher);
+        }
         Result.PeerVerified = SSL_get_verify_result(Ssl) == X509_V_OK;
         if (std::string_view{Result.Version} != ExpectedVersion)
             throw std::runtime_error("path cost arm did not negotiate TLS 1.3");

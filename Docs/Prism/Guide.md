@@ -1,0 +1,176 @@
+# Prism 源码导读
+
+追一条 TCP 连接时，从 [`Session::RunCore()`](../../Src/Prism/Runtime/Session/Session.cpp) 进入。它先等待 `RecAdmit::Run()` 选中并调用协议处理器，再通过 `DataRelay::Run()` 运行协议交出的数据面。遇到陌生的类型名，可以在本文搜索类名，再打开对应的实现。
+
+## 模块依赖
+
+`Include/Prism/` 放公开接口和模板实现，`Src/Prism/` 放编译单元和私有头。下图的箭头从使用者指向被依赖模块，展示与接入和转发相关的主要 CMake 依赖。 [链接声明](../../Src/Prism/CMake/PrismLinks.cmake) · [模块职责](../Design.md)
+
+```mermaid
+flowchart LR
+    E["Prism"] --> A
+    A["Application"] --> C["Composition"]
+    A --> R["Runtime"]
+    A --> B["Boundary"]
+    A --> O["Operations"]
+    C --> R
+    C --> P["Protocols"]
+    R --> N["Net"]
+    R --> K["Contract"]
+    B --> K
+    P --> K
+    N --> T["Transport"]
+    P --> T
+```
+
+运行时，`Runtime` 通过 `Contract::StrmFact` 调用具体协议。这个对象由 `Composition` 创建，再由 `Application` 随入口的识别规则装进去。UDP/QUIC 入口同样通过传入的契约对象调用协议工厂。源码中常见的 `Net::` 是 `boost::asio` 的命名空间别名。Prism 自己的 DNS、拨号和转发实现在 `Prism::Network`。 [TCP 工厂接口](../../Include/Prism/Contract/Ingress/StrmFact.hpp) · [QUIC 工厂接口](../../Include/Prism/Contract/Ingress/QuicConn.hpp) · [拨号实现](../../Src/Prism/Net/Dialer/Dialer.cpp)
+
+## 启动时建立协议绑定
+
+`main() → App::Run() → App::Start()`。启动先加载并校验配置，创建账户、DNS 和 worker 等服务，再准备协议和承载。`ProtocolServices::Bind()` 调用 `BuildProviderCatalog()` 得到协议实例，调用 `MakeTcpProfiles()` 为每个 TCP 监听器创建识别规则和工厂解析函数。初始运行快照发布后才启动监听器。 [进程入口](../../Src/Prism/Application/Main/PrismMain.cpp) · [启动事务](../../Src/Prism/Application/Startup/Start.cpp) · [装配协议](../../Src/Prism/Application/Startup/Detail/Protocol.hpp) · [发布并启动入口](../../Src/Prism/Application/Startup/Detail/Boundary.hpp)
+
+| 类型 | 负责什么 |
+| --- | --- |
+| [`App::AppState`](../../Src/Prism/Application/Startup/Detail/AppState.hpp) | `App::Start()` 创建的进程级运行状态，持有控制事件循环、运行时、入口和管理服务。 |
+| [`ConfigGen`](../../Include/Prism/Application/Configuration/ConfigGen.hpp) | 一次校验完成的配置，含代次 ID 和能力。服务准备阶段可以按 `SecretRef` 取已解析的秘密值。 |
+| [`RunGenSnap`](../../Include/Prism/Application/RunGenSnap.hpp) | 同一代的配置、账户和实际运行服务。其服务图包含协议绑定、worker 会话服务和数据报入口选择。 |
+| [`GenPublish`](../../Include/Prism/Runtime/GenPublish.hpp) | 发布当前快照。监听器接入时取得当前代次，账户准入与代次一起发布。 |
+| [`GenerationPin` 和 `GenerationUseLease`](../../Include/Prism/Foundation/Generation/Lifetime.hpp) | `Pin` 持有快照引用。`UseLease` 登记一次活跃使用，旧服务在使用者结束后才能退休。 |
+| [`PreparedCatalog` 和 `FrozenCatalog`](../../Include/Prism/Composition/Provider/ProvCat.hpp) | `Compile()` 产生准备好的类型化协议材料。`Freeze()` 将这些材料移入一次性的绑定事务，`Bind()` 消费它们并创建运行对象。 |
+| [`BoundCat`](../../Include/Prism/Composition/Provider/BoundCat.hpp) | 已完成装配的协议和 mux 绑定的目录。组装候选时按协议实例 ID 取绑定，关闭代次时由它发起对应的 `Close/Drain`。 |
+| [`CandidateBinding`](../../Include/Prism/Composition/Recognition/CandModel.hpp) | 一项识别候选，由候选描述和可调用的 `StrmFact` 组成。 |
+| [`ListenerRecognitionBinding`](../../Include/Prism/Runtime/Session/Services.hpp) | 一对供入口使用的值，`Profile` 保存识别规则，`ResolveCandidate` 将选中的 `CandidateId` 映射到工厂。 |
+
+以 SOCKS5 为例，`PrepareTcp()` 把该实例的 TCP/UDP 开关和认证服务交给 `Socks5::Prepare()`，`FrozenCatalog::BindInstance()` 调用 `Socks5::Bind()`。生成入口候选时，`WithAdmission()` 可以为这条 binding 派生 UDP/mux 策略，同时共享原来的 `BindingState`。所以沿指针追踪时，候选里的 `Binding` 可以与目录里的对象不同，底下的协议材料和生命周期仍由同一份状态持有。 [准备 SOCKS5](../../Src/Prism/Composition/Provider/Instance/Prepare.cpp) · [实例绑定](../../Src/Prism/Composition/Provider/ProvCat.cpp) · [候选组装](../../Src/Prism/Composition/Provider/Candidate/Detail/Projection.hpp) · [共享状态](../../Src/Prism/Protocols/Socks5/Binding.cpp)
+
+## 一条普通 TCP 连接
+
+仓库默认配置的 `tcp-main` 使用 `Configured` 识别，启用的 `binding-socks5` 引用 `protocol-socks5`。这个入口没有指定候选 ID，`ProfBuild` 会选用唯一的候选。 [默认配置](../../Include/Prism/Application/Configuration/Prism.json) · [候选选择](../../Src/Prism/Composition/Recognition/ProfBuild.cpp)
+
+```text
+TcpListen::AcceptLoop
+  → 保存当前配置快照，投递给 Worker
+  → TcpListen::StartSession
+      → SessionFactoryRunner 创建 Runtime::Session
+  → Session::RunCore
+      → RecAdmit::Run
+          → 识别候选 → ResolveFactory → StrmFact::Accept
+          → Socks5::Binding::Accept → AcceptPrepared
+          → 将 ProtocolDataPlane 交回 Session
+      → DataRelay::Run
+          → 普通流拨号、应答、转发，或运行数据报 / mux session
+```
+
+[接入与派发](../../Src/Prism/Runtime/TcpListen.cpp) · [创建 Session](../../Src/Prism/Application/Startup/Detail/BoundSvc.hpp) · [协议接入](../../Src/Prism/Runtime/Session/Recognition/RecAdmit.cpp) · [执行数据面](../../Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp)
+
+| 类型或符号 | 怎么沿它读下去 |
+| --- | --- |
+| [`Runtime::Process`](../../Include/Prism/Runtime/Process.hpp) | 进程内的运行时 owner，持有 worker 组和共享运行资源。 |
+| [`WorkGroup`](../../Include/Prism/Runtime/WorkGroup.hpp) / [`Worker`](../../Include/Prism/Runtime/Worker.hpp) | 组负责定位 worker 和投递工作。单个 worker 提供执行域、根任务表和转发缓冲池。 |
+| [`TcpListen`](../../Src/Prism/Runtime/TcpListen.cpp) / [`TcpRes`](../../Include/Prism/Runtime/TcpRes.hpp) | 监听器接收连接并派发。资源对象保存共享的 TCP 连接额度与会话注册表。 |
+| [`SessionFactoryRunner`](../../Src/Prism/Application/Startup/Detail/BoundSvc.hpp) | `App` 装给 TCP listener 的创建回调。从连接固定的快照里取对应 worker 服务，再用 `ListenerId` 选取 `Profile` 和 resolver，最后构造 `Session`。 |
+| [`SessionServices`](../../Include/Prism/Runtime/Session/Services.hpp) / [`RunContext`](../../Src/Prism/Runtime/Session/RunContext.hpp) | 前者是创建会话时装入的依赖，包括识别、拨号和缓冲资源。后者是 `PrismRuntime` 的私有工作状态。`RunCore()` 初始化源地址、填充配置和流量收集器，协议接入交付目标、账户及数据面。 |
+| [`Session`](../../Src/Prism/Runtime/Session/Session.cpp) | 一条通用 TCP 会话的执行入口。`RunCore()` 跑协议接入和数据面，`Run()` 收尾并等待相关资源退出。 |
+| [`Profile`](../../Include/Prism/Runtime/Recognition/Profile.hpp) / [`ProbeBuf`](../../Include/Prism/Runtime/Recognition/ProbeBuf.hpp) | `Profile` 持有已编译的识别候选和选择规则。`ProbeBuf` 持有识别阶段读到的字节，方便后续候选继续消费。 |
+| [`StrmFact`](../../Include/Prism/Contract/Ingress/StrmFact.hpp) | 具体协议的接入接口。`Accept()` 收到已接入的传输及请求上下文，返回 `AcceptOutcome`。在 IDE 里沿这个虚调用找实现时，用 `ResolveFactory()` 得到的候选作为线索。 |
+| [`InboundAdm`](../../Include/Prism/Contract/Ingress/InboundAdm.hpp) | 握手期间登记入站资源。`Admit()` 校验并移交结果，`Reject()` 保留失败首因并安排关闭、排空。 |
+| [`ProtocolDataPlane`](../../Include/Prism/Contract/Ingress/DataPlane.hpp) | 协议接入的成功结果。它可以携带目标、账户租约及拨号后应答回调。`Root` 的三个分支分别是普通流、数据报会话和 mux 根会话。 |
+
+多个内层候选共用一个 TLS 承载时，`ProfBuild` 可以组装一层 `InnerProtocolFactory`。外层接入后，这个工厂在解包后的流上选中并调用内层协议。查这种组合从 `MakeInnerProtocolDispatch()` 开始。 [外层候选构造](../../Src/Prism/Composition/Recognition/ProfBuild.cpp) · [内层接入](../../Src/Prism/Runtime/Recognition/InnerRoute.cpp)
+
+内层探测当前最多保留 64 KiB，每次读取窗口为 4 KiB；它没有继承外层 profile 的截止时间和认证试探预算。预读终态保留原始领域码与 Native，并随已读取前缀交付。
+
+### 进入 SOCKS5 模块之后
+
+`Binding::Accept()` 是对 `StrmFact` 的实现。它先准备 `InboundAdm`，再由 `AcceptPrepared()` 拿到绑定策略和认证服务，进入同模块的自由函数 `Socks5::Accept()`。自由函数为这一条连接创建 `Conn`，调用 `ConnHs::ReadHandshake()` 并返回解析出的请求和连接。 [协议入口](../../Src/Prism/Protocols/Socks5/Binding.cpp) · [连接创建](../../Src/Prism/Protocols/Socks5/Socks5.cpp)
+
+`BindingState` 保存同一协议实例可共享的材料与 `BindLife`。`Conn` 则是每条连接自己的传输包装，持有 `ConnIo`、`ConnAuth`、`ConnHs`。查认证服务的调用看 `ConnAuth::UserpassAuth()`，查握手读取顺序看 `ConnHs::ReadHandshake()`，查预读保留和读取终态看 `ConnIo::ReadExact()`。 [绑定状态](../../Include/Prism/Protocols/Socks5/Binding.hpp) · [连接包装](../../Include/Prism/Protocols/Socks5/Conn.hpp) · [认证](../../Include/Prism/Protocols/Socks5/ConnAuth.hpp) · [握手](../../Include/Prism/Protocols/Socks5/ConnHs.hpp) · [连接 I/O](../../Include/Prism/Protocols/Socks5/ConnIo.hpp)
+
+服务端先读取包含版本和方法列表的 Greeting，选出并回复认证方法；配置启用用户名密码时再执行认证。方法协商及所需认证完成后读取代理请求，成功应答可以延迟到拨号结果确定之后发送。
+
+回到 `Binding::CompleteAccepted()` 可以看到具体交接。普通 CONNECT 返回 `StreamDataPlane` 和 `PostDial`，后者接收拨号结果并编码 SOCKS5 应答。`UDP ASSOCIATE` 交付 `UdpAssoc`，已配置 mux 的分支交付 mux 根会话。 [命令分支](../../Src/Prism/Protocols/Socks5/Binding.cpp)
+
+### VLESS 请求头
+
+VLESS 请求先写入一字节版本、16 字节用户 UUID、一字节附加信息长度、对应的附加信息，再写一字节命令。TCP 和 UDP 命令后面依次是两字节网络序端口、地址类型和地址；域名地址带一字节长度。Mux 命令在命令字节后结束请求头，解析结果使用占位目标。 [请求解析](../../Src/Prism/Protocols/Vless/Codec.cpp) · [请求类型](../../Include/Prism/Protocols/Vless/Types.hpp)
+
+### 同一个 TCP socket 的包装链
+
+以默认 SOCKS5 TCP 入口为例。识别阶段保留了预读字节时，装好 `Conn` 后，可以沿普通读写接口看到下面的入站链。箭头表示一次读取需要继续向下转发时走的方向。`ConnIo` 或 `PreviewIo` 还有可用的缓存字节时，这次读可以在当前层完成。
+
+```mermaid
+flowchart TD
+    C["Socks5::Conn<br/>通过成员 ConnIo 读写"] --> B["BoundTrans<br/>登记并转发 I/O"]
+    B --> P["PreviewIo<br/>先交付识别时的预读"]
+    P --> R["Reliable<br/>驱动 TCP socket"]
+    R --> S["TCP socket"]
+```
+
+| 包装 | 谁加上它 | 多做了什么 |
+| --- | --- | --- |
+| [`Reliable`](../../Src/Prism/Transport/Reliable.cpp) | [`AdmitOwner::Prepare()`](../../Src/Prism/Runtime/AdmitOwner.cpp) | 把接收后的 socket 接入通用传输接口，实际调用 `async_read_some()`。 |
+| [`PreviewIo`](../../Src/Prism/Transport/PreviewIo.cpp) | [`ProbeBuf::Replay()`](../../Src/Prism/Runtime/Recognition/ProbeBuf.cpp) | 保存通用识别阶段已读的前缀或终态。下一层接手时先收到这部分字节，再从原传输继续读。 |
+| [`BoundTrans`](../../Include/Prism/Protocols/Common/BindLife.hpp) | [`Socks5::Binding::AcceptPrepared()`](../../Src/Prism/Protocols/Socks5/Binding.cpp) | 通过 `BindLife::Activity` 取得原载体，在每次读写期间持有活动预约。关闭绑定时可以等待这批 I/O 退出。 |
+| [`Socks5::Conn`](../../Include/Prism/Protocols/Socks5/Conn.hpp) | [`Socks5::Accept()`](../../Src/Prism/Protocols/Socks5/Socks5.cpp) | 管这条连接的协议状态。成员 `ConnIo` 保留 SOCKS5 握手过程中多读到的字节，后续读写继续向内转发。 |
+
+`IoCarrier::ReadSome()` 是基类前门，登记操作后会调用实际对象的虚函数 `StartRead()`。调试这个栈时，先看实际类型的 `StartRead()`，再沿 `NextLayer()` 找它持有的内层。`ProbeBuf::Replay()` 在这条路径创建的是 `PreviewIo`，函数名是重放预读字节的动作。 [读操作派发](../../Src/Prism/Transport/IoCarrier.cpp) · [预读交接](../../Src/Prism/Runtime/Recognition/ProbeBuf.cpp)
+
+附近还有几个专门管理交接的对象。`InboundAdm` 负责握手期间资源的登记、移交和拒绝清理，`ProtocolDataPlane` 负责携带握手结果。`ActTrans` 登记会话的实际资源，并返回带保活预约的别名指针。这个指针的 `get()` 仍指向原来的传输对象，读写时入口仍是它的 `ReadSome()`。 [握手资源交接](../../Include/Prism/Contract/Ingress/InboundAdm.hpp) · [结果类型](../../Include/Prism/Contract/Ingress/DataPlane.hpp) · [创建传输视图](../../Src/Prism/Runtime/ActTrans.cpp)
+
+## TCP 出站与传输对象
+
+`DataRelay::RunStream()` 使用 `SessionServices::Dial` 拨号。该服务通过 `WorkerDial` 进入 `Dialer`，查询 DNS 并连接目标。Runtime 把 `DialStream`、协议装饰动作和一次性应答交给 `Network::Relay::Run()`。Net 准备并登记出站载体，在入站执行域交付回复，等回复的操作回调退栈后再预约转发。 [会话数据面](../../Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp) · [拨号交付类型](../../Include/Prism/Net/Dialer/Stream.hpp) · [DNS 与拨号](../../Src/Prism/Net/Dialer/Dialer.cpp)
+
+`Network::Relay::Run()` 经 `RelaySess` 对实际载体链进行预约；满足移交条件时由 `RelayLane` 驱动两端字节流，并在真实退栈后归还预约。原生出站且两端无 TLS 时，准备失败可归还未提交预约并回退通用双泵；已提交的流在关闭与退休完成前保持 owner。 [载体链预约](../../Src/Prism/Transport/RelaySess.cpp) · [唯一转发入口](../../Src/Prism/Net/Relay.cpp)
+
+TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存已移交的明文前缀和粘滞终态，底层读、写和半关闭在 TLS 流自己的执行域推进。 [TLS 激活](../../Src/Prism/Transport/Encrypted.cpp) · [前缀交付](../../Src/Prism/Transport/PrefixIo.cpp)
+
+| 类型 | 持有或操作什么 |
+| --- | --- |
+| [`IoCarrier`](../../Include/Prism/Transport/IoCarrier.hpp) / `SharedIoCarrier` | 异步传输接口及其共享引用，提供读写、取消、写半关闭和关闭等操作。协议握手阶段沿这个接口工作。 |
+| [`Reliable`](../../Include/Prism/Transport/Reliable.hpp) | 以 TCP socket 实现 `IoCarrier`。上面可以继续包协议自己的传输层，例如 `Socks5::Conn`。 |
+| [`PreviewIo`](../../Include/Prism/Transport/PreviewIo.hpp) | 让下一层先读到预读前缀，再继续读底层传输。`ProbeBuf::Replay()` 在有预读或读取终态时创建它。 |
+| [`ByteStream`](../../Include/Prism/Transport/ByteStream.hpp) / [`TcpStream`](../../Include/Prism/Transport/TcpStream.hpp) | 单 owner 字节流接口与 TCP 实现，供连接字节泵驱动。 |
+| [`RelaySess`](../../Include/Prism/Transport/RelaySess.hpp) | 在载体的原执行域预约并借用可直接读取或移交的载体链，保留预读和收尾所需的状态。 |
+| [`RelaySessionRetirement`](../../Src/Prism/Transport/RelaySess.cpp) | 持有原生转发预约，在原 worker 确认关闭和归还。worker 暂停时由 `CloseStore` 保留，恢复后在原执行域重试。 |
+| [`RelayLane`](../../Include/Prism/Transport/RelayLane.hpp) | 驱动一条连接的两个方向各自读写，维护缓冲、空闲超时、写半关闭以及退出等待。 |
+| [`BytePool`](../../Include/Prism/Foundation/Memory/BytePool.hpp) / [`BufferPool`](../../Include/Prism/Transport/BufferPool.hpp) | 进程内共享的字节资源与 worker 上的转发缓冲租约。查 worker 如何取得它们，见 [Worker 构造](../../Src/Prism/Runtime/Worker.cpp)。 |
+
+## UDP 与 QUIC 入口
+
+配置了 UDP 或 QUIC 入口时，`Boundary::DatagramListener` 从 UDP socket 收包，`DatagramClassifier` 做入口分类，`DgramDisp` 将包转给相应处理者。应用将当前代次的 `DgramSel` 交给 dispatcher，供新接入选择使用。已经建立的 QUIC 连接由连接表定位。 [启动数据报入口](../../Src/Prism/Application/Startup/Detail/BoundSvc.hpp) · [分发顺序](../../Src/Prism/Boundary/Contract/DgramDisp.cpp)
+
+| 类型 | 对应的职责 |
+| --- | --- |
+| [`DgramSel`](../../Include/Prism/Contract/Ingress/Datagram/DgramSel.hpp) | 将同一运行代次的原生 UDP 绑定和 QUIC 绑定作为一次选择交给入口。 |
+| [`QuicGate`](../../Include/Prism/Boundary/Quic/QuicGate.hpp) | 提供入口就绪状态和共用的 QUIC 准入预算，也有显式一对一入口。生产连接的 CID/peer 映射由 `QuicReg` 持有。 |
+| [`QuicReg`](../../Include/Prism/Boundary/Quic/Connection/QuicReg.hpp) | 按连接 ID 等信息定位已有连接。新连接准入时通过对应的 `QuicConnectionFactory` 创建连接 owner，再登记路由和关闭回执。 [准入实现](../../Src/Prism/Boundary/Quic/Connection/Admission.cpp) |
+| [`Socks5::UdpAssoc`](../../Src/Prism/Protocols/Socks5/UdpAssoc.cpp) | 走 TCP `UDP ASSOCIATE` 创建的协议会话。它绑定关联专用的 UDP 端口，通过控制连接回复地址，随后处理 SOCKS5 数据报及控制连接退出。 [端口绑定](../../Src/Prism/Protocols/Socks5/AssocGate.cpp) |
+| [`AssocFact`](../../Src/Prism/Net/Datagram/AssocFact.cpp) | Net 创建协议持有的 UDP 出站关联。关联负责向数值目标发送、接收允许来源的回包，并在关闭时确认已接纳操作退出。 |
+
+## 管理、重载与关闭
+
+管理入口由 [`Operations::Controller`](../../Include/Prism/Operations/Controller.hpp) 持有独立管理线程、`HttpServer` 和 `Router`。`HttpServer` 管理 HTTP listener 与连接，`Router` 将类型化查询或命令交给启动时装入的 handler。实际读取 Runtime 状态、执行配置重载等操作由 `Application` 的 handler 完成。 [HTTP listener](../../Include/Prism/Operations/HttpServer.hpp) · [路由接口](../../Include/Prism/Operations/Router.hpp) · [Application 装入的 handler](../../Src/Prism/Application/Operations/Startup/Detail/Startup.hpp)
+
+热重载先准备候选配置和服务图，再发布新一代快照。运行中的 TCP 会话保持自己取得的快照。应用通过使用租约和退役流程，等待旧代次的资源退出。worker 数量和 listener 地址等变更由重启策略判定。 [发布事务](../../Src/Prism/Application/Reload/Transaction/Detail/Publish.hpp) · [代次回收](../../Src/Prism/Application/Shutdown/Detail/GenRetire.hpp) · [重启字段判定](../../Src/Prism/Application/Reload/RestartPol.cpp)
+
+| 类型或符号 | 看关闭问题时找什么 |
+| --- | --- |
+| [`SessCtrl`](../../Include/Prism/Runtime/Session/SessCtrl.hpp) | 会话的控制句柄。可以提交取消、关闭动作，并持有子任务登记的入口。 |
+| [`SessReg`](../../Include/Prism/Runtime/Session/SessReg.hpp) | 会话快照和控制句柄的登记处，从这里找可查询的会话、身份和控制入口。 |
+| [`ActTrans`](../../Include/Prism/Runtime/ActTrans.hpp) | 会话的实际传输资源及其读写视图。`Finalize()` 关闭并排空登记的 owner。 |
+| [`TaskReg`](../../Include/Prism/Lifecycle/Task/TaskReg.hpp) | 管一个作用域的任务登记、取消和等待任务退出。socket 的最终关闭由持有它的会话或载体执行。 |
+| [`CarrAct`](../../Include/Prism/Contract/Io/CarrAct.hpp) / [`BindLife`](../../Include/Prism/Protocols/Common/BindLife.hpp) | 分别看载体层的活动 I/O 退出，以及协议绑定这一层的接入和排空。 |
+| [`AccountLease`](../../Include/Prism/Account/Lease.hpp) | 某个账户的活动准入凭据。协议认证后移交给数据面，使用结束后归还。 |
+
+进程级关闭从 `ShutdownRuntime()` 开始，协调入口、协议绑定、worker 和管理服务。单条 TCP 会话的关闭从 `Session::Run()` 返回前的收尾代码开始，具体 I/O 退出再沿 `ActTrans` 或协议 owner 追。 [进程停机](../../Src/Prism/Application/Shutdown/Detail/Shutdown.hpp) · [会话关闭](../../Src/Prism/Runtime/Session/Session.cpp) · [所有权与异步生命周期](../Standards/Ownership.md)
+
+## 从重构前的名字找实现
+
+| 以前的位置或名字 | 当前入口 |
+| --- | --- |
+| `Runtime/RecAdmit.cpp` | [`Runtime/Session/Recognition/RecAdmit.cpp`](../../Src/Prism/Runtime/Session/Recognition/RecAdmit.cpp) |
+| `Runtime/DataRelay.cpp` | [`Runtime/Session/DataPlane/DataRelay.cpp`](../../Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp) |
+| `Runtime/CloseRule.cpp` | [`Runtime/Session/Close/CloseRule.cpp`](../../Src/Prism/Runtime/Session/Close/CloseRule.cpp) |
+| `Composition/Provider/ProviderInstancePreparation.cpp` | [`Composition/Provider/Instance/Prepare.cpp`](../../Src/Prism/Composition/Provider/Instance/Prepare.cpp) |
+| SOCKS5 旧 `Socks5.hpp` 内联的 `Accept()`、`Connect()` | [`Src/Prism/Protocols/Socks5/Socks5.cpp`](../../Src/Prism/Protocols/Socks5/Socks5.cpp)。[`ConnHs`](../../Include/Prism/Protocols/Socks5/ConnHs.hpp) 仍是头文件中的模板实现。 |

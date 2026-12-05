@@ -1,4 +1,4 @@
-// Package main 提供独立 SOCKS5 TCP reference client/server，供 Prism 外部矩阵使用。
+// Package main 提供独立的 SOCKS5 TCP 参考客户端和服务端。
 package main
 
 import (
@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+// encodeAddress 将主机和端口编码为 SOCKS5 地址字段。
+// 端口须介于 0 和 65535 之间。
 func encodeAddress(target string) ([]byte, error) {
 	host, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -36,6 +38,7 @@ func encodeAddress(target string) ([]byte, error) {
 	return append(result, byte(port>>8), byte(port)), nil
 }
 
+// readReply 校验成功响应并读取绑定地址和端口。
 func readReply(connection net.Conn) error {
 	header := make([]byte, 4)
 	if _, err := io.ReadFull(connection, header); err != nil {
@@ -64,6 +67,7 @@ func readReply(connection net.Conn) error {
 	return err
 }
 
+// runServer 持续接收连接，成功处理一个 SOCKS5 会话后退出。
 func runServer(listen string) error {
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -85,6 +89,8 @@ func runServer(listen string) error {
 	}
 }
 
+// serveConnection 使用无认证握手，接受 CONNECT 后回写数据。
+// 它只读取并跳过目标地址，不向目标拨号。
 func serveConnection(connection net.Conn) error {
 	defer connection.Close()
 	header := make([]byte, 2)
@@ -145,6 +151,7 @@ func serveConnection(connection net.Conn) error {
 	return err
 }
 
+// contains 检查字节列表是否包含指定值。
 func contains(values []byte, wanted byte) bool {
 	for _, value := range values {
 		if value == wanted {
@@ -154,6 +161,7 @@ func contains(values []byte, wanted byte) bool {
 	return false
 }
 
+// runClient 使用无认证 CONNECT 建立隧道并核对回显。
 func runClient(server, target string) error {
 	connection, err := net.DialTimeout("tcp", server, 5*time.Second)
 	if err != nil {
@@ -197,6 +205,7 @@ func runClient(server, target string) error {
 	return nil
 }
 
+// main 按模式运行 SOCKS5 客户端或回显服务端。
 func main() {
 	mode := flag.String("mode", "client", "client | server")
 	listen := flag.String("listen", "127.0.0.1:19085", "server listen address")

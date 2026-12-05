@@ -15,40 +15,37 @@
 
 namespace Prism::Crypto
 {
-    auto HmacSha256(const std::span<const std::uint8_t> Key,
-        const std::span<const std::uint8_t> Data)
+    auto HmacSha256(const std::span<const std::uint8_t> Key, const std::span<const std::uint8_t> Data)
         -> std::expected<std::array<std::uint8_t, Sha256Len>, Fault::Failure>
     {
         std::array<std::uint8_t, Sha256Len> Result{};
-        const SecretScope Cleanup{Result};
+        const SecretWipe Cleanup{Result};
         unsigned int Length = 0;
         ERR_clear_error();
-        if (!HMAC(EVP_sha256(), Key.data(), Key.size(), Data.data(),
-            Data.size(), Result.data(), &Length) || Length != Result.size())
+        if (!HMAC(EVP_sha256(), Key.data(), Key.size(), Data.data(), Data.size(), Result.data(), &Length) ||
+            Length != Result.size())
         {
             return std::unexpected(Detail::NativeFailure(Fault::Code::CryptoError));
         }
         return Result;
     }
 
-    auto HmacSha512(const std::span<const std::uint8_t> Key,
-        const std::span<const std::uint8_t> Data)
+    auto HmacSha512(const std::span<const std::uint8_t> Key, const std::span<const std::uint8_t> Data)
         -> std::expected<std::array<std::uint8_t, Sha512Len>, Fault::Failure>
     {
         std::array<std::uint8_t, Sha512Len> Result{};
-        const SecretScope Cleanup{Result};
+        const SecretWipe Cleanup{Result};
         unsigned int Length = 0;
         ERR_clear_error();
-        if (!HMAC(EVP_sha512(), Key.data(), Key.size(), Data.data(),
-            Data.size(), Result.data(), &Length) || Length != Result.size())
+        if (!HMAC(EVP_sha512(), Key.data(), Key.size(), Data.data(), Data.size(), Result.data(), &Length) ||
+            Length != Result.size())
         {
             return std::unexpected(Detail::NativeFailure(Fault::Code::CryptoError));
         }
         return Result;
     }
 
-    auto HkdfExtract(const std::span<const std::uint8_t> Salt,
-        const std::span<const std::uint8_t> IKM)
+    auto HkdfExtract(const std::span<const std::uint8_t> Salt, const std::span<const std::uint8_t> IKM)
         -> std::expected<std::array<std::uint8_t, Sha256Len>, Fault::Failure>
     {
         if (Salt.empty())
@@ -71,8 +68,8 @@ namespace Prism::Crypto
             return {};
         }
         ERR_clear_error();
-        if (HKDF_expand(Output.data(), Output.size(), EVP_sha256(), Input.Prk.data(),
-            Input.Prk.size(), Input.Info.data(), Input.Info.size()) != 1)
+        if (HKDF_expand(Output.data(), Output.size(), EVP_sha256(), Input.Prk.data(), Input.Prk.size(),
+                        Input.Info.data(), Input.Info.size()) != 1)
         {
             const auto Failure = Detail::NativeFailure(Fault::Code::CryptoError);
             OPENSSL_cleanse(Output.data(), Output.size());
@@ -91,7 +88,7 @@ namespace Prism::Crypto
             return {Fault::Code::InvalidArgument, {}};
         }
         std::array<std::uint8_t, 2 + 1 + 255 + 1 + 255> LabelBuffer{};
-        const SecretScope Cleanup{LabelBuffer};
+        const SecretWipe Cleanup{LabelBuffer};
         std::size_t Position = 0;
         LabelBuffer[Position++] = static_cast<std::uint8_t>(Output.size() >> 8);
         LabelBuffer[Position++] = static_cast<std::uint8_t>(Output.size() & 0xFF);
@@ -116,10 +113,9 @@ namespace Prism::Crypto
         -> std::expected<std::array<std::uint8_t, Sha256Len>, Fault::Failure>
     {
         SHA256_CTX Context{};
-        const SecretScope ContextCleanup{
-            {reinterpret_cast<std::uint8_t *>(&Context), sizeof(Context)}};
+        const SecretWipe ContextCleanup{{reinterpret_cast<std::uint8_t*>(&Context), sizeof(Context)}};
         std::array<std::uint8_t, Sha256Len> Output{};
-        const SecretScope OutputCleanup{Output};
+        const SecretWipe OutputCleanup{Output};
         ERR_clear_error();
         if (SHA256_Init(&Context) != 1)
         {

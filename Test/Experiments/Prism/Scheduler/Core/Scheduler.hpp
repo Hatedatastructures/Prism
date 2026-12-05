@@ -1,9 +1,9 @@
 /**
  * @file Scheduler.hpp
- * @brief Prism worker scheduler 聚合头
+ * @brief 聚合实验 worker 调度器的类型和策略。
  */
 #pragma once
 
-#include "../Policy/FairScheduler.hpp"
-#include "../Policy/PriorityScheduler.hpp"
+#include "../Policy/FairSched.hpp"
+#include "../Policy/PrioSched.hpp"
 #include "Types.hpp"

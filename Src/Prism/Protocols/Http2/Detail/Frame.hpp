@@ -1,11 +1,6 @@
 /**
  * @file Frame.hpp
- * @brief HTTP/2 帧编解码（自包含实现，不依赖 nghttp2）
- * @details 9 字节帧头 + 各类帧载荷编解码：
- *          - FrameHeader：9 字节帧头（len24 + Type + Flags + stream_id31）
- *          - BuildFrame / ParseFrame：通用帧组装/解析
- *          - 各帧载荷：DATA/HEADERS/SETTINGS/PING/GOAWAY/WINDOW_UPDATE/RST_STREAM
- * @note HPACK 头压缩见 Codec.hpp；流状态机见 Session.hpp
+ * @brief HTTP/2 帧头和帧载荷编解码。
  */
 
 #pragma once
@@ -23,75 +18,105 @@
 namespace Prism::Http2::Detail
 {
 
-    /// 帧类型（RFC 7540 §6）
+    /** @brief HTTP/2 wire 帧类型。 */
     enum class FrameType : std::uint8_t
     {
-        Data = 0x0,          ///< DATA
-        Headers = 0x1,       ///< HEADERS
-        Priority = 0x2,      ///< PRIORITY
-        RstStream = 0x3,    ///< RST_STREAM
-        Settings = 0x4,      ///< SETTINGS
-        PushPromise = 0x5,  ///< PUSH_PROMISE
-        Ping = 0x6,          ///< PING
-        Goaway = 0x7,        ///< GOAWAY
-        WindowUpdate = 0x8, ///< WINDOW_UPDATE
-        Continuation = 0x9,  ///< CONTINUATION
+        /** @brief 携带流数据的 DATA 帧。 */
+        Data = 0x0,
+        /** @brief 开始头字段块的 HEADERS 帧。 */
+        Headers = 0x1,
+        /** @brief 携带流优先级信息的 PRIORITY 帧。 */
+        Priority = 0x2,
+        /** @brief 终止流的 RST_STREAM 帧。 */
+        RstStream = 0x3,
+        /** @brief 交换连接参数的 SETTINGS 帧。 */
+        Settings = 0x4,
+        /** @brief 声明服务端推送的 PUSH_PROMISE 帧。 */
+        PushPromise = 0x5,
+        /** @brief 检测连接或确认往返的 PING 帧。 */
+        Ping = 0x6,
+        /** @brief 通知连接将停止接收新流的 GOAWAY 帧。 */
+        Goaway = 0x7,
+        /** @brief 增加流控窗口的 WINDOW_UPDATE 帧。 */
+        WindowUpdate = 0x8,
+        /** @brief 继续头字段块的 CONTINUATION 帧。 */
+        Continuation = 0x9,
     };
 
     /**
-     * @brief HTTP/2 帧编码参数
-     * @details Payload 和 Tail 为相邻借用视图，仅在帧编码调用期间读取；
-     *          Tail 使前缀与载荷可以装配进同一 DATA 帧而无需预拼接。
+     * @brief HTTP/2 帧编码参数。
+     * @details 两段载荷均借用至编码调用结束。
      */
     struct FrameParameters
     {
+        /** @brief 帧类型。 */
         FrameType Type;
+        /** @brief 帧标志位。 */
         std::uint8_t Flags;
+        /** @brief 流标识，编码时只保留低 31 位。 */
         std::uint32_t StreamId;
+        /** @brief 第一段载荷。 */
         std::span<const std::byte> Payload;
+        /** @brief 紧随第一段载荷写入的第二段载荷。 */
         std::span<const std::byte> Tail{};
     };
 
-    /// 帧标志位（RFC 7540 §6）
+    /** @brief HTTP/2 帧标志位；相同位可随帧类型表示不同含义。 */
     enum FrameFlag : std::uint8_t
     {
+        /** @brief 未设置标志位。 */
         FlagNone = 0x0,
-        FlagEndStream = 0x1,    ///< END_STREAM
-        FlagEndHeaders = 0x4,   ///< END_HEADERS
-        FlagPadded = 0x8,        ///< PADDED
-        FlagPriority = 0x20,     ///< PRIORITY
-        FlagAck = 0x1,           ///< ACK
-        FlagSettingsAck = 0x1,  ///< SETTINGS ACK
+        /** @brief 发送方结束该流的发送方向。 */
+        FlagEndStream = 0x1,
+        /** @brief 当前帧结束头字段块。 */
+        FlagEndHeaders = 0x4,
+        /** @brief 载荷包含填充长度，之后可有填充字节。 */
+        FlagPadded = 0x8,
+        /** @brief HEADERS 载荷包含优先级信息。 */
+        FlagPriority = 0x20,
+        /** @brief 帧是对同类请求的确认。 */
+        FlagAck = 0x1,
+        /** @brief SETTINGS 帧确认已收到的设置。 */
+        FlagSettingsAck = 0x1,
     };
 
-    /// 帧头（9 字节）
+    /** @brief 保存 HTTP/2 九字节帧头的解析字段。 */
     struct FrameHeader
     {
-        std::uint32_t Length{0}; ///< 载荷长度（24 位；保留以兼容现有调用方）
-        FrameType Type{FrameType::Data}; ///< 帧类型
-        std::uint8_t Flags{0};        ///< 标志位
-        std::uint32_t StreamId{0};   ///< 流 ID（31 位）
+        /** @brief 载荷长度，以字节计，wire 中为 24 位。 */
+        std::uint32_t Length{0};
+        /** @brief 帧类型。 */
+        FrameType Type{FrameType::Data};
+        /** @brief 与帧类型相关的标志位。 */
+        std::uint8_t Flags{0};
+        /** @brief wire 中的 31 位流标识。 */
+        std::uint32_t StreamId{0};
     };
 
 
-    /// GOAWAY 参数
+    /** @brief 保存 GOAWAY 的末流标识、错误码和调试数据。 */
     struct GoawayParams
     {
-        std::uint32_t LastStreamId{0}; ///< 最后处理的流 ID
-        std::uint32_t ErrorCode{0};     ///< 错误码
-        std::vector<std::byte> Debug;    ///< 调试数据
+        /** @brief 最后处理的流标识。 */
+        std::uint32_t LastStreamId{0};
+        /** @brief GOAWAY 错误码。 */
+        std::uint32_t ErrorCode{0};
+        /** @brief 随帧发送的调试数据。 */
+        std::vector<std::byte> Debug;
     };
 
-    /// WINDOW_UPDATE 载荷
+    /** @brief 保存 WINDOW_UPDATE 的窗口增量。 */
     struct WindowUpdateParams
     {
-        std::uint32_t Increment{0}; ///< 窗口增量（31 位）
+        /** @brief wire 中的 31 位窗口增量。 */
+        std::uint32_t Increment{0};
     };
 
-    /// RST_STREAM 载荷
+    /** @brief 保存 RST_STREAM 的错误码。 */
     struct RstStreamParams
     {
-        std::uint32_t ErrorCode{0}; ///< 错误码
+        /** @brief RST_STREAM 错误码。 */
+        std::uint32_t ErrorCode{0};
     };
 
     /// 帧头大小（固定 9 字节）
@@ -108,30 +133,39 @@ namespace Prism::Http2::Detail
 
     /**
      * @brief 校验仅凭 9 字节帧头即可确定的载荷长度约束。
-     * @details 这里只检查固定长度、固定最小前缀和 SETTINGS 对齐；不解释流 ID、
-     *          依赖关系或载荷字段语义。未知帧类型按协议允许的长度处理。
+     * @param Header 待检查的帧头。
+     * @return 长度符合已知帧类型约束或帧类型未知时为 true，否则为 false。
+     * @details 不检查流 ID 或载荷字段语义。
      */
-    [[nodiscard]] constexpr auto HasValidFrameLength(const FrameHeader &Header) noexcept -> bool
+    [[nodiscard]] constexpr auto HasValidFrameLength(const FrameHeader &Header) noexcept
+        -> bool
     {
         switch (Header.Type)
         {
         case FrameType::Data:
             return (Header.Flags & FlagPadded) == 0 || Header.Length >= 1;
         case FrameType::Headers:
-            return Header.Length >=
-                   (((Header.Flags & FlagPadded) != 0) ? 1U : 0U) +
-                       (((Header.Flags & FlagPriority) != 0) ? 5U : 0U);
+        {
+            std::uint32_t Required = 0U;
+            if ((Header.Flags & FlagPadded) != 0)
+                Required += 1U;
+            if ((Header.Flags & FlagPriority) != 0)
+                Required += 5U;
+            return Header.Length >= Required;
+        }
         case FrameType::Priority:
             return Header.Length == 5;
         case FrameType::RstStream:
         case FrameType::WindowUpdate:
             return Header.Length == 4;
         case FrameType::Settings:
-            return (Header.Flags & FlagAck) != 0
-                       ? Header.Length == 0
-                       : Header.Length % 6 == 0;
+            if ((Header.Flags & FlagAck) != 0)
+                return Header.Length == 0;
+            return Header.Length % 6 == 0;
         case FrameType::PushPromise:
-            return Header.Length >= (((Header.Flags & FlagPadded) != 0) ? 5U : 4U);
+            if ((Header.Flags & FlagPadded) != 0)
+                return Header.Length >= 5U;
+            return Header.Length >= 4U;
         case FrameType::Ping:
             return Header.Length == 8;
         case FrameType::Goaway:
@@ -144,12 +178,13 @@ namespace Prism::Http2::Detail
 
     /**
      * @brief 编码 24 位长度
-     * @param Length 长度值（≤ 0xFFFFFF）
+     * @param Length 长度值；只编码低 24 位。
      * @param Output 输出缓冲区（3 字节）
      */
     auto EncodeLen24(
         std::uint32_t Length,
-        std::span<std::byte, 3> Output) noexcept -> void;
+        std::span<std::byte, 3> Output) noexcept
+        -> void;
 
     /**
      * @brief 解码 24 位长度
@@ -157,16 +192,18 @@ namespace Prism::Http2::Detail
      * @return 长度值
      */
     [[nodiscard]] auto DecodeLen24(
-        std::span<const std::byte, 3> Input) noexcept -> std::uint32_t;
+        std::span<const std::byte, 3> Input) noexcept
+        -> std::uint32_t;
 
     /**
      * @brief 编码 31 位流 ID / 窗口增量
-     * @param Value 值（≤ 0x7FFFFFFF）
+     * @param Value 待编码值；只编码低 31 位。
      * @param Output 输出缓冲区（4 字节）
      */
     auto EncodeU31(
         std::uint32_t Value,
-        std::span<std::byte, 4> Output) noexcept -> void;
+        std::span<std::byte, 4> Output) noexcept
+        -> void;
 
     /**
      * @brief 编码 32 位错误码
@@ -175,15 +212,17 @@ namespace Prism::Http2::Detail
      */
     auto EncodeU32(
         std::uint32_t ErrorCode,
-        std::span<std::byte, 4> Output) noexcept -> void;
+        std::span<std::byte, 4> Output) noexcept
+        -> void;
 
     /**
      * @brief 解码 31 位值
      * @param Input 输入缓冲区（至少 4 字节）
-     * @return 值
+     * @return 低 31 位的值；不足四字节时为零。
      */
     [[nodiscard]] auto DecodeU31(
-        std::span<const std::byte> Input) noexcept -> std::uint32_t;
+        std::span<const std::byte> Input) noexcept
+        -> std::uint32_t;
 
     /**
      * @brief 解码 32 位错误码
@@ -191,21 +230,26 @@ namespace Prism::Http2::Detail
      * @return 32 位值；不足返回 0
      */
     [[nodiscard]] auto DecodeU32(
-        std::span<const std::byte> Input) noexcept -> std::uint32_t;
+        std::span<const std::byte> Input) noexcept
+        -> std::uint32_t;
 
     /**
-     * @brief 构建帧（帧头 + 载荷）
-     * @param Params 帧类型、标志位、流 ID 与载荷
-     * @return 完整帧字节（9 + Payload.size()）
+     * @brief 构建包含两段载荷的帧。
+     * @param Params 帧类型、标志位、流 ID 与借用的载荷。
+     * @return 完整帧字节；载荷总长度超过 24 位上限时为空。
      */
-    [[nodiscard]] auto BuildFrame(const FrameParameters &Params) -> std::vector<std::byte>;
+    [[nodiscard]] auto BuildFrame(const FrameParameters &Params)
+        -> std::vector<std::byte>;
 
     /**
      * @brief 将帧追加到拥有型缓冲；超出 wire 长度限制时不修改缓冲。
-     * @note Params.Payload 在调用期间借用，且不得与 Output 的存储重叠。
-     * @return 帧是否可编码；分配失败时抛出异常且不修改原有字节。
+     * @param[in,out] Output 接收追加帧的缓冲。
+     * @param Params 帧参数；两段借用载荷均不得与 Output 的存储重叠。
+     * @return 追加成功为 true；载荷总长超过 24 位上限时为 false。
+     * @note 容量超限或分配失败时抛出异常，不修改原有字节。
      */
-    [[nodiscard]] auto AppendFrame(std::vector<std::byte> &Output, const FrameParameters &Params) -> bool;
+    [[nodiscard]] auto AppendFrame(std::vector<std::byte> &Output, const FrameParameters &Params)
+        -> bool;
 
     /**
      * @brief 解析帧头
@@ -219,7 +263,8 @@ namespace Prism::Http2::Detail
     /**
      * @brief 编码 SETTINGS 参数
      * @param Entries 参数列表
-     * @return 载荷字节
+     * @return 按输入顺序编码的载荷字节。
+     * @note 不校验设置项的编号或值。
      */
     [[nodiscard]] auto EncodeSettings(
         std::span<const SettingsEntry> Entries)
@@ -228,7 +273,8 @@ namespace Prism::Http2::Detail
     /**
      * @brief 解码 SETTINGS 载荷
      * @param Data 载荷字节
-     * @return 参数列表；长度非法返回 std::nullopt
+     * @return 参数列表；长度不是 6 的倍数时返回 std::nullopt。
+     * @note 不校验设置项的编号或值。
      */
     [[nodiscard]] auto DecodeSettings(
         std::span<const std::byte> Data)
@@ -239,21 +285,25 @@ namespace Prism::Http2::Detail
      * @param Increment 窗口增量
      * @return 4 字节载荷
      */
-    [[nodiscard]] auto EncodeWindowUpdate(std::uint32_t Increment) -> std::array<std::byte, 4>;
+    [[nodiscard]] auto EncodeWindowUpdate(std::uint32_t Increment)
+        -> std::array<std::byte, 4>;
 
     /**
      * @brief 编码 RST_STREAM 载荷
      * @param ErrorCode 错误码
      * @return 4 字节载荷
      */
-    [[nodiscard]] auto EncodeRstStream(std::uint32_t ErrorCode) -> std::array<std::byte, 4>;
+    [[nodiscard]] auto EncodeRstStream(std::uint32_t ErrorCode)
+        -> std::array<std::byte, 4>;
 
     /**
      * @brief 编码 GOAWAY 载荷
      * @param Params GOAWAY 参数
      * @return 载荷字节
+     * @details 当前实现将错误码按 31 位编码。
      */
-    [[nodiscard]] auto EncodeGoaway(const GoawayParams &Params) -> std::vector<std::byte>;
+    [[nodiscard]] auto EncodeGoaway(const GoawayParams &Params)
+        -> std::vector<std::byte>;
 
 
 } // namespace Prism::Http2::Detail

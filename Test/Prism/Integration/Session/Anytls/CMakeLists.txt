@@ -1,8 +1,9 @@
-AddPrismTest(ShutdownTest.cpp AnytlsShutdownTest)
+AddPrismTest(Shutdown.cpp AnytlsShutdownTest)
 target_link_libraries(AnytlsShutdownTest PRIVATE
     PrismFoundation PrismProtocolAnytls PrismRuntime PrismTransport)
 
-AddPrismTest(AdmissionOwnerTest.cpp AnytlsAdmissionOwnerTest)
+AddPrismTest(AdmitOwn.cpp AnytlsAdmissionOwnerTest)
+target_sources(AnytlsAdmissionOwnerTest PRIVATE AdmitFix.hpp)
 target_link_libraries(AnytlsAdmissionOwnerTest PRIVATE
     PrismAccount
     PrismFoundation

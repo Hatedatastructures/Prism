@@ -51,7 +51,8 @@ namespace Prism::Operations::Web
             return Bytes;
         }
 
-        [[nodiscard]] auto Digest(std::string_view Bytes) -> std::string
+        [[nodiscard]] auto Digest(std::string_view Bytes)
+            -> std::string
         {
             std::array<std::uint8_t, SHA256_DIGEST_LENGTH> Output{};
             SHA256(reinterpret_cast<const std::uint8_t*>(Bytes.data()), Bytes.size(), Output.data());
@@ -66,8 +67,8 @@ namespace Prism::Operations::Web
             return Result;
         }
 
-        [[nodiscard]] auto LoadAsset(const std::filesystem::path& Root,
-            const ResourceDescriptor& Descriptor) -> std::expected<Resource, Prism::Fault::Failure>
+        [[nodiscard]] auto LoadAsset(const std::filesystem::path& Root, const ResourceDescriptor& Descriptor)
+            -> std::expected<Resource, Prism::Fault::Failure>
         {
             if (!IsResourcePath(Descriptor.Path) ||
                 Descriptor.ContentType != ContentTypeFor(Descriptor.Path) || Descriptor.ContentType.empty() ||
@@ -87,7 +88,7 @@ namespace Prism::Operations::Web
             if (Bytes->size() != Descriptor.Size || Digest(*Bytes) != Descriptor.Sha256)
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
             return Resource{Descriptor.Path, Descriptor.ContentType, Descriptor.Sha256, std::move(*Bytes),
-                Descriptor.Immutable};
+                            Descriptor.Immutable};
         }
     } // namespace Detail
 
@@ -95,7 +96,7 @@ namespace Prism::Operations::Web
      * @brief 启动时只读取固定 catalog.json 及其明确列出的资源并验证全部内容。
      * @param Directory 由启动装配确定的资源根；不接受请求 URL 或客户端文件路径。
      * @return 成功为不可变 catalog，失败为同一次验证的完整 Failure；异常属于启动分配致命边界。
-     * @details 同步文件读取仅在启动冷路径执行；所有输入句柄在返回前关闭，无异步取消和半关闭。
+     * @details 同步读取，返回前关闭输入句柄。
      */
     [[nodiscard]] auto LoadCatalog(const std::filesystem::path& Directory)
         -> std::expected<std::shared_ptr<const Catalog>, Prism::Fault::Failure>

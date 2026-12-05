@@ -26,6 +26,7 @@ type OwnedConn struct {
 	CloseCount int
 }
 
+// Close 仅首次关闭底层连接，后续调用返回同一关闭结果。
 func (c *OwnedConn) Close() error {
 	c.Once.Do(func() {
 		c.CloseCount++
@@ -34,6 +35,7 @@ func (c *OwnedConn) Close() error {
 	return c.CloseError
 }
 
+// echoServer 在本地临时端口启动 TCP 回显并返回端口；监听器随进程退出。
 func echoServer() (uint16, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -54,6 +56,7 @@ func echoServer() (uint16, error) {
 	return uint16(ln.Addr().(*net.TCPAddr).Port), nil
 }
 
+// main 验证 SS2022 回显及底层连接恰好关闭一次。
 func main() {
 	echoPort, err := echoServer()
 	if err != nil {

@@ -1,13 +1,13 @@
 /**
  * @file Statistics.hpp
- * @brief Prism Task 10 统计聚合头文件。
+ * @brief 汇集 Prism 统计类型和组件的公开入口。
  */
 
 #pragma once
 
 #include <Prism/Statistics/EventRing.hpp>
-#include <Prism/Statistics/TrafficHistory.hpp>
+#include <Prism/Statistics/FlowHist.hpp>
 #include <Prism/Statistics/Snapshots.hpp>
-#include <Prism/Statistics/SparseCounters.hpp>
-#include <Prism/Statistics/TrafficDelta.hpp>
+#include <Prism/Statistics/SparseCnt.hpp>
+#include <Prism/Statistics/FlowDelta.hpp>
 #include <Prism/Statistics/Types.hpp>

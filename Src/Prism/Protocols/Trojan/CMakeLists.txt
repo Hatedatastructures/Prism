@@ -2,20 +2,21 @@ PrismAddStaticTarget(PrismProtocolTrojan
     SOURCES
         Codec.cpp
         Binding.cpp
-        Datagram/Session.cpp
+        Datagram/DgramSess.cpp
         Trojan.cpp
         Detail/Target.cpp
-        IngressFactory.cpp
+        IngressFac.cpp
     HEADERS
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/AddressCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/BeastCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/AddrCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Parser.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Conn.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/CredentialCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Datagram/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/ConnImpl.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/CredCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Datagram/DgramSess.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Dgram.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/IngressFactory.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/RequestCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/IngressFac.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/ReqCodec.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Trojan.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/Types.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Trojan/UdpCodec.hpp

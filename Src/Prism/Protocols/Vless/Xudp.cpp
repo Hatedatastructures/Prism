@@ -1,7 +1,7 @@
 /** @file Xudp.cpp @brief VLESS XUDP 生命周期与数据面状态机实现。 */
-#include <Prism/Protocols/Vless/Xudp/Detail/Association.hpp>
-#include <Prism/Protocols/Vless/Xudp/Detail/FrameReader.hpp>
-#include <Prism/Protocols/Vless/Xudp/Detail/Session.hpp>
+#include <Prism/Protocols/Vless/Xudp/Detail/Assoc.hpp>
+#include <Prism/Protocols/Vless/Xudp/Detail/FrameRead.hpp>
+#include <Prism/Protocols/Vless/Xudp/Detail/RootSess.hpp>
 #include <Prism/Protocols/Vless/Xudp/Detail/State.hpp>
 #include <Prism/Protocols/Vless/Xudp/Detail/Writer.hpp>
 #include <Prism/Protocols/Vless/Xudp/VlessXudp.hpp>
@@ -28,6 +28,7 @@
 #include <exception>
 #include <expected>
 #include <memory>
+#include <new>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -38,7 +39,8 @@ namespace Prism::Vless::Xudp
 
     namespace
     {
-        [[nodiscard]] auto IsRetryableLifecycleFailure(const Prism::Fault::Failure Failure) noexcept -> bool
+        [[nodiscard]] auto IsRetryableLifecycleFailure(const Prism::Fault::Failure Failure) noexcept
+            -> bool
         {
             return Failure.Failed() &&
                 (Failure.Code == Prism::Fault::Code::Canceled ||
@@ -47,24 +49,80 @@ namespace Prism::Vless::Xudp
         }
 
         /** @brief 非阻塞发送暂不可用时继续等待异步发送。 */
-        [[nodiscard]] auto IsWouldBlock(const boost::system::error_code Error) noexcept -> bool
+        [[nodiscard]] auto IsWouldBlock(const boost::system::error_code Error) noexcept
+            -> bool
         {
             return Error == Net::error::would_block || Error == Net::error::try_again;
         }
+
+        [[nodiscard]] auto AssociationCleanupFailure(std::exception_ptr Error) noexcept
+            -> Prism::Fault::Failure
+        {
+            try
+            {
+                std::rethrow_exception(Error);
+            }
+            catch (const boost::system::system_error& Failure)
+            {
+                const auto Value = Prism::Fault::FromNative(static_cast<std::error_code>(Failure.code()));
+                if (Value.Failed())
+                {
+                    return Prism::Fault::Failure{Value};
+                }
+                return Prism::Fault::Failure{Prism::Fault::Code::IoError};
+            }
+            catch (const std::system_error& Failure)
+            {
+                const auto Value = Prism::Fault::FromNative(Failure.code());
+                if (Value.Failed())
+                {
+                    return Prism::Fault::Failure{Value};
+                }
+                return Prism::Fault::Failure{Prism::Fault::Code::IoError};
+            }
+            catch (const std::bad_alloc&)
+            {
+                return {Prism::Fault::Code::ResourceUnavailable,
+                    std::make_error_code(std::errc::not_enough_memory)};
+            }
+            catch (...)
+            {
+                return {Prism::Fault::Code::IoError};
+            }
+        }
+
+        template <class Action>
+        [[nodiscard]] auto TryAssociationCleanup(RunFailureState& Failure, Action&& Work) noexcept
+            -> bool
+        {
+            try
+            {
+                Work();
+                return true;
+            }
+            catch (...)
+            {
+                Failure.Record(AssociationCleanupFailure(std::current_exception()));
+                return false;
+            }
+        }
     } // namespace
 
-    [[nodiscard]] auto TaskScopePhysicallyRetired(const Prism::Lifecycle::TaskStats& Stats) noexcept -> bool
+    [[nodiscard]] auto TaskScopePhysicallyRetired(const Prism::Lifecycle::TaskStats& Stats) noexcept
+        -> bool
     {
         return Stats.Active == 0U && !Stats.DrainBlocked;
     }
 
     [[nodiscard]] auto TaskScopePhysicallyRetired(
-        const std::shared_ptr<Prism::Lifecycle::TaskRegistry>& Scope) noexcept -> bool
+        const std::shared_ptr<Prism::Lifecycle::TaskReg>& Scope) noexcept
+        -> bool
     {
         return Scope && TaskScopePhysicallyRetired(Scope->Stats());
     }
 
-    auto RunFailureState::Record(Prism::Fault::Failure Failure) noexcept -> void
+    auto RunFailureState::Record(Prism::Fault::Failure Failure) noexcept
+        -> void
     {
         if (Failure.Failed() && (First.Succeeded() || IsRetryableLifecycleFailure(First)))
         {
@@ -73,12 +131,13 @@ namespace Prism::Vless::Xudp
     }
 
     auto MakeRunFailureHandler(const std::shared_ptr<RunFailureState>& State)
-        -> Prism::Lifecycle::TaskRegistry::FailureHandler
+        -> Prism::Lifecycle::TaskReg::FailureHandler
     {
         return [State](const Prism::Lifecycle::TaskIdentity&, Prism::Fault::Failure Failure)
         { State->Record(std::move(Failure)); };
     }
 
+    /** @brief 保存待写 XUDP 包、完成回执及写入状态。 */
     struct Writer::Entry final
     {
         Entry(Net::any_io_executor Executor, WritePacket PacketValue)
@@ -92,32 +151,36 @@ namespace Prism::Vless::Xudp
         bool Completed{false};
     };
 
-    Writer::Writer(Prism::SharedTransmission Inbound, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks,
+    Writer::Writer(Prism::SharedIoCarrier Inbound, std::shared_ptr<Prism::Lifecycle::TaskReg> Tasks,
         std::shared_ptr<RunFailureState> Failure)
         : Inbound_(std::move(Inbound)), Tasks_(std::move(Tasks)), Failure_(std::move(Failure)),
-          DirectWrites_(std::make_shared<Prism::Lifecycle::DrainBarrier>(Tasks_->Reclaimer())),
+          DirectWrites_(std::make_shared<Prism::Lifecycle::DrainFence>(Tasks_->Reclaimer())),
           DirectFinished_(Tasks_->Executor(), 1)
     {
     }
 
-    auto Writer::BindIdentity(Prism::Lifecycle::TaskIdentity Identity) -> void
+    auto Writer::BindIdentity(Prism::Lifecycle::TaskIdentity Identity)
+        -> void
     {
         Identity_ = Identity;
     }
 
-    auto Writer::BindBorrowed(Prism::Transport::RelaySession* Session) noexcept -> void
+    auto Writer::BindBorrowed(Prism::Transport::RelaySess* Session) noexcept
+        -> void
     {
         Borrowed_ = Session;
     }
 
-    auto Writer::WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto Writer::WriteSome(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         boost::system::error_code Error;
         const auto Count = co_await Borrowed_->Write(Buffer, Error);
         co_return Prism::IoResult{Count, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
     }
 
-    auto Writer::Send(WritePacket Packet) -> Net::awaitable<WriteResult>
+    auto Writer::Send(WritePacket Packet)
+        -> Net::awaitable<WriteResult>
     {
         co_await Net::dispatch(Tasks_->Executor(), Net::use_awaitable);
         if (Closed_)
@@ -159,7 +222,8 @@ namespace Prism::Vless::Xudp
         co_return co_await EntryValue->Completion.async_receive(Net::use_awaitable);
     }
 
-    auto Writer::StartPump() -> void
+    auto Writer::StartPump()
+        -> void
     {
         Running_ = true;
         PumpRunning_ = true;
@@ -180,17 +244,20 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto Writer::Seal() noexcept -> void
+    auto Writer::Seal() noexcept
+        -> void
     {
         DirectWrites_->Seal();
     }
 
-    auto Writer::DirectActivity() const noexcept -> std::shared_ptr<Prism::Lifecycle::DrainBarrier>
+    auto Writer::DirectActivity() const noexcept
+        -> std::shared_ptr<Prism::Lifecycle::DrainFence>
     {
         return DirectWrites_;
     }
 
-    auto Writer::Close() noexcept -> void
+    auto Writer::Close() noexcept
+        -> void
     {
         if (Closed_)
         {
@@ -228,7 +295,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto Writer::Complete(const std::shared_ptr<Entry>& Item, WriteResult Result) noexcept -> void
+    auto Writer::Complete(const std::shared_ptr<Entry>& Item, WriteResult Result) noexcept
+        -> void
     {
         if (Item->Completed)
         {
@@ -238,7 +306,8 @@ namespace Prism::Vless::Xudp
         (void)Item->Completion.try_send(boost::system::error_code{}, Result);
     }
 
-    auto Writer::WriteDirect(std::shared_ptr<Writer> Owner, WritePacket Packet) -> Net::awaitable<WriteResult>
+    auto Writer::WriteDirect(std::shared_ptr<Writer> Owner, WritePacket Packet)
+        -> Net::awaitable<WriteResult>
     {
         std::size_t Written = 0U;
         Prism::Fault::Failure Failure;
@@ -247,8 +316,15 @@ namespace Prism::Vless::Xudp
             while (Written < Packet.Wire.size() && !Owner->Closed_)
             {
                 const auto Buffer = std::span(Packet.Wire).subspan(Written);
-                const auto Part = Owner->Borrowed_ ? co_await Owner->WriteSome(Buffer) :
-                    co_await Owner->Inbound_->WriteSome(Buffer);
+                Prism::IoResult Part;
+                if (Owner->Borrowed_)
+                {
+                    Part = co_await Owner->WriteSome(Buffer);
+                }
+                else
+                {
+                    Part = co_await Owner->Inbound_->WriteSome(Buffer);
+                }
                 if (Part.Bytes > Packet.Wire.size() - Written)
                 {
                     Failure = {Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
@@ -294,10 +370,15 @@ namespace Prism::Vless::Xudp
             (void)Owner->DirectFinished_.try_send(boost::system::error_code{});
         else if (!Owner->PumpRunning_)
             Owner->Running_ = false;
-        co_return WriteResult{Success ? Packet.PayloadSize : 0U, Written, Failure};
+        if (Success)
+        {
+            co_return WriteResult{Packet.PayloadSize, Written, Failure};
+        }
+        co_return WriteResult{0U, Written, Failure};
     }
 
-    auto Writer::SelectBatch() -> std::vector<std::byte>
+    auto Writer::SelectBatch()
+        -> std::vector<std::byte>
     {
         constexpr std::size_t BatchBytes = 64U * 1024U;
         std::size_t Bytes = 0U;
@@ -327,7 +408,8 @@ namespace Prism::Vless::Xudp
         return Batch;
     }
 
-    auto Writer::AdvanceBatch(std::size_t Bytes, const bool Failed, const bool Closing) noexcept -> void
+    auto Writer::AdvanceBatch(std::size_t Bytes, const bool Failed, const bool Closing) noexcept
+        -> void
     {
         std::size_t Index = 0U;
         while (Bytes != 0U)
@@ -357,7 +439,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto Writer::FailBatch(const Prism::Fault::Failure Failure) noexcept -> void
+    auto Writer::FailBatch(const Prism::Fault::Failure Failure) noexcept
+        -> void
     {
         if (Active_.empty())
             return;
@@ -367,20 +450,41 @@ namespace Prism::Vless::Xudp
         Active_.clear();
     }
 
-    auto Writer::WriteBatch() -> Net::awaitable<void>
+    auto Writer::WriteBatch()
+        -> Net::awaitable<void>
     {
         auto Batch = SelectBatch();
-        const auto Total = Batch.empty() ? Active_.front()->Value.Wire.size() : Batch.size();
+        const auto Total = [&]() -> std::size_t
+        {
+            if (Batch.empty())
+            {
+                return Active_.front()->Value.Wire.size();
+            }
+            return Batch.size();
+        }();
         std::size_t Written = 0U;
         Prism::Fault::Failure Failure;
         while (Written < Total)
         {
             if (Closed_)
                 break;
-            const auto Buffer = Batch.empty() ? std::span<const std::byte>(Active_.front()->Value.Wire)
-                                              : std::span<const std::byte>(Batch);
-            const auto Part = Borrowed_ ? co_await WriteSome(Buffer.subspan(Written))
-                                        : co_await Inbound_->WriteSome(Buffer.subspan(Written));
+            const auto Buffer = [&]() -> std::span<const std::byte>
+            {
+                if (Batch.empty())
+                {
+                    return std::span<const std::byte>(Active_.front()->Value.Wire);
+                }
+                return std::span<const std::byte>(Batch);
+            }();
+            Prism::IoResult Part;
+            if (Borrowed_)
+            {
+                Part = co_await WriteSome(Buffer.subspan(Written));
+            }
+            else
+            {
+                Part = co_await Inbound_->WriteSome(Buffer.subspan(Written));
+            }
             if (Part.Bytes > Total - Written)
             {
                 Failure = {Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
@@ -412,7 +516,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto Writer::Pump(std::shared_ptr<Writer> Owner) -> Net::awaitable<void>
+    auto Writer::Pump(std::shared_ptr<Writer> Owner)
+        -> Net::awaitable<void>
     {
         try
         {
@@ -464,42 +569,84 @@ namespace Prism::Vless::Xudp
         (void)Root_->FrameFinished.try_send(boost::system::error_code{});
     }
 
-    Association::Association(Net::any_io_executor Ex, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Scope)
-        : Socket(Ex), Incoming(Ex, 256), Ready(Ex, 1), Deadline(Ex), Tasks(std::move(Scope))
+    Association::Association(Net::any_io_executor Ex, std::shared_ptr<Prism::Lifecycle::TaskReg> Scope,
+        std::shared_ptr<RunFailureState> FailureValue)
+        : Socket(Ex), Incoming(Ex, 256), Ready(Ex, 1), Deadline(Ex), Tasks(std::move(Scope)),
+          Failure(std::move(FailureValue))
     {
     }
 
-    auto Association::Cancel() noexcept -> void
+    auto Association::Cancel() noexcept
+        -> void
     {
-        const bool First = !Closed.exchange(true);
-        if (First)
+        const bool First = !Closed.exchange(true, std::memory_order_acq_rel);
+        const bool ShouldDeliverCancellation =
+            !CancellationDelivered && !CancellationInProgress && (First || Tasks->Stats().Active != 0U);
+        if (ShouldDeliverCancellation)
         {
-            Cancellation.emit(Net::cancellation_type::all);
-            Incoming.close();
-            Ready.close();
-            Deadline.cancel();
+            CancellationInProgress = true;
+            CancellationDelivered =
+                TryAssociationCleanup(*Failure, [this] { Cancellation.emit(Net::cancellation_type::all); });
+            CancellationInProgress = false;
         }
-        boost::system::error_code Error;
-        Socket.cancel(Error);
-        Socket.close(Error);
-        (void)Tasks->Cancel();
+        if (Incoming.is_open())
+            (void)TryAssociationCleanup(*Failure, [this] { Incoming.close(); });
+        if (Ready.is_open())
+            (void)TryAssociationCleanup(*Failure, [this] { Ready.close(); });
+        const bool ShouldCancelDeadline = !DeadlineCanceled && (First || Tasks->Stats().Active != 0U);
+        if (ShouldCancelDeadline)
+            DeadlineCanceled = TryAssociationCleanup(*Failure, [this] { (void)Deadline.cancel(); });
+        if (Socket.is_open())
+        {
+            (void)TryAssociationCleanup(*Failure,
+                [this]
+                {
+                    boost::system::error_code Error;
+                    Socket.cancel(Error);
+                    if (Error)
+                        Failure->Record(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                });
+            (void)TryAssociationCleanup(*Failure,
+                [this]
+                {
+                    boost::system::error_code Error;
+                    Socket.close(Error);
+                    if (Error)
+                        Failure->Record(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
+                });
+        }
+        if (!TryAssociationCleanup(*Failure, [this] { (void)Tasks->Cancel(); }))
+            Tasks->Block();
+        const bool CanDrainQueues =
+            !QueuesDrained && !Incoming.is_open() && !Ready.is_open() && TaskScopePhysicallyRetired(Tasks);
+        if (CanDrainQueues)
+        {
+            QueuesDrained = TryAssociationCleanup(*Failure,
+                [this]
+                {
+                    while (Incoming.try_receive([](boost::system::error_code, Frame) {})) {}
+                    while (Ready.try_receive([](boost::system::error_code) {})) {}
+                    IncomingBytes = 0U;
+                });
+        }
     }
 
-    State::State(Prism::SharedTransmission Value, Prism::Protocols::DatagramBinding Binding,
+    State::State(Prism::SharedIoCarrier Value, Prism::Protocols::DatagramBinding Binding,
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState)
         : Inbound(std::move(Value)), Services(std::move(Binding.Services)),
           Observation(std::move(Binding.Observation)), Executor(Net::make_strand(Inbound->Executor())),
           FrameFinished(Executor, 1), DrainChanged(Executor), Failure(std::make_shared<RunFailureState>()),
-          Loops(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor, MakeRunFailureHandler(Failure))),
+          Loops(std::make_shared<Prism::Lifecycle::TaskReg>(Executor, MakeRunFailureHandler(Failure))),
           Children(
-              std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor, MakeRunFailureHandler(Failure))),
-          Writes(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor, MakeRunFailureHandler(Failure))),
+              std::make_shared<Prism::Lifecycle::TaskReg>(Executor, MakeRunFailureHandler(Failure))),
+          Writes(std::make_shared<Prism::Lifecycle::TaskReg>(Executor, MakeRunFailureHandler(Failure))),
           Lifetime(Loops->Reclaimer()), RequiredGenerationUseState(std::move(UseState)),
           Output(std::make_shared<Writer>(Inbound, Writes, Failure)), DirectWrites(Output->DirectActivity())
     {
     }
 
-    auto State::Stop() noexcept -> void
+    auto State::Stop() noexcept
+        -> void
     {
         if (Stopping.exchange(true))
             return;
@@ -507,18 +654,21 @@ namespace Prism::Vless::Xudp
         Net::dispatch(Executor, [Self] { Self->StopOnExecutor(); });
     }
 
-    auto State::Cancel() noexcept -> void
+    auto State::Cancel() noexcept
+        -> void
     {
         Cancelled.store(true, std::memory_order_release);
         Stop();
     }
 
-    auto State::RecordFailure(Prism::Fault::Failure Value) noexcept -> void
+    auto State::RecordFailure(Prism::Fault::Failure Value) noexcept
+        -> void
     {
         Failure->Record(std::move(Value));
     }
 
-    [[nodiscard]] auto State::PhysicalRetirementReady() const noexcept -> bool
+    [[nodiscard]] auto State::PhysicalRetirementReady() const noexcept
+        -> bool
     {
         return TaskScopePhysicallyRetired(Children) && TaskScopePhysicallyRetired(Loops) &&
             TaskScopePhysicallyRetired(Writes) && DirectWrites->Active() == 0U && !DirectWrites->IsBlocked() &&
@@ -527,7 +677,8 @@ namespace Prism::Vless::Xudp
             CarrierRetired.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] auto State::ReleaseResources() -> Net::awaitable<bool>
+    [[nodiscard]] auto State::ReleaseResources()
+        -> Net::awaitable<bool>
     {
         co_await Net::dispatch(Executor, Net::use_awaitable);
         if (ResourcesReleased.load(std::memory_order_acquire))
@@ -547,7 +698,8 @@ namespace Prism::Vless::Xudp
         co_return true;
     }
 
-    auto State::StopOnExecutor() noexcept -> void
+    auto State::StopOnExecutor() noexcept
+        -> void
     {
         Stopping.store(true);
         if (Output)
@@ -558,7 +710,8 @@ namespace Prism::Vless::Xudp
         (void)Writes->Cancel();
     }
 
-    auto State::CancelAssociationsOnExecutor() noexcept -> void
+    auto State::CancelAssociationsOnExecutor() noexcept
+        -> void
     {
         for (const auto& [Id, Value] : Associations)
         {
@@ -570,7 +723,8 @@ namespace Prism::Vless::Xudp
     }
 
     [[nodiscard]] auto MakeTrafficObservation(const std::shared_ptr<State>& Root,
-        const std::shared_ptr<Association>& Value) -> Prism::Foundation::TrafficObservation
+        const std::shared_ptr<Association>& Value)
+        -> Prism::Foundation::TrafficObservation
     {
         return {Root->Services.Traffic,
             Prism::Foundation::TrafficEvent{.Generation = Root->Metadata.TaskIdentity.Generation,
@@ -584,8 +738,9 @@ namespace Prism::Vless::Xudp
     [[nodiscard]] auto AssociationPhysicallyRetired(const std::shared_ptr<Association>& Value) noexcept
         -> bool
     {
-        return Value->Closed.load(std::memory_order_acquire) && !Value->Socket.is_open() &&
-            TaskScopePhysicallyRetired(Value->Tasks);
+        return Value->Closed.load(std::memory_order_acquire) && !Value->CancellationInProgress &&
+            !Value->Incoming.is_open() && !Value->Ready.is_open() && Value->QueuesDrained &&
+            Value->IncomingBytes == 0U && !Value->Socket.is_open() && TaskScopePhysicallyRetired(Value->Tasks);
     }
 
     auto FinishAssociation(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value)
@@ -602,7 +757,8 @@ namespace Prism::Vless::Xudp
     }
 
     auto UnlinkRetiringAssociation(const std::shared_ptr<State>& Root,
-        const std::shared_ptr<Association>& Value) -> void
+        const std::shared_ptr<Association>& Value)
+        -> void
     {
         auto* Link = &Root->RetiringAssociations;
         while (*Link)
@@ -625,6 +781,7 @@ namespace Prism::Vless::Xudp
         const auto Drained = co_await Value->Tasks->Drain();
         if (!Drained)
             Root->RecordFailure(Drained.error());
+        Value->Cancel();
         if (!AssociationPhysicallyRetired(Value))
         {
             Root->RecordFailure({Prism::Fault::Code::Blocked});
@@ -633,7 +790,8 @@ namespace Prism::Vless::Xudp
         co_return true;
     }
 
-    auto RetireAssociationOwners(const std::shared_ptr<State>& Root) -> Net::awaitable<bool>
+    auto RetireAssociationOwners(const std::shared_ptr<State>& Root)
+        -> Net::awaitable<bool>
     {
         auto Active = Root->Associations.begin();
         while (Active != Root->Associations.end())
@@ -664,7 +822,8 @@ namespace Prism::Vless::Xudp
         co_return Root->Associations.empty() && !Root->RetiringAssociations;
     }
 
-    auto RefreshDeadline(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value) -> void
+    auto RefreshDeadline(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value)
+        -> void
     {
         if (Root->Services.IdleTimeout.count() <= 0 || Value->Closed.load())
             return;
@@ -675,14 +834,16 @@ namespace Prism::Vless::Xudp
             Value->Deadline.expires_at(Next);
     }
 
-    auto Touch(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value) -> void
+    auto Touch(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value)
+        -> void
     {
         Value->Activity = std::chrono::steady_clock::now();
         RefreshDeadline(Root, Value);
     }
 
     auto OpenSocket(const std::shared_ptr<State>& Root, const std::shared_ptr<Association>& Value,
-        Net::ip::udp::endpoint Target) -> bool
+        Net::ip::udp::endpoint Target)
+        -> bool
     {
         boost::system::error_code Error;
         if (Value->Socket.is_open())
@@ -793,7 +954,8 @@ namespace Prism::Vless::Xudp
         co_return Prism::Fault::Code::Success;
     }
 
-    auto Work(std::shared_ptr<State> Root, std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    auto Work(std::shared_ptr<State> Root, std::shared_ptr<Association> Value)
+        -> Net::awaitable<void>
     {
         while (!Value->Closed.load() && !Root->Stopping.load())
         {
@@ -831,7 +993,8 @@ namespace Prism::Vless::Xudp
         Value->Cancel();
     }
 
-    auto Receive(std::shared_ptr<State> Root, std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    auto Receive(std::shared_ptr<State> Root, std::shared_ptr<Association> Value)
+        -> Net::awaitable<void>
     {
         while (!Value->Closed.load() && !Root->Stopping.load())
         {
@@ -887,7 +1050,8 @@ namespace Prism::Vless::Xudp
         Value->Cancel();
     }
 
-    auto Idle(std::shared_ptr<State> Root, std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    auto Idle(std::shared_ptr<State> Root, std::shared_ptr<Association> Value)
+        -> Net::awaitable<void>
     {
         while (!Value->Closed.load())
         {
@@ -915,7 +1079,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto RunWorker(std::shared_ptr<State> Root, std::shared_ptr<Association> Value) -> Net::awaitable<void>
+    auto RunWorker(std::shared_ptr<State> Root, std::shared_ptr<Association> Value)
+        -> Net::awaitable<void>
     {
         co_await Net::co_spawn(Root->Executor, Work(Root, Value),
             Net::bind_cancellation_slot(Value->Cancellation.slot(), Net::use_awaitable));
@@ -953,14 +1118,16 @@ namespace Prism::Vless::Xudp
         UnlinkRetiringAssociation(Root, Value);
     }
 
-    auto RejectAssociation(std::shared_ptr<State> Root, std::uint16_t Id) -> Net::awaitable<void>
+    auto RejectAssociation(std::shared_ptr<State> Root, std::uint16_t Id)
+        -> Net::awaitable<void>
     {
         const auto Result = co_await Root->Output->Send({EncodeEnd(Id)});
         if (Result.Failure.Failed())
             Root->RecordFailure(Result.Failure);
     }
 
-    auto StartAssociation(std::shared_ptr<State> Root, Frame Packet) -> bool
+    auto StartAssociation(std::shared_ptr<State> Root, Frame Packet)
+        -> bool
     {
         auto Identity = Root->Metadata.TaskIdentity;
         Identity.StreamId = Prism::StreamId{Packet.SessionId};
@@ -976,7 +1143,7 @@ namespace Prism::Vless::Xudp
             Lease = std::move(*Acquired);
         }
         auto Value = std::make_shared<Association>(Root->Executor,
-            Root->Children->CreateChild(MakeRunFailureHandler(Root->Failure)));
+            Root->Children->CreateChild(MakeRunFailureHandler(Root->Failure)), Root->Failure);
         Value->Id = Packet.SessionId;
         Value->Lease = std::move(Lease);
         const auto Weak = std::weak_ptr<Association>(Value);
@@ -1000,12 +1167,14 @@ namespace Prism::Vless::Xudp
         return true;
     }
 
-    auto PreserveRunFailure(State& Root, Prism::Fault::Failure Failure) -> void
+    auto PreserveRunFailure(State& Root, Prism::Fault::Failure Failure)
+        -> void
     {
         Root.RecordFailure(std::move(Failure));
     }
 
-    [[nodiscard]] auto CurrentRunResult(const State& Root) -> RunResult
+    [[nodiscard]] auto CurrentRunResult(const State& Root)
+        -> RunResult
     {
         if (Root.Failure->First.Failed())
         {
@@ -1022,10 +1191,11 @@ namespace Prism::Vless::Xudp
         return {};
     }
 
-    auto RunFrames(std::shared_ptr<State> Root) -> Net::awaitable<void>
+    auto RunFrames(std::shared_ptr<State> Root)
+        -> Net::awaitable<void>
     {
         FrameCompletion Completion(Root);
-        BufferedFrameInput Input(Root->Inbound, Root->Borrowed.get());
+        FrameRead Input(Root->Inbound, Root->Borrowed.get());
         while (!Root->Stopping.load())
         {
             if (Input.HasBuffered())
@@ -1091,7 +1261,8 @@ namespace Prism::Vless::Xudp
         Root->Stop();
     }
 
-    auto DrainOwnedResources(const std::shared_ptr<State>& Root) -> Net::awaitable<void>
+    auto DrainOwnedResources(const std::shared_ptr<State>& Root)
+        -> Net::awaitable<void>
     {
         Root->CancelAssociationsOnExecutor();
         const auto Children = co_await Root->Children->Drain();
@@ -1132,7 +1303,14 @@ namespace Prism::Vless::Xudp
             co_return;
         }
 
-        const auto InboundActivity = Root->Inbound ? Root->Inbound->Activity() : nullptr;
+        const auto InboundActivity = [&]() -> std::shared_ptr<Prism::Contract::CarrAct>
+        {
+            if (Root->Inbound)
+            {
+                return Root->Inbound->Activity();
+            }
+            return nullptr;
+        }();
         if (!InboundActivity)
         {
             PreserveRunFailure(*Root, {Prism::Fault::Code::Blocked});
@@ -1149,7 +1327,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto WaitForDrainCompletion(const std::shared_ptr<State>& Root) -> Net::awaitable<void>
+    auto WaitForDrainCompletion(const std::shared_ptr<State>& Root)
+        -> Net::awaitable<void>
     {
         boost::system::error_code Error;
         co_await Root->DrainChanged.async_wait(Net::redirect_error(Net::use_awaitable, Error));
@@ -1159,7 +1338,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto SignalDrainCompletion(State& Root) noexcept -> void
+    auto SignalDrainCompletion(State& Root) noexcept
+        -> void
     {
         Root.DrainInProgress = false;
         try
@@ -1172,7 +1352,8 @@ namespace Prism::Vless::Xudp
         }
     }
 
-    auto DrainActivityResources(const std::shared_ptr<State>& Root) -> Net::awaitable<RunResult>
+    auto DrainActivityResources(const std::shared_ptr<State>& Root)
+        -> Net::awaitable<RunResult>
     {
         const auto Lifetime = co_await Root->Lifetime.Drain();
         if (!Lifetime)
@@ -1237,25 +1418,34 @@ namespace Prism::Vless::Xudp
         co_return Result;
     }
 
-    RootSession::SessionActivity::SessionActivity(std::shared_ptr<State> Value) : State_(std::move(Value))
+    RootSess::SessionActivity::SessionActivity(std::shared_ptr<State> Value) : State_(std::move(Value))
     {
     }
 
-    auto RootSession::SessionActivity::Seal() noexcept -> void
+    auto SealState(State& Root) noexcept
+        -> void
     {
-        State_->Lifetime.Seal();
-        State_->Loops->Seal();
-        State_->Children->Seal();
-        State_->Writes->Seal();
-        State_->DirectWrites->Seal();
+        Root.Lifetime.Seal();
+        Root.Loops->Seal();
+        Root.Children->Seal();
+        Root.Writes->Seal();
+        Root.DirectWrites->Seal();
     }
 
-    [[nodiscard]] auto RootSession::SessionActivity::Executor() const -> Net::any_io_executor
+    auto RootSess::SessionActivity::Seal() noexcept
+        -> void
+    {
+        SealState(*State_);
+    }
+
+    [[nodiscard]] auto RootSess::SessionActivity::Executor() const
+        -> Net::any_io_executor
     {
         return State_->Executor;
     }
 
-    [[nodiscard]] auto RootSession::SessionActivity::IsRetired() const noexcept -> bool
+    [[nodiscard]] auto RootSess::SessionActivity::IsRetired() const noexcept
+        -> bool
     {
         return State_->ResourcesReleased.load(std::memory_order_acquire) &&
             State_->CarrierRetired.load(std::memory_order_acquire) && State_->Lifetime.Active() == 0U &&
@@ -1263,36 +1453,62 @@ namespace Prism::Vless::Xudp
             TaskScopePhysicallyRetired(State_->Loops) && TaskScopePhysicallyRetired(State_->Writes);
     }
 
-    [[nodiscard]] auto RootSession::SessionActivity::Drain() -> Net::awaitable<RunResult>
+    auto DrainOnExecutor(std::shared_ptr<State> Root)
+        -> Net::awaitable<RunResult>
     {
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        Seal();
-        State_->Stop();
-        co_await Net::dispatch(State_->Executor, Net::use_awaitable);
-        if (State_->DrainInProgress)
+        SealState(*Root);
+        Root->Stop();
+        if (Root->DrainInProgress)
         {
-            co_await WaitForDrainCompletion(State_);
-            co_return CurrentRunResult(*State_);
+            co_await WaitForDrainCompletion(Root);
+            co_return CurrentRunResult(*Root);
         }
-        State_->DrainInProgress = true;
-        State_->DrainChanged.expires_at(std::chrono::steady_clock::time_point::max());
-        const auto Result = co_await DrainActivityResources(State_);
-        SignalDrainCompletion(*State_);
+        Root->DrainInProgress = true;
+        Root->DrainChanged.expires_at(std::chrono::steady_clock::time_point::max());
+        const auto Result = co_await DrainActivityResources(Root);
+        SignalDrainCompletion(*Root);
         co_return Result;
     }
 
-    RootSession::RootSession(Prism::SharedTransmission Inbound, Prism::Protocols::DatagramBinding Binding,
+    auto DrainOwned(std::shared_ptr<State> Root)
+        -> Net::awaitable<RunResult>
+    {
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        SealState(*Root);
+        Root->Stop();
+        const auto Executor = Root->Executor;
+        co_return co_await Net::co_spawn(Executor, DrainOnExecutor(std::move(Root)), Net::use_awaitable);
+    }
+
+    [[nodiscard]] auto RootSess::SessionActivity::Drain()
+        -> Net::awaitable<RunResult>
+    {
+        return DrainOwned(State_);
+    }
+
+    RootSess::RootSess(Prism::SharedIoCarrier Inbound, Prism::Protocols::DatagramBinding Binding,
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState)
         : State_(std::make_shared<State>(std::move(Inbound), std::move(Binding), std::move(UseState))),
           Activity_(std::make_shared<SessionActivity>(State_))
     {
     }
 
-    [[nodiscard]] auto RootSession::Run(Prism::Contract::MuxRootRequest Request) -> Net::awaitable<RunResult>
+    auto FailAndDrain(std::shared_ptr<State> Root, Prism::Fault::Failure Failure)
+        -> Net::awaitable<RunResult>
     {
-        const auto Root = State_;
+        PreserveRunFailure(*Root, std::move(Failure));
+        Root->Stop();
+        const auto Drain = co_await DrainOnExecutor(Root);
+        if (!Drain)
+            PreserveRunFailure(*Root, Drain.error());
+        co_return CurrentRunResult(*Root);
+    }
+
+    auto RunOnExecutor(std::shared_ptr<State> Root, Prism::Contract::MuxRootRequest Request)
+        -> Net::awaitable<RunResult>
+    {
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        co_await Net::dispatch(Root->Executor, Net::use_awaitable);
         if (Root->Started.exchange(true))
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
@@ -1303,15 +1519,15 @@ namespace Prism::Vless::Xudp
         }
         if (!Request.GenerationUseState || Request.GenerationUseState != Root->RequiredGenerationUseState)
         {
-            co_return co_await FailAndDrain({Prism::Fault::Code::InvalidArgument});
+            co_return co_await FailAndDrain(Root, {Prism::Fault::Code::InvalidArgument});
         }
         auto Generation = Root->RequiredGenerationUseState->Acquire();
         if (!Generation)
-            co_return co_await FailAndDrain(Generation.error());
+            co_return co_await FailAndDrain(Root, Generation.error());
         Root->GenerationLease = std::move(*Generation);
         if (!Root->Lifetime.Enter())
         {
-            co_return co_await FailAndDrain({Prism::Fault::Code::Canceled});
+            co_return co_await FailAndDrain(Root, {Prism::Fault::Code::Canceled});
         }
         Prism::Lifecycle::DrainReservation Lifetime(Root->Lifetime);
         Root->Lease = std::move(Request.Lease);
@@ -1319,7 +1535,7 @@ namespace Prism::Vless::Xudp
         Root->Metadata = std::move(Request.Metadata);
         Root->Output->BindIdentity(Root->Metadata.TaskIdentity);
 
-        auto Borrowed = co_await Prism::Transport::RelaySession::Open(Root->Inbound, Root->Inbound->Executor());
+        auto Borrowed = co_await Prism::Transport::RelaySess::Open(Root->Inbound, Root->Inbound->Executor());
         if (Borrowed && (!Borrowed->CanPumpDirect() || Root->Stopping.load()))
         {
             const auto Finished = Borrowed->Finish();
@@ -1378,49 +1594,60 @@ namespace Prism::Vless::Xudp
         co_return co_await DrainRunResources(Root, std::move(Lifetime));
     }
 
-    [[nodiscard]] auto RootSession::Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    auto RunOwned(std::shared_ptr<State> Root, Prism::Contract::MuxRootRequest Request)
+        -> Net::awaitable<RunResult>
+    {
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        const auto Executor = Root->Executor;
+        co_return co_await Net::co_spawn(
+            Executor, RunOnExecutor(std::move(Root), std::move(Request)), Net::use_awaitable);
+    }
+
+    [[nodiscard]] auto RootSess::Run(Prism::Contract::MuxRootRequest Request)
+        -> Net::awaitable<RunResult>
+    {
+        return RunOwned(State_, std::move(Request));
+    }
+
+    [[nodiscard]] auto RootSess::Activity() const
+        -> std::shared_ptr<Prism::Contract::CarrAct>
     {
         return Activity_;
     }
 
-    [[nodiscard]] auto RootSession::IsRetired() const noexcept -> bool
+    [[nodiscard]] auto RootSess::IsRetired() const noexcept
+        -> bool
     {
         return Activity_->IsRetired();
     }
 
-    [[nodiscard]] auto RootSession::UsesBorrowedCarrier() const noexcept -> bool
+    [[nodiscard]] auto RootSess::UsesBorrowedCarrier() const noexcept
+        -> bool
     {
         return State_->Borrowed != nullptr;
     }
 
-    auto RootSession::Cancel() noexcept -> void
+    auto RootSess::Cancel() noexcept
+        -> void
     {
         Activity_->Seal();
         State_->Cancel();
     }
 
-    auto RootSession::Close() noexcept -> void
+    auto RootSess::Close() noexcept
+        -> void
     {
         Activity_->Seal();
         State_->Stop();
     }
 
-    [[nodiscard]] auto RootSession::FailAndDrain(Prism::Fault::Failure Failure) -> Net::awaitable<RunResult>
-    {
-        PreserveRunFailure(*State_, std::move(Failure));
-        State_->Stop();
-        const auto Drain = co_await Activity_->Drain();
-        if (!Drain)
-            PreserveRunFailure(*State_, Drain.error());
-        co_return CurrentRunResult(*State_);
-    }
-
-    RootSession::~RootSession()
+    RootSess::~RootSess()
     {
         Close();
     }
 
-    [[nodiscard]] auto ReadAddress(std::span<const std::uint8_t> Data) -> std::optional<Address>
+    [[nodiscard]] auto ReadAddress(std::span<const std::uint8_t> Data)
+        -> std::optional<Address>
     {
         Address Result;
         Result.Target.Route = Prism::Network::RouteKind::Forward;
@@ -1487,13 +1714,14 @@ namespace Prism::Vless::Xudp
         return std::nullopt;
     }
 
-    BufferedFrameInput::BufferedFrameInput(Prism::SharedTransmission Inbound,
-        Prism::Transport::RelaySession* Borrowed)
+    FrameRead::FrameRead(Prism::SharedIoCarrier Inbound,
+        Prism::Transport::RelaySess* Borrowed)
         : Inbound_(std::move(Inbound)), Borrowed_(Borrowed)
     {
     }
 
-    auto BufferedFrameInput::ReadExact(std::span<std::byte> Output) -> Net::awaitable<Prism::IoResult>
+    auto FrameRead::ReadExact(std::span<std::byte> Output)
+        -> Net::awaitable<Prism::IoResult>
     {
         std::size_t Done = 0;
         while (Done < Output.size())
@@ -1511,10 +1739,24 @@ namespace Prism::Vless::Xudp
                 co_return Prism::IoResult{Done, *Terminal_};
             if (!Inbound_)
                 co_return Prism::IoResult{Done, {Prism::Fault::Code::InvalidArgument}};
-            const auto Limit = ReadAhead_ ? Buffer_.size() : (std::min)(Buffer_.size(), Output.size() - Done);
+            const auto Limit = [&]() -> std::size_t
+            {
+                if (ReadAhead_)
+                {
+                    return Buffer_.size();
+                }
+                return (std::min)(Buffer_.size(), Output.size() - Done);
+            }();
             const auto Space = std::span(Buffer_).first(Limit);
-            const auto Part = Borrowed_ ? co_await Borrowed_->Read(Space) :
-                co_await Inbound_->ReadSome(Space);
+            Prism::IoResult Part;
+            if (Borrowed_)
+            {
+                Part = co_await Borrowed_->Read(Space);
+            }
+            else
+            {
+                Part = co_await Inbound_->ReadSome(Space);
+            }
             if (Part.Bytes > Space.size())
                 co_return Prism::IoResult{Done, {Prism::Fault::Code::InvalidArgument, Part.Failure.Native}};
             Begin_ = 0;
@@ -1527,7 +1769,7 @@ namespace Prism::Vless::Xudp
         co_return Prism::IoResult{Done, {}};
     }
 
-    [[nodiscard]] auto ReadBufferedFrame(BufferedFrameInput& Input)
+    [[nodiscard]] auto ReadBufferedFrame(FrameRead& Input)
         -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>
     {
         std::array<std::uint8_t, 6> Prefix{};
@@ -1631,20 +1873,28 @@ namespace Prism::Vless::Xudp
         co_return Result;
     }
 
-    [[nodiscard]] auto ReadFrame(Prism::SharedTransmission Inbound)
+    [[nodiscard]] auto ReadFrame(Prism::SharedIoCarrier Inbound)
         -> Net::awaitable<std::expected<Frame, Prism::Fault::Failure>>
     {
-        BufferedFrameInput Input(std::move(Inbound));
+        FrameRead Input(std::move(Inbound));
         Input.DisableReadAhead();
         co_return co_await ReadBufferedFrame(Input);
     }
 
-    [[nodiscard]] auto EncodeReply(Reply Value) -> std::vector<std::byte>
+    [[nodiscard]] auto EncodeReply(Reply Value)
+        -> std::vector<std::byte>
     {
         if (Value.Payload.size() > MaxDatagram)
             return {};
         const auto V4 = Value.Source.address().is_v4();
-        const auto Length = static_cast<std::uint16_t>(V4 ? 12 : 24);
+        const auto Length = [V4]() -> std::uint16_t
+        {
+            if (V4)
+            {
+                return 12;
+            }
+            return 24;
+        }();
         std::vector<std::byte> Wire;
         Wire.reserve(2U + static_cast<std::size_t>(Length) + 2U + Value.Payload.size());
         Wire.push_back(std::byte{static_cast<std::uint8_t>(Length >> 8U)});
@@ -1656,7 +1906,12 @@ namespace Prism::Vless::Xudp
         Wire.push_back(std::byte{2});
         Wire.push_back(std::byte{static_cast<std::uint8_t>(Value.Source.port() >> 8U)});
         Wire.push_back(std::byte{static_cast<std::uint8_t>(Value.Source.port())});
-        Wire.push_back(std::byte{static_cast<std::uint8_t>(V4 ? 1 : 3)});
+        std::uint8_t WireAddressType{3};
+        if (V4)
+        {
+            WireAddressType = 1;
+        }
+        Wire.push_back(std::byte{WireAddressType});
         const auto Add = [&Wire](auto Address)
         {
             for (const auto Byte : Address.to_bytes())
@@ -1673,7 +1928,8 @@ namespace Prism::Vless::Xudp
         return Wire;
     }
 
-    [[nodiscard]] auto EncodeEnd(std::uint16_t Id) -> std::vector<std::byte>
+    [[nodiscard]] auto EncodeEnd(std::uint16_t Id)
+        -> std::vector<std::byte>
     {
         return {std::byte{0}, std::byte{4}, std::byte{static_cast<std::uint8_t>(Id >> 8)},
             std::byte{static_cast<std::uint8_t>(Id)}, std::byte{3}, std::byte{OptionError}};

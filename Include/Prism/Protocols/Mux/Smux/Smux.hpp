@@ -1,7 +1,7 @@
 /**
  * @file Smux.hpp
  * @brief smux 协议聚合头（re-export 子头）
- * @details 统一定义 smux 会话别名并导出客户端、服务端与流传输工厂。
+ * @details 提供会话别名和客户端、服务端工厂。
  */
 
 #pragma once
@@ -14,8 +14,8 @@
 #include <Prism/Protocols/Mux/Client.hpp>
 #include <Prism/Protocols/Mux/Server.hpp>
 #include <Prism/Protocols/Mux/Session.hpp>
-#include <Prism/Protocols/Mux/SessionOptions.hpp>
-#include <Prism/Protocols/Mux/Stream.hpp>
+#include <Prism/Protocols/Mux/SessOpts.hpp>
+#include <Prism/Protocols/Mux/StreamTx.hpp>
 #include <Prism/Protocols/Mux/Smux/Types.hpp>
 #include <Prism/Protocols/Mux/Types.hpp>
 // clang-format on
@@ -27,53 +27,67 @@ namespace Prism::Mux::Smux
     // smux 类型别名与工厂。
     // =========================================================================
 
-    /** @brief smux 客户端会话类型。 */
+    /**
+     * @brief smux 客户端会话类型。
+     * @tparam Memory 会话内存策略。
+     */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
     using Client = Mux::Client<Detail::Codec, Memory>;
 
-    /** @brief smux 服务端会话类型。 */
+    /**
+     * @brief smux 服务端会话类型。
+     * @tparam Memory 会话内存策略。
+     */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
     using Server = Mux::Server<Detail::Codec, Memory>;
 
-    /** @brief smux 共享会话类型。 */
+    /**
+     * @brief smux 共享会话类型。
+     * @tparam Memory 会话内存策略。
+     */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
     using Session = Mux::Session<Detail::Codec, Memory>;
 
-    /** @brief 创建 smux 会话。 */
+    /**
+     * @brief 创建 smux 会话并尝试启动帧任务。
+     * @tparam Memory 会话内存策略。
+     * @param Raw 按值传入并由会话持有的底层载体。
+     * @param Options 会话选项，调用期间借用。
+     * @return Raw 为空时返回空指针；否则返回会话，启动失败时会话可能已关闭。
+     */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    [[nodiscard]] inline auto MakeSession(
-        SharedTransmission Raw,
-        const SessionOptions &Options = {}) -> std::shared_ptr<Session<Memory>>
+    [[nodiscard]] inline auto MakeSession(SharedIoCarrier Raw, const SessOpts& Options = {})
+        -> std::shared_ptr<Session<Memory>>
     {
         return Session<Memory>::Create(std::move(Raw), Options);
     }
 
     /**
-     * @brief 创建客户端会话（工厂）
-     * @tparam Memory 会话内存策略（默认 8KB Arena）
-     * @param Upstream 上游传输（所有权移交）
-     * @param Options 会话选项
-     * @return 客户端会话容器
+     * @brief 创建并绑定客户端会话容器。
+     * @tparam Memory 会话内存策略。
+     * @param Upstream 按值接收的共享载体。
+     * @param Options 调用期间借用的会话选项。
+     * @return 成功返回客户端容器；绑定或启动失败时返回错误。
+     * @note 成功不表示对端已经确认握手。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    [[nodiscard]] inline auto Connect(
-        SharedTransmission Upstream,
-        const SessionOptions &Options = {}) -> Client<Memory>
+    [[nodiscard]] inline auto Connect(SharedIoCarrier Upstream, const SessOpts& Options = {})
+        -> std::expected<Client<Memory>, Prism::Fault::Failure>
     {
         return Mux::Connect<Detail::Codec, Memory>(std::move(Upstream), Options);
     }
 
     /**
-     * @brief 创建服务端会话（工厂）
-     * @tparam Memory 会话内存策略（默认 8KB Arena）
-     * @param Upstream 上游传输（所有权移交）
-     * @param Options 会话选项
-     * @return 服务端会话容器
+     * @brief 创建并绑定服务端会话容器。
+     * @tparam Memory 会话内存策略。
+     * @param Upstream 按值接收的共享载体。
+     * @param Options 调用期间借用的会话选项。
+     * @return 成功返回服务端容器；绑定或启动失败时返回错误。
+     * @note 成功不表示对端已经确认握手。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    [[nodiscard]] inline auto Accept(
-        SharedTransmission Upstream,
-        const SessionOptions &Options = {}) -> Server<Memory>
+    [[nodiscard]] inline auto Accept(SharedIoCarrier Upstream, const SessOpts& Options = {})
+        -> std::expected<Server<Memory>, Prism::Fault::Failure>
     {
         return Mux::Accept<Detail::Codec, Memory>(std::move(Upstream), Options);
     }

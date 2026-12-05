@@ -8,23 +8,18 @@
 namespace Prism::Cancellation
 {
 
-    /** @brief 回调对取消的协作要求。 */
+    /**
+     * @brief 回调声明的取消协作要求。
+     * @details 此枚举本身不执行取消。
+     */
     enum class Mode : std::uint8_t
     {
+        /** @brief 未声明取消协作要求。 */
         None,
+        /** @brief 声明协作式取消。 */
         Cooperative,
+        /** @brief 声明必须支持取消。 */
         Required,
     };
 
-    using Policy = Mode;
-    using Value = Mode;
-    using CancellationMode = Mode;
-
 } // namespace Prism::Cancellation
-
-namespace Prism
-{
-
-    using CancellationMode = Cancellation::Mode;
-
-} // namespace Prism

@@ -1,12 +1,6 @@
 /**
  * @file WsCodec.cpp
  * @brief WebSocket 帧编解码实现（RFC 6455）。
- * @details 实现 RFC 6455 WebSocket 帧编码与解析：
- *          - ComputeAccept：base64(SHA1(key + GUID)) → Sec-WebSocket-Accept
- *          - ParseFrameHeader：2/4/10 字节帧头解析（含 masked key）
- *          - EncodeFrame：服务端帧（不掩码）编码
- *          - ApplyMask：客户端帧 32bit 循环 XOR
- * @note 参考 RFC 6455 协议规范。
  */
 
 #include <Prism/Protocols/Ws/Detail/Codec.hpp>
@@ -25,36 +19,24 @@
 namespace Prism::Ws::Detail
 {
 
-    /**
-     * @brief 计算 Sec-WebSocket-Accept
-     * @param Key Sec-WebSocket-Key（客户端提供）
-     * @return 28 字节 base64 结果；失败返回空
-     * @details base64(SHA1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))。
-     */
-    [[nodiscard]] auto ComputeAccept(std::string_view Key) -> std::string
+    [[nodiscard]] auto ComputeAccept(std::string_view Key)
+        -> std::string
     {
         std::string Combined(Key);
         Combined.append(WsGuid);
         std::array<std::uint8_t, Sha1Len> Digest{};
-        SHA1(reinterpret_cast<const std::uint8_t *>(Combined.data()), Combined.size(), Digest.data());
+        SHA1(reinterpret_cast<const std::uint8_t*>(Combined.data()), Combined.size(), Digest.data());
         std::array<std::uint8_t, AcceptLen + 1> Encoded{};
         if (EVP_EncodeBlock(Encoded.data(), Digest.data(), static_cast<int>(Digest.size())) !=
             static_cast<int>(AcceptLen))
         {
             return {};
         }
-        return std::string(reinterpret_cast<const char *>(Encoded.data()), AcceptLen);
+        return std::string(reinterpret_cast<const char*>(Encoded.data()), AcceptLen);
     }
 
-    /**
-     * @brief 解析帧头
-     * @param Input 输入数据
-     * @param Header 输出帧头
-     * @return true = 解析成功（数据不足返回 false）
-     */
-    [[nodiscard]] auto ParseFrameHeader(
-        std::span<const std::byte> Input,
-        FrameHeader &Header) -> bool
+    [[nodiscard]] auto ParseFrameHeader(std::span<const std::byte> Input, FrameHeader& Header)
+        -> bool
     {
         Header = FrameHeader{};
         if (Input.size() < 2)
@@ -83,7 +65,7 @@ namespace Prism::Ws::Detail
                 return false;
             }
             Len = (static_cast<std::uint64_t>(static_cast<std::uint8_t>(Input[Offset])) << 8) |
-                  static_cast<std::uint64_t>(static_cast<std::uint8_t>(Input[Offset + 1]));
+                static_cast<std::uint64_t>(static_cast<std::uint8_t>(Input[Offset + 1]));
             Offset += 2;
             if (Len < 126)
             {
@@ -103,8 +85,7 @@ namespace Prism::Ws::Detail
             Len = 0;
             for (std::size_t I = 0; I < 8; ++I)
             {
-                Len = (Len << 8) |
-                      static_cast<std::uint64_t>(static_cast<std::uint8_t>(Input[Offset + I]));
+                Len = (Len << 8) | static_cast<std::uint64_t>(static_cast<std::uint8_t>(Input[Offset + I]));
             }
             Offset += 8;
             if (Len < 65536)
@@ -135,9 +116,11 @@ namespace Prism::Ws::Detail
     {
         /**
          * @brief 按 4-byte 周期执行宽掩码，支持独立输出和合法的原地输入。
-         * @details 先补齐 mask 相位，再使用 8/4-byte word，最后处理尾部。
+         * @param Input 按值传入的缓冲视图、掩码视图和相位；视图仅在调用期间借用。
+         * @note 先补齐掩码相位，再以 8/4 字节分组并处理尾部。
          */
-        auto ApplyMaskBytes(MaskCopyInput Input) noexcept -> void
+        auto ApplyMaskBytes(MaskCopyInput Input) noexcept
+            -> void
         {
             if (Input.Destination.size() < Input.Source.size())
             {
@@ -148,7 +131,7 @@ namespace Prism::Ws::Detail
             {
                 Input.Destination[Position] =
                     static_cast<std::byte>(static_cast<std::uint8_t>(Input.Source[Position]) ^
-                        Input.Key[(Input.MaskOffset + Position) & (MaskLen - 1U)]);
+                                           Input.Key[(Input.MaskOffset + Position) & (MaskLen - 1U)]);
             };
             while (Index < Input.Source.size() && ((Input.MaskOffset + Index) & (MaskLen - 1U)) != 0U)
             {
@@ -181,27 +164,20 @@ namespace Prism::Ws::Detail
         }
     } // namespace
 
-    /** @brief 应用 4-byte 循环 XOR 掩码。 */
-    auto ApplyMask(std::span<std::byte> Data, std::span<const std::uint8_t, MaskLen> Key) -> void
+    auto ApplyMask(std::span<std::byte> Data, std::span<const std::uint8_t, MaskLen> Key)
+        -> void
     {
         ApplyMaskBytes(MaskCopyInput{Data, Data, Key, 0});
     }
 
-    /** @brief 在独立输出缓冲中复制并应用带起始相位的 4-byte 循环掩码。 */
-    auto ApplyMaskCopy(MaskCopyInput Input) -> void
+    auto ApplyMaskCopy(MaskCopyInput Input)
+        -> void
     {
         ApplyMaskBytes(Input);
     }
 
-    /**
-     * @brief 编码服务端帧（不掩码）
-     * @param FrameValue 帧输入
-     * @param Output 输出缓冲区
-     * @return 写入字节数，0 = 缓冲区不足
-     */
-    [[nodiscard]] auto EncodeFrame(
-        const FrameInput &FrameValue,
-        std::span<std::byte> Output) -> std::size_t
+    [[nodiscard]] auto EncodeFrame(const FrameInput& FrameValue, std::span<std::byte> Output)
+        -> std::size_t
     {
         const auto Len = FrameValue.payload.size();
         const auto Op = static_cast<std::uint8_t>(FrameValue.op);

@@ -1,11 +1,7 @@
 /**
  * @file Conn.hpp
- * @brief SOCKS5 流连接的正式 Transmission 载体
- * @details 构造时接管上游并由 ConnTransport 持有传输路径，异步操作使用上游 executor。
- *          Cancel 转交上游控制 owner；WriteShutdown 只半关闭写方向，反向读取继续可用；
- *          Close 交付最终关闭，Activity::Drain 确认实际 I/O 退栈。
- *          RFC1929 认证及账户租约由 ConnAuth 拥有，握手/请求状态由 ConnHandshake 拥有。
- *          UDP 关联服务由 UdpAssoc.hpp 独立拥有。
+ * @brief SOCKS5 流连接的 IoCarrier 载体。
+ * @details 握手、认证和底层传输分别由组件持有。
  */
 
 #pragma once
@@ -23,146 +19,255 @@
 
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Protocols/Socks5/ConnAuth.hpp>
-#include <Prism/Protocols/Socks5/ConnHandshake.hpp>
-#include <Prism/Protocols/Socks5/ConnTransport.hpp>
+#include <Prism/Protocols/Socks5/ConnHs.hpp>
+#include <Prism/Protocols/Socks5/ConnIo.hpp>
 #include <Prism/Protocols/Socks5/Types.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Socks5
 {
 
     /**
      * @class Conn
-     * @brief SOCKS5 流连接 owner
-     * @tparam Memory 会话内存策略（默认 1 KiB Arena，溢出使用上游资源）
-     * @details 构造时接管底层 SharedTransmission；异步操作沿 ConnTransport executor 执行。
-     *          Cancel 转交上游控制 owner，WriteShutdown 保留反向读取，Close 交付最终关闭。
+     * @brief 管理 SOCKS5 流连接的握手和数据传输。
+     * @tparam Memory 会话内存策略（默认 1 KiB Arena，溢出使用上游资源）。
+     * @note 取消和关闭请求转交底层；实际 I/O 退栈须等待 Activity()->Drain()。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
-    class Conn : public Prism::Transmission
+    class Conn : public Prism::IoCarrier
     {
     public:
+        /** @brief 会话使用的内存策略类型。 */
         using MemoryType = Memory;
 
-        /** @brief 接管底层传输所有权。 */
-        explicit Conn(SharedTransmission Upstream)
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}), Mem_{},
-              Transport_(std::move(Upstream)), Handshake_(Mem_)
+        /**
+         * @brief 创建 SOCKS5 流载体。
+         * @param Upstream 按值持有的底层载体共享句柄。
+         */
+        explicit Conn(SharedIoCarrier Upstream)
+            : Prism::IoCarrier(
+                  [&Upstream]() -> Net::any_io_executor
+                  {
+                      if (Upstream)
+                      {
+                          return Upstream->Executor();
+                      }
+                      return {};
+                  }()),
+              Mem_{}, Transport_(std::move(Upstream)), Handshake_(Mem_)
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取执行器。
+         * @return 底层执行器非空时返回该执行器，否则返回基类执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             const auto Value = Transport_.Executor();
-            return Value ? Value : Prism::Transmission::Executor();
+            if (Value)
+            {
+                return Value;
+            }
+            return Prism::IoCarrier::Executor();
         }
 
-        /** @brief 预读缓冲优先的部分读取；结果与借用沿正式前门交付一次。 */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 发起优先使用预读缓冲的部分读取。
+         * @param Buffer 接收缓冲，保持有效至 Handler 返回。
+         * @param Handler 接收读取字节数和错误的完成回调。
+         */
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Transport_.ReadSome(Buffer, std::move(Handler));
         }
 
-        /** @brief 异步部分写入，保持底层短写语义。 */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 转交底层部分写入，保留短写结果。
+         * @param Buffer 待写缓冲，保持有效且不变至 Handler 返回。
+         * @param Handler 接收写入字节数和错误的完成回调。
+         */
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Transport_.WriteSome(Buffer, std::move(Handler));
         }
 
-        /** @brief 真实写半关闭转交底层；读取方向仍然可用。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 向底层请求写半关闭，读取方向仍可使用。
+         * @param Handler 接收半关闭结果的完成回调。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             Transport_.WriteShutdown(std::move(Handler));
         }
 
-        /** @brief 封止并交付底层关闭；实际退出由 Activity()->Drain() 另行等待。 */
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        /**
+         * @brief 向底层交付关闭请求。
+         * @return 底层关闭请求结果；没有底层载体时返回成功。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             return Transport_.Close();
         }
 
-        /** @brief 可重复取消底层 I/O；成功只表示命令已接管，不宣称已经关闭。 */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        /**
+         * @brief 向底层交付取消请求。
+         * @return 底层取消请求结果；没有底层载体时返回成功。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return Transport_.Cancel();
         }
 
-        [[nodiscard]] auto IsValid() const noexcept -> bool
+        /**
+         * @brief 检查连接是否可以使用。
+         * @return 握手已成功且底层载体存在时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsValid() const noexcept
+            -> bool
         {
             return Transport_.HasUpstream() && Handshake_.IsHandshaken();
         }
 
-        [[nodiscard]] auto Underlying() noexcept -> SharedTransmission
+        /**
+         * @brief 获取底层载体的共享句柄。
+         * @return 底层载体的共享句柄；没有载体时为空。
+         */
+        [[nodiscard]] auto Underlying() noexcept
+            -> SharedIoCarrier
         {
             return Transport_.Underlying();
         }
 
-        [[nodiscard]] auto Underlying() const noexcept -> SharedTransmission
+        /**
+         * @brief 从只读连接获取底层载体的共享句柄。
+         * @return 底层载体的共享句柄；没有载体时为空。
+         */
+        [[nodiscard]] auto Underlying() const noexcept
+            -> SharedIoCarrier
         {
             return Transport_.Underlying();
         }
 
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
+        /**
+         * @brief 获取底层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
+         */
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier* override
         {
             return Transport_.NextLayer();
         }
 
+        /**
+         * @brief 获取只读的底层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
+         */
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::Transmission * override
+            -> const Prism::IoCarrier* override
         {
             return Transport_.NextLayer();
         }
 
-        [[nodiscard]] auto Release() -> SharedTransmission override
+        /**
+         * @brief 移交本对象持有的底层载体句柄。
+         * @return 底层载体的共享句柄；没有载体时为空。
+         */
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override
         {
             return Transport_.Release();
         }
 
-        /** @brief 客户端完整握手。 */
-        [[nodiscard]] auto WriteHandshake(
-            const Prism::Socks5::Request &RequestValue,
-            const ClientConfig &Config)
+        /**
+         * @brief 发起客户端握手并等待服务端应答。
+         * @param RequestValue 代理请求，调用时复制。
+         * @param Config 客户端认证配置，调用时复制。
+         * @return 等待握手结束；成功无值，失败返回协议、认证或传输错误。
+         * @note 本对象须保持至协程完成。
+         */
+        [[nodiscard]] auto WriteHandshake(const Prism::Socks5::Request& RequestValue,
+                                          const ClientConfig& Config)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            using HandshakeRequest = typename ConnHandshake<Memory>::WriteHandshakeRequest;
-            return Handshake_.WriteHandshake(HandshakeRequest{
-                Transport_, Auth_, RequestValue, Config});
+            using HandshakeRequest = typename ConnHs<Memory>::WriteHandshakeRequest;
+            return Handshake_.WriteHandshake(HandshakeRequest{Transport_, Auth_, RequestValue, Config});
         }
 
-        /** @brief 服务端完整握手并返回解析请求。 */
-        [[nodiscard]] auto ReadHandshake(const ServerConfig &Config)
+        /**
+         * @brief 发起服务端握手并解析代理请求。
+         * @param Config 借用的服务端配置，保持有效至协程完成。
+         * @return 等待握手结束；成功返回请求，失败返回协议、认证或传输错误。
+         * @note 本对象须保持至协程完成；配置可延迟成功应答。
+         */
+        [[nodiscard]] auto ReadHandshake(const ServerConfig& Config)
             -> Net::awaitable<std::expected<Prism::Socks5::Request, Prism::Fault::Failure>>
         {
             return Handshake_.ReadHandshake(Transport_, Auth_, Config);
         }
 
-        [[nodiscard]] auto Parsed() const -> const Prism::Socks5::Request &
+        /**
+         * @brief 获取服务端握手保存的请求。
+         * @return 请求的借用引用；本对象存活期间有效，后续握手可更新其内容。
+         */
+        [[nodiscard]] auto Parsed() const
+            -> const Prism::Socks5::Request&
         {
             return Handshake_.Parsed();
         }
 
-        [[nodiscard]] auto BindEndpoint() const -> const Address &
+        /**
+         * @brief 获取客户端握手收到的绑定地址。
+         * @return 地址的借用引用；本对象存活期间有效，后续握手可更新其内容。
+         */
+        [[nodiscard]] auto BindEndpoint() const
+            -> const Address&
         {
             return Handshake_.BindEndpoint();
         }
 
-        /** @brief 转移协议认证产生的账户租约。 */
-        [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
+        /**
+         * @brief 移交协议认证产生的账户租约。
+         * @return 已保存的租约；没有租约时返回空租约。
+         */
+        [[nodiscard]] auto TakeAuthLease()
+            -> Prism::Account::AccountLease
         {
             return Auth_.TakeAuthLease();
         }
 
-        [[nodiscard]] auto AccountId() const noexcept -> Prism::AccountId
+        /**
+         * @brief 获取已保存的账户标识。
+         * @return 账户标识；尚未成功认证时为默认值。
+         */
+        [[nodiscard]] auto AccountId() const noexcept
+            -> Prism::AccountId
         {
             return Auth_.AccountId();
         }
 
-        [[nodiscard]] auto Identity() const noexcept -> std::string_view
+        /**
+         * @brief 获取已保存的身份文本。
+         * @return 借用视图；更新身份或销毁对象时失效。
+         */
+        [[nodiscard]] auto Identity() const noexcept
+            -> std::string_view
         {
             return Auth_.Identity();
         }
 
-        [[nodiscard]] auto DisplayIdentity() const noexcept -> std::string_view
+        /**
+         * @brief 获取已保存的展示身份文本。
+         * @return 借用视图；更新身份或销毁对象时失效。
+         */
+        [[nodiscard]] auto DisplayIdentity() const noexcept
+            -> std::string_view
         {
             return Auth_.DisplayIdentity();
         }
@@ -171,46 +276,69 @@ namespace Prism::Socks5
          * @brief 发送带 BND 地址的 UDP_ASSOCIATE 应答。
          * @param Code 按值传入的 SOCKS5 回复码。
          * @param Bind 按值拥有的 BND 地址；暂停期间不借用调用者的对象。
-         * @return 完整 wire 字节或协议码、Native cause 与 partial progress。
-         * @note ConnHandshake 持有 wire 缓冲至 WriteSome completion；调用者须串行化该方向写。
+         * @return 等待应答写入结束；成功返回字节数，失败返回协议、传输错误及进度。
+         * @note 本对象须保持至协程完成；调用者须串行化同方向写。
+         * @note UDP 关联的最终关闭由关联的退休 owner 负责。
          */
-        [[nodiscard]] auto SendAssocReply(
-            ReplyCode Code,
-            Address Bind) -> Net::awaitable<ReplyResult<std::size_t>>
+        [[nodiscard]] auto SendAssocReply(ReplyCode Code, Address Bind)
+            -> Net::awaitable<ReplyResult<std::size_t>>
         {
             return Handshake_.SendAssocReply(Transport_, Code, std::move(Bind));
         }
 
     private:
-        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override
+        /**
+         * @brief 从握手预读缓冲复制并消费转发前缀。
+         * @param[out] Buffer 接收前缀的缓冲。
+         * @return 复制的字节数；缓冲为空或没有前缀时为零。
+         */
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept
+            -> std::size_t override
         {
             return Transport_.ReadForwardingPrefix(Buffer);
         }
 
-        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override
+        /**
+         * @brief 获取可用于后续转发的底层载体。
+         * @return 已握手时返回载体句柄；未握手时为空。
+         */
+        [[nodiscard]] auto AcquireTransferNext() noexcept
+            -> SharedIoCarrier override
         {
-            if (!Handshake_.IsHandshaken()) return {};
+            if (!Handshake_.IsHandshaken())
+                return {};
             return Transport_.Underlying();
         }
 
-        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
+        /**
+         * @brief 获取未消费的转发前缀和其后交付的终态。
+         * @return 前缀及终态快照；前缀视图仅在当前同步检查或复制期间有效。
+         */
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept
+            -> std::optional<TransferReadState> override
         {
             return Transport_.SnapshotTransferRead();
         }
 
-        auto CommitTransferRead() noexcept -> void override
+        /** @brief 确认转发移交时清除已移交的预读和终态。 */
+        auto CommitTransferRead() noexcept
+            -> void override
         {
             Transport_.CommitTransferRead();
         }
 
+        /** @brief 会话使用的内存策略，须在握手状态之后销毁。 */
         Memory Mem_;
-        ConnTransport Transport_;
+        /** @brief 底层载体和预读缓冲。 */
+        ConnIo Transport_;
+        /** @brief 认证结果和账户租约。 */
         ConnAuth<Memory> Auth_;
-        ConnHandshake<Memory> Handshake_;
+        /** @brief 握手状态和请求结果。 */
+        ConnHs<Memory> Handshake_;
     };
 
     using SharedConn = std::shared_ptr<Conn<>>;
 
-    static_assert(Prism::TransmissionLike<Conn<>>);
+    static_assert(Prism::IoCarrierLike<Conn<>>);
 
 } // namespace Prism::Socks5

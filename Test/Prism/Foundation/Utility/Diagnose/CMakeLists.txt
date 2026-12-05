@@ -1,20 +1,20 @@
-# diagnose 子模块测试
-AddPrismTest(ObservabilityTest.cpp)
+# 诊断基础设施测试。
+AddPrismTest(Observe.cpp ObservabilityTest)
 target_link_libraries(ObservabilityTest PRIVATE PrismFoundation PrismTestSupport)
 
-AddPrismTest(ContextStateTest.cpp)
+AddPrismTest(CtxState.cpp ContextStateTest)
 target_link_libraries(ContextStateTest PRIVATE PrismFoundation PrismTestSupport)
 
-AddPrismTest(FieldCodecTest.cpp)
+AddPrismTest(Fields.cpp FieldCodecTest)
 target_link_libraries(FieldCodecTest PRIVATE PrismFoundation PrismTestSupport)
 
-AddPrismTest(ContextDecoderTest.cpp)
+AddPrismTest(CtxDecode.cpp ContextDecoderTest)
 target_link_libraries(ContextDecoderTest PRIVATE PrismFoundation PrismTestSupport)
 
-AddPrismTest(ContextLifetimeTest.cpp)
+AddPrismTest(CtxLife.cpp ContextLifetimeTest)
 target_link_libraries(ContextLifetimeTest PRIVATE PrismFoundation PrismTestSupport)
 
-AddPrismTest(SessionAuditTest.cpp)
+AddPrismTest(SessAudit.cpp SessionAuditTest)
 target_link_libraries(SessionAuditTest PRIVATE
         PrismFoundation PrismTransport PrismRuntime PrismLifecycle PrismTestSupport)
 
@@ -22,24 +22,24 @@ AddPrismTest(FacadeTest.cpp DiagnoseFacadeTest)
 target_link_libraries(DiagnoseFacadeTest PRIVATE
         PrismFoundation PrismTestSupport)
 
-AddPrismTest(AsyncBackendInitTest.cpp)
+AddPrismTest(Init.cpp AsyncBackendInitTest)
 target_link_libraries(AsyncBackendInitTest PRIVATE
         PrismFoundation PrismTestSupport)
 
-AddPrismTest(AsyncBackendQueueTest.cpp)
-target_sources(AsyncBackendQueueTest PRIVATE SnapshotPoolTest.cpp)
+AddPrismTest(Queue.cpp AsyncBackendQueueTest)
+target_sources(AsyncBackendQueueTest PRIVATE SnapPool.cpp)
 target_link_libraries(AsyncBackendQueueTest PRIVATE
         PrismFoundation PrismTestSupport)
 
-AddPrismTest(BackendFallbackTest.cpp AsyncBackendFallbackTest)
+AddPrismTest(BackFail.cpp AsyncBackendFallbackTest)
 target_link_libraries(AsyncBackendFallbackTest PRIVATE
         PrismFoundation PrismTestSupport)
 
-AddPrismTest(BackendRotationTest.cpp AsyncBackendRotationTest)
+AddPrismTest(BackRotate.cpp AsyncBackendRotationTest)
 target_link_libraries(AsyncBackendRotationTest PRIVATE
         PrismFoundation PrismTestSupport)
 
-AddPrismTest(BackendShutdownTest.cpp AsyncBackendShutdownTest)
+AddPrismTest(BackStop.cpp AsyncBackendShutdownTest)
 target_link_libraries(AsyncBackendShutdownTest PRIVATE
         PrismFoundation PrismTestSupport)
 
@@ -56,6 +56,7 @@ endforeach()
 
 # Diagnose 内部状态机白盒用例单独取得 Src include root。
 foreach(PrismDiagnoseWhiteboxTest IN ITEMS
+        FieldCodecTest
         ContextDecoderTest
         ContextLifetimeTest
         SessionAuditTest

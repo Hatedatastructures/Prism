@@ -17,9 +17,9 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 
-#include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
+#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
 #include "IdTool.hpp"
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -29,11 +29,12 @@ namespace
     namespace Net = boost::asio;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::SharedTransmission;
+    using Prism::MemStream;
+    using Prism::SharedIoCarrier;
 
     using ShortId = std::array<std::uint8_t, Reality::MaxShortIdLen>;
 
+    /** @brief 保存 Reality 双端握手结果、短标识和超时状态。 */
     struct HandshakeResult
     {
         Error ClientError{Error::None};
@@ -44,6 +45,7 @@ namespace
         bool TimedOut{false};
     };
 
+    /** @brief 驱动 Reality 双端内存握手并收集结果。 */
     class HandshakeHarness
     {
     public:
@@ -51,8 +53,8 @@ namespace
             : Watchdog_(IoContext_.get_executor())
         {
             auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext_.get_executor());
-            ClientEndpoint_ = std::make_shared<MemoryStream>(std::move(ClientStream));
-            ServerEndpoint_ = std::make_shared<MemoryStream>(std::move(ServerStream));
+            ClientEndpoint_ = std::make_shared<MemStream>(std::move(ClientStream));
+            ServerEndpoint_ = std::make_shared<MemStream>(std::move(ServerStream));
 
             std::array<std::uint8_t, Reality::KeyLen> ServerPrivate{};
             std::array<std::uint8_t, Reality::KeyLen> ClientPrivate{};
@@ -76,19 +78,22 @@ namespace
             }
         }
 
-        auto Run() -> HandshakeResult
+        auto Run()
+            -> HandshakeResult
         {
             Watchdog_.expires_after(std::chrono::seconds(5));
-            Watchdog_.async_wait([this](boost::system::error_code ErrorCode)
-                                 {
-                                     if (ErrorCode)
-                                     {
-                                         return;
-                                     }
-                                     Result_.TimedOut = true;
-                                     CloseEndpoints();
-                                 });
-            Net::co_spawn(IoContext_, Handshake(), [this](std::exception_ptr ErrorValue)
+            Watchdog_.async_wait(
+                [this](boost::system::error_code ErrorCode)
+                {
+                    if (ErrorCode)
+                    {
+                        return;
+                    }
+                    Result_.TimedOut = true;
+                    CloseEndpoints();
+                });
+            Net::co_spawn(IoContext_, Handshake(),
+                          [this](std::exception_ptr ErrorValue)
                           {
                               Exception_ = ErrorValue;
                               Watchdog_.cancel();
@@ -102,25 +107,26 @@ namespace
         }
 
     private:
-        auto Handshake() -> Net::awaitable<void>
+        auto Handshake()
+            -> Net::awaitable<void>
         {
-            const SessionIdTool::HandshakeParams ClientParams{
-                ClientRandom_, Hello_, ClientConfig_.ShortId};
+            const SessionIdTool::HandshakeParams ClientParams{ClientRandom_, Hello_, ClientConfig_.ShortId};
             auto [ClientError, ClientConnection] = co_await SessionIdTool::Connect(
                 {ClientEndpoint_, ClientConfig_, ServerPublic_, ClientParams});
             Result_.ClientError = ClientError;
             Result_.ClientConnected = static_cast<bool>(ClientConnection);
 
             const SessionIdTool::HandshakeParams ServerParams{ClientRandom_, Hello_};
-            auto [ServerError, ServerShortId, ServerConnection] = co_await SessionIdTool::Accept(
-                {ServerEndpoint_, ServerConfig_, ClientPublic_, ServerParams});
+            auto [ServerError, ServerShortId, ServerConnection] =
+                co_await SessionIdTool::Accept({ServerEndpoint_, ServerConfig_, ClientPublic_, ServerParams});
             Result_.ServerError = ServerError;
             Result_.ServerShortId = ServerShortId;
             Result_.ServerConnected = static_cast<bool>(ServerConnection);
             CloseEndpoints();
         }
 
-        auto CloseEndpoints() -> void
+        auto CloseEndpoints()
+            -> void
         {
             ClientEndpoint_->Close();
             ServerEndpoint_->Close();
@@ -134,17 +140,19 @@ namespace
         std::array<std::uint8_t, Reality::KeyLen> ClientPublic_{};
         std::array<std::uint8_t, 32> ClientRandom_{};
         std::array<std::uint8_t, 128> Hello_{};
-        SharedTransmission ClientEndpoint_;
-        SharedTransmission ServerEndpoint_;
+        SharedIoCarrier ClientEndpoint_;
+        SharedIoCarrier ServerEndpoint_;
         HandshakeResult Result_;
         std::exception_ptr Exception_;
     };
 
-    auto RunHandshake(ShortId ClientShortId, std::vector<ShortId> ServerShortIds) -> HandshakeResult
+    auto RunHandshake(ShortId ClientShortId, std::vector<ShortId> ServerShortIds)
+        -> HandshakeResult
     {
         return HandshakeHarness(ClientShortId, std::move(ServerShortIds)).Run();
     }
 
+    /** @brief 验证握手操作准备后修改输入时使用的参数快照。 */
     class SnapshotHandshakeHarness
     {
     public:
@@ -156,35 +164,33 @@ namespace
         SnapshotHandshakeHarness() : Watchdog_(IoContext_.get_executor())
         {
             auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext_.get_executor());
-            ClientEndpoint_ = std::make_shared<MemoryStream>(std::move(ClientStream));
-            ServerEndpoint_ = std::make_shared<MemoryStream>(std::move(ServerStream));
+            ClientEndpoint_ = std::make_shared<MemStream>(std::move(ClientStream));
+            ServerEndpoint_ = std::make_shared<MemStream>(std::move(ServerStream));
             InitializeInputs();
         }
 
-        auto Run() -> HandshakeResult
+        auto Run()
+            -> HandshakeResult
         {
             PrepareAwaitables();
             MutateInputs();
             Watchdog_.expires_after(std::chrono::seconds(5));
-            Watchdog_.async_wait([this](boost::system::error_code ErrorCode)
-                                 {
-                                     if (ErrorCode)
-                                     {
-                                         return;
-                                     }
-                                     Result_.TimedOut = true;
-                                     CloseEndpoints();
-                                 });
+            Watchdog_.async_wait(
+                [this](boost::system::error_code ErrorCode)
+                {
+                    if (ErrorCode)
+                    {
+                        return;
+                    }
+                    Result_.TimedOut = true;
+                    CloseEndpoints();
+                });
             Net::co_spawn(IoContext_, std::move(*ClientAwaitable_),
                           [this](std::exception_ptr ErrorCode, ClientResultValue Value)
-                          {
-                              CompleteClient(ErrorCode, std::move(Value));
-                          });
+                          { CompleteClient(ErrorCode, std::move(Value)); });
             Net::co_spawn(IoContext_, std::move(*ServerAwaitable_),
                           [this](std::exception_ptr ErrorCode, ServerResultValue Value)
-                          {
-                              CompleteServer(ErrorCode, std::move(Value));
-                          });
+                          { CompleteServer(ErrorCode, std::move(Value)); });
             IoContext_.run();
             if (ClientException_)
             {
@@ -198,7 +204,8 @@ namespace
         }
 
     private:
-        auto InitializeInputs() -> void
+        auto InitializeInputs()
+            -> void
         {
             if (Reality::Detail::GenerateKeypair(ServerPrivate_, ServerPublic_) ||
                 Reality::Detail::GenerateKeypair(ClientPrivate_, ClientPublic_) ||
@@ -226,15 +233,17 @@ namespace
             ServerParams_ = {ServerRandom_, ServerHello_, ExpectedShortId_};
         }
 
-        auto PrepareAwaitables() -> void
+        auto PrepareAwaitables()
+            -> void
         {
-            ClientAwaitable_.emplace(SessionIdTool::Connect(
-                {ClientEndpoint_, ClientConfig_, ServerPublic_, ClientParams_}));
-            ServerAwaitable_.emplace(SessionIdTool::Accept(
-                {ServerEndpoint_, ServerConfig_, ClientPublic_, ServerParams_}));
+            ClientAwaitable_.emplace(
+                SessionIdTool::Connect({ClientEndpoint_, ClientConfig_, ServerPublic_, ClientParams_}));
+            ServerAwaitable_.emplace(
+                SessionIdTool::Accept({ServerEndpoint_, ServerConfig_, ClientPublic_, ServerParams_}));
         }
 
-        auto MutateInputs() -> void
+        auto MutateInputs()
+            -> void
         {
             ClientConfig_.private_key = ReplacementClientPrivate_;
             ClientConfig_.ShortId.fill(0x11);
@@ -250,7 +259,8 @@ namespace
             ServerParams_.ShortId.fill(0x14);
         }
 
-        auto CompleteClient(std::exception_ptr Exception, ClientResultValue Value) -> void
+        auto CompleteClient(std::exception_ptr Exception, ClientResultValue Value)
+            -> void
         {
             ClientException_ = Exception;
             Result_.ClientError = Value.first;
@@ -258,7 +268,8 @@ namespace
             CompleteOne();
         }
 
-        auto CompleteServer(std::exception_ptr Exception, ServerResultValue Value) -> void
+        auto CompleteServer(std::exception_ptr Exception, ServerResultValue Value)
+            -> void
         {
             ServerException_ = Exception;
             Result_.ServerError = std::get<0>(Value);
@@ -267,7 +278,8 @@ namespace
             CompleteOne();
         }
 
-        auto CompleteOne() -> void
+        auto CompleteOne()
+            -> void
         {
             if (--Pending_ == 0)
             {
@@ -275,7 +287,8 @@ namespace
             }
         }
 
-        auto CloseEndpoints() -> void
+        auto CloseEndpoints()
+            -> void
         {
             ClientEndpoint_->Close();
             ServerEndpoint_->Close();
@@ -284,8 +297,8 @@ namespace
         inline static constexpr ShortId ExpectedShortId_{0x42};
         Net::io_context IoContext_;
         Net::steady_timer Watchdog_;
-        SharedTransmission ClientEndpoint_;
-        SharedTransmission ServerEndpoint_;
+        SharedIoCarrier ClientEndpoint_;
+        SharedIoCarrier ServerEndpoint_;
         SessionIdTool::ServerConfig ServerConfig_;
         SessionIdTool::ClientConfig ClientConfig_;
         std::array<std::uint8_t, Reality::KeyLen> ServerPrivate_{};

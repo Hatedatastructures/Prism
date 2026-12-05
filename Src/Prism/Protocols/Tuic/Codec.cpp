@@ -12,12 +12,12 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
-#include <system_error>
 #include <vector>
 
 namespace Prism::Tuic
 {
-    auto EncodeAddress(const Address &Addr) -> std::vector<std::uint8_t>
+    auto EncodeAddress(const Address& Addr)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
         if (EncodeAddress(Addr, Output))
@@ -27,7 +27,8 @@ namespace Prism::Tuic
         return {};
     }
 
-    auto Build(const Message& MessageValue) -> std::vector<std::uint8_t>
+    auto Build(const Message& MessageValue)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
         const auto Payload = std::span<const std::uint8_t>(
@@ -38,8 +39,9 @@ namespace Prism::Tuic
 
     auto ParseAddress(
         std::span<const std::uint8_t> Data,
-        Address &Output,
-        std::size_t &Consumed) -> Error
+        Address& Output,
+        std::size_t& Consumed)
+        -> Error
     {
         Consumed = 0;
         if (Data.empty())
@@ -93,7 +95,7 @@ namespace Prism::Tuic
             {
                 return Error::NeedMore;
             }
-            Output.Host.assign(reinterpret_cast<const char *>(Data.data() + Off), Len);
+            Output.Host.assign(reinterpret_cast<const char*>(Data.data() + Off), Len);
             Off += Len;
             break;
         }
@@ -107,8 +109,9 @@ namespace Prism::Tuic
 
     auto Parse(
         std::span<const std::uint8_t> Data,
-        Message &Output,
-        std::size_t &Consumed) -> Error
+        Message& Output,
+        std::size_t& Consumed)
+        -> Error
     {
         Consumed = 0;
         if (Data.size() < 2)
@@ -214,28 +217,9 @@ namespace Prism::Tuic
         return Error::None;
     }
 
-    auto Serializer::Reset(const Message &MessageValue) -> void
-    {
-        Wire_ = Build(MessageValue);
-        Offset_ = 0;
-    }
-
-    auto Serializer::Get(boost::asio::mutable_buffer Buffer, std::error_code &Ec) -> std::size_t
-    {
-        Ec.clear();
-        if (Offset_ >= Wire_.size() || Buffer.size() == 0)
-        {
-            return 0;
-        }
-        const auto N = std::min(Buffer.size(), Wire_.size() - Offset_);
-        std::memcpy(Buffer.data(), Wire_.data() + Offset_, N);
-        Offset_ += N;
-        return N;
-    }
-
     auto BuildAuthenticate(
-        const std::array<std::uint8_t, UuidLen> &Uuid,
-        const std::array<std::uint8_t, TokenLen> &Token)
+        const std::array<std::uint8_t, UuidLen>& Uuid,
+        const std::array<std::uint8_t, TokenLen>& Token)
         -> std::array<std::uint8_t, AuthenticateFrameLen>
     {
         std::array<std::uint8_t, AuthenticateFrameLen> Out{};
@@ -248,8 +232,9 @@ namespace Prism::Tuic
 
     auto ParseAuthenticate(
         std::span<const std::uint8_t> Data,
-        AuthenticateFrame &Out,
-        std::size_t &Consumed) -> Error
+        AuthenticateFrame& Out,
+        std::size_t& Consumed)
+        -> Error
     {
         Consumed = 0;
         if (Data.size() < AuthenticateFrameLen)
@@ -266,45 +251,4 @@ namespace Prism::Tuic
         return Error::None;
     }
 
-    auto Parser::Put(boost::asio::const_buffer Buffer, std::error_code &Ec) -> std::size_t
-    {
-        Ec.clear();
-        const auto Data = std::span<const std::uint8_t>(
-            static_cast<const std::uint8_t *>(Buffer.data()),
-            Buffer.size());
-        const auto PreviousSize = Buf_.size();
-        Buf_.insert(Buf_.end(), Data.begin(), Data.end());
-        std::size_t Consumed = 0;
-        const auto Err = Parse(Buf_, Msg_, Consumed);
-        if (Err == Error::NeedMore)
-        {
-            Ec = make_error_code(Error::NeedMore);
-            return 0;
-        }
-        if (Err != Error::None)
-        {
-            Ec = make_error_code(Err);
-            return 0;
-        }
-        if (Consumed < PreviousSize)
-        {
-            Ec = make_error_code(Error::BadLength);
-            return 0;
-        }
-        const auto ConsumedFromInput = Consumed - PreviousSize;
-        if (ConsumedFromInput > Data.size())
-        {
-            Ec = make_error_code(Error::BadLength);
-            return 0;
-        }
-        Done_ = true;
-        return ConsumedFromInput;
-    }
-
-    auto Parser::Reset() -> void
-    {
-        Buf_.clear();
-        Msg_ = Message{};
-        Done_ = false;
-    }
-}
+} // namespace Prism::Tuic

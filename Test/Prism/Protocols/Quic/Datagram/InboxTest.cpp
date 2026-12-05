@@ -1,14 +1,14 @@
 /**
  * @file InboxTest.cpp
- * @brief 原生 QUIC 数据报队列的容量合同测试
+ * @brief 测试原生 QUIC 数据报队列容量、关闭和取消。
  */
 
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Quic/Native.hpp>
-#include <Prism/Protocols/Quic/Native/Connection.hpp>
+#include <Prism/Protocols/Quic/Native/NativeConn.hpp>
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
 #include <Prism/Protocols/Quic/Native/Connection/State.hpp>
-#include <Prism/Protocols/Quic/Native/Datagram/Inbox.hpp>
+#include <Prism/Protocols/Quic/Native/Datagram/DgramInbox.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -26,75 +26,20 @@
 #include <system_error>
 #include <vector>
 
-namespace Prism::Quic::Detail
-{
-    struct NativeConnectionDatagramTestAccess final
-    {
-        [[nodiscard]] static auto EnqueueWithoutNotification(NativeConnection& Connection,
-            const std::span<const std::byte> Data) -> bool
-        {
-            return Connection.Datagram_ && Connection.Datagram_->Inbox.Enqueue(Data);
-        }
-
-        static auto MarkSendDrainPending(NativeConnection& Connection) noexcept -> void
-        {
-            Connection.Sending_ = true;
-        }
-
-        static auto ClearSendDrainPending(NativeConnection& Connection) noexcept -> void
-        {
-            Connection.Sending_ = false;
-        }
-
-        [[nodiscard]] static auto WaitForSendDrain(NativeConnection& Connection)
-            -> boost::asio::awaitable<bool>
-        {
-            co_return co_await Connection.WaitForSendDrain();
-        }
-
-        static auto SetPumpTimerDeadline(NativeConnection& Connection, const ngtcp2_tstamp Deadline) -> void
-        {
-            const auto Expiry = boost::asio::steady_timer::time_point{
-                std::chrono::duration_cast<boost::asio::steady_timer::duration>(
-                    std::chrono::nanoseconds(static_cast<std::chrono::nanoseconds::rep>(Deadline)))};
-            (void)Connection.PumpTimer_.expires_at(Expiry);
-        }
-
-        [[nodiscard]] static auto PumpTimerDeadline(const NativeConnection& Connection) -> ngtcp2_tstamp
-        {
-            const auto Armed = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Connection.PumpTimer_.expiry().time_since_epoch())
-                                   .count();
-            return static_cast<ngtcp2_tstamp>(Armed);
-        }
-
-        static auto AdvancePumpTimer(NativeConnection& Connection, const ngtcp2_tstamp Deadline) -> void
-        {
-            Connection.AdvancePumpTimer(Deadline);
-        }
-
-        [[nodiscard]] static auto WaitForPumpTimer(NativeConnection& Connection)
-            -> boost::asio::awaitable<boost::system::error_code>
-        {
-            boost::system::error_code Error;
-            co_await Connection.PumpTimer_.async_wait(
-                boost::asio::redirect_error(boost::asio::use_awaitable, Error));
-            co_return Error;
-        }
-    };
-} // namespace Prism::Quic::Detail
+#include "InboxAcc.hpp"
 
 namespace
 {
 
     namespace Net = boost::asio;
     using DatagramSignal = Net::experimental::channel<void(boost::system::error_code)>;
-    using Prism::Quic::Detail::DatagramInbox;
+    using Prism::Quic::Detail::DgramInbox;
 
     using Prism::Quic::NativeConnectionHealth;
-    using Prism::Quic::Detail::NativeConnection;
-    using Prism::Quic::Detail::NativeConnectionDatagramTestAccess;
+    using Prism::Quic::Detail::NativeConn;
+    using Prism::Quic::Detail::NativeConnDatagramTestAccess;
 
+    /** @brief 保存关闭 provider 后队列接收和终态的观察结果。 */
     struct ClosedProviderObservation final
     {
         bool Enqueued{false};
@@ -106,6 +51,7 @@ namespace
         std::size_t PendingBytes{0U};
     };
 
+    /** @brief 保存一次数据报接收的字节、错误和缓冲。 */
     struct DatagramReceiveObservation final
     {
         std::size_t Bytes{0U};
@@ -113,6 +59,7 @@ namespace
         std::array<std::byte, 8> Buffer{};
     };
 
+    /** @brief 保存挂起接收的同步信号、结果和异常。 */
     struct PendingDatagramReader final
     {
         explicit PendingDatagramReader(Net::any_io_executor Executor)
@@ -127,6 +74,7 @@ namespace
         std::exception_ptr Exception;
     };
 
+    /** @brief 保存连接关闭后的接收和资源退休结果。 */
     struct ConnectionCloseObservation final
     {
         bool Queued{false};
@@ -137,6 +85,7 @@ namespace
         std::array<std::error_code, 2> TerminalErrors{};
     };
 
+    /** @brief 保存接收前取消及后续读取的结果。 */
     struct CancelBeforeReceiveObservation final
     {
         bool Enqueued{false};
@@ -145,6 +94,7 @@ namespace
         bool OwnerRetired{false};
     };
 
+    /** @brief 保存挂起接收的取消和连接退休结果。 */
     struct TerminalCancellationObservation final
     {
         bool Suspended{false};
@@ -154,6 +104,7 @@ namespace
         std::exception_ptr ReaderException;
     };
 
+    /** @brief 保存发送排空等待被取消后的结果。 */
     struct SendDrainCancellationObservation final
     {
         bool WaitCompleted{false};
@@ -163,6 +114,7 @@ namespace
         bool OwnerRetired{false};
     };
 
+    /** @brief 保存推进发送定时器前后的截止时间和等待结果。 */
     struct PumpTimerAdvanceObservation final
     {
         ngtcp2_tstamp OriginalDeadline{0};
@@ -178,11 +130,17 @@ namespace
         bool OwnerRetired{false};
     };
 
-    auto WaitForSendDrainAfterReady(NativeConnection& Connection, DatagramSignal& Ready)
+    /**
+     * @brief 发出启动信号后等待发送排空。
+     * @param Connection 借用的连接，须保持有效至协程完成。
+     * @param Ready 借用的启动信号，须保持有效至协程完成。
+     * @return 等待信号发送及排空等待结束，返回排空结果。
+     */
+    auto WaitForSendDrainAfterReady(NativeConn& Connection, DatagramSignal& Ready)
         -> Net::awaitable<bool>
     {
         (void)co_await Ready.async_send(boost::system::error_code{}, Net::use_awaitable);
-        co_return co_await NativeConnectionDatagramTestAccess::WaitForSendDrain(Connection);
+        co_return co_await NativeConnDatagramTestAccess::WaitForSendDrain(Connection);
     }
 
     auto RunCanceledSendDrain(Net::any_io_executor Executor)
@@ -190,8 +148,8 @@ namespace
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<NativeConnection>(Options);
-        NativeConnectionDatagramTestAccess::MarkSendDrainPending(*Connection);
+        auto Connection = std::make_shared<NativeConn>(Options);
+        NativeConnDatagramTestAccess::MarkSendDrainPending(*Connection);
 
         auto Ready = std::make_shared<DatagramSignal>(Executor, 1);
         auto Completed = std::make_shared<DatagramSignal>(Executor, 1);
@@ -213,7 +171,7 @@ namespace
         Cancellation.emit(Net::cancellation_type::terminal);
         (void)co_await Completed->async_receive(Net::use_awaitable);
 
-        NativeConnectionDatagramTestAccess::ClearSendDrainPending(*Connection);
+        NativeConnDatagramTestAccess::ClearSendDrainPending(*Connection);
         Connection->Close();
         const auto Drain = co_await Connection->Drain();
         Observation->DrainReturned = Drain.has_value();
@@ -221,18 +179,27 @@ namespace
         co_return *Observation;
     }
 
-    auto WaitForPumpTimerAfterReady(NativeConnection& Connection, DatagramSignal& Ready,
-        std::shared_ptr<PumpTimerAdvanceObservation> Observation) -> Net::awaitable<void>
+    /**
+     * @brief 发出启动信号后等待连接定时器。
+     * @param Connection 借用的连接，须保持有效至协程完成。
+     * @param Ready 借用的启动信号，须保持有效至协程完成。
+     * @param Observation 共享持有的结果记录。
+     * @return 等待信号发送及定时器回执，结果写入 Observation。
+     */
+    auto WaitForPumpTimerAfterReady(NativeConn& Connection, DatagramSignal& Ready,
+        std::shared_ptr<PumpTimerAdvanceObservation> Observation)
+        -> Net::awaitable<void>
     {
         (void)co_await Ready.async_send(boost::system::error_code{}, Net::use_awaitable);
-        Observation->WaitError = co_await NativeConnectionDatagramTestAccess::WaitForPumpTimer(Connection);
+        Observation->WaitError = co_await NativeConnDatagramTestAccess::WaitForPumpTimer(Connection);
     }
 
-    auto RunAdvancePumpTimer(Net::any_io_executor Executor) -> Net::awaitable<PumpTimerAdvanceObservation>
+    auto RunAdvancePumpTimer(Net::any_io_executor Executor)
+        -> Net::awaitable<PumpTimerAdvanceObservation>
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<NativeConnection>(Options);
+        auto Connection = std::make_shared<NativeConn>(Options);
         auto Observation = std::make_shared<PumpTimerAdvanceObservation>();
 
         const auto Delta = static_cast<ngtcp2_tstamp>(
@@ -240,8 +207,8 @@ namespace
         const auto InitialDeadline = Prism::Quic::Detail::Now() +
             static_cast<ngtcp2_tstamp>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::hours(1)).count());
-        NativeConnectionDatagramTestAccess::SetPumpTimerDeadline(*Connection, InitialDeadline);
-        Observation->OriginalDeadline = NativeConnectionDatagramTestAccess::PumpTimerDeadline(*Connection);
+        NativeConnDatagramTestAccess::SetPumpTimerDeadline(*Connection, InitialDeadline);
+        Observation->OriginalDeadline = NativeConnDatagramTestAccess::PumpTimerDeadline(*Connection);
 
         auto Ready = std::make_shared<DatagramSignal>(Executor, 1);
         auto Completed = std::make_shared<DatagramSignal>(Executor, 1);
@@ -258,17 +225,17 @@ namespace
         co_await Net::post(Executor, Net::use_awaitable);
 
         Observation->LaterDeadline = Observation->OriginalDeadline + Delta;
-        NativeConnectionDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->LaterDeadline);
-        Observation->ExpiryAfterLater = NativeConnectionDatagramTestAccess::PumpTimerDeadline(*Connection);
+        NativeConnDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->LaterDeadline);
+        Observation->ExpiryAfterLater = NativeConnDatagramTestAccess::PumpTimerDeadline(*Connection);
 
         Observation->EarlierDeadline = Observation->OriginalDeadline - Delta;
-        NativeConnectionDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->EarlierDeadline);
-        Observation->ExpiryAfterEarlier = NativeConnectionDatagramTestAccess::PumpTimerDeadline(*Connection);
+        NativeConnDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->EarlierDeadline);
+        Observation->ExpiryAfterEarlier = NativeConnDatagramTestAccess::PumpTimerDeadline(*Connection);
 
         (void)co_await Completed->async_receive(Net::use_awaitable);
-        NativeConnectionDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->LaterDeadline);
+        NativeConnDatagramTestAccess::AdvancePumpTimer(*Connection, Observation->LaterDeadline);
         Observation->ExpiryAfterFinalLater =
-            NativeConnectionDatagramTestAccess::PumpTimerDeadline(*Connection);
+            NativeConnDatagramTestAccess::PumpTimerDeadline(*Connection);
 
         Connection->Close();
         const auto Drain = co_await Connection->Drain();
@@ -285,8 +252,15 @@ namespace
         co_return Result;
     }
 
+    /**
+     * @brief 登记取消槽和启动信号后接收一次数据报。
+     * @param Provider 按值持有的数据报提供者。
+     * @param Reader 共享持有的启动信号及取消槽记录。
+     * @return 等待接收结束并返回观察到的字节、错误和缓冲。
+     */
     auto StartPendingDatagramRead(Prism::Quic::SharedDatagramProvider Provider,
-        std::shared_ptr<PendingDatagramReader> Reader) -> Net::awaitable<DatagramReceiveObservation>
+        std::shared_ptr<PendingDatagramReader> Reader)
+        -> Net::awaitable<DatagramReceiveObservation>
     {
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         Reader->Cancellation = Cancellation.slot();
@@ -294,12 +268,18 @@ namespace
         co_return co_await ReceiveDatagramOnce(std::move(Provider));
     }
 
+    /**
+     * @brief 验证挂起接收取消后的结果和连接退休。
+     * @param Executor 驱动场景的执行器。
+     * @param CancelProvider 挂起后为 true 时取消提供者，否则发送终态取消。
+     * @return 等待场景结束并返回接收、排空及退休观察结果。
+     */
     auto RunTerminalCanceledReceive(Net::any_io_executor Executor, bool CancelProvider)
         -> Net::awaitable<TerminalCancellationObservation>
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<NativeConnection>(Options);
+        auto Connection = std::make_shared<NativeConn>(Options);
         const auto Provider = Connection->DatagramProvider();
         auto Reader = std::make_shared<PendingDatagramReader>(Executor);
         Net::cancellation_signal Cancellation;
@@ -343,12 +323,17 @@ namespace
         co_return Observation;
     }
 
+    /**
+     * @brief 观察连接关闭时已排队数据报和后续终态。
+     * @param Executor 驱动场景的执行器。
+     * @return 等待接收及连接排空结束，返回观察结果。
+     */
     auto RunConnectionCloseWithPendingReceive(Net::any_io_executor Executor)
         -> Net::awaitable<ConnectionCloseObservation>
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<NativeConnection>(Options);
+        auto Connection = std::make_shared<NativeConn>(Options);
         const auto Provider = Connection->DatagramProvider();
         auto Reader = std::make_shared<PendingDatagramReader>(Executor);
         Net::co_spawn(Executor, StartPendingDatagramRead(Provider, Reader),
@@ -364,7 +349,7 @@ namespace
         const std::array Packet{std::byte{0x31}, std::byte{0x32}, std::byte{0x33}};
         ConnectionCloseObservation Observation;
         Observation.Queued =
-            NativeConnectionDatagramTestAccess::EnqueueWithoutNotification(*Connection, Packet);
+            NativeConnDatagramTestAccess::EnqueueWithoutNotification(*Connection, Packet);
         Connection->Close();
         co_await Reader->Completed.async_receive(Net::use_awaitable);
         if (!Reader->Exception && Reader->Result)
@@ -388,10 +373,10 @@ namespace
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<NativeConnection>(Options);
+        auto Connection = std::make_shared<NativeConn>(Options);
         auto State = std::make_shared<Prism::Quic::Detail::DatagramState>(
             Executor, Executor,
-            DatagramInbox::Limits{.MaxDatagrams = 2U, .MaxBytes = 8U});
+            DgramInbox::Limits{.MaxDatagrams = 2U, .MaxBytes = 8U});
         auto Provider = std::make_shared<Prism::Quic::Detail::NativeDatagram>(Connection, State, Executor);
 
         Provider->Cancel();
@@ -409,14 +394,20 @@ namespace
         co_return Observation;
     }
 
-    auto RunClosedProviderQueue(Net::any_io_executor Executor) -> Net::awaitable<ClosedProviderObservation>
+    /**
+     * @brief 观察提供者关闭后队列数据和后续终态。
+     * @param Executor 驱动场景的执行器。
+     * @return 等待各次接收结束并返回观察结果。
+     */
+    auto RunClosedProviderQueue(Net::any_io_executor Executor)
+        -> Net::awaitable<ClosedProviderObservation>
     {
         Prism::Quic::ClientOptions Options{};
         Options.Executor = Executor;
-        auto Connection = std::make_shared<Prism::Quic::Detail::NativeConnection>(Options);
+        auto Connection = std::make_shared<Prism::Quic::Detail::NativeConn>(Options);
         auto State = std::make_shared<Prism::Quic::Detail::DatagramState>(
             Executor, Executor,
-            DatagramInbox::Limits{.MaxDatagrams = 2U, .MaxBytes = 8U});
+            DgramInbox::Limits{.MaxDatagrams = 2U, .MaxBytes = 8U});
         auto Provider = std::make_shared<Prism::Quic::Detail::NativeDatagram>(Connection, State, Executor);
         const std::array First{std::byte{0x11}, std::byte{0x12}};
         const std::array Second{std::byte{0x21}, std::byte{0x22}, std::byte{0x23}};
@@ -449,7 +440,7 @@ namespace
 
     TEST(NativeDatagramInbox, DequeuePreservesFifoAndReturnsByteBudget)
     {
-        DatagramInbox Inbox(DatagramInbox::Limits{.MaxDatagrams = 3, .MaxBytes = 6});
+        DgramInbox Inbox(DgramInbox::Limits{.MaxDatagrams = 3, .MaxBytes = 6});
         const std::array<std::byte, 3> First{std::byte{0x11}, std::byte{0x12}, std::byte{0x13}};
         const std::array<std::byte, 3> Second{std::byte{0x21}, std::byte{0x22}, std::byte{0x23}};
         const std::array<std::byte, 3> Third{std::byte{0x31}, std::byte{0x32}, std::byte{0x33}};
@@ -479,7 +470,7 @@ namespace
 
     TEST(NativeDatagramInbox, DatagramLimitDropsNewestAndRecovers)
     {
-        DatagramInbox Inbox(DatagramInbox::Limits{.MaxDatagrams = 2, .MaxBytes = 16});
+        DgramInbox Inbox(DgramInbox::Limits{.MaxDatagrams = 2, .MaxBytes = 16});
         const std::array<std::byte, 1> First{std::byte{0x41}};
         const std::array<std::byte, 1> Second{std::byte{0x42}};
         const std::array<std::byte, 1> Newest{std::byte{0x43}};
@@ -506,7 +497,7 @@ namespace
 
     TEST(NativeDatagramInbox, ByteLimitAllowsExactBoundAndReturnsBudget)
     {
-        DatagramInbox Inbox(DatagramInbox::Limits{.MaxDatagrams = 4, .MaxBytes = 5});
+        DgramInbox Inbox(DgramInbox::Limits{.MaxDatagrams = 4, .MaxBytes = 5});
         const std::array<std::byte, 2> First{std::byte{0x51}, std::byte{0x52}};
         const std::array<std::byte, 3> Second{std::byte{0x61}, std::byte{0x62}, std::byte{0x63}};
         const std::array<std::byte, 2> Newest{std::byte{0x71}, std::byte{0x72}};
@@ -536,7 +527,7 @@ namespace
 
     TEST(NativeDatagramInbox, EmptyDatagramConsumesCountButNoBytes)
     {
-        DatagramInbox Inbox(DatagramInbox::Limits{.MaxDatagrams = 1, .MaxBytes = 2});
+        DgramInbox Inbox(DgramInbox::Limits{.MaxDatagrams = 1, .MaxBytes = 2});
         const std::array<std::byte, 2> Payload{std::byte{0x81}, std::byte{0x82}};
         const std::span<const std::byte> Empty;
 
@@ -558,7 +549,7 @@ namespace
 
     TEST(NativeDatagramInbox, OversizedDatagramIsDroppedWithoutChangingQueue)
     {
-        DatagramInbox Inbox(DatagramInbox::Limits{.MaxDatagrams = 2, .MaxBytes = 3});
+        DgramInbox Inbox(DgramInbox::Limits{.MaxDatagrams = 2, .MaxBytes = 3});
         const std::array<std::byte, 1> First{std::byte{0x81}};
         const std::array<std::byte, 4> Oversized{std::byte{0x91}, std::byte{0x92}, std::byte{0x93},
             std::byte{0x94}};

@@ -4,10 +4,10 @@
  */
 #pragma once
 
-#include <Prism/Contract/Services/Datagram/Association.hpp>
+#include <Prism/Contract/Services/Datagram/DgramAssoc.hpp>
 #include <Prism/Contract/Services/Stream.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Utility/Diagnose/ContextState.hpp>
+#include <Prism/Foundation/Utility/Diagnose/LogContext.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -22,29 +22,36 @@
 
 namespace Prism::Contract
 {
-    /**
-     * @brief Boundary 拥有共享 socket 并执行服务端 UDP 发送。
-     * @details payload 借用至 awaitable 完成；调用在 listener executor 上序列化。
-     *          结果保留 socket error_code；Stop/取消会以错误完成，socket 最终关闭仍归 Boundary。
-     */
+    /** @brief 使用 Boundary 持有的共享 socket 发送服务端 UDP 数据报。 */
     class QuicDatagramSender
     {
     public:
+        /** @brief 销毁发送端口。 */
         virtual ~QuicDatagramSender() = default;
 
-        /** @brief 将 QUIC packet 发往 peer，并保留原生 socket 错误。 */
+        /**
+         * @brief 将 QUIC 数据报发往指定端点。
+         * @param Payload 借用的数据报字节，须保持有效至等待结束。
+         * @param Peer 借用的目标端点，须保持有效至等待结束。
+         * @return 等待后返回 socket 错误码；无错误时表示发送操作成功。
+         * @details socket 的最终关闭由 Boundary 负责。
+         * @note Boundary 实现切换到监听执行域；停止或无法派发时可返回取消错误，其他派发异常可传播。
+         */
         [[nodiscard]] virtual auto SendTo(std::span<const std::byte> Payload,
-            const boost::asio::ip::udp::endpoint& Peer)
+                                          const boost::asio::ip::udp::endpoint& Peer)
             -> boost::asio::awaitable<boost::system::error_code> = 0;
 
         /**
-         * @brief 将一组连续 QUIC packet 按序发往同一 peer，输出逐包错误并截断在首个失败。
-         * @details 默认实现逐包委托 SendTo；批量实现在单次 executor 往返内完成全部直发，
-         *          消除每包一次跨线程派发。payload 借用至 awaitable 完成，语义与 SendTo 一致。
-         *          返回的 vector 长度是成功+第一个失败的包数，后续包视为未发送。
+         * @brief 将一组 QUIC 数据报按序发往同一端点。
+         * @param Payloads 借用的数据报视图及其字节，须保持有效至等待结束。
+         * @param Peer 借用的目标端点，须保持有效至等待结束。
+         * @return 等待后按位置返回逐包错误；未覆盖的尾部数据报视为未发送。
+         * @details 默认实现逐包发送，首错后截断。
+         * @note 批量实现可能为多个未发送的数据报返回错误。
+         *       Boundary 实现切换到监听执行域；无法派发时可为每包返回取消错误，其他派发异常可传播。
          */
         [[nodiscard]] virtual auto SendBatch(std::span<const std::span<const std::byte>> Payloads,
-            const boost::asio::ip::udp::endpoint& Peer)
+                                             const boost::asio::ip::udp::endpoint& Peer)
             -> boost::asio::awaitable<std::vector<boost::system::error_code>>
         {
             std::vector<boost::system::error_code> Results;
@@ -65,32 +72,48 @@ namespace Prism::Contract
     /** @brief QUIC server 冷绑定时借用的 Boundary 资源，不转移 socket 最终关闭权。 */
     struct QuicListenerResources final
     {
+        /** @brief 监听 socket 的执行器。 */
         boost::asio::any_io_executor Executor;
+        /** @brief 协议执行器；为空时协议可使用监听执行器。 */
         boost::asio::any_io_executor ProtocolExecutor;
+        /** @brief 与 Boundary 共享的监听 socket。 */
         std::shared_ptr<boost::asio::ip::udp::socket> Socket;
+        /** @brief QUIC 握手使用的 TLS 上下文。 */
         std::shared_ptr<boost::asio::ssl::context> Tls;
+        /** @brief 使用监听 socket 的发送端口。 */
         std::shared_ptr<QuicDatagramSender> Sender;
     };
 
     /** @brief protocol worker 的稳定身份与串行执行能力。 */
     struct QuicExecutorSlot final
     {
+        /** @brief 执行器所属的 worker 标识。 */
         Prism::WorkerId WorkerId{};
+        /** @brief 对应 worker 的执行器。 */
         boost::asio::any_io_executor Executor;
     };
 
+    /** @brief 可供关联选择的 worker 执行器列表。 */
     using QuicExecutorPool = std::vector<QuicExecutorSlot>;
+    /** @brief 共享的只读 worker 执行器列表。 */
     using SharedQuicExecutorPool = std::shared_ptr<const QuicExecutorPool>;
 
     /** @brief QUIC stream/datagram 协议实际需要的独立服务端口。 */
     struct QuicBindingServices final
     {
+        /** @brief 监听资源及回包能力。 */
         QuicListenerResources Listener;
+        /** @brief 出站流创建服务。 */
         std::shared_ptr<StreamEgress> Streams;
+        /** @brief 流转发服务。 */
         std::shared_ptr<StreamRelay> Relay;
-        std::shared_ptr<Prism::Foundation::TrafficSink> Traffic;
-        Prism::Diagnose::ContextState Trace{Prism::Diagnose::ContextState::Empty()};
+        /** @brief 流量观察接收端。 */
+        std::shared_ptr<Prism::Foundation::FlowSink> Traffic;
+        /** @brief 诊断上下文。 */
+        Prism::Diagnose::LogContext Trace{Prism::Diagnose::LogContext::Empty()};
+        /** @brief 数据报关联创建服务。 */
         std::shared_ptr<DatagramAssociationFactory> Associations;
+        /** @brief 可供数据报关联选择的 worker 执行器。 */
         SharedQuicExecutorPool AssociationExecutors;
     };
 } // namespace Prism::Contract

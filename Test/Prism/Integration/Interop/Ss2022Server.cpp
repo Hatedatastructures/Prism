@@ -1,8 +1,7 @@
 /**
  * @file Ss2022Server.cpp
- * @brief SS2022 互操作测试：C++ common 服务端到 Go 真实客户端
- * @details 保留 TCP 监听、握手解析、服务端响应和 chunk echo 数据面。
- * @param argv[1] 监听地址，默认 127.0.0.1:19080。
+ * @brief SS2022 C++ 服务端与 Go 客户端的互操作端点。
+ * @details 接受一个连接并处理加密回显。
  */
 
 #include <boost/asio.hpp>
@@ -20,35 +19,52 @@
 #include <string_view>
 #include <vector>
 
-#include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022.hpp>
 
 namespace
 {
     namespace Ss2022 = Prism::Shadowsocks2022;
     namespace Net = boost::asio;
 
+    /** @brief 保存拆分出的主机和端口。 */
     struct HostPort final
     {
+        /** @brief 拥有的主机文本。 */
         std::string Host;
+        /** @brief 解析出的端口号。 */
         std::uint16_t Port{0};
     };
 
+    /** @brief 保存 SS2022 服务端互操作选项。 */
     struct ServerOptions final
     {
+        /** @brief 服务端监听地址文本。 */
         std::string ListenAddress{"127.0.0.1:19080"};
+        /** @brief 测试使用的预共享密钥。 */
         std::array<std::uint8_t, 16> Psk{
             0xE6, 0x7E, 0x44, 0x4A, 0xEF, 0x79, 0xDE, 0x2F,
             0xE9, 0x8C, 0x8A, 0x74, 0xDA, 0x86, 0x6F, 0x1C};
     };
 
+    /** @brief 保存已接收的握手和后续数据处理所需信息。 */
     struct ServerHandshake final
     {
+        /** @brief 客户端 salt 和加密固定头。 */
         std::array<std::uint8_t, 16 + Ss2022::FixedHdrSize> Head{};
+        /** @brief 由客户端 salt 派生的数据密钥。 */
         std::vector<std::uint8_t> ClientKey;
+        /** @brief 从请求中解析出的目标地址。 */
         Ss2022::Address Destination;
     };
 
-    auto ParseHostPort(std::string_view Value) -> std::optional<HostPort>
+    /**
+     * @brief 按最后一个冒号拆分主机和端口。
+     * @param Value 待拆分的地址文本。
+     * @return 拆分结果；缺少主机或端口、端口大于 65535 时返回空。
+     * @details 端口无法转换时会抛出异常。
+     */
+    auto ParseHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         const auto Colon = Value.find_last_of(':');
         if (Colon == std::string_view::npos || Colon == 0 || Colon + 1 >= Value.size())
@@ -64,7 +80,14 @@ namespace
                         static_cast<std::uint16_t>(PortValue)};
     }
 
-    auto ParseServerOptions(int Argc, char *Argv[]) -> ServerOptions
+    /**
+     * @brief 按位置读取可选的服务端监听地址。
+     * @param Argc 参数总数。
+     * @param Argv 进程参数数组，仅在解析期间借用。
+     * @return 包含默认值和指定监听地址的选项。
+     */
+    auto ParseServerOptions(int Argc, char *Argv[])
+        -> ServerOptions
     {
         ServerOptions Options;
         if (Argc > 1)
@@ -74,8 +97,15 @@ namespace
         return Options;
     }
 
+    /**
+     * @brief 同步读取并解析客户端握手。
+     * @param Socket 已接受的 TCP socket。
+     * @param Options 服务端密钥配置。
+     * @return 握手解析成功时返回保存的状态，解密或解析失败时返回空；读取错误可抛出异常。
+     */
     auto ReadClientHandshake(Net::ip::tcp::socket &Socket,
-                             const ServerOptions &Options) -> std::optional<ServerHandshake>
+                             const ServerOptions &Options)
+        -> std::optional<ServerHandshake>
     {
         ServerHandshake Handshake;
         Net::read(Socket, Net::buffer(Handshake.Head),
@@ -115,9 +145,17 @@ namespace
         return Handshake;
     }
 
+    /**
+     * @brief 读取最多 16 个加密块并写回解密后的载荷。
+     * @param Socket 会话套接字，由调用方关闭。
+     * @param Options 服务端密钥配置。
+     * @param Handshake 已解析的客户端握手。
+     * @return 块解密失败返回 false；读满上限或长度读取出错、无数据时返回 true。
+     */
     auto RunEchoSession(Net::ip::tcp::socket &Socket,
                         const ServerOptions &Options,
-                        const ServerHandshake &Handshake) -> bool
+                        const ServerHandshake &Handshake)
+        -> bool
     {
         const auto Now = static_cast<std::uint64_t>(std::time(nullptr));
         std::array<std::uint8_t, 16> ServerSalt{};
@@ -188,7 +226,13 @@ namespace
         return true;
     }
 
-    auto RunServer(const ServerOptions &Options) -> int
+    /**
+     * @brief 接受一个连接并运行 SS2022 回显会话。
+     * @param Options 监听地址和服务端密钥配置。
+     * @return 会话处理返回真时返回 0，地址或处理失败返回 1；运行异常向调用方传播。
+     */
+    auto RunServer(const ServerOptions &Options)
+        -> int
     {
         const auto Listen = ParseHostPort(Options.ListenAddress);
         if (!Listen)
@@ -210,11 +254,27 @@ namespace
         }
         const auto Succeeded = RunEchoSession(Socket, Options, *Handshake);
         Socket.close();
-        return Succeeded ? 0 : 1;
+        int ExitCode;
+        if (Succeeded)
+        {
+            ExitCode = 0;
+        }
+        else
+        {
+            ExitCode = 1;
+        }
+        return ExitCode;
     }
 }
 
-auto main(const int Argc, char *Argv[]) -> int
+/**
+ * @brief 运行单连接 SS2022 互操作服务端。
+ * @param Argc 命令行参数数量。
+ * @param Argv 可在程序名后指定监听地址，默认为 127.0.0.1:19080。
+ * @return 会话正常结束返回 0，地址、握手或运行失败返回 1。
+ */
+auto main(const int Argc, char *Argv[])
+    -> int
 {
     const auto Options = ParseServerOptions(Argc, Argv);
     try

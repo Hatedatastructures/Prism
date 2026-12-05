@@ -1,16 +1,11 @@
 /**
  * @file CoreFault.cpp
- * @brief Test/Prism/Fault 模块单元测试
- * @details 覆盖 Prism::Fault 错误码体系的三层头文件：
- * 1. Code.hpp —— Describe() 全部 64 个枚举分支 + default、Succeeded/Failed
- * 2. compatible.hpp —— CachedMessage 正常/越界、std/boost 双分类器、
- *    make_error_code、std::hash 特化、隐式转换
- * 3. handling.hpp —— Succeeded/Failed 模板三类型分发、
- *    ToCode(boost) 全部映射分支、ToCode(std) 全部映射分支
+ * @brief 验证错误描述、分类和标准及 Boost 错误映射。
+ * @details 检查显式转换与枚举哈希。
  */
 
 #include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Compatible.hpp>
+#include <Prism/Foundation/Fault/Category.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 
@@ -23,6 +18,7 @@
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <unordered_set>
 
 #include <gtest/gtest.h>
 
@@ -78,7 +74,7 @@ namespace
         EXPECT_TRUE(Prism::Fault::Failed(Prism::Fault::Code::Eof));
     }
 
-    // ─────────────────────── compatible.hpp ────────────────────────
+    // ─────────────────────── Category.hpp ──────────────────────────
 
     TEST(CoreFault, CachedMessageValid)
     {
@@ -94,14 +90,15 @@ namespace
     TEST(CoreFault, CachedMessageOutOfRange)
     {
         // 越界索引（>= _count 或负数）返回 "unknown"
-        EXPECT_EQ(Prism::Fault::CachedMessage(static_cast<Prism::Fault::Code>(Prism::Fault::Code::Count)), "unknown");
+        EXPECT_EQ(Prism::Fault::CachedMessage(static_cast<Prism::Fault::Code>(Prism::Fault::Code::Count)),
+                  "unknown");
         EXPECT_EQ(Prism::Fault::CachedMessage(static_cast<Prism::Fault::Code>(-5)), "unknown");
         EXPECT_EQ(Prism::Fault::CachedMessage(static_cast<Prism::Fault::Code>(100000)), "unknown");
     }
 
     TEST(CoreFault, StdCategory)
     {
-        const auto &ErrorCategory = Prism::Fault::Category();
+        const auto& ErrorCategory = Prism::Fault::Category();
 
         // Name() 返回分类名
         EXPECT_EQ(std::string_view(ErrorCategory.name()), "Prism::fault");
@@ -116,37 +113,36 @@ namespace
 
     TEST(CoreFault, MakeErrorCodeStd)
     {
-        const std::error_code ErrorCode = Prism::Fault::make_error_code(Prism::Fault::Code::Eof);
+        const std::error_code ErrorCode = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof);
         EXPECT_EQ(ErrorCode.value(), static_cast<int>(Prism::Fault::Code::Eof));
         EXPECT_EQ(std::string_view(ErrorCode.category().name()), "Prism::fault");
         EXPECT_TRUE(ErrorCode) << "非零错误码应判为失败";
     }
 
-    TEST(CoreFault, ImplicitConversionStd)
+    TEST(CoreFault, ExplicitConversionStd)
     {
-        // IsErrorCodeEnum 特化支持隐式转换
-        const std::error_code ErrorCode = Prism::Fault::Code::Timeout;
+        const std::error_code ErrorCode = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Timeout);
         EXPECT_EQ(ErrorCode.value(), static_cast<int>(Prism::Fault::Code::Timeout));
         EXPECT_EQ(std::string_view(ErrorCode.category().name()), "Prism::fault");
     }
 
-    TEST(CoreFault, HashSpecialization)
+    TEST(CoreFault, EnumHashLookup)
     {
-        // Hash 特化委托 std::hash<int>
-        std::hash<Prism::Fault::Code> Hasher;
-        const auto CodeValue = Prism::Fault::Code::Eof;
-        EXPECT_EQ(Hasher(CodeValue), std::hash<int>{}(static_cast<int>(CodeValue)));
-        EXPECT_EQ(Hasher(Prism::Fault::Code::Success), std::hash<int>{}(0));
+        const std::unordered_set<Prism::Fault::Code> Values{Prism::Fault::Code::Success,
+                                                            Prism::Fault::Code::Eof};
+        EXPECT_TRUE(Values.contains(Prism::Fault::Code::Success));
+        EXPECT_TRUE(Values.contains(Prism::Fault::Code::Eof));
+        EXPECT_FALSE(Values.contains(Prism::Fault::Code::Timeout));
     }
 
     TEST(CoreFault, BoostCategory)
     {
-        const auto &ErrorCategory = boost::system::Category();
+        const auto& ErrorCategory = Prism::Fault::BoostCategory();
 
         EXPECT_EQ(std::string_view(ErrorCategory.name()), "Prism::fault");
 
         // 单例
-        EXPECT_EQ(&ErrorCategory, &boost::system::Category());
+        EXPECT_EQ(&ErrorCategory, &Prism::Fault::BoostCategory());
 
         // Message(int) 委托 CachedMessage
         EXPECT_EQ(ErrorCategory.message(static_cast<int>(Prism::Fault::Code::Eof)), "eof");
@@ -155,7 +151,7 @@ namespace
 
     TEST(CoreFault, MakeErrorCodeBoost)
     {
-        const boost::system::error_code ErrorCode = boost::system::make_error_code(Prism::Fault::Code::Eof);
+        const boost::system::error_code ErrorCode = Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Eof);
         EXPECT_EQ(ErrorCode.value(), static_cast<int>(Prism::Fault::Code::Eof));
         EXPECT_EQ(std::string_view(ErrorCode.category().name()), "Prism::fault");
         EXPECT_TRUE(ErrorCode);
@@ -163,17 +159,21 @@ namespace
 
     TEST(CoreFault, ErrorCodeEnumTraits)
     {
-        // 特化生效：std 与 boost 双路 IsErrorCodeEnum 均为 true
-        static_assert(std::is_error_code_enum<Prism::Fault::Code>::value);
-        static_assert(boost::system::is_error_code_enum<Prism::Fault::Code>::value);
+        // 仅允许显式工厂；禁止构造和赋值时回退到隐式枚举转换。
+        static_assert(!std::is_error_code_enum<Prism::Fault::Code>::value);
+        static_assert(!boost::system::is_error_code_enum<Prism::Fault::Code>::value);
+        static_assert(!std::is_convertible_v<Prism::Fault::Code, std::error_code>);
+        static_assert(!std::is_convertible_v<Prism::Fault::Code, boost::system::error_code>);
+        static_assert(!std::is_assignable_v<std::error_code&, Prism::Fault::Code>);
+        static_assert(!std::is_assignable_v<boost::system::error_code&, Prism::Fault::Code>);
 
-        // std 侧隐式转换正常
-        const std::error_code ErrorCode = Prism::Fault::Code::Timeout;
+        const std::error_code ErrorCode = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Timeout);
         EXPECT_EQ(ErrorCode.value(), static_cast<int>(Prism::Fault::Code::Timeout));
         EXPECT_EQ(std::string_view(ErrorCode.category().name()), "Prism::fault");
 
-        // boost 侧经 boost::system::make_error_code 显式转换
-        const boost::system::error_code BoostErrorCode = boost::system::make_error_code(Prism::Fault::Code::Timeout);
+        // Boost 侧通过显式工厂转换。
+        const boost::system::error_code BoostErrorCode =
+            Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Timeout);
         EXPECT_EQ(BoostErrorCode.value(), static_cast<int>(Prism::Fault::Code::Timeout));
         EXPECT_EQ(std::string_view(BoostErrorCode.category().name()), "Prism::fault");
     }
@@ -196,10 +196,11 @@ namespace
 
         // boost::system::error_code 类型分发
         EXPECT_TRUE(Prism::Fault::Succeeded(boost::system::error_code{}));
-        EXPECT_FALSE(
-            Prism::Fault::Succeeded(boost::system::error_code{static_cast<int>(boost::system::errc::invalid_argument), boost::system::generic_category()}));
+        EXPECT_FALSE(Prism::Fault::Succeeded(boost::system::error_code{
+            static_cast<int>(boost::system::errc::invalid_argument), boost::system::generic_category()}));
         EXPECT_FALSE(Prism::Fault::Failed(boost::system::error_code{}));
-        EXPECT_TRUE(Prism::Fault::Failed(boost::system::error_code{static_cast<int>(boost::system::errc::invalid_argument), boost::system::generic_category()}));
+        EXPECT_TRUE(Prism::Fault::Failed(boost::system::error_code{
+            static_cast<int>(boost::system::errc::invalid_argument), boost::system::generic_category()}));
     }
 
     TEST(CoreFault, ToCodeBoostSuccess)
@@ -211,11 +212,12 @@ namespace
     TEST(CoreFault, ToCodeBoostPsmCategory)
     {
         // Prism::Fault 分类：范围内值还原为原码
-        const boost::system::error_code ErrorCode = boost::system::make_error_code(Prism::Fault::Code::Kexfail);
+        const boost::system::error_code ErrorCode =
+            Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Kexfail);
         EXPECT_EQ(Prism::Fault::ToCode(ErrorCode), Prism::Fault::Code::Kexfail);
 
         // Prism::Fault 分类：越界值 → generic_error
-        const boost::system::error_code OutOfRangeCode{9999, boost::system::Category()};
+        const boost::system::error_code OutOfRangeCode{9999, Prism::Fault::BoostCategory()};
         EXPECT_EQ(Prism::Fault::ToCode(OutOfRangeCode), Prism::Fault::Code::GenericError);
     }
 
@@ -225,19 +227,25 @@ namespace
         EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::eof), Prism::Fault::Code::Eof);
         EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::operation_aborted), Prism::Fault::Code::Canceled);
         EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::timed_out), Prism::Fault::Code::Timeout);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_refused), Prism::Fault::Code::ConnectionRefused);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_reset), Prism::Fault::Code::ConnectionReset);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_aborted), Prism::Fault::Code::ConnectionAborted);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::host_unreachable), Prism::Fault::Code::HostNoreply);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::network_unreachable), Prism::Fault::Code::NetNoreply);
-        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::no_buffer_space), Prism::Fault::Code::ResourceUnavailable);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_refused),
+                  Prism::Fault::Code::ConnectionRefused);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_reset),
+                  Prism::Fault::Code::ConnectionReset);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::connection_aborted),
+                  Prism::Fault::Code::ConnectionAborted);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::host_unreachable),
+                  Prism::Fault::Code::HostNoreply);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::network_unreachable),
+                  Prism::Fault::Code::NetNoreply);
+        EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::no_buffer_space),
+                  Prism::Fault::Code::ResourceUnavailable);
     }
 
     TEST(CoreFault, ToCodeBoostUnknown)
     {
         // 未映射的错误 → io_error
         const boost::system::error_code ErrorCode{static_cast<int>(boost::system::errc::invalid_argument),
-                                           boost::system::generic_category()};
+                                                  boost::system::generic_category()};
         EXPECT_EQ(Prism::Fault::ToCode(ErrorCode), Prism::Fault::Code::IoError);
         EXPECT_EQ(Prism::Fault::ToCode(boost::asio::error::broken_pipe), Prism::Fault::Code::IoError);
     }
@@ -267,7 +275,7 @@ namespace
     TEST(CoreFault, ToCodeStdPsmCategory)
     {
         // Prism::Fault 分类：范围内值还原为原码
-        const std::error_code ErrorCode = Prism::Fault::make_error_code(Prism::Fault::Code::Badsni);
+        const std::error_code ErrorCode = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Badsni);
         EXPECT_EQ(Prism::Fault::ToCode(ErrorCode), Prism::Fault::Code::Badsni);
 
         // Prism::Fault 分类：越界值 → generic_error
@@ -284,7 +292,8 @@ namespace
                   Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Prism::Fault::ToCode(std::make_error_code(std::errc::connection_aborted)),
                   Prism::Fault::Code::ConnectionAborted);
-        EXPECT_EQ(Prism::Fault::ToCode(std::make_error_code(std::errc::timed_out)), Prism::Fault::Code::Timeout);
+        EXPECT_EQ(Prism::Fault::ToCode(std::make_error_code(std::errc::timed_out)),
+                  Prism::Fault::Code::Timeout);
         EXPECT_EQ(Prism::Fault::ToCode(std::make_error_code(std::errc::host_unreachable)),
                   Prism::Fault::Code::HostNoreply);
         EXPECT_EQ(Prism::Fault::ToCode(std::make_error_code(std::errc::network_unreachable)),

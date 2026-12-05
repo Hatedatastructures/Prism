@@ -2,8 +2,8 @@
  * @file Activity.cpp
  * @brief 验证成功 WebSocket 建连返回的活动回执覆盖已接收下层 owner。
  */
-#include "../Admission/FactorySupport.hpp"
-#include "SessionSupport.hpp"
+#include "../Admission/FactHelp.hpp"
+#include "SessHelp.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <atomic>
@@ -13,11 +13,11 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-#include <Prism/Contract/Io/CarrierActivity.hpp>
-#include <Prism/Protocols/Ws/Ws.hpp>
-#include <Prism/Transport/ActivityGroupFactory.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
+#include <Prism/Transport/ActOwner.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -26,7 +26,7 @@ namespace
     namespace Ws = Prism::Ws;
     namespace TestSupport = Prism::Tests::WsConnSessionSupport;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
+    using Prism::MemStream;
     using TestSupport::RunCoro;
     using TestSupport::SpawnEager;
     using TestSupport::StreamPairRequest;
@@ -36,29 +36,31 @@ namespace
     /**
      * @brief 模拟已接收的排队 writer，其历史错误与物理退休相互独立。
      */
-    class PendingWriterReceipt final : public Prism::Contract::CarrierActivity
+    class PendingWriterReceipt final : public Prism::Contract::CarrAct
     {
     public:
-        explicit PendingWriterReceipt(Net::any_io_executor Executor)
-            : Executor_(std::move(Executor))
+        explicit PendingWriterReceipt(Net::any_io_executor Executor) : Executor_(std::move(Executor))
         {
         }
 
-        auto Seal() noexcept -> void override
+        auto Seal() noexcept
+            -> void override
         {
             Sealed_.store(true, std::memory_order_release);
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Executor_;
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool override
         {
             return Sealed_.load(std::memory_order_acquire) &&
-                   CloseDelivered_.load(std::memory_order_acquire) &&
-                   QueueRetired_.load(std::memory_order_acquire);
+                CloseDelivered_.load(std::memory_order_acquire) &&
+                QueueRetired_.load(std::memory_order_acquire);
         }
 
         [[nodiscard]] auto Drain()
@@ -68,19 +70,19 @@ namespace
             Seal();
             if (!IsRetired())
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
 
-        auto MarkCloseDelivered() noexcept -> void
+        auto MarkCloseDelivered() noexcept
+            -> void
         {
             CloseDelivered_.store(true, std::memory_order_release);
         }
 
-        auto RetireQueuedWrite() noexcept -> void
+        auto RetireQueuedWrite() noexcept
+            -> void
         {
             QueueRetired_.store(true, std::memory_order_release);
         }
@@ -93,40 +95,37 @@ namespace
     };
 
     /**
-     * @brief 带独立排队 writer 回执的已接收传输测试 owner。
-     * @details 关闭实际委托给底层 MemoryStream；排队 writer 的历史错误只从 Drain 返回，
-     *          物理完成则由 PendingWriterReceipt::IsRetired 独立报告。
+     * @brief 包装已接收传输，并将排队写入回执纳入活动组。
+     * @details 关闭委托底层；退休与历史错误分别报告。
      */
-    class AcceptedTransport final : public Prism::Transmission
+    class AcceptedTransport final : public Prism::IoCarrier
     {
     public:
-        AcceptedTransport(
-            std::shared_ptr<Prism::Transmission> Upstream,
-            std::shared_ptr<PendingWriterReceipt> Receipt)
-            : Prism::Transmission(Upstream->Executor()),
-              Upstream_(std::move(Upstream)),
+        AcceptedTransport(std::shared_ptr<Prism::IoCarrier> Upstream,
+                          std::shared_ptr<PendingWriterReceipt> Receipt)
+            : Prism::IoCarrier(Upstream->Executor()), Upstream_(std::move(Upstream)),
               Receipt_(std::move(Receipt)),
               Activity_(Prism::Transport::MakeActivityGroup(
-                  Prism::Transmission::Activity(),
-                  std::vector<std::shared_ptr<Prism::Contract::CarrierActivity>>{
-                      Upstream_->Activity(), Receipt_}))
+                  Prism::IoCarrier::Activity(),
+                  std::vector<std::shared_ptr<Prism::Contract::CarrAct>>{Upstream_->Activity(),
+                                                                                 Receipt_}))
         {
         }
 
         [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+            -> std::shared_ptr<Prism::Contract::CarrAct> override
         {
             return Activity_;
         }
 
         [[nodiscard]] auto NextLayer() noexcept
-            -> Prism::Transmission * override
+            -> Prism::IoCarrier* override
         {
             return Upstream_.get();
         }
 
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::Transmission * override
+            -> const Prism::IoCarrier* override
         {
             return Upstream_.get();
         }
@@ -144,12 +143,14 @@ namespace
             Upstream_->WriteSome(Buffer, std::move(Handler));
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             Upstream_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             const auto Result = Upstream_->Close();
             if (Result)
@@ -159,28 +160,25 @@ namespace
             return Result;
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return Upstream_->Cancel();
         }
 
     private:
-        std::shared_ptr<Prism::Transmission> Upstream_;
+        std::shared_ptr<Prism::IoCarrier> Upstream_;
         std::shared_ptr<PendingWriterReceipt> Receipt_;
-        std::shared_ptr<Prism::Contract::CarrierActivity> Activity_;
+        std::shared_ptr<Prism::Contract::CarrAct> Activity_;
     };
 
     /** @brief 完成真实 WebSocket 服务端 Upgrade 并交付连接 owner。 */
-    auto AcceptWebSocket(
-        std::shared_ptr<Prism::Transmission> Server,
-        std::shared_ptr<std::shared_ptr<Ws::StreamTransport>> Result)
+    auto AcceptWebSocket(std::shared_ptr<Prism::IoCarrier> Server,
+                         std::shared_ptr<std::shared_ptr<Ws::WsStream>> Result)
         -> Net::awaitable<void>
     {
-        auto Accepted = co_await Ws::Accept(
-            Ws::AcceptOptions{
-                Server,
-                Prism::Tests::WsFactorySupport::WebSocketTestBytes(),
-                Ws::ServerOptions{}});
+        auto Accepted = co_await Ws::Accept(Ws::AcceptOptions{
+            Server, Prism::Tests::WsFactorySupport::WebSocketTestBytes(), Ws::ServerOptions{}});
         EXPECT_TRUE(Accepted);
         if (!Accepted)
         {
@@ -194,29 +192,18 @@ namespace
     auto RunAcceptedActivityReceipt(StreamPairRequest Request)
         -> Net::awaitable<void>
     {
-        auto ClientMemory = std::make_shared<MemoryStream>(
-            std::move(Request.Client));
-        auto ServerMemory = std::make_shared<MemoryStream>(
-            std::move(Request.Server));
-        auto ClientReceipt = std::make_shared<PendingWriterReceipt>(
-            ClientMemory->Executor());
-        auto ServerReceipt = std::make_shared<PendingWriterReceipt>(
-            ServerMemory->Executor());
-        auto ClientOwner = std::make_shared<AcceptedTransport>(
-            ClientMemory, ClientReceipt);
-        auto ServerOwner = std::make_shared<AcceptedTransport>(
-            ServerMemory, ServerReceipt);
-        auto ServerConnection =
-            std::make_shared<std::shared_ptr<Ws::StreamTransport>>();
-        auto ServerTask = SpawnEager(
-            ServerOwner->Executor(),
-            AcceptWebSocket(ServerOwner, ServerConnection));
+        auto ClientMemory = std::make_shared<MemStream>(std::move(Request.Client));
+        auto ServerMemory = std::make_shared<MemStream>(std::move(Request.Server));
+        auto ClientReceipt = std::make_shared<PendingWriterReceipt>(ClientMemory->Executor());
+        auto ServerReceipt = std::make_shared<PendingWriterReceipt>(ServerMemory->Executor());
+        auto ClientOwner = std::make_shared<AcceptedTransport>(ClientMemory, ClientReceipt);
+        auto ServerOwner = std::make_shared<AcceptedTransport>(ServerMemory, ServerReceipt);
+        auto ServerConnection = std::make_shared<std::shared_ptr<Ws::WsStream>>();
+        auto ServerTask = SpawnEager(ServerOwner->Executor(), AcceptWebSocket(ServerOwner, ServerConnection));
 
         const Ws::ClientOptions ClientOptions{"example.com", TestKey};
         auto Connected = co_await Ws::Connect(Ws::ConnectOptions{
-            ClientOwner,
-            Prism::Tests::WsFactorySupport::WebSocketTestBytes(),
-            ClientOptions});
+            ClientOwner, Prism::Tests::WsFactorySupport::WebSocketTestBytes(), ClientOptions});
         co_await WaitEager(std::move(ServerTask));
         EXPECT_TRUE(Connected);
         EXPECT_TRUE(*ServerConnection);
@@ -253,13 +240,11 @@ namespace
         EXPECT_FALSE(PendingServerDrain);
         if (!PendingClientDrain)
         {
-            EXPECT_EQ(PendingClientDrain.error().Code,
-                      Prism::Fault::Code::Blocked);
+            EXPECT_EQ(PendingClientDrain.error().Code, Prism::Fault::Code::Blocked);
         }
         if (!PendingServerDrain)
         {
-            EXPECT_EQ(PendingServerDrain.error().Code,
-                      Prism::Fault::Code::Blocked);
+            EXPECT_EQ(PendingServerDrain.error().Code, Prism::Fault::Code::Blocked);
         }
         EXPECT_FALSE(ClientActivity->IsRetired());
         EXPECT_FALSE(ServerActivity->IsRetired());
@@ -272,13 +257,11 @@ namespace
         EXPECT_FALSE(ServerDrain);
         if (!ClientDrain)
         {
-            EXPECT_EQ(ClientDrain.error().Code,
-                      Prism::Fault::Code::ResourceUnavailable);
+            EXPECT_EQ(ClientDrain.error().Code, Prism::Fault::Code::ResourceUnavailable);
         }
         if (!ServerDrain)
         {
-            EXPECT_EQ(ServerDrain.error().Code,
-                      Prism::Fault::Code::ResourceUnavailable);
+            EXPECT_EQ(ServerDrain.error().Code, Prism::Fault::Code::ResourceUnavailable);
         }
         EXPECT_TRUE(ClientActivity->IsRetired());
         EXPECT_TRUE(ServerActivity->IsRetired());
@@ -293,8 +276,7 @@ namespace
     {
         Net::io_context IoContext;
         auto [Client, Server] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunAcceptedActivityReceipt(
-                               StreamPairRequest{
-                                   std::move(Client), std::move(Server)}));
+        RunCoro(IoContext,
+                RunAcceptedActivityReceipt(StreamPairRequest{std::move(Client), std::move(Server)}));
     }
 }

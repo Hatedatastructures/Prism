@@ -5,12 +5,12 @@
 #pragma once
 
 #include <Prism/Application/Startup/Detail/Generation.hpp>
-#include <Prism/Application/Startup/Detail/RuntimeState.hpp>
+#include <Prism/Application/Startup/Detail/AppState.hpp>
 #include <Prism/Boundary/Datagram/Listener.hpp>
-#include <Prism/Boundary/Quic/QuicAdmissionBudget.hpp>
+#include <Prism/Boundary/Quic/QuicBudget.hpp>
 #include <Prism/Contract/Ingress/Datagram/Raw.hpp>
-#include <Prism/Contract/Ingress/Datagram/Selection.hpp>
-#include <Prism/Contract/Ingress/QuicConnection.hpp>
+#include <Prism/Contract/Ingress/Datagram/DgramSel.hpp>
+#include <Prism/Contract/Ingress/QuicConn.hpp>
 
 #include <expected>
 #include <memory>
@@ -20,36 +20,35 @@
 namespace Prism::Application::Startup::DatagramServices
 {
     namespace Net = boost::asio;
-    using RuntimeOwner = std::shared_ptr<Application::RuntimeState>;
+    /** @brief 启动事务持有的应用运行时共享状态。 */
+    using RuntimeOwner = std::shared_ptr<App::AppState>;
+    /** @brief raw datagram ingress 的不可变快照类型。 */
     using RawSnapshot = Prism::Contract::RawDatagramIngressSnapshot;
-    using Selection = Prism::Contract::DatagramIngressSelection;
+    /** @brief 同一代次使用的 datagram packet 选择类型。 */
+    using Selection = Prism::Contract::DgramSel;
+    /** @brief QUIC ingress 绑定的不可变快照类型。 */
     using QuicSnapshot = Prism::Contract::QuicIngressBindingSnapshot;
-    using ProviderFailure = Prism::Contract::ProviderFailure;
+    /** @brief 数据面 provider 的失败结果类型。 */
+    using ProviderFailure = Prism::Contract::ProvFail;
 
     /** @brief 冷路径准备一个不可变 generation ingress selection。 */
     struct IngressSelectionPreparation final
     {
-        std::shared_ptr<Prism::Composition::Provider::BoundCatalog> Providers;
+        /** @brief 当前 generation 的 provider 绑定目录。 */
+        std::shared_ptr<Prism::Composition::Provider::BoundCat> Providers;
+        /** @brief 本次 selection 延长寿命的 generation 固定句柄。 */
         Prism::Foundation::GenerationPin Generation;
+        /** @brief 与 generation 配对的使用状态。 */
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState;
+        /** @brief 上一代 packet selection，用于保留仍需退休的绑定。 */
         std::shared_ptr<const Selection> Previous;
     };
 
-    /** @brief 以当前 published process epoch 写进程级 UDP boundary 事件。 */
-    inline auto WriteBoundaryDispatchEvent(const std::weak_ptr<Application::RuntimeState>& Owner,
-        const Prism::Boundary::BoundaryDispatchEvent Event) noexcept -> void
-    {
-        const auto Runtime = Owner.lock();
-        if (!Runtime)
-        {
-            return;
-        }
-        (void)Prism::Diagnose::Trace(Runtime->CurrentProcessContext(),
-            "BoundaryDispatchStage Stage={} Kind={} Route={} Bytes={}",
-            Prism::Boundary::BoundaryDispatchStageName(Event.Stage), static_cast<unsigned>(Event.Kind),
-            static_cast<unsigned>(Event.Route), Event.PayloadBytes);
-    }
-
+    /**
+     * @brief 冻结当前 raw factories 和仍被使用的旧绑定。
+     * @param Request 调用期间有效的 generation、使用状态、provider 目录和上代 selection。
+     * @return 新建的 raw ingress 不可变快照。
+     */
     [[nodiscard]] inline auto MakeRawSnapshot(const IngressSelectionPreparation& Request)
         -> std::shared_ptr<const RawSnapshot>
     {
@@ -85,10 +84,15 @@ namespace Prism::Application::Startup::DatagramServices
                 }
             }
         }
-        return std::make_shared<const RawSnapshot>(RawSnapshot::Options{Request.Generation->Id(),
-            Request.UseState, std::move(Current), std::move(Retired)});
+        return std::make_shared<const RawSnapshot>(RawSnapshot::Options{
+            Request.Generation->Id(), Request.UseState, std::move(Current), std::move(Retired)});
     }
 
+    /**
+     * @brief 冻结当前 QUIC listener 和 generation 身份。
+     * @param Request 调用期间有效的 generation、使用状态、provider 目录和上代 selection。
+     * @return 成功时返回 QUIC ingress 快照，否则返回 provider 失败。
+     */
     [[nodiscard]] inline auto MakeQuicSnapshot(const IngressSelectionPreparation& Request)
         -> std::expected<std::shared_ptr<const QuicSnapshot>, ProviderFailure>
     {
@@ -97,11 +101,11 @@ namespace Prism::Application::Startup::DatagramServices
         {
             return std::unexpected(Binding.error());
         }
-        Prism::Contract::RequestMetadata Metadata;
+        Prism::Contract::ReqMeta Metadata;
         Metadata.TaskIdentity.Generation = Request.Generation->Id();
         Metadata.TaskIdentity.WorkerId = Prism::WorkerId{};
-        auto Snapshot = std::make_shared<const QuicSnapshot>(QuicSnapshot::Options{Request.Generation,
-            Request.UseState, std::move(Metadata), std::move(*Binding)});
+        auto Snapshot = std::make_shared<const QuicSnapshot>(QuicSnapshot::Options{
+            Request.Generation, Request.UseState, std::move(Metadata), std::move(*Binding)});
         if (!Snapshot->IsValid())
         {
             return std::unexpected(
@@ -112,7 +116,7 @@ namespace Prism::Application::Startup::DatagramServices
 
     /**
      * @brief 同时冻结当前 raw factories 与 QUIC listener identity。
-     * @param Request 同一 generation、UseState、BoundCatalog 与上代 selection。
+     * @param Request 同一 generation、UseState、BoundCat 与上代 selection。
      * @return 带稳定 pointer identity 的完整 packet selection；多 QUIC listener 时返回 ProviderFailure。
      */
     [[nodiscard]] inline auto MakeIngressSelection(IngressSelectionPreparation Request)
@@ -142,12 +146,21 @@ namespace Prism::Application::Startup::DatagramServices
     /** @brief 使用本包本次选择中的 QUIC binding；已知 CID 仍由同一 Registry 查旧 lease。 */
     struct QuicAdmissionRequest final
     {
+        /** @brief 须有效至本次分类调用结束的数据包视图。 */
         const Prism::Boundary::BoundaryPacketView& Packet;
+        /** @brief 须有效至本次分类调用结束的 QUIC ingress 快照。 */
         const std::shared_ptr<const QuicSnapshot>& Ingress;
     };
 
-    [[nodiscard]] inline auto DispatchQuicAdmission(
-        const std::weak_ptr<Prism::Boundary::QuicConnectionRegistry>& Registry, QuicAdmissionRequest Request)
+    /**
+     * @brief 将未知 QUIC 数据包交给当前 ingress 的注册表处理。
+     * @param Registry 弱持有的 QUIC 连接注册表。
+     * @param Request 本包视图和当前 ingress 快照。
+     * @return 注册表存在时返回其处理结果，否则返回 NotHandled。
+     */
+    [[nodiscard]] inline auto
+    DispatchQuicAdmission(const std::weak_ptr<Prism::Boundary::QuicReg>& Registry,
+                          QuicAdmissionRequest Request)
         -> Prism::Boundary::QuicAdmissionDisposition
     {
         const auto Owner = Registry.lock();
@@ -156,10 +169,16 @@ namespace Prism::Application::Startup::DatagramServices
         return Prism::Boundary::QuicAdmissionDisposition::NotHandled;
     }
 
-    /** @brief 先按既有 CID/peer 查 owner；未命中后才允许 raw 与 unknown admission。 */
-    [[nodiscard]] inline auto DispatchKnownQuic(
-        const std::weak_ptr<Prism::Boundary::QuicConnectionRegistry>& Registry,
-        const Prism::Boundary::BoundaryPacketView& Packet) -> Prism::Boundary::QuicAdmissionDisposition
+    /**
+     * @brief 将已关联连接的数据包交给注册表中的 owner。
+     * @param Registry 弱持有的 QUIC 连接注册表。
+     * @param Packet 调用期间有效的 Boundary 数据包视图。
+     * @return 注册表存在时返回其处理结果，否则返回 NotHandled。
+     */
+    [[nodiscard]] inline auto
+    DispatchKnownQuic(const std::weak_ptr<Prism::Boundary::QuicReg>& Registry,
+                      const Prism::Boundary::BoundaryPacketView& Packet)
+        -> Prism::Boundary::QuicAdmissionDisposition
     {
         const auto Owner = Registry.lock();
         if (Owner)
@@ -167,36 +186,45 @@ namespace Prism::Application::Startup::DatagramServices
         return Prism::Boundary::QuicAdmissionDisposition::NotHandled;
     }
 
-    /** @brief 只分配未监听的 Boundary 入口；事务拥有关闭/排空，协议尚未准备。 */
-    inline auto Build(const RuntimeOwner& Runtime, const GenerationPhase::Result&) -> void
+    /**
+     * @brief 创建 datagram classifier、准入预算和未监听入口。
+     * @param Runtime 调用期间有效的启动事务运行时状态。
+     * @param 2 当前启动阶段结果；本函数不读取。
+     */
+    inline auto Build(const RuntimeOwner& Runtime, const GenerationPhase::Result&)
+        -> void
     {
         Runtime->DatagramClassifier = std::make_shared<Prism::Boundary::DatagramClassifier>();
-        auto AdmissionBudget = std::make_shared<Prism::Boundary::QuicAdmissionBudget>(
+        auto AdmissionBudget = std::make_shared<Prism::Boundary::QuicBudget>(
             Prism::Boundary::QuicAdmissionBudgetLimits{4096});
-        Runtime->QuicPacketGateway = std::make_shared<Prism::Boundary::QuicPacketGateway>(
+        Runtime->QuicPacketGateway = std::make_shared<Prism::Boundary::QuicGate>(
             Prism::Boundary::QuicPacketGatewayOptions{.AdmissionBudget = std::move(AdmissionBudget)});
         Runtime->DatagramListener =
             std::make_unique<Prism::Boundary::DatagramListener>(Runtime->Io.get_executor());
     }
 
-    /** @brief 入口 dispatcher 不捕获初代 factory；每包由 Application 传入完整 selection。 */
-    inline auto Bind(const RuntimeOwner& Runtime) -> void
+    /**
+     * @brief 安装使用当前 QUIC registry 的 datagram dispatcher。
+     * @param Runtime 调用期间有效的启动事务运行时状态。
+     */
+    inline auto Bind(const RuntimeOwner& Runtime)
+        -> void
     {
         if (!Runtime->DatagramListener)
         {
             return;
         }
         const auto Registry =
-            std::weak_ptr<Prism::Boundary::QuicConnectionRegistry>(Runtime->QuicConnectionRegistry);
+            std::weak_ptr<Prism::Boundary::QuicReg>(Runtime->QuicConnectionRegistry);
         const auto QuicAdmission = [Registry](const Prism::Boundary::BoundaryPacketView& Packet,
-                                       const std::shared_ptr<const QuicSnapshot>& Ingress)
+                                              const std::shared_ptr<const QuicSnapshot>& Ingress)
         { return DispatchQuicAdmission(Registry, QuicAdmissionRequest{Packet, Ingress}); };
         const auto QuicKnown = [Registry](const Prism::Boundary::BoundaryPacketView& Packet)
         { return DispatchKnownQuic(Registry, Packet); };
-        Runtime->BoundaryDispatcher = std::make_shared<Prism::Boundary::BoundaryDispatcher>(
-            Prism::Boundary::BoundaryDispatcher::Options{.Quic = Runtime->QuicPacketGateway,
-                .Datagram = [](Prism::Boundary::BoundaryPacket) {},
-                .QuicAdmission = QuicAdmission,
-                .QuicKnown = QuicKnown});
+        Runtime->BoundaryDispatcher = std::make_shared<Prism::Boundary::DgramDisp>(
+            Prism::Boundary::DgramDisp::Options{.Quic = Runtime->QuicPacketGateway,
+                                                         .Datagram = [](Prism::Boundary::BoundaryPacket) {},
+                                                         .QuicAdmission = QuicAdmission,
+                                                         .QuicKnown = QuicKnown});
     }
 } // namespace Prism::Application::Startup::DatagramServices

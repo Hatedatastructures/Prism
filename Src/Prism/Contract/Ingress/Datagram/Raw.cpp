@@ -10,8 +10,7 @@ namespace Prism::Contract
     {
         if (!UseState)
         {
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         return UseState->Acquire();
     }
@@ -21,8 +20,7 @@ namespace Prism::Contract
     {
         if (!UseState_)
         {
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         return UseState_->Acquire();
     }

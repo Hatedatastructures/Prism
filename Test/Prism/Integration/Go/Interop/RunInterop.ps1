@@ -15,7 +15,7 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = [System.IO.Path]::GetFullPath(
         (Join-Path $PSScriptRoot '../../../../..'))
 }
-$InteropLibrary = Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1'
+$InteropLibrary = Join-Path $RepoRoot 'Scripts/Interop/Interop.ps1'
 . $InteropLibrary -LibraryOnly
 
 function Stop-Proc([System.Diagnostics.Process]$p) {

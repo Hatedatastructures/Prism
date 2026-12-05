@@ -1,62 +1,74 @@
-AddPrismTest(Connection/OwnershipTest.cpp QuicOwnershipTest)
+AddPrismTest(Connection/OwnerTest.cpp QuicOwnershipTest)
 target_link_libraries(QuicOwnershipTest PRIVATE
     PrismFoundation PrismIngressContract PrismTransport PrismProtocolQuic PrismProtocolQuicNative)
 target_sources(QuicOwnershipTest PRIVATE
-    Connection/ConcurrentCloseRetryTest.cpp
-    Connection/FacadeDrainFailureTest.cpp
-    Connection/LifecycleFailureTest.cpp
-    Connection/PeerChangeContractTest.cpp
-    Connection/IngressTest.cpp
-    Connection/SelectionTest.cpp
-    Connection/StartFailureTest.cpp
-    ../../../TestSupport/Prism/QuicFactory.hpp)
+    Connection/OwnerProbe.hpp
+    Connection/SrvCbTest.cpp
+    Connection/RaceClTest.cpp
+    Connection/DrainFTest.cpp
+    Connection/LifeFTest.cpp
+    Connection/TrafficErr.hpp
+    Connection/PeerChTest.cpp
+    Connection/IngrTest.cpp
+    Connection/SelectTest.cpp
+    Connection/StartFTest.cpp
+    ../../../TestSupport/Prism/QuicFact.hpp)
 target_include_directories(QuicOwnershipTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismPerfTest(Performance/NativeHysteria2Perf.cpp NativeHysteria2Perf)
+    AddPrismPerfTest(../../../Performance/Protocol/Quic/Hy2Perf.cpp NativeHysteria2Perf)
     target_sources(NativeHysteria2Perf PRIVATE
-        Core/LoopbackSupport.hpp
-        Core/NativeDatagramSendTestAccess.hpp)
+        Core/LoopHelp.hpp
+        Core/LoopBase.hpp
+        Core/DgSendAcc.hpp
+        ../../../Performance/Protocol/Quic/QuicResult.hpp)
     target_include_directories(NativeHysteria2Perf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(NativeHysteria2Perf PRIVATE
         PrismFoundation PrismIngressContract PrismTransport PrismProtocolQuic
         PrismProtocolQuicNative PrismProtocolHysteria2 PrismTestSupport
         OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 
-    AddPrismPerfTest(Performance/NativeUdpSendCost.cpp NativeUdpSendCostPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Quic/UdpCost.cpp NativeUdpSendCostPerf)
     target_link_libraries(NativeUdpSendCostPerf PRIVATE
         PrismFoundation PrismTestSupport Threads::Threads)
 
-    AddPrismPerfTest(Performance/HighResolutionPumpTimerProbe.cpp QuicHighResolutionPumpTimerProbe)
+    AddPrismBenchmarkTest(../../Benchmark/Protocol/Quic/TimerProbe.cpp QuicHighResolutionPumpTimerProbe 1800 RUN_SERIAL)
     target_link_libraries(QuicHighResolutionPumpTimerProbe PRIVATE
         PrismFoundation Threads::Threads)
 endif()
-AddPrismTest(Core/NativeQuicLoopback.cpp)
+AddPrismTest(Core/LoopTest.cpp NativeQuicLoopback)
+target_include_directories(NativeQuicLoopback PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_sources(NativeQuicLoopback PRIVATE
-    Core/LoopbackSupport.hpp
-    Core/NativeDatagramSendTestAccess.hpp
-    Core/NativeSendLifecycleTestSupport.hpp
-    Core/NativeDatagramCrossExecutorTest.cpp
-    Core/NativeDatagramDrainCancelTest.cpp
-    Core/NativeFinPermitIsolationTest.cpp
-    Core/NativeFinPermitWorkloadTest.cpp
-    Core/NativeFlowWakeFanoutTest.cpp
-    Core/NativeFlowWakeFanoutCostTest.cpp
-    Core/NativeTargetedFlowWakeTest.cpp
-    Core/NativePathMigrationTest.cpp
-    Core/NativeDatagramSendWakeTest.cpp
-    Core/NativeDatagramSpaceIsolationTest.cpp
-    Core/NativeMixedWorkloadTest.cpp
-    Core/NativeStreamCreditIsolationTest.cpp)
+    Core/LoopHelp.hpp
+    Core/LoopBase.hpp
+    Core/GateHelp.hpp
+    Core/DgSendAcc.hpp
+    Core/SendHelp.hpp
+    Core/DgExecTest.cpp
+    Core/DgCanTest.cpp
+    Core/FinIsoTest.cpp
+    Core/FinLoad.cpp
+    Core/FanOutTest.cpp
+    Core/WakeCost.cpp
+    Core/WakeOne.cpp
+    Core/PathCbTest.cpp
+    Core/PathMove.cpp
+    Core/DgWakeTest.cpp
+    Core/DgSlotTest.cpp
+    Core/MixedTest.cpp
+    Core/StreamIso.cpp)
 target_link_libraries(NativeQuicLoopback PRIVATE
-    PrismFoundation PrismIngressContract PrismProtocolQuic PrismProtocolQuicNative
+    PrismFoundation PrismIngressContract PrismBoundary PrismProtocolQuic PrismProtocolQuicNative
     OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
-AddPrismTest(Connection/LoopbackOwnerTest.cpp QuicLoopbackOwnerTest)
+AddPrismTest(Connection/LoopOwTest.cpp QuicLoopbackOwnerTest)
 target_link_libraries(QuicLoopbackOwnerTest PRIVATE
     PrismFoundation PrismIngressContract PrismIoContracts PrismLifecycle
     PrismProtocolQuic PrismProtocolQuicNative
     OpenSSL::SSL OpenSSL::Crypto)
 target_sources(QuicLoopbackOwnerTest PRIVATE
-    Core/LoopbackSupport.hpp ../../../TestSupport/Prism/QuicFactory.hpp)
+    Core/LoopHelp.hpp
+    Core/LoopBase.hpp
+    Core/GateHelp.hpp
+    ../../../TestSupport/Prism/QuicFact.hpp)
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     if (CMAKE_BUILD_TYPE STREQUAL "Debug")
         # Match the unoptimized PrismProtocolQuicNative library used by Debug builds.
@@ -68,16 +80,21 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(QuicLoopbackOwnerTest PRIVATE -O3)
     endif()
 endif()
-AddPrismTest(Connection/AdapterHalfCloseTest.cpp QuicAdapterHalfCloseTest)
+AddPrismTest(Connection/HalfClTest.cpp QuicAdapterHalfCloseTest)
 target_link_libraries(QuicAdapterHalfCloseTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismNet PrismProtocolQuic
     PrismProtocolQuicNative)
 AddPrismTest(Datagram/InboxTest.cpp NativeDatagramInboxTest)
 target_link_libraries(NativeDatagramInboxTest PRIVATE
     PrismFoundation PrismProtocolQuic PrismProtocolQuicNative PrismTestSupport)
-AddPrismTest(Core/NativeBatchCloseTest.cpp NativeBatchCloseTest)
+AddPrismTest(Core/BatchCTest.cpp NativeBatchCloseTest)
+target_include_directories(NativeBatchCloseTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(NativeBatchCloseTest PRIVATE
     PrismFoundation PrismProtocolQuic PrismProtocolQuicNative PrismTestSupport)
 target_sources(NativeDatagramInboxTest PRIVATE
-    Datagram/ConcurrentReceiveWaitTest.cpp
-    Datagram/ProviderLifetimeTest.cpp)
+    Datagram/WaitRxTest.cpp
+    Datagram/LifeTest.cpp)
+
+target_sources(QuicOwnershipTest PRIVATE Connection/LifeTools.hpp)
+target_sources(QuicLoopbackOwnerTest PRIVATE Connection/StopProbe.hpp)
+target_sources(NativeDatagramInboxTest PRIVATE Datagram/InboxAcc.hpp)

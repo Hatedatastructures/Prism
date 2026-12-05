@@ -1,11 +1,7 @@
 /**
  * @file CodecTypes.hpp
- * @brief gRPC (gun) 协议基础类型
- * @details gun 是 gRPC-over-HTTP/2 伪装方案（对齐 mihomo transport/gun）：
- *          帧格式（gun-lite 兼容）：
- *          写：[0x00 压缩标志][u32 BE 长度][0x0A protobuf field1][uvarint][payload]
- *          读：跳过 [0x00][u32 BE][0x0A] 6 字节 → 读 uvarint → 读 payload
- *          本测试库实现纯逻辑帧编解码。
+ * @brief gun 帧编解码与连接使用的基础类型。
+ * @details 固定帧头包含压缩标志、长度和字段标记。
  * @note HeaderFixedLen、MaxPayloadLen 和 MaxVarintLen 是 Codec 的公共边界契约，
  *       保持名称和值兼容。
  * @note 参考 gun-lite 协议规范。
@@ -20,19 +16,22 @@
 namespace Prism::Gun
 {
 
+    /** @brief gun 连接握手使用的路径和服务名称。 */
     struct Config final
     {
+        /** @brief 握手中使用的路径；为空时不发送或校验。 */
         std::string Path;
+        /** @brief 握手中使用的服务名称；为空时不发送或校验。 */
         std::string ServiceName;
     };
 
-    /// 帧头固定开销（0x00 + u32 + 0x0A）
+    /** @brief 帧头固定部分长度，以字节计。 */
     inline constexpr std::size_t HeaderFixedLen = 6;
 
-    /// 最大帧载荷（16MB，防恶意声明）
+    /** @brief 允许的最大帧载荷，以字节计。 */
     inline constexpr std::size_t MaxPayloadLen = 16 * 1024 * 1024;
 
-    /// protobuf varint 最大字节数
+    /** @brief protobuf 长度 varint 的最大字节数。 */
     inline constexpr std::size_t MaxVarintLen = 5;
 
 } // namespace Prism::Gun

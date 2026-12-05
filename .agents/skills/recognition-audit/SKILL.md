@@ -11,18 +11,18 @@ description: 修改协议识别、preread、TLS ClientHello/ServerHello、ALPN�
 
 ## 混合试探（MixedTrial）
 
-候选协议难以一次判定时，当前实现走 `MixedTrial` 路径，由 `MixedTrialMode` 串行协调结构检查、认证试探、候选决策和提交清理：
+候选协议难以一次判定时，当前实现走 `MixedTrial` 路径，由 `TrialMode` 串行协调结构检查、认证试探、候选决策和提交清理：
 
-- `MixedTrialPlan` / `MixedTrialModel` — 计划与中间模型。
-- `MixedTrialAttempt` — 单个候选的试探尝试。
-- `MixedTrialDecision` — 只负责候选集合收敛、优先级决策和结果字段归一化。
-- `MixedTrialCleanup` — 统一处理控制终态、replay 结果和 commit 后的 transport 所有权。
+- `TrialPlan` / `TrialTypes.hpp` — 计划与中间模型。
+- `TrialPrep` — 单个候选的试探尝试。
+- `TrialPick` — 只负责候选集合收敛、优先级决策和结果字段归一化。
+- `TrialClean` — 统一处理控制终态、replay 结果和 commit 后的 transport 所有权。
 
 <!-- prism-anchor:mixed-trial-components
 type=symbol-set
-source=Include/Prism/Runtime/Recognition/MixedTrialMode.hpp, Include/Prism/Runtime/Recognition/MixedTrialPlan.hpp, Include/Prism/Runtime/Recognition/MixedTrialModel.hpp, Include/Prism/Runtime/Recognition/MixedTrialAttempt.hpp, Include/Prism/Runtime/Recognition/MixedTrialDecision.hpp, Include/Prism/Runtime/Recognition/MixedTrialCleanup.hpp
+source=Include/Prism/Runtime/Recognition/TrialMode.hpp, Include/Prism/Runtime/Recognition/TrialPlan.hpp, Include/Prism/Runtime/Recognition/TrialTypes.hpp, Include/Prism/Runtime/Recognition/TrialPrep.hpp, Include/Prism/Runtime/Recognition/TrialPick.hpp, Include/Prism/Runtime/Recognition/TrialClean.hpp
 -->
-MixedTrialMode, MixedTrialPlan, MixedTrialModel, MixedTrialAttempt, MixedTrialDecision, MixedTrialCleanup
+TrialMode, TrialPlan, MixedTrialInspection, TrialPrep, TrialPick, TrialClean
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:recognition-owners

@@ -4,34 +4,28 @@
  */
 #include <Prism/Runtime/Session.hpp>
 
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
-#include <Prism/Foundation/Executor/ClosingStorage.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
+#include <Prism/Foundation/Executor/CloseStore.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Foundation/Utility/Diagnose/FieldKey.hpp>
-#include <Prism/Foundation/Utility/TrafficSink.hpp>
+#include <Prism/Foundation/Utility/FlowSink.hpp>
 #include <Prism/Lifecycle/Task/State.hpp>
-#include <Prism/Runtime/ActiveTransports.hpp>
-#include <Prism/Runtime/Middleware/Builtin/Dial.hpp>
-#include <Prism/Runtime/Middleware/Builtin/Pad.hpp>
-#include <Prism/Runtime/Middleware/Builtin/Relay.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Runtime/Middleware/Pipeline.hpp>
-#include <Prism/Runtime/Recognition/Recognition.hpp>
-#include <Prism/Runtime/Session/Control.hpp>
+#include <Prism/Runtime/ActTrans.hpp>
+#include <Prism/Runtime/Recognition/Pipeline.hpp>
+#include <Prism/Runtime/Session/SessCtrl.hpp>
 #include <Prism/Runtime/Session/Services.hpp>
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
-#include <Prism/Runtime/CarrierDomain.hpp>
-#include <Prism/Runtime/Session/ClosePolicy.hpp>
-#include <Prism/Runtime/Session/DataPlaneRelay.hpp>
-#include <Prism/Runtime/Session/RecognitionAdmission.hpp>
-#include <Prism/Runtime/Session/RecognitionLogging.hpp>
+#include <Prism/Runtime/CarrDomain.hpp>
+#include <Prism/Runtime/Session/CloseRule.hpp>
+#include <Prism/Runtime/Session/DataRelay.hpp>
+#include <Prism/Runtime/Session/RecAdmit.hpp>
+#include <Prism/Runtime/Session/LogWriter.hpp>
 #include <Prism/Runtime/Session/RunContext.hpp>
 #include <Prism/Transport/NativeTls.hpp>
-#include <Prism/Transport/NativeStreamRetirement.hpp>
-#include <Prism/Transport/RelaySession.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/RelaySess.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -42,6 +36,7 @@
 #include <boost/system/system_error.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <format>
@@ -57,39 +52,46 @@ namespace Prism::Runtime::Detail
         Prism::Foundation::RecognitionLatencySample Sample) noexcept
         : Sink_(std::move(Sink)), Sample_(Sample)
     {
-        if (Sink_) Started_ = Clock::now();
+        if (Sink_)
+            Started_ = Clock::now();
     }
 
     RecognitionLatencyScope::~RecognitionLatencyScope() noexcept
     {
-        if (!Sink_) return;
-        const auto Elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-            Clock::now() - Started_).count();
-        Sample_.DurationMicroseconds = Elapsed > 0 ? static_cast<std::uint64_t>(Elapsed) : 0U;
+        if (!Sink_)
+            return;
+        const auto Elapsed =
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - Started_).count();
+        Sample_.DurationMicroseconds = 0U;
+        if (Elapsed > 0)
+        {
+            Sample_.DurationMicroseconds = static_cast<std::uint64_t>(Elapsed);
+        }
         Sink_->ReportRecognitionLatency(Sample_);
     }
 }
 
 namespace Prism::Runtime
 {
-    using SessionLogState = SessionSupport::SessionLogState;
-
-    auto SessionRunContext::ReleaseCarrierViews() noexcept -> void
+    auto RunContext::ReleaseCarrierViews() noexcept
+        -> void
     {
         Inbound.reset();
         Recognition.transport.reset();
-        Context.Outbound.emplace<Prism::SharedTransmission>();
-        Context.DataPlane.PostDial = {};
-        std::visit([](auto& Root) { Root.Transport.reset(); }, Context.DataPlane.Root);
-        if (auto* Datagram = Context.DataPlane.Datagram()) Datagram->Session.reset();
-        if (auto* Mux = Context.DataPlane.Mux()) Mux->Session.reset();
+        DataPlane.PostDial = {};
+        std::visit([](auto& Root) { Root.Transport.reset(); }, DataPlane.Root);
+        if (auto* Datagram = DataPlane.Datagram())
+            Datagram->Session.reset();
+        if (auto* Mux = DataPlane.Mux())
+            Mux->Session.reset();
     }
 
     Session::Session(SessionOptions Options)
         : Opts_(std::move(Options)), Services_(Opts_.Services), Control_(Opts_.Control),
-          Active_(std::make_shared<ActiveTransports>())
+          Active_(std::make_shared<ActTrans>())
     {
-        if (!Control_) Control_ = std::make_shared<SessionControl>();
+        if (!Control_)
+            Control_ = std::make_shared<SessCtrl>();
     }
 
     Session::~Session()
@@ -98,49 +100,58 @@ namespace Prism::Runtime
             DeferredCleanup_->RequestRetirement();
     }
 
-    auto Session::Control() const noexcept -> std::shared_ptr<SessionControl>
+    auto Session::Control() const noexcept
+        -> std::shared_ptr<SessCtrl>
     {
         return Control_;
     }
 
-    auto Session::Services() const noexcept -> SharedSessionServices
+    auto Session::Services() const noexcept
+        -> SharedSessionServices
     {
         return Services_;
     }
 
-    auto Session::SetGenerationUseLease(Prism::Foundation::GenerationUseLease Value) noexcept -> bool
+    auto Session::SetGenerationUseLease(Prism::Foundation::GenerationUseLease Value) noexcept
+        -> bool
     {
-        if (!Value || GenerationUse_) return false;
+        if (!Value || GenerationUse_)
+            return false;
         GenerationUse_ = std::move(Value);
         return true;
     }
 
-    auto Session::SetDeferredCleanup(std::shared_ptr<Prism::Executor::ClosingResource> Value) -> void
+    auto Session::SetDeferredCleanup(std::shared_ptr<Prism::Executor::ClosingResource> Value)
+        -> void
     {
         DeferredCleanup_ = std::move(Value);
     }
 
-    auto Session::SetRegistration(SessionRegistry::Registration Value) -> void
+    auto Session::SetRegistration(SessReg::Registration Value)
+        -> void
     {
         Registration_ = std::move(Value);
     }
 
-    auto Session::SetTraceWriter(std::shared_ptr<SessionTraceWriter> Value) noexcept -> void
+    auto Session::SetTraceWriter(std::shared_ptr<SessionTraceWriter> Value) noexcept
+        -> void
     {
         TraceWriter_ = std::move(Value);
     }
 
-    auto Session::Cancel() -> std::expected<void, Prism::Fault::Failure>
+    auto Session::Cancel()
+        -> std::expected<void, Prism::Fault::Failure>
     {
         return Control_->Cancel();
     }
 
-    auto Session::Close() -> std::expected<void, Prism::Fault::Failure>
+    auto Session::Close()
+        -> std::expected<void, Prism::Fault::Failure>
     {
         return Control_->CloseOnce();
     }
 
-    auto Session::Run(Prism::SharedTransmission Inbound)
+    auto Session::Run(Prism::SharedIoCarrier Inbound)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         Drained_.store(false, std::memory_order_release);
@@ -150,7 +161,7 @@ namespace Prism::Runtime
             TraceWriter_->Record(SessionTraceStage::SessionStarted);
         }
         co_await Net::this_coro::throw_if_cancelled(false);
-        const auto LogState = std::make_shared<SessionLogState>();
+        const auto LogState = std::make_shared<SessionSupport::LogState>();
         Prism::Fault::Failure Result;
         auto CancellationReasonAtRunCompletion = SessionCancellationReason::None;
         try
@@ -171,7 +182,7 @@ namespace Prism::Runtime
         catch (const std::bad_alloc&)
         {
             Result = Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable,
-                std::make_error_code(std::errc::not_enough_memory)};
+                                           std::make_error_code(std::errc::not_enough_memory)};
             CancellationReasonAtRunCompletion = Control_->CancellationReason();
         }
         catch (...)
@@ -180,32 +191,93 @@ namespace Prism::Runtime
             CancellationReasonAtRunCompletion = Control_->CancellationReason();
         }
         LogState->FinalCode = Result.Code;
-        const auto Closed = SessionClosePolicy::CloseAndLog({Control_, Active_, LogState});
+        const auto Closed = CloseRule::CloseAndLog({Control_, Active_, LogState});
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        const auto NativeDrain = co_await DrainNativeStream();
         const auto Delivered = co_await Control_->AwaitDelivery();
-        if (InboundRetirement_ && !InboundRetirement_->IsRetired())
+        RunFailure_ = Result;
+        if (!Closed)
+            CloseFailure_ = Closed.error();
+        if (!Delivered)
+            DeliveryFailure_ = Delivered.error();
+        ShutdownAtRunCompletion_ = CancellationReasonAtRunCompletion == SessionCancellationReason::Shutdown;
+        DrainReady_.store(true, std::memory_order_release);
+        co_return co_await FinishDrain();
+    }
+
+    auto Session::ContinueDrain()
+        -> Net::awaitable<Prism::Fault::Failure>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        if (!DrainReady_.load(std::memory_order_acquire) || !HasRetryableDrain())
+            co_return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+        co_return co_await FinishDrain();
+    }
+
+    auto Session::FinishDrain()
+        -> Net::awaitable<Prism::Fault::Failure>
+    {
+        if (DrainRunning_.exchange(true, std::memory_order_acq_rel))
+            co_return Prism::Fault::Failure{Prism::Fault::Code::WouldBlock};
+
+        /** @brief 在会话排空尝试结束时释放运行标记。 */
+        struct DrainLease final
         {
-            InboundRetirement_->RequestRetirement();
-            const auto Failure = InboundRetirement_->Failure();
-            const auto Pending = Failure.Failed()
-                ? Failure : Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-            RecordClosed(Pending);
-            co_return Pending;
+            std::atomic<bool>& Running;
+
+            ~DrainLease()
+            {
+                Running.store(false, std::memory_order_release);
+            }
+        } Lease{DrainRunning_};
+
+        RetryableDrain_.store(false, std::memory_order_release);
+        const std::array Retirements{InboundRetirement_, OutboundRetirement_};
+        std::array<Prism::Fault::Failure, 2> AttemptFailures;
+        for (std::size_t Index = 0; Index < Retirements.size(); ++Index)
+        {
+            const auto& Owner = Retirements[Index];
+            if (!Owner || Owner->IsRetired())
+                continue;
+            const auto Receipt = Owner->RequestRetirementReceipt();
+            if (!Receipt)
+                AttemptFailures[Index] = Receipt.error();
+        }
+        for (std::size_t Index = 0; Index < Retirements.size(); ++Index)
+        {
+            const auto& Owner = Retirements[Index];
+            if (!Owner || Owner->IsRetired())
+                continue;
+            auto Failure = Owner->Failure();
+            if (!Failure.Failed())
+                Failure = AttemptFailures[Index];
+            auto Pending = Failure;
+            if (!Failure.Failed())
+            {
+                Pending = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+            }
+            const bool Retryable = Owner->CanRetry();
+            if (!RunFailure_.Failed())
+                RunFailure_ = Pending;
+            const auto First = RunFailure_;
+            RetryableDrain_.store(Retryable, std::memory_order_release);
+            if (!Retryable)
+                RecordClosed(First);
+            co_return First;
         }
         InboundRetirement_.reset();
+        OutboundRetirement_.reset();
         using Net::experimental::awaitable_operators::operator&&;
-        const auto [Retired, AdmissionDrain] = co_await (
-            Active_->Finalize() && DrainAdmissionOwner());
-        if (!Closed)
+        const auto [Retired, AdmissionDrain] = co_await (Active_->Finalize() && DrainAdmissionOwner());
+        if (CloseFailure_.Failed())
         {
-            RecordClosed(Closed.error());
-            co_return Closed.error();
+            RecordClosed(CloseFailure_);
+            co_return CloseFailure_;
         }
-        if (!Delivered)
+        if (DeliveryFailure_.Failed())
         {
-            RecordClosed(Delivered.error());
-            co_return Delivered.error();
+            RecordClosed(DeliveryFailure_);
+            co_return DeliveryFailure_;
         }
         if (!Retired && !Active_->IsRetired())
         {
@@ -222,13 +294,6 @@ namespace Prism::Runtime
             RecordClosed(Failure);
             co_return Failure;
         }
-        if (!NativeDrain.PhysicallyRetired)
-        {
-            const auto Failure = NativeDrain.Failure.Failed()
-                ? NativeDrain.Failure : Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-            RecordClosed(Failure);
-            co_return Failure;
-        }
         const auto ChildTasksDrained = co_await Control_->Drain();
         if (!ChildTasksDrained)
         {
@@ -236,172 +301,154 @@ namespace Prism::Runtime
             co_return ChildTasksDrained.error();
         }
         Drained_.store(true, std::memory_order_release);
-        if (!Retired && !Result.Failed())
+        if (!Retired && !RunFailure_.Failed())
         {
             RecordClosed(Retired.error());
             co_return Retired.error();
         }
-        if (AdmissionDrain.Failure.Failed() && !Result.Failed())
+        if (AdmissionDrain.Failure.Failed() && !RunFailure_.Failed())
         {
             RecordClosed(AdmissionDrain.Failure);
             co_return AdmissionDrain.Failure;
         }
-        if (NativeDrain.Failure.Failed() && !Result.Failed())
-        {
-            RecordClosed(NativeDrain.Failure);
-            co_return NativeDrain.Failure;
-        }
         const auto FinalCancellationReason = Control_->CancellationReason();
-        const auto FinalResult = Result.Code == Prism::Fault::Code::Canceled &&
-            CancellationReasonAtRunCompletion == SessionCancellationReason::Shutdown &&
-            FinalCancellationReason == SessionCancellationReason::Shutdown
-                ? Prism::Fault::Failure{}
-                : Result;
+        auto FinalResult = RunFailure_;
+        if (RunFailure_.Code == Prism::Fault::Code::Canceled)
+        {
+            if (ShutdownAtRunCompletion_)
+            {
+                if (FinalCancellationReason == SessionCancellationReason::Shutdown)
+                {
+                    FinalResult = Prism::Fault::Failure{};
+                }
+            }
+        }
         RecordClosed(FinalResult);
         co_return FinalResult;
     }
 
-    auto Session::DrainAdmissionOwner() -> Net::awaitable<AdmissionDrainResult>
+    auto Session::DrainAdmissionOwner()
+        -> Net::awaitable<AdmissionDrainResult>
     {
         const auto Owner = AdmissionOwner_;
-        if (!Owner) co_return AdmissionDrainResult{true, {}};
+        if (!Owner)
+            co_return AdmissionDrainResult{true, {}};
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         Prism::Fault::Failure Failure;
         try
         {
             const auto Drained = co_await Owner->Drain();
-            if (!Drained) Failure = Drained.error();
+            if (!Drained)
+                Failure = Drained.error();
         }
         catch (...)
         {
-            Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+            Failure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
         }
         const bool Retired = Owner->IsRetired();
-        if (Retired) AdmissionOwner_.reset();
+        if (Retired)
+            AdmissionOwner_.reset();
         co_return AdmissionDrainResult{Retired, Failure};
     }
 
-    auto Session::DrainNativeStream() -> Net::awaitable<AdmissionDrainResult>
-    {
-        const auto Owner = NativeRetirement_;
-        if (!Owner) co_return AdmissionDrainResult{true, {}};
-        try
-        {
-            if (!Owner->Arm())
-                co_return AdmissionDrainResult{false, {Prism::Fault::Code::Blocked}};
-            const auto Result = co_await Owner->Retire();
-            if (Result.Retired) NativeRetirement_.reset();
-            else Owner->RequestRetirement();
-            co_return AdmissionDrainResult{Result.Retired, Result.Failure};
-        }
-        catch (...)
-        {
-            Owner->RequestRetirement();
-            co_return AdmissionDrainResult{false,
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception())};
-        }
-    }
-
-    auto Session::IsDrained() const noexcept -> bool
+    auto Session::IsDrained() const noexcept
+        -> bool
     {
         return Drained_.load(std::memory_order_acquire);
     }
 
-    auto Session::RunCore(Prism::SharedTransmission Inbound,
-        const std::shared_ptr<SessionSupport::SessionLogState>& LogState)
+    auto Session::HasRetryableDrain() const noexcept
+        -> bool
+    {
+        return RetryableDrain_.load(std::memory_order_acquire);
+    }
+
+    auto Session::RunCore(Prism::SharedIoCarrier Inbound,
+                          const std::shared_ptr<SessionSupport::LogState>& LogState)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         Net::any_io_executor SessionExecutor;
-        if (Inbound) SessionExecutor = Inbound->Executor();
+        if (Inbound)
+            SessionExecutor = Inbound->Executor();
         if (Inbound)
         {
             co_await Net::dispatch(SessionExecutor, Net::use_awaitable);
             (void)Control_->Bind(SessionExecutor);
         }
-        if (!Inbound) co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-        const auto Domain = CarrierDomain::Create(Inbound->Executor(), Inbound->Activity());
-        if (!Domain) co_return Domain.error();
+        if (!Inbound)
+            co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+        const auto Domain = CarrDomain::Create(Inbound->Executor(), Inbound->Activity());
+        if (!Domain)
+            co_return Domain.error();
         auto Stored = Active_->StoreInbound(std::move(Inbound), *Domain);
-        if (!Stored) co_return Stored.error();
+        if (!Stored)
+            co_return Stored.error();
         Inbound = std::move(*Stored);
-        if (!Services_) co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
+        if (!Services_)
+            co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
 
-        const auto RelayIdleTimeout = Services_->RelayIdleTimeout;
-        const auto AcceptProtocol = Services_->AcceptProtocol;
-        const auto Profile = Services_->Profile;
-        const auto ResolveCandidate = Services_->ResolveCandidate;
-        auto* Pad = Services_->Pad.get();
-        const auto Dial = Services_->Dial;
-        const auto Traffic = Services_->Traffic;
-        const auto RecognitionLatency = Services_->RecognitionLatency;
         auto Trace = Services_->ProcessContext;
         const auto Identity = Control_->CurrentIdentity();
-        if (TraceWriter_) TraceWriter_->SetTaskIdentity(Identity);
+        if (TraceWriter_)
+            TraceWriter_->SetTaskIdentity(Identity);
         if (Identity.WorkerId)
             Trace = Trace.With(Prism::Diagnose::Fields::Worker, Identity.WorkerId);
         if (Identity.SessionId)
             Trace = Trace.With(Prism::Diagnose::Fields::Session, Identity.SessionId);
-        if (Identity.TaskId && (!Identity.SessionId ||
-            Identity.TaskId.Value() != Identity.SessionId.Value()))
+        if (Identity.TaskId && (!Identity.SessionId || Identity.TaskId.Value() != Identity.SessionId.Value()))
             Trace = Trace.With(Prism::Diagnose::Fields::Task, Identity.TaskId);
         if (Identity.Generation && Identity.Generation.Value() > 1U)
             Trace = Trace.With(Prism::Diagnose::Fields::Generation, Identity.Generation);
         LogState->Trace = Trace;
 
-        auto Cancellation = std::make_shared<SessionCancellationChannel>(SessionExecutor, 1);
-        SessionRunContext Run;
+        RunContext Run;
         Run.Services = Services_;
         Run.Registration = &Registration_;
         Run.Control = Control_;
         Run.TraceWriter = TraceWriter_;
         Run.Active = Active_;
         Run.LogState = LogState;
-        Run.Cancellation = Cancellation;
-        Run.Executor = SessionExecutor;
-        Run.RelayIdleTimeout = RelayIdleTimeout;
-        Run.AcceptProtocol = AcceptProtocol;
-        Run.Profile = Profile;
-        Run.ResolveCandidate = ResolveCandidate;
-        Run.Pad = Pad;
-        Run.Dial = Dial;
-        Run.NativeRetirement = &NativeRetirement_;
+        Run.Cancellation = std::make_shared<SessionCancellationChannel>(SessionExecutor, 1);
+        Run.AcceptProtocol = Services_->AcceptProtocol;
+        Run.Profile = Services_->Profile;
+        Run.ResolveCandidate = Services_->ResolveCandidate;
         Run.InboundRetirement = &InboundRetirement_;
-        Run.Traffic = Traffic;
-        Run.RecognitionLatency = RecognitionLatency;
-        Run.SourceIp = Opts_.SourceIp;
+        Run.OutboundRetirement = &OutboundRetirement_;
         Run.Inbound = std::move(Inbound);
-        Run.Logger = SessionSupport::SessionLogWriter{LogState, Profile};
-        Run.Context.FirstTransfer = TraceWriter_;
-        Run.Context.RelayBuffers = Services_->RelayBuffers;
-        const auto Installed = SessionClosePolicy::InstallCancelHook(
-            SessionCancellationRequest{Control_, Active_, LogState, Cancellation, SessionExecutor});
-        if (!Installed) co_return Installed.error();
+        Run.Logger = SessionSupport::LogWriter{LogState, Run.Profile};
+        Run.SourceIp = Opts_.SourceIp;
+        const auto Installed = CloseRule::InstallCancelHook(
+            SessionCancellationRequest{Control_, Active_, LogState, Run.Cancellation, SessionExecutor});
+        if (!Installed)
+            co_return Installed.error();
 
         Prism::Fault::Failure AdmissionError;
         {
-            Detail::RecognitionLatencyScope Measure(Run.RecognitionLatency,
-                Prism::Foundation::RecognitionLatencySample{
-                    .Generation = Identity.Generation,
-                    .Worker = Identity.WorkerId,
-                    .Session = Identity.SessionId});
-            AdmissionError = co_await SessionRecognitionAdmission::Run(Run);
+            Detail::RecognitionLatencyScope Measure(
+                Services_->RecognitionLatency,
+                Prism::Foundation::RecognitionLatencySample{.Generation = Identity.Generation,
+                                                            .Worker = Identity.WorkerId,
+                                                            .Session = Identity.SessionId});
+            AdmissionError = co_await RecAdmit::Run(Run);
         }
-        AdmissionOwner_ = std::move(Run.Context.DataPlane.AdmissionOwner);
+        AdmissionOwner_ = std::move(Run.DataPlane.AdmissionOwner);
         if (AdmissionError.Failed())
         {
             Run.ReleaseCarrierViews();
             co_return Prism::Fault::Failure{AdmissionError};
         }
-        if (Run.Context.DataPlane.IsStream())
-            AccountLease_ = std::move(Run.Context.AccountLease());
-        const auto RelayFailure = co_await SessionDataPlaneRelay::Run(Run);
+        if (Run.DataPlane.IsStream())
+            AccountLease_ = std::move(Run.DataPlane.AccountLease);
+        const auto RelayFailure = co_await DataRelay::Run(Run);
         Run.ReleaseCarrierViews();
         co_return RelayFailure;
     }
 
-    auto Session::RecordClosed(const Prism::Fault::Failure& Failure) noexcept -> void
+    auto Session::RecordClosed(const Prism::Fault::Failure& Failure) noexcept
+        -> void
     {
-        if (TraceWriter_) TraceWriter_->Record(SessionTraceStage::SessionClosed, Failure.Code);
+        if (TraceWriter_)
+            TraceWriter_->Record(SessionTraceStage::SessionClosed, Failure.Code);
     }
 }

@@ -26,13 +26,25 @@ namespace Prism::Transport
 {
     namespace
     {
-        [[nodiscard]] auto NeedsAsyncIo(const boost::system::error_code& Error) noexcept -> bool
+        /**
+         * @brief 判断同步操作是否需要等待后重试。
+         * @param Error 同步套接字操作返回的错误。
+         * @return 错误为 would_block、try_again 或 interrupted 时为 true，否则为 false。
+         */
+        [[nodiscard]] auto NeedsAsyncIo(const boost::system::error_code& Error) noexcept
+            -> bool
         {
             return Error == Net::error::would_block || Error == Net::error::try_again ||
                 Error == Net::error::interrupted;
         }
 
 #ifdef _WIN32
+        /**
+         * @brief 等待套接字可读并执行一次有结果的读取。
+         * @param Socket 借用的套接字，须保持有效直至任务完成。
+         * @param[out] Buffer 借用的读取缓冲，须保持有效直至任务完成。
+         * @return 等待结束后交付读取字节数及错误；等待失败时字节数为零。
+         */
         [[nodiscard]] auto ReadWhenReady(Net::ip::tcp::socket& Socket, std::span<std::byte> Buffer)
             -> Net::awaitable<std::pair<std::size_t, boost::system::error_code>>
         {
@@ -40,7 +52,7 @@ namespace Prism::Transport
             {
                 boost::system::error_code Error;
                 co_await Socket.async_wait(Net::ip::tcp::socket::wait_read,
-                    Net::redirect_error(Net::use_awaitable, Error));
+                                           Net::redirect_error(Net::use_awaitable, Error));
                 if (Error)
                     co_return std::pair<std::size_t, boost::system::error_code>{0, Error};
                 const auto Bytes = Socket.read_some(Net::buffer(Buffer.data(), Buffer.size()), Error);
@@ -50,10 +62,25 @@ namespace Prism::Transport
         }
 #endif
 
+        /** @brief 在读取作用域内记录异步读取是否在途。 */
         struct PendingReadScope final
         {
-            explicit PendingReadScope(bool& Pending) noexcept : Pending_(Pending) { Pending_ = true; }
-            ~PendingReadScope() noexcept { Pending_ = false; }
+            /**
+             * @brief 标记读取进入在途状态。
+             * @param Pending 借用的状态标志，须保持有效直至作用域退出。
+             */
+            explicit PendingReadScope(bool& Pending) noexcept : Pending_(Pending)
+            {
+                Pending_ = true;
+            }
+
+            /** @brief 离开作用域时清除在途标志。 */
+            ~PendingReadScope() noexcept
+            {
+                Pending_ = false;
+            }
+
+            /** @brief 借用的读取在途标志。 */
             bool& Pending_;
         };
 
@@ -78,22 +105,30 @@ namespace Prism::Transport
 #endif
     }
 
-    auto TcpStreamRetirement::TakeSocket(Net::ip::tcp::socket&& Socket) noexcept -> void
+    auto TcpStreamRetirement::TakeSocket(Net::ip::tcp::socket&& Socket) noexcept
+        -> void
     {
         assert(!Socket_ && !Native_ && !Retired_);
         Socket_.emplace(std::move(Socket));
     }
 
-    auto TcpStreamRetirement::Retired() noexcept -> void
+    auto TcpStreamRetirement::Retired() noexcept
+        -> void
     {
         Retired_ = true;
     }
 
-    auto TcpStreamRetirement::Close() noexcept -> IByteStream::ControlResult
+    auto TcpStreamRetirement::Close() noexcept
+        -> ByteStream::ControlResult
     {
         if (CloseUnknown_)
-            return std::unexpected(
-                CloseFailure_.Failed() ? CloseFailure_ : Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        {
+            if (CloseFailure_.Failed())
+            {
+                return std::unexpected(CloseFailure_);
+            }
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+        }
         if (!Retired_)
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         if (Socket_ && Socket_->is_open())
@@ -189,7 +224,8 @@ namespace Prism::Transport
     }
 
     template <bool CheckCancellation>
-    auto TcpStream::ReadSomeImpl(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::ReadSomeImpl(std::span<std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         if constexpr (CheckCancellation)
         {
@@ -213,10 +249,13 @@ namespace Prism::Transport
                 std::vector<std::byte>().swap(Segment.Bytes);
                 PrefixOffset_ = 0;
                 if (Segment.Terminal.Failed())
-                    co_return Prism::IoResult{Count,
-                        Segment.Delivery == TcpReadTerminalDelivery::WithLastPrefix
-                            ? Segment.Terminal
-                            : Prism::Fault::Failure{}};
+                {
+                    if (Segment.Delivery == TcpReadTerminalDelivery::WithLastPrefix)
+                    {
+                        co_return Prism::IoResult{Count, Segment.Terminal};
+                    }
+                    co_return Prism::IoResult{Count, Prism::Fault::Failure{}};
+                }
                 ++SegmentIndex_;
                 co_return Prism::IoResult{Count, {}};
             }
@@ -235,7 +274,7 @@ namespace Prism::Transport
             const bool HasResult = Bytes != 0 || !NeedsAsyncIo(Error);
             if (HasResult)
                 co_return Prism::IoResult{Bytes,
-                    Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+                                          Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
             ImmediateReadsEnabled_ = false;
         }
         ImmediateReads_ = 0;
@@ -248,29 +287,32 @@ namespace Prism::Transport
                 std::tie(Bytes, Error) = co_await ReadWhenReady(Socket_, Buffer);
             else
                 Bytes = co_await Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
-                    Net::redirect_error(Net::use_awaitable, Error));
+                                                         Net::redirect_error(Net::use_awaitable, Error));
         }
         else
 #endif
             Bytes = co_await Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
-                Net::redirect_error(Net::use_awaitable, Error));
+                                                     Net::redirect_error(Net::use_awaitable, Error));
         if (!Error && Bytes == Buffer.size())
             ImmediateReadsEnabled_ = true;
         co_return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
     }
 
-    auto TcpStream::ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::ReadSome(std::span<std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         return ReadSomeImpl<true>(Buffer);
     }
 
-    auto TcpStream::ReadSomeDirect(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::ReadSomeDirect(std::span<std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         return ReadSomeImpl<false>(Buffer);
     }
 
     template <bool CheckCancellation>
-    auto TcpStream::WriteSomeImpl(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::WriteSomeImpl(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         if constexpr (CheckCancellation)
         {
@@ -290,31 +332,34 @@ namespace Prism::Transport
             const bool HasResult = Bytes != 0 || !NeedsAsyncIo(Error);
             if (HasResult)
                 co_return Prism::IoResult{Bytes,
-                    Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+                                          Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
             ImmediateWritesEnabled_ = false;
         }
         ImmediateWrites_ = 0;
         AsyncWritePending_ = true;
         const auto Bytes = co_await Socket_.async_write_some(Net::buffer(Buffer.data(), Buffer.size()),
-            Net::redirect_error(Net::use_awaitable, Error));
+                                                             Net::redirect_error(Net::use_awaitable, Error));
         AsyncWritePending_ = false;
         if (!Error && Bytes == Buffer.size())
             ImmediateWritesEnabled_ = true;
         co_return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
     }
 
-    auto TcpStream::WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::WriteSome(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         return WriteSomeImpl<true>(Buffer);
     }
 
-    auto TcpStream::WriteSomeDirect(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto TcpStream::WriteSomeDirect(std::span<const std::byte> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         return WriteSomeImpl<false>(Buffer);
     }
 
     template <bool CheckCancellation>
-    auto TcpStream::ShutdownWriteImpl() -> Net::awaitable<ControlResult>
+    auto TcpStream::ShutdownWriteImpl()
+        -> Net::awaitable<ControlResult>
     {
         if constexpr (CheckCancellation)
         {
@@ -330,17 +375,20 @@ namespace Prism::Transport
         co_return ControlResult{};
     }
 
-    auto TcpStream::ShutdownWrite() -> Net::awaitable<ControlResult>
+    auto TcpStream::ShutdownWrite()
+        -> Net::awaitable<ControlResult>
     {
         return ShutdownWriteImpl<true>();
     }
 
-    auto TcpStream::ShutdownWriteDirect() -> Net::awaitable<ControlResult>
+    auto TcpStream::ShutdownWriteDirect()
+        -> Net::awaitable<ControlResult>
     {
         return ShutdownWriteImpl<false>();
     }
 
-    auto TcpStream::Executor() const -> Net::any_io_executor
+    auto TcpStream::Executor() const
+        -> Net::any_io_executor
     {
         return Executor_;
     }

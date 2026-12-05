@@ -15,6 +15,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -23,31 +24,40 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Hysteria2/Datagram/Fragments.hpp>
 #include <Prism/Protocols/Hysteria2/Hysteria2.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 
 namespace
 {
     namespace Net = boost::asio;
     namespace Hysteria2 = Prism::Hysteria2;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::Error;
-    using Prism::PrismMockTransport;
+    using Prism::MockTrans;
 
-    /** @brief 运行顶层协程并保留异常。 */
+    /**
+     * @brief 运行顶层协程并保留异常。
+     * @tparam Awaitable 测试协程类型。
+     * @param IoContext 驱动协程的事件循环。
+     * @param Operation 按值移交的测试协程。
+     * @note 等待事件循环内的收尾回调全部退出。
+     */
     template <typename Awaitable>
-    auto RunCoroutine(Net::io_context &IoContext, Awaitable Operation) -> void
+    auto RunCoroutine(Net::io_context &IoContext, Awaitable Operation)
+        -> void
     {
         std::exception_ptr Failure;
+        bool Completed = false;
         Net::co_spawn(
             IoContext,
             std::move(Operation),
-            [&Failure, &IoContext](std::exception_ptr ErrorValue)
+            [&Failure, &Completed](std::exception_ptr ErrorValue)
             {
                 Failure = ErrorValue;
-                IoContext.stop();
+                Completed = true;
             });
         IoContext.run();
+        EXPECT_TRUE(Completed);
         if (Failure)
         {
             std::rethrow_exception(Failure);
@@ -56,16 +66,17 @@ namespace
 
     /** @brief 构造 Hysteria2 datagram mock。 */
     auto MakeMock(Net::any_io_executor Executor)
-        -> std::shared_ptr<PrismMockTransport>
+        -> std::shared_ptr<MockTrans>
     {
-        auto Mock = std::make_shared<PrismMockTransport>(Executor);
+        auto Mock = std::make_shared<MockTrans>(Executor);
         Mock->EofOnDrain = true;
-        Mock->TransportKind = Prism::Transmission::Type::Udp;
+        Mock->TransportKind = Prism::IoCarrier::Type::Udp;
         return Mock;
     }
 
     /** @brief 构造固定 IPv4 目标。 */
-    auto MakeHysteria2Address() -> Hysteria2::Address
+    auto MakeHysteria2Address()
+        -> Hysteria2::Address
     {
         Hysteria2::Address Address{};
         Address.Type = Hysteria2::AddressType::Ipv4;
@@ -74,22 +85,34 @@ namespace
         return Address;
     }
 
-    /** @brief 构造 Hysteria2 datagram 头。 */
-    auto MakeHysteria2Head(const std::uint8_t Atyp)
+    /**
+     * @brief 手工构造标准单片数据报，不使用生产编码器。
+     * @param Address 帧内目标地址，仅支持短于 64 字节的测试地址。
+     * @return 包含空载荷的数据报；地址过长时返回空缓冲。
+     */
+    auto MakeStandardWire(std::string_view Address)
         -> std::vector<std::uint8_t>
     {
-        std::vector<std::uint8_t> Head{0x02, 0, 0, 0, 0, 0, 0, 0, 0};
-        Head.push_back(Atyp);
-        return Head;
+        if (Address.size() >= 64U)
+        {
+            ADD_FAILURE() << "test address is too long";
+            return {};
+        }
+        std::vector<std::uint8_t> Wire{0U, 0U, 0U, 0U, 0U, 0U, 0U, 1U,
+            static_cast<std::uint8_t>(Address.size())};
+        Wire.insert(Wire.end(), Address.begin(), Address.end());
+        return Wire;
     }
 
-    [[nodiscard]] auto FormatEndpoint(const Hysteria2::Address& Destination) -> std::string
+    [[nodiscard]] auto FormatEndpoint(const Hysteria2::Address& Destination)
+        -> std::string
     {
         if (Destination.Type == Hysteria2::AddressType::Ipv6)
             return '[' + Destination.Host + "]:" + std::to_string(Destination.Port);
         return Destination.Host + ':' + std::to_string(Destination.Port);
     }
 
+    /** @brief 保存标准数据报发送测试的目标和负载。 */
     struct StandardSendRequest final
     {
         const Hysteria2::Address& Destination;
@@ -98,16 +121,18 @@ namespace
         std::uint16_t PacketId;
     };
 
-    [[nodiscard]] auto ExpectedStandardSend(const StandardSendRequest& Request) -> std::vector<std::uint8_t>
+    [[nodiscard]] auto ExpectedStandardSend(const StandardSendRequest& Request)
+        -> std::vector<std::uint8_t>
     {
         const auto Text = FormatEndpoint(Request.Destination);
         Hysteria2::Detail::ReferenceUdpBuildInput Input{Request.SessionId, Request.PacketId, 0U, 1U, Text,
-            AsU8Span(Request.Payload)};
+            AsU8(Request.Payload)};
         std::vector<std::uint8_t> Wire;
         EXPECT_TRUE(Hysteria2::Detail::BuildReferenceUdpFragment(Input, Wire));
         return Wire;
     }
 
+    /** @brief 配置数据报收发错误场景及预期结果。 */
     struct DgramErrorRequest final
     {
         Net::io_context &IoContext;
@@ -120,7 +145,8 @@ namespace
     };
 
     /** @brief 执行一次 datagram wire 错误场景并验证真实结果。 */
-    auto RunDgramError(DgramErrorRequest Request) -> Net::awaitable<void>
+    auto RunDgramError(DgramErrorRequest Request)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Request.IoContext.get_executor());
         Raw->ToRead = std::move(Request.Wire);
@@ -131,29 +157,37 @@ namespace
         {
             const std::string Payload = "x";
             const auto ErrorValue = co_await Datagram->AsyncSendTo(
-                MakeHysteria2Address(), AsU8Span(Payload), 0);
+                MakeHysteria2Address(), AsU8(Payload), 0);
             EXPECT_EQ(ErrorValue.Code, Prism::Fault::ToCode(Prism::make_error_code(Request.Expected)));
-            co_return;
         }
-
-        Hysteria2::Address Source;
-        std::vector<std::uint8_t> Payload;
-        std::uint32_t SessionId = 0;
-        const auto ErrorValue =
-            co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
-        EXPECT_EQ(ErrorValue, Request.Expected);
-        if (Request.ExpectEmpty)
+        else
         {
-            EXPECT_TRUE(Payload.empty());
+            Hysteria2::Address Source;
+            Hysteria2::DatagramPayload Payload;
+            std::uint32_t SessionId = 0;
+            const auto ErrorValue =
+                co_await Datagram->AsyncReceiveFrom(Source, Payload, SessionId);
+            EXPECT_EQ(ErrorValue, Request.Expected);
+            if (Request.ExpectEmpty)
+            {
+                EXPECT_TRUE(Payload.empty());
+                EXPECT_EQ(Source.Type, Hysteria2::AddressType::Ipv4);
+                EXPECT_EQ(Source.Host, "1.2.3.4");
+                EXPECT_EQ(Source.Port, 80U);
+                EXPECT_EQ(SessionId, 0U);
+            }
         }
+        EXPECT_TRUE(Datagram->Close());
+        EXPECT_TRUE(co_await Datagram->Activity()->Drain());
+        EXPECT_TRUE(co_await Raw->Activity()->Drain());
     }
 
     /** @brief 验证关闭后的发送与接收错误。 */
     auto RunClosedStateOperations(Net::io_context &IoContext)
         -> Net::awaitable<void>
     {
-        auto Datagram = std::make_shared<Hysteria2::Dgram<>>(
-            MakeMock(IoContext.get_executor()));
+        auto Raw = MakeMock(IoContext.get_executor());
+        auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         const auto Close = Datagram->Close();
         EXPECT_TRUE(Close);
         const auto Activity = Datagram->Activity();
@@ -165,24 +199,26 @@ namespace
         if (!Drained) co_return;
         const std::string Payload = "x";
         const auto SendError = co_await Datagram->AsyncSendTo(
-            MakeHysteria2Address(), AsU8Span(Payload), 0);
+            MakeHysteria2Address(), AsU8(Payload), 0);
         EXPECT_EQ(SendError.Code, Prism::Fault::Code::Canceled);
         Hysteria2::Address Source;
-        std::vector<std::uint8_t> Received;
+        Hysteria2::DatagramPayload Received;
         std::uint32_t SessionId = 0;
         const auto ReceiveError =
             co_await Datagram->AsyncReceiveFrom(Source, Received, SessionId);
         EXPECT_EQ(ReceiveError, Error::Canceled);
+        EXPECT_TRUE(co_await Raw->Activity()->Drain());
     }
 
-    auto VerifyNativeSendFailure(Net::any_io_executor Executor) -> Net::awaitable<void>
+    auto VerifyNativeSendFailure(Net::any_io_executor Executor)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(std::move(Executor));
         const auto Native = std::make_error_code(std::errc::connection_reset);
         Raw->SetWriteError(Native);
         auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         const std::string Payload{"native failure"};
-        const auto Failure = co_await Datagram->AsyncSendTo(MakeHysteria2Address(), AsU8Span(Payload), 1);
+        const auto Failure = co_await Datagram->AsyncSendTo(MakeHysteria2Address(), AsU8(Payload), 1);
         EXPECT_EQ(Failure.Code, Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Failure.Native, Native);
         EXPECT_TRUE(Datagram->Close());
@@ -190,7 +226,8 @@ namespace
         EXPECT_TRUE(co_await Raw->Activity()->Drain());
     }
 
-    auto VerifyNativeSendFailureTest() -> void
+    auto VerifyNativeSendFailureTest()
+        -> void
     {
         Net::io_context Io;
         std::exception_ptr Failure;
@@ -200,10 +237,11 @@ namespace
         EXPECT_FALSE(Failure);
     }
 
-    auto VerifyEndpointCacheSwitch(Net::io_context& IoContext) -> Net::awaitable<void>
+    auto VerifyEndpointCacheSwitch(Net::io_context& IoContext)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(IoContext.get_executor());
-        auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw, true);
+        auto Datagram = std::make_shared<Hysteria2::Dgram<>>(Raw);
         const std::array<Hysteria2::Address, 4U> Destinations{{
             {Hysteria2::AddressType::Ipv4, "1.2.3.4", 80U},
             {Hysteria2::AddressType::Ipv6, "2001:db8::1234", 443U},
@@ -214,7 +252,7 @@ namespace
         for (std::size_t Index = 0U; Index < Destinations.size(); ++Index)
         {
             const auto Result =
-                co_await Datagram->AsyncSendTo(Destinations[Index], AsU8Span(Payload), 0x12345678U);
+                co_await Datagram->AsyncSendTo(Destinations[Index], AsU8(Payload), 0x12345678U);
             EXPECT_TRUE(Result.Succeeded());
             EXPECT_EQ(Raw->Written,
                 ExpectedStandardSend(StandardSendRequest{Destinations[Index], Payload, 0x12345678U,
@@ -223,7 +261,7 @@ namespace
         }
         const auto WritesBeforeInvalid = Raw->WritesDone;
         const Hysteria2::Address Invalid{Hysteria2::AddressType::Ipv6, "not-an-ip", 80U};
-        const auto InvalidResult = co_await Datagram->AsyncSendTo(Invalid, AsU8Span(Payload), 1U);
+        const auto InvalidResult = co_await Datagram->AsyncSendTo(Invalid, AsU8(Payload), 1U);
         EXPECT_EQ(InvalidResult.Code, Prism::Fault::ToCode(Prism::make_error_code(Error::BadAddress)));
         EXPECT_EQ(Raw->WritesDone, WritesBeforeInvalid);
         EXPECT_TRUE(Raw->Written.empty());
@@ -251,39 +289,38 @@ namespace
     {
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, {0x02, 0, 0, 0, 0}, Error::NeedMore}));
+            IoContext, {0x02, 0, 0, 0, 0}, Error::BadMessage}));
     }
 
-    TEST(Hysteria2DgramErr, ReceiveBadKind)
+    TEST(Hysteria2DgramErr, ReceiveZeroFragmentCount)
     {
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, {0x01, 0, 0, 0, 0, 0, 0, 0, 0x01},
+            IoContext, {0, 0, 0, 0, 0, 0, 0, 0, 0x01},
             Error::BadMessage}));
     }
 
-    TEST(Hysteria2DgramErr, ReceiveBadAtyp)
+    TEST(Hysteria2DgramErr, ReceiveInvalidEndpoint)
     {
         Net::io_context IoContext;
-        auto Wire = MakeHysteria2Head(0x99);
+        auto Wire = MakeStandardWire("not-an-endpoint");
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, std::move(Wire), Error::BadMessage}));
+            IoContext, std::move(Wire), Error::BadAddress}));
     }
 
     TEST(Hysteria2DgramErr, ReceiveDomainTruncated)
     {
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, {0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x05, 'a', 'b'},
-            Error::NeedMore}));
+            IoContext, {0, 0, 0, 0, 0, 0, 0, 1, 0x05, 'a', 'b'},
+            Error::BadMessage}));
     }
 
     TEST(Hysteria2DgramErr, ReceivePortEof)
     {
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, {0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 1, 2, 3, 4},
-            Error::NeedMore}));
+            IoContext, MakeStandardWire("1.2.3.4:"), Error::BadAddress}));
     }
 
     TEST(Hysteria2DgramErr, ReceivePayloadIoError)
@@ -291,7 +328,7 @@ namespace
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
             IoContext,
-            {0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 1, 2, 3, 4, 0x00, 0x50},
+            MakeStandardWire("1.2.3.4:80"),
             Error::IoError, true}));
     }
 
@@ -300,17 +337,16 @@ namespace
         Net::io_context IoContext;
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
             IoContext,
-            {0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 1, 2, 3, 4, 0x00, 0x50},
+            MakeStandardWire("1.2.3.4:80"),
             Error::None, false, false, false, true}));
     }
 
     TEST(Hysteria2DgramErr, ReceiveIpv6Truncated)
     {
         Net::io_context IoContext;
-        auto Wire = MakeHysteria2Head(0x03);
-        Wire.insert(Wire.end(), 8, 0x21);
+        std::vector<std::uint8_t> Wire{0, 0, 0, 0, 0, 0, 0, 1, 12, '[', ':', ':', '1'};
         RunCoroutine(IoContext, RunDgramError(DgramErrorRequest{
-            IoContext, std::move(Wire), Error::NeedMore}));
+            IoContext, std::move(Wire), Error::BadMessage}));
     }
 
     TEST(Hysteria2DgramErr, ClosedStateOperations)

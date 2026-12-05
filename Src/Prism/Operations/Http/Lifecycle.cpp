@@ -6,13 +6,12 @@
 namespace Prism::Operations::HttpConnection
 {
     ConnectionState::ConnectionState(Net::any_io_executor Executor)
-        : Strand(Net::make_strand(std::move(Executor))),
-          Socket(std::make_shared<Tcp::socket>(Strand))
+        : Strand(Net::make_strand(std::move(Executor))), Socket(std::make_shared<Tcp::socket>(Strand))
     {
     }
 
-    auto CloseSocketOnConnectionStrand(
-        const std::shared_ptr<ConnectionState> &Connection) noexcept -> void
+    auto CloseSocketOnConnectionStrand(const std::shared_ptr<ConnectionState>& Connection) noexcept
+        -> void
     {
         if (Connection->HandlerActive.load(std::memory_order_acquire))
         {
@@ -25,8 +24,8 @@ namespace Prism::Operations::HttpConnection
         Connection->Socket->close(Error);
     }
 
-    auto CloseCompletedResponseOnConnectionStrand(
-        const std::shared_ptr<ConnectionState> &Connection) noexcept -> void
+    auto CloseCompletedResponseOnConnectionStrand(const std::shared_ptr<ConnectionState>& Connection) noexcept
+        -> void
     {
         if (Connection->HandlerActive.load(std::memory_order_acquire))
         {

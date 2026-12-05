@@ -1,4 +1,4 @@
-// Package main 提供固定版本 mihomo TUIC v5 reference server，供 Prism 外部矩阵使用。
+// Package main 提供固定版本 mihomo TUIC v5 参考服务端。
 package main
 
 import (
@@ -25,6 +25,7 @@ import (
 
 const defaultUUID = "123e4567-e89b-12d3-a456-426614174000"
 
+// makeTLSConfig 生成自签名证书并构造服务端 TLS 配置。
 func makeTLSConfig() (*tls.Config, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -60,6 +61,7 @@ func makeTLSConfig() (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"}}, nil
 }
 
+// parseUUID 将 UUID 文本解析为 16 字节标识。
 func parseUUID(value string) ([16]byte, error) {
 	parsed, err := uuid.FromString(value)
 	if err != nil {
@@ -68,12 +70,14 @@ func parseUUID(value string) ([16]byte, error) {
 	return [16]byte(parsed), nil
 }
 
+// handleTCP 将流数据原样回写并在结束时关闭连接；目标地址未使用。
 func handleTCP(conn net.Conn, _ socks5.Addr, _ ...inbound.Addition) error {
 	defer conn.Close()
 	_, err := io.Copy(conn, conn)
 	return err
 }
 
+// handleUDP 复制数据报并回写，然后释放原始数据包。
 func handleUDP(addr socks5.Addr, packet C.UDPPacket, _ ...inbound.Addition) error {
 	data := append([]byte(nil), packet.Data()...)
 	_, err := packet.WriteBack(data, addr.UDPAddr())
@@ -81,6 +85,7 @@ func handleUDP(addr socks5.Addr, packet C.UDPPacket, _ ...inbound.Addition) erro
 	return err
 }
 
+// main 配置认证与 QUIC 服务，启动 TCP 和 UDP 回显处理。
 func main() {
 	listen := flag.String("listen", "127.0.0.1:19091", "TUIC listen address")
 	password := flag.String("password", "tuic_password", "TUIC password")

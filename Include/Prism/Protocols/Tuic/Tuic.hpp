@@ -1,13 +1,6 @@
 /**
  * @file Tuic.hpp
  * @brief TUIC 协议入口（聚合头 + 工厂函数）
- * @details 协议族统一入口：
- * - 工厂函数（本文件）：Connect / ConnectPacket（客户端）、
- *   Accept / AcceptPacket（服务端）——握手在工厂内部完成
- * - 配置：ClientConfig / ServerConfig（本文件，字段分开定义）
- * - 连接：Conn（流，Conn.hpp，TCP 帧透传 + UDP 数据面）、
- *   Dgram（包，Dgram.hpp，packet 帧编解码）
- * - 编解码：Codec.hpp（帧编解码纯函数 + Serializer/Parser）
  */
 
 #pragma once
@@ -25,12 +18,12 @@
 #include <Prism/Account/Credential.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Protocols/Quic/Datagram/DgramLink.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Tuic/Codec.hpp>
-#include <Prism/Protocols/Tuic/Admission.hpp>
-#include <Prism/Protocols/Tuic/Connection/Connection.hpp>
+#include <Prism/Protocols/Tuic/ConnAdmit.hpp>
+#include <Prism/Protocols/Tuic/Connection/Conn.hpp>
 #include <Prism/Protocols/Tuic/Dgram.hpp>
 #include <Prism/Protocols/Tuic/Types.hpp>
 #include <cstdint>
@@ -42,41 +35,33 @@ namespace Prism::Tuic
     // 配置（客户端与服务端字段分开定义）
     // =========================================================================
 
-    /**
-     * @struct ClientConfig
-     * @brief TUIC 客户端配置
-     * @details 控制客户端的行为：UUID 与令牌认证。构造后只读。
-     */
+    /** @brief TUIC 客户端认证配置。 */
     struct ClientConfig
     {
-        /// 客户端 UUID（16 字节）
+        /** @brief 客户端 UUID（16 字节）。 */
         std::array<std::uint8_t, 16> uuid{};
-        /// 客户端密码（TLS exporter context）
+        /** @brief 客户端密码，作为 TLS exporter 的上下文。 */
         std::string password;
-        /// TUIC v5 独立 uni stream
-        SharedTransmission AuthStream;
-        /// 当前 QUIC TLS 会话的 exporter
+        /** @brief TUIC v5 独立认证单向流。 */
+        SharedIoCarrier AuthStream;
+        /** @brief 当前 QUIC TLS 会话的 exporter。 */
         KeyingMaterialExporter Exporter;
     };
 
-    /**
-     * @struct ServerConfig
-     * @brief TUIC 服务端配置
-     * @details 控制服务端的行为：UUID 与令牌校验。构造后只读。
-     */
+    /** @brief TUIC 服务端认证配置。 */
     struct ServerConfig
     {
-        /// 服务端 UUID（16 字节）
+        /** @brief 服务端 UUID（16 字节）。 */
         std::array<std::uint8_t, 16> uuid{};
-        /// TLS exporter context（密码）
+        /** @brief TLS exporter 上下文，即密码。 */
         std::string password;
-        /// 账户目录使用的静态 typed 凭据（跨认证挂起点持有）
+        /** @brief 认证过程中共享持有的账户凭据。 */
         std::shared_ptr<const Prism::Account::Credential> Credential{};
-        /// TUIC v5 客户端认证 uni stream
-        SharedTransmission AuthStream;
-        /// 当前 QUIC TLS 会话的 exporter
+        /** @brief TUIC v5 客户端认证单向流。 */
+        SharedIoCarrier AuthStream;
+        /** @brief 当前 QUIC TLS 会话的 exporter。 */
         KeyingMaterialExporter Exporter;
-        /// 认证器共享所有权
+        /** @brief 共享持有的认证器。 */
         Prism::SharedAuthenticator AuthenticatorOwner{};
     };
 
@@ -85,76 +70,37 @@ namespace Prism::Tuic
     // =========================================================================
 
     /**
-     * @brief 创建客户端流连接并完成 Connect 握手
-     * @param Upstream 上游传输（所有权移交）
-     * @param Config 客户端配置
-     * @param Target 目标地址
-     * @return 错误码与协议连接（失败时连接为空）
+     * @brief 创建客户端流连接并发送认证帧与 Connect 帧。
+     * @param Upstream 共享持有的上游载体。
+     * @param Config 客户端配置，须保持有效至协程完成。
+     * @param Target 目标地址，须保持有效至协程完成。
+     * @return 等待发送结束；返回错误码与协议连接，失败时连接为空。
+     * @note 发送成功不表示对端已验证认证帧。
      */
     [[nodiscard]] auto Connect(
-        SharedTransmission Upstream,
-        const ClientConfig &Config,
-        const Address &Target) -> Net::awaitable<std::pair<Error, SharedConn>>;
+        SharedIoCarrier Upstream,
+        const ClientConfig& Config,
+        const Address& Target)
+        -> Net::awaitable<std::pair<Error, SharedConn>>;
 
     /**
-     * @brief 创建客户端 UDP 包连接（独立 UDP socket，不依赖 TCP）
-     * @param Executor 执行器
-     * @param Remote 代理服务器 UDP 端点（主机:端口）
-     * @param Config 客户端配置
-     * @return 拥有的数据报连接或保留原生类别和值的失败
-     * @details 远端文本与配置按值移入协程帧；socket 在 Executor 上创建并配置。
-     *          无 TCP 握手，半关闭和最终关闭归返回的数据报载体；配置失败时等待
-     *          同一 socket 的 Close 与 Activity 退栈，公开结果保留配置首因。
+     * @brief 从 QUIC 数据报提供者创建包连接。
+     * @param Provider 已认证 QUIC 会话的提供者，按值接收共享所有权。
+     * @return 成功返回包连接；空提供者返回 InvalidArgument。
+     * @details 调用方负责关闭连接并等待排空。
      */
-    [[nodiscard]] auto ConnectPacket(
-        Net::any_io_executor Executor,
-        std::string Remote,
-        ClientConfig Config)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 从已建立的 QUIC 数据报提供者创建客户端包连接
-     * @param Provider 已认证 QUIC 会话的数据报提供者（所有权移交）
-     * @param Config 客户端配置（QUIC 会话已完成认证时不再重复使用）
-     * @return TUIC 包连接或无效提供者失败
-     */
-    [[nodiscard]] auto ConnectPacket(Prism::Quic::SharedDatagramProvider Provider,
-                                     const ClientConfig &Config)
+    [[nodiscard]] auto MakeDgram(Prism::Quic::SharedDatagramProvider Provider)
         -> std::expected<SharedDgram, Prism::Fault::Failure>;
 
     /**
      * @brief 接收服务端流连接并完成 Connect 握手
-     * @param Upstream 上游传输（所有权移交）
-     * @param Config 服务端配置
-     * @return 错误码、解析的消息与协议连接（失败时连接为空）
+     * @param Upstream 共享持有的上游载体。
+     * @param Config 服务端配置，须保持有效至协程完成。
+     * @return 等待认证和握手结束；返回错误码、消息与协议连接，失败时连接为空。
      */
     [[nodiscard]] auto Accept(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+        SharedIoCarrier Upstream,
+        const ServerConfig& Config)
         -> Net::awaitable<std::tuple<Error, Message, SharedConn>>;
-
-    /**
-     * @brief 接收服务端 UDP 包连接（独立 UDP socket）
-     * @param Executor 执行器
-     * @param Port 监听端口
-     * @param Config 服务端配置
-     * @return 拥有的数据报连接或保留原生类别和值的失败
-     * @details 绑定 UDP 端口监听，packet 帧编解码；无 TCP 握手。
-     */
-    [[nodiscard]] auto AcceptPacket(
-        Net::any_io_executor Executor,
-        unsigned short Port,
-        ServerConfig Config)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 从已建立的 QUIC 数据报提供者创建服务端包连接
-     * @param Provider 已认证 QUIC 会话的数据报提供者（所有权移交）
-     * @param Config 服务端配置（QUIC 会话已完成认证时不再重复使用）
-     * @return TUIC 包连接或无效提供者失败
-     */
-    [[nodiscard]] auto AcceptPacket(Prism::Quic::SharedDatagramProvider Provider,
-                                    const ServerConfig &Config)
-        -> std::expected<SharedDgram, Prism::Fault::Failure>;
 
 } // namespace Prism::Tuic

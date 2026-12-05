@@ -1,12 +1,8 @@
 /**
  * @file Server.hpp
- * @brief 多路复用服务端会话容器（共享模板）
- * @details 服务端视角的多路复用会话：绑定底层传输并启动帧循环，
- * AcceptStream() 阻塞产出新流（包装为 StreamTransmission 供上层
- * 协议挂载）。流 ID 按服务端偶数分配（对齐协议规范）。
- * 三族（smux/yamux/h2mux）通过 Codec 类型实例化：
- *   using Server = Mux::Server<Codec>;
- * @note 与 Client.hpp 配对使用（服务端/客户端分离设计）
+ * @brief 多路复用服务端会话容器。
+ * @details 通过 AcceptStream 接收对端新流。
+ * @note 服务端主动分配偶数流 ID；帧格式由编解码策略提供。
  */
 
 #pragma once
@@ -17,66 +13,90 @@
 #include <boost/asio/detached.hpp>
 
 #include <cstddef>
+#include <expected>
 #include <memory>
 #include <utility>
 
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
-#include <Prism/Protocols/Mux/SessionOptions.hpp>
+#include <Prism/Protocols/Mux/SessOpts.hpp>
 #include <Prism/Protocols/Mux/Session.hpp>
-#include <Prism/Protocols/Mux/Stream.hpp>
+#include <Prism/Protocols/Mux/StreamTx.hpp>
 
 namespace Prism::Mux
 {
 
     /**
      * @class Server
-     * @brief 多路复用服务端会话容器
-     * @tparam C 帧编解码策略（FrameCodec concept）
-     * @tparam Memory 会话内存策略（默认 8KB Arena；下发给会话引擎）
-     * @details 持有 Session<C, Memory> 引擎，服务端角色（偶数流 ID）。
+     * @brief 持有服务端角色的多路复用会话。
+     * @tparam C 帧编解码策略。
+     * @tparam Memory 会话内存策略。
+     * @details 服务端主动分配偶数流 ID。
      */
     template <typename C, Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
     class Server
     {
     public:
-        /// 会话类型
+        /** @brief 使用当前编解码和内存策略的会话类型。 */
         using SessionType = Session<C, Memory>;
 
-        /// 内存策略类型（对外暴露，供嵌套层/测试使用）
+        /** @brief 会话使用的内存策略类型。 */
         using MemoryType = Memory;
 
         /**
-         * @brief 绑定底层传输并启动会话
-         * @param Raw 底层传输（所有权移交）
-         * @param Options 会话选项（Role 强制服务端）
-         * @return 是否成功
+         * @brief 绑定新传输并请求关闭旧会话。
+         * @details 先请求关闭旧会话，再创建新会话。
+         * @param Raw 按值转移的独立底层传输；空输入或复用相同对象保持原会话不变。
+         * @param Options 会话选项，角色强制为服务端；替换时不可重用旧任务 scope。
+         * @return 成功表示已安装新会话；失败时不安装，旧会话可能仍在关闭。
+         *         创建过程的异常沿调用栈传播。
+         * @note 关闭投递失败时保留旧会话，CloseStore 负责重试。
+         * @note 双方不可共享底层载体；不同包装对象共享载体由调用方避免。
+         *       创建时的可用状态不保证后续不会发生异步断连；提交回执不表示旧 I/O 已退栈。
          */
-        auto Accept(SharedTransmission Raw, const SessionOptions &Options = {}) -> bool
+        [[nodiscard]] auto Accept(SharedIoCarrier Raw, const SessOpts& Options = {})
+            -> std::expected<void, Prism::Fault::Failure>
         {
             if (!Raw)
-            {
-                return false;
-            }
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            if (Session_ && Raw == Raw_.lock())
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            if (Session_ && Options.Registry && Session_->Tasks() == Options.Registry)
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             if (Session_)
             {
-                auto PreviousSession = std::move(Session_);
-                PreviousSession->RequestClose();
+                const auto Requested = Session_->RequestClose();
+                if (!Requested)
+                    return std::unexpected(Requested.error());
             }
             auto OptionsValue = Options;
             OptionsValue.Role = Prism::Mux::Role::Server;
-            Session_ = SessionType::Create(std::move(Raw), OptionsValue);
-            return Session_ != nullptr;
+            const auto Input = Raw;
+            auto Next = SessionType::Create(std::move(Raw), OptionsValue);
+            if (!Next)
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            if (!Next->IsOpen())
+            {
+                const auto Requested = Next->RequestClose();
+                if (!Requested)
+                    return std::unexpected(Requested.error());
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            }
+            Session_ = std::move(Next);
+            Raw_ = Input;
+            return {};
         }
 
         /**
-         * @brief 接受新流（阻塞直到新流到达或会话关闭）
-         * @return 包装后的流传输；nullptr = 会话关闭
+         * @brief 等待并接收对端新流。
+         * @return 等待结束后返回流载体；会话不可用或接收失败时返回空指针。
+         * @note 调用方须保活本容器至操作结束；等待期间不要替换当前会话。
          */
-        auto AcceptStream() -> Net::awaitable<SharedTransmission>
+        auto AcceptStream()
+            -> Net::awaitable<SharedIoCarrier>
         {
             if (!Session_)
             {
@@ -87,66 +107,73 @@ namespace Prism::Mux
             {
                 co_return nullptr;
             }
-            co_return std::make_shared<StreamTransmission>(std::move(Handle));
+            co_return std::make_shared<StreamTx>(std::move(Handle));
         }
 
         /**
-         * @brief 关闭会话
-         * @details Session::Close() 是惰性协程，经 co_spawn 投递到
-         * 会话执行器上执行；lambda 按值捕获会话保证存活。
+         * @brief 请求当前会话最终关闭；空容器视为已关闭。
+         * @return 关闭命令接管结果；失败时保留会话以供在原执行域重试。
+         * @note 本调用不执行半关闭、不等待实际退栈；可经 Session()->Close() 等待回执。
          */
-        auto Close() -> void
+        [[nodiscard]] auto Close() noexcept
+            -> std::expected<void, Prism::Fault::Failure>
         {
-            auto Session = Session_;
-            if (!Session)
-            {
-                return;
-            }
-            Session->RequestClose();
+            if (!Session_)
+                return {};
+            return Session_->RequestClose();
         }
 
         /**
-         * @brief 会话是否打开
-         * @return true = 会话可用
+         * @brief 查询会话是否打开。
+         * @return 会话可用返回 true，否则返回 false。
          */
-        [[nodiscard]] auto IsOpen() const -> bool
+        [[nodiscard]] auto IsOpen() const
+            -> bool
         {
             return Session_ && Session_->IsOpen();
         }
 
         /**
-         * @brief 当前会话
-         * @return 会话容器（未连接时为空）
+         * @brief 获取当前会话。
+         * @return 共享会话；尚未绑定时返回空指针。
          */
-        [[nodiscard]] auto Session() const noexcept -> std::shared_ptr<SessionType>
+        [[nodiscard]] auto Session() const noexcept
+            -> std::shared_ptr<SessionType>
         {
             return Session_;
         }
 
     private:
+        /** @brief 当前持有的会话。 */
         std::shared_ptr<SessionType> Session_;
+        /** @brief 用于识别重复绑定的底层载体弱引用。 */
+        std::weak_ptr<Prism::IoCarrier> Raw_;
     };
 
-    /// 多路复用服务端共享指针
+    /**
+     * @brief 共享持有的多路复用服务端。
+     * @tparam C 帧编解码策略。
+     * @tparam Memory 会话内存策略。
+     */
     template <typename C, Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
     using SharedServer = std::shared_ptr<Server<C, Memory>>;
 
     /**
-     * @brief 创建服务端会话并绑定底层传输（工厂）
-     * @tparam C 帧编解码（FrameCodec concept）
-     * @tparam Memory 会话内存策略（默认 8KB Arena）
-     * @param Upstream 上游传输（所有权移交）
-     * @param Options 会话选项
-     * @return 服务端会话容器
+     * @brief 创建服务端会话并绑定底层传输。
+     * @tparam C 帧编解码策略。
+     * @tparam Memory 会话内存策略。
+     * @param Upstream 按值接收的底层传输共享句柄。
+     * @param Options 会话选项。
+     * @return 新会话容器或绑定失败的首因。
      */
-    template <typename C,
-              Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    [[nodiscard]] inline auto Accept(
-        SharedTransmission Upstream,
-        const SessionOptions &Options = {}) -> Server<C, Memory>
+    template <typename C, Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
+    [[nodiscard]] inline auto Accept(SharedIoCarrier Upstream, const SessOpts& Options = {})
+        -> std::expected<Server<C, Memory>, Prism::Fault::Failure>
     {
         Server<C, Memory> ServerValue;
-        ServerValue.Accept(std::move(Upstream), Options);
+        const auto Bound = ServerValue.Accept(std::move(Upstream), Options);
+        if (!Bound)
+            return std::unexpected(Bound.error());
         return ServerValue;
     }
 

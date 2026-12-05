@@ -1,15 +1,9 @@
 /**
  * @file Pointer.hpp
- * @brief 会话级内存指针体系
- * @details 对齐主项目 Resource::Session 的内存模型：
- * - FrameArena：会话级帧竞技场（内联缓冲 + 可归还的上游分配），
- *   热路径零释放（Arena 语义，随会话析构一次性回收）
- * - 资源指针（ResourcePointer）在函数间传递（非拥有语义），
- *   由会话持有 Arena，handler/Conn 通过 Arena.get() 分配临时对象
- * @note 生命周期规则（对齐 Docs/Architecture.md）：
- * - Arena 由会话（Conn 工厂）持有，随会话析构
- * - Arena 分配的对象只能在会话存活期内使用（handler 内）
- * - 跨协程/跨会话的对象必须用 GlobalPool（Prism/Snapshot 规则）
+ * @brief 会话级单调内存资源与分配策略。
+ * @details 资源指针不拥有资源。
+ * @note Arena 分配的对象须在 Arena 重置或销毁前销毁。
+ *       跨协程使用时须由实际所有者保活对应资源。
  */
 
 #pragma once
@@ -29,69 +23,66 @@ namespace Prism::Memory
 
     /**
      * @concept Restrict
-     * @brief 会话内存策略约束
-     * @details 描述可作为协议 Conn 内存策略的类型契约：
-     * - 提供容器类型别名 Buffer<T> / DynamicString
-     * - 提供分配接口 Arena() / MakeBuffer() / MakeVector() / MakeString()
-     * 满足约束的类型可注入 Conn 模板（Memory 参数），
-     * 使 Conn 不耦合具体分配器实现。
+     * @brief 会话内存策略的类型和分配接口约束。
+     * @tparam Memory 提供 Buffer、DynamicString、Arena、MakeBuffer、MakeVector 和 MakeString 的类型。
      */
     template <typename Memory>
-    concept Restrict = requires(Memory Instance)
-    {
+    concept Restrict = requires(Memory Instance) {
         // 容器类型别名
         typename Memory::template Buffer<std::uint8_t>;
         typename Memory::DynamicString;
 
         // 分配接口（返回类型精确匹配）
         { Instance.Arena() } -> std::same_as<ResourcePointer>;
-        { Instance.template MakeBuffer<std::uint8_t>(std::size_t{0}) }
-            -> std::same_as<typename Memory::template Buffer<std::uint8_t>>;
-        { Instance.template MakeVector<std::uint8_t>() }
-            -> std::same_as<typename Memory::template Buffer<std::uint8_t>>;
-        { Instance.MakeString(std::string_view{}) }
-            -> std::same_as<typename Memory::DynamicString>;
+        {
+            Instance.template MakeBuffer<std::uint8_t>(std::size_t{0})
+        } -> std::same_as<typename Memory::template Buffer<std::uint8_t>>;
+        {
+            Instance.template MakeVector<std::uint8_t>()
+        } -> std::same_as<typename Memory::template Buffer<std::uint8_t>>;
+        { Instance.MakeString(std::string_view{}) } -> std::same_as<typename Memory::DynamicString>;
     };
 
     /**
      * @class FrameArena
-     * @brief 会话级帧竞技场（模板化栈缓冲大小）
-     * @details 提供会话生命周期内的零释放分配：
-     * - 栈缓冲（默认 8KB）覆盖典型协议帧/地址解析，零堆分配
-     * - 缓冲耗尽时按需向进程级堆资源申请；不保留线程局部池的空闲分段
-     * - Reset() 在会话边界调用，回收全部内存
-     * @tparam ArenaSize 栈缓冲字节数（默认 8192；特殊协议可自定义）
-     * @note 对齐主项目 Prism::Resource::Session::Arena
+     * @brief 使用内联缓冲和上游资源的单调内存竞技场。
+     * @tparam ArenaSize 内联缓冲的字节数，默认 8192。
+     * @details 缓冲耗尽时向上游资源分配。
      */
     template <std::size_t ArenaSize = 8192>
     class FrameArena
     {
     public:
         /**
-         * @brief 构造会话竞技场
-         * @details 使用内联缓冲与进程生命周期的上游资源；Reset 或析构时归还溢出分配。
-         *          上游内存由分配器复用，归还不保证立即减少操作系统进程提交量。
+         * @brief 使用内联缓冲和 new_delete_resource 构造竞技场。
+         * @details Reset 或析构时归还上游分配。
+         * @note 归还上游不保证立即降低进程内存占用。
          */
         FrameArena() : Resource_(Buffer_, ArenaSize, std::pmr::new_delete_resource())
         {
         }
 
-        FrameArena(const FrameArena &) = delete;
-        auto operator=(const FrameArena &) -> FrameArena & = delete;
+        /** @brief 禁止复制竞技场。 @param 1 被禁止复制的竞技场。 */
+        FrameArena(const FrameArena&) = delete;
+
+        /** @brief 禁止复制赋值。 @param 1 被禁止复制的竞技场。 @return 此操作已禁用。 */
+        auto operator=(const FrameArena&)
+            -> FrameArena& = delete;
 
         /**
          * @brief 获取资源指针（供 PMR 容器/字符串使用）
-         * @return 内存资源指针，非拥有
+         * @return 非拥有资源指针，有效期不超过本对象。
          */
         [[nodiscard]] auto Get() noexcept
-             -> ResourcePointer
+            -> ResourcePointer
         {
             return &Resource_;
         }
 
         /**
          * @brief 获取资源指针（const 版本）
-         * @return 内存资源指针，非拥有
+         * @return 非拥有资源指针，有效期不超过本对象。
+         * @note 资源成员可变，const 对象仍返回可分配的资源。
          */
         [[nodiscard]] auto Get() const noexcept
             -> ResourcePointer
@@ -100,17 +91,18 @@ namespace Prism::Memory
         }
 
         /**
-         * @brief 重置竞技场
-         * @details 释放已分配内存（回到缓冲起点），
-         * 之前分配的所有对象失效。会话边界调用。
+         * @brief 归还上游分配并重置内联缓冲。
+         * @details 此前的分配随之失效。
+         * @note 调用前须结束这些分配的使用并销毁依赖它们的对象。
          */
-        auto Reset() noexcept -> void
+        auto Reset() noexcept
+            -> void
         {
             Resource_.release();
         }
 
         /**
-         * @brief 获取栈缓冲大小
+         * @brief 获取内联缓冲大小
          * @return 字节数
          */
         [[nodiscard]] static constexpr auto Size() noexcept
@@ -120,22 +112,17 @@ namespace Prism::Memory
         }
 
     private:
-        /// 栈缓冲：覆盖典型协议帧解析/地址序列化
+        /** @brief 内联缓冲，覆盖典型协议帧解析与地址序列化。 */
         alignas(std::max_align_t) std::byte Buffer_[ArenaSize];
-        /// 单调增长资源（仅分配不释放，随 Reset/析构回收）
-        /// mutable：Arena() 为 const 语义（不改变逻辑状态）
+        /** @brief 单调资源不单独释放分配；Reset 或析构时回收，const 对象也可分配。 */
         mutable MonotonicBuffer Resource_;
     };
 
     /**
      * @class SessionResource
-     * @brief 会话级内存上下文（模板化栈缓冲大小）
-     * @details 聚合 Arena + 便捷分配接口：
-     * - string()：Arena 分配的字符串
-     * - vector()：Arena 分配的动态数组
-     * - MakeBuffer()：短期缓冲走当前执行域资源，可逐个归还
-     * @tparam ArenaSize 栈缓冲字节数（默认 8192；大帧协议可自定义）
-     * @note 会话对象（Conn）持有本上下文，内部临时分配走 Arena
+     * @brief 会话级竞技场与 PMR 容器构造入口。
+     * @tparam ArenaSize 竞技场内联缓冲字节数，默认 8192。
+     * @details 短期缓冲使用当前线程资源。
      */
     template <std::size_t ArenaSize = 8192>
     class SessionResource
@@ -146,9 +133,9 @@ namespace Prism::Memory
          * @tparam Type 元素类型
          */
         template <typename Type>
-        using Buffer = std::pmr::vector<Type>; ///< 容器类型别名（策略契约：PMR 向量，绑定点 Arena）
+        using Buffer = std::pmr::vector<Type>;
 
-        /// 字符串类型别名（策略契约：PMR 字符串，绑定点 Arena）
+        /** @brief 字符串类型别名；具体资源在构造时指定。 */
         using DynamicString = std::pmr::string;
 
         /**
@@ -156,12 +143,16 @@ namespace Prism::Memory
          */
         SessionResource() = default;
 
-        SessionResource(const SessionResource &) = delete;
-        auto operator=(const SessionResource &) -> SessionResource & = delete;
+        /** @brief 禁止复制会话资源。 @param 1 被禁止复制的会话资源。 */
+        SessionResource(const SessionResource&) = delete;
+
+        /** @brief 禁止复制赋值。 @param 1 被禁止复制的会话资源。 @return 此操作已禁用。 */
+        auto operator=(const SessionResource&)
+            -> SessionResource& = delete;
 
         /**
          * @brief 获取竞技场资源指针
-         * @return 非拥有资源指针
+         * @return 非拥有资源指针，有效期不超过本对象。
          */
         [[nodiscard]] auto Arena() noexcept
             -> ResourcePointer
@@ -171,7 +162,7 @@ namespace Prism::Memory
 
         /**
          * @brief 获取竞技场资源指针（const 版本）
-         * @return 非拥有资源指针
+         * @return 非拥有资源指针，有效期不超过本对象。
          */
         [[nodiscard]] auto Arena() const noexcept
             -> ResourcePointer
@@ -180,7 +171,7 @@ namespace Prism::Memory
         }
 
         /**
-         * @brief 获取栈缓冲大小
+         * @brief 获取内联缓冲大小
          * @return 字节数
          */
         [[nodiscard]] static constexpr auto GetArenaSize() noexcept
@@ -190,17 +181,19 @@ namespace Prism::Memory
         }
 
         /**
-         * @brief 重置竞技场（会话边界）
+         * @brief 重置竞技场并归还其上游分配。
+         * @note 调用前须结束竞技场分配的使用并销毁依赖它们的对象。
          */
-        auto Reset() noexcept -> void
+        auto Reset() noexcept
+            -> void
         {
             Arena_.Reset();
         }
 
         /**
          * @brief 在竞技场上构造字符串
-         * @param str 源字符串
-         * @return 竞技场分配的字符串（会话生命周期）
+         * @param Source 调用期间借用的源字符串。
+         * @return 使用竞技场资源的字符串；须在竞技场重置或销毁前销毁。
          */
         [[nodiscard]] auto MakeString(std::string_view Source)
             -> DynamicString
@@ -211,7 +204,7 @@ namespace Prism::Memory
         /**
          * @brief 在竞技场上构造动态数组
          * @tparam Type 元素类型
-         * @return 竞技场分配的 vector（会话生命周期）
+         * @return 使用竞技场资源的 vector；须在竞技场重置或销毁前销毁。
          */
         template <typename Type>
         [[nodiscard]] auto MakeVector()
@@ -224,7 +217,8 @@ namespace Prism::Memory
          * @brief 分配可在析构时归还、供后续操作复用的短期缓冲。
          * @tparam Type 元素类型（byte/uint8_t 等）
          * @param Count 元素数
-         * @return 绑定当前执行域资源的缓冲；调用方须保证资源活到缓冲析构，并遵守其执行器约束。
+         * @return 绑定当前线程资源的缓冲；未设置时使用默认资源。
+         * @note 调用方须保证资源活到缓冲析构，并遵守其执行器约束。
          * @note 逐帧临时缓冲不得进入单调 Arena，否则释放 vector 后仍累积到会话结束。
          */
         template <typename Type>
@@ -237,11 +231,12 @@ namespace Prism::Memory
         }
 
     private:
-        FrameArena<ArenaSize> Arena_; ///< 帧竞技场（会话持有）
+        /** @brief 会话持有的帧竞技场。 */
+        FrameArena<ArenaSize> Arena_;
     };
 
     /**
-     * @brief 便捷别名：会话内存共享指针（默认 8KB 栈缓冲）
+     * @brief 默认 8 KiB 内联缓冲的会话内存共享指针。
      */
     using SharedSessionResource = std::shared_ptr<SessionResource<>>;
 

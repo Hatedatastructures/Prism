@@ -1,7 +1,7 @@
 /**
  * @file Session.cpp
  * @brief TrustTunnel Dgram 包连接双向测试（Client + Server 视角）
- * @details 覆盖 ConnectPacket / AcceptPacket、数据报往返、错误分支与装饰器链行为。
+ * @details 覆盖数据报往返、错误和装饰器链。
  * @note 使用 MakeMemoryPair 建立内存传输对，同一进程内双向互操作。
  */
 
@@ -27,94 +27,107 @@
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Trusttunnel/Codec.hpp>
-#include <Prism/Protocols/Trusttunnel/TransportTypes.hpp>
-#include <Prism/Protocols/Trusttunnel/Trusttunnel.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <Prism/Protocols/Trusttunnel/Dgram.hpp>
+#include <Prism/Protocols/Trusttunnel/Tunnel.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 #include <gtest/gtest.h>
 
 namespace
 {
     namespace Net = boost::asio;
     namespace Trusttunnel = Prism::Trusttunnel;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::PrismMockTransport;
+    using Prism::MemStream;
+    using Prism::MockTrans;
 
-    class TerminalHandshakeTransmission final : public Prism::Transmission
+    /** @brief 首次读取同时交付握手字节和指定终态的测试传输。 */
+    class TerminalHandshakeTransmission final : public Prism::IoCarrier
     {
     public:
-        TerminalHandshakeTransmission(
-            ExecutorType Executor,
-            std::vector<std::byte> Input,
-            Prism::Fault::Failure ReadFailure)
-            : Transmission(Executor), Ex_(std::move(Executor)), Input_(std::move(Input)),
+        TerminalHandshakeTransmission(ExecutorType Executor, std::vector<std::byte> Input,
+                                      Prism::Fault::Failure ReadFailure)
+            : IoCarrier(Executor), Ex_(std::move(Executor)), Input_(std::move(Input)),
               ReadFailure_(ReadFailure)
         {
         }
 
-        [[nodiscard]] auto ReadCount() const noexcept -> std::size_t
+        [[nodiscard]] auto ReadCount() const noexcept
+            -> std::size_t
         {
             return ReadCount_;
         }
 
-        [[nodiscard]] auto Executor() const -> ExecutorType override
+        [[nodiscard]] auto Executor() const
+            -> ExecutorType override
         {
             return Ex_;
         }
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++ReadCount_;
             if (ReadCount_ != 1U)
             {
-                Prism::Transmission::PostResult(
-                    Executor(), std::move(Handler),
-                    {0, {Prism::Fault::Code::WouldBlock}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                                             {0, {Prism::Fault::Code::WouldBlock}});
                 return;
             }
             const auto Count = (std::min)(Buffer.size(), Input_.size());
             std::copy_n(Input_.begin(), Count, Buffer.begin());
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {Count, ReadFailure_});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {Count, ReadFailure_});
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {Buffer.size(), {}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {Buffer.size(), {}});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
 
     private:
+        /** @brief 投递测试读写回执的执行器。 */
         ExecutorType Ex_;
+        /** @brief 首次读取使用的输入字节。 */
         std::vector<std::byte> Input_;
+        /** @brief 首次读取随字节交付的结果。 */
         Prism::Fault::Failure ReadFailure_;
+        /** @brief 已发起的读取次数。 */
         std::size_t ReadCount_{0};
     };
 
     using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
-    /** @brief 运行协程直至完成，并在测试线程重抛异常。 */
+    /**
+     * @brief 运行协程，并在测试线程重抛完成回调中的异常。
+     * @tparam Awaitable 测试协程的 awaitable 类型。
+     * @param[in,out] IoContext 驱动协程的事件循环，完成回调会停止它。
+     * @param Operation 待运行的测试协程。
+     */
     template <typename Awaitable>
-    auto RunCoro(Net::io_context &IoContext, Awaitable Operation) -> void
+    auto RunCoro(Net::io_context& IoContext, Awaitable Operation)
+        -> void
     {
         std::exception_ptr Exception;
         auto Completion = [&](std::exception_ptr ErrorValue) -> void
@@ -124,61 +137,80 @@ namespace
         };
         Net::co_spawn(IoContext, std::move(Operation), std::move(Completion));
         IoContext.run();
-        if (Exception) std::rethrow_exception(Exception);
+        if (Exception)
+            std::rethrow_exception(Exception);
     }
 
-    [[nodiscard]] auto CloseAndDrainTransport(Prism::SharedTransmission Transport)
+    /**
+     * @brief 请求关闭传输并等待其活动排空。
+     * @param Transport 要关闭的传输。
+     * @return 等待关闭和排空断言结束。
+     */
+    [[nodiscard]] auto CloseAndDrainTransport(Prism::SharedIoCarrier Transport)
         -> Net::awaitable<void>
     {
         EXPECT_TRUE(Transport);
-        if (!Transport) co_return;
+        if (!Transport)
+            co_return;
         const auto Closed = Transport->Close();
         const auto Activity = Transport->Activity();
         EXPECT_TRUE(Activity);
-        if (!Activity) co_return;
+        if (!Activity)
+            co_return;
         const auto Drained = co_await Activity->Drain();
         EXPECT_TRUE(Closed);
         if (!Closed)
         {
-            ADD_FAILURE() << "Close failed code="
-                          << static_cast<unsigned>(Closed.error().Code)
-                          << " native=" << Closed.error().Native.category().name()
-                          << ':' << Closed.error().Native.value();
+            ADD_FAILURE() << "Close failed code=" << static_cast<unsigned>(Closed.error().Code)
+                          << " native=" << Closed.error().Native.category().name() << ':'
+                          << Closed.error().Native.value();
         }
         EXPECT_TRUE(Drained);
         if (!Drained)
         {
-            ADD_FAILURE() << "Drain failed transport="
-                          << static_cast<unsigned>(Transport->TransportType())
+            ADD_FAILURE() << "Drain failed transport=" << static_cast<unsigned>(Transport->TransportType())
                           << " open=" << Transport->IsOpen()
-                          << " code="
-                          << static_cast<unsigned>(Drained.error().Code)
-                          << " native=" << Drained.error().Native.category().name()
-                          << ':' << Drained.error().Native.value();
+                          << " code=" << static_cast<unsigned>(Drained.error().Code)
+                          << " native=" << Drained.error().Native.category().name() << ':'
+                          << Drained.error().Native.value();
         }
         EXPECT_TRUE(Activity->IsRetired());
     }
 
+    /** @brief 保存握手及后续读取的观察结果。 */
     struct TrusttunnelTerminalHandshakeOutcome final
     {
+        /** @brief 握手失败时的错误。 */
         Prism::Fault::Failure HandshakeFailure{};
+        /** @brief 握手解析出的目标。 */
         std::string Target;
+        /** @brief 握手后首次读取的数据。 */
         std::string Tail;
+        /** @brief 首次读取的字节数。 */
         std::size_t TailBytes{0};
+        /** @brief 首次读取的结果。 */
         Prism::Fault::Failure TailFailure{};
+        /** @brief 第二次读取的字节数。 */
         std::size_t TerminalBytes{0};
+        /** @brief 第二次读取的结果。 */
         Prism::Fault::Failure TerminalFailure{};
+        /** @brief 重复读取的字节数。 */
         std::size_t StickyBytes{0};
+        /** @brief 重复读取的结果。 */
         Prism::Fault::Failure StickyFailure{};
     };
 
+    /** @brief 握手场景使用的传输和结果存储。 */
     struct TrusttunnelTerminalHandshakeRequest final
     {
+        /** @brief 交付握手输入的传输。 */
         std::shared_ptr<TerminalHandshakeTransmission> Transport;
-        TrusttunnelTerminalHandshakeOutcome *Outcome;
+        /** @brief 借用的结果存储，须保持有效至测试协程完成。 */
+        TrusttunnelTerminalHandshakeOutcome* Outcome;
     };
 
-    [[nodiscard]] auto MakeTerminalHandshakeWire() -> std::vector<std::byte>
+    [[nodiscard]] auto MakeTerminalHandshakeWire()
+        -> std::vector<std::byte>
     {
         std::string Input = "CONNECT example.com:443 HTTP/2\r\nProxy-Authorization: ";
         Input += Trusttunnel::BasicAuth("admin", "Secret");
@@ -192,8 +224,13 @@ namespace
         return Wire;
     }
 
-    auto RunTrusttunnelTerminalHandshake(
-        TrusttunnelTerminalHandshakeRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 接受握手并检查尾部数据和重复读取结果。
+     * @param Request 提供测试传输和借用的结果存储。
+     * @return 等待握手、读取和传输排空结束；握手失败时提前结束。
+     */
+    auto RunTrusttunnelTerminalHandshake(TrusttunnelTerminalHandshakeRequest Request)
+        -> Net::awaitable<void>
     {
         Trusttunnel::ServerConfig Configuration;
         Configuration.username = "admin";
@@ -213,8 +250,7 @@ namespace
         Request.Outcome->TailFailure = Tail.Failure;
         if (Tail.Bytes <= Buffer.size())
         {
-            Request.Outcome->Tail.assign(
-                reinterpret_cast<const char *>(Buffer.data()), Tail.Bytes);
+            Request.Outcome->Tail.assign(reinterpret_cast<const char*>(Buffer.data()), Tail.Bytes);
         }
         const auto Terminal = co_await Connection->ReadSome(Buffer);
         Request.Outcome->TerminalBytes = Terminal.Bytes;
@@ -222,18 +258,17 @@ namespace
         const auto StickyTerminal = co_await Connection->ReadSome(Buffer);
         Request.Outcome->StickyBytes = StickyTerminal.Bytes;
         Request.Outcome->StickyFailure = StickyTerminal.Failure;
-        co_await CloseAndDrainTransport(std::static_pointer_cast<Prism::Transmission>(
-            std::move(Connection)));
+        co_await CloseAndDrainTransport(std::static_pointer_cast<Prism::IoCarrier>(std::move(Connection)));
     }
 
     /** @brief 服务端接收测试 datagram 并验证双向业务与底层装饰器。 */
-    auto RunServerRoundtrip(std::shared_ptr<MemoryStream> ServerTransport) -> Net::awaitable<void>
+    auto RunServerRoundtrip(std::shared_ptr<MemStream> ServerTransport)
+        -> Net::awaitable<void>
     {
         Trusttunnel::ServerConfig ServerConfig;
         ServerConfig.username = "admin";
         ServerConfig.password = "Secret";
-        auto Accepted = co_await Trusttunnel::AcceptPacket(
-            std::move(ServerTransport), ServerConfig);
+        auto Accepted = co_await Trusttunnel::AcceptPacket(std::move(ServerTransport), ServerConfig);
         if (!Accepted)
         {
             EXPECT_TRUE(false) << "AcceptPacket Failed";
@@ -242,7 +277,7 @@ namespace
         auto Target = std::move(Accepted->Target);
         auto Datagram = std::move(Accepted->Datagram);
         EXPECT_EQ(Target, "example.com");
-        EXPECT_EQ(Datagram->TransportType(), Prism::Transmission::Type::Udp);
+        EXPECT_EQ(Datagram->TransportType(), Prism::IoCarrier::Type::Udp);
         std::string Host;
         std::uint16_t Port = 0;
         std::vector<std::uint8_t> Payload;
@@ -264,44 +299,40 @@ namespace
         EXPECT_GT(ReadResult.Bytes, 0u);
         EXPECT_TRUE(Datagram->Stream());
         EXPECT_NE(Datagram->NextLayer(), nullptr);
-        const Trusttunnel::Dgram *ConstDatagram = Datagram.get();
+        const Trusttunnel::Dgram* ConstDatagram = Datagram.get();
         EXPECT_NE(ConstDatagram->NextLayer(), nullptr);
         auto InnerStream = Datagram->Stream();
-        const auto *ConstConnection = dynamic_cast<const Trusttunnel::Detail::Conn<> *>(InnerStream.get());
+        const auto* ConstConnection = dynamic_cast<const Trusttunnel::Detail::Conn<>*>(InnerStream.get());
         EXPECT_NE(ConstConnection, nullptr);
-        if (ConstConnection) EXPECT_NE(ConstConnection->NextLayer(), nullptr);
+        if (ConstConnection)
+            EXPECT_NE(ConstConnection->NextLayer(), nullptr);
         co_await CloseAndDrainTransport(Datagram);
     }
 
     /** @brief 驱动客户端和服务端的数据报往返场景。 */
-    auto RunSendReceiveRoundtrip(
-        Net::any_io_executor Executor,
-        MemoryStream ClientMemory,
-        MemoryStream ServerMemory) -> Net::awaitable<void>
+    auto RunSendReceiveRoundtrip(Net::any_io_executor Executor, MemStream ClientMemory,
+                                 MemStream ServerMemory)
+        -> Net::awaitable<void>
     {
         auto ServerDone = std::make_shared<CompletionChannel>(Executor, 1);
-        auto ServerTransport = std::make_shared<MemoryStream>(std::move(ServerMemory));
+        auto ServerTransport = std::make_shared<MemStream>(std::move(ServerMemory));
         auto ServerCompletion = [ServerDone](std::exception_ptr)
-        {
-            (void)ServerDone->try_send(boost::system::error_code{});
-        };
-        Net::co_spawn(Executor, RunServerRoundtrip(ServerTransport),
-                      std::move(ServerCompletion));
+        { (void)ServerDone->try_send(boost::system::error_code{}); };
+        Net::co_spawn(Executor, RunServerRoundtrip(ServerTransport), std::move(ServerCompletion));
 
         Trusttunnel::ClientConfig ClientConfig;
         ClientConfig.username = "admin";
         ClientConfig.password = "Secret";
-        auto ClientTransport = std::make_shared<MemoryStream>(std::move(ClientMemory));
-        Trusttunnel::ConnectParameters ConnectParams{
-            std::move(ClientTransport), ClientConfig, "example.com", 443};
+        auto ClientTransport = std::make_shared<MemStream>(std::move(ClientMemory));
+        Trusttunnel::ConnectParameters ConnectParams{std::move(ClientTransport), ClientConfig, "example.com",
+                                                     443};
         auto Connected = co_await Trusttunnel::ConnectPacket(std::move(ConnectParams));
         EXPECT_TRUE(Connected);
         if (!Connected)
         {
-            ADD_FAILURE() << "ConnectPacket failed code="
-                          << static_cast<unsigned>(Connected.error().Code)
-                          << " native=" << Connected.error().Native.category().name()
-                          << ':' << Connected.error().Native.value();
+            ADD_FAILURE() << "ConnectPacket failed code=" << static_cast<unsigned>(Connected.error().Code)
+                          << " native=" << Connected.error().Native.category().name() << ':'
+                          << Connected.error().Native.value();
             EXPECT_TRUE(ServerTransport->Close());
             co_await ServerDone->async_receive(Net::use_awaitable);
             co_return;
@@ -309,7 +340,7 @@ namespace
         auto Datagram = std::move(*Connected);
         EXPECT_TRUE(Datagram->Executor());
         const std::string Message = "Dgram hello";
-        const auto MessageBytes = AsU8Span(Message);
+        const auto MessageBytes = AsU8(Message);
         const auto SendResult = co_await Datagram->AsyncSendTo("dns.google", 53, MessageBytes);
         EXPECT_TRUE(SendResult);
         std::string Host;
@@ -339,38 +370,35 @@ namespace
     }
 
     /** @brief 服务端验证错误密码并保留认证失败断言。 */
-    auto RunBadAuthServer(std::shared_ptr<MemoryStream> ServerTransport) -> Net::awaitable<void>
+    auto RunBadAuthServer(std::shared_ptr<MemStream> ServerTransport)
+        -> Net::awaitable<void>
     {
         Trusttunnel::ServerConfig ServerConfig;
         ServerConfig.username = "admin";
         ServerConfig.password = "Secret";
-        auto Accepted = co_await Trusttunnel::AcceptPacket(
-            std::move(ServerTransport), ServerConfig);
+        auto Accepted = co_await Trusttunnel::AcceptPacket(std::move(ServerTransport), ServerConfig);
         EXPECT_FALSE(Accepted);
-        if (!Accepted) EXPECT_EQ(Accepted.error().Code, Prism::Fault::Code::AuthFailed);
+        if (!Accepted)
+            EXPECT_EQ(Accepted.error().Code, Prism::Fault::Code::AuthFailed);
     }
 
     /** @brief 驱动错误密码的客户端及服务端认证拒绝场景。 */
-    auto RunBadAuthRejected(
-        Net::any_io_executor Executor,
-        MemoryStream ClientMemory,
-        MemoryStream ServerMemory) -> Net::awaitable<void>
+    auto RunBadAuthRejected(Net::any_io_executor Executor, MemStream ClientMemory,
+                            MemStream ServerMemory)
+        -> Net::awaitable<void>
     {
         auto ServerDone = std::make_shared<CompletionChannel>(Executor, 1);
-        auto ServerTransport = std::make_shared<MemoryStream>(std::move(ServerMemory));
+        auto ServerTransport = std::make_shared<MemStream>(std::move(ServerMemory));
         auto ServerCompletion = [ServerDone](std::exception_ptr)
-        {
-            (void)ServerDone->try_send(boost::system::error_code{});
-        };
-        Net::co_spawn(Executor, RunBadAuthServer(std::move(ServerTransport)),
-                      std::move(ServerCompletion));
+        { (void)ServerDone->try_send(boost::system::error_code{}); };
+        Net::co_spawn(Executor, RunBadAuthServer(std::move(ServerTransport)), std::move(ServerCompletion));
 
         Trusttunnel::ClientConfig ClientConfig;
         ClientConfig.username = "admin";
         ClientConfig.password = "wrong";
-        auto ClientTransport = std::make_shared<MemoryStream>(std::move(ClientMemory));
-        Trusttunnel::ConnectParameters ConnectParams{
-            std::move(ClientTransport), ClientConfig, "example.com", 443};
+        auto ClientTransport = std::make_shared<MemStream>(std::move(ClientMemory));
+        Trusttunnel::ConnectParameters ConnectParams{std::move(ClientTransport), ClientConfig, "example.com",
+                                                     443};
         auto Connected = co_await Trusttunnel::ConnectPacket(std::move(ConnectParams));
         EXPECT_TRUE(Connected);
         if (Connected)
@@ -379,14 +407,15 @@ namespace
     }
 
     /** @brief 向已关闭的内存对端发送数据报并验证 typed I/O 错误。 */
-    auto RunSendToClosedPeer(MemoryStream ClientMemory, MemoryStream ServerMemory)
+    auto RunSendToClosedPeer(MemStream ClientMemory, MemStream ServerMemory)
         -> Net::awaitable<void>
     {
-        auto Peer = std::make_shared<MemoryStream>(std::move(ServerMemory));
-        auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{
-            std::make_shared<MemoryStream>(std::move(ClientMemory))});
+        auto Peer = std::make_shared<MemStream>(std::move(ServerMemory));
+        auto Created = Trusttunnel::Dgram::Create(
+            Trusttunnel::DgramRequest{std::make_shared<MemStream>(std::move(ClientMemory))});
         EXPECT_TRUE(Created);
-        if (!Created) co_return;
+        if (!Created)
+            co_return;
         auto Datagram = std::move(*Created);
         const auto PeerActivity = Peer->Activity();
         const auto PeerClosed = Peer->Close();
@@ -394,9 +423,8 @@ namespace
         const auto PeerDrained = co_await PeerActivity->Drain();
         EXPECT_TRUE(PeerDrained);
         const std::string Message = "x";
-        const auto MessageBytes = AsU8Span(Message);
-        const auto SendResult = co_await Datagram->AsyncSendTo(
-            "example.com", 80, MessageBytes);
+        const auto MessageBytes = AsU8(Message);
+        const auto SendResult = co_await Datagram->AsyncSendTo("example.com", 80, MessageBytes);
         EXPECT_FALSE(SendResult);
         if (!SendResult)
             EXPECT_EQ(SendResult.error().Code, Prism::Fault::Code::ConnectionAborted);
@@ -404,14 +432,15 @@ namespace
     }
 
     /** @brief 对端关闭后接收并验证 EOF 类型。 */
-    auto RunPeerClosedEof(MemoryStream ClientMemory, MemoryStream ServerMemory)
+    auto RunPeerClosedEof(MemStream ClientMemory, MemStream ServerMemory)
         -> Net::awaitable<void>
     {
-        auto Peer = std::make_shared<MemoryStream>(std::move(ClientMemory));
-        auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{
-            std::make_shared<MemoryStream>(std::move(ServerMemory))});
+        auto Peer = std::make_shared<MemStream>(std::move(ClientMemory));
+        auto Created = Trusttunnel::Dgram::Create(
+            Trusttunnel::DgramRequest{std::make_shared<MemStream>(std::move(ServerMemory))});
         EXPECT_TRUE(Created);
-        if (!Created) co_return;
+        if (!Created)
+            co_return;
         auto Datagram = std::move(*Created);
         const auto PeerActivity = Peer->Activity();
         const auto PeerClosed = Peer->Close();
@@ -423,7 +452,8 @@ namespace
         std::vector<std::uint8_t> Payload;
         const auto ReceiveResult = co_await Datagram->AsyncReceiveFrom(Host, Port, Payload);
         EXPECT_FALSE(ReceiveResult);
-        if (!ReceiveResult) EXPECT_EQ(ReceiveResult.error().Code, Prism::Fault::Code::Eof);
+        if (!ReceiveResult)
+            EXPECT_EQ(ReceiveResult.error().Code, Prism::Fault::Code::Eof);
         co_await CloseAndDrainTransport(Datagram);
     }
 
@@ -431,7 +461,7 @@ namespace
     auto RunRejectsOverreportedWrite(std::shared_ptr<Trusttunnel::Dgram> Datagram)
         -> Net::awaitable<void>
     {
-        const auto Payload = AsU8Span(std::string_view{"overreport"});
+        const auto Payload = AsU8(std::string_view{"overreport"});
         const auto SendResult = co_await Datagram->AsyncSendTo("example.com", 443, Payload);
         EXPECT_FALSE(SendResult);
         if (!SendResult)
@@ -457,16 +487,18 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunSendReceiveRoundtrip(
-            IoContext.get_executor(), std::move(ClientMemory), std::move(ServerMemory)));
+        RunCoro(IoContext,
+                RunSendReceiveRoundtrip(IoContext.get_executor(), std::move(ClientMemory),
+                                        std::move(ServerMemory)));
     }
 
     TEST(TrusttunnelDgramSession, BadAuthRejected)
     {
         Net::io_context IoContext;
         auto [ClientMemory, ServerMemory] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunBadAuthRejected(
-            IoContext.get_executor(), std::move(ClientMemory), std::move(ServerMemory)));
+        RunCoro(
+            IoContext,
+            RunBadAuthRejected(IoContext.get_executor(), std::move(ClientMemory), std::move(ServerMemory)));
     }
 
     TEST(TrusttunnelDgramSession, SendToClosedPeer)
@@ -533,10 +565,9 @@ namespace
     TEST(TrusttunnelDgramSession, RejectsOverreportedWrite)
     {
         Net::io_context IoContext;
-        auto RawTransport = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+        auto RawTransport = std::make_shared<MockTrans>(IoContext.get_executor());
         RawTransport->OverreportWrite = true;
-        auto Created = Trusttunnel::Dgram::Create(
-            Trusttunnel::DgramRequest{RawTransport});
+        auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{RawTransport});
         ASSERT_TRUE(Created);
         auto Datagram = std::move(*Created);
         RunCoro(IoContext, RunRejectsOverreportedWrite(std::move(Datagram)));
@@ -545,10 +576,9 @@ namespace
     TEST(TrusttunnelDgramSession, RejectsOverreportedRead)
     {
         Net::io_context IoContext;
-        auto RawTransport = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+        auto RawTransport = std::make_shared<MockTrans>(IoContext.get_executor());
         RawTransport->OverreportRead = true;
-        auto Created = Trusttunnel::Dgram::Create(
-            Trusttunnel::DgramRequest{RawTransport});
+        auto Created = Trusttunnel::Dgram::Create(Trusttunnel::DgramRequest{RawTransport});
         ASSERT_TRUE(Created);
         auto Datagram = std::move(*Created);
         RunCoro(IoContext, RunRejectsOverreportedRead(std::move(Datagram)));

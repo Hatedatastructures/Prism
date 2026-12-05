@@ -15,6 +15,11 @@ namespace Prism::Anytls::Detail
     namespace
     {
 
+        /**
+         * @brief 从帧载荷开头解析目标地址和特殊路由标记。
+         * @param Data 待解析字节，调用期间保持有效。
+         * @return 成功时返回目标与已消费字节数；输入不足或无效时返回相应错误。
+         */
         [[nodiscard]] auto ParseTarget(std::span<const std::byte> Data)
             -> std::expected<TargetRequest, Error>
         {
@@ -105,7 +110,7 @@ namespace Prism::Anytls::Detail
 
     } // namespace
 
-    auto ReadTarget(std::shared_ptr<StreamState> Stream)
+    auto ReadTarget(std::shared_ptr<StreamSt> Stream)
         -> Net::awaitable<std::expected<ParsedStream, Error>>
     {
         std::vector<std::byte> Pending;

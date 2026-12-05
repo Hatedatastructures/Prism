@@ -11,13 +11,13 @@ namespace Prism::Mux
     /** @brief 根 binding 的 wire 选择；Auto 仅用于配置与监听前装配。 */
     enum class Mode : std::uint8_t
     {
-        /// 由首个根握手选择协议。
+        /** @brief 由首个根握手选择协议。 */
         Auto,
-        /// smux wire。
+        /** @brief 使用 smux 协议。 */
         Smux,
-        /// yamux wire。
+        /** @brief 使用 yamux 协议。 */
         Yamux,
-        /// h2mux wire。
+        /** @brief 使用 h2mux 协议。 */
         H2Mux,
     };
 }

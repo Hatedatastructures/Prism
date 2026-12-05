@@ -1,10 +1,9 @@
 /**
  * @file Lifecycle.cpp
- * @brief 原生 QUIC connection lifecycle owner。
- * @details 负责启动、握手等待、协议就绪、关闭通知和上层 exporter；
- *          不实现 ngtcp2 packet encode/decode。
+ * @brief 实现原生 QUIC 连接启动、握手、关闭和资源排空。
  */
-#include <Prism/Protocols/Quic/Native/Connection.hpp>
+#include <Prism/Protocols/Quic/Native/NativeConn.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/Detail/ConnDefs.hpp>
 #include <Prism/Protocols/Quic/Native/Socket/Detail/Registry.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -21,7 +20,7 @@
 
 namespace Prism::Quic::Detail
 {
-    auto NativeConnection::EmitLifecycle(const Prism::Quic::ServerLifecycleStage Stage,
+    auto NativeCore::EmitLifecycle(const Prism::Quic::ServerLifecycleStage Stage,
         const std::int64_t Code) noexcept -> void
     {
         if (!OnLifecycle_)
@@ -37,29 +36,28 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::Start() -> void
+    auto NativeConn::Start() -> void
     {
         auto Self = shared_from_this();
         auto Start = [Self = std::move(Self)]() mutable -> void { Self->StartOnExecutor(); };
         Net::dispatch(Executor_, std::move(Start));
     }
 
-    auto NativeConnection::RecordBoundedFailure(Prism::Fault::Failure Reason) noexcept -> void
+    auto NativeCore::RecordBoundedFailure(Prism::Fault::Failure Reason) noexcept -> void
     {
         if (Reason.Succeeded())
             Reason = {Prism::Fault::Code::Blocked};
-        BoundedFailureAtomic_.Failure_.Record(Reason);
-        BoundedFailureAtomic_.Value_.store(true, std::memory_order_release);
+        BoundedFailure_.Record(Reason);
     }
 
-    auto NativeConnection::StartOnExecutor() -> void
+    auto NativeCore::StartOnExecutor() -> void
     {
         if (Started_ || Closed_)
         {
             return;
         }
         Started_ = true;
-        if (!HasTransportCarrier() || (Role_ == Role::Server && !Sender_))
+        if (!HasTransportCarrier() || (Role_ == NativeRole::Server && !Sender_))
         {
             RecordBoundedFailure({Prism::Fault::Code::InvalidArgument});
             SignalHandshake(false);
@@ -93,20 +91,26 @@ namespace Prism::Quic::Detail
             return;
         }
 
-        if (Role_ == Role::Client && (!InitializeClient() || !InitializeTls(false)))
+        if (Role_ == NativeRole::Client && (!InitializeClient() || !InitializeTls(false)))
         {
             SignalHandshake(false);
             CloseOnExecutor();
             return;
         }
 
-        if (Role_ == Role::Client)
+        if (Role_ == NativeRole::Client)
         {
             QueueFlush();
         }
 
-        const auto ReceiveLoopStarted = ExternalReceive_ ? StartTrackedLoop(LoopKind::IngressReceive)
-                                                         : StartTrackedLoop(LoopKind::Receive);
+        const auto ReceiveLoopStarted = [&]() -> bool
+        {
+            if (ExternalReceive_)
+            {
+                return StartTrackedLoop(LoopKind::IngressReceive);
+            }
+            return StartTrackedLoop(LoopKind::Receive);
+        }();
         if (!ReceiveLoopStarted)
         {
             RecordBoundedFailure({Prism::Fault::Code::Blocked});
@@ -133,7 +137,7 @@ namespace Prism::Quic::Detail
         ReceiveLoopReadyAtomic_.store(true, std::memory_order_release);
     }
 
-    auto NativeConnection::Close() -> void
+    auto NativeConn::Close() -> void
     {
         if (ClosedAtomic_.load(std::memory_order_acquire))
             return;
@@ -142,19 +146,19 @@ namespace Prism::Quic::Detail
         Net::dispatch(Executor_, std::move(Close));
     }
 
-    auto NativeConnection::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto NativeConn::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         return DrainOwned(shared_from_this());
     }
 
     /** @brief native owner 在创建等待任务时保活；实际关闭始终运行在固定 executor。 */
-    auto NativeConnection::DrainOwned(std::shared_ptr<NativeConnection> Owner)
+    auto NativeCore::DrainOwned(std::shared_ptr<NativeConn> Owner)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_return co_await Net::co_spawn(Owner->Executor_, Owner->DrainOnExecutor(), Net::use_awaitable);
     }
 
-    auto NativeConnection::DrainOnExecutor() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto NativeCore::DrainOnExecutor() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         CloseOnExecutor();
         const auto Drained = co_await Loops_.Drain();
@@ -180,20 +184,15 @@ namespace Prism::Quic::Detail
                 }
             }
         }
-        if (DrainFailure.Succeeded() && BoundedFailureAtomic_.load(std::memory_order_acquire))
-        {
-            // legacy bool-only 写入已由 marker 发布 Blocked，精确首因优先于该降级值。
-            DrainFailure = BoundedFailureAtomic_.Failure_.Load();
-            if (DrainFailure.Succeeded())
-                DrainFailure = {Prism::Fault::Code::Blocked};
-        }
+        if (DrainFailure.Succeeded())
+            DrainFailure = BoundedFailure_.Load();
         RetireCallbackOwnersOnExecutor();
         if (DrainFailure.Failed())
             co_return std::unexpected(DrainFailure);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto NativeConnection::RetireCallbackOwnersOnExecutor() noexcept -> void
+    auto NativeCore::RetireCallbackOwnersOnExecutor() noexcept -> void
     {
         OnEstablished_ = {};
         OnStream_ = {};
@@ -238,7 +237,7 @@ namespace Prism::Quic::Detail
         CallbackOwnersRetiredAtomic_.store(true, std::memory_order_release);
     }
 
-    auto NativeConnection::ReceivePacket(const Udp::endpoint& From, const std::span<const std::byte> Data)
+    auto NativeConn::ReceivePacket(const Udp::endpoint& From, const std::span<const std::byte> Data)
         -> bool
     {
         ReceiveProducers_.fetch_add(1U, std::memory_order_acq_rel);
@@ -271,7 +270,7 @@ namespace Prism::Quic::Detail
         return Accepted;
     }
 
-    auto NativeConnection::LeaveReceiveProducer() noexcept -> void
+    auto NativeCore::LeaveReceiveProducer() noexcept -> void
     {
         if (ReceiveProducers_.fetch_sub(1U, std::memory_order_acq_rel) != 1U)
             return;
@@ -286,7 +285,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::RunIngressReceiveLoop() -> Net::awaitable<void>
+    auto NativeCore::RunIngressReceiveLoop() -> Net::awaitable<void>
     {
         while (!Closed_)
         {
@@ -317,7 +316,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::SealReceiveIngress() noexcept -> void
+    auto NativeCore::SealReceiveIngress() noexcept -> void
     {
         ReceiveIngress_.Seal();
         try
@@ -331,7 +330,7 @@ namespace Prism::Quic::Detail
             ReceiveIngress_.Clear();
     }
 
-    auto NativeConnection::DrainReceiveIngress() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto NativeCore::DrainReceiveIngress() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         while (ReceiveProducers_.load(std::memory_order_acquire) != 0U)
@@ -345,7 +344,7 @@ namespace Prism::Quic::Detail
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto NativeConnection::WaitHandshake() -> Net::awaitable<bool>
+    auto NativeConn::WaitHandshake() -> Net::awaitable<bool>
     {
         const auto Self = shared_from_this();
         const auto Current = co_await Net::this_coro::executor;
@@ -372,7 +371,7 @@ namespace Prism::Quic::Detail
         co_return Result;
     }
 
-    auto NativeConnection::MarkProtocolReady() -> Net::awaitable<bool>
+    auto NativeConn::MarkProtocolReady() -> Net::awaitable<bool>
     {
         const auto Self = shared_from_this();
         const auto Current = co_await Net::this_coro::executor;
@@ -393,7 +392,7 @@ namespace Prism::Quic::Detail
         co_return true;
     }
 
-    auto NativeConnection::ExportKeyingMaterial(std::span<std::uint8_t> Output,
+    auto NativeConn::ExportKeyingMaterial(std::span<std::uint8_t> Output,
         std::span<const std::uint8_t> Label, std::string_view Context) const -> bool
     {
         if (!Ssl_ || !HandshakeResult_ || Output.empty() || Label.empty())
@@ -405,24 +404,24 @@ namespace Prism::Quic::Detail
                    reinterpret_cast<const std::uint8_t*>(Context.data()), Context.size(), 1) == 1;
     }
 
-    auto NativeConnection::Health() const noexcept -> Prism::Quic::NativeConnectionHealth
+    auto NativeConn::Health() const noexcept -> Prism::Quic::NativeConnectionHealth
     {
         return {SocketReadyAtomic_.load(std::memory_order_acquire),
             ReceiveLoopReadyAtomic_.load(std::memory_order_acquire),
             HandshakeReadyAtomic_.load(std::memory_order_acquire),
             ProtocolReadyAtomic_.load(std::memory_order_acquire),
             ClosedAtomic_.load(std::memory_order_acquire),
-            BoundedFailureAtomic_.load(std::memory_order_acquire),
+            BoundedFailure_.Load().Failed(),
             DroppedDatagramsAtomic_.load(std::memory_order_relaxed)};
     }
 
-    auto NativeConnection::State() const noexcept -> Prism::Quic::NativeConnectionState
+    auto NativeConn::State() const noexcept -> Prism::Quic::NativeConnectionState
     {
         return {HandshakeReadyAtomic_.load(std::memory_order_acquire),
             ClosedAtomic_.load(std::memory_order_acquire)};
     }
 
-    auto NativeConnection::IsRetired() const noexcept -> bool
+    auto NativeConn::IsRetired() const noexcept -> bool
     {
         return ClosedAtomic_.load(std::memory_order_acquire) &&
             NativeHandlesRetiredAtomic_.load(std::memory_order_acquire) &&
@@ -430,7 +429,7 @@ namespace Prism::Quic::Detail
             Loops_.Active() == 0 && !Loops_.IsBlocked();
     }
 
-    auto NativeConnection::CloseOnExecutor() -> void
+    auto NativeCore::CloseOnExecutor() -> void
     {
         if (Closing_)
         {
@@ -446,7 +445,7 @@ namespace Prism::Quic::Detail
             NativeHandlesRetiredAtomic_.store(true, std::memory_order_release);
             return;
         }
-        OperationReservation ClosingActivity{shared_from_this()};
+        OperationReservation ClosingActivity{SharedOwner()};
         Closing_ = true;
         try
         {
@@ -460,7 +459,7 @@ namespace Prism::Quic::Detail
         Closing_ = false;
     }
 
-    auto NativeConnection::DeferCloseFromCallback() -> void
+    auto NativeCore::DeferCloseFromCallback() -> void
     {
         if (CloseDeferred_)
             return;
@@ -474,7 +473,7 @@ namespace Prism::Quic::Detail
             return;
         }
         Loops_.Seal();
-        const auto Self = shared_from_this();
+        const auto Self = SharedOwner();
         try
         {
             Net::post(Executor_, [Self] { Self->FinishDeferredCloseOnExecutor(); });
@@ -488,7 +487,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::FinishDeferredCloseOnExecutor() noexcept -> void
+    auto NativeCore::FinishDeferredCloseOnExecutor() noexcept -> void
     {
         try
         {
@@ -502,7 +501,7 @@ namespace Prism::Quic::Detail
         Loops_.Leave();
     }
 
-    auto NativeConnection::SchedulePendingFlush() noexcept -> void
+    auto NativeCore::SchedulePendingFlush() noexcept -> void
     {
         if (Closed_ || !FlushPending_)
             return;
@@ -515,14 +514,20 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::FinishCloseOnExecutor() -> void
+    auto NativeCore::FinishCloseOnExecutor() -> void
     {
         Closed_ = true;
         ClosedAtomic_.store(true, std::memory_order_release);
         Loops_.Seal();
         SealReceiveIngress();
-        const auto ReceiptError = SendFailure_.Failed() ? Prism::Fault::ToNative(SendFailure_)
-                                                        : ToStdError(Prism::Error::BrokenPipe);
+        const auto ReceiptError = [&]() -> std::error_code
+        {
+            if (SendFailure_.Failed())
+            {
+                return Prism::Fault::ToNative(SendFailure_);
+            }
+            return ToStdError(Prism::Error::BrokenPipe);
+        }();
         CompleteOutboundReceipts(ReceiptError);
         if (const auto Cancellation = SendCancellation_; SendInFlight_ && Cancellation)
         {
@@ -552,7 +557,7 @@ namespace Prism::Quic::Detail
         {
             boost::system::error_code ErrorCode;
             Socket_->cancel(ErrorCode);
-            if (Role_ == Role::Client)
+            if (Role_ == NativeRole::Client)
             {
                 Socket_->close(ErrorCode);
             }
@@ -600,7 +605,7 @@ namespace Prism::Quic::Detail
         }
         if (Datagram_)
         {
-            CloseDatagram(Datagram_);
+            Self().CloseDatagram(Datagram_);
         }
         IncomingStreams_.clear();
         IncomingUnidirectionalStreams_.clear();
@@ -627,7 +632,7 @@ namespace Prism::Quic::Detail
         NativeHandlesRetiredAtomic_.store(true, std::memory_order_release);
     }
 
-    auto NativeConnection::SignalHandshake(const bool Success) -> void
+    auto NativeCore::SignalHandshake(const bool Success) -> void
     {
         if (HandshakeSignaled_)
         {
@@ -635,6 +640,8 @@ namespace Prism::Quic::Detail
         }
         HandshakeSignaled_ = true;
         HandshakeResult_ = Success;
+        if (Success && Role_ == NativeRole::Server)
+            Paths_.Confirm({LocalEndpoint(), Peer_});
         HandshakeReadyAtomic_.store(Success, std::memory_order_release);
         for (std::size_t Index = 0; Index < 16; ++Index)
         {
@@ -642,7 +649,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::OnHandshakeComplete() -> int
+    auto NativeCore::OnHandshakeComplete() -> int
     {
         try
         {
@@ -683,7 +690,7 @@ namespace Prism::Quic::Detail
             {
                 try
                 {
-                    const std::weak_ptr<NativeConnection> Weak = weak_from_this();
+                    const std::weak_ptr<NativeConn> Weak = WeakOwner();
                     const auto Accepted = OnExporter_(
                         [Weak](std::span<std::uint8_t> Output, std::span<const std::uint8_t> Label,
                             std::string_view Context) -> bool
@@ -727,7 +734,13 @@ namespace Prism::Quic::Detail
             {
                 try
                 {
-                    const auto Accepted = OnDatagram_(DatagramProvider());
+                    const auto Provider = Self().DatagramProvider();
+                    if (!Provider)
+                    {
+                        RecordBoundedFailure({Prism::Fault::Code::Blocked});
+                        return NGTCP2_ERR_CALLBACK_FAILURE;
+                    }
+                    const auto Accepted = OnDatagram_(Provider);
                     if (!Accepted)
                     {
                         RecordBoundedFailure(Accepted.error());

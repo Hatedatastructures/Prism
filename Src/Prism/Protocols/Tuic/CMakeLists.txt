@@ -1,39 +1,41 @@
 set(PrismProtocolTuicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Admission.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/ConnAdmit.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/AdmitSvc.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Binding.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Codec.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Connection.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Auth.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Datagram.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Io.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Session.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/Conn.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/ConnAuth.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/ConnDgram.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/ConnIo.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/ConnSess.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Connection/ConnStream.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Datagram/Packets.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Dgram.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/DgramPacketReceiver.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/DgramRx.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Tuic.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Tuic/Types.hpp"
 )
 
 PrismAddStaticTarget(PrismProtocolTuic
     SOURCES
-        AdmissionRetirement.cpp
-        AdmissionRuntime.cpp
-        AdmissionInput.cpp
-        AdmissionInputDelivery.cpp
+        AdmitRet.cpp
+        AdmitRun.cpp
+        AdmitIn.cpp
+        InDeliver.cpp
         Binding.cpp
         Codec.cpp
         Control.cpp
-        DatagramPackets.cpp
-        DatagramSession.cpp
-        DgramPacketReceiver.cpp
+        Packets.cpp
+        DgramSess.cpp
+        DgramRx.cpp
         Tuic.cpp
-        ServiceBinding.cpp
+        SvcBind.cpp
     HEADERS
         ${PrismProtocolTuicHeaders}
     PRIVATE_HEADERS
-        Detail/Admission.hpp
-        Detail/Session.hpp
+        Detail/AdmitTypes.hpp
+        Detail/InDeliver.hpp
+        Detail/NativeSess.hpp
         Detail/Binding.hpp
-        Detail/DatagramSession.hpp
+        Detail/DgramSess.hpp
 )

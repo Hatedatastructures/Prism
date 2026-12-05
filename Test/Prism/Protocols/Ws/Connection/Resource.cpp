@@ -2,7 +2,7 @@
  * @file Resource.cpp
  * @brief 验证 WebSocket 掩码写入的资源失败与取消退栈。
  */
-#include "SessionSupport.hpp"
+#include "SessHelp.hpp"
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -16,9 +16,9 @@
 #include <utility>
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Protocols/Ws/Ws.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -27,62 +27,59 @@ namespace
     namespace Ws = Prism::Ws;
     namespace TestSupport = Prism::Tests::WsConnSessionSupport;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
+    using Prism::MemStream;
     using TestSupport::RunCoro;
     using TestSupport::SpawnEager;
     using TestSupport::StreamPairRequest;
-    using TestSupport::TestKey;    using PendingWriteSignal =
-        Net::experimental::channel<void(boost::system::error_code)>;
+    using TestSupport::TestKey;
+    using PendingWriteSignal = Net::experimental::channel<void(boost::system::error_code)>;
 
     /**
      * @brief 握手后可挂起真实类型化写操作的测试下层。
-     * @details 读写半关闭与最终关闭继续委托实际 MemoryStream；闸门只控制一笔写，
-     *          Cancel/Close 以 Canceled 恰好完成该笔操作，不伪造成功或替代 WS 帧逻辑。
+     * @details 关闭或取消会以 Canceled 完成挂起写。
      */
-    class PendingWriteTransmission final : public Prism::Transmission
+    class PendingWriteTransmission final : public Prism::IoCarrier
     {
     public:
-        explicit PendingWriteTransmission(
-            std::shared_ptr<Prism::Transmission> Upstream)
-            : Prism::Transmission(Upstream->Executor()),
-              Upstream_(std::move(Upstream)),
+        explicit PendingWriteTransmission(std::shared_ptr<Prism::IoCarrier> Upstream)
+            : Prism::IoCarrier(Upstream->Executor()), Upstream_(std::move(Upstream)),
               PendingWriteReady_(Upstream_->Executor(), 1)
         {
         }
 
-        auto ArmWriteGate() noexcept -> void
+        auto ArmWriteGate() noexcept
+            -> void
         {
             HoldWrites_.store(true, std::memory_order_release);
         }
 
-        auto WaitForPendingWrite() -> Net::awaitable<void>
+        auto WaitForPendingWrite()
+            -> Net::awaitable<void>
         {
             (void)co_await PendingWriteReady_.async_receive(Net::use_awaitable);
         }
 
         [[nodiscard]] auto NextLayer() noexcept
-            -> Prism::Transmission * override
+            -> Prism::IoCarrier* override
         {
             return Upstream_.get();
         }
 
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::Transmission * override
+            -> const Prism::IoCarrier* override
         {
             return Upstream_.get();
         }
 
     protected:
-        auto StartRead(
-            std::span<std::byte> Buffer,
-            Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Upstream_->ReadSome(Buffer, std::move(Handler));
         }
 
-        auto StartWrite(
-            std::span<const std::byte> Buffer,
-            Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             if (!HoldWrites_.load(std::memory_order_acquire))
             {
@@ -91,36 +88,37 @@ namespace
             }
             if (PendingWrite_)
             {
-                Prism::Transmission::PostResult(
-                    Executor(), std::move(Handler),
-                    Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                                             Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}});
                 return;
             }
             PendingWrite_.emplace(std::move(Handler));
             (void)PendingWriteReady_.try_send(boost::system::error_code{});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             Upstream_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
-            CompletePendingWrite(
-                Prism::IoResult{0, {Prism::Fault::Code::Canceled}});
+            CompletePendingWrite(Prism::IoResult{0, {Prism::Fault::Code::Canceled}});
             return Upstream_->Close();
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
-            CompletePendingWrite(
-                Prism::IoResult{0, {Prism::Fault::Code::Canceled}});
+            CompletePendingWrite(Prism::IoResult{0, {Prism::Fault::Code::Canceled}});
             return Upstream_->Cancel();
         }
 
     private:
-        auto CompletePendingWrite(Prism::IoResult Result) -> void
+        auto CompletePendingWrite(Prism::IoResult Result)
+            -> void
         {
             if (!PendingWrite_)
             {
@@ -128,20 +126,18 @@ namespace
             }
             auto Handler = std::move(*PendingWrite_);
             PendingWrite_.reset();
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), std::move(Result));
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), std::move(Result));
         }
 
-        std::shared_ptr<Prism::Transmission> Upstream_;
+        std::shared_ptr<Prism::IoCarrier> Upstream_;
         PendingWriteSignal PendingWriteReady_;
         std::atomic_bool HoldWrites_{false};
         std::optional<Completion> PendingWrite_;
     };
 
     /** @brief 用显式服务端池完成 Upgrade 并返回真实协议连接 owner。 */
-    auto AcceptWsForResourceTest(
-        Ws::AcceptOptions Input,
-        std::shared_ptr<std::shared_ptr<Ws::StreamTransport>> Result)
+    auto AcceptWsForResourceTest(Ws::AcceptOptions Input,
+                                 std::shared_ptr<std::shared_ptr<Ws::WsStream>> Result)
         -> Net::awaitable<void>
     {
         auto Accepted = co_await Ws::Accept(std::move(Input));
@@ -158,12 +154,12 @@ namespace
     auto RunMaskedPoolExhaustion(StreamPairRequest Request)
         -> Net::awaitable<void>
     {
-        auto Client = std::make_shared<MemoryStream>(std::move(Request.Client));
-        auto Server = std::make_shared<MemoryStream>(std::move(Request.Server));
-        auto ClientBytes = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{1024U, 1U});
-        auto ServerBytes = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{1024U, 1U});
+        auto Client = std::make_shared<MemStream>(std::move(Request.Client));
+        auto Server = std::make_shared<MemStream>(std::move(Request.Server));
+        auto ClientBytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{1024U, 1U});
+        auto ServerBytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{1024U, 1U});
         auto HeldLease = ClientBytes->TryAcquire(1U);
         if (!HeldLease)
         {
@@ -171,18 +167,16 @@ namespace
             co_return;
         }
 
-        auto ServerConnection = std::make_shared<std::shared_ptr<Ws::StreamTransport>>();
-        auto ServerTask = SpawnEager(
-            Server->Executor(),
-            AcceptWsForResourceTest(
-                Ws::AcceptOptions{Server, ServerBytes, Ws::ServerOptions{}},
-                ServerConnection));
+        auto ServerConnection = std::make_shared<std::shared_ptr<Ws::WsStream>>();
+        auto ServerTask =
+            SpawnEager(Server->Executor(),
+                       AcceptWsForResourceTest(Ws::AcceptOptions{Server, ServerBytes, Ws::ServerOptions{}},
+                                               ServerConnection));
         auto ClientResult = co_await Ws::Connect(
-            Ws::ConnectOptions{
-                Client, ClientBytes, Ws::ClientOptions{"example.com", TestKey}});
+            Ws::ConnectOptions{Client, ClientBytes, Ws::ClientOptions{"example.com", TestKey}});
         co_await TestSupport::WaitEager(std::move(ServerTask));
         EXPECT_TRUE(ClientResult);
-        std::shared_ptr<Ws::StreamTransport> ClientConnection;
+        std::shared_ptr<Ws::WsStream> ClientConnection;
         if (ClientResult)
         {
             ClientConnection = std::move(ClientResult->Connection);
@@ -198,12 +192,10 @@ namespace
         }
 
         const std::string Payload = "client mask wire payload";
-        const auto Write = co_await ClientConnection->WriteSome(
-            Prism::AsBytes(Prism::AsU8Span(Payload)));
+        const auto Write = co_await ClientConnection->WriteSome(Prism::AsBytes(Prism::AsU8(Payload)));
         EXPECT_EQ(Write.Bytes, 0U);
         EXPECT_EQ(Write.Failure.Code, Prism::Fault::Code::ResourceUnavailable);
-        const auto ExpectedFailure = Prism::Fault::make_error_code(
-            Prism::Fault::Code::ResourceUnavailable);
+        const auto ExpectedFailure = Prism::Fault::MakeErrorCode(Prism::Fault::Code::ResourceUnavailable);
         EXPECT_EQ(Write.Failure.Native.category(), ExpectedFailure.category());
         EXPECT_EQ(Write.Failure.Native.value(), ExpectedFailure.value());
         EXPECT_EQ(ClientBytes->AvailableBlocks(), 0U);
@@ -222,8 +214,7 @@ namespace
 
         const auto ServerClose = (*ServerConnection)->Close();
         EXPECT_TRUE(ServerClose);
-        const auto ServerDrain =
-            co_await (*ServerConnection)->Activity()->Drain();
+        const auto ServerDrain = co_await (*ServerConnection)->Activity()->Drain();
         EXPECT_TRUE(ServerDrain);
         const auto ServerCarrierDrain = co_await Server->Activity()->Drain();
         EXPECT_TRUE(ServerCarrierDrain);
@@ -235,25 +226,23 @@ namespace
     auto RunCanceledPendingMaskedWrite(StreamPairRequest Request)
         -> Net::awaitable<void>
     {
-        auto Client = std::make_shared<MemoryStream>(std::move(Request.Client));
-        auto Server = std::make_shared<MemoryStream>(std::move(Request.Server));
+        auto Client = std::make_shared<MemStream>(std::move(Request.Client));
+        auto Server = std::make_shared<MemStream>(std::move(Request.Server));
         auto Gated = std::make_shared<PendingWriteTransmission>(Client);
-        auto ClientBytes = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{1024U, 1U});
-        auto ServerBytes = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{1024U, 1U});
-        auto ServerConnection = std::make_shared<std::shared_ptr<Ws::StreamTransport>>();
-        auto ServerTask = SpawnEager(
-            Server->Executor(),
-            AcceptWsForResourceTest(
-                Ws::AcceptOptions{Server, ServerBytes, Ws::ServerOptions{}},
-                ServerConnection));
+        auto ClientBytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{1024U, 1U});
+        auto ServerBytes =
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{1024U, 1U});
+        auto ServerConnection = std::make_shared<std::shared_ptr<Ws::WsStream>>();
+        auto ServerTask =
+            SpawnEager(Server->Executor(),
+                       AcceptWsForResourceTest(Ws::AcceptOptions{Server, ServerBytes, Ws::ServerOptions{}},
+                                               ServerConnection));
         auto ClientResult = co_await Ws::Connect(
-            Ws::ConnectOptions{
-                Gated, ClientBytes, Ws::ClientOptions{"example.com", TestKey}});
+            Ws::ConnectOptions{Gated, ClientBytes, Ws::ClientOptions{"example.com", TestKey}});
         co_await TestSupport::WaitEager(std::move(ServerTask));
         EXPECT_TRUE(ClientResult);
-        std::shared_ptr<Ws::StreamTransport> ClientConnection;
+        std::shared_ptr<Ws::WsStream> ClientConnection;
         if (ClientResult)
         {
             ClientConnection = std::move(ClientResult->Connection);
@@ -269,27 +258,25 @@ namespace
         }
 
         Gated->ArmWriteGate();
-        const std::array<std::byte, 8> Payload{
-            std::byte{'m'}, std::byte{'a'}, std::byte{'s'}, std::byte{'k'},
-            std::byte{'e'}, std::byte{'d'}, std::byte{'!'}, std::byte{'!'}};
-        auto WriteDone = std::make_shared<TestSupport::CompletionChannel>(
-            ClientConnection->Executor(), 1);
+        const std::array<std::byte, 8> Payload{std::byte{'m'}, std::byte{'a'}, std::byte{'s'},
+                                               std::byte{'k'}, std::byte{'e'}, std::byte{'d'},
+                                               std::byte{'!'}, std::byte{'!'}};
+        auto WriteDone = std::make_shared<TestSupport::CompletionChannel>(ClientConnection->Executor(), 1);
         auto CompletionCount = std::make_shared<std::atomic_size_t>(0U);
         auto WriteResult = std::make_shared<Prism::IoResult>();
-        ClientConnection->WriteSome(
-            std::span<const std::byte>(Payload),
-            [WriteDone, CompletionCount, WriteResult](Prism::IoResult Result)
-            {
-                CompletionCount->fetch_add(1U, std::memory_order_relaxed);
-                *WriteResult = Result;
-                (void)WriteDone->try_send(boost::system::error_code{});
-            });
+        ClientConnection->WriteSome(std::span<const std::byte>(Payload),
+                                    [WriteDone, CompletionCount, WriteResult](Prism::IoResult Result)
+                                    {
+                                        CompletionCount->fetch_add(1U, std::memory_order_relaxed);
+                                        *WriteResult = Result;
+                                        (void)WriteDone->try_send(boost::system::error_code{});
+                                    });
         co_await Gated->WaitForPendingWrite();
         EXPECT_EQ(ClientBytes->AvailableBlocks(), 0U);
         EXPECT_EQ(ClientBytes->UsedBytes(), ClientBytes->BlockSize());
 
         auto ClientActivity = ClientConnection->Activity();
-        std::weak_ptr<Ws::StreamTransport> WeakConnection = ClientConnection;
+        std::weak_ptr<Ws::WsStream> WeakConnection = ClientConnection;
         const auto CancelResult = ClientConnection->Cancel();
         EXPECT_TRUE(CancelResult);
         if (!CancelResult)
@@ -322,8 +309,7 @@ namespace
         EXPECT_EQ(PeerRead.Failure.Code, Prism::Fault::Code::Eof);
         const auto ServerClose = (*ServerConnection)->Close();
         EXPECT_TRUE(ServerClose);
-        const auto ServerDrain =
-            co_await (*ServerConnection)->Activity()->Drain();
+        const auto ServerDrain = co_await (*ServerConnection)->Activity()->Drain();
         EXPECT_TRUE(ServerDrain);
         const auto ServerCarrierDrain = co_await Server->Activity()->Drain();
         EXPECT_TRUE(ServerCarrierDrain);
@@ -333,15 +319,14 @@ namespace
     {
         Net::io_context IoContext;
         auto [Client, Server] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunMaskedPoolExhaustion(
-                               StreamPairRequest{std::move(Client), std::move(Server)}));
+        RunCoro(IoContext, RunMaskedPoolExhaustion(StreamPairRequest{std::move(Client), std::move(Server)}));
     }
 
     TEST(WsConnSession, PendingMaskedWriteCancelRetiresLeaseAndOwner)
     {
         Net::io_context IoContext;
         auto [Client, Server] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunCanceledPendingMaskedWrite(
-                               StreamPairRequest{std::move(Client), std::move(Server)}));
+        RunCoro(IoContext,
+                RunCanceledPendingMaskedWrite(StreamPairRequest{std::move(Client), std::move(Server)}));
     }
 }

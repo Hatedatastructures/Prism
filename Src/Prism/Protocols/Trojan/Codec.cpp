@@ -3,55 +3,47 @@
  * @brief Trojan 地址、凭据、请求和数据报编解码实现。
  */
 
+#include <Prism/Account/AuthPort.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Protocols/Trojan/AddressCodec.hpp>
-#include <Prism/Protocols/Trojan/BeastCodec.hpp>
-#include <Prism/Protocols/Trojan/CredentialCodec.hpp>
-#include <Prism/Protocols/Trojan/RequestCodec.hpp>
+#include <Prism/Foundation/Error.hpp>
+#include <Prism/Protocols/Trojan/AddrCodec.hpp>
+#include <Prism/Protocols/Trojan/Parser.hpp>
+#include <Prism/Protocols/Trojan/CredCodec.hpp>
+#include <Prism/Protocols/Trojan/ReqCodec.hpp>
 #include <Prism/Protocols/Trojan/Types.hpp>
 #include <Prism/Protocols/Trojan/UdpCodec.hpp>
 
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
-#include <cstring>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 namespace Prism::Trojan
 {
-    Serializer::Serializer(std::string_view Password) : Cred_(Credential(Password))
-    {
-    }
-
-    auto Serializer::Reset(const Message& MessageValue) -> void
-    {
-        const auto CommandValue = MessageValue.Udp ? Command::UdpAssociate : MessageValue.Cmd;
-        Wire_ = BuildRequest(Cred_, CommandValue, MessageValue.Target);
-        Offset_ = 0;
-    }
-
-    auto Serializer::Get(boost::asio::mutable_buffer Buffer, std::error_code& ErrorCode) -> std::size_t
-    {
-        ErrorCode.clear();
-        const auto Count = std::min(Buffer.size(), Wire_.size() - Offset_);
-        std::memcpy(Buffer.data(), Wire_.data() + Offset_, Count);
-        Offset_ += Count;
-        return Count;
-    }
-
     Parser::Parser(std::string_view Password, const bool ValidateCredential)
         : Cred_(Credential(Password)), ValidateCredential_(ValidateCredential)
     {
     }
 
-    auto Parser::SetCredential(std::string_view CredentialValue, const bool ValidateCredential) -> void
+    auto Parser::SetCredential(std::string_view CredentialValue, const bool ValidateCredential)
+        -> void
     {
         Cred_ = std::string(CredentialValue);
         ValidateCredential_ = ValidateCredential;
         Reset();
     }
 
-    [[nodiscard]] auto Parser::CredentialValue() const noexcept -> std::string_view
+    [[nodiscard]] auto Parser::CredentialValue() const noexcept
+        -> std::string_view
     {
         if (!Done_ || Buf_.size() < CredentialLen)
         {
@@ -60,7 +52,8 @@ namespace Prism::Trojan
         return {reinterpret_cast<const char*>(Buf_.data()), CredentialLen};
     }
 
-    auto Parser::Put(boost::asio::const_buffer Buffer, std::error_code& ErrorCode) -> std::size_t
+    auto Parser::Put(boost::asio::const_buffer Buffer, std::error_code& ErrorCode)
+        -> std::size_t
     {
         ErrorCode.clear();
         if (Done_)
@@ -86,32 +79,29 @@ namespace Prism::Trojan
         }
         if (ValidateCredential_ &&
             (Buf_.size() < CredentialLen ||
-                !Prism::ConstantTimeEqual(
-                    std::string_view(reinterpret_cast<const char*>(Buf_.data()), CredentialLen), Cred_)))
+             !Prism::ConstantTimeEqual(
+                 std::string_view(reinterpret_cast<const char*>(Buf_.data()), CredentialLen), Cred_)))
         {
             ErrorCode = make_error_code(Error::BadAuth);
             return 0;
         }
-        Msg_.Cmd = RequestValue.Cmd;
-        Msg_.Target = RequestValue.Target;
-        Msg_.Udp = RequestValue.Cmd == Command::UdpAssociate;
-        Msg_.Valid = true;
-        Valid_ = true;
+        Msg_ = std::move(RequestValue);
         Done_ = true;
         return std::min(Consumed, Buf_.size()) - PreviousBufferSize;
     }
 
-    auto Parser::Reset() -> void
+    auto Parser::Reset()
+        -> void
     {
         Buf_.clear();
-        Msg_ = Message{};
-        Valid_ = false;
+        Msg_ = RequestHeader{};
         Done_ = false;
     }
 
     namespace Detail
     {
-        [[nodiscard]] auto Sha224(std::span<const std::uint8_t> Data) -> std::array<std::uint8_t, 28>
+        [[nodiscard]] auto Sha224(std::span<const std::uint8_t> Data)
+            -> std::array<std::uint8_t, 28>
         {
             std::array<std::uint8_t, 28> Output{};
             unsigned int Length = 0;
@@ -119,9 +109,11 @@ namespace Prism::Trojan
             return Output;
         }
     } // namespace Detail
-    [[nodiscard]] auto Credential(std::string_view Password) -> std::string
+
+    [[nodiscard]] auto Credential(std::string_view Password)
+        -> std::string
     {
-        const auto Hash = Detail::Sha224(AsU8Span(Password));
+        const auto Hash = Detail::Sha224(AsU8(Password));
         std::string Output;
         Output.reserve(CredentialLen);
         static constexpr char Hex[] = "0123456789abcdef";
@@ -135,12 +127,14 @@ namespace Prism::Trojan
 
     namespace Detail
     {
-        [[nodiscard]] auto FormatIpv4(const std::uint8_t* Bytes, std::string& Host) -> bool
+        [[nodiscard]] auto FormatIpv4(const std::uint8_t* Bytes, std::string& Host)
+            -> bool
         {
             std::array<char, 16> Buffer{};
-            const auto Length = std::snprintf(Buffer.data(), Buffer.size(), "%u.%u.%u.%u",
-                static_cast<unsigned int>(Bytes[0]), static_cast<unsigned int>(Bytes[1]),
-                static_cast<unsigned int>(Bytes[2]), static_cast<unsigned int>(Bytes[3]));
+            const auto Length =
+                std::snprintf(Buffer.data(), Buffer.size(), "%u.%u.%u.%u",
+                              static_cast<unsigned int>(Bytes[0]), static_cast<unsigned int>(Bytes[1]),
+                              static_cast<unsigned int>(Bytes[2]), static_cast<unsigned int>(Bytes[3]));
             if (Length < 0 || static_cast<std::size_t>(Length) >= Buffer.size())
             {
                 return false;
@@ -151,7 +145,8 @@ namespace Prism::Trojan
 
     } // namespace Detail
 
-    [[nodiscard]] auto EncodeAddress(const Address& AddressValue) -> std::vector<std::uint8_t>
+    [[nodiscard]] auto EncodeAddress(const Address& AddressValue)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
         if (!EncodeAddress(AddressValue, Output))
@@ -162,7 +157,8 @@ namespace Prism::Trojan
     }
 
     [[nodiscard]] auto ParseAddress(std::span<const std::uint8_t> Data, Address& Output,
-        std::size_t& Consumed) -> Error
+                                    std::size_t& Consumed)
+        -> Error
     {
         if (Data.empty())
         {
@@ -229,7 +225,8 @@ namespace Prism::Trojan
     }
 
     [[nodiscard]] auto ParseRequest(std::span<const std::uint8_t> Data, RequestHeader& Output,
-        std::size_t& Consumed) -> Error
+                                    std::size_t& Consumed)
+        -> Error
     {
         if (Data.size() < CredentialLen + 2)
         {
@@ -279,7 +276,8 @@ namespace Prism::Trojan
     }
 
     [[nodiscard]] auto ParseUdpPkt(std::span<const std::uint8_t> Data, Address& Target,
-        std::span<const std::uint8_t>& Payload) -> Error
+                                   std::span<const std::uint8_t>& Payload)
+        -> Error
     {
         std::size_t AddressConsumed = 0;
         const auto AddressError = ParseAddress(Data, Target, AddressConsumed);

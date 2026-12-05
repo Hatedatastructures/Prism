@@ -7,7 +7,7 @@
 
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Foundation/Utility/Diagnose/FieldKey.hpp>
-#include <TestSupport/Prism/Diagnose/Environment.hpp>
+#include <TestSupport/Prism/Diagnose/DiagEnv.hpp>
 
 #include <chrono>
 #include <fstream>
@@ -18,19 +18,19 @@
 namespace
 {
 
-    auto ReadFile(const std::filesystem::path &Path) -> std::string
+    auto ReadFile(const std::filesystem::path& Path)
+        -> std::string
     {
         std::ifstream Input(Path, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(Input),
-                           std::istreambuf_iterator<char>());
+        return std::string(std::istreambuf_iterator<char>(Input), std::istreambuf_iterator<char>());
     }
 
     TEST(PrismDiagnose, FacadeFormatsOnCallerAndPreservesSubmissionSemantics)
     {
-        Prism::TestSupport::DiagnoseTestEnvironment Environment{"facade", 128U};
+        Prism::TestSupport::DiagEnv Environment{"facade", 128U};
         Environment.Configuration().Logging.Level = Prism::Diagnose::LogLevel::Trace;
         ASSERT_TRUE(Environment.Install().has_value());
-        const auto Context = Prism::Diagnose::ContextState::Empty()
+        const auto Context = Prism::Diagnose::LogContext::Empty()
                                  .With(Prism::Diagnose::Fields::Worker, Prism::WorkerId{2})
                                  .With(Prism::Diagnose::Fields::Session, Prism::SessionId{3});
 
@@ -69,8 +69,7 @@ namespace
         EXPECT_EQ(Closed.Status, Prism::Diagnose::SubmissionStatus::Closed);
         EXPECT_FALSE(Closed.Accepted());
         EXPECT_EQ(Closed.Sequence, Multiline.Sequence);
-        EXPECT_EQ(Prism::Diagnose::Info("after shutdown").Status,
-                  Prism::Diagnose::SubmissionStatus::Stopped);
+        EXPECT_EQ(Prism::Diagnose::Info("after shutdown").Status, Prism::Diagnose::SubmissionStatus::Stopped);
 
         const auto Contents = ReadFile(Environment.Configuration().Logging.Directory /
                                        Environment.Configuration().Logging.FileName);
@@ -90,7 +89,7 @@ namespace
 
     TEST(PrismDiagnose, FacadeOwnsTextArgumentsBeforeReturning)
     {
-        Prism::TestSupport::DiagnoseTestEnvironment Environment{"argument-snapshot", 128U};
+        Prism::TestSupport::DiagEnv Environment{"argument-snapshot", 128U};
         ASSERT_TRUE(Environment.Install().has_value());
         std::string Argument{"captured-before-return"};
         const auto Submitted = Prism::Diagnose::Info("Captured={}", Argument);
@@ -112,8 +111,7 @@ namespace
 
     TEST(PrismDiagnose, PascalCaseTokenFormatsOnlyControlledNames)
     {
-        EXPECT_EQ(Prism::Diagnose::PascalCaseToken("client_hello_timeout"),
-                  "ClientHelloTimeout");
+        EXPECT_EQ(Prism::Diagnose::PascalCaseToken("client_hello_timeout"), "ClientHelloTimeout");
         EXPECT_EQ(Prism::Diagnose::PascalCaseToken("hysteria2"), "Hysteria2");
         EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Trace), "Trace");
         EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Debug), "Debug");
@@ -121,13 +119,12 @@ namespace
         EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Access), "Access");
         EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Warn), "Warn");
         EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Error), "Error");
-        EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Critical),
-                  "Critical");
+        EXPECT_EQ(Prism::Diagnose::LogLevelName(Prism::Diagnose::LogLevel::Critical), "Critical");
     }
 
     TEST(PrismDiagnose, IsEnabledReportsInstalledOrdinaryThreshold)
     {
-        Prism::TestSupport::DiagnoseTestEnvironment Environment{"level-query"};
+        Prism::TestSupport::DiagEnv Environment{"level-query"};
         ASSERT_TRUE(Environment.Install().has_value());
         EXPECT_TRUE(Prism::Diagnose::IsEnabled(Prism::Diagnose::LogLevel::Info));
         EXPECT_FALSE(Prism::Diagnose::IsEnabled(Prism::Diagnose::LogLevel::Debug));
@@ -137,7 +134,7 @@ namespace
 
     TEST(PrismDiagnose, CapturedIndependentContextPinsCreationEpoch)
     {
-        Prism::TestSupport::DiagnoseTestEnvironment Environment{"captured-epoch", 32U};
+        Prism::TestSupport::DiagEnv Environment{"captured-epoch", 32U};
         ASSERT_TRUE(Environment.Install().has_value());
         auto Captured = Prism::Diagnose::CaptureCurrentContext();
         ASSERT_TRUE(Captured.RenderEpoch());
@@ -147,8 +144,7 @@ namespace
         auto UpdatedConfiguration = Environment.Configuration();
         UpdatedConfiguration.Logging.Level = Prism::Diagnose::LogLevel::Debug;
         UpdatedConfiguration.Mode = Prism::Diagnose::RenderMode::Structured;
-        const auto Prepared =
-            Environment.PrepareEpochAfterRegistryContention(UpdatedConfiguration);
+        const auto Prepared = Environment.PrepareEpochAfterRegistryContention(UpdatedConfiguration);
         ASSERT_TRUE(Prepared.has_value());
         const auto UpdatedEpoch = *Prepared;
         ASSERT_TRUE(Environment.Runtime().PublishEpoch(UpdatedEpoch));
@@ -162,9 +158,8 @@ namespace
         EXPECT_EQ(OldFiltered.Status, Prism::Diagnose::SubmissionStatus::Filtered);
         EXPECT_EQ(NewAccepted.Status, Prism::Diagnose::SubmissionStatus::Accepted);
         EXPECT_EQ(Environment.Runtime().DrainOnControlThread(std::chrono::seconds{2}).Status,
-            Prism::Diagnose::SubmissionStatus::Flushed);
-        EXPECT_EQ(Environment.Runtime().Shutdown().Status,
-            Prism::Diagnose::SubmissionStatus::Closed);
+                  Prism::Diagnose::SubmissionStatus::Flushed);
+        EXPECT_EQ(Environment.Runtime().Shutdown().Status, Prism::Diagnose::SubmissionStatus::Closed);
     }
 
 } // namespace

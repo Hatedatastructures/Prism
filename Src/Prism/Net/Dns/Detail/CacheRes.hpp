@@ -1,0 +1,155 @@
+/**
+ * @file CacheRes.hpp
+ * @brief Resolver 缓存与独占返回地址列表之间的转换 owner。
+ */
+#pragma once
+
+#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Net/Dns/AddrList.hpp>
+#include <Prism/Net/Dns/Cache.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace Prism::Network::Dns::Detail
+{
+    /** @brief Resolver 缓存转换 owner 的实际资源与策略快照。 */
+    struct ResolverCacheView final
+    {
+        /** @brief 借用的 Resolver 缓存，须覆盖转换 owner 的使用期。 */
+        Cache& CacheOwner;
+        /** @brief 借用的地址溢出字节池。 */
+        Memory::BytePool& Pool;
+        /** @brief 是否允许读取和写入缓存。 */
+        bool CacheEnabled;
+        /** @brief 超时失败是否允许写入负缓存。 */
+        bool NegativeOnTimeout;
+        /** @brief 借用的缓存命中计数，须覆盖转换 owner 的使用期。 */
+        std::uint64_t& HitCount;
+    };
+
+    /**
+     * @brief 在缓存事实与独占 typed 解析输出之间执行有界转换。
+     * @details 不拥有 Cache 或 Pool。
+     * @note 调用方须在 Resolver 串行 executor 访问；返回地址列表的池块租约随列表存活。
+     */
+    class CacheRes final
+    {
+    public:
+        /**
+         * @brief 保存缓存、字节池和命中计数的借用及策略值。
+         * @param View 按值接收的资源引用与配置；被引用对象须覆盖本 owner 使用期。
+         */
+        explicit CacheRes(ResolverCacheView View) noexcept
+            : Cache_(View.CacheOwner), Pool_(View.Pool), CacheEnabled_(View.CacheEnabled),
+              NegativeOnTimeout_(View.NegativeOnTimeout), HitCount_(View.HitCount)
+        {
+        }
+
+        /**
+         * @brief 把地址范围写入独占的有界地址列表。
+         * @tparam AddressRange 可遍历的地址范围类型。
+         * @param Addresses 调用期间借用的地址范围。
+         * @return 成功返回拥有地址及池块租约的列表；追加失败返回对应错误。
+         */
+        template <typename AddressRange>
+        [[nodiscard]] auto MakeAddressList(const AddressRange& Addresses)
+            -> std::expected<AddrList, Prism::Fault::Failure>
+        {
+            AddrList Result;
+            for (const auto& Address : Addresses)
+            {
+                const auto Appended = Result.TryAppend(Address, Pool_);
+                if (!Appended)
+                {
+                    return std::unexpected(Appended.error());
+                }
+            }
+            return Result;
+        }
+
+        /**
+         * @brief 读取并转换正缓存或负缓存。
+         * @param Name 调用期间借用的查询名称。
+         * @return 未启用或未命中返回空值；负命中返回 DnsFailed，正命中返回地址列表或转换错误。
+         */
+        [[nodiscard]] auto Read(const std::string& Name)
+            -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            if (!CacheEnabled_)
+            {
+                return std::nullopt;
+            }
+            auto Cached = Cache_.Get(Name, static_cast<std::uint16_t>(QType::A));
+            if (!Cached)
+            {
+                return std::nullopt;
+            }
+            ++HitCount_;
+            if (Cached->empty())
+            {
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed, {}})};
+            }
+            return MakeAddressList(*Cached);
+        }
+
+        /**
+         * @brief 按正缓存 TTL 策略存储地址值。
+         * @tparam AddressRange 可遍历的地址范围类型。
+         * @param Name 调用期间借用的查询名称。
+         * @param Addresses 调用期间借用的地址范围；存储时复制。
+         * @param Ttl 缓存生存时间；非正值不写入。
+         * @note 缓存未启用时不写入；底层缓存可进一步调整 TTL。
+         */
+        template <typename AddressRange>
+        auto StorePositive(const std::string& Name, const AddressRange& Addresses,
+                           const std::chrono::seconds Ttl)
+            -> void
+        {
+            if (!CacheEnabled_ || Ttl <= std::chrono::seconds::zero())
+            {
+                return;
+            }
+            PutInput Input;
+            Input.Domain = Name;
+            Input.QType = static_cast<std::uint16_t>(QType::A);
+            Input.Ips.assign(Addresses.begin(), Addresses.end());
+            Input.Ttl = Ttl;
+            Cache_.Put(Input);
+        }
+
+        /**
+         * @brief 根据配置写入负缓存。
+         * @param Name 调用期间借用的查询名称。
+         * @param Failure 调用期间借用的查询失败，用于识别超时。
+         * @note 缓存未启用或禁止缓存超时时不写入。
+         */
+        auto StoreNegative(const std::string& Name, const Prism::Fault::Failure& Failure)
+            -> void
+        {
+            if (!CacheEnabled_ || (!NegativeOnTimeout_ && Failure.Code == Prism::Fault::Code::Timeout))
+            {
+                return;
+            }
+            Cache_.PutNegative(Name, static_cast<std::uint16_t>(QType::A));
+        }
+
+    private:
+        /** @brief 借用的 Resolver 缓存。 */
+        Cache& Cache_;
+        /** @brief 借用的地址溢出字节池。 */
+        Memory::BytePool& Pool_;
+        /** @brief 是否启用缓存读写。 */
+        bool CacheEnabled_;
+        /** @brief 是否缓存超时导致的负结果。 */
+        bool NegativeOnTimeout_;
+        /** @brief 借用的缓存命中计数。 */
+        std::uint64_t& HitCount_;
+    };
+} // namespace Prism::Network::Dns::Detail

@@ -10,13 +10,15 @@
 namespace Prism::Http11::Detail
 {
 
-    auto UpgradeGate::Close() noexcept -> void
+    auto Upgrade::Close() noexcept
+        -> void
     {
         Closed_ = true;
         Signal();
     }
 
-    auto UpgradeGate::Shutdown() -> void
+    auto Upgrade::Shutdown()
+        -> void
     {
         if (Awaiting() && Failure_.Succeeded())
         {
@@ -25,19 +27,22 @@ namespace Prism::Http11::Detail
         }
     }
 
-    auto UpgradeGate::Cancel() -> Prism::Transmission::ControlResult
+    auto Upgrade::Cancel()
+        -> Prism::IoCarrier::ControlResult
     {
         SetFailure(Prism::Fault::FromNative(
             std::make_error_code(std::errc::operation_canceled)));
         return {};
     }
 
-    auto UpgradeGate::Fail(Prism::Fault::Failure Failure) -> void
+    auto Upgrade::Fail(Prism::Fault::Failure Failure)
+        -> void
     {
         SetFailure(std::move(Failure));
     }
 
-    auto UpgradeGate::Observe(const std::span<const std::byte> Buffer) -> void
+    auto Upgrade::Observe(const std::span<const std::byte> Buffer)
+        -> void
     {
         std::size_t Offset = 0;
         while (Offset < Buffer.size() && Awaiting())
@@ -92,7 +97,8 @@ namespace Prism::Http11::Detail
         }
     }
 
-    auto UpgradeGate::Wait() -> Net::awaitable<bool>
+    auto Upgrade::Wait()
+        -> Net::awaitable<bool>
     {
         while (Awaiting() && !Closed_ && Failure_.Succeeded())
         {
@@ -112,7 +118,8 @@ namespace Prism::Http11::Detail
         co_return Accepted();
     }
 
-    auto UpgradeGate::SetFailure(Prism::Fault::Failure Failure) -> void
+    auto Upgrade::SetFailure(Prism::Fault::Failure Failure)
+        -> void
     {
         if (Failure.Succeeded())
         {
@@ -123,7 +130,8 @@ namespace Prism::Http11::Detail
         Signal();
     }
 
-    auto UpgradeGate::Signal() noexcept -> void
+    auto Upgrade::Signal() noexcept
+        -> void
     {
         Event_.try_send(boost::system::error_code{});
     }

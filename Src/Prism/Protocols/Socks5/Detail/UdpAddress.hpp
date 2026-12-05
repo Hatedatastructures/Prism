@@ -1,6 +1,6 @@
 /**
  * @file UdpAddress.hpp
- * @brief SOCKS5 UDP端点到协议BND和回复地址的唯一内部转换。
+ * @brief 将 SOCKS5 UDP 端点转换为协议地址。
  */
 #pragma once
 
@@ -9,7 +9,11 @@
 
 namespace Prism::Socks5::Detail
 {
-    /** @brief 同步复制端点地址及端口，结果拥有完整地址文本，不借用socket或挂起。 */
-    [[nodiscard]] auto EndpointToAddress(
-        const boost::asio::ip::udp::endpoint& Endpoint) -> Address;
+    /**
+     * @brief 将 UDP 端点转换为 SOCKS5 地址。
+     * @param Endpoint 调用期间借用的端点。
+     * @return 按值拥有 IPv4 或 IPv6 文本及端口的地址。
+     */
+    [[nodiscard]] auto EndpointToAddress(const boost::asio::ip::udp::endpoint& Endpoint)
+        -> Address;
 }

@@ -14,7 +14,8 @@ namespace Prism::Operations::HttpDetail
         Value_.reserve(std::min<std::size_t>(Limit_, 4096U));
     }
 
-    auto JsonWriter::Append(const std::string_view Value) -> bool
+    auto JsonWriter::Append(const std::string_view Value)
+        -> bool
     {
         if (Value.size() > Limit_ - std::min(Value_.size(), Limit_))
         {
@@ -25,7 +26,8 @@ namespace Prism::Operations::HttpDetail
         return true;
     }
 
-    auto JsonWriter::String(const std::string_view Value) -> bool
+    auto JsonWriter::String(const std::string_view Value)
+        -> bool
     {
         if (!Append("\""))
         {
@@ -80,9 +82,8 @@ namespace Prism::Operations::HttpDetail
             default:
                 if (static_cast<unsigned char>(Character) < 0x20U)
                 {
-                    constexpr std::array<char, 16> Hex{
-                        '0', '1', '2', '3', '4', '5', '6', '7',
-                        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+                    constexpr std::array<char, 16> Hex{'0', '1', '2', '3', '4', '5', '6', '7',
+                                                       '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
                     std::array<char, 6> Escaped{'\\', 'u', '0', '0', '0', '0'};
                     const auto Byte = static_cast<unsigned char>(Character);
                     Escaped[4] = Hex[(Byte >> 4U) & 0x0fU];
@@ -102,12 +103,14 @@ namespace Prism::Operations::HttpDetail
         return Append("\"");
     }
 
-    auto JsonWriter::Key(const std::string_view Name) -> bool
+    auto JsonWriter::Key(const std::string_view Name)
+        -> bool
     {
         return String(Name) && Append(":");
     }
 
-    auto JsonWriter::Unsigned(const std::uint64_t Value) -> bool
+    auto JsonWriter::Unsigned(const std::uint64_t Value)
+        -> bool
     {
         std::array<char, 32> Buffer{};
         const auto [End, Error] = std::to_chars(Buffer.data(), Buffer.data() + Buffer.size(), Value);
@@ -119,23 +122,28 @@ namespace Prism::Operations::HttpDetail
         return Append(std::string_view(Buffer.data(), static_cast<std::size_t>(End - Buffer.data())));
     }
 
-    auto JsonWriter::Boolean(const bool Value) -> bool
+    auto JsonWriter::Boolean(const bool Value)
+        -> bool
     {
-        if (Value) return Append("true");
+        if (Value)
+            return Append("true");
         return Append("false");
     }
 
-    auto JsonWriter::Decimal(const std::uint64_t Value) -> bool
+    auto JsonWriter::Decimal(const std::uint64_t Value)
+        -> bool
     {
         return Append("\"") && Unsigned(Value) && Append("\"");
     }
 
-    auto JsonWriter::Null() -> bool
+    auto JsonWriter::Null()
+        -> bool
     {
         return Append("null");
     }
 
-    auto JsonWriter::Take() && -> std::string
+    auto JsonWriter::Take() &&
+        -> std::string
     {
         return std::move(Value_);
     }

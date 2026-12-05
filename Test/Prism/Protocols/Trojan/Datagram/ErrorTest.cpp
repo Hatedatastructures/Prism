@@ -1,6 +1,6 @@
 /**
  * @file ErrorTest.cpp
- * @brief 按功能拆分的 GoogleTest 行为契约。
+ * @brief Trojan 数据报收发错误和关闭状态测试。
  */
 
 #include <boost/asio/co_spawn.hpp>
@@ -22,8 +22,8 @@
 
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 #include <gtest/gtest.h>
 
@@ -32,27 +32,30 @@ namespace
     namespace Net = boost::asio;
     namespace Trojan = Prism::Trojan;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::PrismMockTransport;
-    using Prism::Transmission;
-    using DatagramRunResult = Prism::Contract::Io::PacketTransferResult;
+    using Prism::MemStream;
+    using Prism::MockTrans;
+    using Prism::IoCarrier;
+    using DatagramRunResult = Prism::Contract::Io::PktXferRes;
 
-    auto DatagramStatus(const DatagramRunResult& Result) -> Prism::Fault::Code
+    auto DatagramStatus(const DatagramRunResult& Result)
+        -> Prism::Fault::Code
     {
         return Result.Failure.Code;
     }
 
-    auto FaultStatus(Error Value) -> Prism::Fault::Code
+    auto FaultStatus(Error Value)
+        -> Prism::Fault::Code
     {
         return Prism::Fault::ToCode(Prism::make_error_code(Value));
     }
 
     /// 运行协程直至完成（异常重抛）
     template <typename A>
-    auto RunCoroutine(Net::io_context &IoContext, A Coroutine) -> void
+    auto RunCoroutine(Net::io_context &IoContext, A Coroutine)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Coroutine),
@@ -67,16 +70,20 @@ namespace
             std::rethrow_exception(Exception);
         }
     }
+
     /// dgram 错误矩阵使用有限注入流，耗尽后按旧桩契约显式返回 EOF。
-    auto MakeMock(Net::any_io_executor Executor) -> std::shared_ptr<PrismMockTransport>
+    auto MakeMock(Net::any_io_executor Executor)
+        -> std::shared_ptr<MockTrans>
     {
-        auto Mock = std::make_shared<PrismMockTransport>(Executor);
+        auto Mock = std::make_shared<MockTrans>(Executor);
         Mock->EofOnDrain = true;
-        Mock->TransportKind = Prism::Transmission::Type::Udp;
+        Mock->TransportKind = Prism::IoCarrier::Type::Udp;
         return Mock;
     }
+
     /// 构造 trojan 目标地址
-    auto MakeTrojanAddress() -> Trojan::Address
+    auto MakeTrojanAddress()
+        -> Trojan::Address
     {
         Trojan::Address Address{};
         Address.Type = Trojan::AddressType::Ipv4;
@@ -88,7 +95,8 @@ namespace
     /** @brief 关闭 Dgram 并依次排空本层与底层活动。 */
     auto CloseAndDrainDatagram(
         std::shared_ptr<Trojan::Dgram<>> Datagram,
-        std::shared_ptr<PrismMockTransport> RawTransport) -> Net::awaitable<void>
+        std::shared_ptr<MockTrans> RawTransport)
+        -> Net::awaitable<void>
     {
         const auto Close = Datagram->Close();
         EXPECT_TRUE(Close);
@@ -104,7 +112,8 @@ namespace
     }
 
     /** @brief 验证 Trojan LEN/CRLF 头部截断映射为 BadMessage。 */
-    auto RunReceiveLenHeadEof(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReceiveLenHeadEof(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         // LEN(2) + CRLF(2) 头部缺失 → BadMessage
         auto RawTransport = MakeMock(IoContext.get_executor());
@@ -117,7 +126,8 @@ namespace
     }
 
     /** @brief 验证 Trojan 非法 CRLF 魔数仍返回原有协议错误。 */
-    auto RunReceiveBadCrlf(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReceiveBadCrlf(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         // CRLF 魔数非法 → bad_magic
         auto RawTransport = MakeMock(IoContext.get_executor());
@@ -130,7 +140,8 @@ namespace
     }
 
     /** @brief 验证 Trojan 声明长度大于实际载荷映射为 BadMessage。 */
-    auto RunReceivePayloadTruncated(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReceivePayloadTruncated(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         // LEN 声明 5，实际仅 2 字节载荷 → BadMessage
         auto RawTransport = MakeMock(IoContext.get_executor());
@@ -143,7 +154,8 @@ namespace
     }
 
     /** @brief 验证 Trojan 载荷读取注入失败仍返回原有 I/O 错误。 */
-    auto RunReceivePayloadIoError(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReceivePayloadIoError(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         auto RawTransport = MakeMock(IoContext.get_executor());
         RawTransport->ToRead = {0x01, 1, 2, 3, 4, 0x00, 0x50, 0x00, 0x05, '\r', '\n'};
@@ -158,7 +170,8 @@ namespace
 
     /** @brief 验证部分写入后原生错误仍由 Trojan 数据报 API 保留。 */
     auto RunSendNativePartialFailure(
-        Net::io_context &IoContext, std::error_code Native) -> Net::awaitable<void>
+        Net::io_context &IoContext, std::error_code Native)
+        -> Net::awaitable<void>
     {
         auto RawTransport = MakeMock(IoContext.get_executor());
         RawTransport->SetWriteError(Native);
@@ -166,7 +179,7 @@ namespace
         auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
         const std::string Payload = "partial-native";
         const auto Result = co_await Datagram->AsyncSendTo(
-            MakeTrojanAddress(), AsU8Span(Payload));
+            MakeTrojanAddress(), AsU8(Payload));
         EXPECT_TRUE(Result.Failure.Failed());
         EXPECT_EQ(Result.Failure.Code, Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Result.Failure.Native, Native);
@@ -177,14 +190,15 @@ namespace
     }
 
     /** @brief 验证 overreport 的未确认字节不计入 Trojan wire 进度。 */
-    auto RunSendOverreportedWrite(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunSendOverreportedWrite(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         auto RawTransport = MakeMock(IoContext.get_executor());
         RawTransport->OverreportWrite = true;
         auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
         const std::string Payload = "overreported";
         const auto Result = co_await Datagram->AsyncSendTo(
-            MakeTrojanAddress(), AsU8Span(Payload));
+            MakeTrojanAddress(), AsU8(Payload));
         EXPECT_EQ(Result.Failure.Code, Prism::Fault::Code::InvalidArgument);
         EXPECT_FALSE(Result.Failure.Native);
         EXPECT_EQ(Result.PayloadBytes, 0U);
@@ -194,14 +208,15 @@ namespace
     }
 
     /** @brief 验证关闭后的 Trojan 数据报收发错误。 */
-    auto RunClosedState(std::shared_ptr<PrismMockTransport> Raw) -> Net::awaitable<void>
+    auto RunClosedState(std::shared_ptr<MockTrans> Raw)
+        -> Net::awaitable<void>
     {
         auto Datagram = std::make_shared<Trojan::Dgram<>>(Raw);
         const auto Close = Datagram->Close();
         EXPECT_TRUE(Close);
         const std::string Payload = "x";
         const auto SendError = co_await Datagram->AsyncSendTo(
-            MakeTrojanAddress(), AsU8Span(Payload));
+            MakeTrojanAddress(), AsU8(Payload));
         EXPECT_EQ(DatagramStatus(SendError), Prism::Fault::Code::Canceled);
         Trojan::Address Source;
         std::vector<std::uint8_t> Output;
@@ -218,133 +233,133 @@ namespace
 } // namespace
 
 TEST(TrojanDgramErr, SendWriteFail)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     auto RawTransport = MakeMock(IoContext.get_executor());
-                     RawTransport->FailNextWrite = true;
-                     auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
-                     const std::string Payload = "x";
-                     const auto ErrorCode = co_await Datagram->AsyncSendTo(MakeTrojanAddress(), AsU8Span(Payload));
-                     EXPECT_EQ(DatagramStatus(ErrorCode), FaultStatus(Error::IoError));
-                     co_await CloseAndDrainDatagram(Datagram, RawTransport);
-                 });
-    }
+    RunCoroutine(IoContext,
+             [&]() -> Net::awaitable<void>
+             {
+                 auto RawTransport = MakeMock(IoContext.get_executor());
+                 RawTransport->FailNextWrite = true;
+                 auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
+                 const std::string Payload = "x";
+                 const auto ErrorCode = co_await Datagram->AsyncSendTo(MakeTrojanAddress(), AsU8(Payload));
+                 EXPECT_EQ(DatagramStatus(ErrorCode), FaultStatus(Error::IoError));
+                 co_await CloseAndDrainDatagram(Datagram, RawTransport);
+             });
+}
 
 TEST(TrojanDgramErr, SendNativePartialFailure)
-    {
-        Net::io_context IoContext;
-        const auto Native = std::make_error_code(std::errc::connection_reset);
-        RunCoroutine(IoContext, RunSendNativePartialFailure(IoContext, Native));
-    }
+{
+    Net::io_context IoContext;
+    const auto Native = std::make_error_code(std::errc::connection_reset);
+    RunCoroutine(IoContext, RunSendNativePartialFailure(IoContext, Native));
+}
 
 TEST(TrojanDgramErr, SendOverreportedWriteReportsNoWireBytes)
-    {
-        Net::io_context IoContext;
-        RunCoroutine(IoContext, RunSendOverreportedWrite(IoContext));
-    }
+{
+    Net::io_context IoContext;
+    RunCoroutine(IoContext, RunSendOverreportedWrite(IoContext));
+}
 
 TEST(TrojanDgramErr, ReceiveHeadEof)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     auto RawTransport = MakeMock(IoContext.get_executor());
-                     auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
-                     Trojan::Address Source;
-                     std::vector<std::uint8_t> Output;
-                     const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
-                     EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::Eof);
-                 });
-    }
+    RunCoroutine(IoContext,
+             [&]() -> Net::awaitable<void>
+             {
+                 auto RawTransport = MakeMock(IoContext.get_executor());
+                 auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
+                 Trojan::Address Source;
+                 std::vector<std::uint8_t> Output;
+                 const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
+                 EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::Eof);
+             });
+}
 
 TEST(TrojanDgramErr, ReceiveBadAtyp)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     auto RawTransport = MakeMock(IoContext.get_executor());
-                     RawTransport->ToRead = {0x99};
-                     auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
-                     Trojan::Address Source;
-                     std::vector<std::uint8_t> Output;
-                     const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
-                     EXPECT_EQ(DatagramStatus(ErrorCode), FaultStatus(Error::BadMessage));
-                 });
-    }
+    RunCoroutine(IoContext,
+             [&]() -> Net::awaitable<void>
+             {
+                 auto RawTransport = MakeMock(IoContext.get_executor());
+                 RawTransport->ToRead = {0x99};
+                 auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
+                 Trojan::Address Source;
+                 std::vector<std::uint8_t> Output;
+                 const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
+                 EXPECT_EQ(DatagramStatus(ErrorCode), FaultStatus(Error::BadMessage));
+             });
+}
 
 TEST(TrojanDgramErr, ReceiveDomainTruncated)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     auto RawTransport = MakeMock(IoContext.get_executor());
-                     RawTransport->ToRead = {0x03, 0x05, 'a', 'b'};
-                     auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
-                     Trojan::Address Source;
-                     std::vector<std::uint8_t> Output;
-                     const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
-                     EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::BadMessage);
-                 });
-    }
+    RunCoroutine(IoContext,
+             [&]() -> Net::awaitable<void>
+             {
+                 auto RawTransport = MakeMock(IoContext.get_executor());
+                 RawTransport->ToRead = {0x03, 0x05, 'a', 'b'};
+                 auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
+                 Trojan::Address Source;
+                 std::vector<std::uint8_t> Output;
+                 const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
+                 EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::BadMessage);
+             });
+}
 
 TEST(TrojanDgramErr, ReceivePortEof)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     auto RawTransport = MakeMock(IoContext.get_executor());
-                     RawTransport->ToRead = {0x01, 1, 2, 3, 4};
-                     auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
-                     Trojan::Address Source;
-                     std::vector<std::uint8_t> Output;
-                     const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
-                     EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::BadMessage);
-                 });
-    }
+    RunCoroutine(IoContext,
+             [&]() -> Net::awaitable<void>
+             {
+                 auto RawTransport = MakeMock(IoContext.get_executor());
+                 RawTransport->ToRead = {0x01, 1, 2, 3, 4};
+                 auto Datagram = std::make_shared<Trojan::Dgram<>>(RawTransport);
+                 Trojan::Address Source;
+                 std::vector<std::uint8_t> Output;
+                 const auto ErrorCode = co_await Datagram->AsyncReceiveFrom(Source, Output);
+                 EXPECT_EQ(DatagramStatus(ErrorCode), Prism::Fault::Code::BadMessage);
+             });
+}
 
 TEST(TrojanDgramErr, ReceiveLenHeadEof)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext, RunReceiveLenHeadEof(IoContext));
-    }
+    RunCoroutine(IoContext, RunReceiveLenHeadEof(IoContext));
+}
 
 TEST(TrojanDgramErr, ReceiveBadCrlf)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext, RunReceiveBadCrlf(IoContext));
-    }
+    RunCoroutine(IoContext, RunReceiveBadCrlf(IoContext));
+}
 
 TEST(TrojanDgramErr, ReceivePayloadTruncated)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext, RunReceivePayloadTruncated(IoContext));
-    }
+    RunCoroutine(IoContext, RunReceivePayloadTruncated(IoContext));
+}
 
 TEST(TrojanDgramErr, ReceivePayloadIoError)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext, RunReceivePayloadIoError(IoContext));
-    }
+    RunCoroutine(IoContext, RunReceivePayloadIoError(IoContext));
+}
 
 TEST(TrojanDgramErr, ClosedStateOperations)
-    {
-        Net::io_context IoContext;
+{
+    Net::io_context IoContext;
 
-        RunCoroutine(IoContext, RunClosedState(MakeMock(IoContext.get_executor())));
-    }
+    RunCoroutine(IoContext, RunClosedState(MakeMock(IoContext.get_executor())));
+}

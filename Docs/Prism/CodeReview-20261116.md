@@ -1,5 +1,7 @@
 # Prism 改动代码审查报告（2026-11-16）
 
+<!-- pathcheck:historical=2026-11-16 的静态审查快照，坐标为当时工作树 -->
+
 ## 审查范围与方法
 
 - **分支**：`codex/prism-header-boundaries`；基线提交 `df06b61c`（`chore: checkpoint before performance refactor`）。
@@ -89,10 +91,10 @@
 | # | 位置 | 疑点 | 说明 |
 |---|---|---|---|
 | Q1 | `Src/Prism/Transport/RelayLane.cpp:2138-2143` | 把"无失败但 ReadTotal≠Total"判为 `IoError` | 逐路径核对未发现误报路径；建议短写/半关闭/池耗尽注入测试佐证 |
-| Q2 | `RelayLane.cpp:473/760/1944`、`ConnectionLifetime.cpp:100-101/198/206-207` | 用构造时快照的 `std::thread::get_id()` 判定 worker | Asio strand 串行但不绑定 OS 线程；仅出现在 post/dispatch 均抛异常的近似死代码分支。建议改用 `strand.running_in_this_thread()` |
+| Q2 | `RelayLane.cpp:473/760/1944`、`Lifetime.cpp:100-101/198/206-207` | 用构造时快照的 `std::thread::get_id()` 判定 worker | Asio strand 串行但不绑定 OS 线程；仅出现在 post/dispatch 均抛异常的近似死代码分支。建议改用 `strand.running_in_this_thread()` |
 | Q3 | `RelayLane.cpp:476-479,542-582,1809-1850`、`TcpStream.cpp:34-128,250-258`、`Detail/TlsInput.hpp:59-60,109-255` | 生产数据面 TU 内嵌数百行环境变量门控的文件 I/O 诊断代码 | 默认关闭时每次 I/O 仅一次空指针判断，非热路径阻塞；建议交付前确认是否应以编译开关剔除 |
 | Q4 | `Foundation/Executor/ExecutorReclaimer.hpp:41`、`.cpp:48-57,69-81` | 跨线程解引用外部 `io_context*` 裸指针 | 改动前已存在，本次仅扩展静态重载；依赖"调用方先保活 io_context"的头注释约定，建议审计停机顺序 |
-| Q5 | `Test/Prism/Transport/Decorators/CloseReceiptTest.cpp:299,315-319,611` 等 | `poll()`/`poll_one()` 忙驱 | 该文件为未跟踪新增，poll 系本次引入；用 co_spawn + run() 驱动主生命周期、poll 做阶段控制，但语义脆弱。建议改为 co_spawn 等待 + run() 驱动 |
+| Q5 | `Test/Prism/Transport/Decorators/CloseTest.cpp:299,315-319,611` 等 | `poll()`/`poll_one()` 忙驱 | 该文件为未跟踪新增，poll 系本次引入；用 co_spawn + run() 驱动主生命周期、poll 做阶段控制，但语义脆弱。建议改为 co_spawn 等待 + run() 驱动 |
 | Q6 | `Test/CMakeLists.txt` / `Test/Prism/Transport/CMakeLists.txt:64,94,135,197` | reachability 报 `${_prism_test_main}` unresolved | 变量在父作用域定义并经 `add_subdirectory` 继承，脚本未解析父作用域，属**误报**；建议脚本支持跨作用域变量 |
 | Q7 | `Scripts/CheckSkills.ps1:191-197` | frontmatter"逐字一致"只比较 `name`/`description` 两个字段值 | 当前 12 对逐字节比对全部一致，无违规；但字段顺序/额外字段不在校验内，建议整段字节比较 |
 | Q8 | `Scripts/CheckSkills.ps1:66-67,204-207` | 适配层"不复制正文"仅用 ≤20 行启发式 | 当前 12 个适配层均约 14 行纯指路，合规；建议改白名单句式校验 |
@@ -103,7 +105,7 @@
 
 ## 五、正面结论（已核实，非缺陷）
 
-1. **核心生产代码**：深读 `RelayLane.cpp`（2196 行）、`ConnectionLifetime`、`BufferPool`、`TlsEngine/TlsInput`、`AeadByteStream`、`Net/Relay.cpp` 等，未见确定性 crash/数据错误/安全问题；跨 `co_await` 引用处理严谨，异常映射完整。
+1. **核心生产代码**：深读 `RelayLane.cpp`（2196 行）、`ConnLife`、`BufferPool`、`TlsEngine/TlsInput`、`AeadByteStream`、`Net/Relay.cpp` 等，未见确定性 crash/数据错误/安全问题；跨 `co_await` 引用处理严谨，异常映射完整。
 2. **异步测试**：范围内无 `run_for`/`run_until` 掩盖竞态；sleep 仅见 interop echoserver 常驻与 HOL 性能测量两处，非同步手段。删除的断言为合法跨文件重组（CarrierCloseReceipt.*、SharedDependenciesOutliveCallerScope），目标文件均已注册且断言完整。无恒真断言、无被注释断言。
 3. **技能两层迁移**：12 个权威技能与 12 个适配层一一对应、frontmatter 逐字节一致、适配层仅指路；退役技能名无残留引用。
 4. **只读门禁脚本实跑结果**：

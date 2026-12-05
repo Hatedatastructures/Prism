@@ -7,12 +7,12 @@
 
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Xhttp/Detail/ClientTls.hpp>
-#include <Prism/Protocols/Xhttp/Detail/Split/ClientState.hpp>
+#include <Prism/Protocols/Xhttp/Detail/Split/SplitCli.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Split/Path.hpp>
-#include <Prism/Protocols/Xhttp/Detail/Split/Transport.hpp>
-#include <Prism/Protocols/Xhttp/Detail/Wire.hpp>
-#include <Prism/Protocols/Xhttp/Detail/AcceptedTransport.hpp>
-#include <Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp>
+#include <Prism/Protocols/Xhttp/Detail/Split/SplitIo.hpp>
+#include <Prism/Protocols/Xhttp/Detail/WireWriter.hpp>
+#include <Prism/Protocols/Xhttp/Detail/AcceptLink.hpp>
+#include <Prism/Protocols/Xhttp/Detail/RetireCtrl.hpp>
 #include <Prism/Transport/Encrypted.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -38,141 +38,249 @@
 namespace Prism::Xhttp::Detail
 {
 
-    [[nodiscard]] auto FlushSplitClient(
-        const std::shared_ptr<SplitClientState> &State)
+    /**
+     * @brief 收集并写出客户端 HTTP/2 待发送帧。
+     * @param State 借用的非空客户端状态，须有效至协程结束。
+     * @return 等待写入结束；无待发数据或写入成功时成功，否则返回写入错误。
+     */
+    [[nodiscard]] auto FlushSplitClient(const std::shared_ptr<SplitCli>& State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
+    /** @brief 通过弱引用的加密传输写出 Split 客户端帧。 */
     struct SplitClientWireWriter final
     {
+        /** @brief 不延长加密传输生命周期的弱引用。 */
         std::weak_ptr<Prism::Transport::Encrypted> Encrypted;
 
+        /**
+         * @brief 写出一段客户端帧字节。
+         * @param Data 借用的字节，须保持有效且不变至协程结束。
+         * @return 等待完整写出；传输不存在、写入失败或短写时返回错误。
+         */
         [[nodiscard]] auto operator()(std::span<const std::byte> Data) const
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             return Run(Encrypted, Data);
         }
 
-        [[nodiscard]] static auto Run(
-            std::weak_ptr<Prism::Transport::Encrypted> Encrypted,
-            std::span<const std::byte> Data)
+        /**
+         * @brief 锁定加密传输并写出一段帧字节。
+         * @param Encrypted 加密传输的弱引用。
+         * @param Data 借用的字节，须保持有效且不变至协程结束。
+         * @return 等待完整写出；传输不存在、写入失败或短写时返回错误。
+         */
+        [[nodiscard]] static auto Run(std::weak_ptr<Prism::Transport::Encrypted> Encrypted,
+                                      std::span<const std::byte> Data)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
     };
 
+    /** @brief 通过弱引用的客户端状态提交上传数据。 */
     struct SplitClientUploadWriter final
     {
-        std::weak_ptr<SplitClientState> State;
+        /** @brief 不延长客户端状态生命周期的弱引用。 */
+        std::weak_ptr<SplitCli> State;
 
+        /**
+         * @brief 提交客户端上传字节。
+         * @param Data 借用的字节，须保持有效且不变至协程结束。
+         * @return 等待提交及写出结束；成功无值，失败返回错误。
+         */
         [[nodiscard]] auto operator()(std::span<const std::byte> Data) const
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             return Run(State, Data);
         }
 
-        [[nodiscard]] static auto Run(
-            std::weak_ptr<SplitClientState> State,
-            std::span<const std::byte> Data)
+        /**
+         * @brief 锁定客户端状态并按当前模式发送上传字节。
+         * @param State 客户端状态的弱引用。
+         * @param Data 借用的字节，须保持有效且不变至协程结束。
+         * @return 等待提交及写出结束；成功无值，失败返回错误。
+         */
+        [[nodiscard]] static auto Run(std::weak_ptr<SplitCli> State, std::span<const std::byte> Data)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
     };
 
-    auto CloseSplitClientOwner(
-        const std::weak_ptr<SplitClientState> &WeakState) noexcept -> Prism::Fault::Failure;
+    /**
+     * @brief 请求取消并关闭客户端底层资源。
+     * @param WeakState 客户端状态的弱引用。
+     * @return 返回已记录的首个关闭失败；状态已销毁或无失败时返回成功。
+     */
+    auto CloseSplitClientOwner(const std::weak_ptr<SplitCli>& WeakState) noexcept
+        -> Prism::Fault::Failure;
 
+    /** @brief 通过弱引用请求关闭 Split 客户端状态。 */
     struct SplitClientCloseHandler final
     {
-        std::weak_ptr<SplitClientState> State;
+        /** @brief 不延长客户端状态生命周期的弱引用。 */
+        std::weak_ptr<SplitCli> State;
 
-        auto operator()() const -> Prism::Fault::Failure
+        /**
+         * @brief 请求关闭客户端底层资源。
+         * @return 返回关闭请求记录的失败，或成功值。
+         */
+        auto operator()() const
+            -> Prism::Fault::Failure
         {
             return CloseSplitClientOwner(State);
         }
     };
 
-    auto CloseSplitClientOwner(
-        const std::weak_ptr<SplitClientState> &WeakState) noexcept -> Prism::Fault::Failure;
-
+    /** @brief 检查 Split 客户端下载流的响应头并通知接入结果。 */
     struct SplitClientHeadersObserver final
     {
-        std::weak_ptr<SplitClientState> State;
+        /** @brief 不延长客户端状态生命周期的弱引用。 */
+        std::weak_ptr<SplitCli> State;
 
-        auto operator()(
-            const std::int32_t StreamId, const h2::HeaderList &Headers, const bool) const -> void;
+        /**
+         * @brief 检查下载流响应状态并尝试通知等待方。
+         * @param StreamId 响应头所属的 HTTP/2 流标识。
+         * @param Headers 同步借用的响应头字段。
+         * @param 3 未使用的流结束标志。
+         */
+        auto operator()(const std::int32_t StreamId, const h2::HeaderList& Headers, const bool) const
+            -> void;
     };
 
     /** @brief 同步处理真实 download stream 的 FIN/RST，不强持 client owner。 */
     struct SplitClientStreamCloseObserver final
     {
-        std::weak_ptr<SplitClientState> State;
-        auto operator()(const h2::StreamReceiveClosure &Closure) const -> void;
+        /** @brief 不延长客户端状态生命周期的弱引用。 */
+        std::weak_ptr<SplitCli> State;
+
+        /**
+         * @brief 将下载流 FIN 或错误通知传输。
+         * @param Closure 同步借用的流关闭信息。
+         */
+        auto operator()(const h2::StreamReceiveClosure& Closure) const
+            -> void;
     };
 
+    /** @brief 向 Split 客户端下载传输交付收到的数据。 */
     struct SplitClientDataObserver final
     {
-        std::weak_ptr<SplitClientState> State;
+        /** @brief 不延长客户端状态生命周期的弱引用。 */
+        std::weak_ptr<SplitCli> State;
 
-        auto operator()(
-            const std::int32_t StreamId, const std::span<const std::byte> Data) const -> void;
+        /**
+         * @brief 向下载传输交付对应流的数据。
+         * @param StreamId 数据所属的 HTTP/2 流标识。
+         * @param Data 同步借用的帧数据。
+         */
+        auto operator()(const std::int32_t StreamId, const std::span<const std::byte> Data) const
+            -> void;
     };
 
+    /** @brief 保存 Split 客户端连接输入；TLS 上下文须在连接结束前有效。 */
     struct SplitClientConnectRequest final
     {
-        SharedTransmission Raw;
-        Net::ssl::context &SslContext;
+        /** @brief 按值持有的原始底层传输。 */
+        SharedIoCarrier Raw;
+        /** @brief 借用的 TLS 上下文，须有效至连接结束。 */
+        Net::ssl::context& SslContext;
+        /** @brief 客户端使用的 XHTTP 配置。 */
         Config Cfg;
+        /** @brief TLS 与 HTTP/2 请求使用的主机名。 */
         std::string Host;
-        std::shared_ptr<Prism::Memory::BytePool> Bytes;
     };
 
     /** @brief XHTTP Split 客户端状态构造的完整 owning 输入。 */
     struct SplitClientStateRequest final
     {
+        /** @brief 按值移交的加密流。 */
         Prism::Transport::Encrypted::SharedStream Stream;
+        /** @brief 按值移交的 XHTTP 配置。 */
         Config Configuration;
+        /** @brief 请求使用的服务端 authority。 */
         std::string Host;
-        std::shared_ptr<Prism::Memory::BytePool> Bytes;
     };
 
-    [[nodiscard]] auto FlushSplitClient(
-        const std::shared_ptr<SplitClientState> &State)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+    /**
+     * @brief 请求关闭客户端传输或其底层 owner。
+     * @param State 同步借用的非空客户端状态。
+     */
+    auto CloseSplitClient(const std::shared_ptr<SplitCli>& State)
+        -> void;
 
-    auto CloseSplitClient(const std::shared_ptr<SplitClientState> &State) -> void;
-
+    /**
+     * @brief 创建客户端会话、传输和回调状态。
+     * @param Request 按值移交的加密流、配置和主机名。
+     * @return 新建客户端状态的共享句柄。
+     */
     [[nodiscard]] auto MakeSplitClientState(SplitClientStateRequest Request)
-        -> std::shared_ptr<SplitClientState>;
+        -> std::shared_ptr<SplitCli>;
 
-    /** @brief State 持有 Session/传输；在 Session executor 同步调用且不可取消，外层 owner 排空 I/O 并最终关闭传输。 */
-    [[nodiscard]] auto OpenSplitClientStreams(
-        const std::shared_ptr<SplitClientState> &State)
+    /**
+     * @brief 创建客户端上传及下载 HTTP/2 流。
+     * @param State 同步借用的非空客户端状态。
+     * @return 所需流均已创建时成功；创建失败时返回错误。
+     * @note 在会话执行域调用；外层 owner 负责排空和关闭。
+     */
+    [[nodiscard]] auto OpenSplitClientStreams(const std::shared_ptr<SplitCli>& State)
         -> std::expected<void, Prism::Fault::Failure>;
 
-    [[nodiscard]] auto RunSplitClientDriver(
-        std::shared_ptr<SplitClientState> State) -> Net::awaitable<void>;
+    /**
+     * @brief 驱动客户端读取、处理和写出 HTTP/2 帧。
+     * @param State 按值持有的非空客户端状态。
+     * @return 等待驱动循环退出；结果通过状态和通道交付。
+     */
+    [[nodiscard]] auto RunSplitClientDriver(std::shared_ptr<SplitCli> State)
+        -> Net::awaitable<void>;
 
-    auto CompleteSplitClientDriver(
-        const std::shared_ptr<SplitClientState> &State,
-        std::exception_ptr Exception) -> void;
+    /**
+     * @brief 处理驱动异常并尝试通知驱动完成。
+     * @param State 同步借用的非空客户端状态。
+     * @param Exception 驱动协程异常，可为空。
+     */
+    auto CompleteSplitClientDriver(const std::shared_ptr<SplitCli>& State,
+                                   std::exception_ptr Exception)
+        -> void;
 
-    auto StartSplitClientDriver(const std::shared_ptr<SplitClientState> &State) -> void;
+    /**
+     * @brief 在加密传输执行器上启动客户端驱动。
+     * @param State 同步借用的非空客户端状态；协程和回调另行持有。
+     */
+    auto StartSplitClientDriver(const std::shared_ptr<SplitCli>& State)
+        -> void;
 
-    [[nodiscard]] auto RetireSplitClientState(
-        FactoryRetirement<SplitClientState> &Retirement,
-        Prism::Fault::Failure Cause) -> Net::awaitable<Prism::Fault::Failure>;
+    /**
+     * @brief 尝试退休客户端状态并保留失败原因。
+     * @param Retirement 退休控制器，须有效至协程结束。
+     * @param Cause 原始失败原因。
+     * @return 等待退休尝试结束后返回控制器交付的失败值。
+     */
+    [[nodiscard]] auto RetireSplitClientState(RetireCtrl<SplitCli>& Retirement,
+                                              Prism::Fault::Failure Cause)
+        -> Net::awaitable<Prism::Fault::Failure>;
 
-    [[nodiscard]] auto WaitSplitClientResponse(
-        const std::shared_ptr<SplitClientState> &State,
-        FactoryRetirement<SplitClientState> &Retirement) -> Net::awaitable<FactoryResult>;
-
-    [[nodiscard]] auto ConnectSplitCore(
-        SplitClientConnectRequest Request,
-        Prism::Contract::InboundAdmission &Admission,
-        FactoryRetirement<SplitClientState> &Retirement) -> Net::awaitable<FactoryResult>;
-
-    [[nodiscard]] auto ConnectSplit(SplitClientConnectRequest Request)
+    /**
+     * @brief 等待下载流响应并交付客户端传输。
+     * @param State 借用的非空客户端状态，须有效至协程结束。
+     * @param Retirement 退休控制器，须有效至协程结束。
+     * @return 等待响应；接受时返回传输，超时、拒绝或读取失败时尝试退休并返回错误。
+     */
+    [[nodiscard]] auto WaitSplitClientResponse(const std::shared_ptr<SplitCli>& State,
+                                               RetireCtrl<SplitCli>& Retirement)
         -> Net::awaitable<FactoryResult>;
 
-    [[nodiscard]] auto ConnectSplitCore(
-        SplitClientConnectRequest Request,
-        Prism::Contract::InboundAdmission &Admission,
-        FactoryRetirement<SplitClientState> &Retirement) -> Net::awaitable<FactoryResult>;
+    /**
+     * @brief 建立 TLS、创建客户端状态并等待下载响应。
+     * @param Request 按值接收的连接输入；其中 TLS 上下文须保持有效。
+     * @param Admission 入站资源交接 owner，须有效至协程结束。
+     * @param Retirement 客户端退休控制器，须有效至协程结束。
+     * @return 等待连接结束；成功返回传输，失败返回错误并处理已接管资源。
+     */
+    [[nodiscard]] auto ConnectSplitCore(SplitClientConnectRequest Request,
+                                        Prism::Contract::InboundAdm& Admission,
+                                        RetireCtrl<SplitCli>& Retirement)
+        -> Net::awaitable<FactoryResult>;
+
+    /**
+     * @brief 准备入站资源并建立 Split 客户端传输。
+     * @param Request 按值接收的连接输入；其中 TLS 上下文须保持有效。
+     * @return 等待连接结束；成功返回传输，失败返回错误。
+     */
+    [[nodiscard]] auto ConnectSplit(SplitClientConnectRequest Request)
+        -> Net::awaitable<FactoryResult>;
 
 } // namespace Prism::Xhttp::Detail

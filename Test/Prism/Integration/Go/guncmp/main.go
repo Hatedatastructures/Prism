@@ -1,7 +1,9 @@
 // Package main 是 gRPC (gun) 帧编解码的 Go 参考实现（对齐 mihomo transport/gun 与
 // Prism Gun codec，gun-lite 兼容）：
-//   写：[0x00 压缩标志][u32 BE 长度][0x0A protobuf field1][uvarint][payload]
-//   长度 = 1 + varintLen + payloadLen；uvarint 为 protobuf LEB128。
+//
+//	写：[0x00 压缩标志][u32 BE 长度][0x0A protobuf field1][uvarint][payload]
+//	长度 = 1 + varintLen + payloadLen；uvarint 为 protobuf LEB128。
+//
 // 用固定测试向量输出参考字节，供 C++ Gun 测试比对。
 package main
 
@@ -64,6 +66,7 @@ func parseFrameHeader(in []byte) (int, int, bool) {
 	return int(plen), headerFixedLen + vlen, true
 }
 
+// main 构造并校验固定 Gun 帧向量。
 func main() {
 	payload := []byte("hello gun grpc payload 0123456789abcdef")
 	frame := encodeFrame(payload)

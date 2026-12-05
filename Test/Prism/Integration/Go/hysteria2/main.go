@@ -25,33 +25,48 @@ import (
 	"github.com/metacubex/tls"
 )
 
+// tcpEcho 拥有 TCP 监听、活动连接和回显任务。
 type tcpEcho struct {
-	listener  net.Listener
-	done      chan struct{}
+	// listener 接收测试连接。
+	listener net.Listener
+	// done 在接纳循环退出时关闭。
+	done chan struct{}
+	// closeOnce 保证关闭流程只执行一次。
 	closeOnce sync.Once
-	mu        sync.Mutex
-	closed    bool
-	conns     map[net.Conn]struct{}
-	workers   sync.WaitGroup
-	bytes     atomic.Uint64
-	digest    hash.Hash
+	// mu 保护关闭状态、连接集合和摘要。
+	mu sync.Mutex
+	// closed 表示不再登记新连接。
+	closed bool
+	// conns 保存已登记但尚未退出的连接。
+	conns map[net.Conn]struct{}
+	// workers 等待连接处理任务退出。
+	workers sync.WaitGroup
+	// bytes 累计接收的字节数。
+	bytes atomic.Uint64
+	// digest 按持锁更新顺序累计输入摘要。
+	digest hash.Hash
+	// finishAfter 指定回显多少字节后关闭目标写方向；零表示不主动关闭。
+	finishAfter uint64
 }
 
-func startTCPEcho() (*tcpEcho, error) {
+// startTCPEcho 创建监听并启动接纳循环，按需在回显指定字节后半关闭。
+func startTCPEcho(finishAfter uint64) (*tcpEcho, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
 	echo := &tcpEcho{
-		listener: listener,
-		done:     make(chan struct{}),
-		conns:    make(map[net.Conn]struct{}),
-		digest:   sha256.New(),
+		listener:    listener,
+		done:        make(chan struct{}),
+		conns:       make(map[net.Conn]struct{}),
+		digest:      sha256.New(),
+		finishAfter: finishAfter,
 	}
 	go echo.accept()
 	return echo, nil
 }
 
+// accept 接纳连接并启动处理任务；监听结束后通知 done。
 func (echo *tcpEcho) accept() {
 	defer close(echo.done)
 	for {
@@ -72,6 +87,7 @@ func (echo *tcpEcho) accept() {
 	}
 }
 
+// handle 逐块累计摘要并回写收到的数据，退出时关闭连接。
 func (echo *tcpEcho) handle(conn net.Conn) {
 	defer echo.workers.Done()
 	defer func() {
@@ -81,6 +97,8 @@ func (echo *tcpEcho) handle(conn net.Conn) {
 		echo.mu.Unlock()
 	}()
 	buffer := make([]byte, 4096)
+	var echoed uint64
+	writeClosed := false
 	for {
 		count, readErr := conn.Read(buffer)
 		if count > 0 {
@@ -90,6 +108,14 @@ func (echo *tcpEcho) handle(conn net.Conn) {
 			echo.mu.Unlock()
 			if err := writeFull(conn, buffer[:count]); err != nil {
 				return
+			}
+			echoed += uint64(count)
+			if !writeClosed && echo.finishAfter > 0 && echoed >= echo.finishAfter {
+				tcp, ok := conn.(*net.TCPConn)
+				if !ok || tcp.CloseWrite() != nil {
+					return
+				}
+				writeClosed = true
 			}
 		}
 		if readErr != nil {
@@ -101,6 +127,7 @@ func (echo *tcpEcho) handle(conn net.Conn) {
 	}
 }
 
+// close 关闭监听和活动连接，等待接纳循环及处理任务退出。
 func (echo *tcpEcho) close() {
 	echo.closeOnce.Do(func() {
 		echo.mu.Lock()
@@ -119,26 +146,37 @@ func (echo *tcpEcho) close() {
 	})
 }
 
+// port 返回监听器实际使用的 TCP 端口。
 func (echo *tcpEcho) port() uint16 {
 	return uint16(echo.listener.Addr().(*net.TCPAddr).Port)
 }
 
+// summary 返回已接收字节数及当前摘要。
 func (echo *tcpEcho) summary() (uint64, string) {
 	echo.mu.Lock()
 	defer echo.mu.Unlock()
 	return echo.bytes.Load(), fmt.Sprintf("%x", echo.digest.Sum(nil))
 }
 
+// udpEcho 拥有 UDP 监听和数据报回显任务。
 type udpEcho struct {
-	conn      *net.UDPConn
-	done      chan struct{}
+	// conn 接收并回写数据报。
+	conn *net.UDPConn
+	// done 在回显任务退出时关闭。
+	done chan struct{}
+	// closeOnce 保证关闭流程只执行一次。
 	closeOnce sync.Once
-	mu        sync.Mutex
-	packets   atomic.Uint64
-	bytes     atomic.Uint64
-	digest    hash.Hash
+	// mu 保护计数和摘要的一致快照。
+	mu sync.Mutex
+	// packets 累计接收的数据报数量。
+	packets atomic.Uint64
+	// bytes 累计接收的数据报字节数。
+	bytes atomic.Uint64
+	// digest 按接收顺序累计输入摘要。
+	digest hash.Hash
 }
 
+// startUDPEcho 创建 UDP 监听并启动回显任务。
 func startUDPEcho() (*udpEcho, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -149,6 +187,7 @@ func startUDPEcho() (*udpEcho, error) {
 	return echo, nil
 }
 
+// serve 用固定缓冲读取数据报，并将读到的字节发回来源。
 func (echo *udpEcho) serve() {
 	defer close(echo.done)
 	buffer := make([]byte, 64*1024)
@@ -169,6 +208,7 @@ func (echo *udpEcho) serve() {
 	}
 }
 
+// close 关闭 UDP 连接并等待回显任务退出。
 func (echo *udpEcho) close() {
 	echo.closeOnce.Do(func() {
 		_ = echo.conn.Close()
@@ -176,16 +216,19 @@ func (echo *udpEcho) close() {
 	})
 }
 
+// port 返回监听器实际使用的 UDP 端口。
 func (echo *udpEcho) port() uint16 {
 	return uint16(echo.conn.LocalAddr().(*net.UDPAddr).Port)
 }
 
+// summary 返回接收的数据报数、字节数和当前摘要。
 func (echo *udpEcho) summary() (uint64, uint64, string) {
 	echo.mu.Lock()
 	defer echo.mu.Unlock()
 	return echo.packets.Load(), echo.bytes.Load(), fmt.Sprintf("%x", echo.digest.Sum(nil))
 }
 
+// writeFull 反复写入剩余载荷；无进展时返回短写错误。
 func writeFull(writer io.Writer, payload []byte) error {
 	for len(payload) > 0 {
 		written, err := writer.Write(payload)
@@ -200,6 +243,8 @@ func writeFull(writer io.Writer, payload []byte) error {
 	return nil
 }
 
+// readUntilEOF 读取至 EOF 或其他错误；出错时保留已读数据。
+// EOF 时第二个返回值为 true，其他错误时为 false。
 func readUntilEOF(conn net.Conn) ([]byte, bool, error) {
 	data := make([]byte, 0, 256)
 	buffer := make([]byte, 4096)
@@ -217,15 +262,19 @@ func readUntilEOF(conn net.Conn) ([]byte, bool, error) {
 	}
 }
 
+// payloadHash 返回输入载荷的 SHA-256 摘要字符串。
 func payloadHash(payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return fmt.Sprintf("%x", sum[:])
 }
 
+// newClient 使用默认服务端名称创建互操作客户端。
 func newClient(server, password string) (*hysteria2.Client, error) {
 	return newClientWithServerName(server, password, "hysteria")
 }
 
+// newClientWithServerName 使用指定名称创建客户端，跳过证书验证。
+// QUIC 拨号失败时关闭本次创建的 UDP 套接字。
 func newClientWithServerName(server, password, serverName string) (*hysteria2.Client, error) {
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: true,
@@ -270,8 +319,10 @@ func newClientWithServerName(server, password, serverName string) (*hysteria2.Cl
 	})
 }
 
+// runTCP 验证 TCP 回显、目标端统计及目标写半关闭后的 EOF。
 func runTCP(server, password string) error {
-	echo, err := startTCPEcho()
+	payload := []byte("hello hysteria2 from go")
+	echo, err := startTCPEcho(uint64(len(payload)))
 	if err != nil {
 		return fmt.Errorf("start TCP echo: %w", err)
 	}
@@ -292,7 +343,6 @@ func runTCP(server, password string) error {
 			_ = conn.Close()
 		}
 	}()
-	payload := []byte("hello hysteria2 from go")
 	if err := writeFull(conn, payload[:len(payload)/2]); err != nil {
 		return fmt.Errorf("write first TCP payload segment: %w", err)
 	}
@@ -315,15 +365,12 @@ func runTCP(server, password string) error {
 	if string(got) != string(payload) {
 		return fmt.Errorf("TCP echo mismatch bytes=%d", len(got))
 	}
-	peerEOF := false
-	if hasHalfClose {
-		probe := []byte{0}
-		count, readErr := conn.Read(probe)
-		if count != 0 || !errors.Is(readErr, io.EOF) {
-			return fmt.Errorf("peer EOF not observed: bytes=%d error=%v", count, readErr)
-		}
-		peerEOF = true
+	probe := []byte{0}
+	count, readErr := conn.Read(probe)
+	if count != 0 || !errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("peer EOF not observed: bytes=%d error=%v", count, readErr)
 	}
+	peerEOF := true
 	targetBytes, targetHash := echo.summary()
 	if targetBytes != uint64(len(payload)) || targetHash != payloadHash(payload) {
 		return fmt.Errorf("TCP target observed bytes=%d hash=%s", targetBytes, targetHash)
@@ -339,6 +386,7 @@ func runTCP(server, password string) error {
 	return nil
 }
 
+// runUDP 验证单个数据报的回显及目标端统计。
 func runUDP(server, password string) error {
 	echo, err := startUDPEcho()
 	if err != nil {
@@ -395,8 +443,10 @@ func runUDP(server, password string) error {
 	return nil
 }
 
+// runBadAuthentication 以调用方凭据尝试拨号，要求失败且目标未收到数据。
+// 调用方须提供预期无效的凭据。
 func runBadAuthentication(server, password string) error {
-	echo, err := startTCPEcho()
+	echo, err := startTCPEcho(0)
 	if err != nil {
 		return fmt.Errorf("start bad-auth TCP echo: %w", err)
 	}
@@ -424,22 +474,14 @@ func runBadAuthentication(server, password string) error {
 	return nil
 }
 
+// main 解析参数并运行选定的 Hysteria2 互操作场景。
 func main() {
 	server := flag.String("server", "127.0.0.1:8081", "Hysteria2 server address")
 	password := flag.String("password", "hysteria2_password", "Hysteria2 password")
-	mode := flag.String("mode", "", "tcp, udp, or bad-auth")
-	legacyUDP := flag.Bool("udp", false, "legacy alias for authenticated UDP echo")
+	mode := flag.String("mode", "tcp", "tcp, udp, bad-auth, or reload")
 	flag.Parse()
-	selectedMode := *mode
-	if selectedMode == "" {
-		if *legacyUDP {
-			selectedMode = "udp"
-		} else {
-			selectedMode = "tcp"
-		}
-	}
 	var err error
-	switch selectedMode {
+	switch *mode {
 	case "tcp":
 		err = runTCP(*server, *password)
 	case "udp":
@@ -449,7 +491,7 @@ func main() {
 	case "reload":
 		err = runReload(*server, os.Getenv("PRISM_QUIC_RELOAD_PASSWORD"))
 	default:
-		err = fmt.Errorf("unknown Hysteria2 mode %q", selectedMode)
+		err = fmt.Errorf("unknown Hysteria2 mode %q", *mode)
 	}
 	if err != nil {
 		fmt.Printf("FAIL: %v\n", err)

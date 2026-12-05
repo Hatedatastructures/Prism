@@ -14,37 +14,77 @@
 namespace Prism::Text
 {
 
-    /** @brief 判断 ASCII 字段名字节；不依赖 locale。 */
-    [[nodiscard]] auto IsFieldNameCharacter(char Value) noexcept -> bool;
+    /**
+     * @brief 判断 ASCII 字段名字节，不依赖 locale。
+     * @param Value 待检查的字符。
+     * @return 为 ASCII 字母、数字、下划线或连字符时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto IsFieldNameCharacter(char Value) noexcept
+        -> bool;
 
-    /** @brief 逐字节比较 ASCII 字段名，不分配也不依赖全局 locale。 */
-    [[nodiscard]] auto EqualsInsensitive(std::string_view Left,
-        std::string_view Right) noexcept -> bool;
+    /**
+     * @brief 按 ASCII 大小写折叠逐字节比较文本。
+     * @param Left 调用期间借用的左侧文本。
+     * @param Right 调用期间借用的右侧文本。
+     * @return 折叠后长度和字节均相等时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto EqualsInsensitive(std::string_view Left, std::string_view Right) noexcept
+        -> bool;
 
-    /** @brief 无分配检查固定敏感字段集合。 */
-    [[nodiscard]] auto IsSensitiveField(std::string_view Name) noexcept -> bool;
+    /**
+     * @brief 检查字段名是否属于固定敏感字段集合。
+     * @param Name 调用期间借用的字段名，按 ASCII 忽略大小写比较。
+     * @return 命中集合返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto IsSensitiveField(std::string_view Name) noexcept
+        -> bool;
 
-    /** @brief 判断 Authorization 字段的 ASCII 大小写等价名称。 */
-    [[nodiscard]] auto IsAuthorizationField(std::string_view Name) noexcept -> bool;
+    /**
+     * @brief 检查字段名是否为 Authorization。
+     * @param Name 调用期间借用的字段名，按 ASCII 忽略大小写比较。
+     * @return 匹配时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto IsAuthorizationField(std::string_view Name) noexcept
+        -> bool;
 
-    /** @brief 检查完整 Bearer scheme 边界，避免前缀误判。 */
-    [[nodiscard]] auto IsBearerScheme(std::string_view Value) noexcept -> bool;
+    /**
+     * @brief 检查文本开头的 Bearer 方案及其边界。
+     * @param Value 调用期间借用的文本。
+     * @return 开头为不区分 ASCII 大小写的 Bearer，且后面为空或空白时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto IsBearerScheme(std::string_view Value) noexcept
+        -> bool;
 
-    [[nodiscard]] auto LooksLikeAssignment(std::string_view Input,
-        std::size_t Position) noexcept -> bool;
+    /**
+     * @brief 检查指定位置之后是否有字段赋值开头。
+     * @param Input 调用期间借用的文本。
+     * @param Position 检查的起始字节偏移。
+     * @return 跳过空白后为非空字段名及等号或冒号时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto LooksLikeAssignment(std::string_view Input, std::size_t Position) noexcept
+        -> bool;
 
     /** @brief 一个已识别 Authorization Bearer 字段的语法位置；只同步借用输入。 */
     struct AuthorizationValue final
     {
+        /** @brief 借用的完整输入文本。 */
         std::string_view Input;
+        /** @brief Bearer 方案在输入中的起始字节偏移。 */
         std::size_t Position;
+        /** @brief 字段名后的等号或冒号。 */
         char Separator;
     };
 
-    /** @brief 输出 Bearer 脱敏值并返回下一字段位置，保留冒号/等号语法的区别。 */
+    /**
+     * @brief 追加 Bearer 值的脱敏结果。
+     * @tparam OutputType 支持 Append 和 PushBack 的写入器类型。
+     * @param Value 输入及已识别的 Bearer 位置；Position 必须指向完整方案。
+     * @param Output 接收追加文本的写入器。
+     * @return 输入中下一个未消费字节的偏移。
+     */
     template <typename OutputType>
-    [[nodiscard]] inline auto AppendRedactedBearer(AuthorizationValue Value,
-                                                  OutputType &Output) -> std::size_t
+    [[nodiscard]] inline auto AppendRedactedBearer(AuthorizationValue Value, OutputType& Output)
+        -> std::size_t
     {
         const auto Input = Value.Input;
         const auto Separator = Value.Separator;
@@ -53,14 +93,12 @@ namespace Prism::Text
         {
             Output.Append(Input.substr(Probe, 6U));
             Probe += 6U;
-            while (Probe < Input.size() &&
-                   std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
+            while (Probe < Input.size() && std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
             {
                 Output.PushBack(Input[Probe++]);
             }
             Output.Append("<redacted>");
-            while (Probe < Input.size() &&
-                   !std::isspace(static_cast<unsigned char>(Input[Probe])) &&
+            while (Probe < Input.size() && !std::isspace(static_cast<unsigned char>(Input[Probe])) &&
                    Input[Probe] != ',' && Input[Probe] != '}' && Input[Probe] != ']')
             {
                 ++Probe;
@@ -71,8 +109,7 @@ namespace Prism::Text
             Output.Append("<redacted>");
             Probe += 6U;
             const auto NextField = Probe;
-            while (Probe < Input.size() &&
-                   std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
+            while (Probe < Input.size() && std::isspace(static_cast<unsigned char>(Input[Probe])) != 0)
             {
                 ++Probe;
             }
@@ -82,8 +119,7 @@ namespace Prism::Text
             }
             else
             {
-                while (Probe < Input.size() &&
-                       !std::isspace(static_cast<unsigned char>(Input[Probe])) &&
+                while (Probe < Input.size() && !std::isspace(static_cast<unsigned char>(Input[Probe])) &&
                        Input[Probe] != ',' && Input[Probe] != '}' && Input[Probe] != ']')
                 {
                     ++Probe;
@@ -95,11 +131,15 @@ namespace Prism::Text
 
     /**
      * @brief 脱敏常见 key=value、key:value 和 JSON 风格的敏感字段。
+     * @tparam OutputType 支持 Append 和 PushBack 的写入器类型。
+     * @param Input 调用期间借用的文本，须在写入期间保持有效且不变。
+     * @param Output 接收追加文本的写入器，不清空已有内容。
+     * @note 只处理固定字段名集合，不能识别任意格式的敏感信息。
      */
     template <typename OutputType>
-    inline auto AppendRedactedText(std::string_view Input, OutputType &Output) -> void
+    inline auto AppendRedactedText(std::string_view Input, OutputType& Output)
+        -> void
     {
-
         std::size_t Index = 0;
         while (Index < Input.size())
         {
@@ -188,15 +228,50 @@ namespace Prism::Text
     class BoundedText final
     {
     public:
-        explicit BoundedText(const std::span<char> Output) noexcept : Output_(Output) {}
-        auto PushBack(const char Value) noexcept -> void;
-        auto Append(const std::string_view Value) noexcept -> void;
-        auto operator+=(const std::string_view Value) noexcept -> BoundedText&;
-        [[nodiscard]] auto Size() const noexcept -> std::size_t { return Size_; }
-        [[nodiscard]] auto Truncated() const noexcept -> bool { return Truncated_; }
+        /**
+         * @brief 借用固定容量的输出缓冲。
+         * @param Output 写入目标；使用写入器期间须保持有效。
+         */
+        explicit BoundedText(const std::span<char> Output) noexcept : Output_(Output)
+        {
+        }
+
+        /** @brief 追加字符；容量已满时记录截断。 @param Value 待追加字符。 */
+        auto PushBack(const char Value) noexcept
+            -> void;
+
+        /** @brief 追加文本；容量已满时记录截断。 @param Value 调用期间借用的文本。 */
+        auto Append(const std::string_view Value) noexcept
+            -> void;
+
+        /**
+         * @brief 追加文本。
+         * @param Value 调用期间借用的文本。
+         * @return 当前写入器的引用。
+         */
+        auto operator+=(const std::string_view Value) noexcept
+            -> BoundedText&;
+
+        /** @brief 获取写入长度。 @return 已写入的字符数。 */
+        [[nodiscard]] auto Size() const noexcept
+            -> std::size_t
+        {
+            return Size_;
+        }
+
+        /** @brief 检查是否截断。 @return 发生截断时返回 true，否则返回 false。 */
+        [[nodiscard]] auto Truncated() const noexcept
+            -> bool
+        {
+            return Truncated_;
+        }
+
     private:
+        /** @brief 借用的输出缓冲。 */
         std::span<char> Output_;
+        /** @brief 已写入的字符数。 */
         std::size_t Size_{0U};
+        /** @brief 是否曾因容量不足截断。 */
         bool Truncated_{false};
     };
 
@@ -204,15 +279,32 @@ namespace Prism::Text
     class StringWriter final
     {
     public:
+        /**
+         * @brief 借用要追加的字符串。
+         * @param Output 写入目标；使用写入器期间须保持有效。
+         */
         explicit StringWriter(std::string& Output) noexcept;
-        auto Append(const std::string_view Value) -> void;
-        auto PushBack(const char Value) -> void;
+
+        /** @brief 追加文本。 @param Value 调用期间借用的文本。 */
+        auto Append(const std::string_view Value)
+            -> void;
+
+        /** @brief 追加字符。 @param Value 待追加字符。 */
+        auto PushBack(const char Value)
+            -> void;
 
     private:
+        /** @brief 借用的输出字符串。 */
         std::string& Output_;
     };
 
-    /** @brief 在线程消费或冷路径创建拥有型脱敏字符串。 */
-    [[nodiscard]] auto RedactSensitiveText(std::string_view Input) -> std::string;
+    /**
+     * @brief 创建拥有型脱敏字符串。
+     * @param Input 调用期间借用的文本。
+     * @return 固定敏感字段集合中可识别值被替换后的文本。
+     * @note 不能识别任意格式的敏感信息。
+     */
+    [[nodiscard]] auto RedactSensitiveText(std::string_view Input)
+        -> std::string;
 
 } // namespace Prism::Text

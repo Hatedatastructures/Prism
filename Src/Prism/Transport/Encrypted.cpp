@@ -1,10 +1,10 @@
 /** @file Encrypted.cpp @brief TLS stream 装饰层、writer driver 与握手实现。 */
-#include <Prism/Transport/ActivityGroupFactory.hpp>
+#include <Prism/Transport/ActOwner.hpp>
 #include <Prism/Transport/Encrypted.hpp>
-#include <Prism/Transport/IByteStream.hpp>
+#include <Prism/Transport/ByteStream.hpp>
 #include <Prism/Transport/TlsStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Transport/WriteDriver.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Transport/WritePort.hpp>
 
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -25,93 +25,143 @@
 
 namespace Prism::Transport::Detail
 {
-    class ActiveTlsStream final : public IByteStream
+    /** @brief 将加密载体的 TLS 中继操作提供为借用字节流。
+     * @note 调用方须保活载体，直到借用流和在途操作退出。 */
+    class EncryptedRelayStream final : public ByteStream
     {
     public:
-        ActiveTlsStream(std::shared_ptr<TlsStream> Owner, std::unique_ptr<IByteStream> Plane)
-            : Owner_(std::move(Owner)), Plane_(std::move(Plane)) {}
-        auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
-        { co_return co_await Plane_->ReadSome(Buffer); }
-        auto WriteSome(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
-        { co_return co_await Plane_->WriteSome(Buffer); }
-        auto ShutdownWrite() -> Net::awaitable<ControlResult> override
-        { co_return co_await Plane_->ShutdownWrite(); }
-        auto Executor() const -> Net::any_io_executor override { return Plane_->Executor(); }
-    private:
-        std::shared_ptr<TlsStream> Owner_;
-        std::unique_ptr<IByteStream> Plane_;
-    };
-
-    class EncryptedRelayStream final : public IByteStream
-    {
-    public:
+        /**
+         * @brief 借用加密载体以执行中继操作。
+         * @param Owner 非空载体，须活到借用流及在途操作退出。
+         */
         explicit EncryptedRelayStream(Encrypted* Owner) noexcept : Owner_(Owner)
         {
         }
 
-        [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        /**
+         * @brief 在中继独占期读取 TLS 明文。
+         * @param[out] Buffer 接收缓冲，须保持有效至操作完成。
+         * @return 等待读取结束，交付字节数和失败原因。
+         */
+        [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
         {
             co_return co_await Owner_->Stream().ReadRelay(Buffer);
         }
 
+        /**
+         * @brief 在中继独占期写入 TLS 明文。
+         * @param Buffer 输入缓冲，须保持有效且不变至操作完成。
+         * @return 等待写入结束，交付字节数和失败原因。
+         */
         [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult> override
         {
             co_return co_await Owner_->Stream().WriteRelay(Buffer);
         }
 
-        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<IByteStream::ControlResult> override
+        /**
+         * @brief 在中继独占期发送本端 TLS 关闭通知。
+         * @return 等待写半关闭结束；成功无值，失败时返回原因。
+         * @note 成功后读取方向仍可用。
+         */
+        [[nodiscard]] auto ShutdownWrite()
+            -> Net::awaitable<ByteStream::ControlResult> override
         {
             co_return co_await Owner_->Stream().WriteShutdownRelay();
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取载体的执行器。
+         * @return 借用载体所使用的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Owner_->Executor();
         }
 
     private:
+        /** @brief 由调用方保活的加密载体。 */
         Encrypted* Owner_;
     };
 
-    class TlsWriteDriver final : public WriteDriver
+    /** @brief 将 TLS 流适配为写入器的底层写入能力。 */
+    class TlsWriteDriver final : public WritePort
     {
     public:
+        /**
+         * @brief 持有 TLS 流并组合其活动状态。
+         * @param Stream 非空 TLS 流，其下层载体须存在。
+         */
         explicit TlsWriteDriver(std::shared_ptr<TlsStream> Stream)
-            : Stream_(std::move(Stream)), Activity_(MakeActivityGroup(Stream_->Activity(),
-                                              std::vector<std::shared_ptr<Contract::CarrierActivity>>{
-                                                  Stream_->next_layer().NextLayer()->Activity()}))
+            : Stream_(std::move(Stream)),
+              Activity_(MakeActivityGroup(Stream_->Activity(),
+                                          std::vector<std::shared_ptr<Contract::CarrAct>>{
+                                              Stream_->next_layer().NextLayer()->Activity()}))
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取 TLS 流的执行器。
+         * @return TLS 流使用的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Stream_->get_executor();
         }
 
-        [[nodiscard]] auto Activity() const -> std::shared_ptr<Contract::CarrierActivity> override
+        /**
+         * @brief 获取 TLS 流及其下层的组合活动状态。
+         * @return 共享持有的活动状态。
+         */
+        [[nodiscard]] auto Activity() const
+            -> std::shared_ptr<Contract::CarrAct> override
         {
             return Activity_;
         }
 
-        auto WritePartial(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 提交一次 TLS 明文的部分写入。
+         * @param Buffer 输入缓冲，须保持有效且不变至 Handler 返回。
+         * @param Handler 接收实际写入字节数和失败原因。
+         */
+        auto WritePartial(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Stream_->WriteSome(Buffer, std::move(Handler));
         }
 
-        auto WriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 提交本端 TLS 写半关闭。
+         * @param Handler 接收关闭通知的发送结果。
+         * @note 成功后读取方向仍可用。
+         */
+        auto WriteShutdown(Completion Handler)
+            -> void override
         {
             Stream_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto Cancel() -> ControlResult override
+        /**
+         * @brief 向下层载体提交取消请求。
+         * @return 返回下层请求结果；下层不存在时返回成功。
+         */
+        [[nodiscard]] auto Cancel()
+            -> ControlResult override
         {
             if (auto* Inner = Stream_->next_layer().NextLayer())
                 return Inner->Cancel();
             return {};
         }
 
-        [[nodiscard]] auto Close() -> ControlResult override
+        /**
+         * @brief 向下层载体提交关闭请求。
+         * @return 返回下层请求结果；下层不存在时返回成功。
+         */
+        [[nodiscard]] auto Close()
+            -> ControlResult override
         {
             if (auto* Inner = Stream_->next_layer().NextLayer())
                 return Inner->Close();
@@ -119,62 +169,71 @@ namespace Prism::Transport::Detail
         }
 
     private:
+        /** @brief 写入器使用并持有的 TLS 流。 */
         std::shared_ptr<TlsStream> Stream_;
-        std::shared_ptr<Contract::CarrierActivity> Activity_;
+        /** @brief TLS 流及下层载体的组合活动状态。 */
+        std::shared_ptr<Contract::CarrAct> Activity_;
     };
 } // namespace Prism::Transport::Detail
 
 namespace Prism::Transport
 {
-    Encrypted::Encrypted(SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes)
-        : Transmission(Stream->get_executor()), Stream_(std::move(Stream)),
-          Writer_(
-              std::make_shared<Writer>(std::move(Bytes), std::make_shared<Detail::TlsWriteDriver>(Stream_))),
-          Activity_(MakeActivityGroup(Transmission::Activity(),
-              std::vector<std::shared_ptr<Contract::CarrierActivity>>{Writer_->Activity(),
-                  Stream_->Activity(), Stream_->RelayActivity(), Stream_->DataPlaneActivity()}))
+    Encrypted::Encrypted(SharedStream Stream)
+        : IoCarrier(Stream->get_executor()), Stream_(std::move(Stream)),
+          Writer_(std::make_shared<Writer>(std::make_shared<Detail::TlsWriteDriver>(Stream_))),
+          Activity_(MakeActivityGroup(IoCarrier::Activity(),
+                                      std::vector<std::shared_ptr<Contract::CarrAct>>{
+                                          Writer_->Activity(), Stream_->Activity(), Stream_->RelayActivity(),
+                                          Stream_->DataPlaneActivity()}))
     {
     }
 
     Encrypted::~Encrypted() = default;
 
-    auto Encrypted::Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity>
+    auto Encrypted::Activity() const noexcept
+        -> std::shared_ptr<Contract::CarrAct>
     {
         if (Activity_)
             return Activity_;
-        return Transmission::Activity();
+        return IoCarrier::Activity();
     }
 
-    auto Encrypted::NextLayer() noexcept -> Transmission*
+    auto Encrypted::NextLayer() noexcept
+        -> IoCarrier*
     {
         if (!Stream_)
             return nullptr;
         return Stream_->next_layer().NextLayer();
     }
 
-    auto Encrypted::NextLayer() const noexcept -> const Transmission*
+    auto Encrypted::NextLayer() const noexcept
+        -> const IoCarrier*
     {
         if (!Stream_)
             return nullptr;
         return Stream_->next_layer().NextLayer();
     }
 
-    auto Encrypted::Stream() noexcept -> StreamType&
+    auto Encrypted::Stream() noexcept
+        -> StreamType&
     {
         return *Stream_;
     }
 
-    auto Encrypted::Stream() const noexcept -> const StreamType&
+    auto Encrypted::Stream() const noexcept
+        -> const StreamType&
     {
         return *Stream_;
     }
 
-    auto Encrypted::StreamOwner() const noexcept -> SharedStream
+    auto Encrypted::StreamOwner() const noexcept
+        -> SharedStream
     {
         return Stream_;
     }
 
-    auto Encrypted::ReleaseStream() -> std::expected<SharedStream, Fault::Failure>
+    auto Encrypted::ReleaseStream()
+        -> std::expected<SharedStream, Fault::Failure>
     {
         if (IsIoTransferSealed())
             return std::unexpected(Fault::Failure{Fault::Code::Canceled});
@@ -192,97 +251,56 @@ namespace Prism::Transport
         return Result;
     }
 
-    auto Encrypted::ActivateDataPlane(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf)
-        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    auto Encrypted::NativeDataPlaneLeaf() noexcept
+        -> std::shared_ptr<Reliable>
     {
-        return ActivateSelected(std::move(Ticket), std::move(Leaf), DataPlaneKind::Native);
+        auto* Root = NextLayer();
+        if (Root)
+        {
+            return Root->DataPlaneLeaf();
+        }
+        return std::shared_ptr<Reliable>{};
     }
 
-    auto Encrypted::ActivateSelected(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf, DataPlaneKind Kind)
-        -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>
+    auto Encrypted::HasNativeDataPlane() noexcept
+        -> bool
     {
-        auto Owner = weak_from_this().lock();
-        if (!Owner || !Ticket.Stream_ || Ticket.Stream_ != Stream_ ||
-            (Kind == DataPlaneKind::Native && !Leaf))
-            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
-        auto Stream = std::move(Ticket.Stream_);
-        if (!SealIoForTransfer())
-            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
-        auto Result = co_await DrainIoForTransfer();
-        if (Result)
-            Result = co_await Writer_->DrainForTransfer();
-        if (!Result)
-        {
-            (void)Close();
-            co_return std::unexpected(Result.error());
-        }
-        if (!CommitIoTransfer())
-        {
-            (void)Close();
-            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
-        }
-        try
-        {
-            std::expected<std::unique_ptr<IByteStream>, Fault::Failure> Plane;
-            if (Kind == DataPlaneKind::Native)
-                Plane = co_await Stream->ActivateSealedDataPlane(std::move(Leaf));
-            else
-                Plane = co_await Stream->ActivateSealedGeneric();
-            if (!Plane)
-            {
-                (void)Close();
-                co_return std::unexpected(Plane.error());
-            }
-            co_return std::unique_ptr<IByteStream>(
-                std::make_unique<Detail::ActiveTlsStream>(std::move(Stream), std::move(*Plane)));
-        }
-        catch (const std::bad_alloc&)
-        {
-            (void)Close();
-            co_return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            (void)Close();
-            co_return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
-        }
-        catch (const std::system_error& Error)
-        {
-            (void)Close();
-            co_return std::unexpected(Fault::FromNative(Error.code()));
-        }
-        catch (...)
-        {
-            (void)Close();
-            co_return std::unexpected(Fault::Failure{Fault::Code::IoError});
-        }
+        return static_cast<bool>(NativeDataPlaneLeaf());
     }
 
     auto Encrypted::ActivateOnExecutor(std::shared_ptr<Encrypted> Owner)
-        -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>
+        -> Net::awaitable<std::expected<std::shared_ptr<ByteStream>, Fault::Failure>>
     {
-        auto* Root = Owner->NextLayer();
-        if (!Root) co_return std::unexpected(Fault::Failure{Fault::Code::NotSupported});
-        const auto Kind = Root->SupportsTlsBytePlane() ? DataPlaneKind::Byte : DataPlaneKind::Native;
-        auto Leaf = Kind == DataPlaneKind::Native ? Root->DataPlaneLeaf() : nullptr;
-        if (Kind == DataPlaneKind::Native && !Leaf)
+        auto Leaf = Owner->NativeDataPlaneLeaf();
+        if (!Leaf)
             co_return std::unexpected(Fault::Failure{Fault::Code::NotSupported});
-        auto Ticket = Owner->Stream().TakeHandshaken();
-        if (!Ticket) co_return std::unexpected(Ticket.error());
-        auto Plane = co_await Owner->ActivateSelected(std::move(*Ticket), std::move(Leaf), Kind);
-        if (!Plane) co_return std::unexpected(Plane.error());
-        co_return std::shared_ptr<IByteStream>(std::move(*Plane));
+        auto Stream = Owner->Stream_;
+        if (!Stream->ClaimHandshake())
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        if (!Owner->SealIoForTransfer())
+            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        auto Result = co_await Owner->DrainIoForTransfer();
+        if (Result)
+            Result = co_await Owner->Writer_->DrainForTransfer();
+        if (!Result)
+            co_return std::unexpected(Result.error());
+        if (!Owner->CommitIoTransfer())
+            co_return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        auto Plane = co_await Stream->ActivateSealedDataPlane(std::move(Leaf));
+        if (!Plane)
+            co_return std::unexpected(Plane.error());
+        co_return std::shared_ptr<ByteStream>(std::move(*Plane));
     }
 
     auto Encrypted::Activate(std::shared_ptr<Encrypted> Owner)
-        -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>
+        -> Net::awaitable<std::expected<std::shared_ptr<ByteStream>, Fault::Failure>>
     {
-        if (!Owner) co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
-        std::expected<std::shared_ptr<IByteStream>, Fault::Failure> Result;
+        if (!Owner)
+            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+        std::expected<std::shared_ptr<ByteStream>, Fault::Failure> Result;
         try
         {
-            Result = co_await Net::co_spawn(Owner->Stream().get_executor(),
-                ActivateOnExecutor(Owner), Net::use_awaitable);
+            Result = co_await Net::co_spawn(Owner->Executor(), ActivateOnExecutor(Owner), Net::use_awaitable);
         }
         catch (const boost::system::system_error& Error)
         {
@@ -298,7 +316,11 @@ namespace Prism::Transport
         }
         if (!Result || !*Result)
         {
-            const auto Failure = Result ? Fault::Failure{Fault::Code::Blocked} : Result.error();
+            Fault::Failure Failure{Fault::Code::Blocked};
+            if (!Result)
+            {
+                Failure = Result.error();
+            }
             (void)Owner->Close();
             (void)co_await Owner->Activity()->Drain();
             co_return std::unexpected(Failure);
@@ -306,54 +328,57 @@ namespace Prism::Transport
         co_return Result;
     }
 
-    auto Encrypted::AcquireRelayStream() -> std::unique_ptr<IByteStream>
+    auto Encrypted::AcquireRelayStream()
+        -> std::unique_ptr<ByteStream>
     {
         if (!Stream_)
             return {};
         return std::make_unique<Detail::EncryptedRelayStream>(this);
     }
 
-    auto Encrypted::StartRead(std::span<std::byte> Buffer, Completion Handler) -> void
+    auto Encrypted::StartRead(std::span<std::byte> Buffer, Completion Handler)
+        -> void
     {
         if (!Stream_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         Stream_->ReadSome(Buffer, std::move(Handler));
     }
 
-    auto Encrypted::StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void
+    auto Encrypted::StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+        -> void
     {
         if (!Stream_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         Writer_->WriteBorrowed(Buffer, std::move(Handler));
     }
 
-    auto Encrypted::StartWriteShutdown(Completion Handler) -> void
+    auto Encrypted::StartWriteShutdown(Completion Handler)
+        -> void
     {
         if (!Stream_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         Writer_->WriteShutdown(std::move(Handler));
     }
 
-    auto Encrypted::OnClose() -> ControlResult
+    auto Encrypted::OnClose()
+        -> ControlResult
     {
         if (!Stream_)
             return {};
         return Writer_->Close();
     }
 
-    auto Encrypted::OnCancel() -> ControlResult
+    auto Encrypted::OnCancel()
+        -> ControlResult
     {
         if (!Stream_)
             return {};
@@ -383,7 +408,8 @@ namespace Prism::Transport
         return Failure;
     }
 
-    auto Encrypted::ReadNegotiatedTlsInfo(const SharedStream& Stream) -> NegotiatedTlsInfo
+    auto Encrypted::ReadNegotiatedTlsInfo(const SharedStream& Stream)
+        -> NegotiatedTlsInfo
     {
         NegotiatedTlsInfo Result;
         const auto* Tls = Stream->native_handle();
@@ -406,12 +432,12 @@ namespace Prism::Transport
         return Result;
     }
 
-    auto Encrypted::SslHandshake(HandshakeRequest Request) -> Net::awaitable<HandshakeResult>
+    auto Encrypted::SslHandshake(HandshakeRequest Request)
+        -> Net::awaitable<HandshakeResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         HandshakeResult Result;
-        Result.Bytes = std::move(Request.Bytes);
-        if (!Request.Inbound || !Result.Bytes)
+        if (!Request.Inbound)
         {
             Result.Failure = {Fault::Code::InvalidArgument};
             Result.Recovered = std::move(Request.Inbound);
@@ -440,8 +466,11 @@ namespace Prism::Transport
         }
         Net::steady_timer Deadline(Stream->get_executor());
         Deadline.expires_at(Request.Deadline);
-        const auto HandshakeType = Request.Role == HandshakeRole::Server ? Net::ssl::stream_base::server
-                                                                         : Net::ssl::stream_base::client;
+        auto HandshakeType = Net::ssl::stream_base::client;
+        if (Request.Role == HandshakeRole::Server)
+        {
+            HandshakeType = Net::ssl::stream_base::server;
+        }
         auto [Order, Error, TimerError] =
             co_await Net::experimental::make_parallel_group(
                 Stream->async_handshake(HandshakeType, Net::deferred), Deadline.async_wait(Net::deferred))
@@ -468,9 +497,9 @@ namespace Prism::Transport
         co_return Result;
     }
 
-    auto MakeEncrypted(Encrypted::SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes)
-        -> SharedTransmission
+    auto MakeEncrypted(Encrypted::SharedStream Stream)
+        -> SharedIoCarrier
     {
-        return std::make_shared<Encrypted>(std::move(Stream), std::move(Bytes));
+        return std::make_shared<Encrypted>(std::move(Stream));
     }
 } // namespace Prism::Transport

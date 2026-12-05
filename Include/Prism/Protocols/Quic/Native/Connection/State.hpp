@@ -1,13 +1,16 @@
 /**
  * @file State.hpp
  * @brief 拥有 QUIC stream ACK/FIN 状态与 datagram inbox 通知状态。
- * @details NativeConnection 保留 socket/CID/ngtcp2 owner；此处状态随单条 stream 或 datagram owner 退役。
+ * @details 状态分别对应单条流或数据报。
+ * @note socket、CID 和 ngtcp2 由 NativeConn 持有。
+ * @note 流与数据报状态由相关 owner 共享，释放全部引用后销毁。
  */
 
 #pragma once
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Quic/Native/Datagram/Inbox.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/PathState.hpp>
+#include <Prism/Protocols/Quic/Native/Datagram/DgramInbox.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -31,30 +34,48 @@
 
 namespace Prism::Quic::Detail
 {
-    class NativeConnection;
-    class NativeStreamActivity;
+    class NativeConn;
+    class StreamAct;
     struct DatagramSendControl;
+
+    /** @brief 连接与预约对象共享的无值异步通知通道。 */
+    using NotifyChannel = boost::asio::experimental::channel<void(boost::system::error_code)>;
+
+    /** @brief 发布原生 QUIC 握手成功或失败结果的通道。 */
+    using HandshakeChannel =
+        boost::asio::experimental::channel<void(boost::system::error_code, bool)>;
 
     /** @brief 区分尚在调用方等待的发送与已由连接接纳的队列包。 */
     enum class DatagramSendScope : std::uint8_t
     {
+        /** @brief 调用方仍在等待的发送操作。 */
         ProviderOperation,
+        /** @brief 连接已接纳的队列数据报。 */
         AcceptedQueue
     };
 
+    /** @brief 存放数据报 wire 字节的小缓冲。 */
     using DatagramWireBuffer = boost::container::small_vector<std::byte, 2048>;
 
     /** @brief cross-executor receive 的数据与控制事件类型。 */
     enum class CrossDatagramEventKind : std::uint8_t
     {
+        /** @brief 数据报内容。 */
         Data,
+        /** @brief 指定代次的取消通知。 */
         Cancel,
+        /** @brief 关闭通知。 */
         Close
     };
 
     /** @brief 可通过有界 channel 持久排队的 cross receive 事件。 */
     struct CrossDatagramEvent final
     {
+        /**
+         * @brief 创建数据事件。
+         * @param PayloadValue 按值移入的载荷。
+         * @return 拥有载荷的数据事件。
+         */
         [[nodiscard]] static auto MakeData(DatagramWireBuffer PayloadValue) -> CrossDatagramEvent
         {
             CrossDatagramEvent Result;
@@ -63,6 +84,11 @@ namespace Prism::Quic::Detail
             return Result;
         }
 
+        /**
+         * @brief 创建取消控制事件。
+         * @param Generation 取消代次。
+         * @return 携带代次的取消事件。
+         */
         [[nodiscard]] static auto MakeCancel(const std::uint64_t Generation) -> CrossDatagramEvent
         {
             CrossDatagramEvent Result;
@@ -71,6 +97,10 @@ namespace Prism::Quic::Detail
             return Result;
         }
 
+        /**
+         * @brief 创建关闭控制事件。
+         * @return 关闭事件。
+         */
         [[nodiscard]] static auto MakeClose() -> CrossDatagramEvent
         {
             CrossDatagramEvent Result;
@@ -78,53 +108,38 @@ namespace Prism::Quic::Detail
             return Result;
         }
 
+        /** @brief 事件类型。 */
         CrossDatagramEventKind Kind{CrossDatagramEventKind::Data};
+        /** @brief 取消事件携带的代次。 */
         std::uint64_t Generation{0};
+        /** @brief 数据事件拥有的载荷。 */
         DatagramWireBuffer Payload;
     };
 
     /** @brief listener producer 移交给 native executor 的完整 UDP 包所有权。 */
     struct OwnedIngressPacket final
     {
+        /** @brief 接收包时记录的对端地址。 */
         boost::asio::ip::udp::endpoint Peer;
+        /** @brief 移交给消费者的 UDP 包字节。 */
         std::vector<std::byte> Payload;
     };
-
-    /** @brief ngtcp2 已开始验证、但尚未提交给 authoritative path 的拥有型端点。 */
-    struct PathCandidate final
-    {
-        boost::asio::ip::udp::endpoint Local;
-        boost::asio::ip::udp::endpoint Peer;
-    };
-
-    /** @brief 将 ngtcp2 回写的 native address 复制为无分配拥有型 UDP endpoint。 */
-    [[nodiscard]] inline auto QuicEndpoint(const ngtcp2_addr& Address) noexcept
-        -> std::optional<boost::asio::ip::udp::endpoint>
-    {
-        if (!Address.addr || Address.addrlen == 0U)
-            return std::nullopt;
-        boost::asio::ip::udp::endpoint Result;
-        if (Address.addrlen > Result.capacity())
-            return std::nullopt;
-        try
-        {
-            std::memcpy(Result.data(), Address.addr, Address.addrlen);
-            Result.resize(Address.addrlen);
-        }
-        catch (...)
-        {
-            return std::nullopt;
-        }
-        return Result;
-    }
 
     /** @brief 单生产者/单消费者 UDP ingress 队列，同时限制包数与字节数。 */
     class PacketIngressQueue final
     {
     public:
+        /** @brief 最多保留的包数。 */
         static constexpr std::size_t Capacity{64U};
+        /** @brief 最多保留的载荷字节数。 */
         static constexpr std::size_t ByteLimit{128U * 1024U};
 
+        /**
+         * @brief 从唯一生产者复制并提交一个 UDP 包。
+         * @param Peer 包的对端地址。
+         * @param Payload 同步借用的包内容。
+         * @return 入队返回 true；封止、空包或超出容量限制时返回 false。
+         */
         [[nodiscard]] auto Push(const boost::asio::ip::udp::endpoint& Peer,
             std::span<const std::byte> Payload) -> bool
         {
@@ -152,6 +167,11 @@ namespace Prism::Quic::Detail
             return true;
         }
 
+        /**
+         * @brief 从唯一消费者取出一个包。
+         * @param[out] Value 接收移出的包；队列为空时不改变。
+         * @return 取到包返回 true，队列为空时返回 false。
+         */
         [[nodiscard]] auto Pop(OwnedIngressPacket& Value) noexcept -> bool
         {
             const auto Tail = Tail_.load(std::memory_order_relaxed);
@@ -167,11 +187,13 @@ namespace Prism::Quic::Detail
             return true;
         }
 
+        /** @brief 停止接纳新包；已进入 Push 的生产者仍可能完成提交。 */
         auto Seal() noexcept -> void
         {
             Accepting_.store(false, std::memory_order_release);
         }
 
+        /** @brief 由消费者移除当前队列中的包。 */
         auto Clear() noexcept -> void
         {
             OwnedIngressPacket Value;
@@ -180,6 +202,10 @@ namespace Prism::Quic::Detail
             }
         }
 
+        /**
+         * @brief 查询队列包数快照。
+         * @return 观察到的包数。
+         */
         [[nodiscard]] auto Size() const noexcept -> std::size_t
         {
             const auto Tail = Tail_.load(std::memory_order_acquire);
@@ -187,32 +213,49 @@ namespace Prism::Quic::Detail
             return static_cast<std::size_t>(Head - Tail);
         }
 
+        /**
+         * @brief 查询队列载荷大小快照。
+         * @return 观察到的字节数。
+         */
         [[nodiscard]] auto Bytes() const noexcept -> std::size_t
         {
             return Bytes_.load(std::memory_order_acquire);
         }
 
     private:
+        /** @brief 生产者和消费者共享的固定容量槽位。 */
         std::array<OwnedIngressPacket, Capacity> Slots_{};
+        /** @brief 生产者已发布的下一个写入序号。 */
         std::atomic<std::uint64_t> Head_{0};
+        /** @brief 消费者已释放的下一个读取序号。 */
         std::atomic<std::uint64_t> Tail_{0};
+        /** @brief 已入队载荷的字节数快照。 */
         std::atomic<std::size_t> Bytes_{0};
+        /** @brief 是否继续接纳新的生产者提交。 */
         std::atomic<bool> Accepting_{true};
     };
 
     /** @brief 保留到 ACK 或 stream close 的传输字节。 */
     struct SentStreamData final
     {
+        /** @brief 供 ngtcp2 持续借用的拥有型字节。 */
         std::vector<std::byte> Bytes;
+        /** @brief 此缓冲已提交区间的起始流偏移。 */
         std::uint64_t BeginOffset{0};
+        /** @brief 此缓冲已提交区间的结束流偏移，不含该位置。 */
         std::uint64_t EndOffset{0};
+        /** @brief 已确认的区间字节数。 */
         std::uint64_t AcknowledgedBytes{0};
+        /** @brief 对此缓冲的提交过程是否已结束。 */
         bool SubmissionComplete{false};
     };
 
+    /** @brief 一次流写入的接纳进度和错误。 */
     struct StreamWriteResult final
     {
+        /** @brief 已接纳的字节数。 */
         std::size_t Bytes{0};
+        /** @brief 写入错误；部分接纳时也可能非空。 */
         std::error_code Error{};
     };
 
@@ -220,23 +263,46 @@ namespace Prism::Quic::Detail
     class AtomicClosedFlag final
     {
     public:
+        /**
+         * @brief 以指定值初始化关闭标志。
+         * @param Value 初始关闭状态。
+         */
         explicit AtomicClosedFlag(const bool Value = false) noexcept : Value_(Value)
         {
         }
+        /**
+         * @brief 读取关闭状态。
+         * @param Order 原子读取使用的内存序。
+         * @return 已关闭返回 true，否则返回 false。
+         */
         [[nodiscard]] auto Load(const std::memory_order Order = std::memory_order_acquire) const noexcept
             -> bool
         {
             return Value_.load(Order);
         }
+        /**
+         * @brief 保存关闭状态。
+         * @param Value 要保存的关闭状态。
+         * @param Order 原子写入使用的内存序。
+         */
         auto Store(const bool Value, const std::memory_order Order = std::memory_order_release) noexcept
             -> void
         {
             Value_.store(Value, Order);
         }
+        /**
+         * @brief 按默认内存序读取关闭状态。
+         * @return 已关闭返回 true，否则返回 false。
+         */
         [[nodiscard]] operator bool() const noexcept
         {
             return Load();
         }
+        /**
+         * @brief 按默认内存序更新关闭状态。
+         * @param Value 要保存的关闭状态。
+         * @return 当前标志对象的引用。
+         */
         auto operator=(const bool Value) noexcept -> AtomicClosedFlag&
         {
             Store(Value);
@@ -244,55 +310,99 @@ namespace Prism::Quic::Detail
         }
 
     private:
+        /** @brief 以原子变量保存的关闭标记。 */
         std::atomic<bool> Value_;
     };
 
     /** @brief 单条 QUIC stream 的接收、确认、半关闭与 reset 状态。 */
     struct StreamState final
     {
+        /**
+         * @brief 创建流状态及其通知通道。
+         * @param ExecutorValue 流状态和通道使用的执行器。
+         * @param StreamIdValue 此流的 QUIC 标识。
+         */
         StreamState(boost::asio::any_io_executor ExecutorValue, const std::int64_t StreamIdValue)
             : Executor(std::move(ExecutorValue)), Id(StreamIdValue), Notify(Executor, 1),
               FlowNotify(Executor, 1), FinAcknowledgedNotify(Executor, 1)
         {
         }
 
+        /** @brief 流状态及通知通道使用的执行器。 */
         boost::asio::any_io_executor Executor;
+        /** @brief 此流的 QUIC 标识。 */
         std::int64_t Id;
+        /** @brief 此流是否由对端发起。 */
         bool PeerInitiated{false};
+        /** @brief 此流是否为单向流。 */
         bool Unidirectional{false};
+        /** @brief 对端发起流的额度是否已归还。 */
         bool StreamCreditReturned{false};
+        /** @brief 接收数据或流状态变化的通知。 */
         boost::asio::experimental::channel<void(boost::system::error_code)> Notify;
+        /** @brief 等待流控额度的写入通知。 */
         boost::asio::experimental::channel<void(boost::system::error_code)> FlowNotify;
+        /** @brief FIN 确认或流终止的通知。 */
         boost::asio::experimental::channel<void(boost::system::error_code)> FinAcknowledgedNotify;
+        /** @brief 尚未交付读取方的接收字节块。 */
         std::deque<std::vector<std::byte>> Received;
+        /** @brief 接收队首字节块的已读取偏移。 */
         std::size_t ReceivedOffset{0};
+        /** @brief 等待确认或流关闭的发送缓冲。 */
         std::deque<std::shared_ptr<SentStreamData>> SentBuffers;
-        std::weak_ptr<NativeConnection> Owner;
-        std::weak_ptr<NativeStreamActivity> Activity;
+        /** @brief 指向原生连接 owner 的弱引用。 */
+        std::weak_ptr<NativeConn> Owner;
+        /** @brief 指向流生命周期对象的弱引用。 */
+        std::weak_ptr<StreamAct> Activity;
+        /** @brief 原生流或连接是否已到达终态。 */
         std::atomic<bool> NativeTerminal{false};
+        /** @brief 是否收到对端发送方向的 FIN。 */
         bool PeerFin{false};
+        /** @brief 是否记录流已关闭。 */
         AtomicClosedFlag Closed{false};
+        /** @brief 本端写入方向是否已关闭。 */
         bool LocalWriteClosed{false};
+        /** @brief 本端 FIN 是否已提交给原生连接。 */
         bool FinSubmitted{false};
+        /** @brief 本端 FIN 的流偏移是否已确定。 */
         bool FinOffsetKnown{false};
+        /** @brief 本端 FIN 的发送排空是否已完成。 */
         bool FinSenderDrained{false};
+        /** @brief 本端 FIN 是否已获对端确认。 */
         bool FinAcknowledged{false};
+        /** @brief 已经提交的发送流字节偏移。 */
         std::uint64_t SentOffset{0};
+        /** @brief 已提交 FIN 所对应的流偏移。 */
         std::uint64_t FinOffset{0};
+        /** @brief 等待流控额度的写入操作数。 */
         std::size_t PendingFlowWaiters{0U};
+        /** @brief 成功投递的流控唤醒次数。 */
         std::size_t FlowWakeCount{0U};
+        /** @brief 是否收到对端的流重置。 */
         bool PeerReset{false};
+        /** @brief 是否收到对端的停止发送请求。 */
         bool PeerStopSending{false};
+        /** @brief 对端流控制事件携带的应用错误码。 */
         std::uint64_t PeerApplicationErrorCode{0};
+        /** @brief 对端重置流时声明的最终字节数。 */
         std::uint64_t PeerFinalSize{0};
+        /** @brief 对端重置接收方向时保存的读取错误。 */
         std::error_code PeerReadFailure{};
+        /** @brief 对端要求停止发送时保存的写入错误。 */
         std::error_code PeerWriteFailure{};
+        /** @brief 流关闭过程保留的失败原因。 */
         Prism::Fault::Failure StreamCloseFailure{};
+        /** @brief 本端写入或半关闭过程保留的失败原因。 */
         Prism::Fault::Failure LocalWriteFailure{};
+        /** @brief 供流读取检查并清除的取消标志。 */
         bool Canceled{false};
     };
 
-    /** @brief 在单 executor 上定向唤醒一条正在等待 stream credit 的 writer。 */
+    /**
+     * @brief 在流执行器上尝试唤醒一个等待额度的写入操作。
+     * @param State 待通知的流状态。
+     * @return 成功投递时返回 1，否则返回 0。
+     */
     [[nodiscard]] inline auto WakeStreamFlowWaiter(StreamState& State) noexcept -> std::size_t
     {
         if (State.PendingFlowWaiters == 0U)
@@ -306,19 +416,33 @@ namespace Prism::Quic::Detail
     /** @brief 单个 datagram provider 的 executor 通知与有界 inbox。 */
     struct DatagramState final
     {
+        /** @brief 跨执行器接收事件可缓存的数据报数上限。 */
         static constexpr std::size_t MaxBufferedDatagrams{64U};
+        /** @brief 跨执行器接收操作的等待者上限。 */
         static constexpr std::size_t MaxCrossReceiveWaiters{64U};
         /** @brief 保留完整数据队列、当前控制唤醒和上一代 stale 控制令牌的容量。 */
         static constexpr std::size_t CrossEventCapacity{MaxBufferedDatagrams + 2U * MaxCrossReceiveWaiters};
 
+        /**
+         * @brief 创建数据报状态与有界通知通道。
+         * @param ExecutorValue 原生连接使用的执行器。
+         * @param ProtocolExecutorValue 协议接收数据报使用的执行器。
+         * @param LimitsValue 本地数据报收件箱的容量限制。
+         */
         explicit DatagramState(boost::asio::any_io_executor ExecutorValue,
-            boost::asio::any_io_executor ProtocolExecutorValue, DatagramInbox::Limits LimitsValue)
+            boost::asio::any_io_executor ProtocolExecutorValue, DgramInbox::Limits LimitsValue)
             : Executor(std::move(ExecutorValue)), ProtocolExecutor(std::move(ProtocolExecutorValue)),
               Notify(Executor, 1), Inbox(LimitsValue), CrossNotify(ProtocolExecutor, CrossEventCapacity),
               Outbound(Executor, 256)
         {
         }
 
+        /**
+         * @brief 尽力向跨执行器接收等待者投递取消或关闭事件。
+         * @param Kind 控制事件类型；数据事件不触发通知。
+         * @param Generation 取消事件携带的代次。
+         * @note 投递异常被忽略，调用不保证每个等待者均已唤醒。
+         */
         auto WakeCrossReceivers(const CrossDatagramEventKind Kind,
             const std::uint64_t Generation = 0U) noexcept -> void
         {
@@ -345,6 +469,12 @@ namespace Prism::Quic::Detail
             }
         }
 
+        /**
+         * @brief 预约容量并尝试排队跨执行器接收的数据报。
+         * @param Payload 按值接收的数据报内容。
+         * @return 入队成功返回 true；容量不足或通道未接纳返回 false。
+         * @note 通道投递异常会在归还预约后继续传播。
+         */
         [[nodiscard]] auto TryQueueCrossDatagram(DatagramWireBuffer Payload) -> bool
         {
             auto Buffered = CrossBufferedDatagrams.load(std::memory_order_relaxed);
@@ -373,27 +503,46 @@ namespace Prism::Quic::Detail
             return false;
         }
 
+        /**
+         * @brief 归还一个跨执行器数据报的缓存计数。
+         * @note 调用方须持有尚未归还的数据报预约。
+         */
         auto ReleaseCrossDatagram() noexcept -> void
         {
             CrossBufferedDatagrams.fetch_sub(1U, std::memory_order_seq_cst);
         }
 
+        /**
+         * @brief 将已有预约的数据报重新放入跨执行器通道。
+         * @param Payload 按值接收的待重新排队数据报。
+         * @return 通道接纳时返回 true，否则返回 false。
+         * @note 此操作不改变缓存计数。
+         */
         [[nodiscard]] auto RequeueCrossDatagram(DatagramWireBuffer Payload) -> bool
         {
             return CrossNotify.try_send(boost::system::error_code{},
                 CrossDatagramEvent::MakeData(std::move(Payload)));
         }
 
+        /** @brief 原生连接和本地收件箱使用的执行器。 */
         boost::asio::any_io_executor Executor;
+        /** @brief 协议侧数据报接收使用的执行器。 */
         boost::asio::any_io_executor ProtocolExecutor;
+        /** @brief 同执行器数据报接收通知。 */
         boost::asio::experimental::channel<void(boost::system::error_code)> Notify;
-        DatagramInbox Inbox;
+        /** @brief 同执行器数据报接收的有界收件箱。 */
+        DgramInbox Inbox;
+        /** @brief 已登记的跨执行器接收等待者数。 */
         std::atomic<std::size_t> CrossWaiters{0U};
+        /** @brief 跨执行器接收中已预约的数据报数。 */
         std::atomic<std::size_t> CrossBufferedDatagrams{0U};
+        /** @brief 跨执行器接收的数据和控制事件通道。 */
         boost::asio::experimental::concurrent_channel<void(boost::system::error_code, CrossDatagramEvent)>
             CrossNotify;
+        /** @brief 交给原生连接发送的数据报通道。 */
         boost::asio::experimental::concurrent_channel<void(boost::system::error_code, DatagramWireBuffer)>
             Outbound;
+        /** @brief 数据报提供者是否已关闭。 */
         AtomicClosedFlag Closed{false};
         /** @brief 只取消代际变化前已挂起的操作，不污染后续请求。 */
         std::atomic<std::uint64_t> CancelGeneration{0};

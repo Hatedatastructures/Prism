@@ -1,58 +1,58 @@
 set(PrismAccountHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Account.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AuthenticationRetry.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Authenticator.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Binding.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AuthRetry.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AuthPort.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AcctBind.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Credential.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/CredentialScope.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/CredScope.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Failure.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Index.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Lease.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Materials.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/AcctMat.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Policy.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/PolicyConfiguration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/PolicyVersion.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Quota.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Rate.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/PolicyCfg.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/PolicyVer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/QuotaCfg.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/RateGate.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/RateTypes.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Runtime.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/RuntimeRegistry.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/SecureBytes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/RuntimeReg.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/SecretBuf.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Store.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/TransferBudget.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/UsageCalendar.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/UsageModels.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/UsagePersistence.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Account/AdmissionAuthority.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Account/PayloadBudget.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/XferBudget.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/Calendar.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/UsageModel.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Account/UsagePort.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Account/AdmitAuth.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Account/PayBudget.hpp"
 )
 
 PrismAddStaticTarget(PrismAccount
     SOURCES
-        AccountAdmission.cpp
-        Authenticator.cpp
-        Binding.cpp
+        Admission.cpp
+        AuthPort.cpp
+        AcctBind.cpp
         Credential.cpp
         Detail/LeasePool.cpp
         Detail/RateLedger.cpp
         Failure.cpp
         Index.cpp
         Lease.cpp
-        Materials.cpp
-        PayloadBudget.cpp
-        PolicyConfiguration.cpp
-        Rate.cpp
+        AcctMat.cpp
+        PayPermit.cpp
+        PolicyCfg.cpp
+        RateGate.cpp
         Runtime.cpp
-        RuntimeRegistry.cpp
-        SecureBytes.cpp
+        RuntimeReg.cpp
+        SecretBuf.cpp
         Store.cpp
-        TransferBudget.cpp
-        UsageCalendar.cpp
+        XferBudget.cpp
+        Calendar.cpp
     HEADERS
         ${PrismAccountHeaders}
     PRIVATE_HEADERS
         Detail/LeasePool.hpp
         Detail/RateLedger.hpp
-        Detail/TransferRequestKey.hpp
-        Detail/TransferSequence.hpp
+        Detail/BudgetKey.hpp
+        Detail/ReqSeq.hpp
 )

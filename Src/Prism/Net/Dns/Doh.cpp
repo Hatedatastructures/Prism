@@ -1,8 +1,8 @@
 /** @file Doh.cpp @brief DNS over HTTPS 传输实现。 */
 #include <Prism/Net/Dns/Doh.hpp>
 
-#include "Detail/DohResponse.hpp"
-#include "Detail/TlsTransport.hpp"
+#include "Detail/DohReply.hpp"
+#include "Detail/TlsLink.hpp"
 
 #include <cstddef>
 #include <memory>
@@ -12,6 +12,7 @@
 
 namespace Prism::Network::Dns::Detail
 {
+    /** @brief 持有 DoH 连接的 TLS 传输及 HTTP 请求参数。 */
     struct DohState final
     {
         explicit DohState(DohOptions Options)
@@ -20,7 +21,7 @@ namespace Prism::Network::Dns::Detail
         {
         }
 
-        TlsTransport Tls;
+        TlsLink Tls;
         std::string HttpPath;
         std::string HostHeader;
     };
@@ -30,24 +31,23 @@ namespace Prism::Network::Dns
 {
     namespace
     {
+        /** @brief 保存 DoH 建连所需端点、服务器配置和期限。 */
         struct ConnectInput final
         {
             Net::ip::tcp::endpoint Endpoint;
             Server ServerConfig;
-            Detail::AttemptDeadline Deadline;
+            Detail::TryExpiry Deadline;
         };
 
-        [[nodiscard]] auto ConnectOnState(std::shared_ptr<Detail::DohState> Owner,
-            ConnectInput Input)
+        [[nodiscard]] auto ConnectOnState(std::shared_ptr<Detail::DohState> Owner, ConnectInput Input)
             -> Net::awaitable<boost::system::error_code>
         {
-            co_return co_await Owner->Tls.Connect(
-                Input.Endpoint, Input.ServerConfig, Input.Deadline);
+            co_return co_await Owner->Tls.Connect(Input.Endpoint, Input.ServerConfig, Input.Deadline);
         }
 
         [[nodiscard]] auto SendRequest(std::shared_ptr<Detail::DohState> Owner,
-            const std::span<const std::uint8_t> Wire,
-            const Detail::AttemptDeadline Deadline)
+                                       const std::span<const std::uint8_t> Wire,
+                                       const Detail::TryExpiry Deadline)
             -> Net::awaitable<boost::system::error_code>
         {
             auto Request = std::string{};
@@ -60,46 +60,47 @@ namespace Prism::Network::Dns
             Request += "Accept: application/dns-message\r\nContent-Length: ";
             Request += std::to_string(Wire.size());
             Request += "\r\nConnection: keep-alive\r\n\r\n";
-            Request.append(reinterpret_cast<const char *>(Wire.data()), Wire.size());
+            Request.append(reinterpret_cast<const char*>(Wire.data()), Wire.size());
 
             const auto Bytes = std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t *>(Request.data()), Request.size());
+                reinterpret_cast<const std::uint8_t*>(Request.data()), Request.size());
             co_return co_await Owner->Tls.WriteAll(Bytes, Deadline);
         }
 
     }
 
-    DohTransport::DohTransport(DohOptions Options)
+    Doh::Doh(DohOptions Options)
         : State_(std::make_shared<Detail::DohState>(std::move(Options)))
     {
     }
 
-    auto DohTransport::Connect(const Net::ip::tcp::endpoint &Endpoint,
-        const Server &ServerConfig, const Detail::AttemptDeadline Deadline)
+    auto Doh::Connect(const Net::ip::tcp::endpoint& Endpoint, const Server& ServerConfig,
+        const Detail::TryExpiry Deadline)
         -> Net::awaitable<boost::system::error_code>
     {
         return ConnectOnState(State_, ConnectInput{Endpoint, ServerConfig, Deadline});
     }
 
-    auto DohTransport::Send(const std::span<const std::uint8_t> Wire,
-        const Detail::AttemptDeadline Deadline)
+    auto Doh::Send(const std::span<const std::uint8_t> Wire, const Detail::TryExpiry Deadline)
         -> Net::awaitable<boost::system::error_code>
     {
         return SendRequest(State_, Wire, Deadline);
     }
 
-    auto DohTransport::Receive(const Detail::AttemptDeadline Deadline)
+    auto Doh::Receive(const Detail::TryExpiry Deadline)
         -> Net::awaitable<EcResult<std::vector<std::uint8_t>>>
     {
         return Detail::ReceiveDohResponse(State_, Deadline);
     }
 
-    auto DohTransport::IsOpen() const -> bool
+    auto Doh::IsOpen() const
+        -> bool
     {
         return State_->Tls.IsOpen();
     }
 
-    auto DohTransport::Close() -> void
+    auto Doh::Close()
+        -> void
     {
         State_->Tls.Close();
     }

@@ -1,15 +1,14 @@
 /**
  * @file Tuic.cpp
  * @brief Prism TUIC v5 client 与独立 reference 的 TCP/UDP 互操作端点
- * @details 使用 Prism 原生 QUIC 的单向认证流、bidi Connect 流、DATAGRAM
- *          packet 和 TLS exporter，覆盖客户端方向。
+ * @details 使用原生 QUIC 进行客户端互操作。
  * @note standalone Native harness；不启动 Prism::Application，不能作为
  *       Application ingress 路径的互操作证据。
  */
 
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Quic/Native.hpp>
-#include <Prism/Protocols/Quic/StreamAdapter.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 #include <Prism/Protocols/Tuic/Tuic.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -38,9 +37,9 @@
 #include <utility>
 #include <vector>
 
-#include "TuicLifecycle.hpp"
-#include "TuicOptions.hpp"
-#include "TuicTerminalIo.hpp"
+#include "TuicLife.hpp"
+#include "TuicOpts.hpp"
+#include "TuicTerm.hpp"
 
 namespace Prism::Testing::TuicInterop
 {
@@ -49,7 +48,8 @@ namespace Prism::Testing::TuicInterop
     namespace Ssl = Net::ssl;
     using Udp = Net::ip::udp;
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         std::uint32_t Port = 0;
         if (Value.empty())
@@ -64,7 +64,8 @@ namespace Prism::Testing::TuicInterop
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -93,7 +94,8 @@ namespace Prism::Testing::TuicInterop
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto Hex(std::uint8_t Value) noexcept -> std::optional<std::uint8_t>
+    [[nodiscard]] auto Hex(std::uint8_t Value) noexcept
+        -> std::optional<std::uint8_t>
     {
         if (Value >= '0' && Value <= '9')
         {
@@ -110,7 +112,8 @@ namespace Prism::Testing::TuicInterop
         return std::nullopt;
     }
 
-    [[nodiscard]] auto ParseUuid(std::string_view Value) -> std::optional<std::array<std::uint8_t, 16>>
+    [[nodiscard]] auto ParseUuid(std::string_view Value)
+        -> std::optional<std::array<std::uint8_t, 16>>
     {
         std::array<std::uint8_t, 16> Result{};
         std::size_t Offset = 0;
@@ -145,7 +148,8 @@ namespace Prism::Testing::TuicInterop
         return Result;
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char** Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char** Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -184,7 +188,7 @@ namespace Prism::Testing::TuicInterop
     [[nodiscard]] auto WriteAll(const Prism::Tuic::SharedConn& Conn, std::span<const std::byte> Data)
         -> Net::awaitable<bool>
     {
-        auto& Carrier = static_cast<Prism::Transmission&>(*Conn);
+        auto& Carrier = static_cast<Prism::IoCarrier&>(*Conn);
         std::size_t Offset = 0;
         while (Offset < Data.size())
         {
@@ -200,7 +204,8 @@ namespace Prism::Testing::TuicInterop
 
     using DrainResult = std::expected<void, Prism::Fault::Failure>;
 
-    auto PreserveDrainFailure(DrainResult& FirstFailure, DrainResult Candidate) -> void
+    auto PreserveDrainFailure(DrainResult& FirstFailure, DrainResult Candidate)
+        -> void
     {
         if (!Candidate && FirstFailure)
         {
@@ -209,7 +214,8 @@ namespace Prism::Testing::TuicInterop
     }
 
     /** @brief 关闭 TUIC datagram 装饰器，并等待 Dgram 与 QUIC adapter 的活动退栈。 */
-    auto CloseAndDrainTuicDgram(const Prism::Tuic::SharedDgram& Datagram) -> Net::awaitable<DrainResult>
+    auto CloseAndDrainTuicDgram(const Prism::Tuic::SharedDgram& Datagram)
+        -> Net::awaitable<DrainResult>
     {
         if (!Datagram)
         {
@@ -223,8 +229,8 @@ namespace Prism::Testing::TuicInterop
             PreserveDrainFailure(FirstFailure, std::unexpected(Closed.error()));
         }
 
-        const std::array<Prism::SharedTransmission, 2> Chain{
-            std::static_pointer_cast<Prism::Transmission>(Datagram), Underlying};
+        const std::array<Prism::SharedIoCarrier, 2> Chain{
+            std::static_pointer_cast<Prism::IoCarrier>(Datagram), Underlying};
         for (std::size_t Index = 0; Index < Chain.size(); ++Index)
         {
             const auto& Carrier = Chain[Index];
@@ -256,6 +262,7 @@ namespace Prism::Testing::TuicInterop
         co_return co_await Connection->Drain();
     }
 
+    /** @brief 保存 TUIC 客户端执行器、QUIC 连接和配置。 */
     struct ClientContext final
     {
         Net::any_io_executor Executor;
@@ -263,7 +270,8 @@ namespace Prism::Testing::TuicInterop
         Prism::Tuic::ClientConfig Config;
     };
 
-    auto RunTcpClient(ClientContext& Context) -> Net::awaitable<bool>
+    auto RunTcpClient(ClientContext& Context)
+        -> Net::awaitable<bool>
     {
         auto DataProviderResult = co_await Context.Connection->OpenBidirectionalStream();
         if (!DataProviderResult)
@@ -272,21 +280,21 @@ namespace Prism::Testing::TuicInterop
             co_return false;
         }
         auto DataProvider = std::move(*DataProviderResult);
-        auto DataStream = std::make_shared<Prism::Quic::StreamAdapter>(Context.Executor, DataProvider);
+        auto DataStream = std::make_shared<Prism::Quic::StreamLink>(Context.Executor, DataProvider);
         const Prism::Tuic::Address Target{Prism::Tuic::AddressType::Domain, "example.com", 443};
         auto [HandshakeError, Conn] = co_await Prism::Tuic::Connect(DataStream, Context.Config, Target);
         if (HandshakeError != Prism::Error::None || !Conn)
         {
             std::fprintf(stderr, "FAIL: TUIC TCP handshake (%u)\n", static_cast<unsigned>(HandshakeError));
             const auto Drained =
-                co_await Detail::CloseAndDrainStreamChain(DataStream, Prism::SharedTransmission{});
+                co_await Detail::CloseAndDrainStreamChain(DataStream, Prism::SharedIoCarrier{});
             if (!Drained)
             {
                 std::fprintf(stderr, "FAIL: TUIC data stream drain after handshake failure\n");
             }
             co_return false;
         }
-        auto& Carrier = static_cast<Prism::Transmission&>(*Conn);
+        auto& Carrier = static_cast<Prism::IoCarrier&>(*Conn);
         constexpr std::string_view Text{"prism-tuic-external-tcp-payload"};
         const auto Payload =
             std::span<const std::byte>(reinterpret_cast<const std::byte*>(Text.data()), Text.size());
@@ -328,9 +336,10 @@ namespace Prism::Testing::TuicInterop
         co_return Succeeded;
     }
 
-    auto RunUdpClient(ClientContext& Context) -> Net::awaitable<bool>
+    auto RunUdpClient(ClientContext& Context)
+        -> Net::awaitable<bool>
     {
-        auto DatagramResult = Prism::Tuic::ConnectPacket(Context.Connection->Datagram(), Context.Config);
+        auto DatagramResult = Prism::Tuic::MakeDgram(Context.Connection->Datagram());
         if (!DatagramResult)
         {
             std::fprintf(stderr, "FAIL: TUIC UDP datagram provider\n");
@@ -362,7 +371,8 @@ namespace Prism::Testing::TuicInterop
         co_return true;
     }
 
-    auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Remote = SplitHostPort(OptionsValue.Address);
         if (!Remote)
@@ -417,7 +427,7 @@ namespace Prism::Testing::TuicInterop
             co_return 1;
         }
         auto AuthProvider = std::move(*AuthProviderResult);
-        auto AuthStream = std::make_shared<Prism::Quic::StreamAdapter>(Executor, AuthProvider);
+        auto AuthStream = std::make_shared<Prism::Quic::StreamLink>(Executor, AuthProvider);
         const auto Exporter = [Connection](std::span<std::uint8_t> Output,
                                   std::span<const std::uint8_t> Label, std::string_view Context)
         { return Connection->ExportKeyingMaterial(Output, Label, Context); };
@@ -450,19 +460,29 @@ namespace Prism::Testing::TuicInterop
             Succeeded = co_await RunTcpClient(Context);
         }
         const auto Closed = co_await CloseAndDrainTuicClient(Connection);
+        const char* Protocol;
+        if (OptionsValue.Udp)
+        {
+            Protocol = "UDP";
+        }
+        else
+        {
+            Protocol = "TCP";
+        }
         if (!Succeeded || !Closed)
         {
             if (!Succeeded)
             {
-                std::fprintf(stderr, "FAIL: TUIC %s endpoint\n", OptionsValue.Udp ? "UDP" : "TCP");
+                std::fprintf(stderr, "FAIL: TUIC %s endpoint\n", Protocol);
             }
             co_return 1;
         }
-        std::printf("PASS: Prism TUIC client -> reference server %s\n", OptionsValue.Udp ? "UDP" : "TCP");
+        std::printf("PASS: Prism TUIC client -> reference server %s\n", Protocol);
         co_return 0;
     }
 
-    auto RunInterop(Options OptionsValue, int& ExitCode) -> Net::awaitable<void>
+    auto RunInterop(Options OptionsValue, int& ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "client")
         {
@@ -476,7 +496,8 @@ namespace Prism::Testing::TuicInterop
 
 } // namespace Prism::Testing::TuicInterop
 
-auto main(const int Argc, char** Argv) -> int
+auto main(const int Argc, char** Argv)
+    -> int
 {
     const auto Options = Prism::Testing::TuicInterop::ParseOptions(Argc, Argv);
     if (!Options)

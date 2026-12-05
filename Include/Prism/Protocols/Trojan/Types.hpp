@@ -1,11 +1,7 @@
 /**
  * @file Types.hpp
- * @brief Trojan 协议基础类型（兼容 trojan-gfw）
- * @details 定义 Trojan 常量、命令、地址类型与请求结构。
- *          Trojan 头部格式：
- *          [SHA224(password) hex 56B][CRLF]
- *          [CMD 1B][ATYP 1B][ADDR][PORT 2B BE][CRLF]
- *          地址类型沿用 SOCKS5：IPv4=0x01, Domain=0x03, IPv6=0x04。
+ * @brief Trojan 协议基础类型。
+ * @details 包含请求头、命令和地址类型。
  * @note 参考 trojan-gfw 协议规范。
  */
 
@@ -18,48 +14,48 @@
 namespace Prism::Trojan
 {
 
-    /// 凭据长度（SHA224 hex 56 字符）
+    /** @brief SHA-224 凭据的十六进制字符数。 */
     inline constexpr std::size_t CredentialLen = 56;
 
-    /// 命令类型
+    /** @brief 表示 Trojan 请求的代理命令。 */
     enum class Command : std::uint8_t
     {
-        /// TCP CONNECT（0x01）
+        /** @brief 请求建立 TCP 连接。 */
         Connect = 0x01,
-        /// UDP ASSOCIATE（0x03）
+        /** @brief 请求建立 UDP 关联。 */
         UdpAssociate = 0x03,
-        /// 多路复用（0x7F，Mihomo 扩展）
+        /** @brief 请求建立多路复用连接。 */
         Mux = 0x7F,
     };
 
-    /// 地址类型（SOCKS5 风格）
+    /** @brief 表示 Trojan 地址的编码类型。 */
     enum class AddressType : std::uint8_t
     {
-        /// IPv4（0x01，4 字节）
+        /** @brief 四字节 IPv4 地址。 */
         Ipv4 = 0x01,
-        /// 域名（0x03，长度前缀）
+        /** @brief 带长度前缀的域名。 */
         Domain = 0x03,
-        /// IPv6（0x04，16 字节）
+        /** @brief 十六字节 IPv6 地址。 */
         Ipv6 = 0x04,
     };
 
-    /// 目标地址
+    /** @brief 表示 Trojan 目标地址。 */
     struct Address
     {
-        /// 地址类型
+        /** @brief 地址的编码类型。 */
         AddressType Type{AddressType::Domain};
-        /// 主机：IPv4 为点分文本，IPv6 为 16 个网络序字节，域名为原始字节。
+        /** @brief IPv4 为点分文本，IPv6 可为文本或 16 个网络序字节，域名为原始字节。 */
         std::string Host;
-        /// 端口
+        /** @brief 主机端口。 */
         std::uint16_t Port{0};
     };
 
-    /// Trojan 请求头（解析结果）
+    /** @brief 表示 Trojan 请求头的解析结果。 */
     struct RequestHeader
     {
-        /// 命令
+        /** @brief 请求的代理命令。 */
         Command Cmd{Command::Connect};
-        /// 目标地址
+        /** @brief 请求的目标地址。 */
         Address Target;
     };
 

@@ -1,56 +1,73 @@
 /**
  * @file Session.cpp
- * @brief VLESS datagram and UDP tunnel tests.
+ * @brief VLESS 数据报和 UDP 隧道测试。
  */
 #include <atomic>
 
-#include "../Connection/SessionSupport.hpp"
+#include "../Connection/SessHelp.hpp"
 
 namespace
 {
     /** @brief 首次关闭返回 WouldBlock，第二次才把关闭命令交给真实载体。 */
-    class FailOnceOnCloseTransmission final : public Prism::Transmission
+    class FailOnceOnCloseTransmission final : public Prism::IoCarrier
     {
     public:
-        FailOnceOnCloseTransmission(std::shared_ptr<PrismMockTransport> Inner,
+        /**
+         * @brief 创建首次关闭失败的测试载体。
+         * @param Inner 共享持有的底层载体，不可为空。
+         * @param Attempts 共享的关闭尝试计数。
+         * @param RetryEntered 接收重试结果的通道。
+         */
+        FailOnceOnCloseTransmission(std::shared_ptr<MockTrans> Inner,
             std::shared_ptr<std::atomic<unsigned>> Attempts, std::shared_ptr<CompletionChannel> RetryEntered)
-            : Prism::Transmission(Inner->Executor()), Inner_(std::move(Inner)),
+            : Prism::IoCarrier(Inner->Executor()), Inner_(std::move(Inner)),
               Attempts_(std::move(Attempts)), RetryEntered_(std::move(RetryEntered))
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Inner_->Executor();
         }
 
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Inner_->ReadSome(Buffer, std::move(Handler));
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Inner_->WriteSome(Buffer, std::move(Handler));
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             Inner_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto Receipt() const -> std::shared_ptr<Prism::Contract::CarrierCloseReceipt>
+        /**
+         * @brief 获取测试载体的外部关闭回执。
+         * @return 共享关闭回执。
+         */
+        [[nodiscard]] auto Receipt() const
+            -> std::shared_ptr<Prism::Contract::CarrClsAck>
         {
             return CloseReceipt();
         }
 
     protected:
-        [[nodiscard]] auto RequiresExternalCloseReceipt() const noexcept -> bool override
+        [[nodiscard]] auto RequiresExternalCloseReceipt() const noexcept
+            -> bool override
         {
             return true;
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             if (Attempts_->fetch_add(1, std::memory_order_acq_rel) == 0U)
             {
@@ -61,58 +78,75 @@ namespace
             return Closed;
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return Inner_->Cancel();
         }
 
     private:
-        std::shared_ptr<PrismMockTransport> Inner_;
+        std::shared_ptr<MockTrans> Inner_;
         std::shared_ptr<std::atomic<unsigned>> Attempts_;
         std::shared_ptr<CompletionChannel> RetryEntered_;
     };
 
+    /** @brief 保存数据报对端关闭用例的事件循环和内存流。 */
     struct VlessDgramPeerRequest final
     {
         Net::io_context& Io;
-        std::shared_ptr<MemoryStream> Client;
-        std::shared_ptr<MemoryStream> Server;
+        std::shared_ptr<MemStream> Client;
+        std::shared_ptr<MemStream> Server;
     };
 
+    /** @brief 保存截断帧用例的输入和内存流。 */
     struct VlessTruncatedFrameRequest final
     {
         Net::io_context& Io;
-        std::shared_ptr<MemoryStream> Client;
-        std::shared_ptr<MemoryStream> Server;
+        std::shared_ptr<MemStream> Client;
+        std::shared_ptr<MemStream> Server;
         std::vector<std::uint8_t> Wire;
     };
 
+    /** @brief 保存隧道关闭重试用例的资源和通知通道。 */
     struct VlessCloseRetryRequest final
     {
         std::shared_ptr<Vless::UdpTunnel> Tunnel;
         std::shared_ptr<FailOnceOnCloseTransmission> Carrier;
-        std::shared_ptr<PrismMockTransport> Inner;
+        std::shared_ptr<MockTrans> Inner;
         std::shared_ptr<Vless::Conn<>> Connection;
         std::shared_ptr<CompletionChannel> RetryEntered;
     };
 
+    /** @brief 保存长度帧用例的读写两端。 */
     struct VlessLengthFrameRequest final
     {
-        std::shared_ptr<MemoryStream> Server;
+        std::shared_ptr<MemStream> Server;
         std::shared_ptr<Vless::Dgram<>> Datagram;
     };
 
-    auto RunSendToClosedPeer(VlessDgramPeerRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 验证向已关闭对端发送数据报会失败。
+     * @param Request 按值持有的测试两端；事件循环引用须保持有效。
+     * @return 等待发送断言结束。
+     */
+    auto RunSendToClosedPeer(VlessDgramPeerRequest Request)
+        -> Net::awaitable<void>
     {
         auto Datagram = std::make_shared<Vless::Dgram<>>(Request.Client);
         (void)Request.Server->Close();
         const std::string Payload = "x";
-        const auto Result = co_await Datagram->AsyncSendDatagram(AsU8Span(std::string_view(Payload)));
+        const auto Result = co_await Datagram->AsyncSendDatagram(AsU8(std::string_view(Payload)));
         EXPECT_TRUE(Result.Failure.Failed());
         (void)Datagram->Close();
     }
 
-    auto RunTruncatedDatagramReader(std::shared_ptr<MemoryStream> Server) -> Net::awaitable<void>
+    /**
+     * @brief 验证接收截断帧时返回报文错误。
+     * @param Server 共享持有的读取端。
+     * @return 等待接收断言结束。
+     */
+    auto RunTruncatedDatagramReader(std::shared_ptr<MemStream> Server)
+        -> Net::awaitable<void>
     {
         auto Datagram = std::make_shared<Vless::Dgram<>>(std::move(Server));
         std::vector<std::uint8_t> Payload;
@@ -122,7 +156,13 @@ namespace
         (void)Datagram->Close();
     }
 
-    auto RunTruncatedDatagramFrame(VlessTruncatedFrameRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 写入截断帧并等待服务端读取断言。
+     * @param Request 按值持有的测试两端和帧；事件循环引用须保持有效。
+     * @return 等待服务端测试协程完成通知。
+     */
+    auto RunTruncatedDatagramFrame(VlessTruncatedFrameRequest Request)
+        -> Net::awaitable<void>
     {
         auto Server = Request.Server;
         const auto ServerDone = SpawnServer(Request.Io.get_executor(), RunTruncatedDatagramReader(Server));
@@ -134,7 +174,13 @@ namespace
         EXPECT_TRUE(Completed);
     }
 
-    auto RunPeerClosedDatagram(VlessDgramPeerRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 验证对端关闭后的读取、取消及底层句柄操作。
+     * @param Request 按值持有的测试两端；事件循环引用须保持有效。
+     * @return 等待读写断言结束。
+     */
+    auto RunPeerClosedDatagram(VlessDgramPeerRequest Request)
+        -> Net::awaitable<void>
     {
         auto Datagram = std::make_shared<Vless::Dgram<>>(Request.Server);
         EXPECT_TRUE(Datagram->Executor());
@@ -156,7 +202,13 @@ namespace
         EXPECT_TRUE(Datagram->Release());
     }
 
-    auto RunLengthFramedDatagram(VlessLengthFrameRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 验证流承载的数据报长度帧。
+     * @param Request 按值持有的写入端和数据报连接。
+     * @return 等待读写断言结束。
+     */
+    auto RunLengthFramedDatagram(VlessLengthFrameRequest Request)
+        -> Net::awaitable<void>
     {
         const std::array<std::uint8_t, 4> Wire{0, 2, 'o', 'k'};
         (void)co_await Request.Server->WriteExact(AsBytes(std::span<const std::uint8_t>(Wire)));
@@ -168,7 +220,13 @@ namespace
         (void)Request.Server->Close();
     }
 
-    auto RunUdpTunnelCancelBeforeRun(std::shared_ptr<Vless::UdpTunnel> Tunnel) -> Net::awaitable<void>
+    /**
+     * @brief 验证运行前取消的隧道保持取消结果。
+     * @param Tunnel 共享持有的隧道。
+     * @return 等待运行和排空断言结束。
+     */
+    auto RunUdpTunnelCancelBeforeRun(std::shared_ptr<Vless::UdpTunnel> Tunnel)
+        -> Net::awaitable<void>
     {
         co_await Net::dispatch(Tunnel->Executor(), Net::use_awaitable);
         Tunnel->Cancel();
@@ -183,7 +241,13 @@ namespace
         EXPECT_TRUE(Tunnel->IsRetired());
     }
 
-    auto RunUdpTunnelRejectsOverreportedRead(std::shared_ptr<Vless::UdpTunnel> Tunnel) -> Net::awaitable<void>
+    /**
+     * @brief 验证隧道拒绝底层报告超出缓冲的读取长度。
+     * @param Tunnel 共享持有的隧道。
+     * @return 等待运行和排空断言结束。
+     */
+    auto RunUdpTunnelRejectsOverreportedRead(std::shared_ptr<Vless::UdpTunnel> Tunnel)
+        -> Net::awaitable<void>
     {
         const auto Result = co_await Tunnel->Run();
         EXPECT_FALSE(Result);
@@ -195,7 +259,13 @@ namespace
             EXPECT_EQ(Drained.error().Code, Prism::Fault::Code::InvalidArgument);
     }
 
-    auto RunUdpTunnelWouldBlockCloseRetry(VlessCloseRetryRequest Request) -> Net::awaitable<void>
+    /**
+     * @brief 验证首次关闭阻塞后重试并等待各层退休。
+     * @param Request 按值持有的隧道、载体及重试通知。
+     * @return 等待关闭回执和排空断言结束。
+     */
+    auto RunUdpTunnelWouldBlockCloseRetry(VlessCloseRetryRequest Request)
+        -> Net::awaitable<void>
     {
         auto CarrierReceipt = Request.Carrier->Receipt();
         EXPECT_TRUE(CarrierReceipt);
@@ -270,10 +340,10 @@ TEST(VlessDgramSession, StreamBackedDatagramUsesLengthFrames)
 TEST(VlessDgramSession, RejectsOverreportedStandardWrite)
 {
     Net::io_context IoContext;
-    auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+    auto Raw = std::make_shared<MockTrans>(IoContext.get_executor());
     Raw->OverreportWrite = true;
     auto Datagram = std::make_shared<Vless::Dgram<>>(Raw);
-    const auto Payload = AsU8Span(std::string_view{"overreport"});
+    const auto Payload = AsU8(std::string_view{"overreport"});
 
     auto TestCoroutine = [&]() -> Net::awaitable<void>
     {
@@ -287,7 +357,7 @@ TEST(VlessDgramSession, RejectsOverreportedStandardWrite)
 TEST(VlessDgramSession, RejectsOverreportedStandardRead)
 {
     Net::io_context IoContext;
-    auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+    auto Raw = std::make_shared<MockTrans>(IoContext.get_executor());
     Raw->OverreportRead = true;
     auto Datagram = std::make_shared<Vless::Dgram<>>(Raw);
 
@@ -325,8 +395,8 @@ TEST(VlessDgramSession, UdpTunnelRejectsStreamWithoutFrameBoundaries)
 TEST(VlessDgramSession, UdpTunnelRejectsOverreportedRead)
 {
     Net::io_context IoContext;
-    auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
-    Raw->TransportKind = Prism::Transmission::Type::Udp;
+    auto Raw = std::make_shared<MockTrans>(IoContext.get_executor());
+    Raw->TransportKind = Prism::IoCarrier::Type::Udp;
     Raw->OverreportRead = true;
     auto Connection = std::make_shared<Vless::Conn<>>(Raw, TestUuid());
     Vless::UdpTunnelOptions Options;
@@ -377,7 +447,7 @@ TEST(VlessDgramSession, UdpTunnelCancelBeforeRunRemainsCanceled)
 TEST(VlessDgramSession, UdpTunnelRetriesWouldBlockCloseAfterPhysicalRetirement)
 {
     Net::io_context IoContext;
-    auto Inner = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+    auto Inner = std::make_shared<MockTrans>(IoContext.get_executor());
     auto Attempts = std::make_shared<std::atomic<unsigned>>(0U);
     auto RetryEntered = std::make_shared<CompletionChannel>(IoContext.get_executor(), 1);
     auto Raw = std::make_shared<FailOnceOnCloseTransmission>(Inner, Attempts, RetryEntered);

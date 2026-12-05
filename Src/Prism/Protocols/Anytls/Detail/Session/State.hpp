@@ -1,194 +1,126 @@
-/** @file State.hpp @brief AnyTLS 唯一根与每条实际 StreamLease 的 protocol-owned 状态。 */
+/**
+ * @file State.hpp
+ * @brief AnyTLS 唯一根与每条实际 StreamLease 的 protocol-owned 状态。
+ */
 #pragma once
+
 #include <Prism/Protocols/Anytls/Anytls.hpp>
-#include <Prism/Protocols/Anytls/Detail/Session/Writer.hpp>
+#include <Prism/Protocols/Anytls/Detail/Session/FrameWrite.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/Retirement.hpp>
-#include <Prism/Foundation/Fault/FailureState.hpp>
+#include <Prism/Protocols/Anytls/Detail/Session/StateUtil.hpp>
+#include <Prism/Protocols/Anytls/Detail/Session/StreamSt.hpp>
+#include <Prism/Foundation/Fault/FailState.hpp>
 #include <Prism/Contract/Ingress/MuxSession.hpp>
 #include <Prism/Contract/Services/Stream.hpp>
-#include <Prism/Lifecycle/DrainBarrier.hpp>
+#include <Prism/Lifecycle/DrainFence.hpp>
 #include <Prism/Transport/BufferPool.hpp>
+
 #include <boost/asio/dispatch.hpp>
-#include <boost/asio/strand.hpp>
-#include <boost/asio/cancellation_signal.hpp>
-#include <boost/system/system_error.hpp>
-#include <unordered_map>
-#include <exception>
-#include <system_error>
+#include <boost/asio/use_awaitable.hpp>
+
+#include <atomic>
 #include <cstdint>
+#include <exception>
+#include <expected>
+#include <memory>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Prism::Anytls::Detail
 {
-    /** @brief 底层已串行时复用原 strand，避免 AnyTLS 帧与 TLS engine 之间逐帧跨域调度。 */
-    [[nodiscard]] inline auto MakeStateExecutor(Net::any_io_executor Value)
-        -> Net::any_io_executor
-    {
-        if (Value.target<Net::strand<Net::any_io_executor>>())
-            return Value;
-        return Net::make_strand(std::move(Value));
-    }
-
-    /** @brief 保留工厂/会话边界异常的 typed 分类与原生 cause。 */
-    [[nodiscard]] inline auto FailureFromException(std::exception_ptr Exception) noexcept
-        -> Prism::Fault::Failure
-    {
-        try
-        {
-            if (Exception)
-            {
-                std::rethrow_exception(Exception);
-            }
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error& Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (const std::bad_alloc&)
-        {
-            return {Prism::Fault::Code::ResourceUnavailable};
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
-    }
-
-    [[nodiscard]] inline auto StateFailureFromException(std::exception_ptr Exception) noexcept
-        -> Prism::Fault::Failure
-    {
-        try
-        {
-            if (Exception) std::rethrow_exception(Exception);
-        }
-        catch (const boost::system::system_error &Error)
-        {
-            return Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
-        }
-        catch (const std::system_error &Error)
-        {
-            return Prism::Fault::FromNative(Error.code());
-        }
-        catch (...)
-        {
-            return {Prism::Fault::Code::IoError};
-        }
-        return {Prism::Fault::Code::IoError};
-    }
-
-    struct StreamState final
-    {
-        enum class InputTermination : std::uint8_t { None, PeerFin };
-        using DataChannel = Net::experimental::channel<void(boost::system::error_code, std::vector<std::byte>)>;
-        StreamState(Net::any_io_executor Ex, std::shared_ptr<Prism::Lifecycle::TaskRegistry> Scope)
-            : Data(std::make_shared<DataChannel>(Ex, 32)), Tasks(std::move(Scope)) {}
-        /** @brief 取消等待者后关闭，确保满队列的发送者也能退出。 */
-        auto CloseInput() -> void
-        {
-            Data->cancel();
-            Data->close();
-        }
-        auto Cancel() noexcept -> void
-        {
-            try { Cancellation.emit(Net::cancellation_type::all); }
-            catch (...) { SaveCloseFailure(std::current_exception()); }
-            try { CloseInput(); }
-            catch (...) { SaveCloseFailure(std::current_exception()); }
-            if (Nested)
-            {
-                try { Nested->Cancel(); }
-                catch (...) { SaveCloseFailure(std::current_exception()); }
-            }
-            if (Outbound)
-            {
-                try
-                {
-                    const auto Canceled = Outbound->Cancel();
-                    if (!Canceled)
-                    {
-                        const auto Stored = ControlFailure.TrySet(Canceled.error());
-                        (void)Stored;
-                    }
-                }
-                catch (...) { SaveCloseFailure(std::current_exception()); }
-            }
-            try { (void)Tasks->Cancel(); }
-            catch (...) { SaveCloseFailure(std::current_exception()); }
-        }
-        auto SaveCloseFailure(std::exception_ptr Error) noexcept -> void
-        { if (!CloseFailure && Error) CloseFailure = std::move(Error); }
-        std::uint32_t Id{0};
-        Prism::Lifecycle::TaskIdentity Identity;
-        Prism::Account::StreamLease Lease;
-        std::shared_ptr<DataChannel> Data;
-        std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks;
-        Prism::SharedTransmission Outbound;
-        std::shared_ptr<TransportRetirement> Retirement;
-        bool RetirementAttached{false};
-        std::shared_ptr<Prism::Contract::MuxSession> Nested;
-        Net::cancellation_signal Cancellation;
-        std::exception_ptr CloseFailure;
-        Prism::Fault::FailureState ControlFailure;
-        InputTermination InputTermination_{InputTermination::None};
-        bool FinSent{false};
-
-        /** @brief 仅根停机或真实 peer FIN 的取消是正常收尾。 */
-        auto MarkInputTermination(const InputTermination Reason) noexcept -> void
-        {
-            if (InputTermination_ == InputTermination::None) InputTermination_ = Reason;
-        }
-
-        [[nodiscard]] auto IsInputTerminated() const noexcept -> bool
-        {
-            return InputTermination_ != InputTermination::None;
-        }
-
-        [[nodiscard]] auto IsExpectedRelayCancellation(
-            const Prism::Fault::Failure Failure, const bool RootStopping) const noexcept -> bool
-        {
-            if (Failure.Code != Prism::Fault::Code::Canceled) return false;
-            return InputTermination_ == InputTermination::PeerFin ||
-                   (RootStopping && InputTermination_ == InputTermination::None);
-        }
-    };
+    /** @brief 持有 AnyTLS 根会话、子流和关联任务的状态。 */
     struct State final : std::enable_shared_from_this<State>
     {
+        /**
+         * @brief 创建根会话、任务注册表、写泵和缓冲池。
+         * @param Value 已认证共享连接；不得为空。
+         * @param ServicesValue 流服务与字节池配置。
+         * @param UseState 本次连接使用的 generation 状态。
+         */
         State(SharedConn Value, Prism::Contract::StreamServices ServicesValue,
             std::shared_ptr<Prism::Foundation::GenerationUseState> UseState)
             : Connection(std::move(Value)), Services(std::move(ServicesValue)),
               GenerationUseState(std::move(UseState)),
               Executor(MakeStateExecutor(Connection->Executor())),
-              Loops(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
-              Children(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
-              Writes(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor)),
+              Loops(std::make_shared<Prism::Lifecycle::TaskReg>(Executor)),
+              Children(std::make_shared<Prism::Lifecycle::TaskReg>(Executor)),
+              Writes(std::make_shared<Prism::Lifecycle::TaskReg>(Executor)),
               Lifetime(Loops->Reclaimer()),
-              Writer(std::make_shared<FrameWriter>(Connection, Writes)),
+              Writer(std::make_shared<FrameWrite>(Connection, Writes)),
               RelayBuffers(std::make_shared<Prism::Transport::BufferPool>(Services.Bytes, Executor)) {}
-        auto Stop() noexcept -> void
+
+        /**
+         * @brief 标记停止并向会话执行域投递取消请求。
+         * @details 重复调用无效；投递完成不代表资源已排空。
+         */
+        auto Stop() noexcept
+            -> void
         {
-            if (Stopping.exchange(true)) return;
+            if (Stopping.exchange(true))
+            {
+                return;
+            }
             const auto Self = shared_from_this();
-            try { Net::dispatch(Executor, [Self] { Self->StopOnExecutor(); }); }
-            catch (...) { RecordTerminalFailure(StateFailureFromException(std::current_exception())); }
+            try
+            {
+                Net::dispatch(Executor,
+                    [Self]
+                    {
+                        Self->StopOnExecutor();
+                    });
+            }
+            catch (...)
+            {
+                RecordTerminalFailure(StateFailureFromException(std::current_exception()));
+            }
         }
-        auto StopOnExecutor() noexcept -> void
+
+        /** @brief 在会话执行域关闭写入并请求子流和任务取消。 */
+        auto StopOnExecutor() noexcept
+            -> void
         {
             Stopping.store(true);
             const auto WriterClosed = Writer->Close();
-            if (!WriterClosed) RecordTerminalFailure(WriterClosed.error());
-            for (const auto& [Id, Stream] : Streams) { (void)Id; Stream->Cancel(); }
-            (void)Loops->Cancel(); (void)Children->Cancel(); (void)Writes->Cancel();
+            if (!WriterClosed)
+            {
+                RecordTerminalFailure(WriterClosed.error());
+            }
+            const auto Failure = TerminalFailure.Load();
+            for (const auto& [Id, Stream] : Streams)
+            {
+                (void)Id;
+                if (Stream->FinSent)
+                {
+                    if (Failure.Failed())
+                    {
+                        Stream->CompleteFin(Failure);
+                    }
+                    else
+                    {
+                        Stream->CompleteFin({Prism::Fault::Code::Canceled});
+                    }
+                }
+                Stream->Cancel();
+            }
+            (void)Loops->Cancel();
+            (void)Children->Cancel();
+            (void)Writes->Cancel();
         }
+        /** @brief 保存子流排空的首个失败和未完成状态。 */
         struct ChildDrainProgress final
         {
+            /** @brief 本轮排空记录的首个失败。 */
             std::expected<void, Prism::Fault::Failure> FirstFailure;
+            /** @brief 是否仍有未完成退休的子流资源。 */
             bool Incomplete{false};
         };
+
+        /**
+         * @brief 记录本轮子流排空的首个失败。
+         * @param[in,out] Progress 本轮排空进度。
+         * @param Failure 要记录的失败。
+         */
         auto RecordChildDrainFailure(ChildDrainProgress &Progress,
             Prism::Fault::Failure Failure) noexcept -> void
         {
@@ -196,8 +128,18 @@ namespace Prism::Anytls::Detail
             if (Progress.FirstFailure)
                 Progress.FirstFailure = std::unexpected(Failure);
         }
+
+        /**
+         * @brief 关闭并排空子流承载的嵌套 Mux。
+         * @param Id 子流标识。
+         * @param Stream 当前子流状态。
+         * @param[in,out] Progress 本轮排空进度。
+         * @return 等待嵌套活动退栈并返回根执行域后完成。
+         * @details 返回根执行域后复核子流和嵌套身份。
+         * @note 关闭或域切换异常可传播。
+         */
         auto DrainNestedStream(std::uint32_t Id,
-            const std::shared_ptr<StreamState> &Stream, ChildDrainProgress &Progress)
+            const std::shared_ptr<StreamSt> &Stream, ChildDrainProgress &Progress)
             -> Net::awaitable<void>
         {
             const auto Nested = Stream->Nested;
@@ -223,16 +165,31 @@ namespace Prism::Anytls::Detail
             if (!Nested->IsRetired())
             {
                 Progress.Incomplete = true;
-                RecordChildDrainFailure(Progress, Result
-                    ? Prism::Fault::Failure{Prism::Fault::Code::Blocked}
-                    : Result.error());
+                if (Result)
+                {
+                    RecordChildDrainFailure(Progress, {Prism::Fault::Code::Blocked});
+                }
+                else
+                {
+                    RecordChildDrainFailure(Progress, Result.error());
+                }
                 co_return;
             }
             if (!Result) RecordChildDrainFailure(Progress, Result.error());
             Stream->Nested.reset();
         }
+
+        /**
+         * @brief 接管并排空子流出站载体。
+         * @param Id 子流标识。
+         * @param Stream 当前子流状态。
+         * @param[in,out] Progress 本轮排空进度。
+         * @return 等待出站退休并返回根执行域后完成。
+         * @details 等待期间禁用取消，返回后复核子流身份。
+         * @note 域切换异常可传播。
+         */
         auto DrainOutbound(std::uint32_t Id,
-            const std::shared_ptr<StreamState> &Stream, ChildDrainProgress &Progress)
+            const std::shared_ptr<StreamSt> &Stream, ChildDrainProgress &Progress)
             -> Net::awaitable<void>
         {
             const auto Found = Streams.find(Id);
@@ -280,7 +237,14 @@ namespace Prism::Anytls::Detail
                         Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
         }
-        auto DrainStreamTasks(const std::shared_ptr<StreamState> &Stream,
+
+        /**
+         * @brief 排空子流关联任务。
+         * @param Stream 当前子流状态。
+         * @param[in,out] Progress 本轮排空进度。
+         * @return 等待任务注册表排空尝试结束并更新进度。
+         */
+        auto DrainStreamTasks(const std::shared_ptr<StreamSt> &Stream,
             ChildDrainProgress &Progress) -> Net::awaitable<void>
         {
             if (!Stream->Tasks) co_return;
@@ -300,13 +264,23 @@ namespace Prism::Anytls::Detail
                         Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
         }
+
+        /**
+         * @brief 移除已满足全部退休条件的子流。
+         * @param Id 子流标识。
+         * @param Stream 待移除的子流状态。
+         * @details 嵌套、出站和任务均退休时才移除。
+         */
         auto RemoveRetiredStream(std::uint32_t Id,
-            const std::shared_ptr<StreamState> &Stream) -> void
+            const std::shared_ptr<StreamSt> &Stream) -> void
         {
             const auto Found = Streams.find(Id);
             if (Found == Streams.end() || Found->second != Stream) return;
-            const auto Stats = Stream->Tasks ? Stream->Tasks->Stats()
-                : Prism::Lifecycle::TaskStats{};
+            Prism::Lifecycle::TaskStats Stats{};
+            if (Stream->Tasks)
+            {
+                Stats = Stream->Tasks->Stats();
+            }
             const bool RetirementUnknown = Stream->RetirementAttached &&
                 (!Stream->Retirement || !Stream->Retirement->IsRetired());
             if (Stream->Nested || Stream->Outbound || RetirementUnknown ||
@@ -315,12 +289,20 @@ namespace Prism::Anytls::Detail
             Stream->Retirement.reset();
             Streams.erase(Found);
         }
+
+        /**
+         * @brief 依次尝试排空和退休当前子流资源。
+         * @return 等待本轮尝试结束；成功表示没有记录失败，否则返回首个失败。
+         * @details 标准排空路径已禁用调用方取消。
+         * @note 调用者须保持根状态存活，直到协程结束。
+         * @note 子步骤异常可向上传播。
+         */
         [[nodiscard]] auto DrainChildren()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             co_await Net::dispatch(Executor, Net::use_awaitable);
             ChildDrainProgress Progress;
-            std::vector<std::pair<std::uint32_t, std::shared_ptr<StreamState>>> Pending;
+            std::vector<std::pair<std::uint32_t, std::shared_ptr<StreamSt>>> Pending;
             Pending.reserve(Streams.size());
             for (const auto &[Id, Stream] : Streams)
                 if (Stream) Pending.emplace_back(Id, Stream);
@@ -343,6 +325,8 @@ namespace Prism::Anytls::Detail
                 co_return std::unexpected(Progress.FirstFailure.error());
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
+
+        /** @brief 在根执行域释放使用期资源和账户租约。 */
         auto ReleaseRetired() noexcept -> void
         {
             if (ResourcesRetired.load(std::memory_order_acquire)) return;
@@ -358,26 +342,59 @@ namespace Prism::Anytls::Detail
             ParentStreamLease.Release();
             ResourcesRetired.store(true, std::memory_order_release);
         }
+        /** @brief 已认证的底层共享连接。 */
         SharedConn Connection;
+        /** @brief 流服务配置和字节池。 */
         Prism::Contract::StreamServices Services;
+        /** @brief 根会话、子流和写任务使用的串行执行器。 */
         Net::any_io_executor Executor;
-        std::shared_ptr<Prism::Lifecycle::TaskRegistry> Loops, Children, Writes;
-        Prism::Lifecycle::DrainBarrier Lifetime;
-        std::shared_ptr<FrameWriter> Writer;
+        /** @brief 根帧循环任务注册表。 */
+        std::shared_ptr<Prism::Lifecycle::TaskReg> Loops;
+        /** @brief 子流任务注册表。 */
+        std::shared_ptr<Prism::Lifecycle::TaskReg> Children;
+        /** @brief AnyTLS 写任务注册表。 */
+        std::shared_ptr<Prism::Lifecycle::TaskReg> Writes;
+        /** @brief 串行跟踪根循环退栈的 Drain fence。 */
+        Prism::Lifecycle::DrainFence Lifetime;
+        /** @brief AnyTLS 帧写泵。 */
+        std::shared_ptr<FrameWrite> Writer;
+        /** @brief 中继链路使用的共享缓冲池。 */
         std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers;
+        /** @brief 根连接持有的账户租约。 */
         Prism::Account::AccountLease Lease;
+        /** @brief 根连接持有的父流租约。 */
         Prism::Account::StreamLease ParentStreamLease;
+        /** @brief 根连接使用的流准入记录。 */
         Prism::Account::StreamAdmission Admission;
+        /** @brief 本次连接使用的 generation 状态。 */
         std::shared_ptr<Prism::Foundation::GenerationUseState> GenerationUseState;
+        /** @brief generation 的共享使用租约。 */
         Prism::Foundation::GenerationUseLease GenerationLease;
-        Prism::Contract::RequestMetadata Metadata;
-        std::unordered_map<std::uint32_t, std::shared_ptr<StreamState>> Streams;
-        std::atomic_bool Started{false}, Stopping{false};
+        /** @brief 根请求的父任务与路由元数据。 */
+        Prism::Contract::ReqMeta Metadata;
+        /** @brief 按对端流 ID 保存的活动子流。 */
+        std::unordered_map<std::uint32_t, std::shared_ptr<StreamSt>> Streams;
+        /** @brief 根会话是否已开始运行。 */
+        std::atomic_bool Started{false};
+        /** @brief 是否已请求根会话停止。 */
+        std::atomic_bool Stopping{false};
+        /** @brief 使用期资源和账户租约是否已释放。 */
         std::atomic_bool ResourcesRetired{false};
+        /** @brief 最近一次子流排空是否仍不完整。 */
         bool ChildRetirementFailed{false};
-        std::uint32_t LastStreamId{0}, PeerVersion{1};
+        /** @brief 已接受的最大对端流 ID。 */
+        std::uint32_t LastStreamId{0};
+        /** @brief 对端声明的协议版本。 */
+        std::uint32_t PeerVersion{1};
+        /** @brief 是否已收到首个对端 SETTINGS。 */
         bool SettingsReceived{false};
-        Prism::Fault::FailureState TerminalFailure;
+        /** @brief 根会话过滤后的首个终止失败。 */
+        Prism::Fault::FailState TerminalFailure;
+
+        /**
+         * @brief 保存根会话首个终止失败。
+         * @param Failure 待记录的失败；成功值被忽略。
+         */
         auto RecordTerminalFailure(const Prism::Fault::Failure &Failure) noexcept -> void
         {
             if (Failure.Succeeded()) return;

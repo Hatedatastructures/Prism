@@ -1,12 +1,12 @@
-/** @file Metadata.cpp @brief 查询真实会话 TaskRegistry 活动量。 */
-#include <Prism/Runtime/Session/Registry.hpp>
+/** @file Metadata.cpp @brief 查询真实会话 TaskReg 活动量。 */
+#include <Prism/Runtime/Session/SessReg.hpp>
 
 #include <cstdint>
 #include <optional>
 
 namespace Prism::Runtime
 {
-    auto SessionRegistry::ActiveTasks(const Prism::SessionId Id) const noexcept
+    auto SessReg::ActiveTasks(const Prism::SessionId Id) const noexcept
         -> std::optional<std::uint64_t>
     {
         if (!State_ || !Id)

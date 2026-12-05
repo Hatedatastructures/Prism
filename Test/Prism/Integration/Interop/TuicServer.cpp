@@ -3,10 +3,10 @@
  * @brief TUIC 互操作的 Prism server 端点与 reference echo 行为。
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include "TuicOptions.hpp"
-#include "TuicLifecycle.hpp"
-#include "TuicTerminalIo.hpp"
+#include <Prism/Net/Services/DialEgress.hpp>
+#include "TuicOpts.hpp"
+#include "TuicLife.hpp"
+#include "TuicTerm.hpp"
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -40,8 +40,8 @@
 #include <Prism/Net/Relay/Relay.hpp>
 #include <Prism/Net/Target.hpp>
 #include <Prism/Protocols/Quic/Native.hpp>
-#include "../../../TestSupport/Prism/QuicFactory.hpp"
-#include <Prism/Protocols/Quic/StreamAdapter.hpp>
+#include "../../../TestSupport/Prism/QuicFact.hpp"
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 namespace Prism::Testing::TuicInterop
 {
@@ -51,7 +51,18 @@ namespace Prism::Testing::TuicInterop
     using Udp = Net::ip::udp;
     using DrainResult = std::expected<void, Prism::Fault::Failure>;
 
-    auto CaptureDrainFailure(std::exception_ptr &FirstError, DrainResult Result) -> void
+    [[nodiscard]] auto SelectH3Result(const int Negotiated)
+        -> int
+    {
+        if (Negotiated == OPENSSL_NPN_NEGOTIATED)
+        {
+            return SSL_TLSEXT_ERR_OK;
+        }
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+
+    auto CaptureDrainFailure(std::exception_ptr &FirstError, DrainResult Result)
+        -> void
     {
         if (!Result && !FirstError)
         {
@@ -60,7 +71,8 @@ namespace Prism::Testing::TuicInterop
         }
     }
 
-    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context) -> bool
+    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context)
+        -> bool
     {
         auto *KeyContext = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
         EVP_PKEY *Key = nullptr;
@@ -93,9 +105,10 @@ namespace Prism::Testing::TuicInterop
         return Ready;
     }
 
-    auto Echo(Prism::Tuic::SharedConn Conn) -> Net::awaitable<bool>
+    auto Echo(Prism::Tuic::SharedConn Conn)
+        -> Net::awaitable<bool>
     {
-        auto &Carrier = static_cast<Prism::Transmission &>(*Conn);
+        auto &Carrier = static_cast<Prism::IoCarrier &>(*Conn);
         std::array<std::byte, 4096> Buffer{};
         const auto EchoResult = co_await Detail::EchoPeerStream(Carrier, Buffer);
         const bool EchoCompleted = EchoResult && EchoResult->Bytes != 0 &&
@@ -121,8 +134,16 @@ namespace Prism::Testing::TuicInterop
         co_return EchoCompleted && HalfCloseSucceeded && static_cast<bool>(Drained);
     }
 
+    /**
+     * @brief 认证后接收并回显一个 TUIC 数据报。
+     * @param Server 按值持有的 QUIC 服务端。
+     * @param Config 按值持有的认证配置。
+     * @return 认证、收发和数据报关闭排空均成功时返回 true，否则返回 false。
+     * @note 异常附带当前阶段后向调用方传播；服务端关闭由外层处理。
+     */
     auto RunUdpServer(std::shared_ptr<Prism::Quic::Server> Server,
-                      Prism::Tuic::ServerConfig Config) -> Net::awaitable<bool>
+                      Prism::Tuic::ServerConfig Config)
+        -> Net::awaitable<bool>
     {
         std::string_view Stage{"authenticate"};
         try
@@ -145,7 +166,7 @@ namespace Prism::Testing::TuicInterop
             Stage = "obtain QUIC datagram provider";
             auto Provider = Server->Datagram();
             Stage = "create datagram adapter";
-            auto DatagramResult = Prism::Tuic::AcceptPacket(std::move(Provider), Config);
+            auto DatagramResult = Prism::Tuic::MakeDgram(std::move(Provider));
             if (!DatagramResult)
             {
                 co_return false;
@@ -206,15 +227,24 @@ namespace Prism::Testing::TuicInterop
             std::move(*Host), AddressValue.Port, Prism::Network::RouteKind::Forward};
     }
 
-    [[nodiscard]] auto MakeRelayBytePool() -> std::shared_ptr<Prism::Memory::BytePool>
+    [[nodiscard]] auto MakeRelayBytePool()
+        -> std::shared_ptr<Prism::Memory::BytePool>
     {
         return std::make_shared<Prism::Memory::BytePool>(
             Prism::Memory::BytePoolOptions{4096, 2});
     }
 
+    /**
+     * @brief 拨打目标并转发 TUIC 流。
+     * @param Executor 拨号所用执行器。
+     * @param Conn 按值持有的入站连接。
+     * @param AddressValue 借用的目标地址，须保持有效直至协程结束。
+     * @return 转发无失败且上传字节数非零时返回 true，否则返回 false。
+     */
     auto RelayTarget(Net::any_io_executor Executor,
                      Prism::Tuic::SharedConn Conn,
-                     const Prism::Tuic::Address &AddressValue) -> Net::awaitable<bool>
+                     const Prism::Tuic::Address &AddressValue)
+        -> Net::awaitable<bool>
     {
         auto Target = ToNetworkTarget(AddressValue);
         if (!Target)
@@ -223,7 +253,7 @@ namespace Prism::Testing::TuicInterop
             (void)co_await Detail::CloseAndDrainTuicConnection(Conn);
             co_return false;
         }
-        Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({Executor, {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect(std::move(*Target));
         if (!Dialed)
         {
@@ -235,7 +265,7 @@ namespace Prism::Testing::TuicInterop
         }
         const auto Result = co_await Prism::Network::Relay::Run(
             Prism::Network::Relay::Request{
-                std::static_pointer_cast<Prism::Transmission>(Conn),
+                std::static_pointer_cast<Prism::IoCarrier>(Conn),
                 std::move(*Dialed),
                 4096,
                 std::chrono::seconds(15),
@@ -258,7 +288,8 @@ namespace Prism::Testing::TuicInterop
 
     auto RunTcpServer(Net::any_io_executor Executor,
                       std::shared_ptr<Prism::Quic::Server> Server,
-                      Prism::Tuic::ServerConfig Config) -> Net::awaitable<bool>
+                      Prism::Tuic::ServerConfig Config)
+        -> Net::awaitable<bool>
     {
         auto DataProviderResult = co_await Server->AcceptBidirectionalStream();
         if (!DataProviderResult)
@@ -266,12 +297,12 @@ namespace Prism::Testing::TuicInterop
             co_return false;
         }
         auto DataProvider = std::move(*DataProviderResult);
-        auto DataStream = std::make_shared<Prism::Quic::StreamAdapter>(Executor, DataProvider);
+        auto DataStream = std::make_shared<Prism::Quic::StreamLink>(Executor, DataProvider);
         auto [AuthError, Request, Conn] = co_await Prism::Tuic::Accept(DataStream, Config);
         if (AuthError != Prism::Error::None || !Conn)
         {
             const auto Drained = co_await Detail::CloseAndDrainStreamChain(
-                DataStream, Prism::SharedTransmission{});
+                DataStream, Prism::SharedIoCarrier{});
             if (!Drained)
             {
                 std::fprintf(stderr, "FAIL: TUIC server data stream drain after auth failure\n");
@@ -281,7 +312,11 @@ namespace Prism::Testing::TuicInterop
         co_return co_await RelayTarget(Executor, std::move(Conn), Request.dst);
     }
 
-    /// 关闭并等待 TUIC server 的 QUIC native pump 完成。
+    /**
+     * @brief 请求关闭 TUIC 服务端并等待 QUIC 排空。
+     * @param Server 借用的服务端句柄，须保持有效直至协程结束。
+     * @return 等待服务端排空的异步任务；排空失败或异常向调用方传播。
+     */
     auto DrainTuicServer(const std::shared_ptr<Prism::Quic::Server> &Server)
         -> Net::awaitable<void>
     {
@@ -301,6 +336,7 @@ namespace Prism::Testing::TuicInterop
         }
     }
 
+    /** @brief 保存 TUIC 服务端数据处理所需的连接和配置。 */
     struct TuicServerDataRequest final
     {
         Options OptionsValue;
@@ -309,16 +345,22 @@ namespace Prism::Testing::TuicInterop
         Prism::Tuic::ServerConfig Config;
     };
 
-    auto RunTuicServerData(TuicServerDataRequest Request) -> Net::awaitable<int>
+    auto RunTuicServerData(TuicServerDataRequest Request)
+        -> Net::awaitable<int>
     {
         std::exception_ptr FirstError;
         bool Succeeded = false;
         try
         {
-            Succeeded = Request.OptionsValue.Udp
-                            ? co_await RunUdpServer(Request.Server, std::move(Request.Config))
-                            : co_await RunTcpServer(Request.Executor, Request.Server,
-                                                     std::move(Request.Config));
+            if (Request.OptionsValue.Udp)
+            {
+                Succeeded = co_await RunUdpServer(Request.Server, std::move(Request.Config));
+            }
+            else
+            {
+                Succeeded = co_await RunTcpServer(Request.Executor, Request.Server,
+                                                  std::move(Request.Config));
+            }
         }
         catch (...)
         {
@@ -339,18 +381,26 @@ namespace Prism::Testing::TuicInterop
         {
             std::rethrow_exception(FirstError);
         }
+        const char* Protocol;
+        if (Request.OptionsValue.Udp)
+        {
+            Protocol = "UDP";
+        }
+        else
+        {
+            Protocol = "TCP";
+        }
         if (!Succeeded)
         {
-            std::fprintf(stderr, "FAIL: TUIC %s echo\n",
-                         Request.OptionsValue.Udp ? "UDP" : "TCP");
+            std::fprintf(stderr, "FAIL: TUIC %s echo\n", Protocol);
             co_return 1;
         }
-        std::printf("PASS: Prism TUIC server authenticated %s echo\n",
-                    Request.OptionsValue.Udp ? "UDP" : "TCP");
+        std::printf("PASS: Prism TUIC server authenticated %s echo\n", Protocol);
         co_return 0;
     }
 
-    auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -377,8 +427,7 @@ namespace Prism::Testing::TuicInterop
             static constexpr unsigned char H3[] = {0x02, 'h', '3'};
             const auto Negotiated = SSL_select_next_proto(
                 const_cast<unsigned char **>(Out), OutLength, H3, sizeof(H3), In, InLength);
-            return Negotiated == OPENSSL_NPN_NEGOTIATED ? SSL_TLSEXT_ERR_OK
-                                                         : SSL_TLSEXT_ERR_ALERT_FATAL;
+            return SelectH3Result(Negotiated);
         };
         SSL_CTX_set_alpn_select_cb(Tls->native_handle(), SelectH3, nullptr);
         const auto Executor = co_await Net::this_coro::executor;
@@ -448,7 +497,7 @@ namespace Prism::Testing::TuicInterop
             co_return 1;
         }
         auto AuthProvider = std::move(*AuthProviderResult);
-        auto AuthStream = std::make_shared<Prism::Quic::StreamAdapter>(Executor, AuthProvider);
+        auto AuthStream = std::make_shared<Prism::Quic::StreamLink>(Executor, AuthProvider);
         const auto Exporter = [Server](std::span<std::uint8_t> Output,
                                        std::span<const std::uint8_t> Label,
                                        std::string_view Context)

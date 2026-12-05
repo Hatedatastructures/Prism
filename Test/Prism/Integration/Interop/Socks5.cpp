@@ -1,11 +1,10 @@
 /**
  * @file Socks5.cpp
- * @brief Prism SOCKS5 与独立 Go reference 的双向 TCP 互操作端点
- * @details client/server 使用真实 SOCKS5 方法协商、CONNECT 请求和 TCP
- *          echo。端点只用于外部矩阵，不依赖生产库或 TestSupport。
+ * @brief Prism SOCKS5 与独立 Go 参考实现的 TCP 互操作端点。
+ * @details 客户端和服务端使用项目协议实现。
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -30,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
 #include <Prism/Transport/Reliable.hpp>
@@ -41,6 +40,7 @@ namespace
     namespace Net = boost::asio;
     using Tcp = Net::ip::tcp;
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Mode{"client"};
@@ -50,20 +50,27 @@ namespace
         std::string Password;
     };
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
+    /**
+     * @brief 关闭载体并逐层等待活动排空尝试。
+     * @param Carrier 共享持有的载体；为空时直接返回失败。
+     * @return 等待各层排空尝试结束；关闭和各层排空均成功时为 true，否则为 false。
+     */
     [[nodiscard]] auto CloseAndDrain(
-        std::shared_ptr<Prism::Transmission> Carrier) -> Net::awaitable<bool>
+        std::shared_ptr<Prism::IoCarrier> Carrier)
+        -> Net::awaitable<bool>
     {
         if (!Carrier)
         {
             co_return false;
         }
-        std::vector<std::shared_ptr<Prism::Contract::CarrierActivity>> Activities;
+        std::vector<std::shared_ptr<Prism::Contract::CarrAct>> Activities;
         bool HasAllActivities = true;
         for (auto *Layer = Carrier.get(); Layer != nullptr; Layer = Layer->NextLayer())
         {
@@ -92,7 +99,13 @@ namespace
         co_return CloseResult.has_value() && AllDrained;
     }
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    /**
+     * @brief 解析十进制端口号。
+     * @param Value 待解析的文本，调用期间保持有效。
+     * @return 成功返回 0 至 65535 的端口；空文本、格式错误或越界返回空值。
+     */
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -109,7 +122,13 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    /**
+     * @brief 拆分主机和端口，支持方括号包围的地址。
+     * @param Value 待拆分的文本，调用期间保持有效。
+     * @return 分离成功返回主机和端口；格式或端口无效时返回空值。
+     */
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -139,7 +158,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Separator)), *Port};
     }
 
-    [[nodiscard]] auto MakeTarget(std::string_view Value) -> std::optional<Prism::Socks5::Address>
+    [[nodiscard]] auto MakeTarget(std::string_view Value)
+        -> std::optional<Prism::Socks5::Address>
     {
         const auto HostPortValue = SplitHostPort(Value);
         if (!HostPortValue)
@@ -164,7 +184,8 @@ namespace
         return Prism::Socks5::Address{Type, HostPortValue->Host, HostPortValue->Port};
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> Options
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> Options
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -189,7 +210,8 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         const auto Target = MakeTarget(OptionsValue.Target);
@@ -198,7 +220,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed server or target address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect(Prism::Network::Target{
             Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
@@ -253,7 +275,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto ServeConnection(Tcp::socket Socket) -> Net::awaitable<bool>
+    [[nodiscard]] auto ServeConnection(Tcp::socket Socket)
+        -> Net::awaitable<bool>
     {
         auto Raw = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
         const Prism::Socks5::ServerConfig Config{};
@@ -302,7 +325,8 @@ namespace
         }
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -360,7 +384,8 @@ namespace
         }
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "server")
         {
@@ -374,7 +399,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto OptionsValue = ParseOptions(Argc, Argv);
     Net::io_context Io;

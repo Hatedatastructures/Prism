@@ -17,7 +17,8 @@ namespace Prism::Anytls::Detail
 {
 
     auto PreserveNative(Prism::Fault::Failure& Primary,
-        const Prism::Fault::Failure& Cleanup) noexcept -> void
+        const Prism::Fault::Failure& Cleanup) noexcept
+        -> void
     {
         if (!Primary.Native && Cleanup.Native)
         {
@@ -26,9 +27,10 @@ namespace Prism::Anytls::Detail
     }
 
     auto RetireConstructionFailure(
-        const std::shared_ptr<TransportRetirement>& Retirement,
-        const SharedTransmission& Upstream,
-        Prism::Fault::Failure Primary) -> Net::awaitable<Prism::Fault::Failure>
+        const std::shared_ptr<TransRet>& Retirement,
+        const SharedIoCarrier& Upstream,
+        Prism::Fault::Failure Primary)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         auto Transport = Upstream;
         const auto Attached = Retirement->Attach(
@@ -56,9 +58,9 @@ namespace Prism::Anytls::Detail
         co_return Primary;
     }
 
-    auto AcceptWithRetirement(SharedTransmission Upstream,
+    auto AcceptWithRetirement(SharedIoCarrier Upstream,
         const ServerConfig& Config,
-        const std::shared_ptr<TransportRetirement>& Retirement)
+        const std::shared_ptr<TransRet>& Retirement)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>
     {
         if (!Upstream || !Retirement)
@@ -85,7 +87,7 @@ namespace Prism::Anytls::Detail
         }
 
         auto Attached = Retirement->Attach(
-            std::static_pointer_cast<Prism::Transmission>(Connection),
+            std::static_pointer_cast<Prism::IoCarrier>(Connection),
             Prism::Account::StreamLease{});
         if (!Attached)
         {
@@ -129,7 +131,7 @@ namespace Prism::Anytls::Detail
 namespace Prism::Anytls
 {
 
-    auto Connect(SharedTransmission Upstream, const ClientConfig& Config)
+    auto Connect(SharedIoCarrier Upstream, const ClientConfig& Config)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>
     {
         if (!Upstream)
@@ -137,7 +139,7 @@ namespace Prism::Anytls
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        auto Prepared = Detail::TransportRetirement::Prepare();
+        auto Prepared = Detail::TransRet::Prepare();
         if (!Prepared)
         {
             co_return std::unexpected(Prepared.error());
@@ -161,7 +163,7 @@ namespace Prism::Anytls
         }
 
         auto Attached = Retirement->Attach(
-            std::static_pointer_cast<Prism::Transmission>(Connection),
+            std::static_pointer_cast<Prism::IoCarrier>(Connection),
             Prism::Account::StreamLease{});
         if (!Attached)
         {
@@ -202,7 +204,7 @@ namespace Prism::Anytls
         co_return Connection;
     }
 
-    auto Accept(SharedTransmission Upstream, const ServerConfig& Config)
+    auto Accept(SharedIoCarrier Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>
     {
         if (!Upstream)
@@ -210,7 +212,7 @@ namespace Prism::Anytls
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        auto Prepared = Detail::TransportRetirement::Prepare();
+        auto Prepared = Detail::TransRet::Prepare();
         if (!Prepared)
         {
             co_return std::unexpected(Prepared.error());

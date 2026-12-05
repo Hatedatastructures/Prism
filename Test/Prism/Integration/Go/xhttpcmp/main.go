@@ -10,12 +10,14 @@ import (
 
 const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
+// frame 按 HTTP/2 帧头格式编码给定类型、标志、流号和载荷。
 func frame(kind byte, flags byte, stream uint32, payload []byte) []byte {
 	wire := []byte{byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload)), kind, flags,
 		byte(stream >> 24), byte(stream >> 16), byte(stream >> 8), byte(stream)}
 	return append(wire, payload...)
 }
 
+// buildHeaders 将固定 POST 请求头编码为 HPACK 字节。
 func buildHeaders() ([]byte, error) {
 	var block bytes.Buffer
 	encoder := hpack.NewEncoder(&block)
@@ -31,6 +33,7 @@ func buildHeaders() ([]byte, error) {
 	return block.Bytes(), nil
 }
 
+// main 校验 XHTTP 测试向量中的 HTTP/2 前言、帧头和 HPACK 字段。
 func main() {
 	block, err := buildHeaders()
 	if err != nil {

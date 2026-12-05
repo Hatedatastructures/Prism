@@ -1,9 +1,6 @@
 /**
  * @file Executor.hpp
- * @brief 伪装方案执行器（传输装饰器注册表）
- * @details 将 recognition 识别出的 scheme 名映射为传输包装函数，
- *          在 Session 识别后、协议 Accept 前对 Inbound 做 TLS/伪装包装。
- *          对应生产库 handshake::scheme + Recognition::route 的 Prism 化。
+ * @brief 提供按方案名注册和执行传输包装的实验设施。
  */
 
 #pragma once
@@ -13,7 +10,7 @@
 #include <string_view>
 #include <unordered_map>
 
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Recognition::Experiment
 {
@@ -21,23 +18,23 @@ namespace Prism::Recognition::Experiment
     namespace Net = boost::asio;
 
     /**
-     * @class SchemeExecutor
-     * @brief 伪装方案注册与执行
-     * @details 线程安全：注册仅在启动时进行，执行为只读并发。
+     * @brief 注册并执行传输包装方案。
+     * @details 注册不可与查询或执行并发。
      */
-    class SchemeExecutor
+    class Executor
     {
     public:
-        /// 方案包装函数：Inbound → 包装后传输（失败返回 nullptr）
-        using SchemeFn = std::function<Net::awaitable<SharedTransmission>(SharedTransmission)>;
+        /** @brief 接收传输并异步返回包装结果的函数。 */
+        using SchemeFn = std::function<Net::awaitable<SharedIoCarrier>(SharedIoCarrier)>;
 
         /**
-         * @brief 注册方案
-         * @param Name 方案名（如 "anytls", "reality"）
-         * @param fn 包装函数
-         * @return 已存在返回 false
+         * @brief 注册方案包装函数。
+         * @param Name 方案名，按 ASCII 小写形式查找。
+         * @param Function 接收传输并返回包装结果的函数。
+         * @return 注册成功返回 true；名称或函数为空、名称重复时返回 false。
          */
-        auto RegisterScheme(std::string Name, SchemeFn Function) -> bool
+        auto RegisterScheme(std::string Name, SchemeFn Function)
+            -> bool
         {
             Name = Normalize(Name);
             if (Name.empty() || !Function)
@@ -48,13 +45,14 @@ namespace Prism::Recognition::Experiment
         }
 
         /**
-         * @brief 执行方案包装
-         * @param scheme 方案名（空表示不包装）
-         * @param Inbound 待包装传输
-         * @return 包装后传输；scheme 为空返回原 Inbound，未注册或执行失败返回 nullptr
+         * @brief 执行方案包装。
+         * @param Scheme 方案名，其字符须保持有效直至协程完成。
+         * @param Inbound 待包装传输；空指针直接返回。
+         * @return 等待包装完成后返回函数结果；方案名为空返回原传输，未注册返回空指针。
+         * @details 执行期间须保持执行器有效。
          */
-        [[nodiscard]] auto Execute(std::string_view Scheme, SharedTransmission Inbound)
-            -> Net::awaitable<SharedTransmission>
+        [[nodiscard]] auto Execute(std::string_view Scheme, SharedIoCarrier Inbound)
+            -> Net::awaitable<SharedIoCarrier>
         {
             if (Scheme.empty() || !Inbound)
             {
@@ -63,29 +61,40 @@ namespace Prism::Recognition::Experiment
             const auto It = Registry_.find(Normalize(Scheme));
             if (It == Registry_.end())
             {
-                co_return SharedTransmission{};
+                co_return SharedIoCarrier{};
             }
             co_return co_await It->second(std::move(Inbound));
         }
 
         /**
-         * @brief 是否已注册某方案
+         * @brief 查询方案是否已注册。
+         * @param Scheme 待查询的方案名。
+         * @return 名称对应已注册方案时返回 true，否则返回 false。
          */
-        [[nodiscard]] auto Has(std::string_view Scheme) const -> bool
+        [[nodiscard]] auto Has(std::string_view Scheme) const
+            -> bool
         {
             return Registry_.find(Normalize(Scheme)) != Registry_.end();
         }
 
         /**
-         * @brief 已注册方案数
+         * @brief 获取已注册的方案数。
+         * @return 已注册方案的数量。
          */
-        [[nodiscard]] auto Size() const noexcept -> std::size_t
+        [[nodiscard]] auto Size() const noexcept
+            -> std::size_t
         {
             return Registry_.size();
         }
 
     private:
-        [[nodiscard]] static auto Normalize(std::string_view Value) -> std::string
+        /**
+         * @brief 将方案名中的 ASCII 大写字母转换为小写。
+         * @param Value 待转换的方案名。
+         * @return 转换后的名称，其余字符保持不变。
+         */
+        [[nodiscard]] static auto Normalize(std::string_view Value)
+            -> std::string
         {
             std::string Result;
             Result.reserve(Value.size());
@@ -102,6 +111,7 @@ namespace Prism::Recognition::Experiment
             return Result;
         }
 
+        /** @brief 按规范化方案名保存的包装函数。 */
         std::unordered_map<std::string, SchemeFn> Registry_;
     };
 

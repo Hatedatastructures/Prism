@@ -27,7 +27,7 @@ Worker, Session, Correlation, Process, Generation, Task, Operation, Protocol, Ro
 2. 检查错误转换是否保留原因，不能把不同失败合并成成功或泛化错误。
 3. 检查 `co_spawn` completion、异常捕获、取消、`operation_aborted` 和重复关闭。
 4. 检查成功、失败、认证拒绝、超时、异常和 debug 级别的日志与响应路径。
-5. 按 `Docs/Prism/CodingStyle.md` 的"敏感数据"一节搜索凭据、会话材料、目标地址、内部路径和异常栈的暴露面。
+5. 按 `Docs/Standards/Coding.md` 的"敏感数据"一节搜索凭据、会话材料、目标地址、内部路径和异常栈的暴露面。
 6. 检查脱敏后是否仍保留足够的连接身份用于诊断。
 
 ## 约束

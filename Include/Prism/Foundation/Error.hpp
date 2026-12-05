@@ -1,11 +1,7 @@
 /**
  * @file Error.hpp
- * @brief 协议库统一错误码体系
- * @details 借鉴 Boost.Beast 的错误处理风格：轻量错误码 + 分类器，
- *          热路径编解码失败返回错误码而非抛异常。
- *          分类（Error::Category）可被 Boost.System 识别，
- *          与 std::error_code / boost::system::error_code 双向兼容。
- * @note 所有协议子库的错误均收敛到本文件，禁止各自造错误码。
+ * @brief 协议错误枚举及 Boost.System 分类。
+ * @details Fault 边界提供到领域错误的转换。
  */
 
 #pragma once
@@ -23,66 +19,77 @@
 namespace Prism
 {
 
-    /// 错误分类：协议、传输、编码解码、密钥派生
+    /** @brief 协议、传输和密码学操作的错误分类。 */
     enum class Error
     {
-        /// 无错误
+        /** @brief 无错误。 */
         None = 0,
-        /// 缓冲区不足，需要更多数据（增量解析）
+        /** @brief 缓冲区不足，需要更多数据（增量解析）。 */
         NeedMore,
-        /// 数据不足但流已关闭（对端提前断开）
+        /** @brief 输入提前结束，无法取得所需数据。 */
         UnexpectedEof,
-        /// 数据长度非法（超长 / 超短）
+        /** @brief 数据长度非法（超长 / 超短）。 */
         BadLength,
-        /// 协议魔数 / 版本不匹配
+        /** @brief 协议魔数 / 版本不匹配。 */
         BadMagic,
-        /// 认证失败（口令 / UUID / 握手校验）
+        /** @brief 认证失败（口令 / UUID / 握手校验）。 */
         BadAuth,
-        /// 消息语义非法（枚举值越界 / 标志位冲突）
+        /** @brief 消息语义非法（枚举值越界 / 标志位冲突）。 */
         BadMessage = 9,
-        /// 目标地址非法（地址族 / 解析失败）
+        /** @brief 目标地址非法（地址族 / 解析失败）。 */
         BadAddress,
-        /// 流未打开即执行读写
+        /** @brief 流未打开即执行读写。 */
         NotOpen,
-        /// 操作被取消（Cancel() / 对端关闭）
+        /** @brief 操作被取消。 */
         Canceled,
-        /// 读写超时
+        /** @brief 读写超时。 */
         Timeout,
-        /// 对端已关闭写入侧（broken pipe）
+        /** @brief 写入操作遇到 broken pipe。 */
         BrokenPipe,
-        /// 协议内部状态机错误
+        /** @brief 协议内部状态机错误。 */
         ProtocolError,
-        /// 密钥派生失败（KDF 参数非法）
+        /** @brief 密钥派生失败（KDF 参数非法）。 */
         KdfError,
-        /// 不支持的特性（加密套件 / 命令类型）
+        /** @brief 不支持的特性（加密套件 / 命令类型）。 */
         Unsupported,
-        /// I/O 错误（底层传输失败）
+        /** @brief I/O 错误（底层传输失败）。 */
         IoError,
-        /// 密码学操作失败
+        /** @brief 密码学操作失败。 */
         CryptoError,
     };
 
     namespace Detail
     {
-        /// 协议库错误分类器（Boost.System 接入点）
+        /** @brief 为 Boost.System 提供 Prism 协议错误分类。 */
         class ProtocolCategory final : public boost::system::error_category
         {
         public:
-            [[nodiscard]] auto name() const noexcept -> const char * override
+            /**
+             * @brief 获取协议错误分类名称。
+             * @return 指向静态分类名称的指针。
+             */
+            [[nodiscard]] auto name() const noexcept
+                -> const char* override
             {
                 return "prism.protocol";
             }
 
-            [[nodiscard]] auto message(int ErrorValue) const -> std::string override;
+            /**
+             * @brief 获取协议错误对应的消息。
+             * @param ErrorValue 协议错误整数值。
+             * @return 消息副本；未知值返回 unknown Protocol Error。
+             */
+            [[nodiscard]] auto message(int ErrorValue) const
+                -> std::string override;
         };
     } // namespace Detail
 
     /**
-     * @brief 获取协议库错误分类器
-     * @return 协议库错误分类器（const 引用）
+     * @brief 获取协议错误分类单例。
+     * @return 分类单例的常量引用，有效至静态析构。
      */
     [[nodiscard]] inline auto ErrorCategory() noexcept
-        -> const boost::system::error_category &
+        -> const boost::system::error_category&
     {
         static const Detail::ProtocolCategory Category;
         return Category;
@@ -90,7 +97,7 @@ namespace Prism
 
     /**
      * @brief 构造协议错误码（Beast 风格：make_error_code 重载支持）
-     * @param e 协议错误枚举值
+     * @param ErrorValue 协议错误枚举值
      * @return 对应的 boost::system::error_code
      */
     [[nodiscard]] inline auto make_error_code(Error ErrorValue) noexcept
@@ -99,20 +106,20 @@ namespace Prism
         return {static_cast<int>(ErrorValue), ErrorCategory()};
     }
 
-    /// 协议错误码别名（协程返回值常用）
+    /** @brief 协议错误码别名（协程返回值常用）。 */
     using ProtocolEc = boost::system::error_code;
 
 } // namespace Prism
 
-/// 使 Error 枚举可隐式转换为 ErrorCode（std::error_code 场景）
+/** @brief 使 Prism 错误枚举可转换为标准错误码。 */
 template <>
 struct std::is_error_code_enum<Prism::Error> : std::true_type
 {
 };
 
-/// 使 Error 枚举可隐式转换为 boost::system::error_code
 namespace boost::system
 {
+    /** @brief 使 Prism 错误枚举可转换为 Boost 错误码。 */
     template <>
     struct is_error_code_enum<Prism::Error> : std::true_type
     {
@@ -121,29 +128,58 @@ namespace boost::system
 
 namespace Prism
 {
-    /// @brief expected<T, Error> 与 Error 枚举的 gtest 断言比较重载
-    ///        （ADL 经 Prism 命名空间命中，供 EXPECT_EQ/EXPECT_NE 直接使用）。
-    ///        engaged（成功态）不等于任何错误码；errored 态按 error() 值比较。
+    /**
+     * @brief 比较结果中的错误与指定错误码。
+     * @tparam T 成功值类型。
+     * @param Expected 待比较的结果。
+     * @param ErrorCode 待比较的错误码。
+     * @return 结果为失败且错误码相等时返回 true，否则返回 false。
+     */
     template <typename T>
-    [[nodiscard]] auto operator==(const std::expected<T, Error> &Expected, Error ErrorCode) -> bool
+    [[nodiscard]] auto operator==(const std::expected<T, Error>& Expected, Error ErrorCode)
+        -> bool
     {
         return !Expected.has_value() && Expected.error() == ErrorCode;
     }
 
+    /**
+     * @brief 检查结果中的错误是否不同于指定错误码。
+     * @tparam T 成功值类型。
+     * @param Expected 待比较的结果。
+     * @param ErrorCode 待比较的错误码。
+     * @return 结果为成功或错误码不同时返回 true，否则返回 false。
+     */
     template <typename T>
-    [[nodiscard]] auto operator!=(const std::expected<T, Error> &Expected, Error ErrorCode) -> bool
+    [[nodiscard]] auto operator!=(const std::expected<T, Error>& Expected, Error ErrorCode)
+        -> bool
     {
         return !(Expected == ErrorCode);
     }
 
+    /**
+     * @brief 比较指定错误码与结果中的错误。
+     * @tparam T 成功值类型。
+     * @param ErrorCode 待比较的错误码。
+     * @param Expected 待比较的结果。
+     * @return 结果为失败且错误码相等时返回 true，否则返回 false。
+     */
     template <typename T>
-    [[nodiscard]] auto operator==(Error ErrorCode, const std::expected<T, Error> &Expected) -> bool
+    [[nodiscard]] auto operator==(Error ErrorCode, const std::expected<T, Error>& Expected)
+        -> bool
     {
         return Expected == ErrorCode;
     }
 
+    /**
+     * @brief 检查指定错误码是否不同于结果中的错误。
+     * @tparam T 成功值类型。
+     * @param ErrorCode 待比较的错误码。
+     * @param Expected 待比较的结果。
+     * @return 结果为成功或错误码不同时返回 true，否则返回 false。
+     */
     template <typename T>
-    [[nodiscard]] auto operator!=(Error ErrorCode, const std::expected<T, Error> &Expected) -> bool
+    [[nodiscard]] auto operator!=(Error ErrorCode, const std::expected<T, Error>& Expected)
+        -> bool
     {
         return !(Expected == ErrorCode);
     }
@@ -153,26 +189,54 @@ namespace Prism
     // 非模板精确重载在重载决议中必胜模板，跨编译器确定性地消除歧义。
     // 当前测试断言使用的值类型均为 std::size_t（Parse*/Decode*/Read* 的已消费字节数）；
     // 若未来引入其他 T 值，需照此追加对应实例。
-    [[nodiscard]] inline auto operator==(const std::expected<std::size_t, Error> &Expected,
-                                         Error ErrorCode) noexcept -> bool
+    /**
+     * @brief 比较 size_t 结果中的错误与指定错误码。
+     * @param Expected 待比较的结果。
+     * @param ErrorCode 待比较的错误码。
+     * @return 结果为失败且错误码相等时返回 true，否则返回 false。
+     */
+    [[nodiscard]] inline auto operator==(const std::expected<std::size_t, Error>& Expected,
+                                         Error ErrorCode) noexcept
+        -> bool
     {
         return !Expected.has_value() && Expected.error() == ErrorCode;
     }
 
-    [[nodiscard]] inline auto operator!=(const std::expected<std::size_t, Error> &Expected,
-                                         Error ErrorCode) noexcept -> bool
+    /**
+     * @brief 检查 size_t 结果中的错误是否不同于指定错误码。
+     * @param Expected 待比较的结果。
+     * @param ErrorCode 待比较的错误码。
+     * @return 结果为成功或错误码不同时返回 true，否则返回 false。
+     */
+    [[nodiscard]] inline auto operator!=(const std::expected<std::size_t, Error>& Expected,
+                                         Error ErrorCode) noexcept
+        -> bool
     {
         return !(!Expected.has_value() && Expected.error() == ErrorCode);
     }
 
+    /**
+     * @brief 比较指定错误码与 size_t 结果中的错误。
+     * @param ErrorCode 待比较的错误码。
+     * @param Expected 待比较的结果。
+     * @return 结果为失败且错误码相等时返回 true，否则返回 false。
+     */
     [[nodiscard]] inline auto operator==(Error ErrorCode,
-                                         const std::expected<std::size_t, Error> &Expected) noexcept -> bool
+                                         const std::expected<std::size_t, Error>& Expected) noexcept
+        -> bool
     {
         return !Expected.has_value() && Expected.error() == ErrorCode;
     }
 
+    /**
+     * @brief 检查指定错误码是否不同于 size_t 结果中的错误。
+     * @param ErrorCode 待比较的错误码。
+     * @param Expected 待比较的结果。
+     * @return 结果为成功或错误码不同时返回 true，否则返回 false。
+     */
     [[nodiscard]] inline auto operator!=(Error ErrorCode,
-                                         const std::expected<std::size_t, Error> &Expected) noexcept -> bool
+                                         const std::expected<std::size_t, Error>& Expected) noexcept
+        -> bool
     {
         return !(!Expected.has_value() && Expected.error() == ErrorCode);
     }

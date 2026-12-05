@@ -5,6 +5,7 @@ import (
 	"fmt"
 )
 
+// main 校验固定 SOCKS5 握手、域名请求和成功响应向量。
 func main() {
 	greeting := []byte{0x05, 0x01, 0x00}
 	methodReply := []byte{0x05, 0x00}

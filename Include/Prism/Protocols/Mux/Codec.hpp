@@ -1,15 +1,7 @@
 /**
  * @file Codec.hpp
- * @brief 多路复用帧编解码策略（concept 约束，模板传参）
- * @details 借鉴 Boost.Beast 策略模式：会话逻辑只实现一次，
- *          smux / yamux / h2mux 各自提供满足 FrameCodec concept 的
- *          编解码策略，通过模板参数注入共享会话框架。
- * @note 全部纯函数，零状态零分配。
- * @note 具体帧长度、类型、流 ID、NeedMore、over-report 和 wire 编码规则
- *       由各协议策略负责；本文件只定义共享的结构约束。
- * @note concept 约束帧构造（BuildOpen / BuildData / BuildFin /
- *          BuildRst）与帧事件判定（FrameEvent），其余（会话级控制
- *          帧识别等）由会话框架经 if constexpr 检测按需调用。
+ * @brief 多路复用会话使用的帧事件和编解码策略约束。
+ * @note 各协议策略负责具体的帧格式与错误判定。
  */
 
 #pragma once
@@ -29,22 +21,46 @@ namespace Prism::Mux
     /** @brief 帧策略映射到共享 session 的流事件。 */
     enum class StreamEvent
     {
-        /// 新建流。
+        /** @brief 新建流。 */
         Open,
-        /// 数据到达。
+        /** @brief 数据到达。 */
         Data,
-        /// 写方向半关。
+        /** @brief 写方向半关。 */
         Fin,
-        /// 流重置。
+        /** @brief 流重置。 */
         Rst,
     };
 
+    /** @brief 帧策略交给会话处理的控制动作。 */
+    enum class ControlKind
+    {
+        /** @brief 帧属于普通流事件。 */
+        Stream,
+        /** @brief 无需进一步处理的控制帧。 */
+        Ignore,
+        /** @brief 将拥有的回复帧提交给会话 writer。 */
+        Reply,
+        /** @brief 对端不再接受本端新建流。 */
+        StopOpening,
+        /** @brief 对端报告协议错误或控制帧非法。 */
+        ProtocolError,
+        /** @brief 对端因内部错误终止会话。 */
+        RemoteError,
+    };
+
+    /** @brief 帧策略解析出的控制动作与可选回复。 */
+    struct ControlAction
+    {
+        /** @brief 会话应执行的动作。 */
+        ControlKind Kind{ControlKind::Stream};
+        /** @brief Reply 动作拥有的完整 wire 帧。 */
+        std::vector<std::uint8_t> Response;
+    };
+
     /**
-     * @struct FrameCodec
-     * @brief 帧编解码策略 concept
-     * @tparam C 策略类型
-     * @details 要求策略提供帧类型、帧头长度/负载上限、帧解析与
-     *          事件判定，以及四类帧构造（开流/数据/FIN 半关/RST 重置）。
+     * @brief 约束会话使用的帧编解码策略。
+     * @tparam C 提供帧解析、事件判定和帧构造的策略类型。
+     * @details 策略还需提供帧头长度和载荷上限。
      */
     template <typename C>
     concept FrameCodec = requires {
@@ -66,7 +82,7 @@ namespace Prism::Mux
         {
             C::FrameEvent(std::declval<const typename C::FrameType &>())
         } -> std::same_as<StreamEvent>;
-        { C::IsControl(std::declval<const typename C::FrameType &>()) } -> std::same_as<bool>;
+        { C::Control(std::declval<const typename C::FrameType &>()) } -> std::same_as<ControlAction>;
         {
             C::FrameStreamId(std::declval<const typename C::FrameType &>())
         } -> std::convertible_to<std::uint32_t>;

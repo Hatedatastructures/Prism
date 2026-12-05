@@ -3,8 +3,6 @@
  * @brief SS2022 Beast 风格组件测试
  */
 
-#include <ctime>
-
 #include <boost/asio/buffer.hpp>
 
 #include <array>
@@ -17,11 +15,12 @@
 #include <vector>
 
 #include <Prism/Protocols/Shadowsocks2022/ChunkCodec.hpp>
-#include <Prism/Protocols/Shadowsocks2022/KeyDerivation.hpp>
-#include <Prism/Protocols/Shadowsocks2022/RequestState.hpp>
-#include <Prism/Protocols/Shadowsocks2022/RequestWire.hpp>
-#include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
+#include <Prism/Protocols/Shadowsocks2022/KeyDerive.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Parser.hpp>
+#include <Prism/Protocols/Shadowsocks2022/ReqWire.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022.hpp>
 #include <Prism/Protocols/Shadowsocks2022/Types.hpp>
+#include <TestSupport/Fixtures/Ss2022Wire.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -36,30 +35,21 @@ namespace
     constexpr std::size_t FixedRequestSize = SaltSize + Shadowsocks2022::FixedHdrSize;
     constexpr std::uint64_t DeterministicTime = 1'700'000'000ULL;
 
-    struct SerializedRequest final
+    [[nodiscard]] auto SerializeRequest(const Shadowsocks2022::Message& Message,
+                                        const std::array<std::uint8_t, 16>& Key = Psk)
+        -> std::vector<std::uint8_t>
     {
-        std::error_code Error;
-        std::vector<std::uint8_t> Wire;
-    };
-
-    [[nodiscard]] auto SerializeRequest(const Shadowsocks2022::Message &Message) -> SerializedRequest
-    {
-        Shadowsocks2022::Serializer Serializer(Psk, [](std::uint8_t *Data, const int Size)
-            {
-                for (int Index = 0; Index < Size; ++Index)
-                    Data[Index] = static_cast<std::uint8_t>(0x80 + Index);
-                return 1;
-            });
-        Serializer.Reset(Message, DeterministicTime);
-        std::vector<std::uint8_t> Wire(4096);
-        std::error_code ErrorCode;
-        const auto Count = Serializer.Get(Net::buffer(Wire), ErrorCode);
-        Wire.resize(Count);
-        return {ErrorCode, std::move(Wire)};
+        std::array<std::uint8_t, 16> Salt{};
+        for (std::size_t Index = 0; Index < Salt.size(); ++Index)
+        {
+            Salt[Index] = static_cast<std::uint8_t>(0x80 + Index);
+        }
+        return Prism::Testing::Ss2022Wire::Build(Key, Message, {Salt, DeterministicTime});
     }
 
-    auto Feed(Shadowsocks2022::Parser &ParserValue, std::span<const std::uint8_t> Bytes,
-        std::error_code &ErrorCode) -> void
+    auto Feed(Shadowsocks2022::Parser& ParserValue, std::span<const std::uint8_t> Bytes,
+              std::error_code& ErrorCode)
+        -> void
     {
         (void)ParserValue.Put(Net::const_buffer(Bytes.data(), Bytes.size()), ErrorCode);
     }
@@ -72,18 +62,13 @@ namespace
         Message.dst.Port = 8080;
         Message.InitialPayload = "hello ss2022";
 
-        Shadowsocks2022::Serializer Serializer(Psk);
-        Serializer.Reset(Message, static_cast<std::uint64_t>(std::time(nullptr)));
+        const auto Wire = SerializeRequest(Message);
+        ASSERT_FALSE(Wire.empty());
         std::error_code ErrorCode;
-        std::array<std::uint8_t, 256> Wire{};
-        const auto Total = Serializer.Get(Net::mutable_buffer(Wire.data(), Wire.size()), ErrorCode);
-        EXPECT_FALSE(ErrorCode);
-        EXPECT_TRUE(Serializer.IsDone());
-
         Shadowsocks2022::Parser Parser(Psk);
-        const auto BytesRead = Parser.Put(Net::const_buffer(Wire.data(), Total), ErrorCode);
+        const auto BytesRead = Parser.Put(Net::buffer(Wire), ErrorCode);
         EXPECT_FALSE(ErrorCode);
-        EXPECT_EQ(BytesRead, Total);
+        EXPECT_EQ(BytesRead, Wire.size());
         EXPECT_TRUE(Parser.IsDone());
         EXPECT_EQ(Parser.Get().dst.Host, "127.0.0.1");
         EXPECT_EQ(Parser.Get().dst.Port, 8080);
@@ -99,30 +84,12 @@ namespace
         Message.dst.Host = "127.0.0.1";
         Message.dst.Port = 8080;
 
-        Shadowsocks2022::Serializer Serializer(WrongPsk);
-        Serializer.Reset(Message, static_cast<std::uint64_t>(std::time(nullptr)));
+        const auto Wire = SerializeRequest(Message, WrongPsk);
+        ASSERT_FALSE(Wire.empty());
         std::error_code ErrorCode;
-        std::array<std::uint8_t, 256> Wire{};
-        const auto Total = Serializer.Get(Net::mutable_buffer(Wire.data(), Wire.size()), ErrorCode);
-
         Shadowsocks2022::Parser Parser(Psk);
-        Parser.Put(Net::const_buffer(Wire.data(), Total), ErrorCode);
+        Parser.Put(Net::buffer(Wire), ErrorCode);
         EXPECT_EQ(ErrorCode, Error::BadAuth);
-    }
-
-    TEST(Shadow2022Beast, SerializerReportsRandomSourceFailure)
-    {
-        Shadowsocks2022::Message Message;
-        Message.dst.Type = Shadowsocks2022::AddressType::Ipv4;
-        Message.dst.Host = "127.0.0.1";
-        Message.dst.Port = 8080;
-        Shadowsocks2022::Serializer Serializer(Psk, [](std::uint8_t *, int) { return 0; });
-        Serializer.Reset(Message, static_cast<std::uint64_t>(std::time(nullptr)));
-        std::array<std::uint8_t, 256> Wire{};
-        std::error_code ErrorCode;
-        EXPECT_EQ(Serializer.Get(Net::mutable_buffer(Wire.data(), Wire.size()), ErrorCode), 0U);
-        EXPECT_EQ(ErrorCode, make_error_code(Error::IoError));
-        EXPECT_FALSE(Serializer.IsDone());
     }
 
     TEST(Shadow2022Beast, DomainAddress)
@@ -132,14 +99,11 @@ namespace
         Message.dst.Host = "example.com";
         Message.dst.Port = 443;
 
-        Shadowsocks2022::Serializer Serializer(Psk);
-        Serializer.Reset(Message, static_cast<std::uint64_t>(std::time(nullptr)));
+        const auto Wire = SerializeRequest(Message);
+        ASSERT_FALSE(Wire.empty());
         std::error_code ErrorCode;
-        std::array<std::uint8_t, 256> Wire{};
-        const auto Total = Serializer.Get(Net::mutable_buffer(Wire.data(), Wire.size()), ErrorCode);
-
         Shadowsocks2022::Parser Parser(Psk);
-        Parser.Put(Net::const_buffer(Wire.data(), Total), ErrorCode);
+        Parser.Put(Net::buffer(Wire), ErrorCode);
         EXPECT_FALSE(ErrorCode);
         EXPECT_TRUE(Parser.IsDone());
         EXPECT_EQ(Parser.Get().dst.Host, "example.com");
@@ -155,9 +119,8 @@ namespace
         Message.InitialPayload = "fragmented initial payload";
 
         const auto Serialized = SerializeRequest(Message);
-        ASSERT_FALSE(Serialized.Error);
-        ASSERT_GT(Serialized.Wire.size(), FixedRequestSize + Shadowsocks2022::AeadTagLen);
-        const std::span<const std::uint8_t> Wire(Serialized.Wire);
+        ASSERT_GT(Serialized.size(), FixedRequestSize + Shadowsocks2022::AeadTagLen);
+        const std::span<const std::uint8_t> Wire(Serialized);
         const auto VariableCipherSize = Wire.size() - FixedRequestSize;
         ASSERT_GT(VariableCipherSize, 23U);
 
@@ -179,8 +142,11 @@ namespace
             Feed(Parser, Wire.subspan(Offset, Count), ErrorCode);
             Offset += Count;
             EXPECT_EQ(ErrorCode, make_error_code(Error::NeedMore));
-            const auto ExpectedNext =
-                Offset < FixedRequestSize ? FixedRequestSize - Offset : VariableCipherSize;
+            auto ExpectedNext = VariableCipherSize;
+            if (Offset < FixedRequestSize)
+            {
+                ExpectedNext = FixedRequestSize - Offset;
+            }
             EXPECT_EQ(Parser.NextInputSize(), ExpectedNext);
         }
 
@@ -214,8 +180,7 @@ namespace
 
         const auto SessionKeyValue = Shadowsocks2022::SessionKey(Psk, Wire.first(SaltSize), 16);
         Shadowsocks2022::ChunkCodec Verifier(SessionKeyValue);
-        const auto FixedPlain =
-            Verifier.OpenRaw(Wire.subspan(SaltSize, Shadowsocks2022::FixedHdrSize));
+        const auto FixedPlain = Verifier.OpenRaw(Wire.subspan(SaltSize, Shadowsocks2022::FixedHdrSize));
         ASSERT_EQ(FixedPlain.size(), Shadowsocks2022::FixedHdrPlain);
         Shadowsocks2022::FixedHeader FixedHeaderValue;
         ASSERT_EQ(Shadowsocks2022::ParseFixedHeader(FixedPlain, FixedHeaderValue), Error::None);
@@ -227,12 +192,11 @@ namespace
         ASSERT_EQ(VariablePlain.size(), FixedHeaderValue.VarLen);
         Shadowsocks2022::Address ParsedAddress;
         std::span<const std::uint8_t> ParsedPayload;
-        ASSERT_EQ(Shadowsocks2022::ParseVarHeader(VariablePlain, ParsedAddress, ParsedPayload),
-            Error::None);
+        ASSERT_EQ(Shadowsocks2022::ParseVarHeader(VariablePlain, ParsedAddress, ParsedPayload), Error::None);
         EXPECT_EQ(ParsedAddress.Host, Message.dst.Host);
         EXPECT_EQ(ParsedAddress.Port, Message.dst.Port);
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(ParsedPayload.data()), ParsedPayload.size()),
-            Message.InitialPayload);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(ParsedPayload.data()), ParsedPayload.size()),
+                  Message.InitialPayload);
 
         constexpr std::array<std::uint8_t, 5> FirstRecordPlain{0x10, 0x20, 0x30, 0x40, 0x50};
         Shadowsocks2022::ChunkCodec RecordEncoder(SessionKeyValue, 2);
@@ -252,9 +216,8 @@ namespace
         Message.InitialPayload = "reset must clear cached state";
 
         const auto Serialized = SerializeRequest(Message);
-        ASSERT_FALSE(Serialized.Error);
-        ASSERT_GT(Serialized.Wire.size(), FixedRequestSize + Shadowsocks2022::AeadTagLen);
-        const std::span<const std::uint8_t> Wire(Serialized.Wire);
+        ASSERT_GT(Serialized.size(), FixedRequestSize + Shadowsocks2022::AeadTagLen);
+        const std::span<const std::uint8_t> Wire(Serialized);
 
         Shadowsocks2022::Parser Parser(Psk);
         std::error_code ErrorCode;
@@ -267,7 +230,7 @@ namespace
         EXPECT_FALSE(Parser.IsDone());
         EXPECT_EQ(Parser.NextInputSize(), FixedRequestSize);
 
-        auto Tampered = Serialized.Wire;
+        auto Tampered = Serialized;
         Tampered.back() ^= 0x01;
         Feed(Parser, std::span<const std::uint8_t>(Tampered).first(FixedRequestSize), ErrorCode);
         ASSERT_EQ(ErrorCode, make_error_code(Error::NeedMore));
@@ -285,21 +248,19 @@ namespace
         IncompleteVariable[0] = static_cast<std::uint8_t>(Shadowsocks2022::AddressType::Domain);
         IncompleteVariable[1] = 4;
         IncompleteVariable[2] = 'a';
-        Shadowsocks2022::ChunkCodec IncompleteCodec(
-            Shadowsocks2022::SessionKey(Psk, IncompleteSalt, 16));
-        const auto IncompleteFixed = Shadowsocks2022::ParseFixedHeader(
-            Shadowsocks2022::HeaderTypeClient, DeterministicTime,
-            static_cast<std::uint16_t>(IncompleteVariable.size()));
+        Shadowsocks2022::ChunkCodec IncompleteCodec(Shadowsocks2022::SessionKey(Psk, IncompleteSalt, 16));
+        const auto IncompleteFixed =
+            Shadowsocks2022::ParseFixedHeader(Shadowsocks2022::HeaderTypeClient, DeterministicTime,
+                                              static_cast<std::uint16_t>(IncompleteVariable.size()));
         const auto IncompleteFixedWire = IncompleteCodec.SealRaw(IncompleteFixed);
         const auto IncompleteVariableWire = IncompleteCodec.SealRaw(IncompleteVariable);
         std::vector<std::uint8_t> IncompleteWire;
         IncompleteWire.reserve(IncompleteSalt.size() + IncompleteFixedWire.size() +
-            IncompleteVariableWire.size());
+                               IncompleteVariableWire.size());
         IncompleteWire.insert(IncompleteWire.end(), IncompleteSalt.begin(), IncompleteSalt.end());
-        IncompleteWire.insert(
-            IncompleteWire.end(), IncompleteFixedWire.begin(), IncompleteFixedWire.end());
-        IncompleteWire.insert(
-            IncompleteWire.end(), IncompleteVariableWire.begin(), IncompleteVariableWire.end());
+        IncompleteWire.insert(IncompleteWire.end(), IncompleteFixedWire.begin(), IncompleteFixedWire.end());
+        IncompleteWire.insert(IncompleteWire.end(), IncompleteVariableWire.begin(),
+                              IncompleteVariableWire.end());
         Feed(Parser, std::span<const std::uint8_t>(IncompleteWire), ErrorCode);
         EXPECT_EQ(ErrorCode, make_error_code(Error::BadMessage));
         EXPECT_FALSE(Parser.IsDone());

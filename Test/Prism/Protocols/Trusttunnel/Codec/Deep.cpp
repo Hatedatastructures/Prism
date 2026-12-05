@@ -1,7 +1,6 @@
 /**
  * @file Deep.cpp
- * @brief trusttunnel Codec 字节级深测（纯函数）
- * @details 覆盖：Basic 认证编码/解析/验证的往返、边界与错误路径。
+ * @brief 验证 TrustTunnel Basic 认证的往返、边界和错误路径。
  */
 
 #include <gtest/gtest.h>
@@ -49,9 +48,9 @@ namespace
         EXPECT_FALSE(Trusttunnel::ParseBasicAuth("", User, Password));
         // 非法 base64
         EXPECT_FALSE(Trusttunnel::ParseBasicAuth("Basic !!!not-base64!!!", User, Password));
-        // 无冒号分隔（解码成功但缺分隔符）
-        const auto NoColon = Trusttunnel::BasicAuth("onlyuser", "x");
-        (void)NoColon;
+        // 构造一组凭据；此处没有将它交给解析器。
+        const auto EncodedCredentials = Trusttunnel::BasicAuth("onlyuser", "x");
+        (void)EncodedCredentials;
         // 边界：只有 Basic 前缀
         EXPECT_FALSE(Trusttunnel::ParseBasicAuth("Basic ", User, Password));
     }

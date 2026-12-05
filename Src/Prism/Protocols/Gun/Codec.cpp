@@ -13,7 +13,8 @@ namespace Prism::Gun
 
     auto EncodeVarint(
         const std::uint32_t Value,
-        const std::span<std::uint8_t> Output) -> std::size_t
+        const std::span<std::uint8_t> Output)
+        -> std::size_t
     {
         std::uint32_t Probe = Value;
         std::size_t Required = 1;
@@ -40,7 +41,8 @@ namespace Prism::Gun
 
     auto DecodeVarint(
         const std::span<const std::uint8_t> Input,
-        std::uint32_t &Value) -> std::size_t
+        std::uint32_t& Value)
+        -> std::size_t
     {
         Value = 0;
         std::uint32_t V = 0;
@@ -98,7 +100,8 @@ namespace Prism::Gun
 
     auto ParseFrameHeader(
         const std::span<const std::uint8_t> Input,
-        FrameHeader &Header) -> bool
+        FrameHeader& Header)
+        -> bool
     {
         Header = {};
         if (Input.size() < HeaderFixedLen + 1)

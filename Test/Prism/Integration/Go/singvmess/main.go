@@ -21,6 +21,8 @@ const (
 // serverAddr 服务端地址（可被命令行参数覆盖）
 var serverAddr = addr
 
+// echoServer 启动 TCP 回显监听并返回实际端口。
+// 它只返回端口，没有提供关闭监听器的入口。
 func echoServer() (uint16, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -41,6 +43,8 @@ func echoServer() (uint16, error) {
 	return uint16(ln.Addr().(*net.TCPAddr).Port), nil
 }
 
+// udpEchoServer 启动 UDP 回显监听并返回实际端口。
+// 它只返回端口，没有提供关闭套接字的入口。
 func udpEchoServer() (uint16, error) {
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -59,6 +63,7 @@ func udpEchoServer() (uint16, error) {
 	return uint16(conn.LocalAddr().(*net.UDPAddr).Port), nil
 }
 
+// testTCP 建立 VMess TCP 流，发送载荷并检查一次读取结果。
 func testTCP() error {
 	tcpPort, err := echoServer()
 	if err != nil {
@@ -97,6 +102,7 @@ func testTCP() error {
 	return nil
 }
 
+// testUDP 建立 VMess 数据报关联，发送载荷并检查一次读取结果。
 func testUDP() error {
 	udpPort, err := udpEchoServer()
 	if err != nil {
@@ -135,6 +141,7 @@ func testUDP() error {
 	return nil
 }
 
+// main 先运行 TCP 检查；非 TCP-only 模式再运行 UDP 检查。
 func main() {
 	tcpOnly := false
 	for _, arg := range os.Args[1:] {
@@ -150,8 +157,8 @@ func main() {
 	}
 	if !tcpOnly {
 		if err := testUDP(); err != nil {
-		fmt.Printf("FAIL: udp: %v\n", err)
-		os.Exit(1)
+			fmt.Printf("FAIL: udp: %v\n", err)
+			os.Exit(1)
 		}
 	}
 }

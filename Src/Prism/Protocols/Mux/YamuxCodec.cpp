@@ -29,7 +29,8 @@ namespace Prism::Mux::Yamux::Detail
 
     auto Build(
         const FrameHeader &Header,
-        const std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>
+        const std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>
     {
         constexpr auto MaxUint32 = (std::numeric_limits<std::uint32_t>::max)();
         if (Payload.size() > MaxUint32)
@@ -52,7 +53,8 @@ namespace Prism::Mux::Yamux::Detail
     auto BuildWinupd(
         const Flags FlagsValue,
         const std::uint32_t StreamId,
-        const std::uint32_t Delta) noexcept -> std::array<std::uint8_t, FrameHdrsize>
+        const std::uint32_t Delta) noexcept
+        -> std::array<std::uint8_t, FrameHdrsize>
     {
         const FrameHeader Header{
             .Type = MessageType::WindowUpdate,
@@ -82,18 +84,6 @@ namespace Prism::Mux::Yamux::Detail
         return BuildHeader(Header);
     }
 
-    auto BuildGoaway(const AwayCode Code) noexcept
-        -> std::array<std::uint8_t, FrameHdrsize>
-    {
-        const FrameHeader Header{
-            .Type = MessageType::GoAway,
-            .flag = Flags::None,
-            .StreamId = 0,
-            .length = static_cast<std::uint32_t>(Code),
-        };
-        return BuildHeader(Header);
-    }
-
     auto BuildData(
         const Flags FlagsValue,
         const std::uint32_t StreamId,
@@ -106,14 +96,6 @@ namespace Prism::Mux::Yamux::Detail
             .StreamId = StreamId,
         };
         return Build(Header, Payload);
-    }
-
-    auto BuildSyn(
-        const std::uint32_t StreamId,
-        const std::span<const std::uint8_t> Payload) noexcept
-        -> std::vector<std::uint8_t>
-    {
-        return BuildData(Flags::Syn, StreamId, Payload);
     }
 
     auto BuildFin(const std::uint32_t StreamId) noexcept
@@ -129,7 +111,8 @@ namespace Prism::Mux::Yamux::Detail
 
     auto ParseHeader(
         const std::span<const std::uint8_t> Data,
-        FrameHeader &Output) noexcept -> Error
+        FrameHeader &Output) noexcept
+        -> Error
     {
         if (Data.size() < FrameHdrsize)
         {
@@ -183,7 +166,8 @@ namespace Prism::Mux::Yamux::Detail
         return Error::None;
     }
 
-    auto ParsePayload(FrameHeader &, std::span<const std::uint8_t>) -> Error
+    auto ParsePayload(FrameHeader &, std::span<const std::uint8_t>)
+        -> Error
     {
         return Error::None;
     }

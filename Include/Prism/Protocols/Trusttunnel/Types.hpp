@@ -1,11 +1,6 @@
 /**
  * @file Types.hpp
- * @brief TrustTunnel 协议基础类型
- * @details TrustTunnel 是 HTTP/2 CONNECT 伪装方案（对齐 mihomo
- * transport/trusttunnel）：
- *          - 认证：Proxy-Authorization: Basic base64(user:pass)
- *          - 数据：HTTP/2 CONNECT 隧道（TCP）+ HTTP/2 数据帧（UDP）
- *          本测试库实现纯逻辑认证编解码（不含真实 HTTP/2 传输）。
+ * @brief TrustTunnel 认证配置和基础常量。
  * @note 参考 TrustTunnel 协议规范。
  */
 
@@ -19,28 +14,28 @@
 namespace Prism::Trusttunnel
 {
 
-    /// TrustTunnel 客户端认证配置
+    /** @brief TrustTunnel 客户端认证配置。 */
     struct ClientConfig
     {
-        /// HTTP Basic Auth 用户名；保留空字符串默认值
+        /** @brief HTTP Basic 认证使用的用户名。 */
         std::string username;
-        /// HTTP Basic Auth 密码；保留空字符串默认值
+        /** @brief HTTP Basic 认证使用的密码。 */
         std::string password;
     };
 
-    /// TrustTunnel 服务端认证配置
+    /** @brief TrustTunnel 服务端认证配置。 */
     struct ServerConfig
     {
-        /// HTTP Basic Auth 用户名；保留空字符串默认值
+        /** @brief HTTP Basic 认证使用的用户名。 */
         std::string username;
-        /// HTTP Basic Auth 密码；保留空字符串默认值
+        /** @brief HTTP Basic 认证使用的密码。 */
         std::string password;
     };
 
-    /// Basic Auth 前缀
+    /** @brief HTTP Basic 认证值的前缀。 */
     inline constexpr std::string_view BasicPrefix = "Basic ";
 
-    /// 最大帧载荷（16MB，防恶意声明）
+    /** @brief 载荷长度常量（字节）。 */
     inline constexpr std::size_t MaxPayloadLen = 16 * 1024 * 1024;
 
 } // namespace Prism::Trusttunnel

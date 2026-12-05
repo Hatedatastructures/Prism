@@ -2,7 +2,7 @@
 #include <Prism/Operations/HttpServer.hpp>
 #include <Prism/Operations/Http/Detail/Lifecycle.hpp>
 #include <Prism/Operations/Http/Detail/Connection.hpp>
-#include <Prism/Operations/HttpRequestSecurity.hpp>
+#include <Prism/Operations/ReqAuth.hpp>
 
 #include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -25,8 +25,7 @@
 
 namespace Prism::Operations
 {
-    HttpServer::HttpServer(const Options &OptionsValue)
-        : State_(std::make_shared<State>(OptionsValue))
+    HttpServer::HttpServer(const Options& OptionsValue) : State_(std::make_shared<State>(OptionsValue))
     {
     }
 
@@ -35,7 +34,8 @@ namespace Prism::Operations
         ForceCloseOnDestruction();
     }
 
-    auto HttpServer::Start() -> Net::awaitable<HttpServerStartResult>
+    auto HttpServer::Start()
+        -> Net::awaitable<StartRes>
     {
         const auto StateValue = State_;
         if (!StateValue->Bootstrap)
@@ -47,17 +47,18 @@ namespace Prism::Operations
         co_return HttpConnection::StartOnStateStrand(StateValue);
     }
 
-    auto HttpServer::CloseAdmission() noexcept -> std::expected<void, Prism::Fault::Failure>
+    auto HttpServer::CloseAdmission() noexcept
+        -> std::expected<void, Prism::Fault::Failure>
     {
         const auto StateValue = State_;
         try
         {
             Net::post(StateValue->StateStrand,
-                [StateValue]
-                {
-                    StateValue->StopRequested.store(true, std::memory_order_release);
-                    HttpConnection::CloseAdmissionOnStateStrand(StateValue);
-                });
+                      [StateValue]
+                      {
+                          StateValue->StopRequested.store(true, std::memory_order_release);
+                          HttpConnection::CloseAdmissionOnStateStrand(StateValue);
+                      });
         }
         catch (...)
         {
@@ -67,17 +68,18 @@ namespace Prism::Operations
         return {};
     }
 
-    auto HttpServer::ForceCloseOnDestruction() noexcept -> void
+    auto HttpServer::ForceCloseOnDestruction() noexcept
+        -> void
     {
         const auto StateValue = State_;
         try
         {
             Net::post(StateValue->StateStrand,
-                [StateValue]
-                {
-                    if (!StateValue->StopRequested.exchange(true, std::memory_order_acq_rel))
-                        HttpConnection::CloseOnStateStrand(StateValue);
-                });
+                      [StateValue]
+                      {
+                          if (!StateValue->StopRequested.exchange(true, std::memory_order_acq_rel))
+                              HttpConnection::CloseOnStateStrand(StateValue);
+                      });
         }
         catch (...)
         {
@@ -88,7 +90,8 @@ namespace Prism::Operations
         }
     }
 
-    auto HttpServer::Drain(const Deadline Limit) -> Net::awaitable<DrainResult>
+    auto HttpServer::Drain(const Deadline Limit)
+        -> Net::awaitable<DrainResult>
     {
         return DrainOnState(State_, Limit);
     }
@@ -117,8 +120,7 @@ namespace Prism::Operations
             if (StateValue->StateOperationFailed.load(std::memory_order_acquire))
             {
                 HttpConnection::CloseConnectionsOnStateStrand(StateValue);
-                co_return HttpConnection::MakeStateFailureDrainResult(
-                    StateValue, RemainingConnections);
+                co_return HttpConnection::MakeStateFailureDrainResult(StateValue, RemainingConnections);
             }
             if (RemainingConnections == 0U && StateValue->AcceptLoopCompleted)
             {
@@ -130,10 +132,9 @@ namespace Prism::Operations
             {
                 StateValue->DrainTimerExpired = true;
                 HttpConnection::CloseConnectionsOnStateStrand(StateValue);
-                co_return DrainResult{
-                    Prism::Fault::Failure{Prism::Fault::Code::Timeout,
-                        std::make_error_code(std::errc::timed_out)},
-                    RemainingConnections};
+                co_return DrainResult{Prism::Fault::Failure{Prism::Fault::Code::Timeout,
+                                                            std::make_error_code(std::errc::timed_out)},
+                                      RemainingConnections};
             }
             if (!StateValue->DrainTimerArmed)
             {
@@ -142,31 +143,32 @@ namespace Prism::Operations
             }
 
             boost::system::error_code Error;
-            co_await StateValue->DrainTimer.async_wait(
-                Net::redirect_error(Net::use_awaitable, Error));
+            co_await StateValue->DrainTimer.async_wait(Net::redirect_error(Net::use_awaitable, Error));
             StateValue->DrainTimerArmed = false;
             if (Error && Error != Net::error::operation_aborted)
             {
                 const auto RemainingAfterWait =
                     StateValue->ActiveConnectionCount.load(std::memory_order_acquire);
                 HttpConnection::CloseConnectionsOnStateStrand(StateValue);
-                co_return DrainResult{
-                    Prism::Fault::FromNative(static_cast<std::error_code>(Error)),
-                    RemainingAfterWait};
+                co_return DrainResult{Prism::Fault::FromNative(static_cast<std::error_code>(Error)),
+                                      RemainingAfterWait};
             }
-            if (!Error) StateValue->DrainTimerExpired = true;
+            if (!Error)
+                StateValue->DrainTimerExpired = true;
         }
     }
 
-    auto HttpServer::LocalEndpoint() const -> Endpoint
+    auto HttpServer::LocalEndpoint() const
+        -> Endpoint
     {
         return State_->LocalEndpoint;
     }
 
-    auto HttpServer::IsRunning() const noexcept -> bool
+    auto HttpServer::IsRunning() const noexcept
+        -> bool
     {
         return State_->Running.load(std::memory_order_acquire) &&
-               !State_->StopRequested.load(std::memory_order_acquire);
+            !State_->StopRequested.load(std::memory_order_acquire);
     }
 } // namespace Prism::Operations
 
@@ -175,7 +177,7 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
     namespace
     {
         /** @brief 按实际 loopback endpoint 构造唯一 IP literal authority。 */
-        [[nodiscard]] auto MakeAuthority(const HttpServer::Endpoint &Endpoint)
+        [[nodiscard]] auto MakeAuthority(const HttpServer::Endpoint& Endpoint)
             -> std::optional<std::string>
         {
             const auto AddressValue = Endpoint.address();
@@ -193,7 +195,8 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
         }
 
         /** @brief 将十六进制字符解码为半字节；非法字符返回哨兵值。 */
-        [[nodiscard]] auto HexNibble(const char Value) noexcept -> std::uint8_t
+        [[nodiscard]] auto HexNibble(const char Value) noexcept
+            -> std::uint8_t
         {
             if (Value >= '0' && Value <= '9')
             {
@@ -211,9 +214,9 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
         }
 
         /** @brief 用 BoringSSL constant-time 比较固定长度 bearer token。 */
-        [[nodiscard]] auto HasValidCommandToken(
-            const HttpRequest &Request,
-            const BootstrapIdentity &Identity) noexcept -> bool
+        [[nodiscard]] auto HasValidCommandToken(const HttpReq& Request,
+                                                const BootstrapIdentity& Identity) noexcept
+            -> bool
         {
             constexpr std::string_view Prefix{"Bearer "};
             constexpr auto TokenBytes = BootstrapIdentity::CommandToken{}.size();
@@ -229,19 +232,17 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
                 const auto High = HexNibble(Request.Authorization[Prefix.size() + Index * 2U]);
                 const auto Low = HexNibble(Request.Authorization[Prefix.size() + Index * 2U + 1U]);
                 ValidHex = ValidHex && High < 16U && Low < 16U;
-                Candidate[Index] = static_cast<std::uint8_t>(
-                    ((High & 0x0fU) << 4U) | (Low & 0x0fU));
+                Candidate[Index] = static_cast<std::uint8_t>(((High & 0x0fU) << 4U) | (Low & 0x0fU));
             }
-            const auto Equal = CRYPTO_memcmp(
-                Candidate.data(), Identity.Token().data(), Candidate.size()) == 0;
+            const auto Equal =
+                CRYPTO_memcmp(Candidate.data(), Identity.Token().data(), Candidate.size()) == 0;
             return ValidHex && Equal;
         }
     }
 
-    auto IsAuthorized(
-        const HttpRequest &Request,
-        const HttpServer::Endpoint &LocalEndpoint,
-        const BootstrapIdentity &Identity) -> bool
+    auto IsAuthorized(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
+                      const BootstrapIdentity& Identity)
+        -> bool
     {
         const auto Authority = MakeAuthority(LocalEndpoint);
         if (!Authority || Request.Host != *Authority)

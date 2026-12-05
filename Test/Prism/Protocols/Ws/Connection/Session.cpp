@@ -2,8 +2,8 @@
  * @file Session.cpp
  * @brief 验证 WebSocket 建连后的双向会话回显。
  */
-#include "../Admission/FactorySupport.hpp"
-#include "SessionSupport.hpp"
+#include "../Admission/FactHelp.hpp"
+#include "SessHelp.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
@@ -19,20 +19,21 @@
 #include <utility>
 #include <vector>
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Protocols/Ws/Detail/Codec.hpp>
-#include <Prism/Protocols/Ws/Ws.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
 #include <gtest/gtest.h>
+
 namespace
 {
     namespace Net = boost::asio;
     namespace Ws = Prism::Ws;
     namespace TestSupport = Prism::Tests::WsConnSessionSupport;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
+    using Prism::MemStream;
     using TestSupport::CloseAndWait;
     using TestSupport::EchoRequest;
     using TestSupport::EagerTask;
@@ -40,17 +41,21 @@ namespace
     using TestSupport::RunCoro;
     using TestSupport::SpawnEager;
     using TestSupport::TestKey;
-    /** @brief 服务端完成 Upgrade、接收并回显 websocket payload。 */
-    auto RunEchoServer(std::shared_ptr<MemoryStream> Server,
-                       std::string Payload) -> Net::awaitable<void>
+
+    /**
+     * @brief 服务端完成 Upgrade、接收并回显载荷。
+     * @param Server 服务端内存流共享句柄。
+     * @param Payload 预期的载荷。
+     * @return 等待回显、关闭帧读取和活动排空完成。
+     */
+    auto RunEchoServer(std::shared_ptr<MemStream> Server, std::string Payload)
+        -> Net::awaitable<void>
     {
         auto Accepted = co_await Prism::Ws::Accept(
-            Prism::Tests::WsFactorySupport::MakeAcceptOptionsForTest(
-                Server, Ws::ServerOptions{}));
+            Prism::Tests::WsFactorySupport::MakeAcceptOptionsForTest(Server, Ws::ServerOptions{}));
         if (!Accepted)
         {
-            EXPECT_TRUE(false) << "Accept failed: "
-                               << Prism::Fault::Describe(Accepted.error().Code);
+            EXPECT_TRUE(false) << "Accept failed: " << Prism::Fault::Describe(Accepted.error().Code);
             co_return;
         }
         EXPECT_EQ(Accepted->Key, TestKey);
@@ -61,42 +66,48 @@ namespace
         ErrorCode = Prism::Fault::ToNative(Read.Failure);
         const auto Count = Read.Bytes;
         EXPECT_FALSE(ErrorCode);
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Count),
-                  Payload);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Count), Payload);
         const auto Write = co_await Connection->WriteSome(std::span<const std::byte>(Buffer.data(), Count));
         ErrorCode = Prism::Fault::ToNative(Write.Failure);
         EXPECT_FALSE(ErrorCode);
+        std::array<std::byte, 6> CloseWire{};
+        const auto CloseFrame = co_await Server->ReadExact(CloseWire);
+        EXPECT_FALSE(CloseFrame.Failure.Failed());
+        EXPECT_EQ(CloseFrame.Bytes, CloseWire.size());
+        EXPECT_EQ(CloseWire[0], std::byte{0x88});
+        EXPECT_EQ(CloseWire[1], std::byte{0x80});
         const auto CloseResult = Connection->Close();
         EXPECT_TRUE(CloseResult);
         const auto DrainResult = co_await Connection->Activity()->Drain();
         EXPECT_TRUE(DrainResult);
     }
-    /** @brief 驱动客户端 Upgrade 与双向回显。 */
+
+    /**
+     * @brief 驱动客户端 Upgrade 与双向回显。
+     * @param Request 测试传输对和回显载荷。
+     * @return 等待客户端和服务端测试协程结束。
+     */
     auto RunHandshakeClientServerEcho(EchoRequest Request)
         -> Net::awaitable<void>
     {
-        auto Client = std::make_shared<MemoryStream>(std::move(Request.Pair.Client));
-        auto Server = std::make_shared<MemoryStream>(std::move(Request.Pair.Server));
-        auto ServerTask = SpawnEager(Server->Executor(),
-                                     RunEchoServer(Server, Request.Payload));
+        auto Client = std::make_shared<MemStream>(std::move(Request.Pair.Client));
+        auto Server = std::make_shared<MemStream>(std::move(Request.Pair.Server));
+        auto ServerTask = SpawnEager(Server->Executor(), RunEchoServer(Server, Request.Payload));
         std::exception_ptr ParentFailure;
         try
         {
             const Ws::ClientOptions Config{"example.com", TestKey};
-            auto ClientBytes =
-                Prism::Tests::WsFactorySupport::WebSocketTestBytes();
-            auto Connected = co_await Prism::Ws::Connect(
-                Prism::Ws::ConnectOptions{Client, ClientBytes, Config});
+            auto ClientBytes = Prism::Tests::WsFactorySupport::WebSocketTestBytes();
+            auto Connected =
+                co_await Prism::Ws::Connect(Prism::Ws::ConnectOptions{Client, ClientBytes, Config});
             EXPECT_TRUE(Connected);
             if (Connected)
             {
                 auto Connection = std::move(Connected->Connection);
                 EXPECT_EQ(Connected->Accept, Ws::Detail::ComputeAccept(TestKey));
                 std::error_code ErrorCode;
-                const auto Write = co_await Connection->WriteSome(
-                    std::span<const std::byte>(
-                        reinterpret_cast<const std::byte *>(Request.Payload.data()),
-                        Request.Payload.size()));
+                const auto Write = co_await Connection->WriteSome(std::span<const std::byte>(
+                    reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size()));
                 ErrorCode = Prism::Fault::ToNative(Write.Failure);
                 EXPECT_FALSE(ErrorCode);
                 EXPECT_GT(ClientBytes->CapacityBytes(), 0U);
@@ -111,9 +122,7 @@ namespace
                 ErrorCode = Prism::Fault::ToNative(Read.Failure);
                 const auto Count = Read.Bytes;
                 EXPECT_FALSE(ErrorCode);
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()),
-                                      Count),
-                          Request.Payload);
+                EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Count), Request.Payload);
                 const auto CloseResult = Connection->Close();
                 EXPECT_TRUE(CloseResult);
                 const auto DrainResult = co_await Connection->Activity()->Drain();
@@ -130,12 +139,13 @@ namespace
             std::rethrow_exception(ParentFailure);
         }
     }
+
     TEST(WsConnSession, HandshakeClientServerEcho)
     {
         Net::io_context IoContext;
         auto [Client, Server] = MakeMemoryPair(IoContext.get_executor());
-        RunCoro(IoContext, RunHandshakeClientServerEcho(
-                               EchoRequest{{std::move(Client), std::move(Server)},
-                                           "ws echo payload"}));
+        RunCoro(IoContext,
+                RunHandshakeClientServerEcho(
+                    EchoRequest{{std::move(Client), std::move(Server)}, "ws echo payload"}));
     }
 }

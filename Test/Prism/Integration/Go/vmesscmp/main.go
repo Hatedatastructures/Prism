@@ -6,6 +6,7 @@ import (
 	"fmt"
 )
 
+// fnv1a 计算输入字节的 32 位 FNV-1a 校验值。
 func fnv1a(data []byte) uint32 {
 	hash := uint32(0x811c9dc5)
 	for _, value := range data {
@@ -15,6 +16,7 @@ func fnv1a(data []byte) uint32 {
 	return hash
 }
 
+// buildRequestHeader 构造并附带校验值的固定 VMess 请求头。
 func buildRequestHeader() []byte {
 	wire := []byte{0x01}
 	wire = append(wire, bytes.Repeat([]byte{0x11}, 16)...)
@@ -34,6 +36,7 @@ func buildRequestHeader() []byte {
 	return append(wire, sum[:]...)
 }
 
+// validRequestHeader 校验固定请求头字段和尾部校验值。
 func validRequestHeader(wire []byte) bool {
 	const fixed = 41
 	if len(wire) < fixed+1+len("example.com")+4 || wire[0] != 0x01 ||
@@ -53,6 +56,7 @@ func validRequestHeader(wire []byte) bool {
 	return binary.BigEndian.Uint32(wire[bodyEnd:]) == fnv1a(wire[:bodyEnd])
 }
 
+// main 验证固定 VMess 请求头向量。
 func main() {
 	if validRequestHeader(buildRequestHeader()) {
 		fmt.Println("PASS: VMess request-header reference vector ok")

@@ -6,6 +6,7 @@ import (
 	"fmt"
 )
 
+// buildRequest 构造固定账户和域名目标的 VLESS TCP 请求。
 func buildRequest() []byte {
 	uuid := make([]byte, 16)
 	for index := range uuid {
@@ -19,6 +20,7 @@ func buildRequest() []byte {
 	return request
 }
 
+// parseRequest 检查输入是否符合本工具构造的固定请求向量。
 func parseRequest(wire []byte) bool {
 	if len(wire) < 22 || wire[0] != 0x00 || wire[17] != 0x00 || wire[18] != 0x01 {
 		return false
@@ -32,6 +34,7 @@ func parseRequest(wire []byte) bool {
 	return bytes.Equal(wire[23:], []byte("example.com"))
 }
 
+// main 验证固定 VLESS 请求向量。
 func main() {
 	wire := buildRequest()
 	if parseRequest(wire) {

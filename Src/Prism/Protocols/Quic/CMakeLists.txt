@@ -1,31 +1,41 @@
 set(PrismProtocolQuicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Datagram/Adapter.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Datagram/Inbox.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Datagram/DgramLink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Datagram/DgramInbox.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/NativeConn.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/NativeCore.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/NativeInit.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/ConnState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/NativeOps.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/QuicHooks.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/QuicPacket.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/QuicTypes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/Select.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/Providers.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Connection/PathState.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Facades.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Stream/Activity.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Options.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native/Stream/StreamAct.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Native.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/StreamAdapter.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/StreamLink.hpp"
 )
 
 PrismAddStaticTarget(PrismProtocolQuic
     SOURCES
-        QuicAdapters.cpp
+        Adapters.cpp
     HEADERS
         ${PrismProtocolQuicHeaders}
     PRIVATE_HEADERS
-        Native/Stream/Detail/AdapterActivity.hpp
+        Native/Stream/Detail/AdaptAct.hpp
 )
 
 PrismAddStaticTarget(PrismProtocolQuicNative
     SOURCES
-        Native/Datagram/Inbox.cpp
-        Native/Connection/Callbacks.cpp
+        Native/Datagram/DgramInbox.cpp
+        Native/Connection/QuicHooks.cpp
         Native/Connection/Datagrams.cpp
         Native/Connection/Lifecycle.cpp
-        Native/Connection/Operation/Reservation.cpp
+        Native/Connection/Operation/Reserve.cpp
         Native/Connection/Providers.cpp
         Native/Connection/Shutdown.cpp
         Native/Socket/Registry.cpp
@@ -33,11 +43,12 @@ PrismAddStaticTarget(PrismProtocolQuicNative
         Native/Stream/Connection.cpp
         Native/Connection/Transport.cpp
         Native/Facades.cpp
-        Native/Stream/Activity.cpp
-        QuicConnectionLifecycle.cpp
+        Native/Stream/StreamAct.cpp
+        QuicLife.cpp
     HEADERS
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/QuicConnectionLifecycle.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/QuicLife.hpp"
     PRIVATE_HEADERS
+        Native/Connection/Detail/ConnDefs.hpp
         "Native/Stream/Detail/Admission.hpp"
         Native/Socket/Detail/Registry.hpp
 )

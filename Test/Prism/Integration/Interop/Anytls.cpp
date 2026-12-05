@@ -3,7 +3,7 @@
  * @brief Prism AnyTLS 与独立 Go reference 的双向 TCP 互操作端点
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -49,6 +49,7 @@ namespace
 
     constexpr std::string_view Payload{"prism-anytls-external-interop-payload"};
 
+    /** @brief 保存 AnyTLS 互操作程序的模式、地址和认证选项。 */
     struct Options
     {
         std::string Mode{"client"};
@@ -60,13 +61,15 @@ namespace
         bool TlsVerify{false};
     };
 
+    /** @brief 保存从目标地址解析出的主机名和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -81,7 +84,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -110,7 +114,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseBoolean(std::string_view Value) -> std::optional<bool>
+    [[nodiscard]] auto ParseBoolean(std::string_view Value)
+        -> std::optional<bool>
     {
         if (Value == "true" || Value == "1")
         {
@@ -123,7 +128,8 @@ namespace
         return std::nullopt;
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> std::optional<Options>
     {
         if ((Argc - 1) % 2 != 0)
         {
@@ -180,10 +186,17 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto ConnectNativeTls(Prism::SharedTransmission Raw,
+    /**
+     * @brief 在已有载体上执行客户端 TLS 握手。
+     * @param Raw 按值持有的底层载体。
+     * @param Tls 借用的 TLS 上下文，使用期须覆盖握手及返回载体。
+     * @param ServerName 借用的服务端名称，须保持有效直至协程结束。
+     * @return 握手成功返回加密载体，配置失败、握手失败或超时返回空指针。
+     */
+    [[nodiscard]] auto ConnectNativeTls(Prism::SharedIoCarrier Raw,
                                          Ssl::context &Tls,
                                          std::string_view ServerName)
-        -> Net::awaitable<Prism::SharedTransmission>
+        -> Net::awaitable<Prism::SharedIoCarrier>
     {
         if (!Raw)
         {
@@ -237,14 +250,12 @@ namespace
             }
             co_return nullptr;
         }
-        auto BytePool = std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{.BlockCount = 8U});
-        co_return std::make_shared<Prism::Transport::Encrypted>(
-            std::move(Stream), std::move(BytePool));
+        co_return std::make_shared<Prism::Transport::Encrypted>(std::move(Stream));
     }
 
-    [[nodiscard]] auto WriteAll(const Prism::SharedTransmission &Transport,
-                                std::span<const std::byte> Data) -> Net::awaitable<bool>
+    [[nodiscard]] auto WriteAll(const Prism::SharedIoCarrier &Transport,
+                                std::span<const std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -259,8 +270,9 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto ReadLiteralExact(const Prism::SharedTransmission &Transport,
-                                        std::span<std::byte> Data) -> Net::awaitable<bool>
+    [[nodiscard]] auto ReadLiteralExact(const Prism::SharedIoCarrier &Transport,
+                                        std::span<std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -275,8 +287,9 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto SendFrame(const Prism::SharedTransmission &Transport,
-                                 Prism::Anytls::Frame Value) -> Net::awaitable<bool>
+    [[nodiscard]] auto SendFrame(const Prism::SharedIoCarrier &Transport,
+                                 Prism::Anytls::Frame Value)
+        -> Net::awaitable<bool>
     {
         const auto Wire = Prism::Anytls::Encode(std::move(Value));
         if (Wire.empty())
@@ -287,7 +300,8 @@ namespace
     }
 
     [[nodiscard]] auto MakeTargetPayload(const HostPort &Target,
-                                         std::string_view Tail) -> std::vector<std::byte>
+                                         std::string_view Tail)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Result;
         boost::system::error_code Error;
@@ -330,7 +344,8 @@ namespace
 
     [[nodiscard]] auto ReadStreamEcho(Prism::Anytls::FrameReader &Reader,
                                       std::uint32_t StreamId,
-                                      bool RequireSynAck) -> Net::awaitable<bool>
+                                      bool RequireSynAck)
+        -> Net::awaitable<bool>
     {
         bool SynAck = !RequireSynAck;
         std::size_t ReceivedBytes = 0;
@@ -391,6 +406,11 @@ namespace
         co_return false;
     }
 
+    /**
+     * @brief 持续读取帧直至读取失败。
+     * @param Reader 借用的帧读取器，须保持有效直至协程结束。
+     * @return 读取失败为 UnexpectedEof 时返回 true，其他失败返回 false。
+     */
     [[nodiscard]] auto ReadUntilPeerEof(Prism::Anytls::FrameReader &Reader)
         -> Net::awaitable<bool>
     {
@@ -404,7 +424,13 @@ namespace
         }
     }
 
-    [[nodiscard]] auto WaitForPeerEof(const Prism::SharedTransmission &Transport,
+    /**
+     * @brief 在五秒内等待帧读取到结束标志。
+     * @param Transport 借用的载体句柄，须保持有效直至协程结束。
+     * @param Reader 借用的帧读取器，须保持有效直至协程结束。
+     * @return ReadUntilPeerEof 返回 true 时返回 true；超时或其他读取失败返回 false。
+     */
+    [[nodiscard]] auto WaitForPeerEof(const Prism::SharedIoCarrier &Transport,
                                       Prism::Anytls::FrameReader &Reader)
         -> Net::awaitable<bool>
     {
@@ -416,10 +442,18 @@ namespace
         co_return Result.index() == 0 && std::get<0>(Result);
     }
 
+    /**
+     * @brief 执行 AnyTLS 应用场景的双流回显、半关闭和关闭检查。
+     * @param Transport 借用的载体句柄，须保持有效直至协程结束。
+     * @param OptionsValue 借用的运行选项，须保持有效直至协程结束。
+     * @param Target 借用的目标地址，须保持有效直至协程结束。
+     * @return 场景检查成功返回 0，失败返回 1。
+     */
     [[nodiscard]] auto RunApplicationSession(
-        const Prism::SharedTransmission& Transport,
+        const Prism::SharedIoCarrier& Transport,
         const Options& OptionsValue,
-        const HostPort& Target) -> Net::awaitable<int>
+        const HostPort& Target)
+        -> Net::awaitable<int>
     {
         Prism::Anytls::FrameReader FrameReader(Transport);
 
@@ -525,7 +559,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunApplicationClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunApplicationClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         const auto Target = SplitHostPort(OptionsValue.Target);
@@ -534,7 +569,7 @@ namespace
             std::fprintf(stderr, "FAIL: application mode requires -addr and -target host:port\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -566,7 +601,8 @@ namespace
         co_return co_await RunApplicationSession(Transport, OptionsValue, *Target);
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         if (!Server)
@@ -574,7 +610,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed AnyTLS server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -594,7 +630,7 @@ namespace
             co_return 1;
         }
         auto Conn = std::move(*Connected);
-        auto &Carrier = static_cast<Prism::Transmission &>(*Conn);
+        auto &Carrier = static_cast<Prism::IoCarrier &>(*Conn);
         const auto Bytes = std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(Payload.data()), Payload.size());
         const auto Written = co_await Carrier.WriteExact(Bytes);
@@ -617,7 +653,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -681,7 +718,8 @@ namespace
         co_return 0;
     }
 
-    auto RunMode(Net::io_context &Io, int &ExitCode, Options OptionsValue) -> Net::awaitable<void>
+    auto RunMode(Net::io_context &Io, int &ExitCode, Options OptionsValue)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "server")
         {
@@ -708,7 +746,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

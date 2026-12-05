@@ -1,15 +1,14 @@
 /**
  * @file DrainTest.cpp
- * @brief Operations HTTP listener 的 typed Drain 合同测试。
- * @details 测试受控挂起的 Router handler、deadline 超时、延迟 socket 关闭和重复 Drain。
- *          handler 由 gate 控制释放，watchdog 负责在测试异常时回收它和 socket。
+ * @brief Operations HTTP listener 的排空契约测试。
+ * @details 覆盖超时、连接关闭与重复排空。
  */
 
 #include <gtest/gtest.h>
 
 #include <Prism/Operations/HttpServer.hpp>
-#include <Prism/Operations/HttpServerStartResult.hpp>
-#include "../Http/AuthSupport.hpp"
+#include <Prism/Operations/StartRes.hpp>
+#include "../Http/AuthHelp.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -55,10 +54,13 @@ namespace
     constexpr auto ShortDrainTimeout = std::chrono::milliseconds{35};
     constexpr auto WatchdogDeadline = std::chrono::milliseconds{500};
 
+    /** @brief 以条件变量阻塞测试 handler，并记录其进入和退出。 */
     class HandlerGate final
     {
     public:
-        auto Wait() -> void
+        /** @brief 标记进入并阻塞，直到 Release 唤醒后标记退出。 */
+        auto Wait()
+            -> void
         {
             std::unique_lock Lock(Mutex_);
             Entered_ = true;
@@ -68,7 +70,9 @@ namespace
             Condition_.notify_all();
         }
 
-        auto Release() noexcept -> void
+        /** @brief 放行已进入或之后进入的等待者。 */
+        auto Release() noexcept
+            -> void
         {
             {
                 std::lock_guard Lock(Mutex_);
@@ -77,13 +81,23 @@ namespace
             Condition_.notify_all();
         }
 
-        [[nodiscard]] auto IsEntered() const -> bool
+        /**
+         * @brief 查询 handler 是否进入 gate。
+         * @return 已进入返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsEntered() const
+            -> bool
         {
             std::lock_guard Lock(Mutex_);
             return Entered_;
         }
 
-        [[nodiscard]] auto IsExited() const -> bool
+        /**
+         * @brief 查询 handler 是否从 gate 的等待中退出。
+         * @return 已退出返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsExited() const
+            -> bool
         {
             std::lock_guard Lock(Mutex_);
             return Exited_;
@@ -97,6 +111,7 @@ namespace
         bool Exited_{false};
     };
 
+    /** @brief 汇总管理服务排空场景中的观察标志和结果。 */
     struct DrainObservation final
     {
         std::atomic<bool> Started{false};
@@ -113,11 +128,11 @@ namespace
         std::optional<DrainResult> Third;
     };
 
+    /** @brief 持有测试客户端的 socket 和串行执行域。 */
     struct TestClientState final
     {
         explicit TestClientState(Net::any_io_executor Executor)
-            : Strand(Net::make_strand(std::move(Executor))),
-              Socket(std::make_shared<Tcp::socket>(Strand))
+            : Strand(Net::make_strand(std::move(Executor))), Socket(std::make_shared<Tcp::socket>(Strand))
         {
         }
 
@@ -125,25 +140,36 @@ namespace
         std::shared_ptr<Tcp::socket> Socket;
     };
 
-    auto CloseTestClient(const std::shared_ptr<TestClientState> &Client) noexcept -> void
+    /**
+     * @brief 向客户端 strand 投递 socket 关闭请求。
+     * @param Client 共享持有的客户端状态；投递异常被忽略。
+     * @note 返回不表示关闭回调已执行。
+     */
+    auto CloseTestClient(const std::shared_ptr<TestClientState>& Client) noexcept
+        -> void
     {
         try
         {
-            Net::post(
-                Client->Strand,
-                [Client]
-                {
-                    boost::system::error_code Error;
-                    Client->Socket->close(Error);
-                });
+            Net::post(Client->Strand,
+                      [Client]
+                      {
+                          boost::system::error_code Error;
+                          Client->Socket->close(Error);
+                      });
         }
         catch (...)
         {
         }
     }
 
-    [[nodiscard]] auto WaitForGate(const std::shared_ptr<HandlerGate> &Gate,
-                                   const bool WaitForExit) -> Net::awaitable<bool>
+    /**
+     * @brief 有限次数地观察 gate 的进入或退出状态。
+     * @param Gate 借用的非空共享状态引用，须存活至等待结束。
+     * @param WaitForExit 为 true 时观察退出，否则观察进入。
+     * @return 观察到所选状态返回 true；等待出错或重试结束仍未观察到时返回 false。
+     */
+    [[nodiscard]] auto WaitForGate(const std::shared_ptr<HandlerGate>& Gate, const bool WaitForExit)
+        -> Net::awaitable<bool>
     {
         Net::steady_timer Timer(co_await Net::this_coro::executor);
         for (std::size_t Attempt = 0; Attempt < 200U; ++Attempt)
@@ -176,7 +202,13 @@ namespace
         co_return Gate->IsEntered();
     }
 
-    [[nodiscard]] auto AwaitDrained(HttpServer &Server) -> Net::awaitable<DrainResult>
+    /**
+     * @brief 重试 server 排空，直到成功且没有剩余连接。
+     * @param Server 借用的服务，须存活至等待结束。
+     * @return 最后一次排空结果；定时器出错或重试次数耗尽时也返回该结果。
+     */
+    [[nodiscard]] auto AwaitDrained(HttpServer& Server)
+        -> Net::awaitable<DrainResult>
     {
         Net::steady_timer RetryTimer(co_await Net::this_coro::executor);
         DrainResult Last{Prism::Fault::Failure{Prism::Fault::Code::Blocked}, 0U};
@@ -198,7 +230,12 @@ namespace
         co_return Last;
     }
 
-    [[nodiscard]] auto WaitForSocketRead(const std::shared_ptr<DrainObservation> &Observation)
+    /**
+     * @brief 有限次数地观察客户端读取是否完成。
+     * @param Observation 借用的非空共享状态引用，须存活至等待结束。
+     * @return 观察到完成返回 true；等待出错或重试结束仍未完成时返回 false。
+     */
+    [[nodiscard]] auto WaitForSocketRead(const std::shared_ptr<DrainObservation>& Observation)
         -> Net::awaitable<bool>
     {
         Net::steady_timer Timer(co_await Net::this_coro::executor);
@@ -219,15 +256,17 @@ namespace
         co_return Observation->SocketReadCompleted.load(std::memory_order_acquire);
     }
 
+    /** @brief 保存空服务排空场景的输入；借用对象须存活至协程结束。 */
     struct EmptyDrainRequest final
     {
-        HttpServer &Server;
-        Net::io_context &Io;
+        HttpServer& Server;
+        Net::io_context& Io;
         std::shared_ptr<DrainObservation> Observation;
         std::shared_ptr<Net::steady_timer> Watchdog;
     };
 
-    auto RunEmptyDrainOperation(EmptyDrainRequest Request) -> Net::awaitable<void>
+    auto RunEmptyDrainOperation(EmptyDrainRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Started = co_await Request.Server.Start();
         if (!Started)
@@ -242,12 +281,12 @@ namespace
         Request.Io.stop();
     }
 
-    auto RunEmptyDrainWatchdog(EmptyDrainRequest Request) -> Net::awaitable<void>
+    auto RunEmptyDrainWatchdog(EmptyDrainRequest Request)
+        -> Net::awaitable<void>
     {
         Request.Watchdog->expires_after(WatchdogDeadline);
         boost::system::error_code Error;
-        co_await Request.Watchdog->async_wait(
-            Net::redirect_error(Net::use_awaitable, Error));
+        co_await Request.Watchdog->async_wait(Net::redirect_error(Net::use_awaitable, Error));
         if (!Error && !Request.Observation->Completed.load(std::memory_order_acquire))
         {
             Request.Observation->WatchdogFired.store(true, std::memory_order_release);
@@ -256,43 +295,56 @@ namespace
         }
     }
 
+    /** @brief 保存阻塞请求排空场景的输入；借用对象须存活至协程结束。 */
     struct StalledDrainRequest final
     {
-        HttpServer &Server;
-        Net::io_context &Io;
+        HttpServer& Server;
+        Net::io_context& Io;
         std::shared_ptr<DrainObservation> Observation;
         std::shared_ptr<Net::steady_timer> Watchdog;
         std::shared_ptr<HandlerGate> Gate;
         std::shared_ptr<TestClientState> Client;
     };
 
-    auto ConnectStalledDrainClient(
-        const std::shared_ptr<TestClientState> &Client,
-        const HttpServer::Endpoint Endpoint,
-        const std::string &Token) -> Net::awaitable<bool>
+    /**
+     * @brief 连接测试服务并发送阻塞 handler 的 HTTP 请求。
+     * @param Client 借用的客户端共享状态引用，须存活至等待结束。
+     * @param Endpoint 测试服务监听地址。
+     * @param Token 借用的认证令牌，须存活至等待结束。
+     * @return 连接和请求写入均成功返回 true，否则返回 false。
+     */
+    auto ConnectStalledDrainClient(const std::shared_ptr<TestClientState>& Client,
+                                   const HttpServer::Endpoint Endpoint, const std::string& Token)
+        -> Net::awaitable<bool>
     {
         boost::system::error_code Error;
-        co_await Client->Socket->async_connect(
-            Endpoint, Net::redirect_error(Net::use_awaitable, Error));
+        co_await Client->Socket->async_connect(Endpoint, Net::redirect_error(Net::use_awaitable, Error));
         if (Error)
         {
             co_return false;
         }
         const auto Request = "POST /Operations/Reload HTTP/1.1\r\n"
-            "Host: 127.0.0.1:" + std::to_string(Endpoint.port()) +
+                             "Host: 127.0.0.1:" +
+            std::to_string(Endpoint.port()) +
             "\r\nX-Correlation-Id: 701"
-            "\r\nAuthorization: Bearer " + Token +
+            "\r\nAuthorization: Bearer " +
+            Token +
             "\r\nContent-Type: application/json\r\nContent-Length: 57\r\n\r\n"
             "{\"mode\":\"apply\",\"base_generation\":\"1\",\"configuration\":{}}";
-        co_await Net::async_write(
-            *Client->Socket, Net::buffer(Request),
-            Net::redirect_error(Net::use_awaitable, Error));
+        co_await Net::async_write(*Client->Socket, Net::buffer(Request),
+                                  Net::redirect_error(Net::use_awaitable, Error));
         co_return !Error;
     }
 
-    auto MonitorStalledDrainSocket(
-        const std::shared_ptr<DrainObservation> &Observation,
-        const std::shared_ptr<TestClientState> &Client) -> Net::awaitable<void>
+    /**
+     * @brief 持续读取客户端 socket，直至读取出错后记录完成。
+     * @param Observation 借用的观察状态引用，须存活至等待结束。
+     * @param Client 借用的客户端状态引用，须存活至等待结束。
+     * @return 等待读取结束并发布观察结果。
+     */
+    auto MonitorStalledDrainSocket(const std::shared_ptr<DrainObservation>& Observation,
+                                   const std::shared_ptr<TestClientState>& Client)
+        -> Net::awaitable<void>
     {
         std::array<char, 4096> Buffer{};
         boost::system::error_code ReadError;
@@ -305,9 +357,14 @@ namespace
         Observation->SocketReadCompleted.store(true, std::memory_order_release);
     }
 
-    auto RunConcurrentStalledDrain(
-        HttpServer &Server,
-        const std::shared_ptr<DrainObservation> &Observation) -> Net::awaitable<void>
+    /**
+     * @brief 并发等待一次排空并记录结果或异常。
+     * @param Server 借用的服务，须存活至等待结束。
+     * @param Observation 借用的观察状态引用，须存活至等待结束。
+     * @return 等待排空返回或抛出，并发布完成标记。
+     */
+    auto RunConcurrentStalledDrain(HttpServer& Server, const std::shared_ptr<DrainObservation>& Observation)
+        -> Net::awaitable<void>
     {
         try
         {
@@ -320,13 +377,15 @@ namespace
         Observation->ConcurrentCompleted.store(true, std::memory_order_release);
     }
 
-    auto StopStalledDrain(HttpServer &Server) -> Net::awaitable<void>
+    auto StopStalledDrain(HttpServer& Server)
+        -> Net::awaitable<void>
     {
         (void)Server.CloseAdmission();
         co_return;
     }
 
-    auto RunStalledDrainOperation(StalledDrainRequest Request) -> Net::awaitable<void>
+    auto RunStalledDrainOperation(StalledDrainRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Started = co_await Request.Server.Start();
         if (!Started)
@@ -340,8 +399,7 @@ namespace
             throw std::runtime_error("operations bootstrap token was unavailable");
         }
         const auto Connected = co_await Net::co_spawn(
-            Request.Client->Strand,
-            ConnectStalledDrainClient(Request.Client, *Started, *Token),
+            Request.Client->Strand, ConnectStalledDrainClient(Request.Client, *Started, *Token),
             Net::use_awaitable);
         if (!Connected)
         {
@@ -352,14 +410,10 @@ namespace
             throw std::runtime_error("operations handler did not become active");
         }
 
-        Net::co_spawn(
-            Request.Client->Strand,
-            MonitorStalledDrainSocket(Request.Observation, Request.Client),
-            Net::detached);
-        Net::co_spawn(
-            Request.Io,
-            RunConcurrentStalledDrain(Request.Server, Request.Observation),
-            Net::detached);
+        Net::co_spawn(Request.Client->Strand, MonitorStalledDrainSocket(Request.Observation, Request.Client),
+                      Net::detached);
+        Net::co_spawn(Request.Io, RunConcurrentStalledDrain(Request.Server, Request.Observation),
+                      Net::detached);
         Net::co_spawn(Request.Io, StopStalledDrain(Request.Server), Net::detached);
         Request.Observation->First = co_await Request.Server.Drain(HttpServer::Deadline::max());
 
@@ -372,16 +426,14 @@ namespace
                 break;
             }
             ConcurrentWait.expires_after(std::chrono::milliseconds{1});
-            co_await ConcurrentWait.async_wait(
-                Net::redirect_error(Net::use_awaitable, ConcurrentError));
+            co_await ConcurrentWait.async_wait(Net::redirect_error(Net::use_awaitable, ConcurrentError));
         }
         if (!Request.Observation->ConcurrentCompleted.load(std::memory_order_acquire) ||
             Request.Observation->ConcurrentFailed.load(std::memory_order_acquire))
         {
             throw std::runtime_error("concurrent drain did not complete");
         }
-        if (!Request.Observation->First.has_value() ||
-            !Request.Observation->Second.has_value() ||
+        if (!Request.Observation->First.has_value() || !Request.Observation->Second.has_value() ||
             Request.Observation->First->Failure.Code != Prism::Fault::Code::Timeout ||
             Request.Observation->First->RemainingConnections != 1U ||
             Request.Observation->Second->Failure.Code != Prism::Fault::Code::Timeout ||
@@ -391,8 +443,7 @@ namespace
         }
         const auto ClosedBeforeRelease =
             Request.Observation->SocketReadCompleted.load(std::memory_order_acquire);
-        Request.Observation->SocketClosedBeforeRelease.store(
-            ClosedBeforeRelease, std::memory_order_release);
+        Request.Observation->SocketClosedBeforeRelease.store(ClosedBeforeRelease, std::memory_order_release);
         if (ClosedBeforeRelease)
         {
             throw std::runtime_error("socket closed before handler release");
@@ -414,12 +465,12 @@ namespace
         Request.Io.stop();
     }
 
-    auto RunStalledDrainWatchdog(StalledDrainRequest Request) -> Net::awaitable<void>
+    auto RunStalledDrainWatchdog(StalledDrainRequest Request)
+        -> Net::awaitable<void>
     {
         Request.Watchdog->expires_after(WatchdogDeadline);
         boost::system::error_code Error;
-        co_await Request.Watchdog->async_wait(
-            Net::redirect_error(Net::use_awaitable, Error));
+        co_await Request.Watchdog->async_wait(Net::redirect_error(Net::use_awaitable, Error));
         if (!Error && !Request.Observation->Completed.load(std::memory_order_acquire))
         {
             Request.Observation->WatchdogFired.store(true, std::memory_order_release);
@@ -430,15 +481,17 @@ namespace
         }
     }
 
+    /** @brief 保存启动尝试的输入和输出引用；调用方须保活至协程结束。 */
     struct StartAttemptRequest final
     {
-        HttpServer &Server;
-        std::optional<Prism::Operations::HttpServerStartResult> &Result;
-        std::exception_ptr &Failure;
-        Net::io_context &Io;
+        HttpServer& Server;
+        std::optional<Prism::Operations::StartRes>& Result;
+        std::exception_ptr& Failure;
+        Net::io_context& Io;
     };
 
-    auto RunStartAttempt(StartAttemptRequest Request) -> Net::awaitable<void>
+    auto RunStartAttempt(StartAttemptRequest Request)
+        -> Net::awaitable<void>
     {
         try
         {
@@ -451,28 +504,23 @@ namespace
         Request.Io.stop();
     }
 
-    [[nodiscard]] auto RunEmptyDrain(HttpServer &Server, Net::io_context &Io)
+    [[nodiscard]] auto RunEmptyDrain(HttpServer& Server, Net::io_context& Io)
         -> std::shared_ptr<DrainObservation>
     {
         const auto Observation = std::make_shared<DrainObservation>();
         const auto Watchdog = std::make_shared<Net::steady_timer>(Io);
         const auto Request = EmptyDrainRequest{Server, Io, Observation, Watchdog};
         Io.restart();
-        Net::co_spawn(
-            Io,
-            RunEmptyDrainOperation(Request),
-            [Observation, &Io, Watchdog](std::exception_ptr Failure)
-            {
-                Observation->Failure = std::move(Failure);
-                Observation->Completed.store(true, std::memory_order_release);
-                Watchdog->cancel();
-                Io.stop();
-            });
+        Net::co_spawn(Io, RunEmptyDrainOperation(Request),
+                      [Observation, &Io, Watchdog](std::exception_ptr Failure)
+                      {
+                          Observation->Failure = std::move(Failure);
+                          Observation->Completed.store(true, std::memory_order_release);
+                          Watchdog->cancel();
+                          Io.stop();
+                      });
 
-        Net::co_spawn(
-            Io,
-            RunEmptyDrainWatchdog(Request),
-            Net::detached);
+        Net::co_spawn(Io, RunEmptyDrainWatchdog(Request), Net::detached);
 
         Io.run();
         (void)Server.CloseAdmission();
@@ -481,32 +529,27 @@ namespace
         return Observation;
     }
 
-    [[nodiscard]] auto RunStalledDrain(HttpServer &Server,
-                                       const std::shared_ptr<HandlerGate> &Gate,
-                                       Net::io_context &Io) -> std::shared_ptr<DrainObservation>
+    [[nodiscard]] auto RunStalledDrain(HttpServer& Server, const std::shared_ptr<HandlerGate>& Gate,
+                                       Net::io_context& Io)
+        -> std::shared_ptr<DrainObservation>
     {
         const auto Observation = std::make_shared<DrainObservation>();
         const auto Watchdog = std::make_shared<Net::steady_timer>(Io);
         const auto Client = std::make_shared<TestClientState>(Io.get_executor());
         const auto Request = StalledDrainRequest{Server, Io, Observation, Watchdog, Gate, Client};
         Io.restart();
-        Net::co_spawn(
-            Io,
-            RunStalledDrainOperation(Request),
-            [Observation, &Io, Watchdog, Gate, Client](std::exception_ptr Failure)
-            {
-                Observation->Failure = std::move(Failure);
-                Gate->Release();
-                CloseTestClient(Client);
-                Observation->Completed.store(true, std::memory_order_release);
-                Watchdog->cancel();
-                Io.stop();
-            });
+        Net::co_spawn(Io, RunStalledDrainOperation(Request),
+                      [Observation, &Io, Watchdog, Gate, Client](std::exception_ptr Failure)
+                      {
+                          Observation->Failure = std::move(Failure);
+                          Gate->Release();
+                          CloseTestClient(Client);
+                          Observation->Completed.store(true, std::memory_order_release);
+                          Watchdog->cancel();
+                          Io.stop();
+                      });
 
-        Net::co_spawn(
-            Io,
-            RunStalledDrainWatchdog(Request),
-            Net::detached);
+        Net::co_spawn(Io, RunStalledDrainWatchdog(Request), Net::detached);
 
         std::thread FirstRunner([&Io] { Io.run(); });
         std::thread SecondRunner([&Io] { Io.run(); });
@@ -525,22 +568,15 @@ namespace
 TEST(OperationsDrainContract, StopBeforeStartIsLinearizedOnStateStrand)
 {
     Net::io_context Io;
-    HttpServer::Options Options{
-        Io.get_executor(),
-        Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
-        Router(Io.get_executor()),
-        ReadDeadline,
-        ShortDrainTimeout,
-        MakeTestBootstrap()};
+    HttpServer::Options Options{Io.get_executor(),         Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
+                                Router(Io.get_executor()), ReadDeadline,
+                                ShortDrainTimeout,         MakeTestBootstrap()};
     HttpServer Server(Options);
     (void)Server.CloseAdmission();
 
-    std::optional<Prism::Operations::HttpServerStartResult> Result;
+    std::optional<Prism::Operations::StartRes> Result;
     std::exception_ptr Failure;
-    Net::co_spawn(
-        Io,
-        RunStartAttempt(StartAttemptRequest{Server, Result, Failure, Io}),
-        Net::detached);
+    Net::co_spawn(Io, RunStartAttempt(StartAttemptRequest{Server, Result, Failure, Io}), Net::detached);
 
     std::thread FirstRunner([&Io] { Io.run(); });
     std::thread SecondRunner([&Io] { Io.run(); });
@@ -559,21 +595,14 @@ TEST(OperationsDrainContract, StopBeforeStartIsLinearizedOnStateStrand)
 TEST(OperationsDrainContract, StartFailureRollsBackRunningState)
 {
     Net::io_context Io;
-    HttpServer::Options Options{
-        Io.get_executor(),
-        Tcp::endpoint(Net::ip::address_v4::any(), 0),
-        Router(Io.get_executor()),
-        ReadDeadline,
-        ShortDrainTimeout,
-        MakeTestBootstrap()};
+    HttpServer::Options Options{Io.get_executor(),         Tcp::endpoint(Net::ip::address_v4::any(), 0),
+                                Router(Io.get_executor()), ReadDeadline,
+                                ShortDrainTimeout,         MakeTestBootstrap()};
     HttpServer Server(Options);
 
-    std::optional<Prism::Operations::HttpServerStartResult> Result;
+    std::optional<Prism::Operations::StartRes> Result;
     std::exception_ptr Failure;
-    Net::co_spawn(
-        Io,
-        RunStartAttempt(StartAttemptRequest{Server, Result, Failure, Io}),
-        Net::detached);
+    Net::co_spawn(Io, RunStartAttempt(StartAttemptRequest{Server, Result, Failure, Io}), Net::detached);
     Io.run();
 
     ASSERT_FALSE(Failure);
@@ -588,13 +617,9 @@ TEST(OperationsDrainContract, StartFailureRollsBackRunningState)
 TEST(OperationsDrainContract, ReportsDrainedForAnIdleServerAndIsIdempotent)
 {
     Net::io_context Io;
-    HttpServer::Options Options{
-        Io.get_executor(),
-        Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
-        Router(Io.get_executor()),
-        ReadDeadline,
-        ShortDrainTimeout,
-        MakeTestBootstrap()};
+    HttpServer::Options Options{Io.get_executor(),         Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
+                                Router(Io.get_executor()), ReadDeadline,
+                                ShortDrainTimeout,         MakeTestBootstrap()};
     HttpServer Server(Options);
 
     const auto Observation = RunEmptyDrain(Server, Io);
@@ -616,20 +641,19 @@ TEST(OperationsDrainContract, ReportsTimeoutForAStalledHandlerAndClosesItsSocket
     Net::io_context Io;
     const auto Gate = std::make_shared<HandlerGate>();
     Router RouterValue(Io.get_executor(),
-        Prism::Operations::RouterHandlers{{}, [Gate](Command CommandValue,
-            Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
-            {
-                // 故意模拟不合作的同步 handler；watchdog 和测试流程会释放 gate。
-                Gate->Wait();
-                co_return CommandResult::Accepted(Prism::Operations::CorrelationOf(CommandValue));
-            }});
-    HttpServer::Options Options{
-        Io.get_executor(),
-        Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
-        std::move(RouterValue),
-        ReadDeadline,
-        ShortDrainTimeout,
-        MakeTestBootstrap()};
+                       Prism::Operations::RouterHandlers{
+                           {},
+                           [Gate](Command CommandValue,
+                                  Prism::Operations::OperationCompletion) -> Net::awaitable<CommandResult>
+                           {
+                               // 故意模拟不合作的同步 handler；watchdog 和测试流程会释放 gate。
+                               Gate->Wait();
+                               co_return CommandResult::Accepted(
+                                   Prism::Operations::CorrelationOf(CommandValue));
+                           }});
+    HttpServer::Options Options{Io.get_executor(),      Tcp::endpoint(Net::ip::address_v4::loopback(), 0),
+                                std::move(RouterValue), ReadDeadline,
+                                ShortDrainTimeout,      MakeTestBootstrap()};
     HttpServer Server(Options);
 
     const auto Observation = RunStalledDrain(Server, Gate, Io);

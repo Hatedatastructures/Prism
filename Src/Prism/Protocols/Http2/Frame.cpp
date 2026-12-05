@@ -10,21 +10,24 @@
 
 namespace Prism::Http2::Detail
 {
-    auto EncodeLen24(const std::uint32_t Length, const std::span<std::byte, 3> Output) noexcept -> void
+    auto EncodeLen24(const std::uint32_t Length, const std::span<std::byte, 3> Output) noexcept
+        -> void
     {
         Output[0] = static_cast<std::byte>((Length >> 16) & 0xFF);
         Output[1] = static_cast<std::byte>((Length >> 8) & 0xFF);
         Output[2] = static_cast<std::byte>(Length & 0xFF);
     }
 
-    auto DecodeLen24(const std::span<const std::byte, 3> Input) noexcept -> std::uint32_t
+    auto DecodeLen24(const std::span<const std::byte, 3> Input) noexcept
+        -> std::uint32_t
     {
         return (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[0])) << 16) |
                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[1])) << 8) |
                static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[2]));
     }
 
-    auto EncodeU31(const std::uint32_t Value, const std::span<std::byte, 4> Output) noexcept -> void
+    auto EncodeU31(const std::uint32_t Value, const std::span<std::byte, 4> Output) noexcept
+        -> void
     {
         Output[0] = static_cast<std::byte>((Value >> 24) & 0x7F);
         Output[1] = static_cast<std::byte>((Value >> 16) & 0xFF);
@@ -32,7 +35,8 @@ namespace Prism::Http2::Detail
         Output[3] = static_cast<std::byte>(Value & 0xFF);
     }
 
-    auto EncodeU32(const std::uint32_t ErrorCode, const std::span<std::byte, 4> Output) noexcept -> void
+    auto EncodeU32(const std::uint32_t ErrorCode, const std::span<std::byte, 4> Output) noexcept
+        -> void
     {
         Output[0] = static_cast<std::byte>((ErrorCode >> 24) & 0xFF);
         Output[1] = static_cast<std::byte>((ErrorCode >> 16) & 0xFF);
@@ -40,7 +44,8 @@ namespace Prism::Http2::Detail
         Output[3] = static_cast<std::byte>(ErrorCode & 0xFF);
     }
 
-    auto DecodeU31(const std::span<const std::byte> Input) noexcept -> std::uint32_t
+    auto DecodeU31(const std::span<const std::byte> Input) noexcept
+        -> std::uint32_t
     {
         if (Input.size() < 4)
         {
@@ -52,7 +57,8 @@ namespace Prism::Http2::Detail
                static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[3]));
     }
 
-    auto DecodeU32(const std::span<const std::byte> Input) noexcept -> std::uint32_t
+    auto DecodeU32(const std::span<const std::byte> Input) noexcept
+        -> std::uint32_t
     {
         if (Input.size() < 4)
         {
@@ -64,27 +70,41 @@ namespace Prism::Http2::Detail
                static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Input[3]));
     }
 
-    auto BuildFrame(const FrameParameters &Params) -> std::vector<std::byte>
+    auto BuildFrame(const FrameParameters& Params)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Frame;
         (void)AppendFrame(Frame, Params);
         return Frame;
     }
 
-    auto AppendFrame(std::vector<std::byte> &Output, const FrameParameters &Params) -> bool
+    auto AppendFrame(std::vector<std::byte>& Output, const FrameParameters& Params)
+        -> bool
     {
         if (Params.Payload.size() > 0xFFFFFFU || Params.Tail.size() > 0xFFFFFFU - Params.Payload.size())
+        {
             return false;
+        }
         const auto PayloadSize = Params.Payload.size() + Params.Tail.size();
         const auto Size = FrameHeaderSize + PayloadSize;
         if (Size > Output.max_size() - Output.size())
+        {
             throw std::length_error("HTTP/2 frame exceeds output capacity");
+        }
         const auto Offset = Output.size();
         const auto Required = Offset + Size;
         if (Output.capacity() < Required)
         {
             const auto Capacity = Output.capacity();
-            const auto Growth = Capacity > Output.max_size() - Capacity ? Output.max_size() : Capacity * 2U;
+            auto Growth = Capacity;
+            if (Capacity > Output.max_size() - Capacity)
+            {
+                Growth = Output.max_size();
+            }
+            else
+            {
+                Growth = Capacity * 2U;
+            }
             Output.reserve((std::max)(Required, Growth));
         }
         Output.resize(Offset + FrameHeaderSize);
@@ -98,7 +118,8 @@ namespace Prism::Http2::Detail
         return true;
     }
 
-    auto ParseFrameHeader(const std::span<const std::byte> Data) -> std::optional<FrameHeader>
+    auto ParseFrameHeader(const std::span<const std::byte> Data)
+        -> std::optional<FrameHeader>
     {
         if (Data.size() < FrameHeaderSize)
         {
@@ -113,7 +134,8 @@ namespace Prism::Http2::Detail
         return Header;
     }
 
-    auto EncodeSettings(const std::span<const SettingsEntry> Entries) -> std::vector<std::byte>
+    auto EncodeSettings(const std::span<const SettingsEntry> Entries)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Output;
         Output.reserve(Entries.size() * 6);
@@ -153,21 +175,24 @@ namespace Prism::Http2::Detail
         return Entries;
     }
 
-    auto EncodeWindowUpdate(const std::uint32_t Increment) -> std::array<std::byte, 4>
+    auto EncodeWindowUpdate(const std::uint32_t Increment)
+        -> std::array<std::byte, 4>
     {
         std::array<std::byte, 4> Output{};
         EncodeU31(Increment, Output);
         return Output;
     }
 
-    auto EncodeRstStream(const std::uint32_t ErrorCode) -> std::array<std::byte, 4>
+    auto EncodeRstStream(const std::uint32_t ErrorCode)
+        -> std::array<std::byte, 4>
     {
         std::array<std::byte, 4> Output{};
         EncodeU32(ErrorCode, Output);
         return Output;
     }
 
-    auto EncodeGoaway(const GoawayParams &Params) -> std::vector<std::byte>
+    auto EncodeGoaway(const GoawayParams &Params)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Output;
         Output.reserve(8 + Params.Debug.size());

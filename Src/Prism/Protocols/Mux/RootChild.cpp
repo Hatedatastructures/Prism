@@ -2,17 +2,17 @@
 
 #include <Prism/Protocols/Mux/Root/Child.hpp>
 
-#include <Prism/Contract/Ingress/StreamCatalog.hpp>
+#include <Prism/Contract/Ingress/StreamCat.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Fault/FailureState.hpp>
+#include <Prism/Foundation/Fault/FailState.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
-#include <Prism/Foundation/Utility/TrafficSink.hpp>
-#include <Prism/Lifecycle/Task/Registry.hpp>
-#include <Prism/Protocols/Mux/Detail/RootChildOwner.hpp>
+#include <Prism/Foundation/Utility/FlowSink.hpp>
+#include <Prism/Lifecycle/Task/TaskReg.hpp>
+#include <Prism/Protocols/Mux/Detail/ChildOwner.hpp>
 #include <Prism/Net/Relay/Relay.hpp>
 #include <Prism/Protocols/Mux/Root/State.hpp>
 #include "Detail/SingMux/SingMux.hpp"
-#include <Prism/Protocols/Mux/SingMux/Stream.hpp>
+#include <Prism/Protocols/Mux/SingMux/SrvStream.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -30,12 +30,13 @@
 
 namespace Prism::Mux::Detail
 {
+    /** @brief 持有并管理子流重置任务。 */
     class StreamResetTaskOwner final : public Prism::Contract::Ingress::StreamResetOwner
     {
     public:
         StreamResetTaskOwner(
             Prism::Lifecycle::TaskHandle Task,
-            std::shared_ptr<Prism::Fault::FailureState> ControlFailure,
+            std::shared_ptr<Prism::Fault::FailState> ControlFailure,
             Prism::Contract::Ingress::StreamResetRequest Scope)
             : Task_(std::move(Task)), ControlFailure_(std::move(ControlFailure)), Scope_(Scope)
         {
@@ -64,9 +65,14 @@ namespace Prism::Mux::Detail
                     co_return std::unexpected(
                         Prism::Fault::Failure{Prism::Fault::Code::Blocked});
                 }
-                const auto Failure = Observation.DrainFailure.Failed()
-                    ? Observation.DrainFailure
-                    : Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+                const auto Failure = [&Observation]() -> Prism::Fault::Failure
+                {
+                    if (Observation.DrainFailure.Failed())
+                    {
+                        return Observation.DrainFailure;
+                    }
+                    return {Prism::Fault::Code::Blocked};
+                }();
                 co_return std::unexpected(Failure);
             }
             const auto Retired = co_await Task_.WaitForRetirementAsync();
@@ -85,13 +91,13 @@ namespace Prism::Mux::Detail
 
     private:
         Prism::Lifecycle::TaskHandle Task_;
-        std::shared_ptr<Prism::Fault::FailureState> ControlFailure_;
+        std::shared_ptr<Prism::Fault::FailState> ControlFailure_;
         Prism::Contract::Ingress::StreamResetRequest Scope_;
     };
 
     auto CreateStreamResetTaskOwner(
         Prism::Lifecycle::TaskHandle Task,
-        std::shared_ptr<Prism::Fault::FailureState> ControlFailure,
+        std::shared_ptr<Prism::Fault::FailState> ControlFailure,
         Prism::Contract::Ingress::StreamResetRequest Scope)
         -> std::shared_ptr<Prism::Contract::Ingress::StreamResetOwner>
     {
@@ -102,7 +108,8 @@ namespace Prism::Mux::Detail
     inline auto RecordCloseFailure(
         std::expected<void, Prism::Fault::Failure> Result,
         std::exception_ptr &Failure,
-        const std::shared_ptr<RootState> &Root) -> void
+        const std::shared_ptr<RootState> &Root)
+        -> void
     {
         if (Result) return;
         if (!(Root->IsClosingNormally() &&
@@ -121,7 +128,8 @@ namespace Prism::Mux::Detail
 
     inline auto RecordCloseException(
         const std::exception_ptr &Exception,
-        const std::shared_ptr<RootState> &Root) noexcept -> void
+        const std::shared_ptr<RootState> &Root) noexcept
+        -> void
     {
         const auto Failure = ControlFailureFromException(Exception);
         if (!(Root->IsClosingNormally() &&
@@ -129,7 +137,8 @@ namespace Prism::Mux::Detail
             Root->RecordTerminalFailure(Failure);
     }
 
-    inline auto RejectChild(std::shared_ptr<ChildState> Child) -> Net::awaitable<void>
+    inline auto RejectChild(std::shared_ptr<ChildState> Child)
+        -> Net::awaitable<void>
     {
         const std::array<std::byte, 1> ErrorStatus{std::byte{1}};
         (void)co_await Child->Inbound->WriteSome(std::span<const std::byte>(ErrorStatus));
@@ -142,19 +151,47 @@ namespace Prism::Mux::Detail
     {
         using Prism::Fault::Code;
         if (!Child->Admitted)
-        { co_await RejectChild(Child); co_return Prism::Network::Relay::Result{.Failure = {Code::Streamcap}}; }
+        {
+            (void)Prism::Diagnose::Warn(
+                Child->Root->Metadata.Trace,
+                "MuxChildAdmissionRejected Wire={} Stream={} Session={}",
+                Prism::Mux::ModeName(Child->Root->SelectedWire),
+                Child->Identity.StreamId.Value(),
+                Child->Root->Metadata.TaskIdentity.SessionId.Value());
+            co_await RejectChild(Child);
+            co_return Prism::Network::Relay::Result{.Failure = {Code::Streamcap}};
+        }
         const auto RequestRead = co_await Prism::Mux::Detail::SingMux::ReadStreamRequest(Child->Inbound);
         if (!RequestRead && Child->NormalCloseCancellation.load(std::memory_order_acquire) &&
             RequestRead.error().Code == Code::Canceled)
             co_return Prism::Network::Relay::Result{.Failure = {Code::Canceled}};
         if (!RequestRead)
         {
+            (void)Prism::Diagnose::Warn(
+                Child->Root->Metadata.Trace,
+                "MuxChildRequestReadFailed Wire={} Stream={} Session={} FaultCode={} Native={}/{}",
+                Prism::Mux::ModeName(Child->Root->SelectedWire),
+                Child->Identity.StreamId.Value(),
+                Child->Root->Metadata.TaskIdentity.SessionId.Value(),
+                Prism::Fault::Describe(RequestRead.error().Code),
+                RequestRead.error().Native.category().name(),
+                RequestRead.error().Native.value());
             co_await RejectChild(Child);
             co_return Prism::Network::Relay::Result{.Failure = RequestRead.error()};
         }
         const auto& Request = RequestRead->Request;
         if (Request.Udp || Request.PacketAddress || Request.Target.Host.Empty())
         {
+            (void)Prism::Diagnose::Warn(
+                Child->Root->Metadata.Trace,
+                "MuxChildRequestRejected Wire={} Stream={} Session={} Udp={} PacketAddress={} "
+                "EmptyHost={}",
+                Prism::Mux::ModeName(Child->Root->SelectedWire),
+                Child->Identity.StreamId.Value(),
+                Child->Root->Metadata.TaskIdentity.SessionId.Value(),
+                Request.Udp,
+                Request.PacketAddress,
+                Request.Target.Host.Empty());
             co_await RejectChild(Child);
             co_return Prism::Network::Relay::Result{.Failure = {Code::NotSupported}};
         }
@@ -176,11 +213,20 @@ namespace Prism::Mux::Detail
             Child->Inbound->Executor(), Egress->Connect(Child->Target), Net::use_awaitable);
         if (!Dialed)
         {
+            (void)Prism::Diagnose::Warn(
+                Child->Root->Metadata.Trace,
+                "MuxChildDialFailed Wire={} Stream={} Session={} FaultCode={} Native={}/{}",
+                Prism::Mux::ModeName(Child->Root->SelectedWire),
+                Child->Identity.StreamId.Value(),
+                Child->Root->Metadata.TaskIdentity.SessionId.Value(),
+                Prism::Fault::Describe(Dialed.error().Code),
+                Dialed.error().Native.category().name(),
+                Dialed.error().Native.value());
             co_await RejectChild(Child);
             co_return Prism::Network::Relay::Result{.Failure = Dialed.error()};
         }
         Child->Outbound = std::move(*Dialed);
-        Child->Inbound = std::make_shared<Prism::Mux::SingMux::ServerStream>(Child->Inbound, Child->Target,
+        Child->Inbound = std::make_shared<Prism::Mux::SingMux::SrvStream>(Child->Inbound, Child->Target,
             RequestRead->Terminal);
         const auto& Services = Child->Root->Options.Services;
         auto Result = co_await Prism::Network::Relay::Run({Child->Inbound, Child->Outbound,
@@ -195,6 +241,7 @@ namespace Prism::Mux::Detail
         co_return Result;
     }
 
+    /** @brief 保存子流完成处理所需的状态和流量观察对象。 */
     struct ChildCompletion final
     {
         ChildCompletion(std::shared_ptr<ChildState> Value,
@@ -207,10 +254,12 @@ namespace Prism::Mux::Detail
         Prism::Fault::Failure FinishFailure;
         bool FinishCompleted{false};
     };
-    inline auto CompleteChild(ChildCompletion Completion) -> Net::awaitable<void>;
+    inline auto CompleteChild(ChildCompletion Completion)
+        -> Net::awaitable<void>;
 
     /** @brief 唯一实际 child completion 报告；异常观察不改业务 fault，根不重复累计这些 bytes。 */
-    inline auto RunChild(std::shared_ptr<ChildState> Child) -> Net::awaitable<void>
+    inline auto RunChild(std::shared_ptr<ChildState> Child)
+        -> Net::awaitable<void>
     {
         const auto StartGate = Child->StartGate;
         if (StartGate)
@@ -221,6 +270,11 @@ namespace Prism::Mux::Detail
             // 关闭 gate 表示该 child 未完成 catalog 登记，只能结束，不能进入数据面。
             if (GateError)
             {
+                Prism::AccountId Account{};
+                if (Child->Root->Admission.Binding())
+                {
+                    Account = Child->Root->Admission.Binding()->AccountId();
+                }
                 ChildCompletion Completion{Child, Prism::Foundation::TrafficObservation{
                     Child->Root->Options.Services.Traffic,
                     Prism::Foundation::TrafficEvent{
@@ -229,9 +283,7 @@ namespace Prism::Mux::Detail
                         .Session = Child->Root->Metadata.TaskIdentity.SessionId,
                         .Stream = Child->Identity.StreamId,
                         .Task = Child->Identity.TaskId,
-                        .Account = Child->Root->Admission.Binding()
-                            ? Child->Root->Admission.Binding()->AccountId()
-                            : Prism::AccountId{}}}};
+                        .Account = Account}}};
                 Completion.Result.Failure = {Prism::Fault::Code::Canceled};
                 co_await CompleteChild(std::move(Completion));
                 co_return;
@@ -246,7 +298,14 @@ namespace Prism::Mux::Detail
                 .Session = Child->Root->Metadata.TaskIdentity.SessionId,
                 .Stream = Child->Identity.StreamId,
                 .Task = Child->Identity.TaskId,
-                .Account = Binding ? Binding->AccountId() : Prism::AccountId{}}};
+                .Account = [&Binding]() -> Prism::AccountId
+                {
+                    if (Binding)
+                    {
+                        return Binding->AccountId();
+                    }
+                    return {};
+                }()}};
         ChildCompletion Completion{Child, std::move(Observation)};
         try
         {
@@ -263,11 +322,12 @@ namespace Prism::Mux::Detail
     }
 
     /**
-     * @brief 排空同一child完成帧的协议终止阶段并保留首因。
-     * @details Completion由等待本函数的完成协程保活，执行于同一root executor；
-     *          成功、失败或异常都表示Finish awaitable已退栈，错误单独保留。
+     * @brief 等待子流协议终止阶段并保留首因。
+     * @param[in,out] Completion 由调用协程保活的完成状态。
+     * @return 等待终止操作退栈；失败写入完成状态。
      */
-    inline auto DrainChildFinish(ChildCompletion &Completion) -> Net::awaitable<void>
+    inline auto DrainChildFinish(ChildCompletion &Completion)
+        -> Net::awaitable<void>
     {
         const auto Child = Completion.Child;
         if (!Child->Finish)
@@ -299,9 +359,11 @@ namespace Prism::Mux::Detail
 
     inline auto DrainRetainedActivity(
         const std::shared_ptr<RootState> &Root,
-        const Prism::SharedTransmission &Transport,
-        Prism::Fault::Failure &Failure) -> Net::awaitable<bool>;
+        const Prism::SharedIoCarrier &Transport,
+        Prism::Fault::Failure &Failure)
+        -> Net::awaitable<bool>;
 
+    /** @brief 记录子流活动是否退休及排空失败。 */
     struct ChildActivityDrainReceipt final
     {
         bool Retired{true};
@@ -369,7 +431,8 @@ namespace Prism::Mux::Detail
     }
 
     inline auto UpdateChildStreamCatalog(
-        const std::shared_ptr<ChildState> &Child, bool ChildRetired) -> void
+        const std::shared_ptr<ChildState> &Child, bool ChildRetired)
+        -> void
     {
         const auto Root = Child->Root;
         if (!Child->RetirementSlot || !Root->StreamCatalogOwner) return;
@@ -396,7 +459,8 @@ namespace Prism::Mux::Detail
     /** @brief 历史取消与物理退休分开判断；只有活动、终止和两端都已真实退栈才算退休。 */
     inline auto ClassifyChildRetirement(
         const ChildCompletion &Completion,
-        const ChildActivityDrainReceipt &ActivityDrain) -> ChildRetirementKind
+        const ChildActivityDrainReceipt &ActivityDrain)
+        -> ChildRetirementKind
     {
         const auto &Root = Completion.Child->Root;
         const auto &Result = Completion.Result;
@@ -426,7 +490,8 @@ namespace Prism::Mux::Detail
     inline auto RecordChildRetirementFailure(
         const std::shared_ptr<RootState> &Root,
         const ChildCompletion &Completion,
-        const ChildActivityDrainReceipt &ActivityDrain) -> void
+        const ChildActivityDrainReceipt &ActivityDrain)
+        -> void
     {
         if (Completion.FinishFailure.Failed() &&
             !Root->IsExpectedRetirementCancellation(
@@ -451,7 +516,8 @@ namespace Prism::Mux::Detail
         }
     }
 
-    inline auto CompleteChild(ChildCompletion Completion) -> Net::awaitable<void>
+    inline auto CompleteChild(ChildCompletion Completion)
+        -> Net::awaitable<void>
     {
         const auto Child = Completion.Child;
         const auto Root = Child->Root;
@@ -487,8 +553,14 @@ namespace Prism::Mux::Detail
         }
         if (Failure && !Result.Failure.Failed())
             Result.Failure = ControlFailureFromException(Failure);
-        const auto ExceptionFailure = Failure
-            ? ControlFailureFromException(Failure) : Prism::Fault::Failure{};
+        const auto ExceptionFailure = [&Failure]() -> Prism::Fault::Failure
+        {
+            if (Failure)
+            {
+                return ControlFailureFromException(Failure);
+            }
+            return {};
+        }();
         const auto Retirement = ClassifyChildRetirement(Completion, ActivityDrain);
         const bool NormalCloseRetired = Retirement == ChildRetirementKind::Normal;
         const bool CancellationRetired = Retirement == ChildRetirementKind::Canceled;
@@ -561,7 +633,8 @@ namespace Prism::Mux::Detail
 
     auto PreserveChildDrainFailure(
         Prism::Fault::Failure &Primary,
-        const Prism::Fault::Failure &Next) noexcept -> void
+        const Prism::Fault::Failure &Next) noexcept
+        -> void
     {
         if (Next.Failed() && (!Primary.Failed() ||
             (Primary.Code == Prism::Fault::Code::Canceled &&
@@ -572,7 +645,7 @@ namespace Prism::Mux::Detail
     }
     inline auto DrainRetainedActivity(
         const std::shared_ptr<RootState> &Root,
-        const Prism::SharedTransmission &Transport,
+        const Prism::SharedIoCarrier &Transport,
         Prism::Fault::Failure &Failure)
         -> Net::awaitable<bool>
     {
@@ -680,7 +753,8 @@ namespace Prism::Mux::Detail
     auto StartChild(
         std::shared_ptr<RootState> Root,
         std::shared_ptr<ChildState> Child,
-        const bool DeferStart) -> bool
+        const bool DeferStart)
+        -> bool
     {
         Child->Root = Root;
         if (DeferStart)
@@ -699,7 +773,7 @@ namespace Prism::Mux::Detail
         }
         if (!Child->ControlFailure)
         {
-            Child->ControlFailure = std::make_shared<Prism::Fault::FailureState>();
+            Child->ControlFailure = std::make_shared<Prism::Fault::FailState>();
         }
         if (Child->Admitted && Root->Admission)
         {
@@ -709,7 +783,9 @@ namespace Prism::Mux::Detail
         }
         auto Identity = Root->Metadata.TaskIdentity;
         Identity.StreamId = Child->Identity.StreamId;
-        Prism::Lifecycle::TaskRequest Request{.Context = Prism::Lifecycle::FromParent(Identity), .StartOnSubmit = true};
+        Prism::Lifecycle::TaskRequest Request{
+            .Context = Prism::Lifecycle::FromParent(Identity),
+            .StartOnSubmit = true};
         const auto Weak = std::weak_ptr<ChildState>(Child);
         Request.Cancel = [Weak] { if (const auto Owner = Weak.lock()) Owner->Cancel(); };
         const auto Task = Root->Children->SpawnTracked(std::move(Request), RunChild(Child));
@@ -786,7 +862,8 @@ namespace Prism::Mux::Detail
         return true;
     }
 
-    auto OpenChildStart(const std::shared_ptr<ChildState> &Child) noexcept -> void
+    auto OpenChildStart(const std::shared_ptr<ChildState> &Child) noexcept
+        -> void
     {
         if (!Child || !Child->StartGate) return;
         (void)Child->StartGate->try_send(boost::system::error_code{});

@@ -4,28 +4,28 @@ PrismAddStaticTarget(PrismProtocolVless
         Detail/Target.cpp
         Binding.cpp
         Vless.cpp
-        IngressFactory.cpp
+        Ingress.cpp
         UdpTunnel.cpp
         Xudp.cpp
     HEADERS
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/AddressCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/BeastCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/AddrCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Parser.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Conn.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Dgram.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/IngressFactory.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/RequestCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/ServerHandshake.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Ingress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/ReqCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Handshake.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Types.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpCodec.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpTunnel.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpTunnelFrames.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/UdpFrames.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Vless.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Vless/Xudp/VlessXudp.hpp
     PRIVATE_HEADERS
-        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/FrameReader.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/Association.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/Session.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/FrameRead.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/Assoc.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/RootSess.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/State.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Xudp/Detail/Writer.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Target.hpp

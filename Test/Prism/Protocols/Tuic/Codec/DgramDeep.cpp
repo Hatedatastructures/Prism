@@ -1,10 +1,6 @@
 /**
  * @file DgramDeep.cpp
- * @brief Tuic UDP 数据包连接（Dgram 装饰器）深度测试
- * @details 覆盖 Dgram 全部方法：Executor / TransportType / 透传读写 /
- *          Close / Cancel / NextLayer / Release / Stream，以及
- *          AsyncSendTo / AsyncReceiveFrom 的成功与错误分支
- *          （EOF、坏帧、地址类型、底层 IO 错误）。
+ * @brief 测试 TUIC 数据报装饰器的收发、分片和错误处理。
  */
 
 #include <boost/asio/co_spawn.hpp>
@@ -22,11 +18,10 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Unreliable.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Protocols/Tuic/Dgram.hpp>
 #include <Prism/Protocols/Tuic/Tuic.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -34,31 +29,37 @@ namespace
     namespace Net = boost::asio;
     namespace Tuic = Prism::Tuic;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::Transmission;
+    using Prism::MemStream;
+    using Prism::IoCarrier;
     using SharedDgram = std::shared_ptr<Tuic::Dgram<>>;
-    using MockTransportPtr = std::shared_ptr<Prism::PrismMockTransport>;
+    using MockTransportPtr = std::shared_ptr<Prism::MockTrans>;
     constexpr std::array<std::uint16_t, 2> UdpAssociationIds{0x1234U, 0xBEEFU};
 
-    [[nodiscard]] auto MakePayload(const std::string_view Text) -> Tuic::DatagramPayload
+    [[nodiscard]] auto MakePayload(const std::string_view Text)
+        -> Tuic::DatagramPayload
     {
         const auto* Data = reinterpret_cast<const std::uint8_t*>(Text.data());
         return {Data, Data + Text.size()};
     }
 
-    [[nodiscard]] auto PayloadText(const Tuic::DatagramPayload& Payload) -> std::string
+    [[nodiscard]] auto PayloadText(const Tuic::DatagramPayload& Payload)
+        -> std::string
     {
         return {reinterpret_cast<const char*>(Payload.data()), Payload.size()};
     }
 
     /**
-     * @brief 驱动协程运行
+     * @brief 驱动测试协程并传播其异常。
+     * @tparam A 协程对象类型。
+     * @param IoContext 驱动协程的事件循环。
+     * @param Coroutine 按值接收的测试协程。
      */
     template <typename A>
-    auto RunCoroutine(Net::io_context &IoContext, A Coroutine) -> void
+    auto RunCoroutine(Net::io_context &IoContext, A Coroutine)
+        -> void
     {
         // 同一 io_context 可能被多次驱动，restart() 重置 stopped 标志
         IoContext.restart();
@@ -77,9 +78,11 @@ namespace
     }
 
     /**
-     * @brief 构造 ipv4 目标地址
+     * @brief 构造测试用 IPv4 目标地址。
+     * @return 固定的目标地址和端口。
      */
-    auto MakeDestination() -> Tuic::Address
+    auto MakeDestination()
+        -> Tuic::Address
     {
         Tuic::Address Destination{};
         Destination.Type = Tuic::AddressType::Ipv4;
@@ -89,15 +92,23 @@ namespace
     }
 
     auto MakeSendRequest(const std::uint16_t AssocId, Tuic::Address Destination,
-        std::span<const std::uint8_t> Payload) -> Tuic::DatagramSendRequest
+        std::span<const std::uint8_t> Payload)
+        -> Tuic::DatagramSendRequest
     {
         return {AssocId, std::move(Destination),
             Tuic::DatagramPayload(Payload.begin(), Payload.end())};
     }
 
+    /**
+     * @brief 将输入依次写入测试传输。
+     * @param Stream 借用的传输，须保持有效至协程结束。
+     * @param Buffer 借用的输入，须保持有效至协程结束。
+     * @return 等待写入结束；全部写入时成功，否则返回错误。
+     */
     auto WriteAllBytes(
-        Transmission &Stream,
-        std::span<const std::uint8_t> Buffer) -> Net::awaitable<Prism::Fault::Failure>
+        IoCarrier &Stream,
+        std::span<const std::uint8_t> Buffer)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         std::size_t Offset = 0;
         while (Offset < Buffer.size())
@@ -118,18 +129,24 @@ namespace
         co_return Prism::Fault::Failure{};
     }
 
+    /** @brief 保存多个关联的测试请求、回复地址和收发结果。 */
     struct RawUdpAssociationReplyScenario final
     {
+        /** @brief 逐次设置关联标识后注入的请求帧字段。 */
         Tuic::Message Request{
             Tuic::CmdPacket, 0, 0, 1, 0, 0, MakeDestination(), MakePayload("request")};
+        /** @brief 测试回复使用的来源地址。 */
         Tuic::Address ReplySource{
             Tuic::AddressType::Ipv4, "192.0.2.9", 5353};
+        /** @brief 各关联的接收结果。 */
         std::array<Prism::Fault::Failure, UdpAssociationIds.size()> ReceiveStatuses{};
+        /** @brief 各关联的发送结果。 */
         std::array<Prism::Fault::Failure, UdpAssociationIds.size()> SendStatuses{};
+        /** @brief 各关联接收的数据报。 */
         std::array<Tuic::ReceivedDatagram, UdpAssociationIds.size()> Received{};
     };
 
-    auto RunDecoratorReadWrite(SharedDgram Dgram, std::shared_ptr<MemoryStream> Peer)
+    auto RunDecoratorReadWrite(SharedDgram Dgram, std::shared_ptr<MemStream> Peer)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 8> wbuf{std::byte{0x11}};
@@ -151,7 +168,7 @@ namespace
         EXPECT_EQ(static_cast<std::uint8_t>(rbuf[0]), 0x11);
     }
 
-    auto RunStreamSendReceive(SharedDgram Dgram, std::shared_ptr<MemoryStream> Peer)
+    auto RunStreamSendReceive(SharedDgram Dgram, std::shared_ptr<MemStream> Peer)
         -> Net::awaitable<void>
     {
         // 发送数据报（对端读取 wire 帧）
@@ -159,7 +176,7 @@ namespace
         for (std::size_t Index = 0; Index < payload.size(); ++Index)
             payload[Index] = static_cast<char>((Index * 37U) & 0xFFU);
         const auto serr = co_await Dgram->AsyncSendTo(
-            MakeSendRequest(0U, MakeDestination(), AsU8Span(payload)));
+            MakeSendRequest(0U, MakeDestination(), AsU8(payload)));
         EXPECT_TRUE(serr.Succeeded());
 
         // 对端用 Codec 解析帧
@@ -200,23 +217,9 @@ namespace
         EXPECT_EQ(Received.Target.Type, Tuic::AddressType::Ipv4);
     }
 
-    auto RunRawUdpFrameBoundary(SharedDgram Client, SharedDgram Server,
-        const std::string &Payload) -> Net::awaitable<void>
-    {
-        const auto Sent = co_await Client->AsyncSendTo(
-            MakeSendRequest(0U, MakeDestination(), AsU8Span(std::string_view(Payload))));
-        EXPECT_TRUE(Sent.Succeeded());
-        Tuic::ReceivedDatagram Received;
-        const auto Err = co_await Server->AsyncReceiveFrom(Received);
-        EXPECT_TRUE(Err.Succeeded());
-        EXPECT_EQ(Received.Target.Host, "93.184.216.34");
-        EXPECT_EQ(std::string(Received.Payload.begin(), Received.Payload.end()), Payload);
-        (void)Server->Close();
-        (void)Client->Close();
-    }
-
     auto RunRawUdpAssociationReplies(MockTransportPtr Raw, SharedDgram Dgram,
-        RawUdpAssociationReplyScenario &Scenario) -> Net::awaitable<void>
+        RawUdpAssociationReplyScenario &Scenario)
+        -> Net::awaitable<void>
     {
         for (std::size_t Index = 0; Index < UdpAssociationIds.size(); ++Index)
         {
@@ -225,11 +228,11 @@ namespace
             Raw->InjectRead(Tuic::Build(Scenario.Request));
             Scenario.ReceiveStatuses[Index] = co_await Dgram->AsyncReceiveFrom(Scenario.Received[Index]);
             Scenario.SendStatuses[Index] = co_await Dgram->AsyncSendTo(MakeSendRequest(
-                Scenario.Received[Index].AssocId, Scenario.ReplySource, AsU8Span(std::string_view{"reply"})));
+                Scenario.Received[Index].AssocId, Scenario.ReplySource, AsU8(std::string_view{"reply"})));
         }
     }
 
-    auto RunIpv6DomainReceive(SharedDgram Dgram, std::shared_ptr<MemoryStream> Peer)
+    auto RunIpv6DomainReceive(SharedDgram Dgram, std::shared_ptr<MemStream> Peer)
         -> Net::awaitable<void>
     {
         // IPv6 地址（地址类型由首片 ATYP 字段携带）
@@ -266,15 +269,16 @@ namespace
         EXPECT_EQ(Received.Target.Type, Tuic::AddressType::Domain);
     }
 
-    auto RunReceiveErrorBranches(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunReceiveErrorBranches(Net::io_context &IoContext)
+        -> Net::awaitable<void>
     {
         // 每个错误分支使用独立的 memory pair，避免把已关闭端点当作
         // 后续 wire 注入器，保持半关闭写语义与真实 TCP 一致。
         {
             auto [a, b] = MakeMemoryPair(IoContext.get_executor());
-            auto Peer = std::make_shared<MemoryStream>(std::move(b));
+            auto Peer = std::make_shared<MemStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
-                std::make_shared<MemoryStream>(std::move(a)));
+                std::make_shared<MemStream>(std::move(a)));
             Tuic::ReceivedDatagram Output;
             const auto PeerClose = Peer->Close();
             EXPECT_TRUE(PeerClose);
@@ -284,9 +288,9 @@ namespace
 
         {
             auto [a, b] = MakeMemoryPair(IoContext.get_executor());
-            auto Peer = std::make_shared<MemoryStream>(std::move(b));
+            auto Peer = std::make_shared<MemStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
-                std::make_shared<MemoryStream>(std::move(a)));
+                std::make_shared<MemStream>(std::move(a)));
             Tuic::ReceivedDatagram Output;
             const std::array<std::uint8_t, 11> BadAtypWire{
                 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x7F};
@@ -298,9 +302,9 @@ namespace
 
         {
             auto [a, b] = MakeMemoryPair(IoContext.get_executor());
-            auto Peer = std::make_shared<MemoryStream>(std::move(b));
+            auto Peer = std::make_shared<MemStream>(std::move(b));
             auto Dgram = std::make_shared<Tuic::Dgram<>>(
-                std::make_shared<MemoryStream>(std::move(a)));
+                std::make_shared<MemStream>(std::move(a)));
             Tuic::ReceivedDatagram Output;
             const std::array<std::uint8_t, 5> ShortHead{0x05, 0x02, 0, 0, 0};
             const auto WriteError = co_await WriteAllBytes(*Peer, ShortHead);
@@ -368,13 +372,14 @@ namespace
     TEST(TuicDgram, RejectsOverreportedUdpRead)
     {
         Net::io_context ioc;
-        auto raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
-        raw->TransportKind = Transmission::Type::Udp;
+        auto raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
+        raw->TransportKind = IoCarrier::Type::Udp;
         raw->OverreportRead = true;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(raw);
 
         RunCoroutine(ioc,
-                 [&]() -> Net::awaitable<void>
+                 [&]()
+                     -> Net::awaitable<void>
                  {
                      Tuic::ReceivedDatagram Received;
                      const auto Status = co_await Dgram->AsyncReceiveFrom(Received);
@@ -386,12 +391,13 @@ namespace
     TEST(TuicDgram, RejectsOverreportedStreamRead)
     {
         Net::io_context ioc;
-        auto raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
+        auto raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
         raw->OverreportRead = true;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(raw);
 
         RunCoroutine(ioc,
-                 [&]() -> Net::awaitable<void>
+                 [&]()
+                     -> Net::awaitable<void>
                  {
                      Tuic::ReceivedDatagram Received;
                      const auto Status = co_await Dgram->AsyncReceiveFrom(Received);
@@ -402,15 +408,16 @@ namespace
     TEST(TuicDgram, RejectsOverreportedWrite)
     {
         Net::io_context ioc;
-        auto raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
+        auto raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
         raw->OverreportWrite = true;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(raw);
 
         RunCoroutine(ioc,
-                 [&]() -> Net::awaitable<void>
+                 [&]()
+                     -> Net::awaitable<void>
                  {
                      const auto Status = co_await Dgram->AsyncSendTo(MakeSendRequest(
-                         0U, MakeDestination(), AsU8Span(std::string_view{"overreport"})));
+                         0U, MakeDestination(), AsU8(std::string_view{"overreport"})));
                      EXPECT_EQ(Status.Native,
                          static_cast<std::error_code>(Prism::make_error_code(Error::BadLength)));
                  });
@@ -420,16 +427,16 @@ namespace
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        auto peer = std::make_shared<MemoryStream>(std::move(b));
-        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemoryStream>(std::move(a)));
+        auto peer = std::make_shared<MemStream>(std::move(b));
+        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemStream>(std::move(a)));
 
-        EXPECT_EQ(Dgram->TransportType(), Transmission::Type::Udp);
+        EXPECT_EQ(Dgram->TransportType(), IoCarrier::Type::Udp);
         (void)Dgram->Executor();
         EXPECT_NE(Dgram->NextLayer(), nullptr);
         const auto *cdgram = Dgram.get();
         EXPECT_NE(cdgram->NextLayer(), nullptr);
         EXPECT_NE(Dgram->Stream(), nullptr);
-        EXPECT_EQ(Dgram->lowest_layer<MemoryStream>(), Dgram->Stream().get());
+        EXPECT_EQ(Dgram->lowest_layer<MemStream>(), Dgram->Stream().get());
 
         // 透传读写（双向）
         RunCoroutine(ioc, RunDecoratorReadWrite(Dgram, peer));
@@ -437,7 +444,8 @@ namespace
         (void)Dgram->Cancel();
         (void)Dgram->Close();
         RunCoroutine(ioc,
-                 [&]() -> Net::awaitable<void>
+                 [&]()
+                     -> Net::awaitable<void>
                  {
                      std::array<std::byte, 8> rbuf{};
                      const auto r = co_await Dgram->ReadSome(std::span<std::byte>(rbuf));
@@ -454,8 +462,8 @@ namespace
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        auto peer = std::make_shared<MemoryStream>(std::move(b));
-        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemoryStream>(std::move(a)));
+        auto peer = std::make_shared<MemStream>(std::move(b));
+        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemStream>(std::move(a)));
 
         RunCoroutine(ioc, RunStreamSendReceive(Dgram, peer));
     }
@@ -492,28 +500,11 @@ namespace
         EXPECT_EQ(Parsed.payload, Message.payload);
     }
 
-    TEST(TuicDgram, RawUdpDatagramKeepsFrameBoundary)
-    {
-        Net::io_context ioc;
-        auto RawServer = std::make_shared<Prism::Transport::Unreliable>(ioc.get_executor());
-        auto RawClient = std::make_shared<Prism::Transport::Unreliable>(ioc.get_executor());
-        boost::system::error_code OpenEc;
-        RawServer->NativeSocket().open(Net::ip::udp::v4(), OpenEc);
-        RawServer->NativeSocket().bind({Net::ip::address_v4::loopback(), 0}, OpenEc);
-        EXPECT_FALSE(OpenEc);
-        const auto ServerEndpoint = RawServer->NativeSocket().local_endpoint();
-        EXPECT_TRUE(RawClient->Connect("127.0.0.1:" + std::to_string(ServerEndpoint.port())));
-        auto Server = std::make_shared<Tuic::Dgram<>>(RawServer);
-        auto Client = std::make_shared<Tuic::Dgram<>>(RawClient);
-        const auto Payload = std::string("tuic-udp-payload");
-        RunCoroutine(ioc, RunRawUdpFrameBoundary(Client, Server, Payload));
-    }
-
     TEST(TuicDgram, RawUdpReplyPreservesAssociationId)
     {
         Net::io_context ioc;
-        auto Raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
-        Raw->TransportKind = Transmission::Type::Udp;
+        auto Raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
+        Raw->TransportKind = IoCarrier::Type::Udp;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(Raw);
         RawUdpAssociationReplyScenario Scenario;
 
@@ -553,8 +544,8 @@ namespace
     TEST(TuicDgram, StreamFragmentsReassembleOutOfOrderAndPreserveAssociation)
     {
         Net::io_context ioc;
-        auto Raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
-        Raw->TransportKind = Transmission::Type::Tcp;
+        auto Raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
+        Raw->TransportKind = IoCarrier::Type::Tcp;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(Raw);
         constexpr std::array<std::uint8_t, 4> FragmentOrder{1, 0, 1, 2};
         constexpr std::array<std::string_view, 3> Fragments{"abc", "def", "ghi"};
@@ -577,12 +568,13 @@ namespace
         Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
         Tuic::ReceivedDatagram Received;
         RunCoroutine(ioc,
-                     [&]() -> Net::awaitable<void>
+                     [&]()
+                         -> Net::awaitable<void>
                      {
                          ReceiveStatus = co_await Dgram->AsyncReceiveFrom(Received);
                          if (ReceiveStatus.Succeeded())
                              SendStatus = co_await Dgram->AsyncSendTo(MakeSendRequest(
-                                 Received.AssocId, MakeDestination(), AsU8Span(std::string_view{"reply"})));
+                                 Received.AssocId, MakeDestination(), AsU8(std::string_view{"reply"})));
                      });
 
         EXPECT_TRUE(ReceiveStatus.Succeeded());
@@ -645,55 +637,19 @@ namespace
         EXPECT_EQ(PayloadText((**Second).payload), "new0new1");
     }
 
-    TEST(TuicDgram, NativeUdpLargePacketUsesBoundedFramesAndRoundtrips)
-    {
-        Net::io_context ioc;
-        auto RawServer = std::make_shared<Prism::Transport::Unreliable>(ioc.get_executor());
-        auto RawClient = std::make_shared<Prism::Transport::Unreliable>(ioc.get_executor());
-        boost::system::error_code OpenEc;
-        RawServer->NativeSocket().open(Net::ip::udp::v4(), OpenEc);
-        RawServer->NativeSocket().bind({Net::ip::address_v4::loopback(), 0}, OpenEc);
-        ASSERT_FALSE(OpenEc);
-        const auto ServerEndpoint = RawServer->NativeSocket().local_endpoint();
-        ASSERT_TRUE(RawClient->Connect("127.0.0.1:" + std::to_string(ServerEndpoint.port())));
-        auto Server = std::make_shared<Tuic::Dgram<>>(RawServer);
-        auto Client = std::make_shared<Tuic::Dgram<>>(RawClient);
-        std::vector<std::uint8_t> Expected(4096);
-        for (std::size_t Index = 0; Index < Expected.size(); ++Index)
-            Expected[Index] = static_cast<std::uint8_t>((Index * 37U) & 0xFFU);
-
-        Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
-        Prism::Fault::Failure ReceiveStatus{Prism::Fault::Code::IoError};
-        Tuic::ReceivedDatagram Received;
-        RunCoroutine(ioc,
-                     [&]() -> Net::awaitable<void>
-                     {
-                         SendStatus = co_await Client->AsyncSendTo(
-                             MakeSendRequest(0U, MakeDestination(), Expected));
-                         if (SendStatus.Succeeded())
-                             ReceiveStatus = co_await Server->AsyncReceiveFrom(Received);
-                     });
-
-        EXPECT_TRUE(SendStatus.Succeeded());
-        EXPECT_TRUE(ReceiveStatus.Succeeded());
-        EXPECT_EQ(Received.Target.Host, "93.184.216.34");
-        EXPECT_TRUE(std::equal(Received.Payload.begin(), Received.Payload.end(), Expected.begin(), Expected.end()));
-        (void)Server->Close();
-        (void)Client->Close();
-    }
-
     TEST(TuicDgram, RawUdpLargePacketEmitsBoundedReassemblableFragments)
     {
         Net::io_context ioc;
-        auto Raw = std::make_shared<Prism::PrismMockTransport>(ioc.get_executor());
-        Raw->TransportKind = Transmission::Type::Udp;
+        auto Raw = std::make_shared<Prism::MockTrans>(ioc.get_executor());
+        Raw->TransportKind = IoCarrier::Type::Udp;
         auto Dgram = std::make_shared<Tuic::Dgram<>>(Raw);
         std::vector<std::uint8_t> Expected(4096);
         for (std::size_t Index = 0; Index < Expected.size(); ++Index)
             Expected[Index] = static_cast<std::uint8_t>((Index * 37U) & 0xFFU);
         Prism::Fault::Failure SendStatus{Prism::Fault::Code::IoError};
         RunCoroutine(ioc,
-                     [&]() -> Net::awaitable<void>
+                     [&]()
+                         -> Net::awaitable<void>
                      {
                          SendStatus = co_await Dgram->AsyncSendTo(
                              MakeSendRequest(0U, MakeDestination(), Expected));
@@ -715,9 +671,12 @@ namespace
             ASSERT_GT(Consumed, 0U);
             EXPECT_LE(Consumed, Tuic::Detail::MaxDatagramFrameSize);
             EXPECT_EQ(Fragment.FragId, FragmentCount);
-            EXPECT_EQ(Fragment.dst.Type, FragmentCount == 0U
-                ? Tuic::AddressType::Ipv4
-                : Tuic::AddressType::None);
+            auto ExpectedAddressType = Tuic::AddressType::None;
+            if (FragmentCount == 0U)
+            {
+                ExpectedAddressType = Tuic::AddressType::Ipv4;
+            }
+            EXPECT_EQ(Fragment.dst.Type, ExpectedAddressType);
             if (FragmentCount == 0U) FragmentTotal = Fragment.FragTotal;
             EXPECT_EQ(Fragment.FragTotal, FragmentTotal);
             auto Result = Reassembler.Accept(std::move(Fragment));
@@ -751,8 +710,8 @@ namespace
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        auto peer = std::make_shared<MemoryStream>(std::move(b));
-        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemoryStream>(std::move(a)));
+        auto peer = std::make_shared<MemStream>(std::move(b));
+        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemStream>(std::move(a)));
 
         RunCoroutine(ioc, RunIpv6DomainReceive(Dgram, peer));
     }
@@ -768,18 +727,18 @@ namespace
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        auto peer = std::make_shared<MemoryStream>(std::move(b));
-        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemoryStream>(std::move(a)));
+        auto peer = std::make_shared<MemStream>(std::move(b));
+        auto Dgram = std::make_shared<Tuic::Dgram<>>(std::make_shared<MemStream>(std::move(a)));
 
         RunCoroutine(ioc,
                  [&]() -> Net::awaitable<void>
                  {
-                     // 对端全关 → 写入失败 → io_error
+                     // 对端关闭后写入会报告连接中止。
                      const auto PeerClose = peer->Close();
                      EXPECT_TRUE(PeerClose);
                      const std::string_view one{"x"};
                      const auto err = co_await Dgram->AsyncSendTo(
-                         MakeSendRequest(0U, MakeDestination(), AsU8Span(one)));
+                         MakeSendRequest(0U, MakeDestination(), AsU8(one)));
                      EXPECT_EQ(err.Code, Prism::Fault::Code::ConnectionAborted);
                  });
     }

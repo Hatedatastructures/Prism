@@ -1,17 +1,19 @@
 # hysteria2 子模块测试
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismPerfTest(Performance/ClientServerPerf.cpp Hysteria2ClientServerPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Hysteria2/ClientSrv.cpp Hysteria2ClientServerPerf)
+    target_sources(Hysteria2ClientServerPerf PRIVATE ../../../Performance/Protocol/Hysteria2/PeerKit.hpp)
     target_link_libraries(Hysteria2ClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolHysteria2 PrismProtocolQuic PrismTestSupport)
-    AddPrismPerfTest(Performance/FragmentReassemblyProbe.cpp Hysteria2FragmentReassemblyProbe)
+    AddPrismBenchmarkTest(../../Benchmark/Protocol/Hysteria2/FragProbe.cpp Hysteria2FragmentReassemblyProbe 1800 RUN_SERIAL)
     target_sources(Hysteria2FragmentReassemblyProbe PRIVATE
-        ../Mux/Performance/PerfAllocation.cpp
-        ../Mux/Performance/PerfAllocation.hpp)
+        ${PROJECT_SOURCE_DIR}/Test/TestSupport/Benchmark/PerfAlloc.cpp
+        ${PROJECT_SOURCE_DIR}/Test/TestSupport/Benchmark/PerfAlloc.hpp)
     target_link_libraries(Hysteria2FragmentReassemblyProbe PRIVATE PrismProtocolHysteria2)
-    AddPrismPerfTest(Performance/FragmentReassemblyPerf.cpp Hysteria2FragmentReassemblyPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Hysteria2/FragPerf.cpp Hysteria2FragmentReassemblyPerf)
     target_link_libraries(Hysteria2FragmentReassemblyPerf PRIVATE PrismFoundation PrismTransport
         PrismProtocolHysteria2 PrismProtocolQuic PrismTestSupport)
 endif()
-AddPrismTest(Connection/ErrorMatrix.cpp Hysteria2ConnErrorMatrix)
+AddPrismTest(Connection/ErrMatrix.cpp Hysteria2ConnErrorMatrix)
+target_sources(Hysteria2ConnErrorMatrix PRIVATE Connection/ConnIo.hpp)
 target_link_libraries(Hysteria2ConnErrorMatrix PRIVATE
     PrismFoundation
     PrismTransport
@@ -24,8 +26,7 @@ target_link_libraries(Hysteria2ConnEndTest PRIVATE
     PrismIoContracts
     PrismTransport
     PrismProtocolHysteria2)
-AddPrismTest(Connection/Session.cpp Hysteria2ConnSession)
-target_sources(Hysteria2ConnSession PRIVATE Connection/ExecutorSplitTest.cpp)
+AddPrismTest(Connection/ExecSplit.cpp Hysteria2ConnSession)
 target_include_directories(Hysteria2ConnSession PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(Hysteria2ConnSession PRIVATE
     PrismAccount
@@ -42,62 +43,60 @@ target_link_libraries(Hysteria2ConnSession PRIVATE
     PrismTransport
 )
 AddPrismTest(Datagram/Session.cpp Hysteria2DgramSession)
+target_sources(Hysteria2DgramSession PRIVATE Datagram/Provider.cpp)
 target_link_libraries(Hysteria2DgramSession PRIVATE PrismFoundation PrismTransport PrismProtocolHysteria2 PrismProtocolQuic PrismTestSupport)
-AddPrismTest(Datagram/FragmentTest.cpp Hysteria2FragmentTest)
+AddPrismTest(Datagram/FragTest.cpp Hysteria2FragmentTest)
 target_link_libraries(Hysteria2FragmentTest PRIVATE PrismProtocolHysteria2 PrismTestSupport)
 AddPrismTest(Datagram/ErrorTest.cpp Hysteria2DatagramErrorTest)
 target_link_libraries(Hysteria2DatagramErrorTest PRIVATE PrismFoundation PrismTransport PrismProtocolHysteria2 PrismTestSupport)
 target_compile_options(Hysteria2DatagramErrorTest PRIVATE -O0 -fno-inline)
-AddPrismTest(Codec/CodecFuzzTest.cpp Hysteria2CodecFuzzTest)
+AddPrismTest(Codec/FuzzTest.cpp Hysteria2CodecFuzzTest)
 target_link_libraries(Hysteria2CodecFuzzTest PRIVATE PrismProtocolHysteria2 PrismTestSupport)
 AddPrismTest(Codec/DeepTest.cpp Hysteria2CodecDeepTest)
+target_include_directories(Hysteria2CodecDeepTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(Hysteria2CodecDeepTest PRIVATE PrismFoundation PrismProtocolHysteria2 PrismTestSupport)
 target_compile_options(Hysteria2CodecDeepTest PRIVATE -O0 -fno-inline)
-AddPrismTest(Codec/RoundtripTest.cpp Hysteria2RoundtripTest)
+AddPrismTest(Codec/RoundTest.cpp Hysteria2RoundtripTest)
+target_include_directories(Hysteria2RoundtripTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(Hysteria2RoundtripTest PRIVATE PrismFoundation PrismProtocolHysteria2)
-if(PRISM_ENABLE_STRESS)
-    AddPrismStressTest(Stress/StressTest.cpp Hysteria2StressTest)
- target_link_libraries(Hysteria2StressTest PRIVATE PrismTransport PrismProtocolHysteria2 PrismTestSupport)
-endif()
-# Hysteria2 HTTP/3 auth owner contract.
-AddPrismTest(Admission/Http3AuthTest.cpp Hysteria2Http3AuthTest)
+# Hysteria2 HTTP/3 认证 owner 契约测试。
+AddPrismTest(Admission/H3AuthTest.cpp Hysteria2Http3AuthTest)
 target_link_libraries(Hysteria2Http3AuthTest PRIVATE
-    PrismAccount PrismProtocolHysteria2 PrismProtocolHttp PrismProtocolShadowsocks2022
-    PrismProtocolSocks5 PrismRuntime PrismTestSupport)
-AddPrismTest(Admission/AdmissionTest.cpp Hysteria2AdmissionTest)
+    PrismAccount PrismProtocolHysteria2 PrismRuntime PrismTestSupport)
+AddPrismTest(Admission/AdmitTest.cpp Hysteria2AdmissionTest)
 target_link_libraries(Hysteria2AdmissionTest PRIVATE PrismAccount PrismFoundation
-    PrismIoContracts PrismLifecycle PrismProtocolHttp PrismProtocolHysteria2
-    PrismProtocolQuic PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismRuntime
+    PrismIoContracts PrismLifecycle PrismProtocolHysteria2
+    PrismProtocolQuic PrismRuntime
     PrismTestSupport PrismTransport)
-AddPrismTest(Admission/BindingServicesTest.cpp Hysteria2AssociationBindingTest)
+AddPrismTest(Admission/BindSvc.cpp Hysteria2AssociationBindingTest)
 target_link_libraries(Hysteria2AssociationBindingTest PRIVATE PrismComposition PrismFoundation PrismAccount
     PrismNet PrismIngressContract PrismProtocolQuic PrismProtocolQuicNative)
 AddPrismTest(Datagram/EndTest.cpp Hysteria2DgramEndTest)
-target_sources(Hysteria2DgramEndTest PRIVATE Datagram/AssociationSupport.hpp)
+target_sources(Hysteria2DgramEndTest PRIVATE
+    Datagram/AssocKit.hpp Datagram/SendProbe.hpp Datagram/UdpWire.hpp)
 target_link_libraries(Hysteria2DgramEndTest PRIVATE PrismAccount PrismFoundation
     PrismIoContracts
-    PrismProtocolHysteria2 PrismProtocolHttp PrismProtocolHttp3Core PrismProtocolQuic
-    PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismRuntime PrismTransport)
-target_sources(Hysteria2AdmissionTest PRIVATE Datagram/AssociationSupport.hpp)
-AddPrismTest(Datagram/PersistentAssociationTest.cpp Hysteria2PersistentAssociationTest)
+    PrismProtocolHysteria2 PrismProtocolHttp3Core PrismProtocolQuic
+    PrismRuntime PrismTransport)
+target_sources(Hysteria2AdmissionTest PRIVATE Datagram/AssocKit.hpp)
+AddPrismTest(Datagram/KeepAssoc.cpp Hysteria2PersistentAssociationTest)
+target_sources(Hysteria2PersistentAssociationTest PRIVATE Datagram/UdpIo.hpp Datagram/AssocWatch.hpp)
 target_link_libraries(Hysteria2PersistentAssociationTest PRIVATE PrismAccount PrismFoundation PrismNet
     PrismIoContracts PrismProtocolHysteria2 PrismProtocolHttp3Core PrismProtocolQuic PrismRuntime PrismTestSupport PrismTransport)
-AddPrismTest(Datagram/CapacityTest.cpp Hysteria2DatagramCapacityTest)
-target_sources(Hysteria2DatagramCapacityTest PRIVATE Datagram/AssociationSupport.hpp)
+AddPrismTest(Datagram/CapTest.cpp Hysteria2DatagramCapacityTest)
+target_sources(Hysteria2DatagramCapacityTest PRIVATE
+    Datagram/AssocKit.hpp Datagram/Sequence.hpp)
 target_link_libraries(Hysteria2DatagramCapacityTest PRIVATE PrismAccount PrismFoundation PrismIoContracts
     PrismProtocolHysteria2 PrismProtocolHttp3Core PrismProtocolQuic PrismRuntime PrismTestSupport PrismTransport)
-AddPrismTest(Connection/RequestEndTest.cpp Hysteria2RequestEndTest)
+AddPrismTest(Connection/ReqEndTest.cpp Hysteria2RequestEndTest)
 target_link_libraries(Hysteria2RequestEndTest PRIVATE
     PrismAccount
     PrismFoundation
     PrismIoContracts
     PrismLifecycle
     PrismNet
-    PrismProtocolHttp
     PrismProtocolHysteria2
     PrismProtocolQuic
-    PrismProtocolShadowsocks2022
-    PrismProtocolSocks5
     PrismRuntime
     PrismTestSupport
     PrismTransport

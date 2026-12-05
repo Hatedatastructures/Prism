@@ -1,4 +1,4 @@
-// Package main provides a minimal standard HTTP/2 gRPC h2c reference.
+// Package main 提供基于 HTTP/2 明文连接的最小 gRPC 参考实现。
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 
 const payload = "prism-standard-grpc-gun-payload"
 
+// encodeHeaders 将头字段编码为 HPACK 块，并返回编码错误。
 func encodeHeaders(fields []hpack.HeaderField) ([]byte, error) {
 	var block bytes.Buffer
 	encoder := hpack.NewEncoder(&block)
@@ -27,6 +28,7 @@ func encodeHeaders(fields []hpack.HeaderField) ([]byte, error) {
 	return block.Bytes(), nil
 }
 
+// decodeHeaders 将头字段归入映射，同名字段保留最后一个值。
 func decodeHeaders(frame *http2.MetaHeadersFrame) map[string]string {
 	result := make(map[string]string)
 	for _, field := range frame.Fields {
@@ -35,6 +37,7 @@ func decodeHeaders(frame *http2.MetaHeadersFrame) map[string]string {
 	return result
 }
 
+// grpcMessage 为测试载荷添加五字节消息头，长度只写入最低字节。
 func grpcMessage(value []byte) []byte {
 	result := make([]byte, 5+len(value))
 	result[4] = byte(len(value))
@@ -42,6 +45,8 @@ func grpcMessage(value []byte) []byte {
 	return result
 }
 
+// readSettingsAndRequest 校验请求并返回流 ID 和解封装后的载荷。
+// 收到非 ACK SETTINGS 时会回写确认。
 func readSettingsAndRequest(conn net.Conn, framer *http2.Framer) (uint32, []byte, error) {
 	preface := make([]byte, len(http2.ClientPreface))
 	if _, err := io.ReadFull(conn, preface); err != nil {
@@ -90,6 +95,7 @@ func readSettingsAndRequest(conn net.Conn, framer *http2.Framer) (uint32, []byte
 	}
 }
 
+// writeResponse 顺序写入成功响应头、数据帧和结束尾部。
 func writeResponse(framer *http2.Framer, streamID uint32, data []byte) error {
 	headerBlock, err := encodeHeaders([]hpack.HeaderField{
 		{Name: ":status", Value: "200"},
@@ -118,6 +124,7 @@ func writeResponse(framer *http2.Framer, streamID uint32, data []byte) error {
 	})
 }
 
+// runServer 接受一条 h2c 连接并回写请求载荷。
 func runServer(addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -144,6 +151,7 @@ func runServer(addr string) error {
 	return nil
 }
 
+// runClient 发送测试请求并验证回传载荷和成功状态。
 func runClient(addr string) error {
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
@@ -223,6 +231,7 @@ func runClient(addr string) error {
 	return nil
 }
 
+// main 根据模式运行参考服务端或客户端。
 func main() {
 	mode := flag.String("mode", "client", "client or server")
 	addr := flag.String("addr", "127.0.0.1:19098", "TCP address")

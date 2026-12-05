@@ -34,30 +34,52 @@ const (
 	bulkDirectionDownload = "download"
 )
 
+// clientOptions 保存互操作模式、认证、负载和传输选项。
 type clientOptions struct {
-	Server          string
-	Password        string
-	Uuid            string
-	ServerName      string
-	Mode            string
-	Target          string
-	Streams         int
-	LocalPort       int
-	Retry           int
-	BulkBytes       int64
+	// Server 是 TUIC 服务端的拨号地址。
+	Server string
+	// Password 是认证使用的凭据。
+	Password string
+	// Uuid 是认证标识的文本形式。
+	Uuid string
+	// ServerName 是 TLS 握手中的服务端名称。
+	ServerName string
+	// Mode 选择要运行的互操作场景。
+	Mode string
+	// Target 是所选场景使用的目标或监听地址。
+	Target string
+	// Streams 是多流模式的流数量。
+	Streams int
+	// LocalPort 指定本地端口，零表示自动分配。
+	LocalPort int
+	// Retry 是调用方传入的重试标记，当前必须为零。
+	Retry int
+	// BulkBytes 是每次批量测量的目标字节数。
+	BulkBytes int64
+	// BulkWarmupBytes 是预热阶段的载荷字节数。
 	BulkWarmupBytes int64
+	// BulkConnections 是批量目标需要接纳的连接数。
 	BulkConnections int
-	BulkSeed        uint64
-	BulkBlock       int
-	BulkDirection   string
-	UdpPackets      int
-	UdpWarmup       int
-	UdpPayload      int
-	UdpWindow       int
-	Transport       *quic.Transport
+	// BulkSeed 是生成测试载荷使用的种子。
+	BulkSeed uint64
+	// BulkBlock 是批量读写的块大小，单位为字节。
+	BulkBlock int
+	// BulkDirection 选择上传、下载或回显。
+	BulkDirection string
+	// UdpPackets 是测量阶段的数据报数量。
+	UdpPackets int
+	// UdpWarmup 是预热阶段的数据报数量。
+	UdpWarmup int
+	// UdpPayload 是每个数据报的载荷字节数。
+	UdpPayload int
+	// UdpWindow 是每批发送后、等待回显前的数据报数量上限。
+	UdpWindow int
+	// Transport 是拨号时可复用的可选 QUIC 传输。
+	Transport *quic.Transport
 }
 
-// parseUUID 解析 36 字符 UUID 为 16 字节
+// parseUUID 忽略连字符，按十六进制字符逐对填入 16 字节数组。
+// 非十六进制字符或超过 16 对字符会触发 panic；未填充部分保持零值。
 func parseUUID(hex string) [16]byte {
 	var out [16]byte
 	idx := 0
@@ -91,18 +113,29 @@ func parseUUID(hex string) [16]byte {
 	return out
 }
 
+// tcpEcho 拥有 TCP 监听、活动连接和回显任务。
 type tcpEcho struct {
-	listener  net.Listener
-	done      chan struct{}
-	mu        sync.Mutex
-	closed    bool
-	conns     map[net.Conn]struct{}
-	workers   sync.WaitGroup
+	// listener 接收测试连接。
+	listener net.Listener
+	// done 在接纳循环退出时关闭。
+	done chan struct{}
+	// mu 保护关闭状态、连接集合和摘要。
+	mu sync.Mutex
+	// closed 表示不再登记新连接。
+	closed bool
+	// conns 保存已登记但尚未退出的连接。
+	conns map[net.Conn]struct{}
+	// workers 等待连接处理任务退出。
+	workers sync.WaitGroup
+	// closeOnce 保证关闭流程只执行一次。
 	closeOnce sync.Once
-	bytes     atomic.Uint64
-	digest    hash.Hash
+	// bytes 累计接收的字节数。
+	bytes atomic.Uint64
+	// digest 按持锁更新顺序累计输入摘要。
+	digest hash.Hash
 }
 
+// startTCPEcho 创建监听并启动接纳循环。
 func startTCPEcho() (*tcpEcho, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -118,6 +151,7 @@ func startTCPEcho() (*tcpEcho, error) {
 	return echo, nil
 }
 
+// accept 接纳连接并启动处理任务；监听结束后通知 done。
 func (echo *tcpEcho) accept() {
 	defer close(echo.done)
 	for {
@@ -138,6 +172,7 @@ func (echo *tcpEcho) accept() {
 	}
 }
 
+// handle 缓存输入并累计摘要；收到 EOF 后尝试回写非空载荷。
 func (echo *tcpEcho) handle(conn net.Conn) {
 	defer echo.workers.Done()
 	defer func() {
@@ -166,6 +201,7 @@ func (echo *tcpEcho) handle(conn net.Conn) {
 	}
 }
 
+// close 关闭监听和活动连接，等待接纳循环及处理任务退出。
 func (echo *tcpEcho) close() {
 	echo.closeOnce.Do(func() {
 		echo.mu.Lock()
@@ -184,26 +220,37 @@ func (echo *tcpEcho) close() {
 	})
 }
 
+// port 返回监听器实际使用的 TCP 端口。
 func (echo *tcpEcho) port() uint16 {
 	return uint16(echo.listener.Addr().(*net.TCPAddr).Port)
 }
 
+// summary 返回已接收字节数及当前摘要。
 func (echo *tcpEcho) summary() (uint64, string) {
 	echo.mu.Lock()
 	defer echo.mu.Unlock()
 	return echo.bytes.Load(), fmt.Sprintf("%x", echo.digest.Sum(nil))
 }
 
+// udpEcho 拥有 UDP 监听和数据报回显任务。
 type udpEcho struct {
-	conn      *net.UDPConn
-	done      chan struct{}
+	// conn 接收并回写数据报。
+	conn *net.UDPConn
+	// done 在回显任务退出时关闭。
+	done chan struct{}
+	// closeOnce 保证关闭流程只执行一次。
 	closeOnce sync.Once
-	mu        sync.Mutex
-	packets   atomic.Uint64
-	bytes     atomic.Uint64
-	digest    hash.Hash
+	// mu 保护计数和摘要的一致快照。
+	mu sync.Mutex
+	// packets 累计接收的数据报数量。
+	packets atomic.Uint64
+	// bytes 累计接收的数据报字节数。
+	bytes atomic.Uint64
+	// digest 按接收顺序累计输入摘要。
+	digest hash.Hash
 }
 
+// startUDPEcho 创建 UDP 监听并启动回显任务。
 func startUDPEcho() (*udpEcho, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
@@ -214,6 +261,7 @@ func startUDPEcho() (*udpEcho, error) {
 	return echo, nil
 }
 
+// serve 用固定缓冲读取数据报，并将读到的字节发回来源。
 func (echo *udpEcho) serve() {
 	defer close(echo.done)
 	buffer := make([]byte, 2048)
@@ -234,6 +282,7 @@ func (echo *udpEcho) serve() {
 	}
 }
 
+// close 关闭 UDP 连接并等待回显任务退出。
 func (echo *udpEcho) close() {
 	echo.closeOnce.Do(func() {
 		echo.conn.Close()
@@ -241,16 +290,19 @@ func (echo *udpEcho) close() {
 	})
 }
 
+// summary 返回接收的数据报数、字节数和当前摘要。
 func (echo *udpEcho) summary() (uint64, uint64, string) {
 	echo.mu.Lock()
 	defer echo.mu.Unlock()
 	return echo.packets.Load(), echo.bytes.Load(), fmt.Sprintf("%x", echo.digest.Sum(nil))
 }
 
+// port 返回监听器实际使用的 UDP 端口。
 func (echo *udpEcho) port() uint16 {
 	return uint16(echo.conn.LocalAddr().(*net.UDPAddr).Port)
 }
 
+// writeFull 反复写入剩余载荷；无进展时返回短写错误。
 func writeFull(writer io.Writer, payload []byte) error {
 	for len(payload) > 0 {
 		written, err := writer.Write(payload)
@@ -265,10 +317,13 @@ func writeFull(writer io.Writer, payload []byte) error {
 	return nil
 }
 
+// connectFrame 构造指向本机 IPv4 地址及指定端口的连接帧。
 func connectFrame(port uint16) []byte {
 	return []byte{0x05, 0x01, 0x01, 127, 0, 0, 1, byte(port >> 8), byte(port)}
 }
 
+// dialQUIC 跳过证书验证并建立支持数据报的 QUIC 连接。
+// 返回的连接由调用方关闭。
 func dialQUIC(ctx context.Context, options clientOptions) (*quic.Conn, error) {
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: true,
@@ -304,6 +359,8 @@ func dialQUIC(ctx context.Context, options clientOptions) (*quic.Conn, error) {
 	return conn, nil
 }
 
+// openAuthenticated 建立 QUIC 连接并写入认证帧；写入失败时关闭连接。
+// 成功表示本地认证流已写入并关闭，不代表对端已接受。
 func openAuthenticated(ctx context.Context, options clientOptions, credential string) (*quic.Conn, error) {
 	conn, err := dialQUIC(ctx, options)
 	if err != nil {
@@ -316,6 +373,8 @@ func openAuthenticated(ctx context.Context, options clientOptions, credential st
 	return conn, nil
 }
 
+// writeAuthentication 用 TLS exporter 生成认证材料，并写入单向流。
+// 成功表示认证帧已写入并关闭该流的写入端。
 func writeAuthentication(conn *quic.Conn, uuidText, credential string) error {
 	uuid := parseUUID(uuidText)
 	connectionState := conn.ConnectionState()
@@ -336,13 +395,19 @@ func writeAuthentication(conn *quic.Conn, uuidText, credential string) error {
 	return stream.Close()
 }
 
+// tcpExchangeResult 保存一次 TCP 载荷交换的状态。
 type tcpExchangeResult struct {
-	Bytes   int
-	SHA256  string
+	// Bytes 是计划发送的载荷长度，单位为字节。
+	Bytes int
+	// SHA256 是输入载荷的摘要。
+	SHA256 string
+	// FinSent 表示流写入端的 Close 已成功返回。
 	FinSent bool
+	// PeerEOF 表示已观察到对端 EOF。
 	PeerEOF bool
 }
 
+// exchangeTCP 发送连接帧和载荷，关闭写入端并核对回显与 EOF。
 func exchangeTCP(conn *quic.Conn, port uint16, payload []byte) (tcpExchangeResult, error) {
 	result := tcpExchangeResult{Bytes: len(payload), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
 	stream, err := conn.OpenStream()
@@ -377,6 +442,7 @@ func exchangeTCP(conn *quic.Conn, port uint16, payload []byte) (tcpExchangeResul
 	return result, nil
 }
 
+// fillBulkPattern 根据种子和偏移填充可复现的测试字节。
 func fillBulkPattern(destination []byte, seed uint64, offset int64) {
 	state := seed ^ uint64(offset) ^ 0x9e3779b97f4a7c15
 	for index := 0; index < len(destination); index += 8 {
@@ -390,6 +456,7 @@ func fillBulkPattern(destination []byte, seed uint64, offset int64) {
 	}
 }
 
+// bulkTargetPort 从目标地址读取非零端口并检查范围。
 func bulkTargetPort(target string) (uint16, error) {
 	_, portText, err := net.SplitHostPort(target)
 	if err != nil {
@@ -402,34 +469,58 @@ func bulkTargetPort(target string) (uint16, error) {
 	return uint16(port), nil
 }
 
+// bulkWriteResult 保存批量写入任务的结果。
 type bulkWriteResult struct {
-	Bytes     int64
-	SHA256    string
+	// Bytes 是完整写入的块的总字节数。
+	Bytes int64
+	// SHA256 是所有块写入完成时的载荷摘要。
+	SHA256 string
+	// Latencies 是每个成功写入块的耗时。
 	Latencies []time.Duration
-	Err       error
+	// Err 是写入或关闭写入端时遇到的错误。
+	Err error
 }
 
+// bulkStreamResult 保存批量流交换的字节、摘要和时延统计。
 type bulkStreamResult struct {
-	Bytes       int64
-	SHA256      string
-	Elapsed     time.Duration
-	P50Latency  time.Duration
-	P95Latency  time.Duration
-	P99Latency  time.Duration
-	MaxLatency  time.Duration
+	// Bytes 是请求交换的目标字节数，失败时也保留该值。
+	Bytes int64
+	// SHA256 是成功交换后的载荷摘要。
+	SHA256 string
+	// Elapsed 是成功交换后的总耗时。
+	Elapsed time.Duration
+	// P50Latency 是 I/O 耗时的第 50 百分位。
+	P50Latency time.Duration
+	// P95Latency 是 I/O 耗时的第 95 百分位。
+	P95Latency time.Duration
+	// P99Latency 是 I/O 耗时的第 99 百分位。
+	P99Latency time.Duration
+	// MaxLatency 是采样到的最大 I/O 耗时。
+	MaxLatency time.Duration
+	// ReadSamples 是参与统计的 I/O 耗时样本数。
 	ReadSamples int
 }
 
+// bulkUDPSample 保存批量 UDP 测量的结果。
 type bulkUDPSample struct {
-	Bytes          int64
-	SHA256         string
-	Elapsed        time.Duration
-	P50Latency     time.Duration
-	P95Latency     time.Duration
-	P99Latency     time.Duration
+	// Bytes 是发送载荷的总字节数。
+	Bytes int64
+	// SHA256 是按发送顺序计算的载荷摘要。
+	SHA256 string
+	// Elapsed 是本批收发的总耗时。
+	Elapsed time.Duration
+	// P50Latency 是采样时延的第 50 百分位。
+	P50Latency time.Duration
+	// P95Latency 是采样时延的第 95 百分位。
+	P95Latency time.Duration
+	// P99Latency 是采样时延的第 99 百分位。
+	P99Latency time.Duration
+	// LatencySamples 是参与统计的接收样本数。
 	LatencySamples int
 }
 
+// durationPercentile 按向上取整的排名，从已排序样本中取得时长。
+// 空样本返回零；非空时要求正分母及不超过分母的非负分子。
 func durationPercentile(values []time.Duration, numerator, denominator int) time.Duration {
 	if len(values) == 0 {
 		return 0
@@ -441,6 +532,7 @@ func durationPercentile(values []time.Duration, numerator, denominator int) time
 	return values[rank-1]
 }
 
+// normalizeBulkDirection 将空值设为回显，并检查其他方向是否受支持。
 func normalizeBulkDirection(value string) (string, error) {
 	if value == "" {
 		return bulkDirectionEcho, nil
@@ -453,6 +545,8 @@ func normalizeBulkDirection(value string) (string, error) {
 	}
 }
 
+// startBulkWriter 启动写入任务，通过缓冲通道交付一次结果。
+// BulkBlock 须为正；调用方须等待结果，写入失败时任务不会关闭流。
 func startBulkWriter(stream *quic.Stream, expected int64,
 	options clientOptions, label string) <-chan bulkWriteResult {
 	written := make(chan bulkWriteResult, 1)
@@ -495,6 +589,9 @@ func startBulkWriter(stream *quic.Stream, expected int64,
 	return written
 }
 
+// readBulkBlocks 按块读取指定字节，必要时核对可复现载荷。
+// BulkBlock 须为正；读取截止时间为五分钟。
+// 成功返回摘要和读取耗时，失败返回已采样耗时与错误。
 func readBulkBlocks(stream *quic.Stream, expected int64, options clientOptions,
 	label string, verifyPattern bool) (string, []time.Duration, error) {
 	if err := stream.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
@@ -530,6 +627,7 @@ func readBulkBlocks(stream *quic.Stream, expected int64, options clientOptions,
 	return fmt.Sprintf("%x", digest.Sum(nil)), latencies, nil
 }
 
+// waitBulkEOF 确认流已结束且没有额外数据。
 func waitBulkEOF(stream *quic.Stream, label string) error {
 	probe := []byte{0}
 	count, readErr := stream.Read(probe)
@@ -539,6 +637,8 @@ func waitBulkEOF(stream *quic.Stream, label string) error {
 	return nil
 }
 
+// finishBulkResult 原地排序时延样本并写入分位数和最大值。
+// 无样本时保留结果原值。
 func finishBulkResult(result *bulkStreamResult, latencies []time.Duration) {
 	sort.Slice(latencies, func(left, right int) bool { return latencies[left] < latencies[right] })
 	if len(latencies) == 0 {
@@ -551,6 +651,8 @@ func finishBulkResult(result *bulkStreamResult, latencies []time.Duration) {
 	result.ReadSamples = len(latencies)
 }
 
+// exchangeBulkStream 按方向执行批量流交换并核对必要的摘要。
+// 读取或 EOF 失败时，可能在写入任务结束前返回。
 func exchangeBulkStream(conn *quic.Conn, port uint16, expected int64,
 	options clientOptions, label string) (bulkStreamResult, error) {
 	result := bulkStreamResult{Bytes: expected}
@@ -624,6 +726,7 @@ func exchangeBulkStream(conn *quic.Conn, port uint16, expected int64,
 	return result, nil
 }
 
+// runBulkTCP 执行可选预热和一次批量流测量，并请求关闭连接。
 func runBulkTCP(options clientOptions) error {
 	if options.Target == "" {
 		return errors.New("bulk-tcp requires -target host:port")
@@ -696,6 +799,8 @@ func runBulkTCP(options clientOptions) error {
 	return nil
 }
 
+// runBulkTarget 监听目标并依次处理指定数量的批量连接。
+// 设置预热字节数时，第一条连接使用预热长度。
 func runBulkTarget(options clientOptions) error {
 	if options.Target == "" {
 		return errors.New("bulk-target requires -target host:port")
@@ -733,6 +838,8 @@ func runBulkTarget(options clientOptions) error {
 	return nil
 }
 
+// acceptBulkTargetConnection 接受一条连接，按方向收发指定字节并记录摘要。
+// 方向和块大小须由调用方事先校验。
 func acceptBulkTargetConnection(listener net.Listener, index int, expected int64,
 	options clientOptions) error {
 	conn, err := listener.Accept()
@@ -789,6 +896,7 @@ func acceptBulkTargetConnection(listener net.Listener, index int, expected int64
 	return nil
 }
 
+// runTCP 并发执行指定数量的流交换，等待结果并核对目标字节数。
 func runTCP(options clientOptions, streamCount int) error {
 	echo, err := startTCPEcho()
 	if err != nil {
@@ -864,6 +972,8 @@ func runTCP(options clientOptions, streamCount int) error {
 	return nil
 }
 
+// runBadAuthentication 使用错误认证，确认没有回显和目标转发。
+// 超时或特定远端流关闭被视为预期结果。
 func runBadAuthentication(options clientOptions) error {
 	echo, err := startTCPEcho()
 	if err != nil {
@@ -936,6 +1046,8 @@ func runBadAuthentication(options clientOptions) error {
 	return nil
 }
 
+// makeDatagramFrame 为 IPv4 目标编码 TUIC 数据报帧。
+// target 须非空，载荷最多 65535 字节；端口按低 16 位写入。
 func makeDatagramFrame(target *net.UDPAddr, payload []byte) ([]byte, error) {
 	ip := target.IP.To4()
 	if ip == nil || len(payload) > 65535 {
@@ -949,6 +1061,7 @@ func makeDatagramFrame(target *net.UDPAddr, payload []byte) ([]byte, error) {
 	return append(frame, payload...), nil
 }
 
+// readDatagramPayload 读取帧载荷并与预期比较，返回值借用 frame。
 func readDatagramPayload(frame, expected []byte) ([]byte, error) {
 	got, err := datagramPayload(frame)
 	if err != nil {
@@ -960,6 +1073,8 @@ func readDatagramPayload(frame, expected []byte) ([]byte, error) {
 	return got, nil
 }
 
+// datagramPayload 检查版本、类型和载荷是否完整，返回借用原帧的切片。
+// 它不检查地址、分片或尾随字节。
 func datagramPayload(frame []byte) ([]byte, error) {
 	if len(frame) < 17 || frame[0] != 0x05 || frame[1] != 0x02 {
 		return nil, fmt.Errorf("malformed TUIC UDP echo frame (%d bytes)", len(frame))
@@ -971,6 +1086,7 @@ func datagramPayload(frame []byte) ([]byte, error) {
 	return frame[17 : 17+size], nil
 }
 
+// runUDPOnly 发送单个数据报，核对回显及目标端统计。
 func runUDPOnly(options clientOptions) error {
 	echo, err := startUDPEcho()
 	if err != nil {
@@ -1021,6 +1137,7 @@ func runUDPOnly(options clientOptions) error {
 	return nil
 }
 
+// makeBulkUDPPayload 构造带序号的可复现载荷；size 须至少为八字节。
 func makeBulkUDPPayload(sequence int, size int, seed uint64) []byte {
 	payload := make([]byte, size)
 	binary.BigEndian.PutUint64(payload[:8], uint64(sequence))
@@ -1028,6 +1145,9 @@ func makeBulkUDPPayload(sequence int, size int, seed uint64) []byte {
 	return payload
 }
 
+// runBulkUDPBatch 按窗口发送并核对数据报，按接收次序计算时延样本。
+// UdpWindow 须为正、UdpPayload 至少八字节，count 不得为负。
+// 数据报重排时，时延样本可能不对应实际发送包。
 func runBulkUDPBatch(ctx context.Context, conn *quic.Conn, target *net.UDPAddr, options clientOptions,
 	start int, count int) (bulkUDPSample, error) {
 	if count == 0 {
@@ -1096,6 +1216,7 @@ func runBulkUDPBatch(ctx context.Context, conn *quic.Conn, target *net.UDPAddr, 
 	}, nil
 }
 
+// runBulkUDP 启动本地回显端，执行预热和测量并核对目标统计。
 func runBulkUDP(options clientOptions) error {
 	if options.Target == "" {
 		return errors.New("bulk-udp requires -target host:port")
@@ -1178,6 +1299,7 @@ func runBulkUDP(options clientOptions) error {
 }
 
 // runLegacyUDP preserves the old runner's fixed DNS echo target; Prism interop uses udp-only.
+// runLegacyUDP 向固定测试目标发送数据报并核对回显。
 func runLegacyUDP(options clientOptions) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -1208,6 +1330,7 @@ func runLegacyUDP(options clientOptions) error {
 	return nil
 }
 
+// runPendingUDP 发送数据报，等待标准输入的释放命令后关闭连接。
 func runPendingUDP(options clientOptions) error {
 	target, err := net.ResolveUDPAddr("udp4", options.Target)
 	if err != nil {
@@ -1250,6 +1373,7 @@ func runPendingUDP(options clientOptions) error {
 	return nil
 }
 
+// runAuthClose 发送认证帧后立即关闭连接，并确认目标未收到数据。
 func runAuthClose(options clientOptions) error {
 	echo, err := startTCPEcho()
 	if err != nil {
@@ -1275,6 +1399,7 @@ func runAuthClose(options clientOptions) error {
 	return nil
 }
 
+// run 校验重试标记并按模式分发互操作场景。
 func run(options clientOptions) error {
 	if options.Retry != 0 {
 		return fmt.Errorf("retry must be 0 for the Application runner contract, got %d", options.Retry)
@@ -1318,6 +1443,8 @@ func run(options clientOptions) error {
 	}
 }
 
+// runWithLocalPort 在指定本地端口时创建 UDP 传输并运行场景。
+// 结束时关闭传输和套接字，并合并关闭错误。
 func runWithLocalPort(options clientOptions) (runErr error) {
 	if options.LocalPort < 0 || options.LocalPort > 65535 {
 		return fmt.Errorf("invalid QUIC local UDP port %d", options.LocalPort)
@@ -1343,6 +1470,7 @@ func runWithLocalPort(options clientOptions) (runErr error) {
 	return run(options)
 }
 
+// main 解析测试参数并运行对应场景。
 func main() {
 	server := flag.String("server", serverAddr, "TUIC server address")
 	pass := flag.String("password", password, "TUIC password")

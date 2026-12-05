@@ -1,9 +1,7 @@
 /**
  * @file DataPlane.hpp
  * @brief 会话根数据面契约
- * @details 数据面以值语义 variant 区分可靠流与数据报服务。协议层只
- *          负责构造 ProtocolDataPlane，Session 只消费 RootDataPlane，
- *          不再通过布尔标志或 RTTI 猜测数据面形态。
+ * @details 根数据面通过 variant 区分协议类型。
  */
 #pragma once
 
@@ -12,7 +10,7 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
-#include <Prism/Contract/Ingress/Datagram/Session.hpp>
+#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
 #include <Prism/Contract/Ingress/MuxSession.hpp>
 #include <Prism/Contract/Ingress/Protocol.hpp>
 #include <memory>
@@ -26,7 +24,7 @@
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
 #include <Prism/Net/Target.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Contract
 {
@@ -37,185 +35,283 @@ namespace Prism::Contract
     {
 
         /**
-         * @brief 为 root 数据面之外的 provider 接入资源提供 session 级最终关闭和 drain。
-         * @details Runtime 在 root Run 结束并释放数据面 view 后调用 Drain，再退休共享 inbound。
-         *          Drain 请求关闭并等待额外 carrier 的真实 Activity 退休；未完成时实现保留 owner
-         *          与原 executor，并返回 typed failure。Drain 错误与物理退休是独立事实；调用方必须
-         *          通过 IsRetired 判断资源能否释放，并持有对象直到物理退休。
+         * @brief 负责根数据面之外的接入资源关闭和排空。
+         * @details 排空结果与物理退休状态彼此独立。
+         * @note Runtime 在根运行结束并释放数据面视图后排空该 owner。
+         *       调用方须保活对象和原执行域，直至 IsRetired 确认退休。
          */
         class SessionRetirementOwner
         {
         public:
+            /** @brief 释放接入资源退休接口。 */
             virtual ~SessionRetirementOwner() = default;
 
-            /** @brief 请求关闭并 drain 此 session 独占的额外接入资源。 */
+            /**
+             * @brief 请求关闭并排空此会话的额外接入资源。
+             * @return 等待排空尝试；成功无值，失败时返回原因。
+             * @details 物理退休须另行查询。
+             */
             [[nodiscard]] virtual auto Drain()
                 -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> = 0;
 
-            /** @brief 查询资源是否已物理退休；结果独立于 Drain 返回的历史错误。 */
-            [[nodiscard]] virtual auto IsRetired() const noexcept -> bool = 0;
+            /**
+             * @brief 查询资源是否已物理退休。
+             * @return 已退休时为 true，否则为 false；结果独立于历史错误。
+             */
+            [[nodiscard]] virtual auto IsRetired() const noexcept
+                -> bool = 0;
         };
 
     } // namespace Ingress
 
     /**
-     * @struct StreamDataPlane
-     * @brief 可靠、可半关闭的流数据面
-     * @details 握手成功后由工厂移交；在 Transport executor 运行，取消传播到流 I/O。
-     *          Session relay 持有根传输直到双向转发退出并负责最终关闭。
+     * @brief 可靠、可半关闭的流数据面。
+     * @details 中继负责双向转发与最终关闭。
      */
     struct StreamDataPlane final
     {
-        /// 拨号成功后一次性包装出站流；输入共享所有权，空结果表示装饰失败。
-        using OutboundDecoratorFn = std::function<Prism::SharedTransmission(Prism::SharedTransmission)>;
+        /**
+         * @brief 拨号成功后包装出站流。
+         * @param 1 按值移交协议拨号得到的共享出站载体。
+         * @return 包装后的共享出站载体；空值表示装饰失败。
+         */
+        using OutboundDecoratorFn = std::function<Prism::SharedIoCarrier(Prism::SharedIoCarrier)>;
 
-        Prism::SharedTransmission Transport{};
-        /// 冷路径装饰器；Session 在 Active outbound 发布前调用，Relay 负责最终关闭。
+        /** @brief 会话持有的入站载体。 */
+        Prism::SharedIoCarrier Transport{};
+        /** @brief 出站载体发布前调用的可选装饰器。 */
         OutboundDecoratorFn OutboundDecorator{};
-        /// 协议建议的单次 relay 读取上限；空值表示无额外限制。
+        /** @brief 协议建议的单次中继读取上限，单位为字节；空值表示无限制。 */
         std::optional<std::size_t> RelayReadLimit{};
-        /// native 成功路径可直接写入的协议响应；视图必须指向进程生命周期常量。
-        std::optional<std::string_view> NativeSuccessReply{};
 
-        /** @brief 检查 relay 无法使用的非空读取上限。 */
-        [[nodiscard]] auto HasInvalidRelayReadLimit() const noexcept -> bool
+        /**
+         * @brief 检查中继读取上限是否过小。
+         * @return 非空且小于 2 字节时为 true，否则为 false。
+         */
+        [[nodiscard]] auto HasInvalidRelayReadLimit() const noexcept
+            -> bool
         {
             return RelayReadLimit && *RelayReadLimit < 2U;
         }
     };
 
     /**
-     * @struct DatagramDataPlane
-     * @brief 协议数据报数据面
-     * @details Session 是协议拥有的运行、取消、drain 和最终关闭者。
-     *          Transport 仅保活握手后的控制载体，执行者通过 Session 关闭，
-     *          不单独关闭该观察句柄；Run 完成表示该关联全部异步操作已退栈。
+     * @brief 协议数据报数据面。
+     * @details Session 负责协议会话的最终关闭。
+     * @note Transport 保活控制载体；运行结束后仍须核验活动退休状态。
      */
     struct DatagramDataPlane final
     {
-        Prism::SharedTransmission Transport{};
-        std::shared_ptr<DatagramSession> Session{};
+        /** @brief 握手后共享持有的控制载体。 */
+        Prism::SharedIoCarrier Transport{};
+        /** @brief 负责运行和关闭的数据报会话。 */
+        std::shared_ptr<DgramSess> Session{};
     };
 
     /**
-     * @brief 多路复用根的正式协议 owner 与传输观察句柄。
-     * @details 工厂移交共享传输；运行在该流 executor，Mux owner 负责子流取消、
-     *          drain 和根传输最终关闭，子流半关闭按各自流合同执行。
+     * @brief 多路复用根的协议 owner 与传输句柄。
+     * @details 根会话负责子流和根传输的退休。
      */
     struct MuxRootDataPlane final
     {
-        Prism::SharedTransmission Transport{};
+        /** @brief 共享持有的根传输载体。 */
+        Prism::SharedIoCarrier Transport{};
+        /** @brief 负责根会话运行和关闭的协议 owner。 */
         std::shared_ptr<MuxSession> Session{};
     };
 
-    /// Session 使用的根数据面；variant 类型本身表达数据面形态。
+    /** @brief 由类型区分的流、数据报或多路复用根数据面。 */
     using RootDataPlane = std::variant<StreamDataPlane, DatagramDataPlane, MuxRootDataPlane>;
 
     /**
-     * @struct ProtocolDataPlane
-     * @brief 协议握手结果及其根数据面
-     * @details 账户租约随该对象移动到 Session 所有权边界；AccountId 是
-     *          值语义身份，即使租约之后被释放也不会产生悬空引用。
+     * @brief 协议握手结果及其根数据面。
+     * @details 账户租约随对象移动到会话所有权边界。
      */
     struct ProtocolDataPlane final
     {
+        /** @brief 创建默认的流数据面结果。 */
         ProtocolDataPlane() = default;
-        ProtocolDataPlane(const ProtocolDataPlane&) = delete;
-        auto operator=(const ProtocolDataPlane&) -> ProtocolDataPlane& = delete;
-        ProtocolDataPlane(ProtocolDataPlane&&) noexcept = default;
-        auto operator=(ProtocolDataPlane&&) noexcept -> ProtocolDataPlane& = default;
 
-        ProtocolType Protocol{ProtocolType::Unknown};
-        RootDataPlane Root{};
-        /// Provider 握手期间创建的额外 carrier owner；Runtime 在 root Run 后、inbound 退休前 drain。
-        std::shared_ptr<Ingress::SessionRetirementOwner> AdmissionOwner{};
-        Prism::Network::Target Target{};
-        std::string Identity{};
-        std::string DisplayIdentity{};
-        Prism::AccountId AccountId{};
-        Prism::Account::AccountLease AccountLease{};
-        bool ProtocolAuthenticated{false};
-        /// 接入流的延迟协议应答回调；输入入站传输和会话状态，返回应答写入状态。
-        /** @brief 至多调用一次的协议回复；按值接收共享传输与失败事实，返回完整回复 I/O 失败。
-         * @details 输入为 Pad 装饰前的入站传输，并保留失败的 Code/Native；Runtime 仍拥有首因。
-         *          回复期间持有传输并沿其 executor 处理 I/O 和取消；不改变半关闭约定。
-         *          Session 负责最终关闭，协议失败处理可按既有约定提前关闭。
+        /**
+         * @brief 禁止复制数据面所有权。
+         * @param 1 不能复制的数据面。
          */
-        std::function<Net::awaitable<Prism::Fault::Failure>(
-            Prism::SharedTransmission, Prism::Fault::Failure)> PostDial{};
+        ProtocolDataPlane(const ProtocolDataPlane&) = delete;
 
-        [[nodiscard]] auto IsStream() const noexcept -> bool
+        /**
+         * @brief 禁止复制赋值数据面所有权。
+         * @param 1 不能复制的数据面。
+         * @return 此操作已禁用，不会返回。
+         */
+        auto operator=(const ProtocolDataPlane&)
+            -> ProtocolDataPlane& = delete;
+
+        /**
+         * @brief 移交数据面及其所有权。
+         * @param 1 移出资源的数据面。
+         */
+        ProtocolDataPlane(ProtocolDataPlane&&) noexcept = default;
+
+        /**
+         * @brief 通过移动赋值接管数据面及其所有权。
+         * @param 1 移出资源的数据面。
+         * @return 当前数据面。
+         */
+        auto operator=(ProtocolDataPlane&&) noexcept
+            -> ProtocolDataPlane& = default;
+
+        /** @brief 已识别的协议类型。 */
+        ProtocolType Protocol{ProtocolType::Unknown};
+        /** @brief 协议交付的根数据面。 */
+        RootDataPlane Root{};
+        /** @brief 握手期间额外资源的退休 owner。 */
+        std::shared_ptr<Ingress::SessionRetirementOwner> AdmissionOwner{};
+        /** @brief 协议请求的目标地址。 */
+        Prism::Network::Target Target{};
+        /** @brief 协议交付的身份文本。 */
+        std::string Identity{};
+        /** @brief 用于展示的身份文本。 */
+        std::string DisplayIdentity{};
+        /** @brief 值语义账户标识；不借用租约。 */
+        Prism::AccountId AccountId{};
+        /** @brief 随数据面移交的账户租约。 */
+        Prism::Account::AccountLease AccountLease{};
+        /** @brief 协议是否已完成认证。 */
+        bool ProtocolAuthenticated{false};
+        /** @brief 至多调用一次的协议回复；按值接收共享传输与失败事实，返回完整回复 I/O 失败。
+         * @details 入站载体的执行域负责回复和取消。
+         * @note Net 持有拨号首因并负责两端排空，回复不改变半关闭约定。
+         */
+        std::function<Net::awaitable<Prism::Fault::Failure>(Prism::SharedIoCarrier, Prism::Fault::Failure)>
+            PostDial{};
+
+        /**
+         * @brief 查询根数据面是否为流。
+         * @return 是流时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsStream() const noexcept
+            -> bool
         {
             return std::holds_alternative<StreamDataPlane>(Root);
         }
 
-        [[nodiscard]] auto IsDatagram() const noexcept -> bool
+        /**
+         * @brief 查询根数据面是否为数据报。
+         * @return 是数据报时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsDatagram() const noexcept
+            -> bool
         {
             return std::holds_alternative<DatagramDataPlane>(Root);
         }
 
-        [[nodiscard]] auto IsMux() const noexcept -> bool
+        /**
+         * @brief 查询根数据面是否为多路复用根。
+         * @return 是多路复用根时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsMux() const noexcept
+            -> bool
         {
             return std::holds_alternative<MuxRootDataPlane>(Root);
         }
 
-        [[nodiscard]] auto Stream() noexcept -> StreamDataPlane *
+        /**
+         * @brief 借用流数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Stream() noexcept
+            -> StreamDataPlane*
         {
             return std::get_if<StreamDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto Stream() const noexcept -> const StreamDataPlane *
+        /**
+         * @brief 借用只读流数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Stream() const noexcept
+            -> const StreamDataPlane*
         {
             return std::get_if<StreamDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto Datagram() noexcept -> DatagramDataPlane *
+        /**
+         * @brief 借用数据报数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Datagram() noexcept
+            -> DatagramDataPlane*
         {
             return std::get_if<DatagramDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto Datagram() const noexcept -> const DatagramDataPlane *
+        /**
+         * @brief 借用只读数据报数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Datagram() const noexcept
+            -> const DatagramDataPlane*
         {
             return std::get_if<DatagramDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto Mux() noexcept -> MuxRootDataPlane *
+        /**
+         * @brief 借用多路复用根数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Mux() noexcept
+            -> MuxRootDataPlane*
         {
             return std::get_if<MuxRootDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto Mux() const noexcept -> const MuxRootDataPlane *
+        /**
+         * @brief 借用只读多路复用根数据面。
+         * @return 类型匹配时返回指针，否则为空；根对象改变或销毁时指针可能失效。
+         */
+        [[nodiscard]] auto Mux() const noexcept
+            -> const MuxRootDataPlane*
         {
             return std::get_if<MuxRootDataPlane>(&Root);
         }
 
-        [[nodiscard]] auto HasTransport() const noexcept -> bool
+        /**
+         * @brief 检查根数据面是否持有载体。
+         * @return 持有时为 true，否则为 false。
+         */
+        [[nodiscard]] auto HasTransport() const noexcept
+            -> bool
         {
-            const auto *StreamValue = Stream();
+            const auto* StreamValue = Stream();
             if (StreamValue)
             {
                 return static_cast<bool>(StreamValue->Transport);
             }
-            const auto *DatagramValue = Datagram();
+            const auto* DatagramValue = Datagram();
             if (DatagramValue)
             {
                 return static_cast<bool>(DatagramValue->Transport);
             }
-            const auto *MuxValue = Mux();
+            const auto* MuxValue = Mux();
             return MuxValue && static_cast<bool>(MuxValue->Transport);
         }
 
-        [[nodiscard]] auto Transport() const noexcept -> Prism::SharedTransmission
+        /**
+         * @brief 获取根数据面的载体。
+         * @return 共享载体句柄；未持有时为空。
+         */
+        [[nodiscard]] auto Transport() const noexcept
+            -> Prism::SharedIoCarrier
         {
-            if (const auto *StreamValue = Stream())
+            if (const auto* StreamValue = Stream())
             {
                 return StreamValue->Transport;
             }
-            if (const auto *DatagramValue = Datagram())
+            if (const auto* DatagramValue = Datagram())
             {
                 return DatagramValue->Transport;
             }
-            if (const auto *MuxValue = Mux())
+            if (const auto* MuxValue = Mux())
             {
                 return MuxValue->Transport;
             }
@@ -223,33 +319,48 @@ namespace Prism::Contract
         }
     };
 
-    /// 拒绝结果只含 typed cause，不允许携带可转发的成功值。
+    /** @brief 接纳成功的数据面或拒绝原因。 */
     using AcceptOutcome = std::expected<ProtocolDataPlane, Prism::Fault::Failure>;
 
     /**
-     * @brief 校验正式数据面不变量；关闭与退休由预预约 admission owner 执行。
-     * @details 本函数不取得资源、不关闭、不释放 lease；失败值随后交给
-     *          InboundAdmission::Admit，以便关闭和真实 drain 完成前保留完整 owner。
-     *          静态凭据允许无账户；账户身份存在时必须与有效租约属于同一记录。
+     * @brief 校验正式数据面的载体、账户租约和会话。
+     * @param Plane 同步借用的数据面，不转移资源。
+     * @return 载体缺失返回 IoError；账户标识与租约不一致返回 AuthFailed；
+     *         流的读取上限有值且小于 2 字节返回 InvalidArgument；数据报或多路复用根缺少会话返回 NotSupported；
+     *         其余情形返回成功的 Failure。
+     * @details 此检查不关闭或释放资源。
+     * @note 静态凭据允许没有账户；有账户标识时须与有效租约一致。
      */
     [[nodiscard]] inline auto Validate(const ProtocolDataPlane& Plane) noexcept
         -> Prism::Fault::Failure
     {
         if (!Plane.HasTransport())
+        {
             return {Prism::Fault::Code::IoError};
+        }
         else if (static_cast<bool>(Plane.AccountId) != static_cast<bool>(Plane.AccountLease))
+        {
             return {Prism::Fault::Code::AuthFailed};
+        }
         else if (Plane.AccountLease && Plane.AccountLease.AccountId() != Plane.AccountId)
+        {
             return {Prism::Fault::Code::AuthFailed};
+        }
         else if (Plane.IsStream())
         {
             if (Plane.Stream()->HasInvalidRelayReadLimit())
+            {
                 return {Prism::Fault::Code::InvalidArgument};
+            }
         }
         else if (const auto* Datagram = Plane.Datagram(); Datagram && !Datagram->Session)
+        {
             return {Prism::Fault::Code::NotSupported};
+        }
         else if (const auto* Mux = Plane.Mux(); Mux && !Mux->Session)
+        {
             return {Prism::Fault::Code::NotSupported};
+        }
         return {};
     }
 
@@ -258,7 +369,8 @@ namespace Prism::Contract
      * @param Error 协议状态机产生的 code；不携带也不伪造 Native cause。
      * @return 领域码保持 Fault 映射，Native 为空。
      */
-    [[nodiscard]] inline auto FailureFromProtocolError(Prism::Error Error) noexcept -> Prism::Fault::Failure
+    [[nodiscard]] inline auto FailureFromProtocolError(Prism::Error Error) noexcept
+        -> Prism::Fault::Failure
     {
         return {Prism::Fault::ToCode(Prism::make_error_code(Error))};
     }

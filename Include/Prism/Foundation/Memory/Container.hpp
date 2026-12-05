@@ -1,10 +1,6 @@
 /**
  * @file Container.hpp
- * @brief 内存容器别名定义
- * @details 定义使用 std::pmr 多态内存资源的容器别名，
- * 为项目提供统一的内存管理基础设施。所有容器类型
- * 均使用 polymorphic_allocator 分配器，支持运行时
- * 切换内存资源，实现与自定义内存池的无缝集成。
+ * @brief 线程内 PMR 资源作用域和内存容器别名。
  */
 #pragma once
 
@@ -21,10 +17,11 @@
 namespace Prism::Memory
 {
 
-    using Resource =
-        std::pmr::memory_resource; // 内存资源类型，配合 MonotonicBuffer 使用具有良好的缓存友好性
+    /** @brief 多态内存资源类型。 */
+    using Resource = std::pmr::memory_resource;
 
-    using ResourcePointer = std::add_pointer_t<Resource>; // 内存资源指针类型，用于在函数间传递内存资源引用
+    /** @brief 非拥有的多态内存资源指针。 */
+    using ResourcePointer = std::add_pointer_t<Resource>;
 
     namespace Detail
     {
@@ -34,68 +31,115 @@ namespace Prism::Memory
 
     /**
      * @brief 在同步调用栈内临时选择线程当前 PMR 资源。
-     * @details 不分配、不加锁；作用域不能跨协程挂起或线程迁移，析构时恢复先前资源。
+     * @details 析构时恢复先前资源。
      */
     class ResourceScope final
     {
     public:
+        /**
+         * @brief 临时设置当前线程的内存资源。
+         * @param Value 借用的资源；空指针使当前资源回退到进程默认值。
+         * @note 作用域不能跨协程挂起或线程迁移，资源须保持有效。
+         */
         explicit ResourceScope(ResourcePointer Value) noexcept;
 
+        /** @brief 恢复进入作用域前的线程资源。 */
         ~ResourceScope() noexcept;
 
+        /** @brief 禁止复制作用域。 @param 1 被禁止复制的作用域。 */
         ResourceScope(const ResourceScope&) = delete;
-        auto operator=(const ResourceScope&) -> ResourceScope& = delete;
+
+        /** @brief 禁止复制赋值。 @param 1 被禁止复制的作用域。 @return 此操作已禁用。 */
+        auto operator=(const ResourceScope&)
+            -> ResourceScope& = delete;
+
+        /** @brief 禁止移动作用域。 @param 1 被禁止移动的作用域。 */
         ResourceScope(ResourceScope&&) = delete;
-        auto operator=(ResourceScope&&) -> ResourceScope& = delete;
+
+        /** @brief 禁止移动赋值。 @param 1 被禁止移动的作用域。 @return 此操作已禁用。 */
+        auto operator=(ResourceScope&&)
+            -> ResourceScope& = delete;
 
     private:
+        /** @brief 进入作用域前借用的线程资源，可为空。 */
         ResourcePointer Previous_;
     };
 
     /**
      * @brief 获取当前线程作用域资源或进程默认 PMR 资源。
-     * @details ResourceScope 生效时返回其临时资源；否则等价于
-     * std::pmr::get_default_resource()。若调用 System::EnablePooling()，默认值为 GlobalPool()。
-     * @return 当前默认内存资源指针，永不返回 nullptr
+     * @return 当前线程的非空资源；未设置时返回进程默认资源，调用方不取得所有权。
      */
-    [[nodiscard]] auto CurrentResource() -> ResourcePointer;
+    [[nodiscard]] auto CurrentResource()
+        -> ResourcePointer;
 
     /**
-     * @brief 获取有效的内存资源指针
-     * @details 如果传入的 mr 非空则直接返回，否则返回默认内存资源。
-     * 用于统一替代 mr ? mr : CurrentResource() 三元模式。
-     * @param mr 可选的内存资源指针
-     * @return 有效的内存资源指针，永不返回 nullptr
+     * @brief 获取有效的内存资源指针。
+     * @param Value 可选的借用资源指针。
+     * @return Value 非空时返回它，否则返回当前资源；不转移所有权。
      */
-    [[nodiscard]] auto EffectiveMr(ResourcePointer mr) noexcept -> ResourcePointer;
+    [[nodiscard]] auto EffectiveMr(ResourcePointer Value) noexcept
+        -> ResourcePointer;
 
+    /**
+     * @brief 多态内存分配器。
+     * @tparam Type 分配的元素类型。
+     */
     template <typename Type>
-    using Allocator = std::pmr::polymorphic_allocator<Type>; // 多态内存分配器模板
+    using Allocator = std::pmr::polymorphic_allocator<Type>;
 
-    using SynchronizedPool = std::pmr::synchronized_pool_resource; // 线程安全的池资源，内部使用互斥锁保护
+    /** @brief 支持并发访问的池资源。 */
+    using SynchronizedPool = std::pmr::synchronized_pool_resource;
 
-    using UnsynchronizedPool = std::pmr::unsynchronized_pool_resource; // 非线程安全的池资源，仅限单线程使用
+    /** @brief 需要调用方同步访问的池资源。 */
+    using UnsynchronizedPool = std::pmr::unsynchronized_pool_resource;
 
-    using MonotonicBuffer = std::pmr::monotonic_buffer_resource; // 单调增长缓冲区资源，仅分配不释放
+    /** @brief 批量释放分配的单调内存资源。 */
+    using MonotonicBuffer = std::pmr::monotonic_buffer_resource;
 
-    /// PMR 字符串类型（规范 v2 PascalCase 主别名）
+    /** @brief 使用多态内存资源的字符串。 */
     using String = std::pmr::string;
 
-    /// PMR 动态数组模板（规范 v2 PascalCase 主别名）
+    /**
+     * @brief 使用多态内存资源的动态数组。
+     * @tparam Value 元素类型。
+     */
     template <typename Value>
     using Vector = std::pmr::vector<Value>;
 
+    /**
+     * @brief 使用多态内存资源的双向链表。
+     * @tparam Value 元素类型。
+     */
     template <typename Value>
-    using List = std::pmr::list<Value>; // PMR 双向链表模板
+    using List = std::pmr::list<Value>;
 
+    /**
+     * @brief 使用多态内存资源的有序映射。
+     * @tparam Key 键类型。
+     * @tparam Value 值类型。
+     * @tparam Compare 键比较类型。
+     */
     template <typename Key, typename Value, typename Compare = std::less<Key>>
-    using Map = std::pmr::map<Key, Value, Compare>; // PMR 红黑树映射模板
+    using Map = std::pmr::map<Key, Value, Compare>;
 
+    /**
+     * @brief 使用多态内存资源的哈希映射。
+     * @tparam Key 键类型。
+     * @tparam Value 值类型。
+     * @tparam Hash 哈希函数类型。
+     * @tparam KeyEqual 键相等比较类型。
+     */
     template <typename Key, typename Value, typename Hash = std::hash<Key>,
               typename KeyEqual = std::equal_to<Key>>
-    using UnorderedMap = std::pmr::unordered_map<Key, Value, Hash, KeyEqual>; // PMR 哈希映射模板
+    using UnorderedMap = std::pmr::unordered_map<Key, Value, Hash, KeyEqual>;
 
+    /**
+     * @brief 使用多态内存资源的哈希集合。
+     * @tparam Key 元素类型。
+     * @tparam Hash 哈希函数类型。
+     * @tparam KeyEqual 元素相等比较类型。
+     */
     template <typename Key, typename Hash = std::hash<Key>, typename KeyEqual = std::equal_to<Key>>
-    using UnorderedSet = std::pmr::unordered_set<Key, Hash, KeyEqual>; // PMR 哈希集合模板
+    using UnorderedSet = std::pmr::unordered_set<Key, Hash, KeyEqual>;
 
 } // namespace Prism::Memory

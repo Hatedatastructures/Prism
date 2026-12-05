@@ -1,50 +1,53 @@
 set(PrismProtocolsCommonHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Address.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Authentication/ScopedMaterial.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/BindingLifetime.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Authentication/CredPin.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/BindLife.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Binding.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Deadline.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Failure.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Observation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Operation/Deadline.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/Pump.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/DgramFail.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/DgramObs.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Operation/OpDeadline.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/DgramRelay.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/Activities.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/Contract.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/DgramPump.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/PumpRead.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/PumpClose.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Relay/State.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Retirement.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/DgramRet.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Retirement/Actions.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Datagram/Retirement/Run.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ExactIo.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Framing.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/IoBridge.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ProtocolActivity.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ProviderMuxRootState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ProtoAct.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ProvRoot.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Drain/Attempt.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Session/Resources.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Session/Retirement.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/QuicBindingState.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/QuicPreparation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Read.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/UuidCredentialSelection.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Session/SessRes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Session/ProvRet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Session/RetireRun.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/QuicState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/QuicInput.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/UuidPicker.hpp"
 )
 
 PrismAddStaticTarget(PrismProtocolsCommon
     SOURCES
         Address.cpp
-        BindingLifetime.cpp
+        BindLife.cpp
+        BoundTrans.cpp
         Datagram/Binding.cpp
         Datagram/Deadline.cpp
-        Datagram/Failure.cpp
-        Datagram/Observation.cpp
+        Datagram/DgramFail.cpp
+        Datagram/DgramObs.cpp
         ExactIo.cpp
-        Framing.cpp
-        ProtocolActivity.cpp
-        ProviderMuxRootState.cpp
+        ProtoAct.cpp
+        ProvRoot.cpp
         Provider/Drain/Attempt.cpp
-        ProviderSessionResources.cpp
-        QuicBindingState.cpp
-        QuicPreparation.cpp
-        Read.cpp
-        ScopedMaterial.cpp
-        UuidCredentialSelection.cpp
+        SessRes.cpp
+        QuicState.cpp
+        QuicInput.cpp
+        CredPin.cpp
+        UuidPicker.cpp
     HEADERS
         ${PrismProtocolsCommonHeaders}
 )

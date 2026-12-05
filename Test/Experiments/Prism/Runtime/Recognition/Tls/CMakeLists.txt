@@ -1,10 +1,10 @@
 # TLS 识别实验测试。
-AddExperimentTest(RouteTableTest.cpp TlsRouteTableTest)
+AddExperimentTest(RouteTest.cpp TlsRouteTableTest)
 target_include_directories(ExperimentTlsRouteTableTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(ExperimentTlsRouteTableTest PRIVATE
     ExperimentalRecognitionSupport PrismFoundation PrismTransport PrismRuntime)
 
-AddExperimentTest(PipelineTest.cpp TlsExperimentPipelineTest)
+AddExperimentTest(PipeTest.cpp TlsExperimentPipelineTest)
 target_include_directories(ExperimentTlsExperimentPipelineTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(ExperimentTlsExperimentPipelineTest PRIVATE
     ExperimentalRecognitionSupport PrismFoundation PrismTransport PrismRuntime)

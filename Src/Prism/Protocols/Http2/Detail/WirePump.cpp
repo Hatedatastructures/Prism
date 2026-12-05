@@ -1,6 +1,6 @@
 /**
  * @file WirePump.cpp
- * @brief HTTP/2 承载 整块 wire 写泵实现。
+ * @brief HTTP/2 数据和控制帧写泵实现。
  */
 #include <Prism/Protocols/Http2/Detail/WirePump.hpp>
 
@@ -12,13 +12,14 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <system_error>
 #include <utility>
 
 namespace Prism::Http2::Detail
 {
     WirePump::WirePump(
-        std::shared_ptr<Prism::Transport::IByteStream> Endpoint,
+        std::shared_ptr<Prism::Transport::ByteStream> Endpoint,
         SharedH2Session Session,
         FailureCallback OnFailure)
         : Endpoint_(std::move(Endpoint)), Session_(std::move(Session)), OnFailure_(std::move(OnFailure))
@@ -27,12 +28,14 @@ namespace Prism::Http2::Detail
         Inflight_.reserve(FlushThreshold);
     }
 
-    auto WirePump::CloseFailure() const noexcept -> Prism::Fault::Failure
+    auto WirePump::CloseFailure() const noexcept
+        -> Prism::Fault::Failure
     {
         return FirstFailure_;
     }
 
-    auto WirePump::RecordFailure(Prism::Fault::Failure Failure) noexcept -> void
+    auto WirePump::RecordFailure(Prism::Fault::Failure Failure) noexcept
+        -> void
     {
         if (!Failure.Failed())
         {
@@ -42,6 +45,11 @@ namespace Prism::Http2::Detail
         {
             FirstFailure_ = Failure;
         }
+        Closed_ = true;
+        if (Wake_)
+        {
+            (void)Wake_->try_send(boost::system::error_code{});
+        }
         if (FailureNotified_ || !OnFailure_)
         {
             return;
@@ -50,19 +58,64 @@ namespace Prism::Http2::Detail
         auto Callback = std::move(OnFailure_);
         try
         {
-            Callback(Failure);
+            Callback(FirstFailure_);
         }
         catch (...)
         {
         }
     }
 
-    auto WirePump::Plane() noexcept -> Prism::Transport::IByteStream *
+    auto WirePump::WithinBudget(std::size_t Additional, const std::size_t Limit) const noexcept
+        -> bool
+    {
+        const auto QueuedBytes = EventBytes_;
+        const auto BatchBytes = Batch_.size();
+        const auto ControlBytes = ControlBatch_.size();
+        const auto InflightBytes = Inflight_.size();
+        std::size_t PendingBytes = 0U;
+        if (Session_)
+        {
+            PendingBytes = Session_->PendingOutputBytes();
+        }
+        const std::size_t Values[]{QueuedBytes, BatchBytes, ControlBytes, InflightBytes, PendingBytes, 24U};
+        for (const auto Value : Values)
+        {
+            if (Value > Limit || Additional > Limit - Value)
+                return false;
+            Additional += Value;
+        }
+        return true;
+    }
+
+    auto WirePump::RejectOverBudget() noexcept
+        -> Prism::Fault::Failure
+    {
+        RecordFailure({Prism::Fault::Code::ResourceUnavailable});
+        return FirstFailure_;
+    }
+
+    auto WirePump::FailOutstanding(Prism::Fault::Failure Failure) noexcept
+        -> void
+    {
+        if (FirstFailure_.Failed())
+            Failure = FirstFailure_;
+        CompleteEvent(Current_, Failure);
+        while (!Events_.empty())
+        {
+            auto Item = std::move(Events_.front());
+            Events_.pop_front();
+            CompleteEvent(Item, Failure);
+        }
+    }
+
+    auto WirePump::Plane() noexcept
+        -> Prism::Transport::ByteStream *
     {
         return Endpoint_.get();
     }
 
-    auto WirePump::Close() noexcept -> void
+    auto WirePump::Close() noexcept
+        -> void
     {
         Closed_ = true;
         if (Wake_)
@@ -71,12 +124,47 @@ namespace Prism::Http2::Detail
         }
     }
 
-    auto WirePump::IsRetired() const noexcept -> bool
+    auto WirePump::NotifyInputClosed(Prism::Fault::Failure Failure) noexcept
+        -> void
+    {
+        if (InputClosed_) return;
+        InputClosed_ = true;
+        if (Failure.Failed())
+        {
+            InputFailure_ = Failure;
+        }
+        else
+        {
+            InputFailure_ = {Prism::Fault::Code::Eof};
+        }
+        if (Wake_)
+            (void)Wake_->try_send(boost::system::error_code{});
+    }
+
+    auto WirePump::CancelPending() noexcept
+        -> bool
+    {
+        // 在途冲刷批次同样构成未完成写：仅控制帧或已移交批次正在被物理写出时，
+        // 不请求下层取消会让挂起写永远无法完成，写泵随之无法退休。
+        const bool Idle = !Current_ && Events_.empty() && Batch_.empty() &&
+            ControlBatch_.empty() && Inflight_.empty();
+        if (Closed_ || FirstFailure_.Failed() || Idle)
+            return false;
+        FirstFailure_ = {Prism::Fault::Code::Canceled};
+        Closed_ = true;
+        if (Wake_)
+            (void)Wake_->try_send(boost::system::error_code{});
+        return true;
+    }
+
+    auto WirePump::IsRetired() const noexcept
+        -> bool
     {
         return Retired_.load(std::memory_order_acquire);
     }
 
-    auto WirePump::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto WirePump::Drain()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         // 退休屏障不能被调用方取消提前解除；写协程仍持有 carrier 与批次。
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -92,11 +180,11 @@ namespace Prism::Http2::Detail
                     co_await Net::this_coro::executor, 4);
             }
             boost::system::error_code Error;
-            co_await Idle_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
-            if (Error)
+            const auto Idle = Idle_;
+            co_await Idle->async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error && !IsRetired())
             {
                 RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
-                Idle_.reset();
             }
         }
         if (FirstFailure_.Failed())
@@ -106,7 +194,8 @@ namespace Prism::Http2::Detail
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto WirePump::PostEvent(std::shared_ptr<Event> Value) -> WriteResult
+    auto WirePump::PostEvent(std::shared_ptr<Event> Value)
+        -> WriteResult
     {
         if (FirstFailure_.Failed())
         {
@@ -125,63 +214,71 @@ namespace Prism::Http2::Detail
             }
             return std::unexpected(Failure);
         }
+        auto PendingCount = Events_.size();
+        if (Current_)
+        {
+            ++PendingCount;
+        }
+        if (PendingCount >= EventLimit ||
+            !WithinBudget(Value->Reservation, WireBudget - ControlReserve - FrameReserve))
+        {
+            return std::unexpected(RejectOverBudget());
+        }
         try
         {
-            Events_.push_back(std::move(Value));
+            Events_.push_back(Value);
+            EventBytes_ += Value->Reservation;
         }
         catch (...)
         {
             const auto Failure =
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
+            RecordFailure(Failure);
             return std::unexpected(Failure);
         }
         StartWriter();
-        (void)Wake_->try_send(boost::system::error_code{});
+        if (FirstFailure_.Failed())
+            return std::unexpected(FirstFailure_);
+        if (Wake_)
+            (void)Wake_->try_send(boost::system::error_code{});
         return WriteResult{};
     }
 
-    void WirePump::StartWriter()
+    auto WirePump::StartWriter() noexcept
+        -> void
     {
-        if (!Wake_)
-        {
-            Wake_ = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(
-                Session_->Executor(), 1);
-        }
-        if (WriterStarted_)
+        if (WriterStarted_ || Retired_.load(std::memory_order_acquire))
         {
             return;
         }
-        auto Self = shared_from_this();
         try
         {
+            if (!Wake_)
+                Wake_ = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(
+                    Session_->Executor(), 1);
+            auto Self = shared_from_this();
+            WriterStarted_ = true;
             Net::co_spawn(Session_->Executor(),
                 [Self]() -> Net::awaitable<void> { co_await Self->RunWriter(); },
-                [Self](std::exception_ptr Exception)
-                {
-                    if (Exception)
-                    {
-                        Self->RecordFailure(
-                            Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception)));
-                    }
-                    Self->Retired_.store(true, std::memory_order_release);
-                    if (Self->Idle_)
-                    {
-                        (void)Self->Idle_->try_send(boost::system::error_code{});
-                    }
-                });
+                [Self](std::exception_ptr Error) noexcept { Self->RetireWriter(std::move(Error)); });
         }
         catch (...)
         {
-            // 协程启动失败时泵永远不会退休：直接发布退休并以失败终止等待方。
-            RecordFailure(Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
-            Retired_.store(true, std::memory_order_release);
-            if (Idle_)
-            {
-                (void)Idle_->try_send(boost::system::error_code{});
-            }
-            return;
+            WriterStarted_ = false;
+            RetireWriter(std::current_exception());
         }
-        WriterStarted_ = true;
+    }
+
+    auto WirePump::RetireWriter(std::exception_ptr Error) noexcept
+        -> void
+    {
+        if (Error)
+            RecordFailure(Prism::Contract::InboundAdm::ExceptionFailure(std::move(Error)));
+        if (FirstFailure_.Failed())
+            FailOutstanding(FirstFailure_);
+        Retired_.store(true, std::memory_order_release);
+        if (Idle_)
+            Idle_->close();
     }
 
     auto WirePump::WriteData(std::int32_t StreamId, std::span<const std::byte> Data)
@@ -191,9 +288,12 @@ namespace Prism::Http2::Detail
         {
             co_return Prism::IoResult{};
         }
+        if (!WithinBudget(Data.size(), WireBudget - ControlReserve - FrameReserve))
+            co_return Prism::IoResult{0, RejectOverBudget()};
         auto Item = std::make_shared<Event>();
         Item->Kind = EventKind::Data;
         Item->StreamId = StreamId;
+        Item->Reservation = Data.size();
         try
         {
             Item->Payload.assign(Data.begin(), Data.end());
@@ -202,7 +302,7 @@ namespace Prism::Http2::Detail
         catch (...)
         {
             co_return Prism::IoResult{0,
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception())};
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception())};
         }
         const auto Posted = PostEvent(Item);
         if (!Posted)
@@ -225,81 +325,114 @@ namespace Prism::Http2::Detail
     }
 
     auto WirePump::WriteDataParts(std::int32_t StreamId, std::span<const std::byte> Prefix,
-        std::span<const std::byte> Data) -> Net::awaitable<Prism::IoResult>
+        std::span<const std::byte> Data)
+        -> Net::awaitable<Prism::IoResult>
     {
+        // 正文由调用方持有到真实回执，不能因调用者取消提前解除借用。
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         if (Prefix.empty() && Data.empty())
         {
             co_return Prism::IoResult{};
         }
-        auto Item = std::make_shared<Event>();
-        Item->Kind = EventKind::Data;
-        Item->StreamId = StreamId;
+        if (Data.size() > (std::numeric_limits<std::size_t>::max)() - Prefix.size())
+            co_return Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}};
+        if (!WithinBudget(Prefix.size(), WireBudget - ControlReserve - FrameReserve))
+            co_return Prism::IoResult{0, RejectOverBudget()};
+        std::shared_ptr<Event> Item;
         try
         {
-            Item->Payload.reserve(Prefix.size() + Data.size());
-            Item->Payload.insert(Item->Payload.end(), Prefix.begin(), Prefix.end());
-            Item->Payload.insert(Item->Payload.end(), Data.begin(), Data.end());
+            Item = std::make_shared<Event>();
+            Item->Kind = EventKind::Data;
+            Item->StreamId = StreamId;
+            Item->Reservation = Prefix.size();
+            Item->Payload.assign(Prefix.begin(), Prefix.end());
+            Item->Borrowed = Data;
             Item->Done = std::make_shared<CompletionChannel>(co_await Net::this_coro::executor, 1);
         }
         catch (...)
         {
             co_return Prism::IoResult{0,
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception())};
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception())};
         }
-        const auto Posted = PostEvent(Item);
-        if (!Posted)
+        WriteResult Posted;
+        try
         {
-            co_return Prism::IoResult{0, Posted.error()};
+            Posted = PostEvent(Item);
         }
-        boost::system::error_code Error;
-        const auto Failure = co_await Item->Done->async_receive(
-            Net::redirect_error(Net::use_awaitable, Error));
-        if (Error)
+        catch (...)
         {
-            co_return Prism::IoResult{0,
-                Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
-        }
-        if (Failure.Failed())
-        {
+            Item->Borrowed = {};
+            const auto Failure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
+            RecordFailure(Failure);
             co_return Prism::IoResult{Item->Offset, Failure};
         }
-        co_return Prism::IoResult{Prefix.size() + Data.size(), {}};
-    }
-
-    auto WirePump::WriteControlOrdered(std::span<const std::byte> Bytes) -> Net::awaitable<WriteResult>
-    {
-        auto Item = std::make_shared<Event>();
-        Item->Kind = EventKind::Control;
+        if (!Posted)
+        {
+            Item->Borrowed = {};
+            co_return Prism::IoResult{Item->Offset, Posted.error()};
+        }
         try
         {
-            Item->Payload.assign(Bytes.begin(), Bytes.end());
-            Item->Done = std::make_shared<CompletionChannel>(co_await Net::this_coro::executor, 1);
+            boost::system::error_code Error;
+            const auto Failure = co_await Item->Done->async_receive(
+                Net::redirect_error(Net::use_awaitable, Error));
+            if (!Error)
+            {
+                if (Failure.Failed()) co_return Prism::IoResult{Item->Offset, Failure};
+                co_return Prism::IoResult{Prefix.size() + Data.size(), {}};
+            }
+            Item->Borrowed = {};
+            const auto WaitFailure = Prism::Fault::FromNative(static_cast<std::error_code>(Error));
+            RecordFailure(WaitFailure);
+            co_return Prism::IoResult{Item->Offset, WaitFailure};
         }
         catch (...)
         {
-            co_return std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+            Item->Borrowed = {};
+            const auto Failure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
+            RecordFailure(Failure);
+            co_return Prism::IoResult{Item->Offset, Failure};
         }
+    }
+
+    auto WirePump::FinishHeaders(std::int32_t StreamId, HeaderList Headers)
+        -> Net::awaitable<WriteResult>
+    {
+        if (Headers.size() > WireBudget / sizeof(Header))
+            co_return std::unexpected(RejectOverBudget());
+        std::size_t Bytes = Headers.size() * sizeof(Header);
+        for (const auto &Header : Headers)
+        {
+            if (Header.Name.size() > WireBudget - Bytes)
+                co_return std::unexpected(RejectOverBudget());
+            Bytes += Header.Name.size();
+            if (Header.Value.size() > WireBudget - Bytes)
+                co_return std::unexpected(RejectOverBudget());
+            Bytes += Header.Value.size();
+        }
+        if (!WithinBudget(Bytes, WireBudget - ControlReserve - FrameReserve))
+            co_return std::unexpected(RejectOverBudget());
+        auto Item = std::make_shared<Event>();
+        Item->Kind = EventKind::Headers;
+        Item->StreamId = StreamId;
+        Item->Reservation = Bytes;
+        Item->Headers = std::move(Headers);
+        Item->Done = std::make_shared<CompletionChannel>(co_await Net::this_coro::executor, 1);
         const auto Posted = PostEvent(Item);
         if (!Posted)
-        {
             co_return Posted;
-        }
         boost::system::error_code Error;
         const auto Failure = co_await Item->Done->async_receive(
             Net::redirect_error(Net::use_awaitable, Error));
         if (Error)
-        {
             co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
-        }
         if (Failure.Failed())
-        {
             co_return std::unexpected(Failure);
-        }
         co_return WriteResult{};
     }
 
-    auto WirePump::Finish(std::int32_t StreamId) -> Net::awaitable<WriteResult>
+    auto WirePump::Finish(std::int32_t StreamId)
+        -> Net::awaitable<WriteResult>
     {
         auto Item = std::make_shared<Event>();
         Item->Kind = EventKind::EndStream;
@@ -311,7 +444,7 @@ namespace Prism::Http2::Detail
         catch (...)
         {
             co_return std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         const auto Posted = PostEvent(Item);
         if (!Posted)
@@ -332,7 +465,8 @@ namespace Prism::Http2::Detail
         co_return WriteResult{};
     }
 
-    auto WirePump::ShutdownWrite() -> Net::awaitable<WriteResult>
+    auto WirePump::ShutdownWrite()
+        -> Net::awaitable<WriteResult>
     {
         auto Item = std::make_shared<Event>();
         Item->Kind = EventKind::Shutdown;
@@ -343,7 +477,7 @@ namespace Prism::Http2::Detail
         catch (...)
         {
             co_return std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         const auto Posted = PostEvent(Item);
         if (!Posted)
@@ -364,17 +498,26 @@ namespace Prism::Http2::Detail
         co_return WriteResult{};
     }
 
-    auto WirePump::FlushControl() -> Net::awaitable<WriteResult>
+    auto WirePump::FlushControl()
+        -> Net::awaitable<WriteResult>
+    {
+        co_return PostControl();
+    }
+
+    auto WirePump::PostControl()
+        -> WriteResult
     {
         if (Closed_)
         {
-            co_return std::unexpected(FirstFailure_.Failed()
-                    ? FirstFailure_
-                    : Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
+            if (FirstFailure_.Failed())
+            {
+                return std::unexpected(FirstFailure_);
+            }
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted});
         }
         if (FirstFailure_.Failed())
         {
-            co_return std::unexpected(FirstFailure_);
+            return std::unexpected(FirstFailure_);
         }
         try
         {
@@ -384,14 +527,16 @@ namespace Prism::Http2::Detail
             // 物理写由泵内唯一写协程按严格优先序冲刷。
             if (Session_)
             {
-                std::vector<std::byte> Pending;
-                if (Session_->Collect(Pending) && !Pending.empty())
+                if (!WithinBudget(0, WireBudget))
+                    return std::unexpected(RejectOverBudget());
+                if (Session_->Collect(ControlBatch_))
                 {
-                    ControlBatch_.insert(ControlBatch_.end(), Pending.begin(), Pending.end());
                     StartWriter();
+                    if (FirstFailure_.Failed())
+                        return std::unexpected(FirstFailure_);
                     if (Wake_)
                     {
-                        const auto Sent = Wake_->try_send(boost::system::error_code{});
+                        (void)Wake_->try_send(boost::system::error_code{});
                     }
                 }
             }
@@ -399,16 +544,22 @@ namespace Prism::Http2::Detail
         catch (...)
         {
             const auto Failure =
-                Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
             RecordFailure(Failure);
-            co_return std::unexpected(Failure);
+            return std::unexpected(Failure);
         }
-        co_return WriteResult{};
+        return WriteResult{};
     }
 
     auto WirePump::CompleteEvent(std::shared_ptr<Event> &Current,
-        Prism::Fault::Failure Failure) noexcept -> void
+        Prism::Fault::Failure Failure) noexcept
+        -> void
     {
+        if (Current)
+        {
+            EventBytes_ -= Current->Reservation;
+            Current->Borrowed = {};
+        }
         if (Current && Current->Done)
         {
             (void)Current->Done->try_send(boost::system::error_code{}, Failure);
@@ -416,42 +567,39 @@ namespace Prism::Http2::Detail
         Current.reset();
     }
 
-    auto WirePump::WriteWire(std::span<const std::byte> Chunk) -> Net::awaitable<Prism::IoResult>
+    auto WirePump::WriteWire(std::span<const std::byte> Chunk)
+        -> Net::awaitable<Prism::IoResult>
     {
         if (!Endpoint_) co_return Prism::IoResult{0, {Prism::Fault::Code::IoError}};
         co_return co_await Endpoint_->WriteSome(Chunk);
     }
 
-    auto WirePump::DrainControl() noexcept -> bool
-    {
-        // DATA 帧只经 AppendData 直装批次，TxBuffer 中只剩控制帧；全部移入独立控制批次。
-        if (!Session_)
-        {
-            return false;
-        }
-        return Session_->Collect(ControlBatch_);
-    }
-
-    auto WirePump::FlushControlBatch() -> Net::awaitable<WriteResult>
+    auto WirePump::FlushControlBatch()
+        -> Net::awaitable<WriteResult>
     {
         if (ControlBatch_.empty())
         {
             co_return WriteResult{};
         }
-        std::vector<std::byte> Pending;
-        Pending.swap(ControlBatch_);
+        Inflight_.clear();
+        Inflight_.swap(ControlBatch_);
         std::size_t Offset = 0;
-        while (Offset < Pending.size())
+        while (Offset < Inflight_.size())
         {
+            // 每次底层回执后检查停止状态：取消与成功短写交错时不得再次提交。
+            if (FirstFailure_.Failed())
+            {
+                co_return std::unexpected(FirstFailure_);
+            }
             const auto Chunk =
-                std::span<const std::byte>(Pending.data() + Offset, Pending.size() - Offset);
+                std::span<const std::byte>(Inflight_.data() + Offset, Inflight_.size() - Offset);
             const auto Written = co_await WriteWire(Chunk);
             if (Written.Failure.Failed())
             {
                 RecordFailure(Written.Failure);
                 co_return std::unexpected(Written.Failure);
             }
-            if (Written.Bytes == 0)
+            if (Written.Bytes == 0 || Written.Bytes > Chunk.size())
             {
                 const auto Failure = Prism::Fault::Failure{Prism::Fault::Code::IoError};
                 RecordFailure(Failure);
@@ -459,10 +607,12 @@ namespace Prism::Http2::Detail
             }
             Offset += Written.Bytes;
         }
+        Inflight_.clear();
         co_return WriteResult{};
     }
 
-    auto WirePump::FlushBatch() -> Net::awaitable<WriteResult>
+    auto WirePump::FlushBatch()
+        -> Net::awaitable<WriteResult>
     {
         // 控制帧严格优先于流控 DATA：信用更新必须先于任何窗口等待上 wire。
         const auto ControlFlushed = co_await FlushControlBatch();
@@ -480,6 +630,11 @@ namespace Prism::Http2::Detail
         Batch_.reserve(FlushThreshold);
         while (Offset < Inflight_.size())
         {
+            // 每次底层回执后检查停止状态：取消与成功短写交错时不得再次提交。
+            if (FirstFailure_.Failed())
+            {
+                co_return std::unexpected(FirstFailure_);
+            }
             const auto Chunk =
                 std::span<const std::byte>(Inflight_.data() + Offset, Inflight_.size() - Offset);
             const auto Written = co_await WriteWire(Chunk);
@@ -488,7 +643,7 @@ namespace Prism::Http2::Detail
                 RecordFailure(Written.Failure);
                 co_return std::unexpected(Written.Failure);
             }
-            if (Written.Bytes == 0)
+            if (Written.Bytes == 0 || Written.Bytes > Chunk.size())
             {
                 const auto Failure = Prism::Fault::Failure{Prism::Fault::Code::IoError};
                 RecordFailure(Failure);
@@ -496,12 +651,13 @@ namespace Prism::Http2::Detail
             }
             Offset += Written.Bytes;
         }
+        Inflight_.clear();
         co_return WriteResult{};
     }
 
-    auto WirePump::AssembleDataFrame(Event &Current) -> Net::awaitable<bool>
+    auto WirePump::AssembleDataFrame(Event &Current)
+        -> Net::awaitable<bool>
     {
-        const auto FrameLimit = static_cast<std::size_t>(Session_->PeerMaxFrameSize());
         auto Writable = Session_->WritableBytes(Current.StreamId);
         if (Writable == 0)
         {
@@ -510,11 +666,23 @@ namespace Prism::Http2::Detail
             {
                 co_return false;
             }
+            if (FirstFailure_.Failed() || Closed_)
+                co_return false;
+            Writable = Session_->WritableBytes(Current.StreamId);
+            if (Writable == 0 && InputClosed_)
+            {
+                RecordFailure(InputFailure_);
+                co_return false;
+            }
+            if (Writable != 0)
+                co_return true;
             using Net::experimental::awaitable_operators::operator||;
             boost::system::error_code WakeError;
             auto Ready = Session_->AwaitWritable(Current.StreamId, 1U);
             auto Wake = Wake_->async_receive(Net::redirect_error(Net::use_awaitable, WakeError));
             const auto Result = co_await (std::move(Ready) || std::move(Wake));
+            if (FirstFailure_.Failed() || Closed_)
+                co_return false;
             if (Result.index() == 1)
             {
                 if (WakeError)
@@ -535,15 +703,61 @@ namespace Prism::Http2::Detail
                 co_return true;
             }
         }
-        const auto Count =
-            (std::min)((std::min)(Writable, FrameLimit), Current.Payload.size() - Current.Offset);
-        const auto Status = Session_->AppendData(Current.StreamId,
-            std::span<const std::byte>(Current.Payload).subspan(Current.Offset, Count), false, Batch_);
+        const auto FrameLimit = (std::min)(static_cast<std::size_t>(Session_->PeerMaxFrameSize()),
+            FrameReserve - 9U);
+        const auto PrefixRemaining = Current.Offset < Current.Payload.size();
+        std::size_t Remaining;
+        if (PrefixRemaining)
+        {
+            Remaining = Current.Payload.size() - Current.Offset;
+        }
+        else
+        {
+            Remaining = Current.Borrowed.size() - (Current.Offset - Current.Payload.size());
+        }
+        auto Count = (std::min)((std::min)(Writable, FrameLimit), Remaining);
+        if (!WithinBudget(Count + 9U, WireBudget))
+        {
+            const auto Flushed = co_await FlushBatch();
+            if (!Flushed)
+                co_return false;
+            if (FirstFailure_.Failed() || Closed_)
+                co_return false;
+            Writable = Session_->WritableBytes(Current.StreamId);
+            if (Writable == 0)
+                co_return true;
+            const auto CurrentFrameLimit = (std::min)(
+                static_cast<std::size_t>(Session_->PeerMaxFrameSize()), FrameReserve - 9U);
+            Count = (std::min)((std::min)(Writable, CurrentFrameLimit), Remaining);
+            if (!WithinBudget(Count + 9U, WireBudget))
+            {
+                (void)RejectOverBudget();
+                co_return false;
+            }
+        }
+        std::span<const std::byte> Fragment;
+        if (PrefixRemaining)
+        {
+            Fragment = std::span<const std::byte>(Current.Payload).subspan(Current.Offset, Count);
+        }
+        else
+        {
+            Fragment = Current.Borrowed.subspan(Current.Offset - Current.Payload.size(), Count);
+        }
+        const auto Status = Session_->AppendData({Current.StreamId, Fragment, false}, Batch_);
+        if (Status == SubmitDataStatus::Blocked)
+        {
+            // 即使控制状态暂时与快照不一致，也要让读驱动有机会处理信用更新。
+            co_await Net::post(Session_->Executor(), Net::use_awaitable);
+            co_return true;
+        }
         if (Status != SubmitDataStatus::Accepted)
         {
-            const auto Code = Status == SubmitDataStatus::Closed
-                ? Prism::Fault::Code::ConnectionAborted
-                : Prism::Fault::Code::InvalidArgument;
+            auto Code = Prism::Fault::Code::InvalidArgument;
+            if (Status == SubmitDataStatus::Closed)
+            {
+                Code = Prism::Fault::Code::ConnectionAborted;
+            }
             RecordFailure({Code});
             co_return false;
         }
@@ -562,184 +776,142 @@ namespace Prism::Http2::Detail
         co_return true;
     }
 
-    auto WirePump::RunWriter() -> Net::awaitable<void>
+    auto WirePump::RunDataEvent()
+        -> Net::awaitable<WriteResult>
+    {
+        while (Current_->Offset < Current_->Payload.size() + Current_->Borrowed.size())
+        {
+            if (FirstFailure_.Failed() || Closed_)
+            {
+                auto Failure = Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted};
+                if (FirstFailure_.Failed())
+                {
+                    Failure = FirstFailure_;
+                }
+                co_return std::unexpected(Failure);
+            }
+            if (!co_await AssembleDataFrame(*Current_))
+            {
+                auto Failure = Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted};
+                if (FirstFailure_.Failed())
+                {
+                    Failure = FirstFailure_;
+                }
+                co_return std::unexpected(Failure);
+            }
+        }
+        if (FirstFailure_.Failed() || Closed_)
+        {
+            auto Failure = Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted};
+            if (FirstFailure_.Failed())
+            {
+                Failure = FirstFailure_;
+            }
+            co_return std::unexpected(Failure);
+        }
+        // 普通 DATA 的回执表示所有权已移交，不等待下层物理写。
+        CompleteEvent(Current_, {});
+        if (Batch_.size() >= FlushThreshold || Events_.empty())
+            co_return co_await FlushBatch();
+        co_return WriteResult{};
+    }
+
+    auto WirePump::RunHeadersEvent()
+        -> Net::awaitable<WriteResult>
+    {
+        // 先收集既有控制帧，随后提交 trailers，避免提前封止仍在排队的 DATA。
+        const auto Control = PostControl();
+        if (!Control)
+            co_return Control;
+        const auto Submitted = Session_->SubmitHeaders(Current_->StreamId, Current_->Headers, true);
+        if (!Submitted)
+            co_return Submitted;
+        if (!WithinBudget(0, WireBudget))
+            co_return std::unexpected(RejectOverBudget());
+        (void)Session_->Collect(Batch_);
+        co_return co_await FlushBatch();
+    }
+
+    auto WirePump::RunEvent()
+        -> Net::awaitable<WriteResult>
+    {
+        switch (Current_->Kind)
+        {
+        case EventKind::Data:
+            co_return co_await RunDataEvent();
+        case EventKind::Headers:
+            co_return co_await RunHeadersEvent();
+        case EventKind::EndStream:
+        {
+            if (!WithinBudget(9U, WireBudget))
+                co_return std::unexpected(RejectOverBudget());
+            const auto Status = Session_->AppendData({Current_->StreamId, {}, true}, Batch_);
+            if (Status != SubmitDataStatus::Accepted)
+            {
+                auto Code = Prism::Fault::Code::InvalidArgument;
+                if (Status == SubmitDataStatus::Closed)
+                {
+                    Code = Prism::Fault::Code::ConnectionAborted;
+                }
+                co_return std::unexpected(Prism::Fault::Failure{Code});
+            }
+            co_return co_await FlushBatch();
+        }
+        case EventKind::Shutdown:
+        {
+            const auto Flushed = co_await FlushBatch();
+            if (!Flushed)
+                co_return Flushed;
+            if (!Endpoint_)
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            co_return co_await Endpoint_->ShutdownWrite();
+        }
+        }
+        co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+    }
+
+    auto WirePump::RunWriter()
+        -> Net::awaitable<void>
     {
         while (true)
         {
             if (FirstFailure_.Failed())
             {
-                while (!Events_.empty())
-                {
-                    auto Front = std::move(Events_.front());
-                    Events_.pop_front();
-                    if (Front->Done)
-                    {
-                        (void)Front->Done->try_send(boost::system::error_code{}, FirstFailure_);
-                    }
-                }
+                FailOutstanding(FirstFailure_);
                 co_return;
             }
-            if (Events_.empty())
+            if (!Events_.empty())
             {
-                if (Closed_)
+                Current_ = std::move(Events_.front());
+                Events_.pop_front();
+                const auto Result = co_await RunEvent();
+                Prism::Fault::Failure Failure;
+                if (FirstFailure_.Failed())
                 {
-                    const auto Flushed = co_await FlushBatch();
-                    if (!Flushed)
-                    {
-                        RecordFailure(Flushed.error());
-                    }
-                    co_return;
+                    Failure = FirstFailure_;
                 }
-                if (!Batch_.empty())
+                else if (!Result)
                 {
-                    const auto Flushed = co_await FlushBatch();
-                    if (!Flushed)
-                    {
-                        RecordFailure(Flushed.error());
-                        continue;
-                    }
+                    Failure = Result.error();
                 }
-                else if (!ControlBatch_.empty())
-                {
-                    const auto ControlFlushed = co_await FlushControlBatch();
-                    if (!ControlFlushed)
-                    {
-                        RecordFailure(ControlFlushed.error());
-                        continue;
-                    }
-                }
-                boost::system::error_code Error;
-                co_await Wake_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
+                CompleteEvent(Current_, Failure);
+                if (Failure.Failed())
+                    RecordFailure(Failure);
                 continue;
             }
-            auto Current = std::move(Events_.front());
-            Events_.pop_front();
-            switch (Current->Kind)
+            if (!Batch_.empty() || !ControlBatch_.empty())
             {
-            case EventKind::Data:
-            {
-                bool Failed = false;
-                while (Current->Offset < Current->Payload.size())
-                {
-                    if (FirstFailure_.Failed() || Closed_)
-                    {
-                        const auto Failure = FirstFailure_.Failed()
-                            ? FirstFailure_
-                            : Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted};
-                        if (Current->Done)
-                        {
-                            (void)Current->Done->try_send(boost::system::error_code{}, Failure);
-                        }
-                        Failed = true;
-                        break;
-                    }
-                    const auto Progress = co_await AssembleDataFrame(*Current);
-                    if (!Progress)
-                    {
-                        if (Current->Done)
-                        {
-                            const auto Failure = FirstFailure_.Failed()
-                                ? FirstFailure_
-                                : Prism::Fault::Failure{Prism::Fault::Code::ConnectionAborted};
-                            (void)Current->Done->try_send(boost::system::error_code{}, Failure);
-                        }
-                        Failed = true;
-                        break;
-                    }
-                }
-                if (Failed)
-                {
-                    break;
-                }
-                // DATA 已全部移入泵的批次；调用方可归还输入，物理冲刷由泵负责。
-                if (Current->Done)
-                {
-                    (void)Current->Done->try_send(boost::system::error_code{}, Prism::Fault::Failure{});
-                }
-                if (Batch_.size() >= FlushThreshold || Events_.empty())
-                {
-                    const auto Flushed = co_await FlushBatch();
-                    if (!Flushed)
-                    {
-                        RecordFailure(Flushed.error());
-                        break;
-                    }
-                }
-                break;
-            }
-            case EventKind::Control:
-            {
-                // 保序控制帧（gRPC trailers 等）：预编码字节直接进批次尾部，
-                // 不经过 TxBuffer，次序天然排在已装配 DATA 之后。
-                Batch_.insert(Batch_.end(), Current->Payload.begin(), Current->Payload.end());
                 const auto Flushed = co_await FlushBatch();
-                if (Current->Done)
-                {
-                    (void)Current->Done->try_send(boost::system::error_code{},
-                        Flushed ? Prism::Fault::Failure{} : Flushed.error());
-                }
                 if (!Flushed)
-                {
                     RecordFailure(Flushed.error());
-                }
-                break;
+                continue;
             }
-            case EventKind::EndStream:
-            {
-                        const auto Status =
-                    Session_->AppendData(Current->StreamId, {}, true, Batch_);
-                if (Status != SubmitDataStatus::Accepted)
-                {
-                    const auto Code = Status == SubmitDataStatus::Closed
-                        ? Prism::Fault::Code::ConnectionAborted
-                        : Prism::Fault::Code::InvalidArgument;
-                    if (Current->Done)
-                    {
-                        (void)Current->Done->try_send(boost::system::error_code{},
-                            Prism::Fault::Failure{Code});
-                    }
-                    RecordFailure({Code});
-                    break;
-                }
-                const auto Flushed = co_await FlushBatch();
-                if (Current->Done)
-                {
-                    (void)Current->Done->try_send(boost::system::error_code{},
-                        Flushed ? Prism::Fault::Failure{} : Flushed.error());
-                }
-                if (!Flushed)
-                {
-                    RecordFailure(Flushed.error());
-                }
-                break;
-            }
-            case EventKind::Shutdown:
-            {
-                const auto Flushed = co_await FlushBatch();
-                Prism::Fault::Failure Failure = Flushed ? Prism::Fault::Failure{} : Flushed.error();
-                if (Failure.Succeeded())
-                {
-                    if (Endpoint_)
-                    {
-                        const auto Shutdown = co_await Endpoint_->ShutdownWrite();
-                        if (!Shutdown)
-                        {
-                            Failure = Shutdown.error();
-                        }
-                    }
-                    else Failure = {Prism::Fault::Code::IoError};
-                }
-                if (Current->Done)
-                {
-                    (void)Current->Done->try_send(boost::system::error_code{}, Failure);
-                }
-                if (Failure.Failed())
-                {
-                    RecordFailure(Failure);
-                }
-                break;
-            }
-            }
+            if (Closed_)
+                co_return;
+            boost::system::error_code Error;
+            co_await Wake_->async_receive(Net::redirect_error(Net::use_awaitable, Error));
+            if (Error)
+                RecordFailure(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
         }
     }
 

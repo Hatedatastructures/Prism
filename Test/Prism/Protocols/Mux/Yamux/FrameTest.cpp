@@ -18,16 +18,16 @@ namespace
 
     TEST(YamuxFrame, BuildDataRoundtrip)
     {
-        const std::string payload = "yamux Data";
-        const auto wire =
+        const std::string Payload = "yamux Data";
+        const auto Wire =
             Yamux::Detail::BuildData(Yamux::Flags::Ack, 7,
-                              std::span<const std::uint8_t>(
-                                  reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()));
-        Yamux::FrameHeader out{};
-        EXPECT_EQ(Yamux::Detail::ParseHeader(std::span<const std::uint8_t>(wire), out), Error::None);
-        EXPECT_EQ(out.Type, Yamux::MessageType::Data);
-        EXPECT_TRUE(Yamux::HasFlag(out.flag, Yamux::Flags::Ack));
-        EXPECT_EQ(out.StreamId, 7u);
+                std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size()));
+        Yamux::FrameHeader Header{};
+        EXPECT_EQ(Yamux::Detail::ParseHeader(std::span<const std::uint8_t>(Wire), Header), Error::None);
+        EXPECT_EQ(Header.Type, Yamux::MessageType::Data);
+        EXPECT_TRUE(Yamux::HasFlag(Header.flag, Yamux::Flags::Ack));
+        EXPECT_EQ(Header.StreamId, 7u);
     }
 
 } // namespace

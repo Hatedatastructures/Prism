@@ -1,20 +1,15 @@
 /**
  * @file Layer4.cpp
- * @brief L4 生产对拍：Prism 客户端 → 生产 Prism 服务端
- * @details 当前 Prism Integration 客户端连接已启动的 Prism 服务端
- *          （build/src/Prism.exe），验证协议互通：
- *          - 协议：socks5 / vless / trojan / vmess
- *          - 模式：echo（正确凭据 + 回环 echo 校验）
- *                 authfail（错误凭据，期望握手失败或无回显；超时不算通过）
- *                 echoserver（仅启动固定端口 echo，供 SS2022 等对拍复用）
- *          - 目标：内嵌 TCP echo 服务器（Prism 反向拨号回本机）
- * @param -Address Prism 监听地址（默认 127.0.0.1:18081）
- * @param -Protocol 协议名（socks5|vless|trojan|vmess，必填；echoserver 模式忽略）
- * @param -Mode 测试模式（echo|authfail|echoserver，默认 echo）
+ * @brief Prism 客户端与已启动服务端的 L4 互操作入口。
+ * @details 支持回显、认证失败及回显服务模式。
+ * @note authfail 模式超时不视为认证拒绝。
+ * @param -addr Prism 监听地址（默认 127.0.0.1:18081）
+ * @param -proto 协议名（socks5|ss2022|vless|trojan|vmess；echoserver 模式忽略）
+ * @param -mode 测试模式（echo|authfail|echoserver，默认 echo）
  * @param -port echoserver 模式监听端口（默认 19090）
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -39,9 +34,9 @@
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
-#include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
 #include <Prism/Protocols/Vless/Vless.hpp>
 #include <Prism/Protocols/Vmess/Vmess.hpp>
@@ -57,10 +52,11 @@ namespace
     namespace Vless = Prism::Vless;
     namespace Vmess = Prism::Vmess;
     using Prism::Error;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
 
     using EchoDone = Net::experimental::channel<void(boost::system::error_code, bool)>;
 
+    /** @brief 持有回显监听器、完成信号和失败状态。 */
     struct EchoOwner final
     {
         std::shared_ptr<Tcp::acceptor> Acceptor;
@@ -90,6 +86,7 @@ namespace
         TimedOut,
     };
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Address{"127.0.0.1:18081"};
@@ -100,7 +97,8 @@ namespace
     };
 
     /// 解析参数（-key value）
-    auto ParseArgs(int argc, char *argv[]) -> Options
+    auto ParseArgs(int argc, char *argv[])
+        -> Options
     {
         Options opts;
         for (int i = 1; i + 1 < argc; i += 2)
@@ -129,7 +127,8 @@ namespace
     }
 
     /// 解析 "host:port"
-    auto SplitHostPort(const std::string &Address) -> std::pair<std::string, std::uint16_t>
+    auto SplitHostPort(const std::string &Address)
+        -> std::pair<std::string, std::uint16_t>
     {
         const auto colon = Address.find_last_of(':');
         if (colon == std::string::npos)
@@ -140,7 +139,8 @@ namespace
     }
 
     /// TCP 回显服务（detached，EOF 或错误即退出）
-    auto EchoServer(Tcp::socket sock) -> Net::awaitable<void>
+    auto EchoServer(Tcp::socket sock)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 4096> buf{};
         boost::system::error_code ec;
@@ -164,7 +164,8 @@ namespace
     }
 
     /// 接受循环：每个连接派生 echo 协程
-    auto EchoAcceptorLoop(EchoOwner Owner) -> Net::awaitable<void>
+    auto EchoAcceptorLoop(EchoOwner Owner)
+        -> Net::awaitable<void>
     {
         while (true)
         {
@@ -210,7 +211,8 @@ namespace
         return Owner;
     }
 
-    auto StopEchoOwner(EchoOwner &Owner) -> Net::awaitable<void>
+    auto StopEchoOwner(EchoOwner &Owner)
+        -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
         Owner.Acceptor->close(ErrorCode);
@@ -222,7 +224,8 @@ namespace
     }
 
     /// 解析 UUID 字符串为 16 字节
-    auto ParseUuid() -> std::array<std::uint8_t, 16>
+    auto ParseUuid()
+        -> std::array<std::uint8_t, 16>
     {
         std::array<std::uint8_t, 16> out{};
         if (!Vmess::ParseUuid(UuidString, out))
@@ -232,23 +235,33 @@ namespace
         return out;
     }
 
+    /** @brief 保存四层握手所需的载体、目标及协议配置。 */
     struct L4HandshakeRequest final
     {
-        SharedTransmission Raw;
+        SharedIoCarrier Raw;
         std::uint16_t EchoPort;
         const Options &OptionsValue;
         const std::array<std::uint8_t, 16> &Uuid;
     };
 
-    using L4HandshakeResult = std::expected<SharedTransmission, Prism::Fault::Failure>;
+    using L4HandshakeResult = std::expected<SharedIoCarrier, Prism::Fault::Failure>;
 
-    auto ConnectSocks5(L4HandshakeRequest Request) -> Net::awaitable<L4HandshakeResult>
+    auto ConnectSocks5(L4HandshakeRequest Request)
+        -> Net::awaitable<L4HandshakeResult>
     {
         Socks5::ClientConfig Config;
         Config.EnableAuth = true;
         Config.Username = "prism";
-        Config.Password = std::string(
-            Request.OptionsValue.AuthFail ? WrongPassword : SocksPassword);
+        std::string_view Password;
+        if (Request.OptionsValue.AuthFail)
+        {
+            Password = WrongPassword;
+        }
+        else
+        {
+            Password = SocksPassword;
+        }
+        Config.Password = std::string(Password);
         auto Result = co_await Socks5::Connect(Socks5::ConnectParameters{
             std::move(Request.Raw), Config,
             Socks5::Address{Socks5::AddressType::Ipv4, "127.0.0.1", Request.EchoPort}});
@@ -261,10 +274,11 @@ namespace
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        co_return SharedTransmission(std::move(*Result));
+        co_return SharedIoCarrier(std::move(*Result));
     }
 
-    auto ConnectSs2022(L4HandshakeRequest Request) -> Net::awaitable<L4HandshakeResult>
+    auto ConnectSs2022(L4HandshakeRequest Request)
+        -> Net::awaitable<L4HandshakeResult>
     {
         constexpr std::array<std::uint8_t, 16> Psk{
             0xE6, 0x7E, 0x44, 0x4A, 0xEF, 0x79, 0xDE, 0x2F,
@@ -288,10 +302,11 @@ namespace
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        co_return SharedTransmission(std::move(*Result));
+        co_return SharedIoCarrier(std::move(*Result));
     }
 
-    auto ConnectVless(L4HandshakeRequest Request) -> Net::awaitable<L4HandshakeResult>
+    auto ConnectVless(L4HandshakeRequest Request)
+        -> Net::awaitable<L4HandshakeResult>
     {
         Vless::ClientConfig Config;
         Config.uuid = Request.Uuid;
@@ -309,14 +324,23 @@ namespace
             co_return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::InvalidArgument});
         }
-        co_return SharedTransmission(std::move(*Result));
+        co_return SharedIoCarrier(std::move(*Result));
     }
 
-    auto ConnectTrojan(L4HandshakeRequest Request) -> Net::awaitable<L4HandshakeResult>
+    auto ConnectTrojan(L4HandshakeRequest Request)
+        -> Net::awaitable<L4HandshakeResult>
     {
         Trojan::ClientConfig Config;
-        Config.Password = std::string(
-            Request.OptionsValue.AuthFail ? WrongPassword : TrojanPassword);
+        std::string_view Password;
+        if (Request.OptionsValue.AuthFail)
+        {
+            Password = WrongPassword;
+        }
+        else
+        {
+            Password = TrojanPassword;
+        }
+        Config.Password = std::string(Password);
         auto Result = co_await Trojan::Connect({
             std::move(Request.Raw), Config,
             Trojan::Address{Trojan::AddressType::Ipv4, "127.0.0.1", Request.EchoPort},
@@ -327,10 +351,11 @@ namespace
             co_return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::InvalidArgument});
         }
-        co_return SharedTransmission(std::move(*Result));
+        co_return SharedIoCarrier(std::move(*Result));
     }
 
-    auto ConnectVmess(L4HandshakeRequest Request) -> Net::awaitable<L4HandshakeResult>
+    auto ConnectVmess(L4HandshakeRequest Request)
+        -> Net::awaitable<L4HandshakeResult>
     {
         Vmess::ClientConfig Config;
         Config.uuid = Request.Uuid;
@@ -348,7 +373,7 @@ namespace
             co_return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::InvalidArgument});
         }
-        co_return SharedTransmission(std::move(*Result));
+        co_return SharedIoCarrier(std::move(*Result));
     }
 
     auto ConnectProtocol(L4HandshakeRequest Request)
@@ -379,8 +404,9 @@ namespace
 
     /// 执行一次协议 Connect + 写载荷 + 读回显
     /// @return 用例结果（不打印；判定交给调用方）
-    auto RunEchoCase(SharedTransmission Raw, const std::uint16_t EchoPort,
-                     const Options &OptionsValue) -> Net::awaitable<CaseResult>
+    auto RunEchoCase(SharedIoCarrier Raw, const std::uint16_t EchoPort,
+                     const Options &OptionsValue)
+        -> Net::awaitable<CaseResult>
     {
         const auto Uuid = ParseUuid();
         auto ConnectResult = co_await ConnectProtocol(
@@ -390,7 +416,7 @@ namespace
             co_return CaseResult::HandshakeFailed;
         }
         auto Proxy = std::move(*ConnectResult);
-        auto &Carrier = static_cast<Prism::Transmission &>(*Proxy);
+        auto &Carrier = static_cast<Prism::IoCarrier &>(*Proxy);
         const auto Written = co_await Carrier.WriteExact(
             std::span<const std::byte>(
                 reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
@@ -414,9 +440,19 @@ namespace
         const auto EchoOk = Received == Payload.size() &&
                             std::memcmp(Buffer.data(), Payload.data(), Received) == 0;
         (void)Proxy->Close();
-        co_return EchoOk ? CaseResult::EchoOk : CaseResult::EchoFailed;
+        CaseResult Result;
+        if (EchoOk)
+        {
+            Result = CaseResult::EchoOk;
+        }
+        else
+        {
+            Result = CaseResult::EchoFailed;
+        }
+        co_return Result;
     }
 
+    /** @brief 保存四层协议尝试所需的执行器、选项和目标端口。 */
     struct L4AttemptRequest final
     {
         Net::any_io_executor Executor;
@@ -424,10 +460,11 @@ namespace
         std::uint16_t EchoPort;
     };
 
-    auto RunL4Attempt(L4AttemptRequest Request) -> Net::awaitable<CaseResult>
+    auto RunL4Attempt(L4AttemptRequest Request)
+        -> Net::awaitable<CaseResult>
     {
         const auto [Host, Port] = SplitHostPort(Request.OptionsValue.Address);
-        Network::StreamEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Request.Executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Host).value_or(Prism::Network::Host{}), Port});
         if (!DialResult)
         {
@@ -442,7 +479,8 @@ namespace
 
     /// 整个测试用例（带超时；超时取消挂起的连接）
     auto RunCase(Net::any_io_executor Executor, const Options &OptionsValue,
-                 const std::uint16_t EchoPort) -> Net::awaitable<CaseResult>
+                 const std::uint16_t EchoPort)
+        -> Net::awaitable<CaseResult>
     {
         using boost::asio::experimental::awaitable_operators::operator||;
 
@@ -463,6 +501,7 @@ namespace
         co_return std::get<0>(Result);
     }
 
+    /** @brief 保存四层互操作流程的上下文、选项和回显服务。 */
     struct L4MainFlow final
     {
         Net::io_context &Io;
@@ -472,7 +511,8 @@ namespace
         CaseResult &Outcome;
     };
 
-    auto RunL4MainFlow(L4MainFlow Flow) -> Net::awaitable<void>
+    auto RunL4MainFlow(L4MainFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstError;
         try
@@ -502,7 +542,8 @@ namespace
     }
 } // namespace
 
-auto main(const int Argc, char *Argv[]) -> int
+auto main(const int Argc, char *Argv[])
+    -> int
 {
     const auto OptionsValue = ParseArgs(Argc, Argv);
 

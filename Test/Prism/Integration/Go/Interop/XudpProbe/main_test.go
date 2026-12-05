@@ -8,8 +8,10 @@ import (
 	"testing"
 )
 
+// shortWriter 每次最多接受三个字节，用于测试写入循环。
 type shortWriter struct{ bytes.Buffer }
 
+// Write 将输入截断到最多三个字节后交给缓冲区。
 func (w *shortWriter) Write(b []byte) (int, error) {
 	if len(b) > 3 {
 		b = b[:3]
@@ -17,6 +19,7 @@ func (w *shortWriter) Write(b []byte) (int, error) {
 	return w.Buffer.Write(b)
 }
 
+// TestFramesAndShortWrites 核对首帧、后续帧和短写处理。
 func TestFramesAndShortWrites(t *testing.T) {
 	target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
 	var w shortWriter
@@ -37,6 +40,7 @@ func TestFramesAndShortWrites(t *testing.T) {
 	}
 }
 
+// TestReplyValidatesPayloadAndSource 核对响应来源、载荷和截断错误。
 func TestReplyValidatesPayloadAndSource(t *testing.T) {
 	target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
 	frame := []byte{0, 12, 0, 1, 2, 1, 2, 4, 210, 1, 127, 0, 0, 1, 0, 3, 4, 5, 6}
@@ -57,6 +61,7 @@ func TestReplyValidatesPayloadAndSource(t *testing.T) {
 	}
 }
 
+// TestClientConsumesDelayedVlessResponse 核对延后响应、预热屏障和测量结果。
 func TestClientConsumesDelayedVlessResponse(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

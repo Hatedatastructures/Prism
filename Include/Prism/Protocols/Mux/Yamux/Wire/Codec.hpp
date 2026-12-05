@@ -1,8 +1,7 @@
 /**
  * @file Codec.hpp
- * @brief yamux 帧编解码（纯函数，零状态，大端序）
- * @details 帧格式：[Version 1B][Type 1B][Flags 2B BE][StreamID 4B BE][Length 4B BE]，
- *          Length 字段含义随 Type 变化（Data = 载荷长）。
+ * @brief yamux 大端帧编码与解析。
+ * @details 长度字段的含义取决于帧类型。
  */
 
 #pragma once
@@ -14,7 +13,6 @@
 #include <vector>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Parser.hpp>
 #include <Prism/Protocols/Mux/Codec.hpp>
 #include <Prism/Protocols/Mux/Yamux/Types.hpp>
 
@@ -33,11 +31,12 @@ namespace Prism::Mux::Yamux::Detail
      * @brief 构造完整帧（帧头 + 载荷）
      * @param Header 帧头（Data 的 length 自动填充）
      * @param Payload 载荷
-     * @return 完整帧
+     * @return 完整帧；负载长度超过 32 位上限时为空。
      */
     [[nodiscard]] auto Build(
         const FrameHeader &Header,
-        std::span<const std::uint8_t> Payload = {}) -> std::vector<std::uint8_t>;
+        std::span<const std::uint8_t> Payload = {})
+        -> std::vector<std::uint8_t>;
 
     /**
      * @brief 构造 WindowUpdate 帧（SYN/ACK 打开/确认流）
@@ -71,33 +70,15 @@ namespace Prism::Mux::Yamux::Detail
         -> std::array<std::uint8_t, FrameHdrsize>;
 
     /**
-     * @brief 构造 GoAway 帧
-     * @param Code 终止原因码
-     * @return 12 字节帧
-     */
-    [[nodiscard]] auto BuildGoaway(AwayCode Code) noexcept
-        -> std::array<std::uint8_t, FrameHdrsize>;
-
-    /**
      * @brief 构造 Data 帧
      * @param FlagsValue 标志位（none/SYN/FIN/RST）
      * @param StreamId 流标识符
      * @param Payload 载荷
-     * @return 完整帧
+     * @return 完整帧；负载长度超过 32 位上限时返回空缓冲。
+     * @note 分配异常会因 noexcept 终止进程。
      */
     [[nodiscard]] auto BuildData(
         Flags FlagsValue,
-        std::uint32_t StreamId,
-        std::span<const std::uint8_t> Payload) noexcept
-        -> std::vector<std::uint8_t>;
-
-    /**
-     * @brief 构造 Data(SYN) 帧（sing-mux 兼容新流创建）
-     * @param StreamId 流标识符
-     * @param Payload 载荷
-     * @return 完整帧
-     */
-    [[nodiscard]] auto BuildSyn(
         std::uint32_t StreamId,
         std::span<const std::uint8_t> Payload) noexcept
         -> std::vector<std::uint8_t>;
@@ -112,54 +93,55 @@ namespace Prism::Mux::Yamux::Detail
 
     /**
      * @brief 解析 12 字节帧头
-     * @param Data 至少 12 字节
-     * @param Output 输出帧头
-     * @return 错误码
+     * @param Data 待解析的字节，不足 12 字节时返回 NeedMore。
+     * @param[out] Output 接收帧头；失败时可能已部分更新。
+     * @return 成功返回 None；版本、类型或标志无效时返回相应错误。
      */
     [[nodiscard]] auto ParseHeader(
         std::span<const std::uint8_t> Data,
-        FrameHeader &Output) noexcept -> Error;
+        FrameHeader &Output) noexcept
+        -> Error;
 
     /**
      * @brief 校验负载（yamux 不执行额外负载内容校验）
-     * @return 始终返回 None；帧长度预算由共享 Session/Parser 处理
+     * @param 1 未使用的帧头。
+     * @param 2 未使用的负载字节。
+     * @return 始终返回 None；帧长度预算由共享会话帧循环处理
      */
-    [[nodiscard]] auto ParsePayload(FrameHeader &, std::span<const std::uint8_t>) -> Error;
+    [[nodiscard]] auto ParsePayload(FrameHeader &, std::span<const std::uint8_t>)
+        -> Error;
 
     /**
-     * @struct Codec
-     * @brief yamux 帧编解码策略（供共享会话框架模板传参）
-     * @details 实现 FrameCodec concept：帧构造与帧事件判定。
-     *          开流 = WindowUpdate(SYN)，数据/半关/重置均为 Data 帧
-     *          + 对应标志位；普通 WindowUpdate 属于会话控制帧。
+     * @brief 供共享会话使用的 yamux 帧策略。
+     * @details 普通窗口更新作为会话控制帧。
      */
     struct Codec
     {
-        /// 帧类型
+        /** @brief 解码与状态机共用的帧头类型。 */
         using FrameType = FrameHeader;
 
-        /// 帧头长度
+        /** @brief yamux 帧头长度，以字节计。 */
         static inline constexpr std::size_t HeaderLen = FrameHdrsize;
 
-        /// 最大负载长度（yamux 无硬限制，取 16MB）
+        /** @brief 共享帧循环允许的最大单帧负载，以字节计。 */
         static inline constexpr std::size_t MaxPayloadLen = 16 * 1024 * 1024;
 
-        /// yamux 必须先收到 WindowUpdate(SYN) 才能建立流
+        /** @brief 是否允许没有显式开流帧的隐式流。 */
         static inline constexpr bool AllowsImplicitOpen = false;
 
-        /// yamux 的数据发送受每流窗口约束
+        /** @brief 数据发送是否受每流窗口约束。 */
         static inline constexpr bool UsesFlowControl = true;
 
-        /// 超过本地开流容量时可用 RST 拒绝单条流。
+        /** @brief 是否支持用 RST 拒绝单条入站流。 */
         static inline constexpr bool CanRejectIncomingStream = true;
 
-        /// Data 帧的 FIN 标志可与有效负载同时出现。
+        /** @brief Data 帧的 FIN 是否可与有效负载同时出现。 */
         static inline constexpr bool FinCanCarryPayload = true;
 
-        /// 初始流窗口
+        /** @brief 每条新流的初始发送窗口，以字节计。 */
         static inline constexpr std::uint32_t InitialWindow = DefaultWindow;
 
-        /// 接收消费累计达到该值时归还一次流级 credit。
+        /** @brief 累计消费到该字节数时归还一次流级信用。 */
         static inline constexpr std::uint32_t ReceiveCreditBatch = 64 * 1024;
 
         /**
@@ -167,7 +149,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Frame 帧头
          * @return 负载长度（非 Data 帧恒为 0）
          */
-        [[nodiscard]] static auto PayloadLen(const FrameType &Frame) noexcept -> std::size_t
+        [[nodiscard]] static auto PayloadLen(const FrameType &Frame) noexcept
+            -> std::size_t
         {
             if (Frame.Type == MessageType::Data)
             {
@@ -177,14 +160,15 @@ namespace Prism::Mux::Yamux::Detail
         }
 
         /**
-         * @brief 解析帧头
-         * @param Data 帧头字节
-         * @param Output 输出帧头
-         * @return 错误码
+         * @brief 解析输入开头的 yamux 帧头。
+         * @param Data 待解析字节；不足 FrameHdrsize 时返回 NeedMore。
+         * @param[out] Output 接收帧头；失败时可能已部分更新。
+         * @return 成功返回 None；版本、类型或标志无效时返回相应错误。
          */
         static auto ParseHeader(
             std::span<const std::uint8_t> Data,
-            FrameType &Output) -> Error
+            FrameType &Output)
+            -> Error
         {
             return Prism::Mux::Yamux::Detail::ParseHeader(Data, Output);
         }
@@ -193,9 +177,10 @@ namespace Prism::Mux::Yamux::Detail
          * @brief 解析负载
          * @param Frame 帧头
          * @param Data 负载字节
-         * @return 始终返回 None；帧长度预算由共享 Session/Parser 处理
+         * @return 始终返回 None；帧长度预算由共享会话帧循环处理
          */
-        static auto ParsePayload(FrameType &Frame, std::span<const std::uint8_t> Data) -> Error
+        static auto ParsePayload(FrameType &Frame, std::span<const std::uint8_t> Data)
+            -> Error
         {
             return Prism::Mux::Yamux::Detail::ParsePayload(Frame, Data);
         }
@@ -203,11 +188,11 @@ namespace Prism::Mux::Yamux::Detail
         /**
          * @brief 帧事件判定
          * @param Frame 帧头
-         * @return 流事件（WindowUpdate+SYN/Data+SYN=开流 /
-         * Data+FIN=半关 / Data+RST=重置 / Data=数据 /
-         * 其余=rst 忽略）
+         * @return WindowUpdate 的 SYN、RST、FIN 依次映射开流、重置、半关；
+         *         Data 的 SYN、FIN、RST 依次映射开流、半关、重置，普通 Data 为数据，其余为 Rst。
          */
-        [[nodiscard]] static auto FrameEvent(const FrameType &Frame) noexcept -> Mux::StreamEvent
+        [[nodiscard]] static auto FrameEvent(const FrameType &Frame) noexcept
+            -> Mux::StreamEvent
         {
             if (Frame.Type == MessageType::WindowUpdate && HasFlag(Frame.flag, Flags::Syn))
             {
@@ -237,22 +222,57 @@ namespace Prism::Mux::Yamux::Detail
                 }
                 return Mux::StreamEvent::Data;
             }
-            return Mux::StreamEvent::Rst; // winupd/ping/goaway：会话级，忽略
+            return Mux::StreamEvent::Rst; // 控制帧由 Control 处理。
         }
 
         /**
-         * @brief 会话级控制帧判定
-         * @param Frame 帧头
-         * @return true = 普通窗口更新、ping 或 go_away；SYN 开流帧不是控制帧
+         * @brief 将 Yamux 控制帧映射为会话动作。
+         * @param Frame 已解析的帧头。
+         * @return 普通窗口更新或 Ping ACK 返回忽略；带流标记的窗口更新交状态机；
+         *         Ping SYN 返回应答；GoAway 映射停止开流或远端错误；非法控制帧返回协议错误。
          */
-        [[nodiscard]] static auto IsControl(const FrameType &Frame) noexcept -> bool
+        [[nodiscard]] static auto Control(const FrameType &Frame)
+            -> Mux::ControlAction
         {
             if (Frame.Type == MessageType::WindowUpdate)
             {
-                return !HasFlag(Frame.flag, Flags::Syn) && !HasFlag(Frame.flag, Flags::Fin) &&
-                       !HasFlag(Frame.flag, Flags::Rst);
+                if (!HasFlag(Frame.flag, Flags::Syn) && !HasFlag(Frame.flag, Flags::Fin) &&
+                    !HasFlag(Frame.flag, Flags::Rst))
+                {
+                    return {Mux::ControlKind::Ignore, {}};
+                }
+                return {};
             }
-            return Frame.Type == MessageType::Ping || Frame.Type == MessageType::GoAway;
+            if (Frame.Type == MessageType::Ping)
+            {
+                if (Frame.StreamId != 0U)
+                {
+                    return {Mux::ControlKind::ProtocolError, {}};
+                }
+                if (HasFlag(Frame.flag, Flags::Syn))
+                {
+                    const auto Reply = BuildPing(Flags::Ack, Frame.length);
+                    return {Mux::ControlKind::Reply, std::vector<std::uint8_t>(Reply.begin(), Reply.end())};
+                }
+                return {Mux::ControlKind::Ignore, {}};
+            }
+            if (Frame.Type == MessageType::GoAway)
+            {
+                if (Frame.StreamId != 0U)
+                {
+                    return {Mux::ControlKind::ProtocolError, {}};
+                }
+                if (Frame.length == 0U)
+                {
+                    return {Mux::ControlKind::StopOpening, {}};
+                }
+                if (Frame.length == 2U)
+                {
+                    return {Mux::ControlKind::RemoteError, {}};
+                }
+                return {Mux::ControlKind::ProtocolError, {}};
+            }
+            return {};
         }
 
         /**
@@ -260,7 +280,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Frame 帧头
          * @return 流标识符
          */
-        [[nodiscard]] static auto FrameStreamId(const FrameType &Frame) noexcept -> std::uint32_t
+        [[nodiscard]] static auto FrameStreamId(const FrameType &Frame) noexcept
+            -> std::uint32_t
         {
             return Frame.StreamId;
         }
@@ -268,15 +289,21 @@ namespace Prism::Mux::Yamux::Detail
         /**
          * @brief 判断是否为窗口更新帧
          * @param Frame 待判断帧
-         * @return true = WindowUpdate
+         * @return 类型为 WindowUpdate 时返回 true，否则返回 false。
          */
-        [[nodiscard]] static auto IsWindowUpdate(const FrameType &Frame) noexcept -> bool
+        [[nodiscard]] static auto IsWindowUpdate(const FrameType &Frame) noexcept
+            -> bool
         {
             return Frame.Type == MessageType::WindowUpdate;
         }
 
-        /** @brief 窗口更新也可以同时终止流。 */
-        [[nodiscard]] static auto IsWindowTerminal(const FrameType &Frame) noexcept -> bool
+        /**
+         * @brief 判断窗口更新是否同时终止流。
+         * @param Frame 待判断帧。
+         * @return 窗口更新带 FIN 或 RST 时返回 true，否则返回 false。
+         */
+        [[nodiscard]] static auto IsWindowTerminal(const FrameType &Frame) noexcept
+            -> bool
         {
             return Frame.Type == MessageType::WindowUpdate &&
                    (HasFlag(Frame.flag, Flags::Fin) || HasFlag(Frame.flag, Flags::Rst));
@@ -285,9 +312,10 @@ namespace Prism::Mux::Yamux::Detail
         /**
          * @brief 判断是否为远端新流窗口声明
          * @param Frame 待判断帧
-         * @return true = SYN 且不是 ACK
+         * @return 窗口更新或数据帧带 SYN 且不带 ACK 时为 true，否则为 false。
          */
-        [[nodiscard]] static auto IsOpenFrame(const FrameType &Frame) noexcept -> bool
+        [[nodiscard]] static auto IsOpenFrame(const FrameType &Frame) noexcept
+            -> bool
         {
             if (Frame.Type == MessageType::WindowUpdate)
             {
@@ -300,9 +328,10 @@ namespace Prism::Mux::Yamux::Detail
         /**
          * @brief 判断是否为流打开确认
          * @param Frame 待判断帧
-         * @return true = WindowUpdate ACK
+         * @return 窗口更新带 ACK 时返回 true，否则返回 false。
          */
-        [[nodiscard]] static auto IsWindowAck(const FrameType &Frame) noexcept -> bool
+        [[nodiscard]] static auto IsWindowAck(const FrameType &Frame) noexcept
+            -> bool
         {
             return Frame.Type == MessageType::WindowUpdate && HasFlag(Frame.flag, Flags::Ack);
         }
@@ -312,7 +341,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Frame 待判断帧
          * @return Length 字段
          */
-        [[nodiscard]] static auto WindowDelta(const FrameType &Frame) noexcept -> std::uint32_t
+        [[nodiscard]] static auto WindowDelta(const FrameType &Frame) noexcept
+            -> std::uint32_t
         {
             return Frame.length;
         }
@@ -320,9 +350,10 @@ namespace Prism::Mux::Yamux::Detail
         /**
          * @brief 取得远端为本端发送方向声明的窗口
          * @param Frame 远端开流帧
-         * @return 初始窗口加上 SYN 中声明的增量，使用 64 位避免溢出
+         * @return WindowUpdate 返回初始窗口加帧中增量；其他类型返回初始窗口。
          */
-        [[nodiscard]] static auto OpenSendWindow(const FrameType &Frame) noexcept -> std::uint64_t
+        [[nodiscard]] static auto OpenSendWindow(const FrameType &Frame) noexcept
+            -> std::uint64_t
         {
             if (Frame.Type == MessageType::WindowUpdate)
             {
@@ -336,7 +367,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Id 流标识符
          * @return 完整帧
          */
-        [[nodiscard]] static auto BuildOpen(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildOpen(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             const auto Frame = Prism::Mux::Yamux::Detail::BuildWinupd(
                 Flags::Syn, Id, 0);
@@ -348,7 +380,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Id 流标识符
          * @return WindowUpdate(ACK) 帧
          */
-        [[nodiscard]] static auto BuildOpenAck(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildOpenAck(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             const auto Frame = Prism::Mux::Yamux::Detail::BuildWinupd(
                 Flags::Ack, Id, 0);
@@ -371,7 +404,8 @@ namespace Prism::Mux::Yamux::Detail
          * @brief 构造数据帧（Data）
          * @param Id 流标识符
          * @param Data 负载
-         * @return 完整帧
+         * @return 完整帧；负载长度超过 32 位上限时返回空缓冲。
+         * @note 底层构帧函数为 noexcept，分配异常会终止进程。
          */
         [[nodiscard]] static auto BuildData(std::uint32_t Id, std::span<const std::uint8_t> Data)
             -> std::vector<std::uint8_t>
@@ -384,7 +418,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Id 流标识符
          * @return 完整帧
          */
-        [[nodiscard]] static auto BuildFin(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildFin(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             const auto Frame = Prism::Mux::Yamux::Detail::BuildFin(Id);
             return {Frame.begin(), Frame.end()};
@@ -395,7 +430,8 @@ namespace Prism::Mux::Yamux::Detail
          * @param Id 流标识符
          * @return 完整帧
          */
-        [[nodiscard]] static auto BuildRst(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildRst(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             return Prism::Mux::Yamux::Detail::BuildData(Flags::Rst, Id, {});
         }
@@ -403,4 +439,4 @@ namespace Prism::Mux::Yamux::Detail
 
     static_assert(Mux::FrameCodec<Codec>, "Yamux::Codec 必须满足 FrameCodec");
 
-} // namespace Prism::Mux::Yamux
+} // namespace Prism::Mux::Yamux::Detail

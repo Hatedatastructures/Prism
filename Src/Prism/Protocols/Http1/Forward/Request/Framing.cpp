@@ -11,7 +11,8 @@
 namespace Prism::Http11::Detail
 {
 
-    auto IsTokenChar(const char Character) noexcept -> bool
+    auto IsTokenChar(const char Character) noexcept
+        -> bool
     {
         const auto Byte = static_cast<unsigned char>(Character);
         if ((Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z') ||
@@ -23,13 +24,15 @@ namespace Prism::Http11::Detail
         return Punctuation.find(Character) != std::string_view::npos;
     }
 
-    auto IsFieldValueChar(const char Character) noexcept -> bool
+    auto IsFieldValueChar(const char Character) noexcept
+        -> bool
     {
         const auto Byte = static_cast<unsigned char>(Character);
         return Byte == '\t' || (Byte >= 0x20U && Byte != 0x7fU);
     }
 
-    auto IsChunkExtension(const std::string_view Value) noexcept -> bool
+    auto IsChunkExtension(const std::string_view Value) noexcept
+        -> bool
     {
         std::size_t Offset = 0;
         while (Offset < Value.size())
@@ -122,7 +125,8 @@ namespace Prism::Http11::Detail
         return true;
     }
 
-    auto IsValidTrailer(const std::string_view Line) noexcept -> bool
+    auto IsValidTrailer(const std::string_view Line) noexcept
+        -> bool
     {
         if (Line.size() < 2U || Line.substr(Line.size() - 2U) != "\r\n")
         {
@@ -153,7 +157,8 @@ namespace Prism::Http11::Detail
 
     auto ParseChunkSize(
         const std::span<const std::byte> Line,
-        std::uint64_t &Size) noexcept -> bool
+        std::uint64_t &Size) noexcept
+        -> bool
     {
         if (Line.size() < 2U)
         {

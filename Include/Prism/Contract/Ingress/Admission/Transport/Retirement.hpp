@@ -2,7 +2,7 @@
 #pragma once
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <exception>
 
@@ -10,14 +10,12 @@ namespace Prism::Contract
 {
     namespace Net = boost::asio;
 
-    /**
-     * @brief 一次入站资源退休的物理完成事实与首个操作错误。
-     * @details Complete 只表示真实 owner 已退休；Error 保留首个 typed/native Failure，二者可同时成立，
-     *          例如取消结果到达时物理退休已完成。
-     */
+    /** @brief 一次入站资源退休的物理完成事实与首个操作错误。 */
     struct AdmissionRetirementResult final
     {
+        /** @brief 是否已完成退休；空传输视为完成，操作失败时也可能为 true。 */
         bool Complete{true};
+        /** @brief 首个 typed/native Failure；未失败时为成功值。 */
         Prism::Fault::Failure Error{};
     };
 
@@ -27,22 +25,22 @@ namespace Prism::Contract
      * @param Next 后续观察到的 Failure；仅在 Primary 成功时接管。
      * @note 纯值操作，不调度 executor，也不关闭资源。
      */
-    inline auto PreserveAdmissionFailure(
-        Prism::Fault::Failure &Primary,
-        const Prism::Fault::Failure &Next) noexcept -> void
+    inline auto PreserveAdmissionFailure(Prism::Fault::Failure& Primary,
+                                         const Prism::Fault::Failure& Next) noexcept
+        -> void
     {
-        if (!Primary.Failed() && Next.Failed()) Primary = Next;
+        if (!Primary.Failed() && Next.Failed())
+            Primary = Next;
     }
 
     /**
      * @brief 合并退休事实并保留首个操作错误。
-     * @param Primary 按引用更新的累计结果。
+     * @param Primary 按引用更新的累计结果；完成状态与 Next 取逻辑与，错误保留首因。
      * @param Next 本次 drain/close 的结果。
-     * @details Primary.Complete 取两者逻辑与；Primary.Error 取最先出现的 Failure。
      */
-    inline auto MergeAdmissionRetirementResult(
-        AdmissionRetirementResult &Primary,
-        const AdmissionRetirementResult &Next) noexcept -> void
+    inline auto MergeAdmissionRetirementResult(AdmissionRetirementResult& Primary,
+                                               const AdmissionRetirementResult& Next) noexcept
+        -> void
     {
         Primary.Complete = Primary.Complete && Next.Complete;
         PreserveAdmissionFailure(Primary.Error, Next.Error);
@@ -64,8 +62,7 @@ namespace Prism::Contract
      *         首个错误保留在 Error；Activity 可在返回错误时仍报告物理退休已完成。
      * @note 本函数不切换 executor、不做半关闭或最终关闭；实际 drain/executor 由 Activity owner 实现。
      */
-    [[nodiscard]] auto DrainAdmissionTransport(
-        const Prism::SharedTransmission &Transport)
+    [[nodiscard]] auto DrainAdmissionTransport(const Prism::SharedIoCarrier& Transport)
         -> Net::awaitable<AdmissionRetirementResult>;
 
     /**
@@ -75,11 +72,9 @@ namespace Prism::Contract
      * @param CloseAttempted 调用者拥有的跨重试状态；函数在首次调用 Close 前置为 true。
      * @return Complete 表示 Activity 已真实退休；Error 保留首个 Cancel/Close/drain Failure。空传输视为完成。
      * @note 不自行切换 executor、屏蔽等待取消或执行半关闭；await 被取消时两项 attempt 状态仍保留，
-     *       调用者必须保活传输与状态并再次调用以继续 drain。物理最终关闭仍归 Transmission/协议 owner。
+     *       调用者必须保活传输与状态并再次调用以继续 drain。物理最终关闭仍归 IoCarrier/协议 owner。
      */
-    [[nodiscard]] auto RetireAdmissionTransport(
-        const Prism::SharedTransmission &Transport,
-        bool &CancelAttempted,
-        bool &CloseAttempted)
+    [[nodiscard]] auto RetireAdmissionTransport(const Prism::SharedIoCarrier& Transport,
+                                                bool& CancelAttempted, bool& CloseAttempted)
         -> Net::awaitable<AdmissionRetirementResult>;
 }

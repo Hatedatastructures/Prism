@@ -1,3 +1,4 @@
+// Package main 提供 Gun 轻量握手与单连接回显参考工具。
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 
 const payload = "prism-gun-lite-external-interop-payload"
 
+// writeAll 持续写入全部字节，并报告写入错误或无效的短写。
 func writeAll(conn net.Conn, data []byte) error {
 	for len(data) > 0 {
 		written, err := conn.Write(data)
@@ -27,6 +29,7 @@ func writeAll(conn net.Conn, data []byte) error {
 	return nil
 }
 
+// readHandshake 读取并校验请求行和受支持的头字段，遇到空行后返回。
 func readHandshake(reader *bufio.Reader) error {
 	header, err := reader.ReadString('\n')
 	if err != nil {
@@ -43,8 +46,8 @@ func readHandshake(reader *bufio.Reader) error {
 		if line == "\r\n" {
 			return nil
 		}
-		// Prism's gun contract carries the configured gRPC path and service
-		// as HTTP/2-style pseudo headers; the reference client may omit them.
+		// Prism 的 Gun 契约通过 HTTP/2 风格伪头传递配置的路径和服务名；
+		// 参考客户端可以省略这些字段。
 		if strings.HasPrefix(line, ":path: ") || strings.HasPrefix(line, ":service: ") {
 			continue
 		}
@@ -52,6 +55,7 @@ func readHandshake(reader *bufio.Reader) error {
 	}
 }
 
+// runServer 接受一个连接，校验握手与载荷后回写数据。
 func runServer(addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -85,6 +89,7 @@ func runServer(addr string) error {
 	return nil
 }
 
+// runClient 发送握手和测试载荷，并核对回显。
 func runClient(addr string) error {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -109,6 +114,7 @@ func runClient(addr string) error {
 	return nil
 }
 
+// main 按指定模式运行参考客户端或服务端。
 func main() {
 	mode := flag.String("mode", "client", "client or server")
 	addr := flag.String("addr", "127.0.0.1:19095", "TCP address")

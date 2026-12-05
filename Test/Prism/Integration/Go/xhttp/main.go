@@ -1,3 +1,4 @@
+// Package main 提供 XHTTP 参考客户端、服务端和半关闭验证工具。
 package main
 
 import (
@@ -23,15 +24,20 @@ import (
 
 const payload = "prism-xhttp-http2-external-interop-payload"
 
+// splitSession 保存从上行交给下行响应的数据队列。
 type splitSession struct {
+	// down 是带缓冲的下行数据队列。
 	down chan []byte
 }
 
+// splitSessions 以会话标识管理拆分请求共用的队列。
 type splitSessions struct {
 	sync.Mutex
+	// items 由内嵌互斥锁保护。
 	items map[string]*splitSession
 }
 
+// get 根据标识取得会话；不存在时创建带缓冲的会话。
 func (sessions *splitSessions) get(id string) *splitSession {
 	sessions.Lock()
 	defer sessions.Unlock()
@@ -46,6 +52,7 @@ func (sessions *splitSessions) get(id string) *splitSession {
 	return session
 }
 
+// splitPath 去除可选前缀后解析会话及可选序号，格式不符返回 false。
 func splitPath(path string) (string, string, bool) {
 	trimmed := strings.TrimPrefix(path, "/")
 	parts := strings.Split(trimmed, "/")
@@ -58,6 +65,7 @@ func splitPath(path string) (string, string, bool) {
 	return "", "", false
 }
 
+// loadSelfSigned 生成短期自签名证书及私钥。
 func loadSelfSigned() (tls.Certificate, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -83,6 +91,7 @@ func loadSelfSigned() (tls.Certificate, error) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
+// runServer 启动 TLS/HTTP2 参考服务，按模式处理单流或拆分请求。
 func runServer(addr string, mode string) error {
 	certificate, err := loadSelfSigned()
 	if err != nil {
@@ -178,6 +187,7 @@ func runServer(addr string, mode string) error {
 	return nil
 }
 
+// runClient 创建跳过证书验证的 HTTP/2 客户端，并按模式执行回显。
 func runClient(addr string, mode string) error {
 	transport := &http2.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // reference endpoint uses an ephemeral certificate.
@@ -190,6 +200,7 @@ func runClient(addr string, mode string) error {
 	return runSplitClient(client, addr, mode)
 }
 
+// runStreamOneClient 通过单个 POST 发送载荷并校验回显。
 func runStreamOneClient(client *http.Client, addr string) error {
 	request, err := http.NewRequest(http.MethodPost, "https://"+addr+"/", bytes.NewReader([]byte(payload)))
 	if err != nil {
@@ -215,6 +226,8 @@ func runStreamOneClient(client *http.Client, addr string) error {
 	return nil
 }
 
+// runSplitClient 先建立下行请求，再按模式发送上行并核对回显。
+// 流式上行正常结束时等待请求任务；失败路径可能提前返回。
 func runSplitClient(client *http.Client, addr string, mode string) error {
 	sessionID := "1"
 	downRequest, err := http.NewRequest(http.MethodGet, "https://"+addr+"/"+sessionID, nil)
@@ -280,16 +293,21 @@ func runSplitClient(client *http.Client, addr string, mode string) error {
 	return nil
 }
 
+// main 按模式运行参考客户端、服务端或生产半关闭验证。
 func main() {
 	addr := flag.String("addr", "127.0.0.1:19096", "TLS address")
-	mode := flag.String("mode", "client", "client or server")
+	mode := flag.String("mode", "client", "client, server, or production-half-close")
 	xhttpMode := flag.String("xhttp-mode", "StreamOne", "StreamOne, StreamUp, or PacketUp")
+	caFile := flag.String("ca", "", "trusted certificate for the production half-close case")
+	connections := flag.Int("connections", 1, "physical connections for the production half-close case")
 	flag.Parse()
 	var err error
 	if *mode == "server" {
 		err = runServer(*addr, *xhttpMode)
 	} else if *mode == "client" {
 		err = runClient(*addr, *xhttpMode)
+	} else if *mode == "production-half-close" {
+		err = runProductionHalfClose(*addr, *caFile, os.Getenv("PRISM_HARNESS_UUID"), *connections)
 	} else {
 		err = fmt.Errorf("unsupported mode %q", *mode)
 	}

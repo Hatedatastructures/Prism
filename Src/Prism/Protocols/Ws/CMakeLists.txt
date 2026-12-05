@@ -1,20 +1,21 @@
 set(PrismProtocolWsHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ws/Ws.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ws/WsStream.hpp"
 )
 set(PrismProtocolWsPrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Codec.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Close.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Frame.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/ConnClose.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/ConnFrame.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/FrameValid.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Handshake.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Session.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/ConnStream.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/Connection/Transport.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/FrameWriteGate.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/StreamOwner.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/FrameGate.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ws/Detail/WsOwner.hpp"
 )
 PrismAddStaticTarget(PrismProtocolWs
     SOURCES
-        Ws.cpp
+        WsStream.cpp
         WsCodec.cpp
     HEADERS ${PrismProtocolWsHeaders}
     PRIVATE_HEADERS ${PrismProtocolWsPrivateHeaders}

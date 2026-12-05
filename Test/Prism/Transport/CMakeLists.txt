@@ -1,98 +1,90 @@
 # transport 子模块测试
-AddPrismTest(Decorators/ConnDecoratorDeep.cpp)
+AddPrismTest(Decorators/WrapTest.cpp ConnDecoratorDeep)
 target_link_libraries(ConnDecoratorDeep PRIVATE PrismFoundation PrismTransport PrismProtocolAnytls PrismProtocolGun
     PrismProtocolMux PrismProtocolReality PrismProtocolTuic)
 target_compile_options(ConnDecoratorDeep PRIVATE -O0 -fno-inline)
-AddPrismTest(Core/TransmissionLayerTest.cpp)
-AddPrismTest(Core/HandlerTest.cpp TransmissionHandlerTest)
+AddPrismTest(Core/LayerTest.cpp TransmissionLayerTest)
+AddPrismTest(Core/NotifyTest.cpp TransmissionHandlerTest)
 target_link_libraries(TransmissionLayerTest PRIVATE
     PrismFoundation PrismIoContracts PrismProtocolsCommon PrismTransport PrismTestSupport)
 target_include_directories(TransmissionLayerTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
-target_sources(TransmissionLayerTest PRIVATE Core/TransmissionSupport.hpp)
+target_sources(TransmissionLayerTest PRIVATE Core/Layer.hpp)
 target_link_libraries(TransmissionHandlerTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(TransmissionHandlerTest PRIVATE Core/TransmissionSupport.hpp)
-AddPrismTest(Core/TransmissionTest.cpp PrismTransmissionTest)
+target_sources(TransmissionHandlerTest PRIVATE Core/Layer.hpp)
+AddPrismTest(Core/LinkTest.cpp PrismTransmissionTest)
 target_link_libraries(PrismTransmissionTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Core/MockContractTest.cpp MockTransportContractTest)
+AddPrismTest(Core/MockTest.cpp MockTransportContractTest)
 target_link_libraries(MockTransportContractTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Tls/NativeTlsTest.cpp)
-target_sources(NativeTlsTest PRIVATE Tls/IoLayerTest.cpp)
+AddPrismTest(Tls/NativeTest.cpp NativeTlsTest)
+target_sources(NativeTlsTest PRIVATE Tls/LayerTest.cpp Tls/TlsProbe.hpp Tls/LayerFix.hpp)
 target_link_libraries(NativeTlsTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Tls/MixedTlsEndpointsTest.cpp)
+AddPrismTest(Tls/MixedTest.cpp MixedTlsEndpointsTest)
 target_sources(MixedTlsEndpointsTest PRIVATE
-    Tls/TlsFixture.hpp Tls/TlsTransferFixture.hpp Core/Resources.hpp)
+    Tls/TlsFixture.hpp Tls/Transfer.hpp)
 target_link_libraries(MixedTlsEndpointsTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Tls/FacadeAllocatorLifetimeTest.cpp)
+AddPrismTest(Tls/AllocTest.cpp FacadeAllocatorLifetimeTest)
+target_sources(FacadeAllocatorLifetimeTest PRIVATE Tls/AllocCase.hpp)
 target_link_libraries(FacadeAllocatorLifetimeTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Tls/TlsWriteBatchingTest.cpp TlsWriteBatchingTest)
+AddPrismTest(Tls/BatchTest.cpp TlsWriteBatchingTest)
 target_include_directories(TlsWriteBatchingTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TlsWriteBatchingTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(TlsWriteBatchingTest PRIVATE Core/Resources.hpp Tls/TlsOperationLayoutTest.cpp)
-target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsTakeoverTest.cpp Tls/TlsPreviewLeaseTest.cpp
-    Tls/TlsActivationTestSupport.hpp)
-target_sources(TlsWriteBatchingTest PRIVATE Tls/TlsStagedReadTest.cpp)
-AddPrismTest(Tls/TlsFullWriteCancellationTest.cpp)
+target_sources(TlsWriteBatchingTest PRIVATE Tls/Batch.hpp Tls/BatchCtx.hpp Tls/LayoutTest.cpp)
+target_sources(TlsWriteBatchingTest PRIVATE Tls/Takeover.cpp Tls/Preview.cpp
+    Tls/TlsAct.hpp Tls/TkFixture.hpp)
+target_sources(TlsWriteBatchingTest PRIVATE Tls/ReadTest.cpp Tls/TlsAccess.hpp)
+AddPrismTest(Tls/WriteAbort.cpp TlsFullWriteCancellationTest)
 target_sources(TlsFullWriteCancellationTest PRIVATE
-    Tls/TlsFixture.hpp Core/CancellationSocketFixture.hpp)
+    Tls/TlsFixture.hpp Tls/TlsData.hpp Tls/AbortState.hpp Tls/AbortLog.hpp Core/CancelSock.hpp)
 target_link_libraries(TlsFullWriteCancellationTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Tls/TlsSessionRetirementTest.cpp)
+AddPrismTest(Tls/RetireTest.cpp TlsSessionRetirementTest)
 target_include_directories(TlsSessionRetirementTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
-target_sources(TlsSessionRetirementTest PRIVATE Tls/TlsRetirementSupport.hpp
-    Tls/H6aProductionAdapterSupport.hpp Tls/TlsFixture.hpp
-    Tls/TlsTransferFixture.hpp Core/Resources.hpp)
+target_sources(TlsSessionRetirementTest PRIVATE Tls/Retire.hpp
+    Tls/LiveTls.hpp Tls/LiveDecl.hpp Tls/TlsFixture.hpp
+    Tls/Transfer.hpp)
 target_link_libraries(TlsSessionRetirementTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 
-AddPrismTest(Core/AdaptersTest.cpp TestPsmTransport)
+AddPrismTest(Core/AdaptTest.cpp TestPsmTransport)
 target_link_libraries(TestPsmTransport PRIVATE PrismFoundation PrismTransport PrismRuntime PrismTestSupport)
-AddPrismTest(Decorators/PadTransportTest.cpp)
-AddPrismTest(Decorators/PreviewTransportTest.cpp)
-AddPrismTest(Decorators/EncryptedTest.cpp EncryptedDecoratorTest)
+AddPrismTest(Decorators/Preview.cpp PreviewTransportTest)
+target_sources(PreviewTransportTest PRIVATE Decorators/PrefixMock.hpp)
+AddPrismTest(Decorators/TlsTest.cpp EncryptedDecoratorTest)
 AddPrismTest(Decorators/WriterTest.cpp)
-AddPrismTest(Core/ConnectorTest.cpp)
-AddPrismTest(Reliable/TransportTest.cpp ReliableTransportTest)
-AddPrismTest(Unreliable/TransportTest.cpp UnreliableTransportTest)
-AddPrismTest(Reliable/CallbackTest.cpp ReliableCallbackTest)
-target_link_libraries(PadTransportTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(PadTransportTest PRIVATE Core/DecoratorSupport.hpp)
+target_sources(WriterTest PRIVATE Decorators/WriteProbe.hpp)
+AddPrismTest(Core/DialTest.cpp ConnectorTest)
+AddPrismTest(Reliable/TcpTest.cpp ReliableTransportTest)
+AddPrismTest(Reliable/NotifyTest.cpp ReliableCallbackTest)
 target_link_libraries(PreviewTransportTest PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismTestSupport)
-target_sources(PreviewTransportTest PRIVATE Core/DecoratorSupport.hpp Decorators/ReplayCloseTest.cpp)
+target_sources(PreviewTransportTest PRIVATE Core/Decorate.hpp Decorators/Replay.cpp)
 target_link_libraries(EncryptedDecoratorTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismTestSupport)
-target_sources(EncryptedDecoratorTest PRIVATE Core/DecoratorSupport.hpp)
+target_sources(EncryptedDecoratorTest PRIVATE Core/Decorate.hpp Decorators/TlsCases.hpp)
 target_link_libraries(WriterTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_link_libraries(ConnectorTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_sources(ConnectorTest PRIVATE
-    Core/DecoratorSupport.hpp Core/CancellationSocketFixture.hpp Core/WriteExactCancellationTest.cpp
-    Core/ReentrantScatterCancellationTest.cpp)
+    Core/Decorate.hpp Core/CancelSock.hpp Core/WriteAbort.cpp
+    Core/Reentry.cpp Core/SlotCase.hpp)
 target_link_libraries(ReliableTransportTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(ReliableTransportTest PRIVATE Core/DecoratorSupport.hpp)
-target_link_libraries(UnreliableTransportTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(UnreliableTransportTest PRIVATE Core/DecoratorSupport.hpp)
+target_sources(ReliableTransportTest PRIVATE Core/Decorate.hpp)
 target_link_libraries(ReliableCallbackTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Core/TransportTest.cpp)
+AddPrismTest(Core/PipeTest.cpp TransportTest)
 target_link_libraries(TransportTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-target_sources(TransportTest PRIVATE Memory/StreamTest.cpp Memory/StreamThroughputTest.cpp)
-target_sources(ReliableTransportTest PRIVATE Reliable/TimeoutTest.cpp)
-target_sources(UnreliableTransportTest PRIVATE Unreliable/TimeoutTest.cpp)
+target_sources(TransportTest PRIVATE Memory/StreamTest.cpp)
+target_sources(ReliableTransportTest PRIVATE Reliable/LimitTest.cpp)
 
-AddPrismTest(Benchmark/ResultTest.cpp BenchmarkResultTest)
+AddPrismTest(Core/BenchTest.cpp BenchmarkResultTest)
 target_link_libraries(BenchmarkResultTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Core/CoverageTest.cpp TransportCoverageTest)
+AddPrismTest(Core/FlowTest.cpp TransportCoverageTest)
 target_link_libraries(TransportCoverageTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
-AddPrismTest(Decorators/PadOwnershipAuditTest.cpp)
-target_link_libraries(PadOwnershipAuditTest PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 target_compile_options(TestPsmTransport PRIVATE -O0 -fno-inline)
-target_compile_options(PadTransportTest PRIVATE -O0 -fno-inline)
 target_compile_options(PreviewTransportTest PRIVATE -O0 -fno-inline)
 target_compile_options(EncryptedDecoratorTest PRIVATE -O0 -fno-inline)
 target_compile_options(ConnectorTest PRIVATE -O0 -fno-inline)
 target_compile_options(ReliableTransportTest PRIVATE -O0 -fno-inline)
-target_compile_options(UnreliableTransportTest PRIVATE -O0 -fno-inline)
 target_compile_options(ReliableCallbackTest PRIVATE -O0 -fno-inline)
 
-# _FORTIFY_SOURCE 决定 Boost.Asio endpoint 存储布局，UDP 测试 TU 必须与生产库一致。
+# _FORTIFY_SOURCE 影响 Boost.Asio endpoint 存储布局，socket 测试 TU 必须与生产库一致。
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    foreach(TransportFortifyTarget IN ITEMS TestPsmTransport UnreliableTransportTest)
+    foreach(TransportFortifyTarget IN ITEMS TestPsmTransport)
         target_compile_options(${TransportFortifyTarget} PRIVATE
             "$<$<CONFIG:Debug>:-U_FORTIFY_SOURCE>"
             "$<$<CONFIG:Release>:-O1>"
@@ -104,42 +96,33 @@ endif()
 
 
 
-# 仅实际消费共享有界池fixture的既有target登记。
-foreach(TransportResourceTarget IN ITEMS
-    ConnDecoratorDeep ConnectorTest EncryptedDecoratorTest NativeTlsTest PadOwnershipAuditTest
-    PadTransportTest PreviewTransportTest ReliableTransportTest TestPsmTransport TransmissionLayerTest
-    TransportCoverageTest TransportTest UnreliableTransportTest)
-target_sources(${TransportResourceTarget} PRIVATE Core/Resources.hpp)
-endforeach()
 
 # 同一 owner 的正式职责头与行为场景，复用既有 target。
 target_sources(TransmissionLayerTest PRIVATE
-    Decorators/ActivityReceiptTest.cpp
-    Decorators/CloseReceiptTest.cpp
-    Decorators/WaitReturnedTest.cpp
-    Core/TransmissionLayerControlTest.cpp
+    Decorators/Activity.cpp
+    Decorators/CloseTest.cpp Decorators/CloseCase.hpp Decorators/CloseProbe.hpp
+    Decorators/WaitTest.cpp
+    Core/Control.cpp
 )
 
-AddPrismTest(Core/ByteStreamResourceTest.cpp)
+AddPrismTest(Core/StreamTest.cpp ByteStreamResourceTest)
 target_sources(ByteStreamResourceTest PRIVATE
-    Core/DataPlaneWriterTest.cpp
-    Core/EstablishedStreamTest.cpp
-    Core/BufferPoolResourceTest.cpp
-    Core/RelayIdleLeaseTest.cpp
-    Core/IdleTcpRelayTest.cpp
-    Core/ScatterResetTest.cpp
+    Core/StreamFix.hpp
+    Core/StreamMore.hpp
+    Core/PrefixTest.cpp
+    Core/PoolTest.cpp
+    Core/IdleLease.cpp
+    Core/IdleTest.cpp Core/IdleCase.hpp Core/IdleDone.hpp
+    Core/Scatter.cpp
 )
 target_link_libraries(ByteStreamResourceTest PRIVATE PrismByteStream PrismFoundation)
 
-AddPrismTest(Core/DirectIoFairnessTest.cpp)
+AddPrismTest(Core/FairTest.cpp DirectIoFairnessTest)
 target_link_libraries(DirectIoFairnessTest PRIVATE PrismByteStream PrismFoundation)
 
-AddPrismTest(Core/RelayTransferTerminalTest.cpp)
+AddPrismTest(Core/RelayEnd.cpp RelayTransferTerminalTest)
 target_link_libraries(RelayTransferTerminalTest PRIVATE
     PrismAccount PrismFoundation PrismTransport PrismProtocolHttp PrismProtocolSocks5 PrismProtocolVless)
 
-AddPrismTest(Core/NativeStreamRetirementTest.cpp)
-target_link_libraries(NativeStreamRetirementTest PRIVATE PrismByteStream PrismFoundation)
-
-AddPrismTest(Core/ConnectionCancellationTest.cpp)
+AddPrismTest(Core/CancelTest.cpp ConnectionCancellationTest)
 target_link_libraries(ConnectionCancellationTest PRIVATE PrismFoundation PrismByteStream)

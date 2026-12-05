@@ -1,11 +1,7 @@
 /**
  * @file Conn.hpp
- * @brief Restls 会话连接对象（Transmission 装饰器）
- * @details 将底层传输包装为 Restls 连接：
- * 1. WriteHandshake / ReadHandshake：认证握手（测试库简化：
- *    交换 ServerRandom，客户端派生 Secret 校验服务端 mask）
- * 2. 数据面：每条应用数据记录都带 auth_mac、掩码长度/命令和数据载荷
- * @note 与 restls.hpp 工厂配对使用（服务端/客户端分离设计）
+ * @brief Restls 会话连接对象（IoCarrier 装饰器）
+ * @details 会话初始化后使用认证记录承载数据。
  * @note 实例非线程安全，应在同一协程或线程内使用
  */
 
@@ -14,7 +10,7 @@
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Restls/Detail/Codec.hpp>
 #include <Prism/Protocols/Restls/Types.hpp>
 #include <Prism/Protocols/Restls/Detail/WireIo.hpp>
@@ -41,230 +37,184 @@ namespace Prism::Restls::Detail
 {
 
     /**
-     * @class Conn
-     * @brief Restls 会话连接（Transmission 装饰器）
-     * @details 持有底层传输的独占所有权。握手成功后数据面
-     * 经 auth_mac + mask 编解码透传。
-     * @tparam Memory 会话内存策略（默认 8KB Arena；可注入自定义策略）
+     * @brief 以认证记录承载数据的 Restls 连接装饰器。
+     * @details 共享持有底层载体。
+     * @tparam Memory 对外暴露的内存策略类型，默认为 SessionResource<>。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Conn : public Prism::Transmission
+    class Conn : public Prism::IoCarrier
     {
     public:
-        /// 内存策略类型（对外暴露，供嵌套层/测试使用）
+        /** @brief 对外暴露的内存策略类型。 */
         using MemoryType = Memory;
+
         /**
-         * @brief 构造函数
-         * @param Upstream 底层传输（所有权移交）
-         * @param Password 认证密码
+         * @brief 创建 Restls 载体。
+         * @param Upstream 按值移交的底层载体共享句柄。
+         * @param Password 用于派生认证密钥的密码。
+         * @param PendingReadTerminal 读取记录前优先交付的底层终态；可为空。
          */
-        explicit Conn(
-            SharedTransmission Upstream,
-            std::string Password,
-            std::optional<Failure> PendingReadTerminal = {})
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
+        explicit Conn(SharedIoCarrier Upstream, std::string Password,
+                      std::optional<Failure> PendingReadTerminal = {})
+            : Prism::IoCarrier(
+                  [&Upstream]() -> Net::any_io_executor
+                  {
+                      if (Upstream)
+                      {
+                          return Upstream->Executor();
+                      }
+                      return {};
+                  }()),
               NextLayer_(std::move(Upstream)), Password_(std::move(Password)),
               PendingReadTerminal_(std::move(PendingReadTerminal))
         {
         }
 
         /**
-         * @brief 获取执行器（委托底层传输）
+         * @brief 获取底层载体的执行器。
+         * @return 底层载体存在时返回其执行器，否则返回基类执行器。
          */
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             if (!NextLayer_)
             {
-                return Prism::Transmission::Executor();
+                return Prism::IoCarrier::Executor();
             }
             return NextLayer_->Executor();
         }
 
         /**
-         * @brief 客户端握手：派生 Secret 并交换 ServerRandom
-         * @param ServerRandom 服务端随机数（32 字节）
-         * @return 成功无值；失败保留 Restls 分类与原生 cause。
-         * @details 客户端由密码派生 RestlsSecret，后续认证均以其为密钥。
+         * @brief 初始化客户端方向的记录状态。
+         * @param ServerRandom 32 字节服务端随机数；初始化返回前保持有效。
+         * @return 等待本地初始化结束；失败返回 NotOpen 或 BadLength。
+         * @note 仅初始化状态，不发送 wire 数据。
          */
-        [[nodiscard]] auto WriteHandshake(
-            std::span<const std::uint8_t> ServerRandom) -> Net::awaitable<Result<void>>
+        [[nodiscard]] auto WriteHandshake(std::span<const std::uint8_t> ServerRandom)
+            -> Net::awaitable<Result<void>>
         {
             co_return Initialize(ServerRandom, FlowDirection::ToServer, {});
         }
 
         /**
-         * @brief 客户端握手并接管首个 ClientFinished
-         * @param ServerRandom 服务端随机数
-         * @param ClientFinished 首个客户端加密记录
-         * @return 成功无值；失败保留 Restls 分类与原生 cause。
+         * @brief 初始化客户端记录状态并保存首个 ClientFinished。
+         * @param ServerRandom 32 字节服务端随机数；初始化返回前保持有效。
+         * @param ClientFinished 首个客户端加密记录；内容会在返回前复制。
+         * @return 等待本地初始化结束；失败返回 NotOpen 或 BadLength。
+         * @note 仅初始化状态，不发送 wire 数据。
          */
-        [[nodiscard]] auto WriteHandshake(
-            std::span<const std::uint8_t> ServerRandom,
-            std::span<const std::uint8_t> ClientFinished) -> Net::awaitable<Result<void>>
+        [[nodiscard]] auto WriteHandshake(std::span<const std::uint8_t> ServerRandom,
+                                          std::span<const std::uint8_t> ClientFinished)
+            -> Net::awaitable<Result<void>>
         {
             co_return Initialize(ServerRandom, FlowDirection::ToServer, ClientFinished);
         }
 
         /**
-         * @brief 服务端握手：派生 Secret 并校验客户端身份
-         * @param ServerRandom 服务端随机数（32 字节）
-         * @return 成功无值；失败保留 Restls 分类与原生 cause。
-         * @details 服务端同样派生 Secret，并以 ServerMask 加密
-         * 首个 TLS 记录实现服务端身份验证（测试库简化直接派生）。
+         * @brief 初始化服务端方向的记录状态。
+         * @param ServerRandom 32 字节服务端随机数；初始化返回前保持有效。
+         * @return 等待本地初始化结束；失败返回 NotOpen 或 BadLength。
+         * @note 仅初始化状态，不发送 wire 数据。
          */
-        [[nodiscard]] auto ReadHandshake(
-            std::span<const std::uint8_t> ServerRandom) -> Net::awaitable<Result<void>>
+        [[nodiscard]] auto ReadHandshake(std::span<const std::uint8_t> ServerRandom)
+            -> Net::awaitable<Result<void>>
         {
             co_return Initialize(ServerRandom, FlowDirection::ToClient, {});
         }
 
         /**
-         * @brief 服务端握手并接管首个 ClientFinished
-         * @param ServerRandom 服务端随机数
-         * @param ClientFinished 首个客户端加密记录
-         * @return 成功无值；失败保留 Restls 分类与原生 cause。
+         * @brief 初始化服务端记录状态并保存首个 ClientFinished。
+         * @param ServerRandom 32 字节服务端随机数；初始化返回前保持有效。
+         * @param ClientFinished 首个客户端加密记录；内容会在返回前复制。
+         * @return 等待本地初始化结束；失败返回 NotOpen 或 BadLength。
+         * @note 仅初始化状态，不发送 wire 数据。
          */
-        [[nodiscard]] auto ReadHandshake(
-            std::span<const std::uint8_t> ServerRandom,
-            std::span<const std::uint8_t> ClientFinished) -> Net::awaitable<Result<void>>
+        [[nodiscard]] auto ReadHandshake(std::span<const std::uint8_t> ServerRandom,
+                                         std::span<const std::uint8_t> ClientFinished)
+            -> Net::awaitable<Result<void>>
         {
             co_return Initialize(ServerRandom, FlowDirection::ToClient, ClientFinished);
         }
 
         /**
-         * @brief 允许 TLS 1.3 加密 close_notify 作为 clean EOF
-         * @details Restls-V1 的应用数据有独立认证头；TLS 1.3 连接关闭时，
-         *          客户端仍可能发送外层 ApplicationData 形式的 19 字节
-         *          加密 alert，无法用 Restls 密钥解码。该兼容路径只由
-         *          VersionHint=tls13 的真实 carrier 显式开启。
+         * @brief 启用 TLS 1.3 加密关闭记录的兼容识别。
+         * @note 首条记录后，认证失败的 19 字节应用记录按 UnexpectedEof 交付。
          */
-        auto AllowTls13EncryptedCloseNotify() noexcept -> void
+        auto AllowTls13EncryptedCloseNotify() noexcept
+            -> void
         {
             Tls13EncryptedCloseNotify_ = true;
         }
 
     private:
-        /** @brief 内部协程实现；只在正式前门包装一次，错误经 Fault 映射交付。 */
+        /**
+         * @brief 读取并解码至多一帧应用记录。
+         * @param[out] Buffer 接收明文的部分读取缓冲。
+         * @return 等待读取返回字节数与 Fault 映射后的错误。
+         * @note 控制响应帧不会产生明文，循环继续至数据或失败。
+         */
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
-            -> Net::awaitable<Prism::IoResult>
-        {
-            if (!NextLayer_ || !Handshaken_)
-            {
-                co_return Prism::IoResult{0,
-                    ToFaultFailure(ProtocolFailure(Error::NotOpen))};
-            }
-            if (Buffer.empty())
-            {
-                co_return Prism::IoResult{};
-            }
+            -> Net::awaitable<Prism::IoResult>;
 
-            while (true)
-            {
-                if (const auto Count = DrainPendingRead(Buffer))
-                {
-                    co_return Prism::IoResult{*Count, {}};
-                }
-
-                auto Wire = co_await ReadFrame();
-                if (!Wire)
-                {
-                    co_return Prism::IoResult{0, ToFaultFailure(Wire.error())};
-                }
-
-                auto [DecodeError, Decoded] = DecodeDataFrame(*Wire);
-                if (DecodeError != Error::None)
-                {
-                    co_return Prism::IoResult{
-                        0, ToFaultFailure(ProtocolFailure(DecodeError))};
-                }
-
-                const auto Consumed = co_await ConsumeDataFrame(std::move(Decoded));
-                if (!Consumed)
-                {
-                    co_return Prism::IoResult{
-                        0, ToFaultFailure(Consumed.error())};
-                }
-            }
-        }
-
-        /** @brief 内部协程实现；只在正式前门包装一次，错误经 Fault 映射交付。 */
+        /**
+         * @brief 将输入封装为至多一条应用记录并完整写出。
+         * @param Buffer 待写输入；复制完成前保持有效且不变。
+         * @return 等待写入返回记录的字节数与 Fault 映射后的错误。
+         */
         [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
-            -> Net::awaitable<Prism::IoResult>
-        {
-            if (!NextLayer_ || !Handshaken_)
-            {
-                co_return Prism::IoResult{0,
-                    ToFaultFailure(ProtocolFailure(Error::NotOpen))};
-            }
-            if (Buffer.empty())
-            {
-                co_return Prism::IoResult{};
-            }
-
-            const auto Count = (std::min)(Buffer.size(), MaxDataLength);
-            std::vector<std::uint8_t> Data(Count);
-            std::memcpy(Data.data(), Buffer.data(), Count);
-            const auto ClientFinished =
-                WriteDirection_ == FlowDirection::ToServer
-                    ? std::span<const std::uint8_t>(ClientFinished_)
-                    : std::span<const std::uint8_t>{};
-            const auto [BuildError, Wire] = BuildFrame(FrameOptions{
-                .Secret = Secret_,
-                .ServerRandom = ServerRandom_,
-                .Direction = WriteDirection_,
-                .Counter = WriteCounter_,
-                .ClientFinished = ClientFinished,
-                .Data = Data,
-                .PaddingLength = 0,
-                .Command = CmdTypeNoop,
-                .CommandArgument = 0});
-            if (BuildError != Error::None)
-            {
-                co_return Prism::IoResult{
-                    0, ToFaultFailure(ProtocolFailure(BuildError))};
-            }
-
-            const auto Sent = co_await SendAll(Wire);
-            if (!Sent)
-            {
-                co_return Prism::IoResult{0, ToFaultFailure(Sent.error())};
-            }
-            ++WriteCounter_;
-            if (WriteDirection_ == FlowDirection::ToServer && !ClientFinished_.empty())
-            {
-                ClientFinished_.clear();
-            }
-            co_return Prism::IoResult{Count, {}};
-        }
+            -> Net::awaitable<Prism::IoResult>;
 
     public:
-        /** @brief 数据面真实部分读；结果与借用沿正式前门交付一次。 */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 在连接执行器上提交部分读取。
+         * @param[out] Buffer 接收明文；须保持有效至 Handler 执行。
+         * @param Handler 接收一次实际字节数和读取结果。
+         */
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Initiate<RestlsReadWork>(RestlsRead{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            Initiate<RestlsReadWork>(
+                RestlsRead{std::static_pointer_cast<Conn>(IoCarrier::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
-        /** @brief 数据面真实部分写；mask/record 组装语义保持不变。 */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 在连接执行器上提交部分写入。
+         * @param Buffer 待写输入；须保持有效且不变至 Handler 执行。
+         * @param Handler 接收一次实际字节数和写入结果。
+         */
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Initiate<RestlsWriteWork>(RestlsWrite{std::static_pointer_cast<Conn>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            Initiate<RestlsWriteWork>(
+                RestlsWrite{std::static_pointer_cast<Conn>(IoCarrier::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
-        /** @brief 真实写半关闭转交底层载体；读取方向保持可用。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 将写半关闭请求转交底层载体。
+         * @param Handler 接收一次写半关闭结果。
+         * @note 读方向仍可用；没有底层载体时经连接执行器报告 IoError。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                                             Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
             }
             NextLayer_->WriteShutdown(std::move(Handler));
         }
 
         /**
-         * @brief 关闭底层传输
+         * @brief 重置握手状态并请求关闭底层载体。
+         * @return 成功表示关闭命令已受理；失败返回底层错误。
+         * @note 没有载体时直接成功，真实退出仍须等待活动排空。
          */
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             Handshaken_ = false;
             if (NextLayer_)
@@ -275,9 +225,12 @@ namespace Prism::Restls::Detail
         }
 
         /**
-         * @brief 取消挂起操作
+         * @brief 请求取消底层载体的挂起操作。
+         * @return 成功表示取消命令已受理；失败返回底层错误。
+         * @note 没有载体时直接成功，在途操作仍须等待结束。
          */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             if (NextLayer_)
             {
@@ -286,73 +239,133 @@ namespace Prism::Restls::Detail
             return {};
         }
 
-        struct RestlsRead final { std::shared_ptr<Conn> Owner; std::span<std::byte> Buffer; };
-        struct RestlsWrite final { std::shared_ptr<Conn> Owner; std::span<const std::byte> Buffer; };
+        /** @brief 保存一次部分读取的连接与缓冲借用。 */
+        struct RestlsRead final
+        {
+            /** @brief 保持本次读取连接存活直至组合操作结束。 */
+            std::shared_ptr<Conn> Owner;
+            /** @brief 接收明文的输出缓冲借用。 */
+            std::span<std::byte> Buffer;
+        };
+
+        /** @brief 保存一次部分写入的连接与缓冲借用。 */
+        struct RestlsWrite final
+        {
+            /** @brief 保持本次写入连接存活直至组合操作结束。 */
+            std::shared_ptr<Conn> Owner;
+            /** @brief 待写内容的输入缓冲借用。 */
+            std::span<const std::byte> Buffer;
+        };
+
+        /** @brief 在连接执行器上执行 ReSTLS 读取。 */
         struct RestlsReadWork final
         {
-            template<class State>
-            auto operator()(State Operation, RestlsRead Input) const -> void
+            /**
+             * @brief 在连接执行器上执行一次部分读取。
+             * @tparam State Asio 组合操作状态类型。
+             * @param[in,out] Operation 当前组合操作状态。
+             * @param Input 保持连接与读取缓冲的组合输入。
+             * @note 空 Owner 经组合完成报告 InvalidArgument。
+             */
+            template <class State>
+            auto operator()(State Operation, RestlsRead Input) const
+                -> void
             {
-                Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                Prism::IoCarrier::ConfigureIo(Operation);
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 const auto Result = co_await Net::co_spawn(
                     Input.Owner->Executor(), Input.Owner->ReadPartial(Input.Buffer), Net::deferred);
                 co_return std::tuple{Result};
             }
         };
+
+        /** @brief 在连接执行器上执行 ReSTLS 写入。 */
         struct RestlsWriteWork final
         {
-            template<class State>
-            auto operator()(State Operation, RestlsWrite Input) const -> void
+            /**
+             * @brief 在连接执行器上执行一次部分写入。
+             * @tparam State Asio 组合操作状态类型。
+             * @param[in,out] Operation 当前组合操作状态。
+             * @param Input 保持连接与写入缓冲的组合输入。
+             * @note 空 Owner 经组合完成报告 InvalidArgument。
+             */
+            template <class State>
+            auto operator()(State Operation, RestlsWrite Input) const
+                -> void
             {
-                Prism::Transmission::ConfigureIo(Operation);
-                if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                Prism::IoCarrier::ConfigureIo(Operation);
+                if (!Input.Owner)
+                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 const auto Result = co_await Net::co_spawn(
                     Input.Owner->Executor(), Input.Owner->WritePartial(Input.Buffer), Net::deferred);
                 co_return std::tuple{Result};
             }
         };
-        template<class Work, class Input>
-        auto Initiate(Input Value, Completion Handler) -> void
+
+        /**
+         * @brief 在连接执行器上启动一次组合 I/O。
+         * @tparam Work 执行组合操作的协程工作类型。
+         * @tparam Input 按值交给工作类型的操作输入。
+         * @param Value 含 owner 和缓冲借用的操作输入。
+         * @param Handler 接收一次 IoResult 的完成回调。
+         * @note 缓冲借用持续至 Handler 开始执行。
+         */
+        template <class Work, class Input>
+        auto Initiate(Input Value, Completion Handler)
+            -> void
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
                 Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
         }
 
         /**
-         * @brief 获取底层传输（装饰器链导航）
+         * @brief 获取底层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
          */
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 获取底层传输（const 版本）
+         * @brief 获取只读的底层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
          */
-        [[nodiscard]] auto NextLayer() const noexcept -> const Prism::Transmission * override
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 释放底层传输所有权
+         * @brief 移交本对象持有的底层载体句柄。
+         * @return 底层载体的共享句柄；没有载体或已移交时为空。
          */
-        [[nodiscard]] auto Release() -> SharedTransmission override
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override
         {
             Handshaken_ = false;
             return std::move(NextLayer_);
         }
 
         /**
-         * @brief 获取派生密钥（握手后有效）
+         * @brief 获取初始化时派生的密钥。
+         * @return 密钥的借用引用；本对象存活期间有效，重新初始化会更新其内容。
          */
-        [[nodiscard]] auto Secret() const -> const std::array<std::uint8_t, 32> &
+        [[nodiscard]] auto Secret() const
+            -> const std::array<std::uint8_t, 32>&
         {
             return Secret_;
         }
 
     private:
+        /**
+         * @brief 从已解码明文缓冲复制待交付数据。
+         * @param[out] Buffer 接收明文的部分读取缓冲。
+         * @return 存在待交付数据时返回复制字节数，否则返回空。
+         */
         [[nodiscard]] auto DrainPendingRead(std::span<std::byte> Buffer)
             -> std::optional<std::size_t>
         {
@@ -360,8 +373,7 @@ namespace Prism::Restls::Detail
             {
                 return std::nullopt;
             }
-            const auto Count = (std::min)(Buffer.size(),
-                                          PendingReadPayload_.size() - PendingReadOffset_);
+            const auto Count = (std::min)(Buffer.size(), PendingReadPayload_.size() - PendingReadOffset_);
             std::memcpy(Buffer.data(), PendingReadPayload_.data() + PendingReadOffset_, Count);
             PendingReadOffset_ += Count;
             if (PendingReadOffset_ == PendingReadPayload_.size())
@@ -372,122 +384,75 @@ namespace Prism::Restls::Detail
             return Count;
         }
 
+        /**
+         * @brief 读取一条完整底层 TLS 记录。
+         * @return 等待记录读取结束；成功返回拥有的 wire 字节。
+         * @note 完整载荷后的终态留到下一次读取交付。
+         */
         [[nodiscard]] auto ReadFrame()
             -> Net::awaitable<Result<std::vector<std::uint8_t>>>
         {
             co_return co_await ReadRecordWire(NextLayer_, PendingReadTerminal_);
         }
 
-        [[nodiscard]] auto DecodeDataFrame(const std::vector<std::uint8_t> &Wire)
-            -> std::pair<Error, DecodedFrame>
-        {
-            const auto ClientFinished =
-                ReadDirection_ == FlowDirection::ToServer
-                    ? std::span<const std::uint8_t>(ClientFinished_)
-                    : std::span<const std::uint8_t>{};
-            DecodedFrame Decoded;
-            auto DecodeError = DecodeFrame(
-                Wire,
-                DecodeOptions{.Secret = Secret_,
-                              .ServerRandom = ServerRandom_,
-                              .Direction = ReadDirection_,
-                              .Counter = ReadCounter_,
-                              .ClientFinished = ClientFinished},
-                Decoded);
-            if (DecodeError == Error::BadAuth)
-            {
-                // Restls clients may advance a direction counter for an empty/control write.
-                for (int Delta = -5; Delta <= 5; ++Delta)
-                {
-                    if (Delta == 0 ||
-                        (Delta < 0 && ReadCounter_ < static_cast<std::uint64_t>(-Delta)))
-                    {
-                        continue;
-                    }
-                    const auto CandidateCounter = Delta < 0
-                                                      ? ReadCounter_ - static_cast<std::uint64_t>(-Delta)
-                                                      : ReadCounter_ + static_cast<std::uint64_t>(Delta);
-                    DecodedFrame Candidate;
-                    const auto CandidateError = DecodeFrame(
-                        Wire,
-                        DecodeOptions{.Secret = Secret_,
-                                      .ServerRandom = ServerRandom_,
-                                      .Direction = ReadDirection_,
-                                      .Counter = CandidateCounter,
-                                      .ClientFinished = ClientFinished},
-                        Candidate);
-                    if (CandidateError == Error::None)
-                    {
-                        ReadCounter_ = CandidateCounter;
-                        Decoded = std::move(Candidate);
-                        DecodeError = Error::None;
-                        break;
-                    }
-                }
-            }
-            if (DecodeError == Error::BadAuth && Tls13EncryptedCloseNotify_ &&
-                ReadCounter_ > 0 && Wire.size() == TlsHdrlen + 19U &&
-                Wire[0] == TlsApplicationData)
-            {
-                return {Error::UnexpectedEof, {}};
-            }
-            return {DecodeError, std::move(Decoded)};
-        }
+        /**
+         * @brief 解码并认证一条应用记录。
+         * @param Wire 完整 wire 记录的借用视图。
+         * @return 成功返回 None 和帧；失败返回错误和空帧。
+         * @note 认证失败时会尝试相邻计数器并更新读计数器。
+         */
+        [[nodiscard]] auto DecodeDataFrame(const std::vector<std::uint8_t>& Wire)
+            -> std::pair<Error, DecodedFrame>;
 
+        /**
+         * @brief 消费控制命令并推进读取状态。
+         * @param Frame 按值移交的已认证记录。
+         * @return 等待响应发送与状态更新结束；失败返回首因。
+         * @note 响应成功后才递增计数器并清除 ClientFinished。
+         */
         [[nodiscard]] auto ConsumeDataFrame(DecodedFrame Frame)
+            -> Net::awaitable<Result<void>>;
+
+        /**
+         * @brief 发送一条响应控制记录。
+         * @return 等待整帧写出结束；失败返回构帧或写入错误。
+         * @note 仅在整帧写成功后递增写计数器。
+         */
+        [[nodiscard]] auto SendResponseControl()
             -> Net::awaitable<Result<void>>
         {
-            if (Frame.Command == CmdTypeResponse && Frame.CommandArgument > 0U)
-            {
-                for (std::uint8_t Index = 0; Index < Frame.CommandArgument; ++Index)
-                {
-                    const auto Sent = co_await SendResponseControl();
-                    if (!Sent) co_return std::unexpected(Sent.error());
-                }
-            }
-
-            ++ReadCounter_;
-            if (ReadDirection_ == FlowDirection::ToServer && !ClientFinished_.empty())
-            {
-                ClientFinished_.clear();
-            }
-            if (Frame.Data.size() == RandomResponseMagic.size() &&
-                std::equal(Frame.Data.begin(), Frame.Data.end(),
-                           reinterpret_cast<const std::uint8_t *>(RandomResponseMagic.data())))
-            {
-                co_return Result<void>{};
-            }
-            PendingReadPayload_ = std::move(Frame.Data);
-            PendingReadOffset_ = 0;
-            co_return Result<void>{};
-        }
-
-        [[nodiscard]] auto SendResponseControl() -> Net::awaitable<Result<void>>
-        {
-            const auto [BuildError, Wire] = BuildFrame(FrameOptions{
-                .Secret = Secret_,
-                .ServerRandom = ServerRandom_,
-                .Direction = FlowDirection::ToClient,
-                .Counter = WriteCounter_,
-                .ClientFinished = {},
-                .Data = {},
-                .PaddingLength = 0,
-                .Command = CmdTypeResponse,
-                .CommandArgument = 1});
+            const auto [BuildError, Wire] = BuildFrame(FrameOptions{.Secret = Secret_,
+                                                                    .ServerRandom = ServerRandom_,
+                                                                    .Direction = FlowDirection::ToClient,
+                                                                    .Counter = WriteCounter_,
+                                                                    .ClientFinished = {},
+                                                                    .Data = {},
+                                                                    .PaddingLength = 0,
+                                                                    .Command = CmdTypeResponse,
+                                                                    .CommandArgument = 1});
             if (BuildError != Error::None)
             {
                 co_return std::unexpected(ProtocolFailure(BuildError));
             }
             const auto Sent = co_await SendAll(Wire);
-            if (!Sent) co_return std::unexpected(Sent.error());
+            if (!Sent)
+                co_return std::unexpected(Sent.error());
             ++WriteCounter_;
             co_return Result<void>{};
         }
 
-        [[nodiscard]] auto Initialize(
-            std::span<const std::uint8_t> ServerRandom,
-            const FlowDirection WriteDirection,
-            std::span<const std::uint8_t> ClientFinished) -> Result<void>
+        /**
+         * @brief 校验输入并初始化记录认证状态。
+         * @param ServerRandom 32 字节服务端随机数；返回前保持有效。
+         * @param WriteDirection 本端记录写方向。
+         * @param ClientFinished 首个客户端加密记录；返回前复制，可为空。
+         * @return 成功表示本地状态已重置；失败返回 NotOpen 或 BadLength。
+         * @note 不执行远端 I/O，失败时保持未握手状态。
+         */
+        [[nodiscard]] auto Initialize(std::span<const std::uint8_t> ServerRandom,
+                                      const FlowDirection WriteDirection,
+                                      std::span<const std::uint8_t> ClientFinished)
+            -> Result<void>
         {
             Handshaken_ = false;
             if (!NextLayer_)
@@ -501,9 +466,14 @@ namespace Prism::Restls::Detail
             Secret_ = DeriveSecret(Password_);
             std::copy(ServerRandom.begin(), ServerRandom.end(), ServerRandom_.begin());
             WriteDirection_ = WriteDirection;
-            ReadDirection_ = WriteDirection == FlowDirection::ToServer
-                                 ? FlowDirection::ToClient
-                                 : FlowDirection::ToServer;
+            if (WriteDirection == FlowDirection::ToServer)
+            {
+                ReadDirection_ = FlowDirection::ToClient;
+            }
+            else
+            {
+                ReadDirection_ = FlowDirection::ToServer;
+            }
             ClientFinished_.assign(ClientFinished.begin(), ClientFinished.end());
             ReadCounter_ = 0;
             WriteCounter_ = 0;
@@ -513,31 +483,52 @@ namespace Prism::Restls::Detail
             return {};
         }
 
+        /**
+         * @brief 经底层载体完整写出 wire。
+         * @param Buffer 待写字节；等待结束前保持有效且不变。
+         * @return 等待全量写入结束；成功无值，失败返回分类错误。
+         */
         [[nodiscard]] auto SendAll(std::span<const std::uint8_t> Buffer)
             -> Net::awaitable<Result<void>>
         {
             return SendAllWire(NextLayer_, Buffer);
         }
 
-        SharedTransmission NextLayer_;                ///< 底层传输（独占所有权）
-        std::string Password_;                          ///< 认证密码
-        std::array<std::uint8_t, 32> Secret_{};         ///< RestlsSecret（派生）
-        std::array<std::uint8_t, 32> ServerRandom_{};  ///< 服务端随机数
-        std::vector<std::uint8_t> ClientFinished_;      ///< 首个客户端加密记录
-        FlowDirection WriteDirection_{FlowDirection::ToServer}; ///< 写方向
-        FlowDirection ReadDirection_{FlowDirection::ToClient};  ///< 读方向
-        std::uint64_t ReadCounter_{0};                  ///< 读方向记录计数器
-        std::uint64_t WriteCounter_{0};                 ///< 写方向记录计数器
-        std::vector<std::uint8_t> PendingReadPayload_;  ///< 尚未交给调用方的明文
-        std::size_t PendingReadOffset_{0};              ///< 明文消费游标
-        std::optional<Failure> PendingReadTerminal_;    ///< 完整记录后的底层 sticky terminal
-        bool Handshaken_{false};                        ///< 握手完成标志
-        bool Tls13EncryptedCloseNotify_{false};         ///< TLS 1.3 加密 close_notify 兼容开关
+        /** @brief 本次会话共享持有的底层载体句柄。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 用于派生认证密钥的密码。 */
+        std::string Password_;
+        /** @brief 由密码派生的 32 字节认证密钥。 */
+        std::array<std::uint8_t, 32> Secret_{};
+        /** @brief 握手保存的 32 字节服务端随机数。 */
+        std::array<std::uint8_t, 32> ServerRandom_{};
+        /** @brief 首个客户端 Finished；首条 ToServer 记录成功后清空。 */
+        std::vector<std::uint8_t> ClientFinished_;
+        /** @brief 本端记录的写方向。 */
+        FlowDirection WriteDirection_{FlowDirection::ToServer};
+        /** @brief 本端记录的读方向。 */
+        FlowDirection ReadDirection_{FlowDirection::ToClient};
+        /** @brief 下一条读取记录的认证计数器。 */
+        std::uint64_t ReadCounter_{0};
+        /** @brief 下一条写入记录的认证计数器。 */
+        std::uint64_t WriteCounter_{0};
+        /** @brief 已解码但尚未交付的明文载荷。 */
+        std::vector<std::uint8_t> PendingReadPayload_;
+        /** @brief 尚未交付明文的读取游标。 */
+        std::size_t PendingReadOffset_{0};
+        /** @brief 完整记录后保留、优先复用的底层终态。 */
+        std::optional<Failure> PendingReadTerminal_;
+        /** @brief 本地记录认证状态是否已初始化。 */
+        bool Handshaken_{false};
+        /** @brief 是否启用 TLS 1.3 加密关闭记录兼容识别。 */
+        bool Tls13EncryptedCloseNotify_{false};
     };
 
-    /// 流连接共享指针（默认内存策略）
+    /** @brief 使用默认内存策略的共享 Restls 连接。 */
     using SharedConn = std::shared_ptr<Conn<>>;
 
-    static_assert(Prism::TransmissionLike<Conn<>>);
+    static_assert(Prism::IoCarrierLike<Conn<>>);
 
 } // namespace Prism::Restls::Detail
+
+#include <Prism/Protocols/Restls/Detail/RestOps.hpp>

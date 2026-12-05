@@ -2,8 +2,8 @@
  * @file Close.cpp
  * @brief 验证未开放 WebSocket 连接的失败、取消、关闭与 Release。
  */
-#include "../Admission/FactorySupport.hpp"
-#include "SessionSupport.hpp"
+#include "../Admission/FactHelp.hpp"
+#include "SessHelp.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
@@ -19,25 +19,34 @@
 #include <utility>
 #include <vector>
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Protocols/Ws/Detail/StreamOwner.hpp>
-#include <Prism/Protocols/Ws/Ws.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Protocols/Ws/Detail/WsOwner.hpp>
+#include <Prism/Protocols/Ws/WsStream.hpp>
 #include <gtest/gtest.h>
+
 namespace
 {
     namespace Net = boost::asio;
     namespace Ws = Prism::Ws;
     namespace TestSupport = Prism::Tests::WsConnSessionSupport;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
+    using Prism::MemStream;
     using TestSupport::RunCoro;
-    /** @brief 验证未握手 Conn 的读写、装饰器和 Release。 */
-    auto RunNotOpenRejected(MemoryStream Client) -> Net::awaitable<void>
+
+    /**
+     * @brief 验证未握手连接的读写、关闭和 Release。
+     * @param Client 按值传入的客户端内存流。
+     * @return 等待各操作和排空断言完成。
+     */
+    auto RunNotOpenRejected(MemStream Client)
+        -> Net::awaitable<void>
     {
-        auto Connection = std::make_shared<Ws::Detail::StreamOwner<>>(std::make_shared<MemoryStream>(std::move(Client)), Prism::Tests::WsFactorySupport::WebSocketTestBytes(), false);
+        auto Connection = std::make_shared<Ws::Detail::WsOwner<>>(
+            std::make_shared<MemStream>(std::move(Client)),
+            Prism::Tests::WsFactorySupport::WebSocketTestBytes(), false);
         std::array<std::byte, 64> Buffer{};
         std::error_code ErrorCode;
         const auto Read = co_await Connection->ReadSome(Buffer);
@@ -58,14 +67,15 @@ namespace
         EXPECT_TRUE(DrainResult);
         EXPECT_TRUE(Connection->Executor());
         EXPECT_NE(Connection->NextLayer(), nullptr);
-        EXPECT_NE(Connection->lowest_layer<MemoryStream>(), nullptr);
-        const Ws::Detail::StreamOwner<> *ConstConnection = Connection.get();
+        EXPECT_NE(Connection->lowest_layer<MemStream>(), nullptr);
+        const Ws::Detail::WsOwner<>* ConstConnection = Connection.get();
         EXPECT_NE(ConstConnection->NextLayer(), nullptr);
         auto Released = Connection->Release();
         EXPECT_TRUE(Released);
         EXPECT_EQ(Connection->NextLayer(), nullptr);
         EXPECT_TRUE(Connection->Accept().empty());
     }
+
     TEST(WsConnSession, NotOpenRejected)
     {
         Net::io_context IoContext;

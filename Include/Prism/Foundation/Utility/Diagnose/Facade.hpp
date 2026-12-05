@@ -4,11 +4,11 @@
  */
 #pragma once
 
-#include <Prism/Foundation/Utility/Diagnose/ContextState.hpp>
-#include <Prism/Foundation/Utility/Diagnose/Submission/Request.hpp>
+#include <Prism/Foundation/Utility/Diagnose/LogContext.hpp>
+#include <Prism/Foundation/Utility/Diagnose/Submission/SubReq.hpp>
 #include <Prism/Foundation/Utility/Diagnose/Submission/Slot.hpp>
-#include <Prism/Foundation/Utility/Diagnose/RuntimeOptions.hpp>
-#include <Prism/Foundation/Utility/Diagnose/SubmissionReceipt.hpp>
+#include <Prism/Foundation/Utility/Diagnose/LogOptions.hpp>
+#include <Prism/Foundation/Utility/Diagnose/SubmitAck.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -41,31 +41,41 @@ namespace Prism::Diagnose
          * @return backend 已安装且普通级别可通过阈值时返回 true。
          * @note 可用于避免先计算昂贵的 Debug/Trace 参数；提交时仍会再次检查阈值。
          */
-        [[nodiscard]] auto IsEnabled(const LogLevel Requested) noexcept -> bool;
-
-        /** @brief 按该 generation context 固定阈值预检普通日志。 */
-        [[nodiscard]] auto IsEnabled(const ContextState &Context,
-            const LogLevel Requested) noexcept -> bool;
+        [[nodiscard]] auto IsEnabled(const LogLevel Requested) noexcept
+            -> bool;
 
         /**
-         * @brief 复制格式描述与参数快照并交给已安装的 backend。
+         * @brief 按该 generation context 固定阈值预检普通日志。
+         * @param Context 提供可选渲染代次的上下文。
+         * @param Requested 要检查的普通日志级别。
+         * @return facade 开放且对应阈值允许时为 true，否则为 false；无代次时使用当前默认阈值。
+         */
+        [[nodiscard]] auto IsEnabled(const LogContext& Context, const LogLevel Requested) noexcept
+            -> bool;
+
+        /**
+         * @brief 不等待队列地复制格式与参数快照并交给 backend，不使用同步 sink 兜底。
          * @tparam Args 格式化实参的类型包；需与编译期检查的 Format 占位符匹配。
-         * @param Request 本次提交的 typed level、kind、上下文借用和消息 owner；函数只在同步 callback 内借用 Context。
+         * @param Request 提交级别、类型和上下文；仅在同步回调内借用 Context，Audit 与 Critical 绕过普通阈值。
          * @param Format 编译期检查的 std::format 格式字符串。
-         * @param Arguments 用于生成消息正文的格式化实参。
-         * @return backend 返回的提交回执；未安装时为 Stopped，阈值过滤时为 Filtered，快照容量不足时为 Failed。
-         * @details Audit 和 Critical 绕过普通级别阈值。提交线程只复制固定快照，格式化发生在 backend worker；回执 Accepted 只表示 backend 接受了异步请求。
-         *          不等待队列、不执行同步 sink fallback；取消由 backend owner 的卸载/关闭流程处理。
+         * @param Arguments 同步捕获的格式化实参；后台 worker 再执行格式化。
+         * @return 提交回执；Accepted 仅表示已接收，未安装、过滤或捕获失败返回相应状态。
+         * @details 关闭由 backend owner 负责。
          */
         template <typename... Args>
-        [[nodiscard]] auto SubmitFormatted(SubmissionRequest Request,
-            const std::format_string<Args...> Format, Args&&... Arguments) noexcept -> SubmissionReceipt
+        [[nodiscard]] auto SubmitFormatted(SubReq Request,
+                                           const std::format_string<Args...> Format,
+                                           Args&&... Arguments) noexcept
+            -> SubmitAck
         {
             auto& Slot = GetSubmissionSlot();
             auto Call = SubmissionCall::Try(Slot);
             if (!Call.Acquired())
             {
-                if (Call.Closed()) { return {SubmissionStatus::Stopped, 0U}; }
+                if (Call.Closed())
+                {
+                    return {SubmissionStatus::Stopped, 0U};
+                }
                 Slot.AdmissionFailures.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Dropped, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
@@ -92,7 +102,7 @@ namespace Prism::Diagnose
             const auto Receipt = Submit(Owner, Request);
             if (Receipt.Status == SubmissionStatus::Failed &&
                 (Receipt.Failure.Code == Prism::Fault::Code::OversizedMsg ||
-                    Receipt.Failure.Code == Prism::Fault::Code::InvalidArgument))
+                 Receipt.Failure.Code == Prism::Fault::Code::InvalidArgument))
             {
                 Slot.FormatFailures.fetch_add(1U, std::memory_order_relaxed);
             }
@@ -101,8 +111,12 @@ namespace Prism::Diagnose
 
     } // namespace Detail
 
-    /** @brief 为独立载体/连接在创建时捕获已安装 Diagnose epoch。 */
-    [[nodiscard]] inline auto CaptureCurrentContext() noexcept -> ContextState
+    /**
+     * @brief 为独立载体/连接在创建时捕获已安装 Diagnose epoch。
+     * @return 捕获的上下文；预约失败或缺少所有者或回调时为空上下文。
+     */
+    [[nodiscard]] inline auto CaptureCurrentContext() noexcept
+        -> LogContext
     {
         return Detail::CaptureCurrentContext();
     }
@@ -113,7 +127,8 @@ namespace Prism::Diagnose
      * @return backend 已安装且该普通级别可通过阈值时返回 true。
      * @note 用于避免预先计算昂贵日志实参；提交时仍会再次检查状态和阈值。
      */
-    [[nodiscard]] inline auto IsEnabled(const LogLevel Requested) noexcept -> bool
+    [[nodiscard]] inline auto IsEnabled(const LogLevel Requested) noexcept
+        -> bool
     {
         return Detail::IsEnabled(Requested);
     }
@@ -122,11 +137,12 @@ namespace Prism::Diagnose
      * @brief 按当前上下文固定的代次阈值检查普通日志请求。
      * @param Context 本次同步借用的上下文；内部读取其已固定的配置代次。
      * @param Requested 本条普通日志的级别。
-     * @return 已关闭的backend返回false，否则采用该代阈值；没有代次时采用当前facade阈值。
-     * @note 不分配、不等待、不取得关闭权；执行者是调用线程，实际提交仍重新检查入队状态。
+     * @return backend 已关闭时返回 false；否则使用所绑定代次的阈值，无代次时使用 facade 阈值。
+     * @note 绑定代次时 Critical 预检也遵守该阈值；实际 Critical 提交会绕过普通阈值。
+     *       不分配、不等待，实际提交仍重新检查入队状态。
      */
-    [[nodiscard]] inline auto IsContextEnabled(
-        const ContextState &Context, const LogLevel Requested) noexcept -> bool
+    [[nodiscard]] inline auto IsContextEnabled(const LogContext& Context, const LogLevel Requested) noexcept
+        -> bool
     {
         return Detail::IsEnabled(Context, Requested);
     }
@@ -140,12 +156,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 只表示 backend 接收了请求。
      */
     template <typename... Args>
-    [[nodiscard]] auto Trace(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Trace(const LogContext& Context, const std::format_string<Args...> Format,
+                             Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Trace, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Trace, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -157,9 +174,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Trace(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Trace(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -172,12 +189,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Debug(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Debug(const LogContext& Context, const std::format_string<Args...> Format,
+                             Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Debug, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Debug, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -189,9 +207,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Debug(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Debug(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -204,12 +222,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Info(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Info(const LogContext& Context, const std::format_string<Args...> Format,
+                            Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Info, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Info, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -221,9 +240,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Info(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Info(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -236,12 +255,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Access 是否通过筛选由 IsLevelEnabled 的专用规则决定。
      */
     template <typename... Args>
-    [[nodiscard]] auto Access(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Access(const LogContext& Context, const std::format_string<Args...> Format,
+                              Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Access, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Access, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -253,9 +273,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Access(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Access(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -268,12 +288,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Warn(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Warn(const LogContext& Context, const std::format_string<Args...> Format,
+                            Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Warn, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Warn, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -285,9 +306,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Warn(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Warn(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -300,12 +321,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Error(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Error(const LogContext& Context, const std::format_string<Args...> Format,
+                             Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Error, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Error, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -317,9 +339,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Error(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Error(Context, Format, std::forward<Args>(Arguments)...);
     }
 
@@ -333,12 +355,13 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Critical(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Critical(const LogContext& Context, const std::format_string<Args...> Format,
+                                Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Critical, &Context, {}, SubmissionKind::Ordinary},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Critical, &Context, {}, SubmissionKind::Ordinary}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
@@ -351,15 +374,15 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Critical(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Critical(Context, Format, std::forward<Args>(Arguments)...);
     }
 
     /**
      * @brief 使用指定上下文提交终态 Audit 记录。
-     * @details Audit 使用 Access 级别，并绕过普通级别阈值。
+     * @details Audit 使用 Access 级别，绕过普通阈值。
      * @tparam Args 格式化实参类型包。
      * @param Context 要附带到记录中的字段上下文。
      * @param Format 编译期检查的 std::format 格式字符串。
@@ -367,17 +390,18 @@ namespace Prism::Diagnose
      * @return 本次提交的结果；Accepted 表示 backend 接收了请求，不代表 sink 已落盘。
      */
     template <typename... Args>
-    [[nodiscard]] auto Audit(const ContextState& Context, const std::format_string<Args...> Format,
-        Args&&... Arguments) noexcept -> SubmissionReceipt
+    [[nodiscard]] auto Audit(const LogContext& Context, const std::format_string<Args...> Format,
+                             Args&&... Arguments) noexcept
+        -> SubmitAck
     {
         return Detail::SubmitFormatted(
-            Detail::SubmissionRequest{LogLevel::Access, &Context, {}, SubmissionKind::Audit},
-            Format, std::forward<Args>(Arguments)...);
+            Detail::SubReq{LogLevel::Access, &Context, {}, SubmissionKind::Audit}, Format,
+            std::forward<Args>(Arguments)...);
     }
 
     /**
      * @brief 使用空上下文提交终态 Audit 记录。
-     * @details Audit 使用 Access 级别，并绕过普通级别阈值。
+     * @details Audit 使用 Access 级别，绕过普通阈值。
      * @tparam Args 格式化实参类型包。
      * @param Format 编译期检查的 std::format 格式字符串。
      * @param Arguments 与格式占位符对应的格式化实参。
@@ -385,9 +409,9 @@ namespace Prism::Diagnose
      */
     template <typename... Args>
     [[nodiscard]] auto Audit(const std::format_string<Args...> Format, Args&&... Arguments) noexcept
-        -> SubmissionReceipt
+        -> SubmitAck
     {
-        const auto Context = ContextState::Empty();
+        const auto Context = LogContext::Empty();
         return Audit(Context, Format, std::forward<Args>(Arguments)...);
     }
 

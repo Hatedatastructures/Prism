@@ -1,10 +1,10 @@
 /**
  * @file Transport.cpp
- * @brief 原生 QUIC transport/pump owner。
- * @details 负责随机源、client/server ngtcp2 初始化、TLS transport params、
- *          CID 接收过滤、UDP 收发和 expiry pump。
+ * @brief 实现原生 QUIC 传输初始化、UDP 收发和定时驱动。
  */
-#include <Prism/Protocols/Quic/Native/Connection.hpp>
+#include <Prism/Protocols/Quic/Native/NativeConn.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/Detail/ConnDefs.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/QuicHooks.hpp>
 #include <Prism/Protocols/Quic/Native/Stream/Detail/Admission.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -29,7 +29,7 @@
 
 namespace Prism::Quic::Detail
 {
-    auto NativeConnection::LocalEndpoint() -> Udp::endpoint
+    auto NativeCore::LocalEndpoint() -> Udp::endpoint
     {
         if (LocalEndpoint_)
             return *LocalEndpoint_;
@@ -41,11 +41,18 @@ namespace Prism::Quic::Detail
         return Value;
     }
 
-    auto NativeConnection::HasTransportCarrier() const noexcept -> bool
+    auto NativeCore::HasTransportCarrier() const noexcept
+        -> bool
     {
         if (!Socket_)
+        {
             return false;
-        return ExternalReceive_ ? LocalEndpoint_.has_value() : Socket_->is_open();
+        }
+        if (ExternalReceive_)
+        {
+            return LocalEndpoint_.has_value();
+        }
+        return Socket_->is_open();
     }
 
     namespace
@@ -61,7 +68,11 @@ namespace Prism::Quic::Detail
             return std::memcmp(Data.data() + 1U, LocalCid.data, LocalCid.datalen) == 0;
         }
 
-        /** @brief 将正的毫秒期限安全转换为 ngtcp2 纳秒期限。 */
+        /**
+         * @brief 将正的毫秒时长转换为 ngtcp2 纳秒时长。
+         * @param Value 待转换的毫秒时长。
+         * @return 时长为正且转换不溢出时返回结果，否则返回空值。
+         */
         [[nodiscard]] auto NativeTimeout(const std::chrono::milliseconds Value)
             -> std::optional<ngtcp2_duration>
         {
@@ -78,7 +89,7 @@ namespace Prism::Quic::Detail
         }
     } // namespace
 
-    auto NativeConnection::FillRandom(std::uint8_t* Destination, const std::size_t Length) const -> bool
+    auto NativeCore::FillRandom(std::uint8_t* Destination, const std::size_t Length) const -> bool
     {
         if (Length == 0)
         {
@@ -108,7 +119,7 @@ namespace Prism::Quic::Detail
         return Result == 1;
     }
 
-    auto NativeConnection::ConfigureLocalServerCid(const Prism::Quic::ServerOptions& Options) -> void
+    auto NativeCore::ConfigureLocalServerCid(const Prism::Quic::ServerOptions& Options) -> void
     {
         const auto Configured = Options.ResolveServerConnectionId();
         if (!Configured)
@@ -119,7 +130,7 @@ namespace Prism::Quic::Detail
         std::memcpy(LocalCid_.data, Configured->data(), Configured->size());
     }
 
-    auto NativeConnection::InitializeClient() -> bool
+    auto NativeCore::InitializeClient() -> bool
     {
         const auto HandshakeTimeout = NativeTimeout(HandshakeTimeout_);
         const auto IdleTimeout = NativeTimeout(IdleTimeout_);
@@ -139,8 +150,9 @@ namespace Prism::Quic::Detail
         Settings.initial_ts = Now();
         Settings.handshake_timeout = *HandshakeTimeout;
         Settings.cc_algo = NGTCP2_CC_ALGO_BBR;
-        Settings.max_tx_udp_payload_size = MaxTxPacketBytes;
-        Settings.rand_ctx.native_handle = this;
+        Settings.max_tx_udp_payload_size = QuicLimits::MaxTxPacketBytes;
+        auto* Owner = &Self();
+        Settings.rand_ctx.native_handle = Owner;
 
         ngtcp2_transport_params Params;
         ngtcp2_transport_params_default(&Params);
@@ -156,15 +168,15 @@ namespace Prism::Quic::Detail
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
         auto* Path = MakePath(PathStorage, Local, Peer_);
-        const auto Callbacks = MakeCallbacks(false);
+        const auto Callbacks = QuicHooks::MakeCallbacks(false);
         const auto Result = ngtcp2_conn_client_new(&Conn_, &RemoteCid_, &LocalCid_, Path, NGTCP2_PROTO_VER_V1,
-            &Callbacks, &Settings, &Params, nullptr, this);
+            &Callbacks, &Settings, &Params, nullptr, Owner);
         if (Closed_)
             CloseOnExecutor();
         return Result == 0 && !RandomFailed_ && !Closed_;
     }
 
-    auto NativeConnection::InitializeServer(const ngtcp2_version_cid& VersionCid) -> bool
+    auto NativeCore::InitializeServer(const ngtcp2_version_cid& VersionCid) -> bool
     {
         const auto HandshakeTimeout = NativeTimeout(HandshakeTimeout_);
         const auto IdleTimeout = NativeTimeout(IdleTimeout_);
@@ -197,8 +209,9 @@ namespace Prism::Quic::Detail
         Settings.initial_ts = Now();
         Settings.handshake_timeout = *HandshakeTimeout;
         Settings.cc_algo = NGTCP2_CC_ALGO_BBR;
-        Settings.max_tx_udp_payload_size = MaxTxPacketBytes;
-        Settings.rand_ctx.native_handle = this;
+        Settings.max_tx_udp_payload_size = QuicLimits::MaxTxPacketBytes;
+        auto* Owner = &Self();
+        Settings.rand_ctx.native_handle = Owner;
 
         ngtcp2_transport_params Params;
         ngtcp2_transport_params_default(&Params);
@@ -217,22 +230,22 @@ namespace Prism::Quic::Detail
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
         auto* Path = MakePath(PathStorage, Local, Peer_);
-        const auto Callbacks = MakeCallbacks(true);
+        const auto Callbacks = QuicHooks::MakeCallbacks(true);
         const auto Result = ngtcp2_conn_server_new(&Conn_, &RemoteCid_, &LocalCid_, Path, NGTCP2_PROTO_VER_V1,
-            &Callbacks, &Settings, &Params, nullptr, this);
+            &Callbacks, &Settings, &Params, nullptr, Owner);
         if (Closed_)
             CloseOnExecutor();
         return Result == 0 && !RandomFailed_ && !Closed_;
     }
 
-    auto NativeConnection::InitializeTls(const bool Server) -> bool
+    auto NativeCore::InitializeTls(const bool Server) -> bool
     {
         Ssl_ = SSL_new(TlsContext_);
         if (!Ssl_ || SSL_set_quic_method(Ssl_, &QuicMethod) != 1)
         {
             return false;
         }
-        SSL_set_app_data(Ssl_, this);
+        SSL_set_app_data(Ssl_, &Self());
         if (SSL_set_min_proto_version(Ssl_, TLS1_3_VERSION) != 1 ||
             SSL_set_max_proto_version(Ssl_, TLS1_3_VERSION) != 1)
         {
@@ -276,7 +289,7 @@ namespace Prism::Quic::Detail
         return true;
     }
 
-    auto NativeConnection::DecodeAndRead(const Udp::endpoint& From, const std::span<const std::byte> Data)
+    auto NativeCore::DecodeAndRead(const Udp::endpoint& From, const std::span<const std::byte> Data)
         -> DecodeResult
     {
         if (Closed_ || Data.empty())
@@ -284,7 +297,7 @@ namespace Prism::Quic::Detail
             return DecodeResult::Ignored;
         }
         bool InitializedServer = false;
-        if (Role_ == Role::Server && !ServerReady_)
+        if (Role_ == NativeRole::Server && !ServerReady_)
         {
             ngtcp2_version_cid VersionCid{};
             const auto Result = ngtcp2_pkt_decode_version_cid(&VersionCid,
@@ -327,8 +340,10 @@ namespace Prism::Quic::Detail
         auto* Path = MakePath(PathStorage, Local, From);
         ngtcp2_pkt_info PacketInfo{};
         const auto ConnectionFlowCredit = ngtcp2_conn_get_max_data_left2(Conn_);
+        Paths_.Reading = true;
         const auto Result = ngtcp2_conn_read_pkt(Conn_, Path, &PacketInfo,
             reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size(), Now());
+        Paths_.EndRead();
         if (Closed_)
         {
             CloseOnExecutor();
@@ -336,18 +351,24 @@ namespace Prism::Quic::Detail
         }
         if (Result != 0 || RandomFailed_)
         {
-            // Some Mihomo/HTTP3 clients send a padded Initial before the
-            // ClientHello-bearing Initial. ngtcp2 reports ERR_RETRY when that
-            // first packet contains no CRYPTO data. Keep this server owner
-            // alive and wait for the following Initial instead of discarding
-            // the connection before TLS has had a chance to start.
-            if (Result == NGTCP2_ERR_RETRY && Role_ == Role::Server)
+            // 部分 Mihomo/HTTP3 客户端会先发送仅填充的 Initial，再发送含 ClientHello 的 Initial。
+            // 首包没有 CRYPTO 数据时 ngtcp2 返回 ERR_RETRY；保留服务端 owner 并等待后续 Initial，
+            // 让 TLS 有机会开始握手。
+            if (Result == NGTCP2_ERR_RETRY && Role_ == NativeRole::Server)
             {
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketAccepted, Result);
                 return DecodeResult::Accepted;
             }
             EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketRejected, Result);
             return DecodeResult::Fatal;
+        }
+        // ngtcp2 可直接切回已验证历史路径，无需再调用 path_validation。
+        const auto CanCheckPeer = Role_ == NativeRole::Server && HandshakeResult_ && From != Peer_;
+        const PathCandidate Received{Local, From};
+        if (CanCheckPeer && Paths_.CanRestore(ngtcp2_conn_get_path2(Conn_), Received))
+        {
+            if (!CommitValidatedPath(Received))
+                return DecodeResult::Fatal;
         }
         QueueFlush();
         if (Closed_)
@@ -360,7 +381,7 @@ namespace Prism::Quic::Detail
         return DecodeResult::Accepted;
     }
 
-    auto NativeConnection::AcceptsPacket(const std::span<const std::byte> Data) const -> bool
+    auto NativeCore::AcceptsPacket(const std::span<const std::byte> Data) const -> bool
     {
         if (!Conn_ || Data.empty())
         {
@@ -418,7 +439,7 @@ namespace Prism::Quic::Detail
         return false;
     }
 
-    auto NativeConnection::RunReceiveLoop() -> Net::awaitable<void>
+    auto NativeCore::RunReceiveLoop() -> Net::awaitable<void>
     {
         std::array<std::byte, 65536> Buffer{};
         while (!Closed_ && Socket_ && Socket_->is_open())
@@ -446,7 +467,91 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::RunSendLoop() -> Net::awaitable<void>
+    /** @brief 发送批次的槽位、回执提交与后续写入唤醒。 */
+    struct SendLoopOperation final
+    {
+        [[nodiscard]] static auto CompleteBatch(NativeConn& Owner, const std::size_t BatchCount,
+            const std::error_code& NativeError) -> std::weak_ptr<DatagramSendControl>
+        {
+            std::weak_ptr<DatagramSendControl> CompletedReceipt;
+            for (std::size_t Index = 0; Index < BatchCount && !Owner.Outbound_.empty(); ++Index)
+            {
+                auto& Front = Owner.Outbound_.front();
+                const auto Control = Front.Control;
+                const auto Receipt = Front.Receipt;
+                if (Index == 0)
+                {
+                    CompletedReceipt =
+                        std::exchange(Owner.SendingReceipt_, std::weak_ptr<DatagramSendControl>{});
+                    Owner.SendingReceipt_.reset();
+                }
+                Owner.ReleaseOutboundSlot(Control);
+                const auto CurrentReceipt = [&]() -> std::weak_ptr<DatagramSendControl>
+                {
+                    if (Index == 0)
+                    {
+                        return CompletedReceipt;
+                    }
+                    return Receipt;
+                }();
+                if (!NativeError && Index + 1 < BatchCount)
+                {
+                    Owner.CompleteDatagramReceipt(CurrentReceipt, {});
+                }
+                else if (!NativeError && Index + 1 == BatchCount)
+                {
+                    Owner.CompleteDatagramReceipt(CurrentReceipt, {});
+                }
+                Owner.Outbound_.pop_front();
+                if (NativeError)
+                {
+                    Owner.SendingReceipt_ = CurrentReceipt;
+                    break;
+                }
+            }
+            return CompletedReceipt;
+        }
+
+        /** @brief 结束在途发送并保留关闭或原生发送错误。 */
+        [[nodiscard]] static auto FinishSend(NativeConn& Owner,
+            const boost::system::error_code& SendError, std::error_code& NativeError) -> bool
+        {
+            Owner.SendInFlight_ = false;
+            if (Owner.Closed_)
+            {
+                const auto ReceiptError = [&]() -> std::error_code
+                {
+                    if (Owner.SendFailure_.Failed())
+                    {
+                        return Prism::Fault::ToNative(Owner.SendFailure_);
+                    }
+                    return ToStdError(Prism::Error::BrokenPipe);
+                }();
+                Owner.CompleteOutboundReceipts(ReceiptError);
+                return false;
+            }
+            if (!NativeError && SendError)
+            {
+                NativeError = static_cast<std::error_code>(SendError);
+            }
+            return true;
+        }
+
+        static auto WakeAfterSend(NativeConn& Owner) -> void
+        {
+            if (Owner.OpenOutboundReservations_ == 0)
+                Owner.ClearRolledBackOutbound();
+            Owner.WakeDatagramRetries();
+            Owner.WakeOutboundWriter();
+            if (Owner.FlushPending_ &&
+                Owner.OutboundControlPackets_ < QuicLimits::MaxOutboundControlPackets)
+            {
+                Owner.QueueFlush();
+            }
+        }
+    };
+
+    auto NativeCore::RunSendLoop() -> Net::awaitable<void>
     {
         while (!Closed_ && OpenOutboundReservations_ == 0 && !Outbound_.empty())
         {
@@ -455,13 +560,13 @@ namespace Prism::Quic::Detail
             SendInFlight_ = true;
             std::size_t BatchCount = 1;
             std::vector<boost::system::error_code> BatchResults;
-            if (Role_ == Role::Server)
+            if (Role_ == NativeRole::Server)
             {
-                // 批量直通：最多 8 个连续同 peer 包共享一次跨线程往返；逐包错误按序回收。
+                // 批量发送最多 64 个连续同 peer 包，按返回结果处理队列。
                 try
                 {
                     const auto Peer = Outbound_.front().Peer;
-                    // 批深对齐出站数据包上限的一半：批越大跨线程往返摊得越薄，
+                    // 批深上限与出站数据包槽位数相同：批越大跨线程往返摊得越薄，
                     // 但批内首包等待批量装配的时间窗也越大。
                     std::array<std::span<const std::byte>, 64> BatchSpans{};
                     std::size_t Count = 0;
@@ -477,7 +582,7 @@ namespace Prism::Quic::Detail
                     BatchCount = Count;
                     BatchResults = co_await Sender_->SendBatch(
                         std::span<const std::span<const std::byte>>{BatchSpans.data(), Count}, Peer);
-                    // 未覆盖的尾部包视为失败截断：错误取首个失败，成功数即结果长度中无错前缀。
+                    // 记录首个错误；返回结果未覆盖的尾部留在队列中。
                     std::size_t Succeeded = 0;
                     for (const auto& Result : BatchResults)
                     {
@@ -507,7 +612,7 @@ namespace Prism::Quic::Detail
                 catch (...)
                 {
                     Fatal_->Publish(std::current_exception());
-                    BoundedFailureAtomic_.store(true, std::memory_order_release);
+                    RecordBoundedFailure({Prism::Fault::Code::Blocked});
                     NativeError = ToStdError(Prism::Error::IoError);
                 }
             }
@@ -535,52 +640,16 @@ namespace Prism::Quic::Detail
                 catch (...)
                 {
                     Fatal_->Publish(std::current_exception());
-                    BoundedFailureAtomic_.store(true, std::memory_order_release);
+                    RecordBoundedFailure({Prism::Fault::Code::Blocked});
                     NativeError = ToStdError(Prism::Error::IoError);
                 }
             }
-            SendInFlight_ = false;
-            if (Closed_)
-            {
-                const auto ReceiptError = SendFailure_.Failed() ? Prism::Fault::ToNative(SendFailure_)
-                                                               : ToStdError(Prism::Error::BrokenPipe);
-                CompleteOutboundReceipts(ReceiptError);
+            if (!SendLoopOperation::FinishSend(Self(), SendError, NativeError))
                 break;
-            }
-            if (!NativeError && SendError)
-            {
-                NativeError = static_cast<std::error_code>(SendError);
-            }
-            // 逐包记账：批量覆盖的包按序完成 receipt 并释放槽位；
-            // 失败时第一包记为在途发送（沿用旧单包语义），其后批次剩余随关闭统一回收。
-            std::weak_ptr<DatagramSendControl> CompletedReceipt;
-            for (std::size_t Index = 0; Index < BatchCount && !Outbound_.empty(); ++Index)
-            {
-                auto& Front = Outbound_.front();
-                const auto Control = Front.Control;
-                const auto Receipt = Front.Receipt;
-                if (Index == 0)
-                {
-                    CompletedReceipt = std::exchange(SendingReceipt_, std::weak_ptr<DatagramSendControl>{});
-                    SendingReceipt_.reset();
-                }
-                ReleaseOutboundSlot(Control);
-                const auto CurrentReceipt = Index == 0 ? CompletedReceipt : Receipt;
-                if (!NativeError && Index + 1 < BatchCount)
-                {
-                    CompleteDatagramReceipt(CurrentReceipt, {});
-                }
-                else if (!NativeError && Index + 1 == BatchCount)
-                {
-                    CompleteDatagramReceipt(CurrentReceipt, {});
-                }
-                Outbound_.pop_front();
-                if (NativeError)
-                {
-                    SendingReceipt_ = CurrentReceipt;
-                    break;
-                }
-            }
+            // 保留首包回执到本轮退栈，失败时由关闭路径统一回收。
+            const auto CompletedReceipt =
+                SendLoopOperation::CompleteBatch(Self(), BatchCount, NativeError);
+            (void)CompletedReceipt;
             if (Closed_ &&
                 (SendError == Net::error::operation_aborted ||
                     SendError == Net::experimental::error::channel_cancelled ||
@@ -598,20 +667,13 @@ namespace Prism::Quic::Detail
                 break;
             }
             if (!Closed_)
-            {
-                WakeDatagramRetries();
-                WakeOutboundWriter();
-                if (FlushPending_ && OutboundControlPackets_ < MaxOutboundControlPackets)
-                {
-                    QueueFlush();
-                }
-            }
+                SendLoopOperation::WakeAfterSend(Self());
         }
     }
 
-    auto NativeConnection::RunDatagramWriteLoop() -> Net::awaitable<void>
+    auto NativeCore::RunDatagramWriteLoop() -> Net::awaitable<void>
     {
-        const auto Self = shared_from_this();
+        const auto Self = SharedOwner();
         while (!Closed_ && Datagram_ && !Datagram_->Closed)
         {
             boost::system::error_code ReceiveError;
@@ -631,7 +693,8 @@ namespace Prism::Quic::Detail
             }
             std::error_code WriteError;
             const auto Written =
-                co_await WriteDatagramOnExecutor(Data, WriteError, DatagramSendScope::AcceptedQueue);
+                co_await Self->WriteDatagramOnExecutor(
+                    Data, WriteError, DatagramSendScope::AcceptedQueue);
             if (WriteError || Written != Data.size())
             {
                 if (Datagram_ && Datagram_->Closed && WriteError == ToStdError(Prism::Error::BrokenPipe))
@@ -644,23 +707,11 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::StartDatagramWriteLoop() -> void
-    {
-        if (DatagramWriteStarted_ || ProtocolExecutor_ == Executor_ || Closed_)
-            return;
-        DatagramWriteStarted_ = true;
-        if (!StartTrackedLoop(LoopKind::DatagramWrite))
-        {
-            DatagramWriteStarted_ = false;
-            CloseOnExecutor();
-        }
-    }
-
-    auto NativeConnection::WaitForSendDrain() -> Net::awaitable<bool>
+    auto NativeCore::WaitForSendDrain() -> Net::awaitable<bool>
     {
         while (!Closed_ && (Sending_ || !Outbound_.empty()))
         {
-            if (PendingSendDrainWaiters_ >= MaxPendingWriteWaiters)
+            if (PendingSendDrainWaiters_ >= QuicLimits::MaxPendingWriteWaiters)
             {
                 co_return false;
             }
@@ -675,7 +726,7 @@ namespace Prism::Quic::Detail
         co_return !Closed_;
     }
 
-    auto NativeConnection::WaitForWritePermit(Net::cancellation_slot Slot)
+    auto NativeCore::WaitForWritePermit(Net::cancellation_slot Slot)
         -> Net::awaitable<boost::system::error_code>
     {
         if (Closed_)
@@ -685,7 +736,7 @@ namespace Prism::Quic::Detail
             WritePermit_.try_receive([&Error](const boost::system::error_code Value) { Error = Value; });
         if (Acquired)
             co_return Error;
-        if (PendingWriteWaiters_ >= MaxPendingWriteWaiters)
+        if (PendingWriteWaiters_ >= QuicLimits::MaxPendingWriteWaiters)
         {
             co_return Net::error::no_buffer_space;
         }
@@ -695,7 +746,7 @@ namespace Prism::Quic::Detail
         co_return Error;
     }
 
-    auto NativeConnection::WaitForOutboundSpace(std::shared_ptr<StreamState> State,
+    auto NativeCore::WaitForOutboundSpace(std::shared_ptr<StreamState> State,
         Net::cancellation_slot Slot, const std::atomic<bool>* CancelRequested)
         -> Net::awaitable<boost::system::error_code>
     {
@@ -732,14 +783,21 @@ namespace Prism::Quic::Detail
         co_return boost::system::error_code{};
     }
 
-    auto NativeConnection::HasOutboundSpace() const noexcept -> bool
+    auto NativeCore::HasOutboundSpace() const noexcept -> bool
     {
-        return OutboundDataPackets_ < MaxOutboundDataPackets;
+        return OutboundDataPackets_ < QuicLimits::MaxOutboundDataPackets;
     }
 
-    auto NativeConnection::ReleaseOutboundSlot(const bool Control) noexcept -> void
+    auto NativeCore::ReleaseOutboundSlot(const bool Control) noexcept -> void
     {
-        auto& Count = Control ? OutboundControlPackets_ : OutboundDataPackets_;
+        auto& Count = [&]() -> std::size_t&
+        {
+            if (Control)
+            {
+                return OutboundControlPackets_;
+            }
+            return OutboundDataPackets_;
+        }();
         if (Count == 0)
         {
             std::terminate();
@@ -747,12 +805,70 @@ namespace Prism::Quic::Detail
         --Count;
     }
 
-    auto NativeConnection::WakeOutboundWriter() -> void
+    auto NativeCore::ClearRolledBackOutbound() -> void
     {
-        (void)OutboundSpaceNotify_.try_send(boost::system::error_code{});
+        if (RolledBackOutboundPackets_ == 0)
+            return;
+        if (OpenOutboundReservations_ != 0 || SendInFlight_)
+            std::terminate();
+        for (const auto& Packet : Outbound_)
+        {
+            if (Packet.Length == 0)
+                ReleaseOutboundSlot(Packet.Control);
+        }
+        std::erase_if(Outbound_, [](const QuicPacket& Packet) { return Packet.Length == 0; });
+        RolledBackOutboundPackets_ = 0;
     }
 
-    auto NativeConnection::WakeWriteProgressWaiters() -> void
+    auto NativeCore::RetireOutboundReservation() -> void
+    {
+        if (OpenOutboundReservations_ == 0)
+            std::terminate();
+        --OpenOutboundReservations_;
+        if (OpenOutboundReservations_ == 0 && !SendInFlight_)
+        {
+            if (Closed_)
+            {
+                const auto Error = [&]() -> std::error_code
+                {
+                    if (SendFailure_.Failed())
+                    {
+                        return Prism::Fault::ToNative(SendFailure_);
+                    }
+                    return ToStdError(Prism::Error::BrokenPipe);
+                }();
+                CompleteOutboundReceipts(Error);
+            }
+            else if (RolledBackOutboundPackets_ != 0)
+            {
+                ClearRolledBackOutbound();
+                WakeOutboundWriter();
+            }
+        }
+        StartSendLoop();
+        if (FlushPending_)
+            QueueFlush();
+    }
+
+    auto NativeCore::WakeOutboundWriter(const bool All) -> void
+    {
+        const auto Available = QuicLimits::MaxOutboundDataPackets - OutboundDataPackets_;
+        const auto Count = [&]() -> std::size_t
+        {
+            if (All)
+            {
+                return PendingOutboundSpaceWaiters_;
+            }
+            return (std::min)(PendingOutboundSpaceWaiters_, Available);
+        }();
+        for (std::size_t Index = 0; Index < Count; ++Index)
+        {
+            if (!OutboundSpaceNotify_.try_send(boost::system::error_code{}))
+                break;
+        }
+    }
+
+    auto NativeCore::WakeWriteProgressWaiters() -> void
     {
         const boost::system::error_code Ready{};
         std::size_t Sent = 0U;
@@ -760,7 +876,7 @@ namespace Prism::Quic::Detail
             ++Sent;
     }
 
-    auto NativeConnection::WakeFlowWaiters() -> std::size_t
+    auto NativeCore::WakeFlowWaiters() -> std::size_t
     {
         const boost::system::error_code Ready{};
         std::size_t Sent = 0U;
@@ -769,21 +885,21 @@ namespace Prism::Quic::Detail
         return Sent;
     }
 
-    auto NativeConnection::FailOutbound(const std::error_code Error) -> void
+    auto NativeCore::FailOutbound(const std::error_code Error) -> void
     {
         if (!SendFailure_.Failed())
             SendFailure_ = Prism::Fault::FromNative(Error);
-        BoundedFailureAtomic_.store(true, std::memory_order_release);
+        RecordBoundedFailure({Prism::Fault::Code::Blocked});
         CloseOnExecutor();
     }
 
-    auto NativeConnection::CompleteOutboundReceipts(const std::error_code Error) -> void
+    auto NativeCore::CompleteOutboundReceipts(const std::error_code Error) -> void
     {
         CompleteDatagramReceipt(SendingReceipt_, Error);
         SendingReceipt_.reset();
-        if (SendInFlight_)
+        if (SendInFlight_ || OpenOutboundReservations_ != 0)
         {
-            // 批量 sender 借用多个队列项，关闭时只能完成回执；等待 sender 退栈后才释放存储。
+            // sender 或未提交预约仍借用队列项时，只交付回执，等借用退栈再释放存储。
             for (const auto& Packet : Outbound_)
             {
                 if (Packet.Length != 0)
@@ -791,24 +907,21 @@ namespace Prism::Quic::Detail
             }
             return;
         }
-        auto It = Outbound_.begin();
-        while (It != Outbound_.end())
+        for (const auto& Packet : Outbound_)
         {
-            auto& Packet = *It;
             if (Packet.Length != 0)
-            {
                 CompleteDatagramReceipt(Packet.Receipt, Error);
-                ReleaseOutboundSlot(Packet.Control);
-            }
-            It = Outbound_.erase(It);
+            ReleaseOutboundSlot(Packet.Control);
         }
+        Outbound_.clear();
+        RolledBackOutboundPackets_ = 0;
     }
 
-    auto NativeConnection::RunPumpLoop() -> Net::awaitable<void>
+    auto NativeCore::RunPumpLoop() -> Net::awaitable<void>
     {
         while (!Closed_ && !RandomFailed_)
         {
-            if (FlushPending_ && OutboundControlPackets_ < MaxOutboundControlPackets)
+            if (FlushPending_ && OutboundControlPackets_ < QuicLimits::MaxOutboundControlPackets)
             {
                 QueueFlush();
                 if (Closed_ || RandomFailed_)
@@ -881,7 +994,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::RefreshPumpTimer() -> void
+    auto NativeCore::RefreshPumpTimer() -> void
     {
         if (!Closed_ && Conn_)
         {
@@ -889,7 +1002,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::AdvancePumpTimer(const ngtcp2_tstamp Deadline) -> void
+    auto NativeCore::AdvancePumpTimer(const ngtcp2_tstamp Deadline) -> void
     {
         const auto Armed =
             std::chrono::duration_cast<std::chrono::nanoseconds>(PumpTimer_.expiry().time_since_epoch())
@@ -904,7 +1017,7 @@ namespace Prism::Quic::Detail
         (void)PumpTimer_.expires_at(Next);
     }
 
-    auto NativeConnection::QueueFlush() -> void
+    auto NativeCore::QueueFlush() -> void
     try
     {
         if (NativeCallbackDepth_ != 0)
@@ -928,12 +1041,12 @@ namespace Prism::Quic::Detail
         FlushPending_ = false;
         for (std::size_t Count = 0; Count < 128; ++Count)
         {
-            if (OutboundControlPackets_ >= MaxOutboundControlPackets)
+            if (OutboundControlPackets_ >= QuicLimits::MaxOutboundControlPackets)
             {
                 FlushPending_ = true;
                 break;
             }
-            OutboundReservation Reservation{*this, true};
+            OutboundReservation Reservation{Self(), true};
             auto& Packet = Reservation.Packet();
             ngtcp2_path_storage PathStorage{};
             auto Local = LocalEndpoint();
@@ -993,7 +1106,7 @@ namespace Prism::Quic::Detail
         FailOutbound(ToStdError(Prism::Error::IoError));
     }
 
-    auto NativeConnection::RunTrackedLoop(const LoopKind Kind) -> Net::awaitable<void>
+    auto NativeCore::RunTrackedLoop(const LoopKind Kind) -> Net::awaitable<void>
     {
         if (Kind == LoopKind::Receive)
         {
@@ -1017,13 +1130,13 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::StartTrackedLoop(const LoopKind Kind) -> bool
+    auto NativeCore::StartTrackedLoop(const LoopKind Kind) -> bool
     {
         if (!Loops_.Enter())
         {
             return false;
         }
-        const auto Self = shared_from_this();
+        const auto Self = SharedOwner();
         auto Work = [Self, Kind]() -> Net::awaitable<void> { co_await Self->RunTrackedLoop(Kind); };
         try
         {
@@ -1083,17 +1196,17 @@ namespace Prism::Quic::Detail
         return true;
     }
 
-    auto NativeConnection::CompleteTrackedLoop(const LoopKind Kind, std::exception_ptr Error) noexcept -> void
+    auto NativeCore::CompleteTrackedLoop(const LoopKind Kind, std::exception_ptr Error) noexcept -> void
     {
         if (Error)
         {
             Fatal_->Publish(std::move(Error));
-            BoundedFailureAtomic_.store(true, std::memory_order_release);
+            RecordBoundedFailure({Prism::Fault::Code::Blocked});
             CloseOnExecutor();
         }
         else if (Kind != LoopKind::Send && Kind != LoopKind::DatagramWrite && !Closed_)
         {
-            BoundedFailureAtomic_.store(true, std::memory_order_release);
+            RecordBoundedFailure({Prism::Fault::Code::Blocked});
             CloseOnExecutor();
         }
         if (Kind == LoopKind::Send)
@@ -1115,7 +1228,7 @@ namespace Prism::Quic::Detail
         Loops_.Leave();
     }
 
-    auto NativeConnection::StartSendLoop() -> void
+    auto NativeCore::StartSendLoop() -> void
     {
         if (Sending_ || Closed_ || OpenOutboundReservations_ != 0 || Outbound_.empty())
         {
@@ -1125,7 +1238,7 @@ namespace Prism::Quic::Detail
         if (!StartTrackedLoop(LoopKind::Send))
         {
             Sending_ = false;
-            BoundedFailureAtomic_.store(true, std::memory_order_release);
+            RecordBoundedFailure({Prism::Fault::Code::Blocked});
             CloseOnExecutor();
         }
     }

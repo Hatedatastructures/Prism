@@ -19,7 +19,8 @@ namespace Prism::Account
     {
     }
 
-    auto ByteLease::operator=(ByteLease&& Other) noexcept -> ByteLease&
+    auto ByteLease::operator=(ByteLease&& Other) noexcept
+        -> ByteLease&
     {
         if (this != &Other)
         {
@@ -35,7 +36,8 @@ namespace Prism::Account
         Release();
     }
 
-    auto ByteLease::Release() noexcept -> void
+    auto ByteLease::Release() noexcept
+        -> void
     {
         if (Binding_)
         {
@@ -45,7 +47,8 @@ namespace Prism::Account
         }
     }
 
-    auto ByteLease::Size() const noexcept -> std::uint64_t
+    auto ByteLease::Size() const noexcept
+        -> std::uint64_t
     {
         return Amount_;
     }
@@ -62,8 +65,7 @@ namespace Prism::Account
         return {};
     }
 
-    ByteLease::ByteLease(std::shared_ptr<const AccountBinding> Binding,
-        const std::uint64_t Amount) noexcept
+    ByteLease::ByteLease(std::shared_ptr<const AcctBind> Binding, const std::uint64_t Amount) noexcept
         : Binding_(std::move(Binding)), Amount_(Amount)
     {
     }
@@ -74,7 +76,8 @@ namespace Prism::Account
     {
     }
 
-    auto StreamLease::operator=(StreamLease&& Other) noexcept -> StreamLease&
+    auto StreamLease::operator=(StreamLease&& Other) noexcept
+        -> StreamLease&
     {
         if (this != &Other)
         {
@@ -92,11 +95,21 @@ namespace Prism::Account
         Release();
     }
 
-    auto StreamLease::Release() noexcept -> void
+    auto StreamLease::Release() noexcept
+        -> void
     {
-        if (!Slot_) { return; }
-        if (Quota_) { Slot_->Binding->Runtime()->ReleaseStream(); }
-        if (Attached_) { Slot_->DetachChild(); }
+        if (!Slot_)
+        {
+            return;
+        }
+        if (Quota_)
+        {
+            Slot_->Binding->Runtime()->ReleaseStream();
+        }
+        if (Attached_)
+        {
+            Slot_->DetachChild();
+        }
         Pool_->Release(Slot_);
         Slot_ = nullptr;
         Pool_.reset();
@@ -109,24 +122,33 @@ namespace Prism::Account
         return Slot_ && Quota_ && Attached_;
     }
 
-    auto StreamLease::Binding() const noexcept -> std::shared_ptr<const AccountBinding>
+    auto StreamLease::Binding() const noexcept
+        -> std::shared_ptr<const AcctBind>
     {
-        if (Slot_) { return Slot_->Binding; }
+        if (Slot_)
+        {
+            return Slot_->Binding;
+        }
         return {};
     }
 
     auto StreamLease::ReserveBytes(const std::uint64_t Amount) const noexcept
         -> std::expected<ByteLease, Fault::Failure>
     {
-        if (!*this) { return std::unexpected(Fault::Failure{Fault::Code::Canceled}); }
-        const auto Reserved = Slot_->Binding->Runtime()->ReserveBytes(
-            Amount, Slot_->Binding->Policy()->Quota().MaxBytes);
-        if (!Reserved) { return std::unexpected(Reserved.error()); }
+        if (!*this)
+        {
+            return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        }
+        const auto Reserved =
+            Slot_->Binding->Runtime()->ReserveBytes(Amount, Slot_->Binding->Policy()->Quota().MaxBytes);
+        if (!Reserved)
+        {
+            return std::unexpected(Reserved.error());
+        }
         return ByteLease(Slot_->Binding, Amount);
     }
 
-    StreamLease::StreamLease(std::shared_ptr<Detail::LeasePool> Pool,
-        Detail::RootLeaseSlot* Slot) noexcept
+    StreamLease::StreamLease(std::shared_ptr<Detail::LeasePool> Pool, Detail::RootLeaseSlot* Slot) noexcept
         : Pool_(std::move(Pool)), Slot_(Slot)
     {
         Pool_->Hold(Slot_);
@@ -135,7 +157,10 @@ namespace Prism::Account
     StreamAdmission::StreamAdmission(const StreamAdmission& Other) noexcept
         : Pool_(Other.Pool_), Slot_(Other.Slot_)
     {
-        if (Slot_) { Pool_->Hold(Slot_); }
+        if (Slot_)
+        {
+            Pool_->Hold(Slot_);
+        }
     }
 
     StreamAdmission::StreamAdmission(StreamAdmission&& Other) noexcept
@@ -143,7 +168,8 @@ namespace Prism::Account
     {
     }
 
-    auto StreamAdmission::operator=(StreamAdmission Other) noexcept -> StreamAdmission&
+    auto StreamAdmission::operator=(StreamAdmission Other) noexcept
+        -> StreamAdmission&
     {
         std::swap(Pool_, Other.Pool_);
         std::swap(Slot_, Other.Slot_);
@@ -152,7 +178,10 @@ namespace Prism::Account
 
     StreamAdmission::~StreamAdmission()
     {
-        if (Slot_) { Pool_->Release(Slot_); }
+        if (Slot_)
+        {
+            Pool_->Release(Slot_);
+        }
     }
 
     auto StreamAdmission::Acquire() const noexcept
@@ -164,26 +193,39 @@ namespace Prism::Account
         }
         StreamLease Result(Pool_, Slot_);
         const auto Policy = Slot_->Binding->ResourcePolicy();
-        if (!Policy) { return std::unexpected(Fault::Failure{Fault::Code::Forbidden}); }
+        if (!Policy)
+        {
+            return std::unexpected(Fault::Failure{Fault::Code::Forbidden});
+        }
         if (Policy->Settings().Transfer.TrafficBytes &&
             (!Slot_->Binding->Runtime()->Transfer() ||
-                !Slot_->Binding->Runtime()->Transfer()->AdmissionAllowed()))
+             !Slot_->Binding->Runtime()->Transfer()->AdmissionAllowed()))
         {
             return std::unexpected(MakeFailure(FailureReason::ByteQuota));
         }
         auto Acquired = Slot_->Binding->Runtime()->TryAcquireStream(Policy->Quota().MaxStreams);
-        if (!Acquired) { return std::unexpected(Acquired.error()); }
+        if (!Acquired)
+        {
+            return std::unexpected(Acquired.error());
+        }
         Result.Quota_ = true;
         const auto Attached = Slot_->TryAttachChild();
-        if (!Attached) { return std::unexpected(Attached.error()); }
+        if (!Attached)
+        {
+            return std::unexpected(Attached.error());
+        }
         Result.Attached_ = true;
         Acquired->Commit();
         return Result;
     }
 
-    auto StreamAdmission::Binding() const noexcept -> std::shared_ptr<const AccountBinding>
+    auto StreamAdmission::Binding() const noexcept
+        -> std::shared_ptr<const AcctBind>
     {
-        if (Slot_) { return Slot_->Binding; }
+        if (Slot_)
+        {
+            return Slot_->Binding;
+        }
         return {};
     }
 
@@ -193,7 +235,7 @@ namespace Prism::Account
     }
 
     StreamAdmission::StreamAdmission(std::shared_ptr<Detail::LeasePool> Pool,
-        Detail::RootLeaseSlot* Slot) noexcept
+                                     Detail::RootLeaseSlot* Slot) noexcept
         : Pool_(std::move(Pool)), Slot_(Slot)
     {
         Pool_->Hold(Slot_);
@@ -204,7 +246,8 @@ namespace Prism::Account
     {
     }
 
-    auto AccountLease::operator=(AccountLease&& Other) noexcept -> AccountLease&
+    auto AccountLease::operator=(AccountLease&& Other) noexcept
+        -> AccountLease&
     {
         if (this != &Other)
         {
@@ -220,7 +263,8 @@ namespace Prism::Account
         Release();
     }
 
-    auto AccountLease::Release() noexcept -> void
+    auto AccountLease::Release() noexcept
+        -> void
     {
         if (Slot_)
         {
@@ -236,45 +280,73 @@ namespace Prism::Account
         return Slot_ && Slot_->Connected.load(std::memory_order_acquire);
     }
 
-    auto AccountLease::Binding() const noexcept -> std::shared_ptr<const AccountBinding>
+    auto AccountLease::Binding() const noexcept
+        -> std::shared_ptr<const AcctBind>
     {
-        if (Slot_) { return Slot_->Binding; }
+        if (Slot_)
+        {
+            return Slot_->Binding;
+        }
         return {};
     }
 
-    auto AccountLease::AccountId() const noexcept -> Prism::AccountId
+    auto AccountLease::AccountId() const noexcept
+        -> Prism::AccountId
     {
-        if (Slot_) { return Slot_->Binding->AccountId(); }
+        if (Slot_)
+        {
+            return Slot_->Binding->AccountId();
+        }
         return {};
     }
 
-    auto AccountLease::PolicyVersion() const noexcept -> Prism::Account::PolicyVersion
+    auto AccountLease::PolicyVersion() const noexcept
+        -> Prism::Account::PolicyVer
     {
-        if (Slot_) { return Slot_->Binding->Policy()->Version(); }
+        if (Slot_)
+        {
+            return Slot_->Binding->Policy()->Version();
+        }
         return {};
     }
 
-    auto AccountLease::RuntimeIdentity() const noexcept -> AccountRuntimeIdentity
+    auto AccountLease::RuntimeIdentity() const noexcept
+        -> AccountRuntimeIdentity
     {
-        if (Slot_) { return Slot_->Binding->Runtime()->RuntimeIdentity(); }
+        if (Slot_)
+        {
+            return Slot_->Binding->Runtime()->RuntimeIdentity();
+        }
         return {};
     }
 
-    auto AccountLease::Identity() const noexcept -> std::string_view
+    auto AccountLease::Identity() const noexcept
+        -> std::string_view
     {
-        if (Slot_) { return Slot_->Binding->Materials()->Credentials()[Slot_->CredentialIndex].Identity; }
+        if (Slot_)
+        {
+            return Slot_->Binding->Materials()->Credentials()[Slot_->CredentialIndex].Identity;
+        }
         return {};
     }
 
-    auto AccountLease::DisplayIdentity() const noexcept -> std::string_view
+    auto AccountLease::DisplayIdentity() const noexcept
+        -> std::string_view
     {
-        if (Slot_) { return Slot_->Binding->Materials()->DisplayIdentity(); }
+        if (Slot_)
+        {
+            return Slot_->Binding->Materials()->DisplayIdentity();
+        }
         return {};
     }
 
-    auto AccountLease::Streams() const noexcept -> StreamAdmission
+    auto AccountLease::Streams() const noexcept
+        -> StreamAdmission
     {
-        if (*this) { return StreamAdmission(Pool_, Slot_); }
+        if (*this)
+        {
+            return StreamAdmission(Pool_, Slot_);
+        }
         return {};
     }
 
@@ -287,15 +359,20 @@ namespace Prism::Account
     auto AccountLease::ReserveBytes(const std::uint64_t Amount) const noexcept
         -> std::expected<ByteLease, Fault::Failure>
     {
-        if (!*this) { return std::unexpected(Fault::Failure{Fault::Code::Canceled}); }
-        const auto Reserved = Slot_->Binding->Runtime()->ReserveBytes(
-            Amount, Slot_->Binding->Policy()->Quota().MaxBytes);
-        if (!Reserved) { return std::unexpected(Reserved.error()); }
+        if (!*this)
+        {
+            return std::unexpected(Fault::Failure{Fault::Code::Canceled});
+        }
+        const auto Reserved =
+            Slot_->Binding->Runtime()->ReserveBytes(Amount, Slot_->Binding->Policy()->Quota().MaxBytes);
+        if (!Reserved)
+        {
+            return std::unexpected(Reserved.error());
+        }
         return ByteLease(Slot_->Binding, Amount);
     }
 
-    AccountLease::AccountLease(std::shared_ptr<Detail::LeasePool> Pool,
-        Detail::RootLeaseSlot* Slot) noexcept
+    AccountLease::AccountLease(std::shared_ptr<Detail::LeasePool> Pool, Detail::RootLeaseSlot* Slot) noexcept
         : Pool_(std::move(Pool)), Slot_(Slot)
     {
     }

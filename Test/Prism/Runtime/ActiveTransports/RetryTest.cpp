@@ -22,20 +22,20 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Contract/Ingress/Datagram/Session.hpp>
+#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
 #include <Prism/Contract/Ingress/DataPlane.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
-#include <Prism/Foundation/Executor/ClosingStorage.hpp>
-#include <Prism/Foundation/Executor/ContextOwner.hpp>
-#include <Prism/Protocols/Common/ProtocolActivity.hpp>
-#include <Prism/Runtime/ActiveTransports.hpp>
-#include <Prism/Runtime/CarrierDomain.hpp>
-#include <Prism/Runtime/ListenerConnectionDrain.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
+#include <Prism/Foundation/Executor/CloseStore.hpp>
+#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
+#include <Prism/Protocols/Common/ProtoAct.hpp>
+#include <Prism/Runtime/ActTrans.hpp>
+#include <Prism/Runtime/CarrDomain.hpp>
+#include <Prism/Runtime/ConnDrain.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -43,40 +43,75 @@ namespace
     namespace Net = boost::asio;
     using Failure = Prism::Fault::Failure;
 
+    /** @brief 记录可重试关闭测试中的错误、尝试次数和关闭状态。 */
     struct RetryableCloseState final
     {
-        explicit RetryableCloseState(std::error_code FailureValue)
-            : NativeFailure(std::move(FailureValue))
+        /**
+         * @brief 保存用于模拟关闭失败的原生错误。
+         * @param FailureValue 按值接收的原生错误码。
+         */
+        explicit RetryableCloseState(std::error_code FailureValue) : NativeFailure(std::move(FailureValue))
         {
         }
 
+        /** @brief 底层尚未关闭时排空返回的原生错误。 */
         const std::error_code NativeFailure;
+        /** @brief 取消调用次数。 */
         std::atomic<std::size_t> CancelAttempts{0};
+        /** @brief 关闭调用次数。 */
         std::atomic<std::size_t> CloseAttempts{0};
+        /** @brief 排空调用次数。 */
         std::atomic<std::size_t> DrainAttempts{0};
+        /** @brief 测试底层资源是否已标记关闭。 */
         std::atomic<bool> NativeClosed{false};
     };
 
     /** @brief 按关闭 owner 的实际完成状态报告 native cause，而不是仅报告请求已投递。 */
-    class RetryableCloseActivity final : public Prism::Contract::CarrierActivity
+    class RetryableCloseActivity final : public Prism::Contract::CarrAct
     {
     public:
-        RetryableCloseActivity(Net::any_io_executor Executor,
-                               std::shared_ptr<RetryableCloseState> State)
+        /**
+         * @brief 创建持有执行器和共享状态的测试活动。
+         * @param Executor 按值接收的执行器。
+         * @param State 按值持有的非空关闭测试状态。
+         */
+        RetryableCloseActivity(Net::any_io_executor Executor, std::shared_ptr<RetryableCloseState> State)
             : Executor_(std::move(Executor)), State_(std::move(State))
         {
         }
 
-        auto Seal() noexcept -> void override { Sealed_.store(true, std::memory_order_release); }
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
-        { return Sealed_.load(std::memory_order_acquire) &&
-            State_->NativeClosed.load(std::memory_order_acquire); }
+        /** @brief 设置活动封止标志。 */
+        auto Seal() noexcept
+            -> void override
+        {
+            Sealed_.store(true, std::memory_order_release);
+        }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 查询封止及底层关闭状态。
+         * @return 两项均已标记时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool override
+        {
+            return Sealed_.load(std::memory_order_acquire) &&
+                State_->NativeClosed.load(std::memory_order_acquire);
+        }
+
+        /**
+         * @brief 获取活动保存的执行器。
+         * @return 构造时保存的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Executor_;
         }
 
+        /**
+         * @brief 按封止和底层关闭状态返回测试排空结果。
+         * @return 未封止返回 InvalidArgument；未关闭返回配置的原生错误；已关闭返回成功。
+         */
         [[nodiscard]] auto Drain()
             -> Net::awaitable<std::expected<void, Failure>> override
         {
@@ -94,87 +129,144 @@ namespace
         }
 
     private:
+        /** @brief 构造时保存的执行器。 */
         Net::any_io_executor Executor_;
+        /** @brief 共享的关闭测试状态。 */
         std::shared_ptr<RetryableCloseState> State_;
+        /** @brief 活动是否已封止。 */
         std::atomic<bool> Sealed_{false};
     };
 
     /** @brief 复现 typed Run 与可重试 Activity close 的真实失败 owner。 */
-    class RetryableCloseDatagram final : public Prism::Contract::DatagramSession
+    class RetryableCloseDatagram final : public Prism::Contract::DgramSess
     {
     public:
-        RetryableCloseDatagram(Net::any_io_executor Executor,
-                               std::shared_ptr<RetryableCloseState> State)
+        /**
+         * @brief 创建持有测试状态和活动的数据报会话。
+         * @param Executor 按值接收的活动执行器。
+         * @param State 按值持有的非空关闭测试状态。
+         */
+        RetryableCloseDatagram(Net::any_io_executor Executor, std::shared_ptr<RetryableCloseState> State)
             : State_(std::move(State)),
               Activity_(std::make_shared<RetryableCloseActivity>(std::move(Executor), State_))
         {
         }
 
+        /**
+         * @brief 获取会话的测试活动。
+         * @return 共享持有的活动对象。
+         */
         [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+            -> std::shared_ptr<Prism::Contract::CarrAct> override
         {
             return Activity_;
         }
 
+        /**
+         * @brief 立即完成测试会话运行。
+         * @return 等待协程结束并返回成功。
+         */
         [[nodiscard]] auto Run()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        auto Cancel() noexcept -> void override
+        /** @brief 记录一次取消调用。 */
+        auto Cancel() noexcept
+            -> void override
         {
             State_->CancelAttempts.fetch_add(1, std::memory_order_relaxed);
         }
 
-        auto Close() noexcept -> void override
+        /** @brief 记录关闭调用；第二次及之后标记底层已关闭。 */
+        auto Close() noexcept
+            -> void override
         {
             const auto Attempts = State_->CloseAttempts.fetch_add(1, std::memory_order_acq_rel) + 1U;
-            if (Attempts >= 2U) State_->NativeClosed.store(true, std::memory_order_release);
+            if (Attempts >= 2U)
+                State_->NativeClosed.store(true, std::memory_order_release);
         }
 
     private:
+        /** @brief 会话共享的关闭测试状态。 */
         std::shared_ptr<RetryableCloseState> State_;
+        /** @brief 会话持有的测试活动。 */
         std::shared_ptr<RetryableCloseActivity> Activity_;
     };
 
+    /** @brief 记录底层排空测试的错误和尝试状态。 */
     struct NativeDrainState final
     {
-        explicit NativeDrainState(std::error_code Failure)
-            : NativeError(std::move(Failure))
+        /**
+         * @brief 保存排空故障注入使用的原生错误。
+         * @param Failure 按值接收的原生错误码。
+         */
+        explicit NativeDrainState(std::error_code Failure) : NativeError(std::move(Failure))
         {
         }
 
+        /** @brief 首次内层排空成功后注入的原生错误。 */
         const std::error_code NativeError;
+        /** @brief 排空调用次数。 */
         std::atomic<std::size_t> Attempts{0};
+        /** @brief 是否已注入过配置的错误。 */
         std::atomic<bool> FailedOnce{false};
     };
 
-    /** @brief 只在首次 drain 注入保留 native identity 的可重试观测失败。 */
-    class FailOnceNativeActivity final : public Prism::Contract::CarrierActivity
+    /** @brief 内层首次成功排空后注入保留原生错误身份的观测失败。 */
+    class FailOnceNativeActivity final : public Prism::Contract::CarrAct
     {
     public:
-        FailOnceNativeActivity(std::shared_ptr<Prism::Contract::CarrierActivity> Inner,
+        /**
+         * @brief 创建持有内层活动和故障状态的包装。
+         * @param Inner 按值持有的非空内层活动。
+         * @param State 按值持有的非空故障注入状态。
+         */
+        FailOnceNativeActivity(std::shared_ptr<Prism::Contract::CarrAct> Inner,
                                std::shared_ptr<NativeDrainState> State)
             : Inner_(std::move(Inner)), State_(std::move(State))
         {
         }
 
-        auto Seal() noexcept -> void override { Inner_->Seal(); }
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
-        { return Inner_->IsRetired(); }
+        /** @brief 委托内层活动封止。 */
+        auto Seal() noexcept
+            -> void override
+        {
+            Inner_->Seal();
+        }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 查询内层活动的退休状态。
+         * @return 返回内层活动报告的状态。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool override
+        {
+            return Inner_->IsRetired();
+        }
+
+        /**
+         * @brief 获取内层活动执行器。
+         * @return 内层活动报告的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Inner_->Executor();
         }
 
+        /**
+         * @brief 等待内层排空，并在首次成功后注入一次错误。
+         * @return 内层失败时返回其错误；首次内层成功返回配置的原生错误，之后成功。
+         */
         [[nodiscard]] auto Drain()
             -> Net::awaitable<std::expected<void, Failure>> override
         {
             State_->Attempts.fetch_add(1, std::memory_order_relaxed);
             auto Result = co_await Inner_->Drain();
-            if (!Result) co_return std::unexpected(Result.error());
+            if (!Result)
+                co_return std::unexpected(Result.error());
             if (!State_->FailedOnce.exchange(true, std::memory_order_acq_rel))
             {
                 co_return std::unexpected(Prism::Fault::FromNative(State_->NativeError));
@@ -183,94 +275,145 @@ namespace
         }
 
     private:
-        std::shared_ptr<Prism::Contract::CarrierActivity> Inner_;
+        /** @brief 共享持有的内层活动。 */
+        std::shared_ptr<Prism::Contract::CarrAct> Inner_;
+        /** @brief 共享的排空故障注入状态。 */
         std::shared_ptr<NativeDrainState> State_;
     };
 
-    /** @brief 通过真实 Transmission control/Activity owner 测试 listener drain 的可重试边界。 */
-    class RetryableDrainTransmission final : public Prism::Transmission
+    /** @brief 通过真实 IoCarrier control/Activity owner 测试 listener drain 的可重试边界。 */
+    class RetryableDrainTransmission final : public Prism::IoCarrier
     {
     public:
-        RetryableDrainTransmission(Net::any_io_executor Executor,
-                                   std::shared_ptr<NativeDrainState> State)
-            : Prism::Transmission(std::move(Executor)),
-              Activity_(std::make_shared<FailOnceNativeActivity>(
-                  Prism::Transmission::Activity(), std::move(State)))
+        /**
+         * @brief 创建包装真实载体活动的测试传输。
+         * @param Executor 按值接收的载体执行器。
+         * @param State 按值持有的非空故障注入状态。
+         */
+        RetryableDrainTransmission(Net::any_io_executor Executor, std::shared_ptr<NativeDrainState> State)
+            : Prism::IoCarrier(std::move(Executor)), Activity_(std::make_shared<FailOnceNativeActivity>(
+                                                         Prism::IoCarrier::Activity(), std::move(State)))
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取活动执行器。
+         * @return 测试活动报告的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Activity_->Executor();
         }
 
+        /**
+         * @brief 获取包装后的测试活动。
+         * @return 共享持有的活动对象。
+         */
         [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+            -> std::shared_ptr<Prism::Contract::CarrAct> override
         {
             return Activity_;
         }
 
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        /**
+         * @brief 查询测试载体类型。
+         * @return 始终返回 Tcp 类型。
+         */
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Tcp;
         }
 
-        [[nodiscard]] auto IsOpen() const -> bool override
+        /**
+         * @brief 查询测试载体是否仍打开。
+         * @return 尚未标记关闭时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsOpen() const
+            -> bool override
         {
             return !Closed_.load(std::memory_order_acquire);
         }
 
+        /** @brief 底层关闭钩子的调用次数。 */
         std::atomic<std::size_t> CloseCalls{0};
 
     protected:
-        auto StartRead(std::span<std::byte>, Completion Handler) -> void override
+        /**
+         * @brief 向执行器投递零字节 EOF 读取结果。
+         * @param 1 未使用的读取缓冲。
+         * @param Handler 按值接收的完成回调。
+         */
+        auto StartRead(std::span<std::byte>, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
         }
 
-        auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
+        /**
+         * @brief 向执行器投递默认写入结果。
+         * @param 1 未使用的写入缓冲。
+         * @param Handler 按值接收的完成回调。
+         */
+        auto StartWrite(std::span<const std::byte>, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 向执行器投递默认写半关闭结果。
+         * @param Handler 按值接收的完成回调。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        /**
+         * @brief 记录关闭并设置关闭标志。
+         * @return 返回成功。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             CloseCalls.fetch_add(1, std::memory_order_relaxed);
             Closed_.store(true, std::memory_order_release);
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        /**
+         * @brief 接受测试取消请求。
+         * @return 返回成功；不修改测试状态。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
 
     private:
+        /** @brief 包装后的共享测试活动。 */
         std::shared_ptr<FailOnceNativeActivity> Activity_;
+        /** @brief 底层关闭钩子是否已设置关闭标志。 */
         std::atomic<bool> Closed_{false};
     };
 
-
     TEST(ActiveTransports, ClosingStoreReleasesOutboundAfterPhysicalDrainFailure)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<NativeDrainState>(NativeError);
         auto Outbound = std::make_shared<RetryableDrainTransmission>(Executor, State);
         std::weak_ptr<RetryableDrainTransmission> WeakOutbound = Outbound;
-        const auto Domain = Prism::Runtime::CarrierDomain::Create(
-            Outbound->Executor(), Outbound->Activity());
+        const auto Domain = Prism::Runtime::CarrDomain::Create(Outbound->Executor(), Outbound->Activity());
         ASSERT_TRUE(Domain);
 
-        auto Active = std::make_unique<Prism::Runtime::ActiveTransports>();
+        auto Active = std::make_unique<Prism::Runtime::ActTrans>();
         ASSERT_TRUE(Active->RequestClose());
         const auto Stored = Active->StoreOutbound(std::move(Outbound), *Domain);
         ASSERT_FALSE(Stored);
@@ -289,17 +432,17 @@ namespace
 
     TEST(ActiveTransports, RetriesNativeCloseBeforeReleasingResource)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<RetryableCloseState>(NativeError);
         auto Datagram = std::make_shared<RetryableCloseDatagram>(Executor, State);
         std::weak_ptr<RetryableCloseDatagram> WeakDatagram = Datagram;
-        auto Domain = Prism::Runtime::CarrierDomain::Create(Executor, Datagram->Activity());
+        auto Domain = Prism::Runtime::CarrDomain::Create(Executor, Datagram->Activity());
         ASSERT_TRUE(Domain);
 
-        auto Active = std::make_unique<Prism::Runtime::ActiveTransports>();
+        auto Active = std::make_unique<Prism::Runtime::ActTrans>();
         auto Stored = Active->StoreDatagram(Datagram, *Domain);
         ASSERT_TRUE(Stored);
         Stored->reset();
@@ -307,13 +450,12 @@ namespace
 
         std::expected<void, Failure> Finalized;
         std::exception_ptr Fatal;
-        Net::co_spawn(
-            Context->Io, Active->Finalize(),
-            [&Fatal, &Finalized](std::exception_ptr Error, std::expected<void, Failure> Result)
-            {
-                Fatal = std::move(Error);
-                Finalized = std::move(Result);
-            });
+        Net::co_spawn(Context->Io, Active->Finalize(),
+                      [&Fatal, &Finalized](std::exception_ptr Error, std::expected<void, Failure> Result)
+                      {
+                          Fatal = std::move(Error);
+                          Finalized = std::move(Result);
+                      });
         Context->Io.run();
 
         ASSERT_FALSE(Fatal);
@@ -342,8 +484,8 @@ namespace
 
     TEST(ListenerConnectionDrain, ReleasesQuotaAfterPhysicalDrainFailure)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<NativeDrainState>(NativeError);
@@ -351,13 +493,11 @@ namespace
         std::weak_ptr<RetryableDrainTransmission> WeakTransport = Transport;
         auto ObservedTransport = Transport;
         const auto Activity = Transport->Activity();
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
-            1, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
-            Quota, Storage);
-        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
-            {Transport, Reservation, {}, {}});
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
+        auto Drain = Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, {}});
         Transport.reset();
 
         Drain->Start();

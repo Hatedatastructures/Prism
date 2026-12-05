@@ -3,6 +3,7 @@
 //   - compute_accept：SHA1(key + GUID) → base64（Sec-WebSocket-Accept）
 //   - encode_frame：FIN|RSV|opcode + MASK|len + [ext len] + [mask] + payload（masked XOR）
 //   - parse_frame_header：帧头解析（2/4/10 字节头）
+//
 // 用固定测试向量输出参考字节，供 C++ Ws 测试比对。
 package main
 
@@ -16,13 +17,13 @@ import (
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-// computeAccept：Sec-WebSocket-Accept = base64(SHA1(key + GUID))
+// computeAccept 按 WebSocket 握手规则计算接受值。
 func computeAccept(key string) string {
 	h := sha1.Sum([]byte(key + wsGUID))
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 
-// encodeFrame：服务端帧（不 mask）；masked 参数模拟客户端帧
+// encodeFrame 编码帧；masked 为真时用固定掩码模拟客户端。
 func encodeFrame(op byte, fin bool, masked bool, payload []byte) []byte {
 	out := make([]byte, 0, 14+len(payload))
 	b0 := op
@@ -51,7 +52,8 @@ func encodeFrame(op byte, fin bool, masked bool, payload []byte) []byte {
 	return append(out, payload...)
 }
 
-// applyMask：32bit 循环 XOR
+// applyMask 以四字节掩码循环异或载荷并返回新缓冲。
+// mask 至少含四字节，输入载荷不会被修改。
 func applyMask(payload, mask []byte) []byte {
 	out := make([]byte, len(payload))
 	for i := range payload {
@@ -60,7 +62,8 @@ func applyMask(payload, mask []byte) []byte {
 	return out
 }
 
-// parseFrameHeader：帧头解析，返回 (fin, opcode, masked, payloadLen, headerLen)
+// parseFrameHeader 解析固定帧头和扩展长度，返回各字段与解析状态。
+// 掩码标志为真时只计入掩码长度，不检查掩码字节是否已到达。
 func parseFrameHeader(in []byte) (bool, byte, bool, uint64, int, bool) {
 	if len(in) < 2 {
 		return false, 0, false, 0, 0, false
@@ -93,6 +96,7 @@ func parseFrameHeader(in []byte) (bool, byte, bool, uint64, int, bool) {
 	return fin, op, masked, payloadLen, off, true
 }
 
+// main 生成 WebSocket 握手和双向帧向量并检查帧头。
 func main() {
 	// Sec-WebSocket-Accept
 	key := "dGhlIHNhbXBsZSBub25jZQ=="

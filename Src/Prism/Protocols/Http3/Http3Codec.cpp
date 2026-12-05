@@ -18,8 +18,8 @@
 #include <vector>
 
 #include <Prism/Protocols/Http3/Detail/Varint.hpp>
-#include <Prism/Protocols/Http3/HeaderLimits.hpp>
-#include "Detail/StaticTable.hpp"
+#include <Prism/Protocols/Http3/HeaderCap.hpp>
+#include "Detail/QpackTable.hpp"
 #include <Prism/Protocols/HttpCompression/Huffman.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 
@@ -29,7 +29,8 @@ namespace Prism::Http3::Qpack
     {
         [[nodiscard]] auto ReadVarint(
             std::span<const std::uint8_t> Input,
-            std::uint8_t PrefixBits) -> std::optional<DecodedInteger>
+            std::uint8_t PrefixBits)
+            -> std::optional<DecodedInteger>
         {
             if (Input.empty() || PrefixBits == 0 || PrefixBits > 8)
             {
@@ -67,7 +68,8 @@ namespace Prism::Http3::Qpack
 
         [[nodiscard]] auto WriteVarint(
             std::span<std::uint8_t> Output,
-            EncodedInteger Integer) -> std::size_t
+            EncodedInteger Integer)
+            -> std::size_t
         {
             const auto PrefixBits = Integer.PrefixBits;
             const auto Value = Integer.Value;
@@ -116,16 +118,17 @@ namespace Prism::Http3::Qpack
         }
 
         /**
-         * @brief 解析字面量名称
-         * @param Input 输入字节序列
-         * @param Offset 当前解析偏移（退出时已前进）
-         * @param Output 解析出的名称
-         * @return 是否解析成功
+         * @brief 解析字面量名称。
+         * @param Input 输入字节序列。
+         * @param[in,out] Offset 当前解析偏移；失败时也可能已经前进。
+         * @param[out] Output 成功时接收解析出的名称。
+         * @return 解析成功时返回 true，否则返回 false。
          */
         [[nodiscard]] auto ParseName(
             std::span<const std::uint8_t> Input,
             std::size_t &Offset,
-            std::string &Output) -> bool
+            std::string &Output)
+            -> bool
         {
             if (Offset >= Input.size())
             {
@@ -147,20 +150,20 @@ namespace Prism::Http3::Qpack
             {
                 return false;
             }
-            std::array<std::uint8_t, 255> stack{};
+            std::array<std::uint8_t, 255> Stack{};
             if (Huffman)
             {
-                std::size_t Estimate = stack.size() + 1;
-                if (Length <= stack.size() / 2)
+                std::size_t Estimate = Stack.size() + 1;
+                if (Length <= Stack.size() / 2)
                 {
                     Estimate = static_cast<std::size_t>(Length) * 2;
                 }
-                if (Estimate <= stack.size())
+                if (Estimate <= Stack.size())
                 {
                     std::size_t OutputLength = 0;
                     if (!Prism::HttpCompression::HuffmanDecodeTo(
                             Input.subspan(Offset, static_cast<std::size_t>(Length)),
-                            stack,
+                            Stack,
                             OutputLength))
                     {
                         return false;
@@ -170,7 +173,7 @@ namespace Prism::Http3::Qpack
                         return false;
                     }
                     Offset += static_cast<std::size_t>(Length);
-                    Output.assign(reinterpret_cast<const char *>(stack.data()), OutputLength);
+                    Output.assign(reinterpret_cast<const char *>(Stack.data()), OutputLength);
                     return true;
                 }
                 std::vector<std::uint8_t> Heap;
@@ -196,16 +199,17 @@ namespace Prism::Http3::Qpack
         }
 
         /**
-         * @brief 解析字面量值
-         * @param Input 输入字节序列
-         * @param Offset 当前解析偏移（退出时已前进）
-         * @param Output 解析出的值
-         * @return 是否解析成功
+         * @brief 解析字面量值。
+         * @param Input 输入字节序列。
+         * @param[in,out] Offset 当前解析偏移；失败时也可能已经前进。
+         * @param[out] Output 成功时接收解析出的值。
+         * @return 解析成功时返回 true，否则返回 false。
          */
         [[nodiscard]] auto ParseValue(
             std::span<const std::uint8_t> Input,
             std::size_t &Offset,
-            std::string &Output) -> bool
+            std::string &Output)
+            -> bool
         {
             if (Offset >= Input.size())
             {
@@ -227,20 +231,20 @@ namespace Prism::Http3::Qpack
             {
                 return false;
             }
-            std::array<std::uint8_t, 255> stack{};
+            std::array<std::uint8_t, 255> Stack{};
             if (Huffman)
             {
-                std::size_t Estimate = stack.size() + 1;
-                if (Length <= stack.size() / 2)
+                std::size_t Estimate = Stack.size() + 1;
+                if (Length <= Stack.size() / 2)
                 {
                     Estimate = static_cast<std::size_t>(Length) * 2;
                 }
-                if (Estimate <= stack.size())
+                if (Estimate <= Stack.size())
                 {
                     std::size_t OutputLength = 0;
                     if (!Prism::HttpCompression::HuffmanDecodeTo(
                             Input.subspan(Offset, static_cast<std::size_t>(Length)),
-                            stack,
+                            Stack,
                             OutputLength))
                     {
                         return false;
@@ -250,7 +254,7 @@ namespace Prism::Http3::Qpack
                         return false;
                     }
                     Offset += static_cast<std::size_t>(Length);
-                    Output.assign(reinterpret_cast<const char *>(stack.data()), OutputLength);
+                    Output.assign(reinterpret_cast<const char *>(Stack.data()), OutputLength);
                     return true;
                 }
                 std::vector<std::uint8_t> Heap;
@@ -294,7 +298,7 @@ namespace Prism::Http3::Qpack
      * @brief 解码一个 QPACK 头块
      * @param Data 编码数据（不含 HTTP/3 帧头）
      * @param MemoryResource 内存资源
-     * @return 解码出的头字段列表；失败返回空
+     * @return 解码出的头字段列表；失败或合法空头块均返回空列表。
      */
     [[nodiscard]] auto DecodeHeaderBlock(
         std::span<const std::uint8_t> Data,
@@ -415,6 +419,7 @@ namespace Prism::Http3::Qpack
 
     namespace Detail
     {
+        /** @brief 向借用的输出缓冲编码 HTTP/3 字段。 */
         struct EncoderBuffer
         {
             explicit EncoderBuffer(std::span<std::uint8_t> OutputValue)
@@ -425,7 +430,8 @@ namespace Prism::Http3::Qpack
             [[nodiscard]] auto AppendVarint(
                 std::uint64_t Value,
                 std::uint8_t PrefixBits,
-                std::uint8_t PrefixPattern) -> bool
+                std::uint8_t PrefixPattern)
+                -> bool
             {
                 std::array<std::uint8_t, 16> Encoded{};
                 const auto EncodedLength = Detail::WriteVarint(
@@ -443,7 +449,8 @@ namespace Prism::Http3::Qpack
             [[nodiscard]] auto AppendString(
                 std::string_view Value,
                 std::uint8_t PrefixBits,
-                std::uint8_t HuffFlag) -> bool
+                std::uint8_t HuffFlag)
+                -> bool
             {
                 std::array<std::uint8_t, 255> Stack{};
                 std::array<std::uint8_t, 16> LengthBuffer{};
@@ -496,7 +503,8 @@ namespace Prism::Http3::Qpack
      * @param Output 输出缓冲区
      * @return 写入字节数
      */
-    [[nodiscard]] auto EncodePrefix(std::span<std::uint8_t> Output) -> std::size_t
+    [[nodiscard]] auto EncodePrefix(std::span<std::uint8_t> Output)
+        -> std::size_t
     {
         if (Output.size() < 2)
         {
@@ -517,7 +525,8 @@ namespace Prism::Http3::Qpack
     [[nodiscard]] auto EncodeLiteral(
         std::string_view Name,
         std::string_view Value,
-        std::span<std::uint8_t> Output) -> std::size_t
+        std::span<std::uint8_t> Output)
+        -> std::size_t
     {
         Detail::EncoderBuffer Encoder(Output);
         if (const auto *Entry = Detail::LookupEncoderName(Name))

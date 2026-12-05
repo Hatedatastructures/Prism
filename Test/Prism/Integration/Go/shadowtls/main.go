@@ -1,4 +1,4 @@
-// Package main provides a pinned mihomo ShadowTLS v3 client and a local TLS target.
+// Package main 提供固定版本的 mihomo ShadowTLS v3 客户端和本地 TLS 目标。
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 
 const payload = "prism-shadowtls-external-payload"
 
+// makeTLSConfig 生成自签名证书，并要求服务端使用 TLS 1.3 或更高版本。
 func makeTLSConfig() (*tls.Config, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -33,11 +34,11 @@ func makeTLSConfig() (*tls.Config, error) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber: serial,
-		NotBefore:   now.Add(-time.Minute),
-		NotAfter:    now.Add(time.Hour),
-		DNSNames:    []string{"target", "localhost"},
-		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		DNSNames:     []string{"target", "localhost"},
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -53,6 +54,7 @@ func makeTLSConfig() (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, nil
 }
 
+// runTargetServer 接受一个 TLS 连接，完成握手后丢弃收到的数据。
 func runTargetServer(address string) error {
 	config, err := makeTLSConfig()
 	if err != nil {
@@ -76,6 +78,7 @@ func runTargetServer(address string) error {
 	return err
 }
 
+// runClient 跳过证书验证，建立 ShadowTLS v3 连接并核对回显。
 func runClient(address string, targetName string, password string) error {
 	raw, err := net.DialTimeout("tcp", address, 10*time.Second)
 	if err != nil {
@@ -106,6 +109,7 @@ func runClient(address string, targetName string, password string) error {
 	return nil
 }
 
+// main 按启动模式运行 ShadowTLS 客户端或 TLS 目标服务端。
 func main() {
 	mode := flag.String("mode", "client", "client or target-server")
 	address := flag.String("addr", "127.0.0.1:19096", "ShadowTLS endpoint")

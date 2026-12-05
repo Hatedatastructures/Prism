@@ -4,6 +4,7 @@
 //   - compute_server_mask：BLAKE3 keyed(secret, server_random) → 16B
 //   - compute_auth_mac：BLAKE3 keyed(secret, server_random + dir + counter + ...) → 8B
 //   - compute_mask：BLAKE3 keyed(secret, server_random + dir + counter + sample) → 4B
+//
 // 用固定测试向量输出参考字节，供 C++ Restls 测试比对。
 package main
 
@@ -16,12 +17,12 @@ import (
 )
 
 const (
-	hsMaclen     = 16
+	hsMaclen      = 16
 	appdataMaclen = 8
-	maskLen      = 4
-	dirToclient  = "server-to-client"
-	dirToserver  = "client-to-server"
-	secretCtx    = "restls-traffic-key"
+	maskLen       = 4
+	dirToclient   = "server-to-client"
+	dirToserver   = "client-to-server"
+	secretCtx     = "restls-traffic-key"
 )
 
 // deriveSecret：BLAKE3 derive_key 模式（metacubex/blake3 DeriveKey 输出到 subKey）
@@ -67,6 +68,7 @@ func computeMask(secret, serverRandom []byte, direction string, sample []byte, c
 	return blake3Keyed(secret, serverRandom, []byte(direction), counterBytes[:], sample)[:maskLen]
 }
 
+// main 输出固定 Restls 密钥派生、认证和掩码向量。
 func main() {
 	password := "restls_password"
 	secret := deriveSecret(password)

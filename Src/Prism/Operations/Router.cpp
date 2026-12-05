@@ -1,7 +1,7 @@
 /** @file Router.cpp @brief 类型化管理操作状态机的实现。 */
 #include <Prism/Operations/Router.hpp>
-#include <Prism/Operations/Detail/QueryNormalization.hpp>
-#include <Prism/Operations/Detail/RouterState.hpp>
+#include <Prism/Operations/Detail/QueryNorm.hpp>
+#include <Prism/Operations/Detail/RouteState.hpp>
 
 #include <boost/asio/error.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -25,7 +25,8 @@ namespace Prism::Operations
 {
     namespace Detail
     {
-        [[nodiscard]] auto NotifyOperationWaiter(State& StateValue) noexcept -> bool
+        [[nodiscard]] auto NotifyOperationWaiter(RouteState& StateValue) noexcept
+            -> bool
         {
             if (!StateValue.OperationWaiterActive_)
             {
@@ -37,13 +38,12 @@ namespace Prism::Operations
                 {
                     return true;
                 }
-                StateValue.OperationSignalFailure_ =
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+                StateValue.OperationSignalFailure_ = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
             }
             catch (const boost::system::system_error& Error)
             {
-                StateValue.OperationSignalFailure_ = Prism::Fault::FromNative(
-                    static_cast<std::error_code>(Error.code()));
+                StateValue.OperationSignalFailure_ =
+                    Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
             }
             catch (const std::system_error& Error)
             {
@@ -51,13 +51,13 @@ namespace Prism::Operations
             }
             catch (...)
             {
-                StateValue.OperationSignalFailure_ =
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+                StateValue.OperationSignalFailure_ = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
             }
             return false;
         }
 
-        [[nodiscard]] auto AllocateOperation(State& StateValue) -> std::optional<OperationId>
+        [[nodiscard]] auto AllocateOperation(RouteState& StateValue)
+            -> std::optional<OperationId>
         {
             if (StateValue.NextOperation_ == 0U)
             {
@@ -65,10 +65,9 @@ namespace Prism::Operations
             }
             while (StateValue.Operations_.size() >= StateValue.Configuration_.MaxOperations)
             {
-                const auto It = std::find_if(
-                    StateValue.Operations_.begin(), StateValue.Operations_.end(),
-                    [](const auto& Entry)
-                    { return Entry.second.Status != CommandStatus::Accepted; });
+                const auto It = std::find_if(StateValue.Operations_.begin(), StateValue.Operations_.end(),
+                                             [](const auto& Entry)
+                                             { return Entry.second.Status != CommandStatus::Accepted; });
                 if (It == StateValue.Operations_.end())
                 {
                     return std::nullopt;
@@ -88,39 +87,30 @@ namespace Prism::Operations
             return OperationId{Value};
         }
 
-        [[nodiscard]] auto CompleteOperation(
-            State& StateValue,
-            const OperationId Operation,
-            CommandResult Result)
+        [[nodiscard]] auto CompleteOperation(RouteState& StateValue, const OperationId Operation,
+                                             CommandResult Result)
             -> std::expected<OperationPublicationReceipt, Prism::Fault::Failure>
         {
             if (!Operation)
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             const auto It = StateValue.Operations_.find(Operation.Value());
-            if (It == StateValue.Operations_.end() ||
-                It->second.Status != CommandStatus::Accepted ||
-                Result.Status == CommandStatus::Accepted ||
-                Result.Status == CommandStatus::Rejected ||
-                Result.Status == CommandStatus::Unavailable ||
-                Result.Status == CommandStatus::Invalid)
+            if (It == StateValue.Operations_.end() || It->second.Status != CommandStatus::Accepted ||
+                Result.Status == CommandStatus::Accepted || Result.Status == CommandStatus::Rejected ||
+                Result.Status == CommandStatus::Unavailable || Result.Status == CommandStatus::Invalid)
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
             if (Result.Status == CommandStatus::Completed && Result.Failure.Failed())
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
-            if ((Result.Status == CommandStatus::Failed ||
-                 Result.Status == CommandStatus::TimedOut ||
-                 Result.Status == CommandStatus::Blocked) && !Result.Failure.Failed())
+            if ((Result.Status == CommandStatus::Failed || Result.Status == CommandStatus::TimedOut ||
+                 Result.Status == CommandStatus::Blocked) &&
+                !Result.Failure.Failed())
             {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
             }
 
             Result.Correlation = It->second.Correlation;
@@ -135,16 +125,14 @@ namespace Prism::Operations
         }
 
         /** @brief 在 Router owner strand 等待其它 Accepted 命令全部获得终态。 */
-        [[nodiscard]] auto WaitForPriorOperations(
-            const std::shared_ptr<State>& StateValue,
-            const OperationId Operation,
-            const OperationCompletion::Deadline Limit)
-            -> Net::awaitable<ResponseDeliveryReceipt::Outcome>
+        [[nodiscard]] auto WaitForPriorOperations(const std::shared_ptr<RouteState>& StateValue,
+                                                  const OperationId Operation,
+                                                  const OperationCompletion::Deadline Limit)
+            -> Net::awaitable<ReplyDone::Outcome>
         {
             if (StateValue->OperationWaiterActive_)
             {
-                co_return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
             StateValue->OperationWaiterActive_ = true;
             while (true)
@@ -154,24 +142,23 @@ namespace Prism::Operations
                     StateValue->OperationWaiterActive_ = false;
                     co_return std::unexpected(*StateValue->OperationSignalFailure_);
                 }
-                const auto Pending = std::find_if(
-                    StateValue->Operations_.begin(), StateValue->Operations_.end(),
-                    [Operation](const auto& Entry)
-                    {
-                        return Entry.first != Operation.Value() &&
-                               Entry.second.Status == CommandStatus::Accepted;
-                    });
+                const auto Pending =
+                    std::find_if(StateValue->Operations_.begin(), StateValue->Operations_.end(),
+                                 [Operation](const auto& Entry)
+                                 {
+                                     return Entry.first != Operation.Value() &&
+                                         Entry.second.Status == CommandStatus::Accepted;
+                                 });
                 if (Pending == StateValue->Operations_.end())
                 {
                     StateValue->OperationWaiterActive_ = false;
-                    co_return ResponseDeliveryReceipt::Outcome{};
+                    co_return ReplyDone::Outcome{};
                 }
                 if (std::chrono::steady_clock::now() >= Limit)
                 {
                     StateValue->OperationWaiterActive_ = false;
                     co_return std::unexpected(Prism::Fault::Failure{
-                        Prism::Fault::Code::Timeout,
-                        std::make_error_code(std::errc::timed_out)});
+                        Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
                 }
                 StateValue->OperationChangeTimer_.expires_at(Limit);
                 boost::system::error_code Error;
@@ -180,37 +167,30 @@ namespace Prism::Operations
                 if (Error && Error != Net::error::operation_aborted)
                 {
                     StateValue->OperationWaiterActive_ = false;
-                    co_return std::unexpected(Prism::Fault::FromNative(
-                        static_cast<std::error_code>(Error)));
+                    co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                 }
                 if (!Error)
                 {
                     StateValue->OperationWaiterActive_ = false;
                     co_return std::unexpected(Prism::Fault::Failure{
-                        Prism::Fault::Code::Timeout,
-                        std::make_error_code(std::errc::timed_out)});
+                        Prism::Fault::Code::Timeout, std::make_error_code(std::errc::timed_out)});
                 }
             }
         }
 
         /** @brief 在 Router owner strand 提交一份真实 operation 终态。 */
-        [[nodiscard]] auto CompleteOperationOnStrand(
-            const std::shared_ptr<State>& StateValue,
-            const OperationId Operation,
-            CommandResult Result)
+        [[nodiscard]] auto CompleteOperationOnStrand(const std::shared_ptr<RouteState>& StateValue,
+                                                     const OperationId Operation, CommandResult Result)
             -> Net::awaitable<std::expected<OperationPublicationReceipt, Prism::Fault::Failure>>
         {
             co_return CompleteOperation(*StateValue, Operation, std::move(Result));
         }
     }
 
-    OperationCompletion::OperationCompletion(
-        std::weak_ptr<Detail::State> StateValue,
-        const OperationId OperationValue,
-        ResponseDeliveryReceipt DeliveryValue)
-        : State_(std::move(StateValue)),
-          Operation_(OperationValue),
-          Delivery_(std::move(DeliveryValue))
+    OperationCompletion::OperationCompletion(std::weak_ptr<Detail::RouteState> StateValue,
+                                             const OperationId OperationValue,
+                                             ReplyDone DeliveryValue)
+        : State_(std::move(StateValue)), Operation_(OperationValue), Delivery_(std::move(DeliveryValue))
     {
     }
 
@@ -220,36 +200,31 @@ namespace Prism::Operations
         const auto StateValue = State_.lock();
         if (!StateValue)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         co_await Net::this_coro::throw_if_cancelled(false);
-        co_return co_await Net::co_spawn(StateValue->Strand_,
-            Detail::CompleteOperationOnStrand(
-                StateValue, Operation_, std::move(Result)), Net::use_awaitable);
+        co_return co_await Net::co_spawn(
+            StateValue->Strand_, Detail::CompleteOperationOnStrand(StateValue, Operation_, std::move(Result)),
+            Net::use_awaitable);
     }
 
     auto OperationCompletion::WaitForPriorOperationsAsync(const Deadline Limit) const
-        -> Net::awaitable<ResponseDeliveryReceipt::Outcome>
+        -> Net::awaitable<ReplyDone::Outcome>
     {
         const auto StateValue = State_.lock();
         if (!StateValue)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
         co_await Net::this_coro::throw_if_cancelled(false);
         co_return co_await Net::co_spawn(StateValue->Strand_,
-            Detail::WaitForPriorOperations(StateValue, Operation_, Limit),
-            Net::use_awaitable);
+                                         Detail::WaitForPriorOperations(StateValue, Operation_, Limit),
+                                         Net::use_awaitable);
     }
 
-    Router::Router(
-        Net::any_io_executor Executor,
-        RouterHandlers Handlers,
-        RouterOptions Options)
-        : State_(std::make_shared<Detail::State>(
-              std::move(Executor), std::move(Options), std::move(Handlers)))
+    Router::Router(Net::any_io_executor Executor, RouterHandlers Handlers, RouterOptions Options)
+        : State_(
+              std::make_shared<Detail::RouteState>(std::move(Executor), std::move(Options), std::move(Handlers)))
     {
     }
 
@@ -257,7 +232,8 @@ namespace Prism::Operations
     {
     }
 
-    auto Router::operator=(const Router& Other) noexcept -> Router&
+    auto Router::operator=(const Router& Other) noexcept
+        -> Router&
     {
         if (this != &Other)
         {
@@ -270,7 +246,8 @@ namespace Prism::Operations
     {
     }
 
-    auto Router::operator=(Router&& Other) noexcept -> Router&
+    auto Router::operator=(Router&& Other) noexcept
+        -> Router&
     {
         if (this != &Other)
         {
@@ -279,35 +256,35 @@ namespace Prism::Operations
         return *this;
     }
 
-    auto Router::Endpoint() const -> ManagementEndpoint
+    auto Router::Endpoint() const
+        -> ManagementEndpoint
     {
         return State_->Configuration_.Endpoint;
     }
 
-    auto Router::QueryAsync(Query QueryValue) const -> Net::awaitable<QueryResult>
+    auto Router::QueryAsync(Query QueryValue) const
+        -> Net::awaitable<QueryRes>
     {
         const auto StateValue = State_;
-        co_return co_await Net::co_spawn(StateValue->Strand_,
-            QueryOnStrand(StateValue, std::move(QueryValue)), Net::use_awaitable);
+        co_return co_await Net::co_spawn(
+            StateValue->Strand_, QueryOnStrand(StateValue, std::move(QueryValue)), Net::use_awaitable);
     }
 
-    auto Router::ExecuteAsync(
-        Command CommandValue,
-        ResponseDeliveryReceipt Delivery) const -> Net::awaitable<CommandResult>
+    auto Router::ExecuteAsync(Command CommandValue, ReplyDone Delivery) const
+        -> Net::awaitable<CommandResult>
     {
         const auto StateValue = State_;
-        co_return co_await Net::co_spawn(StateValue->Strand_,
-            ExecuteOnStrand(StateValue, std::move(CommandValue), std::move(Delivery)),
+        co_return co_await Net::co_spawn(
+            StateValue->Strand_, ExecuteOnStrand(StateValue, std::move(CommandValue), std::move(Delivery)),
             Net::use_awaitable);
     }
 
-    auto Router::StatusAsync(
-        const OperationId Operation,
-        const Prism::RequestId Correlation) const -> Net::awaitable<CommandResult>
+    auto Router::StatusAsync(const OperationId Operation, const Prism::RequestId Correlation) const
+        -> Net::awaitable<CommandResult>
     {
         const auto StateValue = State_;
-        co_return co_await Net::co_spawn(StateValue->Strand_,
-            StatusOnStrand(StateValue, Operation, Correlation), Net::use_awaitable);
+        co_return co_await Net::co_spawn(
+            StateValue->Strand_, StatusOnStrand(StateValue, Operation, Correlation), Net::use_awaitable);
     }
 
     auto Router::QueryFailureFromException(const std::exception_ptr Error) noexcept
@@ -315,7 +292,8 @@ namespace Prism::Operations
     {
         try
         {
-            if (Error) std::rethrow_exception(Error);
+            if (Error)
+                std::rethrow_exception(Error);
         }
         catch (const boost::system::system_error& Native)
         {
@@ -332,14 +310,13 @@ namespace Prism::Operations
         return {Prism::Fault::Code::IoError};
     }
 
-    auto Router::QueryOnStrand(
-        const std::shared_ptr<Detail::State>& StateValue,
-        Query QueryValue) -> Net::awaitable<QueryResult>
+    auto Router::QueryOnStrand(const std::shared_ptr<Detail::RouteState>& StateValue, Query QueryValue)
+        -> Net::awaitable<QueryRes>
     {
         const auto Correlation = CorrelationOf(QueryValue);
         if (!StateValue->QueryHandler_)
         {
-            co_return QueryResult::Unavailable(Correlation);
+            co_return QueryRes::Unavailable(Correlation);
         }
         try
         {
@@ -350,15 +327,13 @@ namespace Prism::Operations
         }
         catch (...)
         {
-            co_return QueryResult::Failed(
-                Correlation, QueryFailureFromException(std::current_exception()));
+            co_return QueryRes::Failed(Correlation, QueryFailureFromException(std::current_exception()));
         }
     }
 
-    auto Router::ExecuteOnStrand(
-        const std::shared_ptr<Detail::State>& StateValue,
-        Command CommandValue,
-        ResponseDeliveryReceipt Delivery) -> Net::awaitable<CommandResult>
+    auto Router::ExecuteOnStrand(const std::shared_ptr<Detail::RouteState>& StateValue, Command CommandValue,
+                                 ReplyDone Delivery)
+        -> Net::awaitable<CommandResult>
     {
         const auto Correlation = CorrelationOf(CommandValue);
         if (!StateValue->CommandHandler_)
@@ -375,19 +350,18 @@ namespace Prism::Operations
         auto Pending = CommandResult::Accepted(Correlation, *Operation);
         try
         {
-            const auto [Entry, Inserted] =
-                StateValue->Operations_.emplace(Operation->Value(), Pending);
+            const auto [Entry, Inserted] = StateValue->Operations_.emplace(Operation->Value(), Pending);
             (void)Entry;
             if (!Inserted)
             {
-                co_return CommandResult::Failed(Correlation,
-                    Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+                co_return CommandResult::Failed(
+                    Correlation, Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
             }
         }
         catch (...)
         {
             co_return CommandResult::Failed(Correlation,
-                Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+                                            Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
 
         const OperationCompletion Completion{StateValue, *Operation, std::move(Delivery)};
@@ -409,8 +383,7 @@ namespace Prism::Operations
             Result.Operation = *Operation;
             /** @brief 异步 owner 可能先发布终态；handler 返回 Accepted 不覆盖该回执。 */
             const auto It = StateValue->Operations_.find(Operation->Value());
-            if (It != StateValue->Operations_.end() &&
-                It->second.Status == CommandStatus::Accepted)
+            if (It != StateValue->Operations_.end() && It->second.Status == CommandStatus::Accepted)
             {
                 It->second = Result;
             }
@@ -423,10 +396,9 @@ namespace Prism::Operations
         co_return Result;
     }
 
-    auto Router::StatusOnStrand(
-        const std::shared_ptr<Detail::State>& StateValue,
-        const OperationId Operation,
-        const Prism::RequestId Correlation) -> Net::awaitable<CommandResult>
+    auto Router::StatusOnStrand(const std::shared_ptr<Detail::RouteState>& StateValue, const OperationId Operation,
+                                const Prism::RequestId Correlation)
+        -> Net::awaitable<CommandResult>
     {
         if (!Operation)
         {

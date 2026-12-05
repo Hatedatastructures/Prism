@@ -11,7 +11,7 @@
 namespace Prism::Memory
 {
     BytePool::BytePool(const BytePoolOptions Options)
-        : State_(std::make_shared<Detail::BytePoolState>(Options))
+        : State_(std::make_shared<Detail::ByteState>(Options))
     {
     }
 
@@ -27,7 +27,8 @@ namespace Prism::Memory
     {
     }
 
-    auto OwnedBytes::operator=(OwnedBytes&& Other) noexcept -> OwnedBytes&
+    auto OwnedBytes::operator=(OwnedBytes&& Other) noexcept
+        -> OwnedBytes&
     {
         if (this != &Other)
         {
@@ -42,7 +43,8 @@ namespace Prism::Memory
         return *this;
     }
 
-    auto OwnedBytes::Resize(const std::size_t Size) noexcept -> std::expected<void, Fault::Failure>
+    auto OwnedBytes::Resize(const std::size_t Size) noexcept
+        -> std::expected<void, Fault::Failure>
     {
         if (Size > Capacity())
         {
@@ -52,12 +54,15 @@ namespace Prism::Memory
         return {};
     }
 
-    auto OwnedBytes::Release() noexcept -> void
+    auto OwnedBytes::Release() noexcept
+        -> void
     {
         if (State_)
         {
-            if (CompactMask_ != 0) State_->ReleaseCompact(Index_, CompactMask_);
-            else State_->Release(Index_);
+            if (CompactMask_ != 0)
+                State_->ReleaseCompact(Index_, CompactMask_);
+            else
+                State_->Release(Index_);
             State_.reset();
         }
         Index_ = 0;
@@ -67,19 +72,20 @@ namespace Prism::Memory
         CompactMask_ = 0;
     }
 
-    OwnedBytes::OwnedBytes(std::shared_ptr<Detail::BytePoolState> State, const std::size_t Index) noexcept
+    OwnedBytes::OwnedBytes(std::shared_ptr<Detail::ByteState> State, const std::size_t Index) noexcept
         : State_(std::move(State)), Index_(Index), Capacity_(State_->BlockSize())
     {
     }
 
-    OwnedBytes::OwnedBytes(std::shared_ptr<Detail::BytePoolState> State,
-        const Detail::BytePoolState::CompactReservation Reservation) noexcept
+    OwnedBytes::OwnedBytes(std::shared_ptr<Detail::ByteState> State,
+                           const Detail::ByteState::CompactReservation Reservation) noexcept
         : State_(std::move(State)), Index_(Reservation.Index), Offset_(Reservation.Offset),
           Capacity_(Reservation.Capacity), CompactMask_(Reservation.Mask)
     {
     }
 
-    auto BytePool::TryAcquire(const std::size_t Size) noexcept -> std::expected<OwnedBytes, Fault::Failure>
+    auto BytePool::TryAcquire(const std::size_t Size) noexcept
+        -> std::expected<OwnedBytes, Fault::Failure>
     {
         if (Size > BlockSize())
         {

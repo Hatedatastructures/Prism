@@ -1,11 +1,7 @@
 /**
  * @file CoreError.cpp
- * @brief Prism/Foundation/Error.hpp 单元测试
- * @details 覆盖 Prism::Error 协议错误码体系：
- * 1. ErrorCategory() 分类器单例与 Name()
- * 2. Message() 全部 17 个枚举 case 分支 + default 分支
- * 3. make_error_code() 显式构造
- * 4. std / boost 双路 IsErrorCodeEnum 特化与隐式转换
+ * @brief 测试协议错误分类、消息和错误码转换。
+ * @details 覆盖标准库与 Boost 错误码。
  */
 
 #include <Prism/Foundation/Error.hpp>
@@ -20,22 +16,28 @@
 
 namespace
 {
+    /** @brief 检查协议错误分类实例和名称。 */
     TEST(CoreError, CategoryName)
     {
         // 分类器单例：多次调用返回同一实例
-        const auto &ErrorCategory = Prism::ErrorCategory();
+        const auto& ErrorCategory = Prism::ErrorCategory();
         EXPECT_EQ(&ErrorCategory, &Prism::ErrorCategory());
         EXPECT_EQ(std::string_view(ErrorCategory.name()), "prism.protocol");
     }
 
+    /** @brief 检查协议错误枚举对应的消息文本。 */
     TEST(CoreError, Messages)
     {
         // 遍历全部枚举值，逐个验证 Message() 精确描述（覆盖全部 case 分支）
+        /** @brief 保存错误枚举值与预期消息文本。 */
         struct ExpectedMessage
         {
+            /** @brief 待检查的协议错误值。 */
             Prism::Error Code;
-            const char *Text;
+            /** @brief 该错误预期输出的静态消息。 */
+            const char* Text;
         };
+
         const ExpectedMessage Table[] = {
             {Prism::Error::None, "no Error"},
             {Prism::Error::NeedMore, "need more Data"},
@@ -55,13 +57,14 @@ namespace
             {Prism::Error::IoError, "io Error"},
             {Prism::Error::CryptoError, "cryptographic operation failed"},
         };
-        for (const auto &[Code, Text] : Table)
+        for (const auto& [Code, Text] : Table)
         {
             EXPECT_EQ(Prism::ErrorCategory().message(static_cast<int>(Code)), Text)
                 << "Message(" << static_cast<int>(Code) << ") mismatch";
         }
     }
 
+    /** @brief 检查越界错误值使用兜底消息。 */
     TEST(CoreError, UnknownMessage)
     {
         // default 分支：正数/负数越界均返回 "unknown Protocol Error"
@@ -69,6 +72,7 @@ namespace
         EXPECT_EQ(Prism::ErrorCategory().message(-1), "unknown Protocol Error");
     }
 
+    /** @brief 检查显式错误码及零值成功状态。 */
     TEST(CoreError, MakeErrorCode)
     {
         // 显式构造：value 与 Category 精确匹配
@@ -83,6 +87,7 @@ namespace
         EXPECT_EQ(Ok.value(), 0);
     }
 
+    /** @brief 检查标准与 Boost 错误码特化及转换。 */
     TEST(CoreError, ErrorCodeEnumTraits)
     {
         // 特化生效：std 与 boost 双路 IsErrorCodeEnum 均为 true

@@ -1,12 +1,6 @@
 /**
  * @file Dgram.hpp
- * @brief Hysteria2 UDP 包连接对象（Transmission 装饰器）
- * @details UDP 数据面连接：将底层数据报传输（Unreliable，
- * 或任意包边界的传输）包装为 Hysteria2 逐帧编解码层。
- * 内部模式使用自有带类型帧；QUIC 模式使用 Hysteria2 UDPMessage，按 QUIC
- * datagram 上限分片，并按 Session/Packet ID 重组。目标地址随每个 UDP 消息携带。
- * @note 继承 Prism::Transmission，构造函数传入底层传输（相当于
- * socket 收发的持有者），对齐 Conn 的装饰器链模式。
+ * @brief Hysteria2 QUIC 数据报的编解码、分片及重组。
  */
 
 #pragma once
@@ -17,11 +11,10 @@
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/IoBridge.hpp>
-#include <Prism/Protocols/Hysteria2/Codec.hpp>
 #include <Prism/Protocols/Hysteria2/Datagram/Fragments.hpp>
 #include <Prism/Protocols/Hysteria2/Io.hpp>
 #include <Prism/Protocols/Hysteria2/Types.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -44,7 +37,6 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 namespace Prism::Hysteria2
 {
@@ -53,158 +45,153 @@ namespace Prism::Hysteria2
     using DatagramPayload = boost::container::small_vector<std::uint8_t, 2048>;
 
     /**
-     * @class Dgram
-     * @brief Hysteria2 UDP 包连接对象（Transmission 装饰器）
-     * @details 持有底层数据报传输的独占所有权，对外暴露包级 API
-     * （AsyncSendTo / AsyncReceiveFrom），内部完成逐包编解码与 Hysteria2
-     * UDP 分片重组。由工厂（ConnectPacket /
-     * AcceptPacket）创建。
+     * @brief 基于数据报载体编解码、分片和重组 Hysteria2 UDP。
+     * @tparam Memory 发送缓冲使用的会话内存策略。
+     * @details 与调用方共享底层载体所有权。
+     * @note QUIC 提供者须先接入数据报载体。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Dgram : public Prism::Transmission
+    class Dgram : public Prism::IoCarrier
     {
     public:
         /**
-         * @brief 构造函数（工厂调用）
-         * @param Upstream 底层数据报传输（已 Connect/Bind，所有权移交）
+         * @brief 接管已就绪的数据报载体。
+         * @param Upstream 已就绪的底层数据报传输，按值接收共享所有权。
          */
-        explicit Dgram(SharedTransmission Upstream, const bool StandardWire = false)
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
-              NextLayer_(std::move(Upstream)), StandardWire_(StandardWire)
+        explicit Dgram(SharedIoCarrier Upstream)
+            : Prism::IoCarrier(Detail::InitialExecutor(Upstream)),
+              NextLayer_(std::move(Upstream))
         {
         }
 
         /**
-         * @brief 获取执行器（委托底层传输）
+         * @brief 获取当前执行器。
+         * @return 底层存在时返回其执行器，否则返回构造时保存的基类执行器。
          */
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             if (!NextLayer_)
             {
-                return Prism::Transmission::Executor();
+                return Prism::IoCarrier::Executor();
             }
             return NextLayer_->Executor();
         }
 
         /**
-         * @brief 传输类型（数据报）
+         * @brief 查询传输类型。
+         * @return 始终返回 Udp。
          */
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Udp;
         }
 
         /**
          * @brief 发送一个 UDP 数据报（WriteTo 语义）
-         * @param Destination 目标地址（帧内携带）
-         * @param Payload 载荷
+         * @param Destination 帧内目标地址，须保持有效且不变至等待结束。
+         * @param Payload 载荷，须保持有效且不变至等待结束。
          * @param SessionId 本次数据报的关联 ID，回复必须使用接收时取得的 ID。
-         * @return 完整失败值；底层发送失败保留原生 category/value。
-         * @details Destination 和 Payload 借用至操作完成；取消沿调用者协程传播，UDP 无半关闭。
-         *          操作运行在原载体 executor，最终关闭由本对象的 Close 和 Activity()->Drain 完成。
+         * @return 等待发送结束；成功返回无失败值，底层失败保留可用的原生原因。
+         * @note 操作切换至载体执行器；同一对象的发送操作不得重叠。
+         *       标准格式分片发送失败前，部分分片可能已经发出。
+         *       调用方须持有本对象至协程完成。
          */
         [[nodiscard]] auto AsyncSendTo(const Address& Destination, std::span<const std::uint8_t> Payload,
-            std::uint32_t SessionId) -> Net::awaitable<Prism::Fault::Failure>
+            std::uint32_t SessionId)
+            -> Net::awaitable<Prism::Fault::Failure>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
             {
                 co_return Prism::Fault::FromNative(make_error_code(Error::NotOpen));
             }
-            if (NextLayer_->TransportType() != Prism::Transmission::Type::Udp)
+            if (NextLayer_->TransportType() != Prism::IoCarrier::Type::Udp)
             {
                 co_return Prism::Fault::FromNative(make_error_code(Error::Unsupported));
             }
-            if (StandardWire_)
+            if (Destination.Host.empty() ||
+                (Destination.Type != AddressType::Ipv4 && Destination.Type != AddressType::Ipv6 &&
+                    Destination.Type != AddressType::Domain))
             {
-                if (Destination.Host.empty() ||
-                    (Destination.Type != AddressType::Ipv4 && Destination.Type != AddressType::Ipv6 &&
-                        Destination.Type != AddressType::Domain))
-                {
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
-                }
-                const auto DestinationText = AddressText(Destination);
-                if (DestinationText.empty() || DestinationText.size() > 2048U)
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
-                if (!ParseEndpoint(DestinationText, nullptr))
-                {
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
-                }
-                if (Payload.size() > Detail::MaxUdpPayloadSize)
-                {
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
-                }
-                const auto Maximum = Detail::MaxReferenceUdpFragmentPayload(DestinationText.size());
-                if (!Maximum)
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
-                const auto FragmentCount = Payload.empty() ? 1U : (Payload.size() + *Maximum - 1U) / *Maximum;
-                if (FragmentCount == 0U || FragmentCount > 255U)
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
-                const auto Packet = static_cast<std::uint16_t>(PacketId_++);
-                for (std::size_t Index = 0; Index < FragmentCount; ++Index)
-                {
-                    const auto Offset = Index * *Maximum;
-                    const auto Count = (std::min)(*Maximum, Payload.size() - Offset);
-                    const Detail::ReferenceUdpBuildInput Input{SessionId, Packet,
-                        static_cast<std::uint8_t>(Index), static_cast<std::uint8_t>(FragmentCount),
-                        DestinationText, Payload.subspan(Offset, Count)};
-                    if (!Detail::BuildReferenceUdpFragment(Input, TxWire_))
-                        co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
-                    const auto Sent = co_await SendWire();
-                    if (Sent.Failed())
-                        co_return Sent;
-                }
-                co_return Prism::Fault::Failure{};
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
             }
-            else
+            const auto DestinationText = AddressText(Destination);
+            if (DestinationText.empty() || DestinationText.size() > 2048U)
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
+            if (!ParseEndpoint(DestinationText, nullptr))
             {
-                const auto PacketId = PacketId_;
-                BuildUdp(UdpFrameInput{SessionId, PacketId, &Destination, Payload}, TxWire_);
-                if (TxWire_.empty())
-                {
-                    co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
-                }
-                ++PacketId_;
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadAddress));
             }
-            co_return co_await SendWire();
+            if (Payload.size() > Detail::MaxUdpPayloadSize)
+            {
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
+            }
+            const auto Maximum = Detail::MaxReferenceUdpFragmentPayload(DestinationText.size());
+            if (!Maximum)
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
+            std::size_t FragmentCount{1U};
+            if (!Payload.empty())
+            {
+                FragmentCount = (Payload.size() + *Maximum - 1U) / *Maximum;
+            }
+            if (FragmentCount == 0U || FragmentCount > 255U)
+                co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
+            const auto Packet = static_cast<std::uint16_t>(PacketId_++);
+            for (std::size_t Index = 0; Index < FragmentCount; ++Index)
+            {
+                const auto Offset = Index * *Maximum;
+                const auto Count = (std::min)(*Maximum, Payload.size() - Offset);
+                const Detail::ReferenceUdpBuildInput Input{SessionId, Packet,
+                    static_cast<std::uint8_t>(Index), static_cast<std::uint8_t>(FragmentCount),
+                    DestinationText, Payload.subspan(Offset, Count)};
+                if (!Detail::BuildReferenceUdpFragment(Input, TxWire_))
+                    co_return Prism::Fault::FromNative(make_error_code(Error::BadLength));
+                const auto Sent = co_await SendWire();
+                if (Sent.Failed())
+                    co_return Sent;
+            }
+            co_return Prism::Fault::Failure{};
         }
 
         /**
          * @brief 接收一个 UDP 数据报（ReadFrom 语义）
-         * @param Source 输出源地址（帧内目标）
-         * @param Payload 输出载荷
-         * @param SessionId 输出本次数据报的关联 ID；调用方须保持输出至操作结束。
-         * @return 错误码；完整有效载荷先返回成功，同次底层终态对后续接收保持粘滞。
-         * @note StandardWire 分片未完整重组且出现终态时立即返回，不继续读取。
+         * @param[out] Source 输出帧内地址，须保持有效至协程完成；解析失败时类型可能已改变。
+         * @param[out] Payload 输出载荷，须保持有效至协程完成。
+         * @param[out] SessionId 输出数据报的关联 ID，须保持有效至协程完成。
+         * @return 等待接收和解析；完整有效载荷先返回 None，失败返回错误，同次终态保留给后续接收。
+         * @note 同一对象的接收操作不得重叠。标准格式分片未完整重组且出现终态时立即返回。
+         *       调用方须持有本对象至协程完成。
          */
         [[nodiscard]] auto AsyncReceiveFrom(Address& Source, DatagramPayload& Payload,
-            std::uint32_t& SessionId) -> Net::awaitable<Error>
+            std::uint32_t& SessionId)
+            -> Net::awaitable<Error>
         {
-            if (StandardWire_)
-                return ReceiveFrom<Detail::MaxDatagramFrameSize + 1U>(Source, Payload, SessionId);
-            return ReceiveFrom<65536U>(Source, Payload, SessionId);
+            return ReceiveFrom(Source, Payload, SessionId);
         }
 
-        /** @brief 兼容现有 owning vector 调用者；协议热路径使用内联 DatagramPayload。 */
-        [[nodiscard]] auto AsyncReceiveFrom(Address& Source, std::vector<std::uint8_t>& Payload,
-            std::uint32_t& SessionId) -> Net::awaitable<Error>
-        {
-            if (StandardWire_)
-                return ReceiveFrom<Detail::MaxDatagramFrameSize + 1U>(Source, Payload, SessionId);
-            return ReceiveFrom<65536U>(Source, Payload, SessionId);
-        }
-
-        /** @brief 返回接收端已保存的底层终态，包括原生 category/value；仅在接收 executor 读取。
-         * @details 完整帧优先交付，之后可读取同次保存的终态；不执行取消、半关闭或最终关闭。
+        /**
+         * @brief 查询接收端保存的底层终态，仅在接收执行器读取。
+         * @return 已保存时返回失败值及可用的原生原因，否则返回空值。
+         * @details 完整帧先于同次终态交付。
          */
-        [[nodiscard]] auto ReceiveTerminal() const noexcept -> std::optional<Prism::Fault::Failure>
+        [[nodiscard]] auto ReceiveTerminal() const noexcept
+            -> std::optional<Prism::Fault::Failure>
         {
             return PendingReceiveTerminal_;
         }
 
     private:
-        template <std::size_t Capacity, typename PayloadValue>
-        [[nodiscard]] auto ReceiveFrom(Address& Source, PayloadValue& Payload, std::uint32_t& SessionId)
+        /**
+         * @brief 接收并解析一个完整数据报。
+         * @param[out] Source 帧内来源地址，须保持有效至等待结束；解析失败时类型可能已改变。
+         * @param[out] Payload 接收载荷，须保持有效至等待结束。
+         * @param[out] SessionId 接收关联 ID，须保持有效至等待结束。
+         * @return 等待接收结束；成功返回 None，否则返回解析或底层读取对应的错误。
+         * @note 调用方须持有本对象至协程完成。
+         */
+        [[nodiscard]] auto ReceiveFrom(Address& Source, DatagramPayload& Payload, std::uint32_t& SessionId)
             -> Net::awaitable<Error>
         {
             co_await DispatchToExecutor();
@@ -216,18 +203,21 @@ namespace Prism::Hysteria2
             {
                 co_return Error::NotOpen;
             }
-            if (NextLayer_->TransportType() != Prism::Transmission::Type::Udp)
+            if (NextLayer_->TransportType() != Prism::IoCarrier::Type::Udp)
             {
                 co_return Error::Unsupported;
             }
             while (true)
             {
-                std::array<std::uint8_t, Capacity> Datagram;
+                std::array<std::uint8_t, Detail::MaxDatagramFrameSize + 1U> Datagram;
                 const auto Part = co_await ReadWire(AsBytes(std::span<std::uint8_t>(Datagram)));
                 const auto N = Part.Bytes;
                 const auto HasTerminal = Part.Failure.Failed();
-                const auto TerminalError =
-                    HasTerminal ? Detail::ReadFailureToError(Part.Failure) : Error::UnexpectedEof;
+                auto TerminalError = Error::UnexpectedEof;
+                if (HasTerminal)
+                {
+                    TerminalError = Detail::ReadFailureToError(Part.Failure);
+                }
                 if (HasTerminal)
                 {
                     PendingReceiveTerminal_ = Part.Failure;
@@ -237,90 +227,90 @@ namespace Prism::Hysteria2
                 if (N > Datagram.size())
                     co_return Error::BadLength;
                 if (N == 0)
-                    co_return HasTerminal ? TerminalError : Error::UnexpectedEof;
+                    co_return TerminalError;
                 const auto Data = std::span<const std::uint8_t>(Datagram.data(), N);
-                if (StandardWire_)
+                const auto Fragment = Detail::ParseReferenceUdpFragment(Data);
+                if (!Fragment)
                 {
-                    const auto Fragment = Detail::ParseReferenceUdpFragment(Data);
-                    if (!Fragment)
-                    {
-                        co_return Fragment.error();
-                    }
-                    if (Fragment->FragmentCount == 1U)
-                    {
-                        if (!Reassembler_.HasPending())
-                        {
-                            if (!ParseEndpoint(Fragment->Address, &Source))
-                                co_return Error::BadAddress;
-                            SessionId = Fragment->SessionId;
-                            Payload.assign(Fragment->Payload.begin(), Fragment->Payload.end());
-                            co_return Error::None;
-                        }
-                    }
-                    auto Packet = Reassembler_.Accept(*Fragment);
-                    if (!Packet)
-                        co_return Packet.error();
-                    if (!Packet->has_value())
-                    {
-                        if (HasTerminal)
-                            co_return TerminalError;
-                        continue;
-                    }
-                    auto Complete = std::move(**Packet);
-                    if (!ParseEndpoint(Complete.Address, &Source))
-                        co_return Error::BadAddress;
-                    SessionId = Complete.SessionId;
-                    Payload.assign(Complete.Payload.begin(), Complete.Payload.end());
-                    co_return Error::None;
+                    co_return Fragment.error();
                 }
-                Message Parsed{};
-                std::size_t Consumed = 0;
-                const auto ParseError = Parse(Data, Parsed, Consumed);
-                if (ParseError != Error::None)
+                if (Fragment->FragmentCount == 1U)
                 {
-                    co_return ParseError;
+                    if (!Reassembler_.HasPending())
+                    {
+                        if (!ParseEndpoint(Fragment->Address, &Source))
+                            co_return Error::BadAddress;
+                        SessionId = Fragment->SessionId;
+                        Payload.assign(Fragment->Payload.begin(), Fragment->Payload.end());
+                        co_return Error::None;
+                    }
                 }
-                if (Parsed.Type != Message::Kind::Udp || Consumed != N)
+                auto Packet = Reassembler_.Accept(*Fragment);
+                if (!Packet)
+                    co_return Packet.error();
+                if (!Packet->has_value())
                 {
-                    co_return Error::BadMessage;
+                    if (HasTerminal)
+                        co_return TerminalError;
+                    continue;
                 }
-                Source = Parsed.dst;
-                SessionId = Parsed.SessionId;
-                Payload.assign(reinterpret_cast<const std::uint8_t*>(Parsed.payload.data()),
-                    reinterpret_cast<const std::uint8_t*>(Parsed.payload.data()) + Parsed.payload.size());
+                auto Complete = std::move(**Packet);
+                if (!ParseEndpoint(Complete.Address, &Source))
+                    co_return Error::BadAddress;
+                SessionId = Complete.SessionId;
+                Payload.assign(Complete.Payload.begin(), Complete.Payload.end());
                 co_return Error::None;
             }
         }
 
     public:
-        /** @brief 透传读取（底层数据报原样）；executor 与原域一致。 */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 透传读取底层数据报。
+         * @param Buffer 接收缓冲，须保持有效至完成处理返回。
+         * @param Handler 接收字节数和失败结果的处理器。
+         */
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Prism::Protocols::StartPartialRead(
                 Prism::Protocols::PartialReadInput<Dgram>{Owner(), Buffer, Executor()}, std::move(Handler));
         }
 
-        /** @brief 透传写入（底层数据报原样）。 */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 透传写入底层数据报。
+         * @param Buffer 待写缓冲，须保持有效且不变至完成处理返回。
+         * @param Handler 接收字节数和失败结果的处理器。
+         */
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Prism::Protocols::StartPartialWrite(
                 Prism::Protocols::PartialWriteInput<Dgram>{Owner(), Buffer, Executor()}, std::move(Handler));
         }
 
-        /** @brief 真实写半关闭转交底层数据报载体；反向读取仍然可用。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 将写半关闭请求交给底层数据报载体。
+         * @param Handler 接收底层结果；载体缺失时接收 NotOpen。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler),
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                 return;
             }
             NextLayer_->WriteShutdown(std::move(Handler));
         }
 
-        /** @brief 封止并交付底层关闭；实际退出由 Activity()->Drain() 另行等待。 */
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        /**
+         * @brief 请求关闭底层载体。
+         * @return 底层缺失或关闭请求成功时返回空结果，否则返回底层错误。
+         * @note 实际排空须另行等待相关活动。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             if (!NextLayer_)
             {
@@ -329,8 +319,12 @@ namespace Prism::Hysteria2
             return NextLayer_->Close();
         }
 
-        /** @brief 可重复取消底层挂起操作；不宣称已经关闭。 */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        /**
+         * @brief 请求取消底层挂起操作。
+         * @return 底层缺失或取消请求成功时返回空结果，否则返回底层错误。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             if (!NextLayer_)
             {
@@ -342,25 +336,46 @@ namespace Prism::Hysteria2
         /** @brief 一次部分读写的借用参数；只在本类与前门之间传递。 */
         struct PartialArgs final
         {
+            /** @brief 为 true 时使用写缓冲，否则使用读缓冲。 */
             bool IsWrite{false};
+            /** @brief 借用的读取缓冲。 */
             std::span<std::byte> Read;
+            /** @brief 借用的写入缓冲。 */
             std::span<const std::byte> Write;
         };
 
-        /** @brief 数据面部分读实现，由正式前门复用。 */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 数据面部分读实现，由正式前门复用。
+         * @param[out] Buffer 接收缓冲，须保持有效至协程结束。
+         * @return 等待读取结束，返回底层字节数和失败结果。
+         * @note 调用方须持有本对象至协程结束。
+         */
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             return Partial(PartialArgs{false, Buffer, {}});
         }
 
-        /** @brief 数据面部分写实现，由正式前门复用；保留底层短写事实。 */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 数据面部分写实现，由正式前门复用；保留底层短写事实。
+         * @param Buffer 待写缓冲，须保持有效且不变至协程结束。
+         * @return 等待写入结束，返回底层字节数和失败结果。
+         * @note 调用方须持有本对象至协程结束。
+         */
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             return Partial(PartialArgs{true, {}, Buffer});
         }
 
-        /** @brief 数据面部分读写实现；原样保留底层字节数与 typed failure。 */
-        [[nodiscard]] auto Partial(PartialArgs Args) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 数据面部分读写实现；原样保留底层字节数与失败结果。
+         * @param Args 借用的读写参数；所用缓冲须保持有效至协程结束，写缓冲还须保持不变。
+         * @return 等待读写结束，返回底层字节数和失败结果。
+         * @note 调用方须持有本对象至协程结束。
+         */
+        [[nodiscard]] auto Partial(PartialArgs Args)
+            -> Net::awaitable<Prism::IoResult>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
@@ -375,46 +390,62 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 获取底层传输（装饰器链导航）
+         * @brief 借用底层传输。
+         * @return 底层指针；为空时返回空指针，Release 或销毁可能使其失效。
          */
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission* override
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 获取底层传输（const 版本）
+         * @brief 借用只读的底层传输。
+         * @return 底层指针；为空时返回空指针，Release 或销毁可能使其失效。
          */
-        [[nodiscard]] auto NextLayer() const noexcept -> const Prism::Transmission* override
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 释放底层传输所有权
+         * @brief 移出本对象持有的底层传输共享句柄。
+         * @return 原底层传输；其他共享持有者仍可保留它。
          */
-        [[nodiscard]] auto Release() -> SharedTransmission override
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override
         {
             return std::move(NextLayer_);
         }
 
         /**
-         * @brief 获取底层传输共享引用
-         * @return 底层传输共享指针
+         * @brief 获取底层传输的共享句柄。
+         * @return 底层句柄；没有底层传输时为空。
          */
-        [[nodiscard]] auto Stream() const noexcept -> SharedTransmission
+        [[nodiscard]] auto Stream() const noexcept
+            -> SharedIoCarrier
         {
             return NextLayer_;
         }
 
     private:
-        /** @brief 完成交付前的 owner 借用；存活由本次传输预约与调用者共同保证。 */
-        [[nodiscard]] auto Owner() -> std::shared_ptr<Dgram>
+        /**
+         * @brief 获取本数据报连接的共享指针，供异步操作保活。
+         * @return 当前连接的共享句柄。
+         */
+        [[nodiscard]] auto Owner()
+            -> std::shared_ptr<Dgram>
         {
-            return std::static_pointer_cast<Dgram>(Transmission::shared_from_this());
+            return std::static_pointer_cast<Dgram>(IoCarrier::shared_from_this());
         }
 
-        [[nodiscard]] auto DispatchToExecutor() -> Net::awaitable<void>
+        /**
+         * @brief 在底层存在时切换到其执行器。
+         * @return 等待调度完成；底层缺失时直接结束。
+         */
+        [[nodiscard]] auto DispatchToExecutor()
+            -> Net::awaitable<void>
         {
             if (NextLayer_)
             {
@@ -422,31 +453,20 @@ namespace Prism::Hysteria2
             }
         }
 
-        [[nodiscard]] static auto AddressText(const Address& AddressValue) -> std::string
-        {
-            std::array<char, 5> PortText{};
-            const auto PortEnd =
-                std::to_chars(PortText.data(), PortText.data() + PortText.size(), AddressValue.Port).ptr;
-            const auto PortSize = static_cast<std::size_t>(PortEnd - PortText.data());
-            std::string Result;
-            Result.reserve(AddressValue.Host.size() + 1U + PortSize +
-                (AddressValue.Type == AddressType::Ipv6 ? 2U : 0U));
-            if (AddressValue.Type == AddressType::Ipv6)
-            {
-                Result.push_back('[');
-                Result += AddressValue.Host;
-                Result.push_back(']');
-            }
-            else
-            {
-                Result += AddressValue.Host;
-            }
-            Result += ':';
-            Result.append(PortText.data(), PortSize);
-            return Result;
-        }
+        /**
+         * @brief 将地址和端口格式化为文本。
+         * @param AddressValue 待格式化的地址。
+         * @return IPv6 使用方括号，其他类型直接附加端口。
+         */
+        [[nodiscard]] static auto AddressText(const Address& AddressValue)
+            -> std::string;
 
-        [[nodiscard]] auto SendWire() -> Net::awaitable<Prism::Fault::Failure>
+        /**
+         * @brief 发送当前编码缓冲并检查完整写入。
+         * @return 等待写入结束；成功返回无失败值，否则返回底层、长度或短写错误。
+         */
+        [[nodiscard]] auto SendWire()
+            -> Net::awaitable<Prism::Fault::Failure>
         {
             const auto Part = co_await WriteWire(AsBytes(std::span<const std::uint8_t>(TxWire_)));
             if (Part.Failure.Failed())
@@ -458,103 +478,57 @@ namespace Prism::Hysteria2
             co_return Prism::Fault::Failure{};
         }
 
-        [[nodiscard]] auto ReadWire(const std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 从底层读取数据报。
+         * @param[out] Buffer 接收缓冲，须保持有效至等待结束。
+         * @return 等待读取结束，返回底层字节数和失败结果。
+         */
+        [[nodiscard]] auto ReadWire(const std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             co_return co_await NextLayer_->ReadSome(Buffer);
         }
 
+        /**
+         * @brief 向底层写入数据报。
+         * @param Buffer 待写缓冲，须保持有效且不变至等待结束。
+         * @return 等待写入结束，返回底层字节数和失败结果。
+         */
         [[nodiscard]] auto WriteWire(const std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
             co_return co_await NextLayer_->WriteSome(Buffer);
         }
 
-        [[nodiscard]] static auto ParseEndpoint(std::string_view Text, Address* Output) -> bool
-        {
-            std::string_view Host;
-            std::string_view PortText;
-            AddressType Type;
-            if (Text.starts_with('['))
-            {
-                const auto Close = Text.find(']');
-                if (Close == std::string_view::npos || Close + 1 >= Text.size() || Text[Close + 1] != ':')
-                {
-                    return false;
-                }
-                Host = Text.substr(1, Close - 1);
-                PortText = Text.substr(Close + 2);
-                Type = AddressType::Ipv6;
-            }
-            else
-            {
-                const auto Colon = Text.rfind(':');
-                if (Colon == std::string_view::npos || Colon == 0)
-                {
-                    return false;
-                }
-                Host = Text.substr(0, Colon);
-                PortText = Text.substr(Colon + 1);
-                if (Host.find(':') == std::string_view::npos &&
-                    Host.find_first_not_of("0123456789.") == std::string_view::npos)
-                {
-                    Type = AddressType::Ipv4;
-                }
-                else
-                {
-                    Type = AddressType::Domain;
-                }
-            }
-            if (Output)
-                Output->Type = Type;
-            if (Host.empty())
-            {
-                return false;
-            }
-            if (Type == AddressType::Ipv4)
-            {
-                std::array<std::uint8_t, 4> Bytes{};
-                if (!Prism::Protocol::Common::ParseIpv4Text(Host, Bytes))
-                {
-                    return false;
-                }
-            }
-            else if (Type == AddressType::Ipv6)
-            {
-                boost::system::error_code ErrorCode;
-                (void)Net::ip::make_address_v6(Host, ErrorCode);
-                if (ErrorCode)
-                {
-                    return false;
-                }
-            }
-            std::uint32_t Port = 0;
-            const auto [End, ErrorCode] =
-                std::from_chars(PortText.data(), PortText.data() + PortText.size(), Port);
-            if (ErrorCode != std::errc{} || End != PortText.data() + PortText.size() || Port > 65535)
-            {
-                return false;
-            }
-            if (Output)
-            {
-                Output->Host.assign(Host.data(), Host.size());
-                Output->Port = static_cast<std::uint16_t>(Port);
-            }
-            return true;
-        }
+        /**
+         * @brief 校验地址和端口文本并按需写入结果。
+         * @param Text 待解析的端点文本。
+         * @param[out] Output 非空时接收地址；失败时类型可能已改变。
+         * @return 解析成功返回 true，否则返回 false。
+         */
+        [[nodiscard]] static auto ParseEndpoint(std::string_view Text, Address* Output)
+            -> bool;
 
-        SharedTransmission NextLayer_; ///< 底层数据报传输（独占所有权）
+        /** @brief 共享持有的底层数据报传输。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 接收时保存并持续交付的底层终态。 */
         std::optional<Prism::Fault::Failure> PendingReceiveTerminal_{};
-        std::uint32_t PacketId_{0}; ///< UDP 包 ID（逐包自增）
-        bool StandardWire_{false};  ///< QUIC provider 使用 Hysteria2 UDPMessage wire。
-        Memory Mem_;                ///< 会话内存策略（Arena，热路径零释放分配）
+        /** @brief 发送时递增的数据报包标识。 */
+        std::uint32_t PacketId_{0};
+        /** @brief 管理发送缓冲资源的会话内存策略。 */
+        Memory Mem_;
+        /** @brief 使用会话内存资源复用的发送缓冲。 */
         typename Memory::template Buffer<std::uint8_t> TxWire_{
-            Mem_.Arena()}; ///< 发送缓冲（Arena 复用，热路径零分配）
+            Mem_.Arena()};
+        /** @brief 接收侧的标准格式分片重组状态。 */
         Detail::ReferenceUdpFragmentReassembler Reassembler_;
     };
 
     /// 包连接共享指针
     using SharedDgram = std::shared_ptr<Dgram<>>;
 
-    static_assert(Prism::TransmissionLike<Dgram<>>);
+    static_assert(Prism::IoCarrierLike<Dgram<>>);
 
 } // namespace Prism::Hysteria2
+
+#include <Prism/Protocols/Hysteria2/DgramAddr.hpp>

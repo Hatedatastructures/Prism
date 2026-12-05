@@ -1,8 +1,7 @@
 /**
  * @file CacheTest.cpp
- * @brief DNS 响应缓存层测试
- * @details 覆盖：Get 三态语义（未命中/负命中/正命中）、TTL 钳制、
- *          FIFO 淘汰顺序（含刷新）、serve-stale 策略、负缓存过期
+ * @brief 测试 DNS 缓存命中、过期和淘汰。
+ * @details 命中和覆盖会更新淘汰顺序。
  */
 
 #include <Prism/Net/Dns/Cache.hpp>
@@ -23,12 +22,26 @@ namespace
 
     constexpr std::uint16_t QtA = 1;
 
-    auto V4(const char *AddressText) -> Net::ip::address
+    /**
+     * @brief 将地址文本转换为 Asio 地址。
+     * @param AddressText 有效的地址文本。
+     * @return 解析出的地址；解析失败时异常向调用方传播。
+     */
+    auto V4(const char* AddressText)
+        -> Net::ip::address
     {
         return Net::ip::make_address(AddressText);
     }
 
-    auto MakePut(const std::string &Domain, const char *Ip, std::chrono::seconds Ttl) -> PutInput
+    /**
+     * @brief 构造单地址 A 记录缓存输入。
+     * @param Domain 缓存域名。
+     * @param Ip 待解析的 IP 地址文本。
+     * @param Ttl 缓存生存时间。
+     * @return 包含域名、地址和 TTL 的输入。
+     */
+    auto MakePut(const std::string& Domain, const char* Ip, std::chrono::seconds Ttl)
+        -> PutInput
     {
         PutInput Input;
         Input.Domain = Domain;
@@ -220,7 +233,7 @@ TEST(DnsCache, TestMaxEntriesZeroUnlimited)
 
 TEST(DnsCache, TestFifoEvictionOldestOrder)
 {
-    // 纯插入顺序 FIFO：超额时淘汰最旧（Inserted 最早）者
+    // 没有中间访问时，超额淘汰最早插入的条目。
     CacheOptions opts;
     opts.MaxEntries = 3;
     Cache c(opts);
@@ -240,14 +253,14 @@ TEST(DnsCache, TestFifoEvictionOldestOrder)
 
 TEST(DnsCache, TestOverwriteKeepsFifoPosition)
 {
-    // 覆盖已有键视为刷新为最新（FIFO 顺序更新），仅更新值
+    // 覆盖已有键会更新值，并将条目移到最新位置。
     CacheOptions opts;
     opts.MaxEntries = 2;
     Cache c(opts);
 
     c.Put(MakePut("keep.com", "1.0.0.1", std::chrono::seconds(60)));
     c.Put(MakePut("old.com", "1.0.0.2", std::chrono::seconds(60)));
-    // 覆盖 keep.com（位置不变），再插入新键触发淘汰
+    // 覆盖 keep.com 刷新位置，再插入新键触发淘汰。
     c.Put(MakePut("keep.com", "1.0.0.9", std::chrono::seconds(60)));
     c.Put(MakePut("new.com", "1.0.0.3", std::chrono::seconds(60)));
 

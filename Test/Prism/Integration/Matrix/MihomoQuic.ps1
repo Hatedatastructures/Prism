@@ -20,8 +20,8 @@ if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
 }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'MihomoTestSupport.ps1')
-. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\InvokeInterop.ps1') -LibraryOnly
+. (Join-Path $PSScriptRoot 'MihomoHelp.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\Interop.ps1') -LibraryOnly
 
 function Write-Utf8NoBom {
     param([string]$Path, [string]$Content)
@@ -63,8 +63,8 @@ function Resolve-QuicMihomoTemplatePath {
     $FullPath = [System.IO.Path]::GetFullPath($Path)
     $MatrixDirectory = [System.IO.Path]::GetFullPath($TemplateDirectory)
     $AllowedPaths = @(
-        [System.IO.Path]::GetFullPath((Join-Path $MatrixDirectory 'QuicHysteria2Mihomo.yaml')),
-        [System.IO.Path]::GetFullPath((Join-Path $MatrixDirectory 'QuicTuicMihomo.yaml'))
+        [System.IO.Path]::GetFullPath((Join-Path $MatrixDirectory 'QuicHy2.yaml')),
+        [System.IO.Path]::GetFullPath((Join-Path $MatrixDirectory 'QuicTuic.yaml'))
     )
     $Allowed = $false
     foreach ($AllowedPath in $AllowedPaths) {
@@ -308,7 +308,7 @@ $GeneratedUuid = ''
 $QuicSecretReference = ''
 if ($GeneratedPrismProfile) {
     $PrismTemplatePath = Assert-MihomoLocalFixedFilePath (
-        Join-Path $RepositoryRoot 'Include/Prism/Application/Configuration/PrismConfiguration.json')
+        Join-Path $RepositoryRoot 'Include/Prism/Application/Configuration/Prism.json')
     $PrismObject = Read-MihomoCasePrismConfiguration $PrismTemplatePath
     $GeneratedCredential = New-MihomoControllerSecret
     $QuicSecretReference = 'mihomo-quic-' + $Protocol
@@ -520,8 +520,8 @@ if (Test-MihomoYamlContainsKey $Yaml @(
     throw 'Isolated Mihomo config still contains an unused listener or controller setting'
 }
 $ChildEnvironment = New-MihomoIsolatedChildEnvironment
-# QUIC credentials come from the case-local generated or supplied Prism configuration.  They are never
-# copied into the child environment or printed by this script.
+# QUIC 凭据来自用例生成或提供的 Prism 配置；脚本不将其另行写入子进程环境。
+# 所有进程退出后，脚本才尝试用已收集的敏感值脱敏保留日志。
 
     try {
         Write-Utf8NoBom $PrismConfig ($PrismObject | ConvertTo-Json -Depth 100)

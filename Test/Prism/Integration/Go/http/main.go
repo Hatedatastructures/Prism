@@ -1,4 +1,4 @@
-// Package main 提供独立 HTTP/1.1 CONNECT reference client/server。
+// Package main 提供独立的 HTTP/1.1 CONNECT 参考客户端和服务端。
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// runServer 持续接收连接，成功处理一个 CONNECT 会话后退出。
 func runServer(listen string) error {
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -33,6 +34,7 @@ func runServer(listen string) error {
 	}
 }
 
+// serveConnection 处理 CONNECT 请求并回写隧道数据，结束时关闭连接。
 func serveConnection(connection net.Conn) error {
 	defer connection.Close()
 	request, err := http.ReadRequest(bufio.NewReader(connection))
@@ -49,6 +51,7 @@ func serveConnection(connection net.Conn) error {
 	return err
 }
 
+// runClient 发送可带认证的 CONNECT 请求，并核对隧道回显。
 func runClient(server, target, user, password string) error {
 	connection, err := net.DialTimeout("tcp", server, 5*time.Second)
 	if err != nil {
@@ -91,6 +94,7 @@ func runClient(server, target, user, password string) error {
 	return nil
 }
 
+// main 按模式运行 CONNECT 客户端或回显服务端。
 func main() {
 	mode := flag.String("mode", "client", "client | server")
 	listen := flag.String("listen", "127.0.0.1:19086", "server listen address")

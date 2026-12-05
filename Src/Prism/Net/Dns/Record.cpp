@@ -7,22 +7,31 @@ namespace Prism::Network::Dns::Detail
 {
     namespace
     {
-        [[nodiscard]] auto ReadU16(const std::span<const std::uint8_t> Data,
-                                   std::size_t &Offset) noexcept
+        /**
+         * @brief 从报文偏移读取一个大端 16 位整数。
+         * @param Data 调用期间借用的报文字节。
+         * @param Offset 借用的读取偏移；成功时推进两字节，失败时不变。
+         * @return 字节充足时返回整数，否则返回空值。
+         */
+        [[nodiscard]] auto ReadU16(const std::span<const std::uint8_t> Data, std::size_t& Offset) noexcept
             -> std::optional<std::uint16_t>
         {
             if (Offset > Data.size() || Data.size() - Offset < 2)
             {
                 return std::nullopt;
             }
-            const auto Value = static_cast<std::uint16_t>(
-                (Data[Offset] << 8) | Data[Offset + 1]);
+            const auto Value = static_cast<std::uint16_t>((Data[Offset] << 8) | Data[Offset + 1]);
             Offset += 2;
             return Value;
         }
 
-        [[nodiscard]] auto ReadU32(const std::span<const std::uint8_t> Data,
-                                   std::size_t &Offset) noexcept
+        /**
+         * @brief 从报文偏移读取一个大端 32 位整数。
+         * @param Data 调用期间借用的报文字节。
+         * @param Offset 借用的读取偏移；成功时推进四字节，失败时不变。
+         * @return 字节充足时返回整数，否则返回空值。
+         */
+        [[nodiscard]] auto ReadU32(const std::span<const std::uint8_t> Data, std::size_t& Offset) noexcept
             -> std::optional<std::uint32_t>
         {
             if (Offset > Data.size() || Data.size() - Offset < 4)
@@ -30,9 +39,9 @@ namespace Prism::Network::Dns::Detail
                 return std::nullopt;
             }
             const auto Value = (static_cast<std::uint32_t>(Data[Offset]) << 24) |
-                               (static_cast<std::uint32_t>(Data[Offset + 1]) << 16) |
-                               (static_cast<std::uint32_t>(Data[Offset + 2]) << 8) |
-                               static_cast<std::uint32_t>(Data[Offset + 3]);
+                (static_cast<std::uint32_t>(Data[Offset + 1]) << 16) |
+                (static_cast<std::uint32_t>(Data[Offset + 2]) << 8) |
+                static_cast<std::uint32_t>(Data[Offset + 3]);
             Offset += 4;
             return Value;
         }
@@ -56,7 +65,7 @@ namespace Prism::Network::Dns::Detail
         return Header;
     }
 
-    auto ReadQuestion(NameCursor &Cursor) noexcept
+    auto ReadQuestion(NameCursor& Cursor) noexcept
         -> std::expected<QuestionView, Fault::Failure>
     {
         auto Name = ReadName(Cursor);
@@ -73,7 +82,7 @@ namespace Prism::Network::Dns::Detail
         return QuestionView{std::move(*Name), *Type, *Class};
     }
 
-    auto ReadRecord(NameCursor &Cursor) noexcept
+    auto ReadRecord(NameCursor& Cursor) noexcept
         -> std::expected<RecordView, Fault::Failure>
     {
         const auto NameOffset = Cursor.Offset;
@@ -91,14 +100,18 @@ namespace Prism::Network::Dns::Detail
         {
             return std::unexpected(Fault::Failure{Fault::Code::ProtocolError, {}});
         }
-        RecordView Result{std::move(*Name), *Type, *Class, *Ttl, NameOffset, Cursor.Offset,
+        RecordView Result{std::move(*Name),
+                          *Type,
+                          *Class,
+                          *Ttl,
+                          NameOffset,
+                          Cursor.Offset,
                           Cursor.Data.subspan(Cursor.Offset, *Length)};
         Cursor.Offset += *Length;
         return Result;
     }
 
-    auto ReadCname(const RecordView &Record,
-                   const std::span<const std::uint8_t> Data) noexcept
+    auto ReadCname(const RecordView& Record, const std::span<const std::uint8_t> Data) noexcept
         -> std::expected<DecodedName, Fault::Failure>
     {
         NameCursor Cursor{Data, Record.RdataOffset};

@@ -1,9 +1,7 @@
 /**
  * @file Types.hpp
- * @brief VMess 协议基础类型（兼容 Xray/mihomo/sing-vmess AEAD）
- * @details 定义 VMess 常量、命令、安全类型与地址结构。
- *          VMess AEAD 认证头：AuthID(16) + Length(2) + Nonce(8) + Tag(16)，
- *          请求头经 AES-128-GCM 加密，数据采用 AEAD 分块。
+ * @brief VMess 协议基础类型。
+ * @details 包含请求、响应和密钥派生常量。
  * @note RequestHeader/ResponseHeader 中的历史字段名属于公共 codec 兼容面，保持现有名称和值。
  * @note 参考 mihomo transport/vmess/Conn.go 与 VMess wire format。
  */
@@ -20,144 +18,153 @@
 namespace Prism::Vmess
 {
 
-    /// 协议版本号
+    /** @brief VMess 协议版本号。 */
     inline constexpr std::uint8_t ProtocolVersion = 0x01;
 
-    /// 认证头最小长度（16 authID + 2 len + 8 Nonce + 16 tag）
+    /** @brief AEAD 头长度常量（字节）。 */
     inline constexpr std::size_t AeadMinHeaderLen = 100;
 
-    /// 时间容忍窗口（秒）
+    /** @brief 认证时间戳允许的偏差（秒）。 */
     inline constexpr std::int64_t TimeTolerance = 120;
 
-    /// 认证头时间戳长度（8 字节大端）
+    /** @brief 认证头时间戳长度（字节）。 */
     inline constexpr std::size_t TimestampLen = 8;
 
-    /// 认证头随机数长度
+    /** @brief 认证头随机数长度（字节）。 */
     inline constexpr std::size_t AuthRandomLen = 4;
 
-    /// 认证头总长度（含 CRC32）
+    /** @brief 认证头长度（字节，含 CRC32）。 */
     inline constexpr std::size_t AuthHeaderLen = 16;
 
-    /// 请求 Nonce 长度
+    /** @brief 请求随机数长度（字节）。 */
     inline constexpr std::size_t RequestNonceLen = 16;
 
-    /// 请求密钥长度
+    /** @brief 请求密钥长度（字节）。 */
     inline constexpr std::size_t RequestKeyLen = 16;
 
-    /// 最大分块长度
+    /** @brief 分块长度上限（字节）。 */
     inline constexpr std::size_t MaxChunkLen = 16384;
 
-    /// 命令类型
+    /** @brief 表示请求的数据传输方式。 */
     enum class Command : std::uint8_t
     {
-        /// TCP 数据
+        /** @brief TCP 流。 */
         Tcp = 0x01,
-        /// UDP 数据
+        /** @brief UDP 数据报。 */
         Udp = 0x02,
-        /// v2ray mux 会话
+        /** @brief 多路复用会话。 */
         Mux = 0x03,
     };
 
-    /// 命令字节：TCP（Beast 风格别名，对齐 Command::Tcp）
+    /** @brief TCP 命令的编码值。 */
     inline constexpr std::uint8_t CmdTcp = static_cast<std::uint8_t>(Command::Tcp);
-    /// 命令字节：UDP（Beast 风格别名，对齐 Command::Udp）
+    /** @brief UDP 命令的编码值。 */
     inline constexpr std::uint8_t CmdUdp = static_cast<std::uint8_t>(Command::Udp);
-    /// 命令字节：多路复用（Beast 风格别名，对齐 Command::Mux）
+    /** @brief 多路复用命令的编码值。 */
     inline constexpr std::uint8_t CmdMux = static_cast<std::uint8_t>(Command::Mux);
 
-    /// 选项位
+    /** @brief 表示请求头中的传输选项位。 */
     enum class Option : std::uint8_t
     {
-        /// 分块传输
+        /** @brief 启用分块传输。 */
         ChunkStream = 0x01,
-        /// 连接复用
+        /** @brief 请求连接复用。 */
         ConnectionReuse = 0x02,
-        /// 分块掩码
+        /** @brief 启用分块掩码。 */
         ChunkMasking = 0x04,
-        /// 全局填充
+        /** @brief 启用全局填充。 */
         GlobalPadding = 0x08,
-        /// 认证长度
+        /** @brief 启用认证长度。 */
         AuthenticatedLength = 0x10,
     };
 
-    /// 安全类型
+    /** @brief 表示请求的数据加密类型。 */
     enum class Security : std::uint8_t
     {
-        /// AES-128-CFB 旧式
+        /** @brief AES-128-CFB 类型。 */
         Legacy = 0x01,
-        /// 自动选择
+        /** @brief 自动选择类型。 */
         Auto = 0x02,
-        /// AES-128-GCM
+        /** @brief AES-128-GCM 类型。 */
         Aes128Gcm = 0x03,
-        /// ChaCha20-Poly1305
+        /** @brief ChaCha20-Poly1305 类型。 */
         Chacha20Poly1305 = 0x04,
-        /// 无加密
+        /** @brief 无加密类型。 */
         None = 0x05,
-        /// 零加密
+        /** @brief Zero 类型。 */
         Zero = 0x06,
     };
 
-    /// 地址类型
+    /** @brief 表示 VMess 地址的编码类型。 */
     enum class AddressType : std::uint8_t
     {
-        /// IPv4（4 字节）
+        /** @brief 四字节 IPv4 地址。 */
         Ipv4 = 0x01,
-        /// 域名（1 字节长度 + 数据）
+        /** @brief 带长度前缀的域名。 */
         Domain = 0x02,
-        /// IPv6（16 字节）
+        /** @brief 十六字节 IPv6 地址。 */
         Ipv6 = 0x03,
     };
 
-    /// KDF 派生路径常量
+    /** @brief KDF 内层标记。 */
     inline constexpr std::string_view KdfInnerMarker = "VMess AEAD KDF";
+    /** @brief 请求头密钥的 KDF 路径。 */
     inline constexpr std::string_view KdfHeaderKey = "VMess Header AEAD Key";
+    /** @brief 请求头随机数的 KDF 路径。 */
     inline constexpr std::string_view KdfHeaderIv = "VMess Header AEAD Nonce";
+    /** @brief 请求头长度密钥的 KDF 路径。 */
     inline constexpr std::string_view KdfHeaderLenKey = "VMess Header AEAD Key_Length";
+    /** @brief 请求头长度随机数的 KDF 路径。 */
     inline constexpr std::string_view KdfHeaderLenIv = "VMess Header AEAD Nonce_Length";
+    /** @brief 认证标识密钥的 KDF 路径。 */
     inline constexpr std::string_view KdfAuthId = "AES Auth ID Encryption";
+    /** @brief 响应头长度密钥的 KDF 路径。 */
     inline constexpr std::string_view KdfRespLenKey = "AEAD Resp Header Len Key";
+    /** @brief 响应头长度随机数的 KDF 路径。 */
     inline constexpr std::string_view KdfRespLenIv = "AEAD Resp Header Len IV";
+    /** @brief 响应头密钥的 KDF 路径。 */
     inline constexpr std::string_view KdfRespKey = "AEAD Resp Header Key";
+    /** @brief 响应头随机数的 KDF 路径。 */
     inline constexpr std::string_view KdfRespIv = "AEAD Resp Header IV";
-    /// UUID 盐（cmdKey = MD5(uuid || salt)）
+    /** @brief 由 UUID 派生命令密钥时使用的盐。 */
     inline constexpr std::string_view UuidSalt = "c48619fe-8f02-49e0-b9e9-edf763e17e21";
 
-    /// VMess 目标地址
+    /** @brief 表示 VMess 目标地址。 */
     struct Address
     {
-        /// 地址类型
+        /** @brief 地址的编码类型。 */
         AddressType Type{AddressType::Domain};
-        /// 主机（域名或 IP 字符串）
+        /** @brief IPv4 为点分文本，IPv6 可为文本或 16 个网络序字节，域名为原始字节。 */
         std::string Host;
-        /// 端口
+        /** @brief 主机端口。 */
         std::uint16_t Port{0};
     };
 
-    /// 请求头（加密前明文）
+    /** @brief 表示加密前的 VMess 请求头。 */
     struct RequestHeader
     {
-        /// 协议版本
+        /** @brief 协议版本。 */
         std::uint8_t Version{ProtocolVersion};
-        /// 命令
+        /** @brief 请求的传输命令字节。 */
         std::uint8_t Cmd{static_cast<std::uint8_t>(Command::Tcp)};
-        /// 选项
+        /** @brief 请求的传输选项位。 */
         std::uint8_t opt{0};
-        /// 安全类型
+        /** @brief 请求的数据加密类型。 */
         Security sec{Security::Aes128Gcm};
-        /// 保留字段
+        /** @brief 请求头中的保留字节。 */
         std::uint8_t reserved{0};
-        /// 目标地址
+        /** @brief 请求的目标地址。 */
         Address Target;
-        /// 全局填充
+        /** @brief 请求头结构保存的填充字节。 */
         std::vector<std::uint8_t> padding;
     };
 
-    /// 响应头
+    /** @brief 表示解密后的 VMess 响应头。 */
     struct ResponseHeader
     {
-        /// 版本（0x01 = 认证成功）
+        /** @brief 响应头首字节，用于与请求记录的校验值比较。 */
         std::uint8_t Version{0x01};
-        /// 附加数据（长度 = 余数）
+        /** @brief 解密后的完整四字节响应头。 */
         std::array<std::uint8_t, 4> v{};
     };
 

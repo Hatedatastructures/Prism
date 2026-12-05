@@ -9,15 +9,13 @@
 namespace Prism::Application::Assembly
 {
 
-    auto ResolveUdpTarget(
-        std::shared_ptr<Prism::Network::Dns::Resolver> DnsResolver,
-        Prism::Network::Target Request)
+    auto ResolveUdpTarget(std::shared_ptr<Prism::Network::Dns::Resolver> DnsResolver,
+                          Prism::Network::Target Request)
         -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>
     {
         if (Request.Host.Empty() || Request.Port == 0U)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         if (const auto Literal = Prism::Network::IpAddress(Request.Host))
         {
@@ -25,14 +23,12 @@ namespace Prism::Application::Assembly
         }
         if (!DnsResolver)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
         }
-        const auto *Domain = std::get_if<Prism::Network::DomainName>(&Request.Host.Get());
+        const auto* Domain = std::get_if<Prism::Network::DomainName>(&Request.Host.Get());
         if (Domain == nullptr)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         const auto Addresses = co_await DnsResolver->AsyncResolve(Domain->View());
         if (!Addresses)
@@ -41,8 +37,7 @@ namespace Prism::Application::Assembly
         }
         if (Addresses->Empty())
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed});
         }
         co_return Net::ip::udp::endpoint((*Addresses)[0], Request.Port);
     }

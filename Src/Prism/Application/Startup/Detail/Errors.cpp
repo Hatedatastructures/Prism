@@ -7,13 +7,14 @@
 namespace Prism::Application::Startup
 {
 
-    auto MakeStartupError(const StartupErrorCode Code, std::string Path,
-        std::string Message) -> StartupError
+    auto MakeStartupError(const StartupErrorCode Code, std::string Path, std::string Message)
+        -> StartupError
     {
         return StartupError{Code, std::move(Path), std::move(Message)};
     }
 
-    auto DescribeException(const std::exception_ptr &Failure) -> std::string
+    auto DescribeException(const std::exception_ptr& Failure)
+        -> std::string
     {
         if (!Failure)
         {
@@ -23,7 +24,7 @@ namespace Prism::Application::Startup
         {
             std::rethrow_exception(Failure);
         }
-        catch (const std::exception &Error)
+        catch (const std::exception& Error)
         {
             return Error.what();
         }

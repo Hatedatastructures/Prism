@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.23)
 
 include(GoogleTest)
-include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PrismTrafficBoundary.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/Traffic.cmake")
 
-set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Runner/PrismGtestMain.cpp)
+set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Runner/GtestMain.cpp)
 
 function(AddPrismTest source_file)
     if(ARGC GREATER 1)
@@ -31,7 +31,11 @@ function(AddPrismTest source_file)
         target_compile_options(${test_name} PRIVATE -g1 -Os)
     endif()
 
-    if(_PRISM_TEST_KIND STREQUAL "perf")
+    if(_PRISM_TEST_KIND STREQUAL "benchmark")
+        set(_test_labels LABELS benchmark)
+        set(_test_timeout 600)
+        set(_test_serial RUN_SERIAL TRUE)
+    elseif(_PRISM_TEST_KIND STREQUAL "perf")
         set(_test_labels LABELS perf)
         set(_test_timeout 1800)
         set(_test_serial RUN_SERIAL TRUE)
@@ -85,6 +89,11 @@ function(AddPrismTest source_file)
             DISCOVERY_MODE POST_BUILD)
     endif()
     set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${test_name})
+endfunction()
+
+function(AddPrismBenchmarkTest source_file)
+    set(_PRISM_TEST_KIND benchmark)
+    AddPrismTest(${ARGV})
 endfunction()
 
 function(AddPrismPerfTest source_file)
@@ -222,11 +231,14 @@ endfunction()
 
 function(AssertPrismTrafficBoundaries)
     PrismAssertTrafficBoundary(
-        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Statistics.hpp"
-        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/Statistics.cpp")
+        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/TrafficCnt.hpp"
+        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/TrafficCnt.cpp")
 endfunction()
 
 add_subdirectory(Prism)
+# 独立源码目录沿用脚本引用的 CMake 二进制目录。
+add_subdirectory(Performance Prism/Performance)
+add_subdirectory(Stress Prism/Stress)
 
 option(PRISM_ENABLE_EXPERIMENT_TESTS "Build independent Prism experiment tests" OFF)
 if(PRISM_ENABLE_EXPERIMENT_TESTS)
@@ -239,7 +251,7 @@ AssertPrismDnsResolverBoundaries()
 AssertPrismTrafficBoundaries()
 add_test(NAME PrismTrafficBoundarySelfTest
     COMMAND "${CMAKE_COMMAND}" -P
-        "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PrismTrafficBoundarySelfTest.cmake")
+        "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/TrafficT.cmake")
 
 if(PRISM_ENABLE_INTEROP)
     find_program(PRISM_POWERSHELL_EXECUTABLE NAMES pwsh powershell)
@@ -256,4 +268,18 @@ if(PRISM_ENABLE_INTEROP)
         LABELS interop
         TIMEOUT 900
         RUN_SERIAL TRUE)
+    if(TARGET GoTestXhttp AND EXISTS "${CMAKE_SOURCE_DIR}/.codex/scripts/CleanupPrismArtifacts.ps1")
+        add_test(NAME PrismXhttpHalfCloseInterop
+            COMMAND ${PRISM_POWERSHELL_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass
+                    -File ${CMAKE_CURRENT_LIST_DIR}/Prism/Integration/Go/Interop/XhttpHalf.ps1
+                    -Repository ${CMAKE_SOURCE_DIR}
+                    -PrismExe $<TARGET_FILE:Prism>
+                    -FixtureExe ${CMAKE_BINARY_DIR}/Test/Prism/Integration/Go/xhttp${CMAKE_EXECUTABLE_SUFFIX})
+        set_tests_properties(PrismXhttpHalfCloseInterop PROPERTIES
+            LABELS interop
+            TIMEOUT 130
+            RUN_SERIAL TRUE)
+    elseif(TARGET GoTestXhttp)
+        message(STATUS "PrismXhttpHalfCloseInterop requires the local Prism artifact cleaner")
+    endif()
 endif()

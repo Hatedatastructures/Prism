@@ -1,12 +1,6 @@
 /**
  * @file Expected.hpp
- * @brief Foundation 的值结果形状：以 Error 为失败值的 std::expected 别名、Status 与 Unexpected 工厂。
- * @details 在 Prism::Foundation 定义值错误 Error、Expected<Value>（即 std::expected<Value, Error>）、
- *          Status（Expected<void>，只区分成功与失败）以及把 Error 包成 std::unexpected<Error> 的
- *          Unexpected，然后在 Prism 命名空间导出同名的 Expected 模板别名和 BuiltinError。
- *          失败值是可复制的 Error 枚举而不是异常；构造、赋值与析构沿用 std::expected 的值语义，
- *          不持有堆资源、不绑定 executor，也不引入取消或协程行为。
- * @note 本头拥有 Error 类型与 Expected 结果形状，供各层契约以返回值表达失败。
+ * @brief 描述符操作的值错误及 std::expected 结果别名。
  */
 
 #pragma once
@@ -20,40 +14,60 @@ namespace Prism::Foundation
     /** @brief 描述符操作的纯值错误；不拥有资源或执行取消、关闭。 */
     enum class Error : std::uint8_t
     {
+        /** @brief 操作成功。 */
         None = 0,
+        /** @brief 输入参数无效。 */
         InvalidArgument,
+        /** @brief 描述符无效。 */
         InvalidDescriptor,
+        /** @brief 登记的标识重复。 */
         Duplicate,
+        /** @brief 缺少所需能力。 */
         MissingCapability,
+        /** @brief 已冻结，不能继续修改。 */
         Frozen,
+        /** @brief 已经完成冻结。 */
         AlreadyFrozen,
+        /** @brief 未找到目标。 */
         NotFound,
+        /** @brief 回调抛出异常。 */
         CallbackException,
     };
 
-    [[nodiscard]] constexpr auto IsSuccess(const Error Value) noexcept -> bool
+    /**
+     * @brief 检查描述符错误是否表示成功。
+     * @param Value 待检查的错误值。
+     * @return 值为 None 时返回 true，否则返回 false。
+     */
+    [[nodiscard]] constexpr auto IsSuccess(const Error Value) noexcept
+        -> bool
     {
         return Value == Error::None;
     }
 
+    /**
+     * @brief 以描述符错误为失败值的结果。
+     * @tparam Value 成功时持有的值类型。
+     */
     template <typename Value>
     using Expected = std::expected<Value, Error>;
 
+    /** @brief 不携带成功值的描述符操作结果。 */
     using Status = Expected<void>;
-
-    [[nodiscard]] inline auto Unexpected(const Error ValueError) -> std::unexpected<Error>
-    {
-        return std::unexpected<Error>(ValueError);
-    }
 
 } // namespace Prism::Foundation
 
 namespace Prism
 {
 
+    /**
+     * @brief 导出以 Foundation 描述符错误为失败值的结果。
+     * @tparam Value 成功时持有的值类型。
+     */
     template <typename Value>
     using Expected = Foundation::Expected<Value>;
 
+    /** @brief Foundation 描述符错误的公开别名。 */
     using BuiltinError = Foundation::Error;
 
 } // namespace Prism

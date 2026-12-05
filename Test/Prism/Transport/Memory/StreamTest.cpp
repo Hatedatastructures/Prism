@@ -1,10 +1,10 @@
 /**
  * @file StreamTest.cpp
- * @brief MemoryStream 生命周期、超时和传输接口行为测试。
- * @details 保留双端数据、关闭、取消、半关闭、超时及泛型传输契约场景。
+ * @brief MemStream 生命周期、超时和传输接口行为测试。
+ * @details 覆盖数据、关闭、取消和半关闭。
  */
 
-#include "../Core/Resources.hpp"
+#include <TestSupport/Fixtures/Transport.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -24,9 +24,9 @@
 #include <utility>
 
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -35,12 +35,13 @@ namespace
     using ReadCompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
 
     /** @brief 驱动单个协程至完成，真实协程异常仍由测试线程观察。 */
-    auto RunCoro(Net::io_context &Context, Net::awaitable<void> Operation) -> void
+    auto RunCoro(Net::io_context& Context, Net::awaitable<void> Operation)
+        -> void
     {
         std::exception_ptr Failure;
         Context.restart();
-        Net::co_spawn(Context, std::move(Operation), [&Failure](std::exception_ptr Error)
-                      { Failure = std::move(Error); });
+        Net::co_spawn(Context, std::move(Operation),
+                      [&Failure](std::exception_ptr Error) { Failure = std::move(Error); });
         Context.run();
         if (Failure)
         {
@@ -48,22 +49,33 @@ namespace
         }
     }
 
-    /** @brief 写入原始消息并从配对端完整观察同一字节序列。 */
-    auto RunMemoryPairEcho(Prism::MemoryStream &Source, Prism::MemoryStream &Destination)
+    /**
+     * @brief 写入消息并检查配对端读到的字节。
+     * @param[in,out] Source 写入端，须活到等待结束。
+     * @param[in,out] Destination 读取端，须活到等待结束。
+     * @return 等待写入、读取和断言结束。
+     */
+    auto RunMemoryPairEcho(Prism::MemStream& Source, Prism::MemStream& Destination)
         -> Net::awaitable<void>
     {
         const std::string Message = "hello memory pipe";
-        const auto WriteResult = co_await Source.WriteExact(std::as_bytes(std::span(
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(Message.data()), Message.size()))));
+        const auto WriteResult =
+            co_await Source.WriteExact(std::as_bytes(std::span(std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(Message.data()), Message.size()))));
         EXPECT_TRUE(WriteResult.Failure.Succeeded());
         std::array<std::uint8_t, 64> Buffer{};
         const auto ReadResult = co_await Destination.ReadSome(std::as_writable_bytes(std::span(Buffer)));
         EXPECT_EQ(ReadResult.Bytes, Message.size());
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), ReadResult.Bytes), Message);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), ReadResult.Bytes), Message);
     }
 
-    /** @brief 保留 MemoryStream 完整关闭后的对端 EOF 与写入错误断言。 */
-    auto RunMemoryPairCloseSemantics(Prism::MemoryStream &Source, Prism::MemoryStream &Destination)
+    /**
+     * @brief 检查关闭后对端读取零字节和写入失败。
+     * @param[in,out] Source 将被关闭并排空的端点，须活到等待结束。
+     * @param[in,out] Destination 配对端点，须活到等待结束。
+     * @return 等待读写、排空和断言结束。
+     */
+    auto RunMemoryPairCloseSemantics(Prism::MemStream& Source, Prism::MemStream& Destination)
         -> Net::awaitable<void>
     {
         const auto CloseResult = Source.Close();
@@ -77,23 +89,29 @@ namespace
         EXPECT_TRUE(DrainResult.has_value());
     }
 
-    /** @brief 保留 50 毫秒读取上限和至少 40 毫秒的真实耗时门槛。 */
-    auto RunReadTimeout(Prism::MemoryStream &Source, bool &TimedOut) -> Net::awaitable<void>
+    /**
+     * @brief 设置 50 毫秒读期限并检查零字节和耗时门槛。
+     * @param[in,out] Source 待读取的端点，须活到等待结束。
+     * @param[out] TimedOut 读操作和断言执行后置为 true，须活到等待结束。
+     * @return 等待读取和断言结束。
+     */
+    auto RunReadTimeout(Prism::MemStream& Source, bool& TimedOut)
+        -> Net::awaitable<void>
     {
         std::array<std::uint8_t, 16> Buffer{};
         Source.SetTimeout(std::chrono::milliseconds(50));
         const auto Started = std::chrono::steady_clock::now();
         const auto Result = co_await Source.ReadSome(std::as_writable_bytes(std::span(Buffer)));
-        const auto Elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now() - Started)
-                                 .count();
+        const auto Elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Started)
+                .count();
         EXPECT_EQ(Result.Bytes, 0U);
         EXPECT_GE(Elapsed, 40);
         TimedOut = true;
     }
 
     /** @brief 保留写方向半关闭及反向读取仍可用的双向断言。 */
-    auto RunShutdownSemantics(Prism::MemoryStream &Source, Prism::MemoryStream &Destination)
+    auto RunShutdownSemantics(Prism::MemStream& Source, Prism::MemStream& Destination)
         -> Net::awaitable<void>
     {
         const auto ShutdownResult = co_await Source.WriteShutdown();
@@ -111,7 +129,8 @@ namespace
     }
 
     /** @brief 等待被取消的 pending read，并保留零字节完成结果。 */
-    auto RunPendingCancelRead(Prism::MemoryStream &Source) -> Net::awaitable<void>
+    auto RunPendingCancelRead(Prism::MemStream& Source)
+        -> Net::awaitable<void>
     {
         std::array<std::uint8_t, 8> Buffer{};
         const auto Result = co_await Source.ReadSome(std::as_writable_bytes(std::span(Buffer)));
@@ -119,11 +138,13 @@ namespace
     }
 
     /** @brief 用同一 executor 启动、取消并等待挂起读取的 owner。 */
-    auto RunCancelSemantics(Prism::MemoryStream &Source) -> Net::awaitable<void>
+    auto RunCancelSemantics(Prism::MemStream& Source)
+        -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<ReadCompletionChannel>(Source.Executor(), 1);
         std::exception_ptr Failure;
-        Net::co_spawn(Source.Executor(), RunPendingCancelRead(Source), [&Failure, Done](std::exception_ptr Error)
+        Net::co_spawn(Source.Executor(), RunPendingCancelRead(Source),
+                      [&Failure, Done](std::exception_ptr Error)
                       {
                           Failure = std::move(Error);
                           (void)Done->try_send(boost::system::error_code{});
@@ -141,8 +162,9 @@ namespace
     }
 
     /** @brief 读取 pending 数据并在结束时记录原来的零字节检查。 */
-    auto RunMemoryPendingRead(const std::shared_ptr<Prism::MemoryStream> &Source,
-                              const std::shared_ptr<bool> &ReadDone) -> Net::awaitable<void>
+    auto RunMemoryPendingRead(const std::shared_ptr<Prism::MemStream>& Source,
+                              const std::shared_ptr<bool>& ReadDone)
+        -> Net::awaitable<void>
     {
         std::array<std::uint8_t, 8> Buffer{};
         const auto Result = co_await Source->ReadSome(std::as_writable_bytes(std::span(Buffer)));
@@ -151,9 +173,9 @@ namespace
     }
 
     /** @brief 通过原 executor 关闭 pending-read owner 并等待子协程与稳定窗口。 */
-    auto RunMemoryCloseWhilePending(const std::shared_ptr<Prism::MemoryStream> &Source,
-                                    const std::shared_ptr<bool> &ReadDone,
-                                    const std::shared_ptr<std::exception_ptr> &ChildException)
+    auto RunMemoryCloseWhilePending(const std::shared_ptr<Prism::MemStream>& Source,
+                                    const std::shared_ptr<bool>& ReadDone,
+                                    const std::shared_ptr<std::exception_ptr>& ChildException)
         -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<ReadCompletionChannel>(Source->Executor(), 1);
@@ -177,9 +199,9 @@ namespace
     }
 
     /** @brief 通过原 executor 取消 pending-read owner 并等待子协程与稳定窗口。 */
-    auto RunMemoryCancelWhilePending(const std::shared_ptr<Prism::MemoryStream> &Source,
-                                     const std::shared_ptr<bool> &ReadDone,
-                                     const std::shared_ptr<std::exception_ptr> &ChildException)
+    auto RunMemoryCancelWhilePending(const std::shared_ptr<Prism::MemStream>& Source,
+                                     const std::shared_ptr<bool>& ReadDone,
+                                     const std::shared_ptr<std::exception_ptr>& ChildException)
         -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<ReadCompletionChannel>(Source->Executor(), 1);
@@ -203,8 +225,9 @@ namespace
     }
 
     /** @brief 读取具有 20 毫秒 deadline 的挂起流并保留 Timeout 结果。 */
-    auto RunMemoryTimeoutRead(const std::shared_ptr<Prism::MemoryStream> &Source,
-                              const std::shared_ptr<bool> &ReadDone) -> Net::awaitable<void>
+    auto RunMemoryTimeoutRead(const std::shared_ptr<Prism::MemStream>& Source,
+                              const std::shared_ptr<bool>& ReadDone)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 8> Buffer{};
         const auto Result = co_await Source->ReadSome(Buffer);
@@ -214,9 +237,9 @@ namespace
     }
 
     /** @brief 设置原 20/50 毫秒期限并等待 timeout read 完整退栈。 */
-    auto RunMemoryTimeoutWhilePending(const std::shared_ptr<Prism::MemoryStream> &Source,
-                                      const std::shared_ptr<bool> &ReadDone,
-                                      const std::shared_ptr<std::exception_ptr> &ChildException)
+    auto RunMemoryTimeoutWhilePending(const std::shared_ptr<Prism::MemStream>& Source,
+                                      const std::shared_ptr<bool>& ReadDone,
+                                      const std::shared_ptr<std::exception_ptr>& ChildException)
         -> Net::awaitable<void>
     {
         Source->SetTimeout(std::chrono::milliseconds(20));
@@ -238,21 +261,23 @@ namespace
     }
 
     /** @brief 保留 50 毫秒异步读超时和至少 40 毫秒的 elapsed 门槛。 */
-    auto RunAsyncReadTimeout(Prism::MemoryStream &Source) -> Net::awaitable<void>
+    auto RunAsyncReadTimeout(Prism::MemStream& Source)
+        -> Net::awaitable<void>
     {
         Source.SetTimeout(std::chrono::milliseconds(50));
         std::array<std::uint8_t, 16> Buffer{};
         const auto Started = std::chrono::steady_clock::now();
         const auto Result = co_await Source.ReadSome(std::as_writable_bytes(std::span(Buffer)));
-        const auto Elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now() - Started)
-                                 .count();
+        const auto Elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Started)
+                .count();
         EXPECT_EQ(Result.Bytes, 0U);
         EXPECT_GE(Elapsed, 40);
     }
 
     /** @brief 原 timeout=0 读操作等待两个 executor post 后的四字节写入。 */
-    auto RunDelayedWrite(Prism::MemoryStream &Destination) -> Net::awaitable<void>
+    auto RunDelayedWrite(Prism::MemStream& Destination)
+        -> Net::awaitable<void>
     {
         co_await Net::post(Destination.Executor(), Net::use_awaitable);
         co_await Net::post(Destination.Executor(), Net::use_awaitable);
@@ -261,13 +286,14 @@ namespace
     }
 
     /** @brief timeout=0 时等待既有 delayed writer 并核对 read 与协程完成。 */
-    auto RunAsyncReadTimeoutDisabled(Prism::MemoryStream &Source, Prism::MemoryStream &Destination)
+    auto RunAsyncReadTimeoutDisabled(Prism::MemStream& Source, Prism::MemStream& Destination)
         -> Net::awaitable<void>
     {
         Source.SetTimeout(std::chrono::milliseconds(0));
         const auto Done = std::make_shared<ReadCompletionChannel>(Source.Executor(), 1);
         const auto Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(Source.Executor(), RunDelayedWrite(Destination), [Failure, Done](std::exception_ptr Error)
+        Net::co_spawn(Source.Executor(), RunDelayedWrite(Destination),
+                      [Failure, Done](std::exception_ptr Error)
                       {
                           *Failure = std::move(Error);
                           (void)Done->try_send(boost::system::error_code{});
@@ -279,9 +305,14 @@ namespace
         EXPECT_FALSE(*Failure);
     }
 
-    /** @brief 经基类引用半关闭写方向，并等待另一端观察原 EOF。 */
-    auto RunInterfaceShutdownEof(Prism::Transmission &Source,
-                                 Prism::MemoryStream &Destination) -> Net::awaitable<void>
+    /**
+     * @brief 经基类引用半关闭写方向，并检查对端读取零字节。
+     * @param[in,out] Source 将半关闭的端点，须活到等待结束。
+     * @param[in,out] Destination 配对的读取端，须活到等待结束。
+     * @return 等待半关闭、读取和断言结束。
+     */
+    auto RunInterfaceShutdownEof(Prism::IoCarrier& Source, Prism::MemStream& Destination)
+        -> Net::awaitable<void>
     {
         const auto ShutdownResult = co_await Source.WriteShutdown();
         EXPECT_TRUE(ShutdownResult.has_value());
@@ -290,9 +321,9 @@ namespace
         EXPECT_EQ(Result.Bytes, 0U);
     }
 
-    /** @brief 经基类引用设置原 timeout 并确认 MemoryStream 返回 Timeout。 */
-    auto RunInterfaceSetTimeout(Prism::Transmission &BaseCarrier,
-                                Prism::MemoryStream &Source) -> Net::awaitable<void>
+    /** @brief 经基类引用设置原 timeout 并确认 MemStream 返回 Timeout。 */
+    auto RunInterfaceSetTimeout(Prism::IoCarrier& BaseCarrier, Prism::MemStream& Source)
+        -> Net::awaitable<void>
     {
         BaseCarrier.SetTimeout(std::chrono::milliseconds(20));
         std::array<std::byte, 8> Buffer{};
@@ -362,7 +393,7 @@ TEST(Transport, MemoryStreamCloseWhileReadPending)
 {
     Net::io_context Io;
     auto Pair = Prism::Testing::MakeOwnedTransportPair(Io.get_executor());
-    auto Source = std::make_shared<Prism::MemoryStream>(std::move(*Pair.FirstOwner));
+    auto Source = std::make_shared<Prism::MemStream>(std::move(*Pair.FirstOwner));
     auto ReadDone = std::make_shared<bool>(false);
     auto ChildException = std::make_shared<std::exception_ptr>();
     RunCoro(Io, RunMemoryCloseWhilePending(Source, ReadDone, ChildException));
@@ -378,7 +409,7 @@ TEST(Transport, MemoryStreamCancelWhileReadPending)
 {
     Net::io_context Io;
     auto Pair = Prism::Testing::MakeOwnedTransportPair(Io.get_executor());
-    auto Source = std::make_shared<Prism::MemoryStream>(std::move(*Pair.FirstOwner));
+    auto Source = std::make_shared<Prism::MemStream>(std::move(*Pair.FirstOwner));
     auto ReadDone = std::make_shared<bool>(false);
     auto ChildException = std::make_shared<std::exception_ptr>();
     RunCoro(Io, RunMemoryCancelWhilePending(Source, ReadDone, ChildException));
@@ -394,7 +425,7 @@ TEST(Transport, MemoryStreamTimeoutWhileReadPending)
 {
     Net::io_context Io;
     auto Pair = Prism::Testing::MakeOwnedTransportPair(Io.get_executor());
-    auto Source = std::make_shared<Prism::MemoryStream>(std::move(*Pair.FirstOwner));
+    auto Source = std::make_shared<Prism::MemStream>(std::move(*Pair.FirstOwner));
     auto ReadDone = std::make_shared<bool>(false);
     auto ChildException = std::make_shared<std::exception_ptr>();
     RunCoro(Io, RunMemoryTimeoutWhilePending(Source, ReadDone, ChildException));
@@ -428,8 +459,8 @@ TEST(Transport, AsyncReadTimeoutDisabled)
     Prism::Testing::ExpectFixtureCloseReceipt(SecondClose);
 }
 
-static_assert(Prism::TransmissionLike<Prism::MemoryStream>);
-static_assert(Prism::TransmissionLike<Prism::Transport::Reliable>);
+static_assert(Prism::IoCarrierLike<Prism::MemStream>);
+static_assert(Prism::IoCarrierLike<Prism::Transport::Reliable>);
 
 TEST(Transport, InterfaceIsOpen)
 {
@@ -450,7 +481,7 @@ TEST(Transport, InterfaceShutdownEof)
 {
     Net::io_context Io;
     auto Pair = Prism::Testing::MakeOwnedTransportPair(Io.get_executor());
-    Prism::Transmission& Source = *Pair.FirstOwner;
+    Prism::IoCarrier& Source = *Pair.FirstOwner;
     RunCoro(Io, RunInterfaceShutdownEof(Source, *Pair.SecondOwner));
     const auto FirstClose = Prism::Testing::DriveClose(Io, Pair.FirstOwner);
     const auto SecondClose = Prism::Testing::DriveClose(Io, Pair.SecondOwner);
@@ -462,7 +493,7 @@ TEST(Transport, InterfaceSetTimeoutPolymorphic)
 {
     Net::io_context Io;
     auto Pair = Prism::Testing::MakeOwnedTransportPair(Io.get_executor());
-    Prism::Transmission* BaseCarrier = Pair.FirstOwner.get();
+    Prism::IoCarrier* BaseCarrier = Pair.FirstOwner.get();
     RunCoro(Io, RunInterfaceSetTimeout(*BaseCarrier, *Pair.FirstOwner));
     const auto FirstClose = Prism::Testing::DriveClose(Io, Pair.FirstOwner);
     const auto SecondClose = Prism::Testing::DriveClose(Io, Pair.SecondOwner);

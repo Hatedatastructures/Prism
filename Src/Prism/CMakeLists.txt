@@ -1,6 +1,6 @@
-include(CMake/PrismTargets.cmake)
-include(CMake/PrismBoundary.cmake)
-include(CMake/PrismSqlite.cmake)
+include(CMake/Targets.cmake)
+include(CMake/Boundary.cmake)
+include(CMake/Sqlite.cmake)
 
 add_subdirectory(Foundation)
 add_subdirectory(Account)
@@ -31,8 +31,8 @@ foreach(_PrismConfiguration IN ITEMS Debug Release RelWithDebInfo MinSizeRel)
 endforeach()
 add_custom_command(TARGET Prism POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PrismConfiguration.json"
-        "$<TARGET_FILE_DIR:Prism>/PrismConfiguration.json"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Prism.json"
+        "$<TARGET_FILE_DIR:Prism>/Prism.json"
     VERBATIM)
 
 include(CMake/PrismLinks.cmake)

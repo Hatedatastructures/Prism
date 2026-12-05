@@ -1,3 +1,4 @@
+// Package main 提供独立的 WebSocket 客户端和服务端互操作工具。
 package main
 
 import (
@@ -17,19 +18,25 @@ import (
 
 const payload = "prism-websocket-external-interop-payload"
 
+// bufferedReadWriter 保留握手阶段已经缓冲的输入，并向连接写入。
 type bufferedReadWriter struct {
+	// reader 读取握手阶段缓冲的数据和后续输入。
 	reader *bufio.Reader
+	// writer 写入底层连接。
 	writer io.Writer
 }
 
+// Read 从缓冲读取器读取数据。
 func (rw *bufferedReadWriter) Read(p []byte) (int, error) {
 	return rw.reader.Read(p)
 }
 
+// Write 向底层写入器写入数据。
 func (rw *bufferedReadWriter) Write(p []byte) (int, error) {
 	return rw.writer.Write(p)
 }
 
+// runServer 接受一个连接，验证二进制载荷后回写。
 func runServer(addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -62,6 +69,7 @@ func runServer(addr string) error {
 	return nil
 }
 
+// runClient 发送二进制测试载荷并验证回显。
 func runClient(addr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -88,6 +96,7 @@ func runClient(addr string) error {
 	return nil
 }
 
+// main 按指定模式运行 WebSocket 客户端或服务端。
 func main() {
 	mode := flag.String("mode", "client", "client or server")
 	addr := flag.String("addr", "127.0.0.1:19093", "TCP address")

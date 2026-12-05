@@ -1,10 +1,7 @@
 /**
  * @file Types.hpp
- * @brief Shadowsocks 2022 协议基础类型（SIP022 规范）
- * @details 定义 SS2022 常量、方法类型与地址结构。
- *          握手首包：[Salt 16B][固定头密文 27B][变长头密文（含地址）]。
- *          固定头明文：[Type 1B][Timestamp 8B BE][VarHeaderLen 2B BE] = 11B。
- *          数据采用 AEAD 分块（长度块 + 载荷块）。
+ * @brief Shadowsocks 2022 协议基础类型。
+ * @details 包含地址和 wire 常量。
  * @note 参考 SIP022 规范。
  */
 
@@ -12,96 +9,71 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <array>
 #include <string>
 #include <string_view>
 
 namespace Prism::Shadowsocks2022
 {
 
-    /// 加密方法
-    enum class CipherMethod : std::uint8_t
-    {
-        /// 2022-blake3-aes-128-gcm（16 字节密钥）
-        Aes128Gcm,
-        /// 2022-blake3-aes-256-gcm（32 字节密钥）
-        Aes256Gcm,
-        /// 2022-blake3-chacha20-poly1305（32 字节密钥）
-        Chacha20Poly1305,
-    };
-
-    /// 请求头类型字节（客户端）
+    /** @brief 客户端请求头类型字节。 */
     inline constexpr std::uint8_t HeaderTypeClient = 0x00;
 
-    /// 响应头类型字节（服务端）
+    /** @brief 服务端响应头类型字节。 */
     inline constexpr std::uint8_t HeaderTypeServer = 0x01;
 
-    /// AEAD tag 长度
+    /** @brief SIP022 允许的最大时间戳绝对偏差，单位为秒。 */
+    inline constexpr std::uint64_t MaxTimestampSkewSeconds{30U};
+
+    /** @brief AEAD 认证标签长度（字节）。 */
     inline constexpr std::size_t AeadTagLen = 16;
 
-    /// 固定头明文长度：Type(1) + ts(8) + varLen(2) = 11
+    /** @brief 请求固定头明文长度（字节）。 */
     inline constexpr std::size_t FixedHdrPlain = 11;
 
-    /// 固定头密文长度：11 + 16 = 27
+    /** @brief 请求固定头密文及标签长度（字节）。 */
     inline constexpr std::size_t FixedHdrSize = FixedHdrPlain + AeadTagLen;
 
-    /// 响应固定头明文长度：Type(1) + ts(8) + requestSalt(16) + payloadLen(2) = 27
+    /** @brief 响应固定头明文长度常量（字节）。 */
     inline constexpr std::size_t RespFixedHdrPlain = 1 + 8 + 16 + 2;
 
-    /// 响应固定头密文长度：27 + 16 = 43
+    /** @brief 响应固定头密文及标签长度常量（字节）。 */
     inline constexpr std::size_t RespFixedHdrSize = RespFixedHdrPlain + AeadTagLen;
 
-    /// UDP SeparateHeader 中 Session ID 的字节数
+    /** @brief UDP 分离头中会话标识的长度（字节）。 */
     inline constexpr std::size_t SessionIdLen = 8;
 
-    /// UDP SeparateHeader 中 Packet ID 的字节数
+    /** @brief UDP 分离头中包标识的长度（字节）。 */
     inline constexpr std::size_t PacketIdLen = 8;
 
-    /// 数据块最大载荷（SIP022：uint16 最大值）
+    /** @brief 数据块载荷长度上限（字节）。 */
     inline constexpr std::uint16_t MaxChunkSize = 0xFFFF;
 
-    /// 长度块大小：2 + 16 = 18
+    /** @brief 长度块密文及标签长度（字节）。 */
     inline constexpr std::size_t LenBlockSize = 2 + AeadTagLen;
 
-    /// BLAKE3 KDF 上下文字符串
+    /** @brief BLAKE3 密钥派生使用的上下文字符串。 */
     inline constexpr std::string_view KdfContext = "shadowsocks 2022 session subkey";
 
-    /// SOCKS5 风格地址类型
+    /** @brief 表示 Shadowsocks 2022 地址的编码类型。 */
     enum class AddressType : std::uint8_t
     {
-        /// IPv4（0x01）
+        /** @brief IPv4 地址。 */
         Ipv4 = 0x01,
-        /// 域名（0x03）
+        /** @brief 域名。 */
         Domain = 0x03,
-        /// IPv6（0x04）
+        /** @brief IPv6 地址。 */
         Ipv6 = 0x04,
     };
 
-    /// 目标地址
+    /** @brief 表示代理目标地址。 */
     struct Address
     {
-        /// 地址类型
+        /** @brief 地址的编码类型。 */
         AddressType Type{AddressType::Domain};
-        /// 主机
+        /** @brief IPv4 为点分文本，IPv6 可为文本或 16 个网络序字节，域名为原始字节。 */
         std::string Host;
-        /// 端口
+        /** @brief 主机端口。 */
         std::uint16_t Port{0};
-    };
-
-    /// UDP 会话角色（决定报文类型和会话字段方向）
-    enum class UdpRole : std::uint8_t
-    {
-        Client,
-        Server,
-    };
-
-    /// UDP 会话标识与序号状态
-    struct UdpSessionState
-    {
-        std::array<std::uint8_t, SessionIdLen> LocalSessionId{};
-        std::array<std::uint8_t, SessionIdLen> PeerSessionId{};
-        std::uint64_t NextPacketId{0};
-        bool HasPeer{false};
     };
 
 } // namespace Prism::Shadowsocks2022

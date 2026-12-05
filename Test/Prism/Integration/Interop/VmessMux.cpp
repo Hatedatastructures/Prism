@@ -1,11 +1,10 @@
 /**
  * @file VmessMux.cpp
- * @brief Prism VMess application-mux client 与独立 server 的真实互操作端点。
- * @details VMess 认证和 mux request 由本文件负责；SMUX/YAMUX/H2Mux wire、partial
- *          I/O 和 close/drain owner 由 MuxInterop.hpp 与 Trojan mux client 共享。
+ * @brief Prism VMess 多路复用客户端的互操作端点。
+ * @details 复用通用多流收发辅助函数。
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -34,18 +33,30 @@ namespace
     namespace Mux = Prism::Testing::Integration::Mux;
     using HostPort = Mux::HostPort;
 
+    /** @brief 保存 VMess 多路复用客户端的互操作选项。 */
     struct Options final
     {
+        /** @brief 服务端地址文本。 */
         std::string Address{"127.0.0.1:19083"};
+        /** @brief 多路复用子流的目标地址文本。 */
         std::string Target{"example.com:443"};
+        /** @brief 待使用的多路复用模式名。 */
         std::string Mux{"Smux"};
+        /** @brief 测试认证使用的 UUID 字节。 */
         std::array<std::uint8_t, 16> Uuid{
             0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3,
             0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00};
+        /** @brief 参数不成对、存在未知选项或 UUID 无效时为 true。 */
         bool Invalid{false};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    /**
+     * @brief 解析十进制端口号。
+     * @param Value 待解析文本。
+     * @return 有效的 0 至 65535 端口值；格式或范围无效时返回空。
+     */
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty()) return std::nullopt;
         std::uint32_t Port = 0;
@@ -56,7 +67,13 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    /**
+     * @brief 将地址文本拆分为主机与端口。
+     * @param Value 待拆分的地址文本。
+     * @return 包含主机副本和端口的结果；拆分或端口解析失败时返回空。
+     */
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -74,18 +91,39 @@ namespace
         return HostPort{std::string(Value.substr(0, Separator)), *Port};
     }
 
-    [[nodiscard]] auto MakeTarget(std::string_view Value) -> std::optional<Prism::Vmess::Address>
+    /**
+     * @brief 将目标文本转换为 VMess 地址。
+     * @param Value 待转换的主机和端口文本。
+     * @return 转换后的地址；主机和端口拆分失败时返回空。
+     */
+    [[nodiscard]] auto MakeTarget(std::string_view Value)
+        -> std::optional<Prism::Vmess::Address>
     {
         const auto HostPortValue = SplitHostPort(Value);
         if (!HostPortValue) return std::nullopt;
         boost::system::error_code Error;
         const auto Address = Net::ip::make_address(HostPortValue->Host, Error);
-        const auto Type = Error ? Prism::Vmess::AddressType::Domain
-                                : Address.is_v4() ? Prism::Vmess::AddressType::Ipv4
-                                                  : Prism::Vmess::AddressType::Ipv6;
+        Prism::Vmess::AddressType Type;
+        if (Error)
+        {
+            Type = Prism::Vmess::AddressType::Domain;
+        }
+        else if (Address.is_v4())
+        {
+            Type = Prism::Vmess::AddressType::Ipv4;
+        }
+        else
+        {
+            Type = Prism::Vmess::AddressType::Ipv6;
+        }
         return Prism::Vmess::Address{Type, HostPortValue->Host, HostPortValue->Port};
     }
 
+    /**
+     * @brief 解析 VMess UUID 文本。
+     * @param Value 待解析文本。
+     * @return 解析成功时返回 UUID 字节，否则返回空。
+     */
     [[nodiscard]] auto ParseUuidText(std::string_view Value)
         -> std::optional<std::array<std::uint8_t, 16>>
     {
@@ -94,7 +132,14 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> Options
+    /**
+     * @brief 从参数对读取 VMess 多路复用客户端选项。
+     * @param Argc 参数总数。
+     * @param Argv 进程参数数组，仅在解析期间借用。
+     * @return 解析后的选项；参数不成对、存在未知选项或 UUID 无效时设置 Invalid。
+     */
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> Options
     {
         Options Result;
         if ((Argc - 1) % 2 != 0) { Result.Invalid = true; return Result; }
@@ -115,7 +160,13 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto RunApplicationMux(Options OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 建立 VMess 连接并运行所选多路复用场景。
+     * @param OptionsValue 服务端、目标、认证和复用模式选项。
+     * @return 等待场景结束；成功返回 0，运行失败返回 1，参数格式错误返回 2。
+     */
+    [[nodiscard]] auto RunApplicationMux(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         const auto TargetHost = SplitHostPort(OptionsValue.Target);
@@ -126,7 +177,7 @@ namespace
             std::fprintf(stderr, "FAIL: VMess application-mux requires -addr -target -uuid and -mux\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         const Prism::Network::Target DialTarget{
             Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}),
             Server->Port};
@@ -201,7 +252,14 @@ namespace
     }
 }
 
-auto main(int Argc, char **Argv) -> int
+/**
+ * @brief 启动 VMess 多路复用互操作场景。
+ * @param Argc 参数总数。
+ * @param Argv 进程参数数组。
+ * @return 成功返回 0，场景失败返回 1，参数格式错误返回 2。
+ */
+auto main(int Argc, char **Argv)
+    -> int
 {
     const auto OptionsValue = ParseOptions(Argc, Argv);
     if (OptionsValue.Invalid)

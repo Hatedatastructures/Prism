@@ -1,8 +1,6 @@
 /**
  * @file Deep.cpp
- * @brief gun（gRPC 帧）Codec 字节级深测（纯函数）
- * @details 覆盖：varint 编解码往返/边界、帧编码往返、
- *          帧头解析（定长头校验/长度一致性/截断）。
+ * @brief gun 帧编解码、握手及工厂输入生命周期测试。
  */
 
 #include <boost/asio/co_spawn.hpp>
@@ -21,24 +19,25 @@
 #include <system_error>
 #include <vector>
 
-#include <Prism/Foundation/Utility/Crypto/Blake3.hpp>
+#include <TestSupport/Fixtures/Hash.hpp>
 #include <Prism/Protocols/Gun/Codec.hpp>
 #include <Prism/Protocols/Gun/Gun.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 
 namespace
 {
     namespace Net = boost::asio;
     namespace Gun = Prism::Gun;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
+    using Prism::MemStream;
 
     template <typename Awaitable>
     auto RunCoro(
         Net::io_context &IoContext,
-        Awaitable Operation) -> void
+        Awaitable Operation)
+        -> void
     {
         std::exception_ptr Failure;
         auto Completion = [&](std::exception_ptr ErrorValue) -> void
@@ -54,6 +53,7 @@ namespace
         }
     }
 
+    /** @brief 记录 Gun 工厂握手和收发场景的结果。 */
     struct GunFactoryExchangeState final
     {
         Prism::Fault::Failure ClientFailure;
@@ -70,8 +70,9 @@ namespace
     constexpr std::string_view GunFactoryPayload{"gun-owned-input-payload"};
 
     auto RunGunClientFactoryExchange(
-        Prism::SharedTransmission Transport,
-        std::shared_ptr<GunFactoryExchangeState> State) -> Net::awaitable<void>
+        Prism::SharedIoCarrier Transport,
+        std::shared_ptr<GunFactoryExchangeState> State)
+        -> Net::awaitable<void>
     {
         auto Operation = Gun::Connect(Gun::ConnectRequest{
             std::move(Transport), "dynamic.example",
@@ -103,7 +104,7 @@ namespace
                 std::equal(Data.begin(), Data.end(), Echo.begin()))
             {
                 State->ClientEcho = true;
-                State->ClientHash = Prism::Crypto::Hash(
+                State->ClientHash = Prism::Testing::Blake3Hash(
                     std::span<const std::uint8_t>(
                         reinterpret_cast<const std::uint8_t *>(Echo.data()), Read));
             }
@@ -113,8 +114,9 @@ namespace
     }
 
     auto RunGunServerFactoryExchange(
-        Prism::SharedTransmission Transport,
-        std::shared_ptr<GunFactoryExchangeState> State) -> Net::awaitable<void>
+        Prism::SharedIoCarrier Transport,
+        std::shared_ptr<GunFactoryExchangeState> State)
+        -> Net::awaitable<void>
     {
         auto Operation = Gun::Accept(
             std::move(Transport),
@@ -146,7 +148,7 @@ namespace
                 State->ServerEcho = std::equal(
                     Data.begin(), Data.end(),
                     reinterpret_cast<const std::byte *>(GunFactoryPayload.data()));
-                State->ServerHash = Prism::Crypto::Hash(
+                State->ServerHash = Prism::Testing::Blake3Hash(
                     std::span<const std::uint8_t>(
                         reinterpret_cast<const std::uint8_t *>(Buffer.data()), Read));
             }
@@ -155,10 +157,11 @@ namespace
         State->ServerCompleted = true;
     }
 
+    /** @brief 保存合并负载握手测试的流和结果位置。 */
     struct GunCoalescedPayloadRequest final
     {
-        std::shared_ptr<MemoryStream> Client;
-        std::shared_ptr<MemoryStream> Server;
+        std::shared_ptr<MemStream> Client;
+        std::shared_ptr<MemStream> Server;
         std::string Payload;
         bool *IsValid;
     };
@@ -173,7 +176,7 @@ namespace
         auto Connection = std::make_shared<Gun::Conn<>>(std::move(Request.Server));
         const std::string Wire = "CONNECT example.com HTTP/2\r\n\r\n" + Request.Payload;
         std::error_code WriteError;
-        const auto WireBytes = AsU8Span(Wire);
+        const auto WireBytes = AsU8(Wire);
         const auto Write = co_await Request.Client->WriteSome(AsBytes(WireBytes));
         WriteError = Prism::Fault::ToNative(Write.Failure);
         EXPECT_FALSE(WriteError);
@@ -193,10 +196,11 @@ namespace
         (void)Connection->Close();
     }
 
+    /** @brief 保存配置握手测试的流和结果位置。 */
     struct GunConfiguredHandshakeRequest final
     {
-        std::shared_ptr<MemoryStream> Client;
-        std::shared_ptr<MemoryStream> Server;
+        std::shared_ptr<MemStream> Client;
+        std::shared_ptr<MemStream> Server;
         bool *IsValid;
     };
 
@@ -214,7 +218,7 @@ namespace
             ":path: /GunService/Tun\r\n"
             ":service: GunService\r\n\r\n";
         std::error_code WriteError;
-        const auto WireBytes = AsU8Span(Wire);
+        const auto WireBytes = AsU8(Wire);
         const auto Write = co_await Request.Client->WriteSome(AsBytes(WireBytes));
         WriteError = Prism::Fault::ToNative(Write.Failure);
         EXPECT_FALSE(WriteError);
@@ -288,8 +292,8 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(IoContext.get_executor());
-        auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-        auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+        auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+        auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
         const std::string Payload = "gun coalesced payload";
         bool IsValid = false;
 
@@ -303,8 +307,8 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(IoContext.get_executor());
-        auto Client = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-        auto Server = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+        auto Client = std::make_shared<MemStream>(std::move(ClientEndpoint));
+        auto Server = std::make_shared<MemStream>(std::move(ServerEndpoint));
         bool IsValid = false;
 
         RunCoro(IoContext, RunGunConfiguredHandshake(GunConfiguredHandshakeRequest{
@@ -317,10 +321,10 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientEndpoint, ServerEndpoint] = MakeMemoryPair(IoContext.get_executor());
-        auto ClientTransport = std::make_shared<MemoryStream>(std::move(ClientEndpoint));
-        auto ServerTransport = std::make_shared<MemoryStream>(std::move(ServerEndpoint));
+        auto ClientTransport = std::make_shared<MemStream>(std::move(ClientEndpoint));
+        auto ServerTransport = std::make_shared<MemStream>(std::move(ServerEndpoint));
 
-        const auto ExpectedHash = Prism::Crypto::Hash(AsU8Span(GunFactoryPayload));
+        const auto ExpectedHash = Prism::Testing::Blake3Hash(AsU8(GunFactoryPayload));
         auto State = std::make_shared<GunFactoryExchangeState>();
         auto ClientOwner = ClientTransport;
         auto ServerOwner = ServerTransport;

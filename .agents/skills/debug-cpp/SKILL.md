@@ -15,24 +15,21 @@ description: 排查 Prism C++ 崩溃、协程挂死、协议交互错误、连�
 
 ## Prism 入口
 
-- 当前会话链路由 `SessionLogState` 的阶段位图记录，顺序是 Accept、CarrierProbe、CarrierCommit、Recognition、Authentication、Dial、Relay、Close。日志格式与阶段词表见 `parse-proxylog`。
+- 排查会话关闭时先看 `SessionClosed` 的 `Status` 和 `ElapsedMs`。用会话标识关联带时间戳的识别、认证和转发日志，定位故障阶段。字段格式见[日志诊断](../parse-proxylog/SKILL.md#日志模型)。
 - 结构化诊断字段词表在 `Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp`；错误码描述见 `Include/Prism/Foundation/Fault/Code.hpp` 的 `Fault::Describe`。
 - 协程问题优先检查 executor、co_spawn completion handler、取消和 `co_await` 后引用。
 
-<!-- prism-anchor:session-phase-vocabulary
-type=literal-list
-source=Src/Prism/Runtime/Session/Trace/State.cpp
-extract=function-strings
-function=PhaseSequence
+<!-- prism-anchor:runtime-diagnostic-sources
+type=path-set
 -->
-CarrierProbe, CarrierCommit, Recognition, Accept, Authentication, Dial, Relay, None, >Close
+Src/Prism/Runtime/Session/Trace/LogState.cpp, Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp, Include/Prism/Foundation/Fault/Code.hpp
 <!-- /prism-anchor -->
 
 ## 禁止做法
 
 - 不用无限重试、忙等待或扩大 timeout 掩盖问题。
 - 不用同步 I/O、互斥锁或 `run_for()` 作为诊断性修复。
-- 不打印密码、UUID、PSK、私钥、完整 token 或原始认证数据；清单见 `Docs/Prism/CodingStyle.md` 的"敏感数据"。
+- 不打印密码、UUID、PSK、私钥、完整 token 或原始认证数据；清单见 `Docs/Standards/Coding.md` 的"敏感数据"。
 - 不按名称强杀系统进程；只清理本次会话启动且已确认不再需要的 PID。
 
 ## 验证

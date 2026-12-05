@@ -1,21 +1,20 @@
 /**
  * @file Native.hpp
  * @brief Prism 原生 ngtcp2 QUIC 客户端、服务端与网关入口
- * @details 以真实 UDP socket 承载 ngtcp2 和 BoringSSL TLS 1.3，
- *          将双向流与 QUIC DATAGRAM 暴露为 Prism 提供者。
- *          每个实例只绑定一个执行器，所有 ngtcp2 调用在该执行器串行进行。
- * @note 该接口不依赖退役的旧版产品目录。
+ * @details 将原生 QUIC 流和数据报暴露为提供者。
+ * @note ngtcp2 调用在连接执行器上串行进行。
  */
 
 #pragma once
 
-#include <Prism/Contract/Ingress/QuicConnection.hpp>
+#include <Prism/Contract/Ingress/QuicConn.hpp>
 #include <Prism/Contract/Services/Quic.hpp>
-#include <Prism/Foundation/Executor/ContextOwner.hpp>
+#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Protocols/Quic/Datagram/Adapter.hpp>
-#include <Prism/Protocols/Quic/StreamAdapter.hpp>
+#include <Prism/Protocols/Quic/Datagram/DgramLink.hpp>
+#include <Prism/Protocols/Quic/Native/Options.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -41,131 +40,33 @@ namespace Prism::Quic
 
     class Server;
 
-    /// 随机源回调；返回 1 表示成功，其他值表示随机源失败。
-    using RandomSource = std::function<int(std::uint8_t*, int)>;
-
-    /** @brief 在不改变连接代次身份的前提下，把预分配 Native CID 随既有 generation pin 交付。 */
-    class ServerConnectionIdGeneration final : public Prism::Foundation::GenerationLifetime
-    {
-    public:
-        ServerConnectionIdGeneration(Prism::Foundation::GenerationPin Generation,
-            Prism::Contract::QuicServerConnectionId ServerConnectionId) noexcept
-            : Generation_(std::move(Generation)), ServerConnectionId_(ServerConnectionId)
-        {
-        }
-
-        [[nodiscard]] auto Id() const noexcept -> Prism::GenerationId override
-        {
-            return Generation_ ? Generation_->Id() : Prism::GenerationId{};
-        }
-
-        [[nodiscard]] auto ServerConnectionId() const noexcept
-            -> const Prism::Contract::QuicServerConnectionId&
-        {
-            return ServerConnectionId_;
-        }
-
-    private:
-        Prism::Foundation::GenerationPin Generation_;
-        Prism::Contract::QuicServerConnectionId ServerConnectionId_;
-    };
-
-    /** @brief 有 CID 时建立 pin 载体；直接 fixture 不提供 CID 时保持原 generation。 */
-    [[nodiscard]] inline auto AttachServerConnectionId(Prism::Foundation::GenerationPin Generation,
-        const std::optional<Prism::Contract::QuicServerConnectionId>& ServerConnectionId)
-        -> Prism::Foundation::GenerationPin
-    {
-        if (!ServerConnectionId)
-        {
-            return Generation;
-        }
-        return std::make_shared<const ServerConnectionIdGeneration>(std::move(Generation),
-            *ServerConnectionId);
-    }
-
-    enum class ServerLifecycleStage : std::uint8_t
-    {
-        PacketReceived,
-        InitialRejected,
-        ServerInitialized,
-        ServerInitializationFailed,
-        TlsInitialized,
-        TlsInitializationFailed,
-        PacketAccepted,
-        PacketRejected,
-        TlsHandshakeComplete,
-        AlpnRejected,
-        ServerNameRejected,
-        Established,
-        DatagramDropped,
-        Closed,
-    };
-
-    struct ServerLifecycleEvent final
-    {
-        ServerLifecycleStage Stage{ServerLifecycleStage::PacketReceived};
-        std::int64_t Code{0};
-    };
-
-    using ServerLifecycleHandler = std::function<void(ServerLifecycleEvent)>;
-
-    [[nodiscard]] constexpr auto ServerLifecycleStageName(const ServerLifecycleStage Stage) noexcept
-        -> std::string_view
-    {
-        switch (Stage)
-        {
-        case ServerLifecycleStage::PacketReceived:
-            return "PacketReceived";
-        case ServerLifecycleStage::InitialRejected:
-            return "InitialRejected";
-        case ServerLifecycleStage::ServerInitialized:
-            return "ServerInitialized";
-        case ServerLifecycleStage::ServerInitializationFailed:
-            return "ServerInitializationFailed";
-        case ServerLifecycleStage::TlsInitialized:
-            return "TlsInitialized";
-        case ServerLifecycleStage::TlsInitializationFailed:
-            return "TlsInitializationFailed";
-        case ServerLifecycleStage::PacketAccepted:
-            return "PacketAccepted";
-        case ServerLifecycleStage::PacketRejected:
-            return "PacketRejected";
-        case ServerLifecycleStage::TlsHandshakeComplete:
-            return "TlsHandshakeComplete";
-        case ServerLifecycleStage::AlpnRejected:
-            return "AlpnRejected";
-        case ServerLifecycleStage::ServerNameRejected:
-            return "ServerNameRejected";
-        case ServerLifecycleStage::Established:
-            return "Established";
-        case ServerLifecycleStage::DatagramDropped:
-            return "DatagramDropped";
-        case ServerLifecycleStage::Closed:
-            return "Closed";
-        }
-        return "Unknown";
-    }
-
     /**
-     * @struct NativeConnectionHealth
      * @brief 原生 QUIC 连接的分阶段就绪状态。
-     * @details SocketReady/ReceiveLoopReady 只表示入口已建立；只有
-     * HandshakeReady 只表示 QUIC 握手完成；上层协议完成 ALPN/协议绑定后
-     * 还必须显式标记 ProtocolReady。BoundedFailure 表示该实例因执行器
-     * 不亲和或共享 socket 超出单连接能力而被明确拒绝。DroppedDatagrams
-     * 为 Native 暂存队列拒绝的数据报累计数。
+     * @details 握手完成后仍需显式标记协议就绪。
      */
     struct NativeConnectionHealth final
     {
+        /** @brief socket 就绪标志。 */
         bool SocketReady{false};
+        /** @brief 接收循环就绪标志。 */
         bool ReceiveLoopReady{false};
+        /** @brief QUIC 握手就绪标志。 */
         bool HandshakeReady{false};
+        /** @brief 上层协议已标记就绪。 */
         bool ProtocolReady{false};
+        /** @brief 连接关闭标志。 */
         bool Closed{false};
+        /** @brief 是否记录了连接的有界失败。 */
         bool BoundedFailure{false};
+        /** @brief 接收缓冲或入队失败而丢弃的数据报数，达到上限后饱和。 */
         std::uint64_t DroppedDatagrams{0};
 
-        [[nodiscard]] auto Healthy() const noexcept -> bool
+        /**
+         * @brief 检查所有就绪阶段及关闭状态。
+         * @return 全部就绪且未关闭、未受边界限制时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto Healthy() const noexcept
+            -> bool
         {
             return SocketReady && ReceiveLoopReady && HandshakeReady && ProtocolReady && !Closed &&
                 !BoundedFailure;
@@ -175,129 +76,62 @@ namespace Prism::Quic
     /** @brief Boundary 包分发只需的最小连接状态，避免热路径读取完整健康快照。 */
     struct NativeConnectionState final
     {
+        /** @brief QUIC 握手是否已就绪。 */
         bool HandshakeReady{false};
+        /** @brief 连接是否已关闭。 */
         bool Closed{false};
-    };
-
-    /**
-     * @struct ServerOptions
-     * @brief 原生 QUIC 服务端连接参数
-     * @details Socket 必须已经绑定，Boundary 仍是共享入口 socket 的最终关闭者。
-     *          TlsContext 与 Generation 复制 owning 句柄；所有服务端句柄保留原材料和
-     *          已注册的独立 executor context，外部 executor 由调用者保活至最后句柄释放。
-     *          服务端在首个 Initial 包后完成初始化；取消、半关闭与 Drain 在 Executor 上执行。
-     */
-    struct ServerOptions
-    {
-        /** @brief 同步入站事件接口；成功表示调用方已登记 owner，失败会中止当前 native callback。
-         * @details stream 在回调前已由 NativeConnection::Streams_ 保有，datagram state 由 Datagram_ 保有；
-         *          调用方必须先预约，再构造适配器。拒绝时实物仍留在原 Native owner，最终关闭由 Server 负责。
-         */
-        using EstablishedHandler = std::function<std::expected<void, Prism::Fault::Failure>(std::string)>;
-        using StartedHandler = std::function<void(std::shared_ptr<Server>)>;
-        using StreamHandler = std::function<std::expected<void, Prism::Fault::Failure>(SharedStreamProvider)>;
-        using UnidirectionalHandler =
-            std::function<std::expected<void, Prism::Fault::Failure>(SharedStreamProvider)>;
-        using DatagramHandler =
-            std::function<std::expected<void, Prism::Fault::Failure>(SharedDatagramProvider)>;
-        using ClosedHandler = std::function<void()>;
-        using KeyingMaterialExporter =
-            std::function<bool(std::span<std::uint8_t>, std::span<const std::uint8_t>, std::string_view)>;
-        using ExporterHandler =
-            std::function<std::expected<void, Prism::Fault::Failure>(KeyingMaterialExporter)>;
-        using PeerChangeHandler = std::function<std::expected<void, Prism::Fault::Failure>(
-            const Net::ip::udp::endpoint& Current, const Net::ip::udp::endpoint& Candidate)>;
-
-        Net::any_io_executor Executor{};                 ///< 所有 native ngtcp2/ingress consumer 串行操作
-        Net::any_io_executor ProtocolExecutor{};         ///< datagram 协议状态执行器；空时复用 Executor
-        std::shared_ptr<Net::ip::udp::socket> Socket{};  ///< listener 拥有的已绑定 UDP socket
-        std::shared_ptr<Net::ssl::context> TlsContext{}; ///< 唯一 owning TLS 1.3 服务端上下文
-        std::shared_ptr<Prism::Contract::QuicDatagramSender> Sender{}; ///< Boundary 所有的 QUIC UDP 发包端口
-        RandomSource Random{}; ///< 可注入的随机源；缺省使用 BoringSSL RAND_bytes
-        /** @brief 由单 listener producer 注入 owned 包；true 时只启动 ingress consumer。 */
-        bool ExternalReceive{false};
-        std::string ExpectedAlpn{};       ///< 非空时 negotiated ALPN 必须精确匹配
-        std::string ExpectedServerName{}; ///< 非空时 TLS SNI 必须精确匹配
-        std::size_t MaxStreams{64};       ///< 每条连接同时打开的对端双向流上限；native close 回执后归还额度
-        std::size_t MaxDatagrams{64};     ///< Native inbox 数据报上限；配置验证拒绝 0
-        EstablishedHandler OnEstablished{};
-        StartedHandler OnStarted{};
-        StreamHandler OnStream{};
-        UnidirectionalHandler OnUnidirectional{};
-        DatagramHandler OnDatagram{};
-        ClosedHandler OnClosed{};
-        ExporterHandler OnExporter{};
-        ServerLifecycleHandler OnLifecycle{};
-        Prism::Foundation::GenerationPin Generation{}; ///< 该连接的原配置代次材料
-        std::optional<Prism::Contract::QuicServerConnectionId> ServerConnectionId{}; ///< 显式 CID；空时随机
-        std::chrono::milliseconds HandshakeTimeout{5000}; ///< 握手截止时间，必须为正
-        std::chrono::milliseconds IdleTimeout{30000};     ///< QUIC 连接空闲期限，必须为正
-        /** @brief 控制线程缓存的 listener 地址；external receive 在 native executor 上只读此值。 */
-        Net::ip::udp::endpoint LocalEndpoint{};
-        /** @brief 在 Native executor 内、路径验证成功后调用；失败会关闭当前连接。 */
-        PeerChangeHandler OnPeerChange{};
-
-        /** @brief 优先读取显式 CID，其次读取 Binding 通过 generation pin 交付的 CID。 */
-        [[nodiscard]] auto ResolveServerConnectionId() const noexcept
-            -> std::optional<Prism::Contract::QuicServerConnectionId>
-        {
-            if (ServerConnectionId)
-            {
-                return ServerConnectionId;
-            }
-            if (const auto GenerationValue =
-                    std::dynamic_pointer_cast<const ServerConnectionIdGeneration>(Generation))
-            {
-                return GenerationValue->ServerConnectionId();
-            }
-            return std::nullopt;
-        }
-    };
-
-    /**
-     * @struct ClientOptions
-     * @brief 原生 QUIC 客户端连接参数
-     */
-    struct ClientOptions
-    {
-        Net::any_io_executor Executor{};                  ///< 所有 QUIC 操作使用的执行器
-        Net::any_io_executor ProtocolExecutor{};          ///< datagram 协议状态执行器；空时复用 Executor
-        std::shared_ptr<Net::ip::udp::socket> Socket{};   ///< 已绑定 UDP socket
-        Net::ip::udp::endpoint Peer{};                    ///< 服务端 UDP 端点
-        std::shared_ptr<Net::ssl::context> TlsContext{};  ///< 唯一 owning TLS 1.3 客户端上下文
-        std::string ServerName{};                         ///< TLS SNI
-        RandomSource Random{};                            ///< 可注入的随机源；缺省使用 BoringSSL RAND_bytes
-        std::chrono::milliseconds HandshakeTimeout{5000}; ///< 握手截止时间，必须为正
-        std::chrono::milliseconds IdleTimeout{30000};     ///< QUIC 连接空闲期限，必须为正
     };
 
     namespace Detail
     {
-        class NativeConnection;
+        class NativeConn;
         struct NativeReceiveTestAccess;
     } // namespace Detail
 
     /**
-     * @class Client
      * @brief 单连接原生 QUIC 客户端
      */
     class Client final : public std::enable_shared_from_this<Client>
     {
     public:
+        /**
+         * @brief 根据客户端配置创建原生连接。
+         * @param Options 调用期间借用的配置；连接按值保存所需配置。
+         */
         explicit Client(const ClientOptions& Options);
+        /** @brief 请求关闭所持连接；析构不等待排空。 */
         ~Client() noexcept;
 
+        /**
+         * @brief 禁止复制客户端。
+         * @param 1 不可复制的客户端。
+         */
         Client(const Client&) = delete;
-        auto operator=(const Client&) -> Client& = delete;
+        /**
+         * @brief 禁止复制赋值客户端。
+         * @param 1 不可复制的客户端。
+         * @return 此操作已删除，不产生结果。
+         */
+        auto operator=(const Client&)
+            -> Client& = delete;
 
         /** @brief 启动 UDP 接收循环并发送 QUIC Initial */
-        auto Start() -> void;
+        auto Start()
+            -> void;
 
-        /** @brief 等待 QUIC 握手完成，关闭前返回 false */
-        [[nodiscard]] auto WaitHandshake() -> Net::awaitable<bool>;
+        /**
+         * @brief 等待 QUIC 握手结果。
+         * @return 握手成功返回 true；连接关闭、预约失败或握手失败返回 false。
+         */
+        [[nodiscard]] auto WaitHandshake()
+            -> Net::awaitable<bool>;
 
-        /** @brief 在所属执行器上登记上层协议已完成绑定 */
-        [[nodiscard]] auto MarkProtocolReady() -> Net::awaitable<bool>;
+        /**
+         * @brief 在连接执行器上登记上层协议已完成绑定。
+         * @return 登记成功返回 true；连接关闭或握手未成功时返回 false。
+         */
+        [[nodiscard]] auto MarkProtocolReady()
+            -> Net::awaitable<bool>;
 
         /**
          * @brief 打开本端发起的双向流。
@@ -323,62 +157,118 @@ namespace Prism::Quic
         [[nodiscard]] auto AcceptUnidirectionalStream()
             -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>;
 
-        /** @brief 从已完成的 TLS 会话导出密钥材料 */
+        /**
+         * @brief 从已完成的 TLS 会话导出密钥材料。
+         * @param[out] Output 接收密钥材料的非空缓冲。
+         * @param Label 同步借用的非空标签。
+         * @param Context 同步借用的上下文。
+         * @return 导出成功返回 true，否则返回 false。
+         */
         [[nodiscard]] auto ExportKeyingMaterial(std::span<std::uint8_t> Output,
-            std::span<const std::uint8_t> Label, std::string_view Context) const -> bool;
+            std::span<const std::uint8_t> Label, std::string_view Context) const
+            -> bool;
 
-        /** @brief 获取该连接的数据报提供者 */
-        [[nodiscard]] auto Datagram() const -> SharedDatagramProvider;
+        /**
+         * @brief 获取此连接的数据报提供者。
+         * @return 共享提供者；连接不可用时为空。
+         */
+        [[nodiscard]] auto Datagram() const
+            -> SharedDatagramProvider;
 
-        /** @brief 取消 socket、流和挂起操作并释放 QUIC 状态 */
-        auto Close() -> void;
+        /** @brief 请求关闭连接并取消相关操作；物理退休须等待 Drain。 */
+        auto Close()
+            -> void;
 
-        /** @brief 请求关闭并等待连接真实退栈。 */
-        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        /**
+         * @brief 请求关闭并等待连接排空。
+         * @return 等待排空尝试结束；成功无值，失败返回错误。
+         * @note 物理退休由 IsRetired 单独确认。
+         */
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 读取 Native 连接及任务的纯物理退休回执。 */
-        [[nodiscard]] auto IsRetired() const noexcept -> bool;
+        /**
+         * @brief 读取原生连接的物理退休状态。
+         * @return 没有连接或连接已退休时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool;
 
-        /** @brief 获取连接的分阶段就绪状态 */
-        [[nodiscard]] auto Health() const noexcept -> NativeConnectionHealth;
+        /**
+         * @brief 获取连接的分阶段就绪状态。
+         * @return 健康状态快照；连接不可用时返回关闭状态。
+         */
+        [[nodiscard]] auto Health() const noexcept
+            -> NativeConnectionHealth;
 
     private:
-        [[nodiscard]] static auto DrainConnection(std::shared_ptr<Detail::NativeConnection> Connection)
+        /**
+         * @brief 保活原生连接并等待其排空尝试。
+         * @param Connection 按值持有的连接句柄，可为空。
+         * @return 等待结束后返回排空结果；句柄为空时成功无值。
+         */
+        [[nodiscard]] static auto DrainConnection(std::shared_ptr<Detail::NativeConn> Connection)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
-        std::shared_ptr<Detail::NativeConnection> Connection_;
+        /** @brief 客户端持有的原生连接。 */
+        std::shared_ptr<Detail::NativeConn> Connection_;
     };
 
     /**
-     * @class Server
      * @brief 单连接原生 QUIC 服务端，所有共享句柄保活原 Io/PMR、TLS 和 generation。
-     * @details Drain 等待真实 I/O 完成；完成后的 Close 和析构不再向 executor 投递。
-     *          字段按材料先构造、连接先析构的顺序持有，无 Runtime 或 Worker 强引用。
+     * @details Drain 尝试排空真实 I/O。
+     * @note 排空完成后 Close 和析构不再投递；材料先构造、连接先析构，不强持 Runtime 或 Worker。
      */
     class Server final : public std::enable_shared_from_this<Server>
     {
     public:
+        /**
+         * @brief 根据服务端配置创建原生连接。
+         * @param Options 调用期间借用的配置；服务端保存所需的值和共享句柄。
+         */
         explicit Server(const ServerOptions& Options);
+        /** @brief 请求关闭所持连接；析构不等待排空。 */
         ~Server() noexcept;
 
+        /**
+         * @brief 禁止复制服务端。
+         * @param 1 不可复制的服务端。
+         */
         Server(const Server&) = delete;
-        auto operator=(const Server&) -> Server& = delete;
+        /**
+         * @brief 禁止复制赋值服务端。
+         * @param 1 不可复制的服务端。
+         * @return 此操作已删除，不产生结果。
+         */
+        auto operator=(const Server&)
+            -> Server& = delete;
 
-        /** @brief 启动 UDP 接收循环并等待客户端 Initial */
-        auto Start() -> void;
+        /** @brief 启动服务端连接；外部接收模式由调用方继续注入数据包。 */
+        auto Start()
+            -> void;
 
         /**
          * @brief 将 CID owner 路由的 UDP payload 与 peer 复制进有界 ingress queue。
+         * @param Data 同步借用的数据包字节。
+         * @param Peer 同步借用的对端地址。
          * @return true 表示完整包已接纳；false 表示关闭、空包或任一队列预算已满。
          * @note 调用方保持单 producer 串行调用。返回 true 仅表示异步接纳，不表示 ngtcp2 已解析。
          */
         [[nodiscard]] auto ReceivePacket(std::span<const std::byte> Data, const Net::ip::udp::endpoint& Peer)
             -> bool;
 
-        /** @brief 等待 QUIC 握手完成，关闭前返回 false */
-        [[nodiscard]] auto WaitHandshake() -> Net::awaitable<bool>;
+        /**
+         * @brief 等待 QUIC 握手结果。
+         * @return 握手成功返回 true；连接关闭、预约失败或握手失败返回 false。
+         */
+        [[nodiscard]] auto WaitHandshake()
+            -> Net::awaitable<bool>;
 
-        /** @brief 在所属执行器上登记上层协议已完成绑定 */
-        [[nodiscard]] auto MarkProtocolReady() -> Net::awaitable<bool>;
+        /**
+         * @brief 在连接执行器上登记上层协议已完成绑定。
+         * @return 登记成功返回 true；连接关闭或握手未成功时返回 false。
+         */
+        [[nodiscard]] auto MarkProtocolReady()
+            -> Net::awaitable<bool>;
 
         /**
          * @brief 接收下一个对端发起的双向流。
@@ -404,91 +294,200 @@ namespace Prism::Quic
         [[nodiscard]] auto AcceptUnidirectionalStream()
             -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>;
 
-        /** @brief 从已完成的 TLS 会话导出密钥材料 */
+        /**
+         * @brief 从已完成的 TLS 会话导出密钥材料。
+         * @param[out] Output 接收密钥材料的非空缓冲。
+         * @param Label 同步借用的非空标签。
+         * @param Context 同步借用的上下文。
+         * @return 导出成功返回 true，否则返回 false。
+         */
         [[nodiscard]] auto ExportKeyingMaterial(std::span<std::uint8_t> Output,
-            std::span<const std::uint8_t> Label, std::string_view Context) const -> bool;
+            std::span<const std::uint8_t> Label, std::string_view Context) const
+            -> bool;
 
-        /** @brief 获取该连接的数据报提供者 */
-        [[nodiscard]] auto Datagram() const -> SharedDatagramProvider;
+        /**
+         * @brief 获取此连接的数据报提供者。
+         * @return 共享提供者；连接不可用时为空。
+         */
+        [[nodiscard]] auto Datagram() const
+            -> SharedDatagramProvider;
 
-        /** @brief 取消 socket、流和挂起操作并释放 QUIC 状态 */
-        auto Close() -> void;
+        /** @brief 请求关闭连接；共享入口 socket 仍归 listener 所有。 */
+        auto Close()
+            -> void;
 
-        /** @brief 请求关闭并 await native pump/receive completion，必须驱动原 executor；共享入口 socket 不归本连接。 */
-        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        /**
+         * @brief 请求关闭并等待原生连接排空。
+         * @return 等待排空尝试结束；成功无值，失败返回保留的错误。
+         * @note 须驱动原执行器；物理退休可通过 IsRetired 查询。
+         */
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 读取 Native owner 的纯物理退休回执。 */
-        [[nodiscard]] auto IsRetired() const noexcept -> bool;
+        /**
+         * @brief 读取服务端持有资源的物理退休状态。
+         * @return 连接、TLS 上下文和启动回调均已释放时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool;
 
-        /** @brief 获取连接的分阶段就绪状态 */
-        [[nodiscard]] auto Health() const noexcept -> NativeConnectionHealth;
+        /**
+         * @brief 获取连接的分阶段就绪状态。
+         * @return 健康状态快照；连接不可用时返回关闭状态。
+         */
+        [[nodiscard]] auto Health() const noexcept
+            -> NativeConnectionHealth;
 
-        /** @brief 只读取包分发所需的握手/关闭状态。 */
-        [[nodiscard]] auto State() const noexcept -> NativeConnectionState;
+        /**
+         * @brief 读取包分发所需的握手和关闭状态。
+         * @return 连接状态快照；连接不可用时返回关闭状态。
+         */
+        [[nodiscard]] auto State() const noexcept
+            -> NativeConnectionState;
 
     private:
+        /** @brief 原生接收行为测试的访问入口。 */
         friend struct Detail::NativeReceiveTestAccess;
 
-        std::shared_ptr<Prism::Executor::ContextOwner> Context_;
+        /** @brief 可用时保活连接执行域的共享句柄。 */
+        std::shared_ptr<Prism::Executor::IoCtxOwner> Context_;
+        /** @brief 保活连接配置代次的句柄。 */
         Prism::Foundation::GenerationPin Generation_;
+        /** @brief 保活服务端 TLS 上下文的句柄。 */
         std::shared_ptr<Net::ssl::context> TlsContext_;
-        std::shared_ptr<Detail::NativeConnection> Connection_;
-        /// Native 已物理退休后的首轮 Drain 失败；保留首因供后续 Drain 读取。
+        /** @brief 服务端持有的原生连接。 */
+        std::shared_ptr<Detail::NativeConn> Connection_;
+        /** @brief Native 已物理退休后的首轮 Drain 失败；保留首因供后续 Drain 读取。 */
         Prism::Fault::Failure RetiredDrainFailure_{};
+        /** @brief 启动时接收服务端句柄的回调。 */
         ServerOptions::StartedHandler OnStarted_;
+        /**
+         * @brief 保活服务端并等待原生连接排空。
+         * @param Owner 按值持有的服务端句柄。
+         * @return 等待结束后成功无值；排空失败或尚未退休时返回错误。
+         */
         [[nodiscard]] static auto DrainOwned(std::shared_ptr<Server> Owner)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
     };
 
     /**
-     * @class Gateway
      * @brief 原生 QUIC 单连接网关门面
-     * @details Gateway 保留服务端连接入口，并把接受流/数据报能力暴露给
-     *          上层协议。多连接监听与 CID 路由由更高层负责。
+     * @details 多连接监听与 CID 路由由外层负责。
      */
     class Gateway final
     {
     public:
+        /**
+         * @brief 根据服务端配置创建单连接网关。
+         * @param Options 按值接收的服务端配置。
+         */
         explicit Gateway(ServerOptions Options);
+        /** @brief 释放持有的服务端引用；析构不等待排空。 */
         ~Gateway() noexcept = default;
 
+        /**
+         * @brief 禁止复制网关。
+         * @param 1 不可复制的网关。
+         */
         Gateway(const Gateway&) = delete;
-        auto operator=(const Gateway&) -> Gateway& = delete;
+        /**
+         * @brief 禁止复制赋值网关。
+         * @param 1 不可复制的网关。
+         * @return 此操作已删除，不产生结果。
+         */
+        auto operator=(const Gateway&)
+            -> Gateway& = delete;
 
-        auto Start() -> void;
-        [[nodiscard]] auto WaitHandshake() -> Net::awaitable<bool>;
-        [[nodiscard]] auto MarkProtocolReady() -> Net::awaitable<bool>;
+        /** @brief 启动所持服务端连接。 */
+        auto Start()
+            -> void;
+        /**
+         * @brief 等待服务端握手结果。
+         * @return 握手成功返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto WaitHandshake()
+            -> Net::awaitable<bool>;
+        /**
+         * @brief 登记上层协议已完成绑定。
+         * @return 登记成功返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto MarkProtocolReady()
+            -> Net::awaitable<bool>;
+        /**
+         * @brief 接收对端发起的双向流。
+         * @return 等待接收结束；成功返回共享流提供者，失败返回错误。
+         */
         [[nodiscard]] auto AcceptBidirectionalStream()
             -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>;
+        /**
+         * @brief 打开服务端发起的单向流。
+         * @return 等待开流结束；成功返回共享流提供者，失败返回错误。
+         */
         [[nodiscard]] auto OpenUnidirectionalStream()
             -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>;
+        /**
+         * @brief 接收对端发起的单向流。
+         * @return 等待接收结束；成功返回共享流提供者，失败返回错误。
+         */
         [[nodiscard]] auto AcceptUnidirectionalStream()
             -> Net::awaitable<std::expected<SharedStreamProvider, Prism::Fault::Failure>>;
+        /**
+         * @brief 从服务端 TLS 会话导出密钥材料。
+         * @param[out] Output 接收密钥材料的非空缓冲。
+         * @param Label 同步借用的非空标签。
+         * @param Context 同步借用的上下文。
+         * @return 导出成功返回 true，否则返回 false。
+         */
         [[nodiscard]] auto ExportKeyingMaterial(std::span<std::uint8_t> Output,
-            std::span<const std::uint8_t> Label, std::string_view Context) const -> bool;
-        [[nodiscard]] auto Datagram() const -> SharedDatagramProvider;
-        auto Close() -> void;
+            std::span<const std::uint8_t> Label, std::string_view Context) const
+            -> bool;
+        /**
+         * @brief 获取服务端数据报提供者。
+         * @return 共享提供者；连接不可用时为空。
+         */
+        [[nodiscard]] auto Datagram() const
+            -> SharedDatagramProvider;
+        /** @brief 请求关闭服务端连接。 */
+        auto Close()
+            -> void;
 
-        /** @brief 请求关闭并等待 Native 连接真实退栈。 */
-        [[nodiscard]] auto Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
+        /**
+         * @brief 请求关闭并等待服务端连接排空。
+         * @return 等待排空尝试结束；成功无值，失败返回错误。
+         */
+        [[nodiscard]] auto Drain()
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 读取 Native 连接及任务的纯物理退休回执。 */
-        [[nodiscard]] auto IsRetired() const noexcept -> bool;
+        /**
+         * @brief 读取所持服务端的物理退休状态。
+         * @return 服务端为空或已退休时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool;
 
-        /** @brief 获取门面持有的单连接就绪状态 */
-        [[nodiscard]] auto Health() const noexcept -> NativeConnectionHealth;
+        /**
+         * @brief 获取所持服务端的连接就绪状态。
+         * @return 健康状态快照；服务端不可用时返回关闭状态。
+         */
+        [[nodiscard]] auto Health() const noexcept
+            -> NativeConnectionHealth;
 
-        /** @brief 获取门面持有的单连接服务端 */
-        [[nodiscard]] auto Connection() const noexcept -> std::shared_ptr<Server>
+        /**
+         * @brief 获取门面持有的单连接服务端。
+         * @return 共享服务端句柄。
+         */
+        [[nodiscard]] auto Connection() const noexcept
+            -> std::shared_ptr<Server>
         {
             return Server_;
         }
 
     private:
+        /** @brief 网关持有的单连接服务端。 */
         std::shared_ptr<Server> Server_;
     };
 
 } // namespace Prism::Quic
 
 // 公共 QUIC 门面、provider 和 Native connection 契约聚合。
-#include <Prism/Protocols/Quic/Native/Connection.hpp>
+#include <Prism/Protocols/Quic/Native/NativeConn.hpp>

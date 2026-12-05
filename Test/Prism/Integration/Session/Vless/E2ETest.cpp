@@ -1,11 +1,7 @@
 /**
  * @file E2ETest.cpp
- * @brief VLESS 第二条纵向链路测试（阶段 4：抽象复用验证）
- * @details 与 SOCKS5 共用同一套 runtime Session 编排：
- *          listener → recognition → AcceptProtocol(vless) →
- *          Dial Middleware → relay Middleware → echo 上游。
- *          验证点：runtime 零协议特判（不复制 SOCKS5 的
- *          Accept/PostDial 编排），VLESS 仅提供握手与数据面。
+ * @brief VLESS TCP 监听接入与中继测试。
+ * @details 覆盖握手、半关闭与流量统计。
  */
 
 #include <gtest/gtest.h>
@@ -27,7 +23,7 @@
 #include <string>
 #include <string_view>
 
-#include "VlessTestSupport.hpp"
+#include "VlessHelp.hpp"
 
 namespace
 {
@@ -38,7 +34,7 @@ namespace
     namespace Fault = Prism::Fault;
     namespace VlessTest = Prism::Testing::VlessE2E;
     using Prism::Error;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
     using VlessTest::VlessTcpEchoOwner;
     using VlessTest::VlessSessionFactory;
     using VlessTest::ConnectVlessWithTestUuid;
@@ -55,10 +51,11 @@ namespace
     using ConnectResult = Prism::Testing::ConnectResult;
     using Prism::Testing::RunCoro;
 
+    /** @brief 组织 VLESS 建连场景；借用对象须保持至协程结束。 */
     struct VlessConnectFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessTcpEchoOwner &Echo;
         const Vless::Address &Target;
         const Vless::ClientConfig &ClientConfig;
@@ -66,12 +63,17 @@ namespace
         ConnectResult &Result;
     };
 
-    /** @brief 驱动一次 VLESS TCP listener→admission→dial→echo 纵向链路。 */
-    auto RunVlessConnectFlow(VlessConnectFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 驱动一次 VLESS TCP 接入、拨号与回显场景。
+     * @param Flow 按值接收的场景参数；其中的引用须保持有效直至协程结束。
+     * @return 执行场景及收口操作的异步任务；收口阶段会传播首个异常。
+     */
+    auto RunVlessConnectFlow(VlessConnectFlow Flow)
+        -> Net::awaitable<void>
     {
         auto &Result = Flow.Result;
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (!co_await StartVlessListener(Flow.Listener))
@@ -168,8 +170,8 @@ namespace
         auto ChainState = std::make_shared<VlessChainState>(
             VlessChainState{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{ChainState, ServerConfiguration},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -181,20 +183,22 @@ namespace
         return Result;
     }
 
+    /** @brief 组织完整握手与回显场景；借用对象须保持至协程结束。 */
     struct VlessFullChainFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessTcpEchoOwner &Echo;
         bool &HandshakeOk;
         std::string &EchoBack;
     };
 
     /** @brief 驱动 VLESS full-chain TCP payload 与 recognition/admission 回环。 */
-    auto RunVlessFullChainFlow(VlessFullChainFlow Flow) -> Net::awaitable<void>
+    auto RunVlessFullChainFlow(VlessFullChainFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -286,8 +290,8 @@ namespace
         auto ChainState = std::make_shared<VlessChainState>(
             VlessChainState{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{
                 ChainState, Vless::ServerConfig{TestUuid()}, std::chrono::seconds(2)},
@@ -308,9 +312,7 @@ namespace
 
     TEST(TcpListener, VlessTcpConnectBadUuid)
     {
-        // 服务端期望 TestUuid，客户端使用全零 → 握手被拒。
-        // Xray 语义：UUID 不匹配时服务端静默断开（不发响应），
-        // 客户端读响应遇 EOF → 传输错误（非 bad_auth 码）。
+        // 服务端期望 TestUuid，客户端使用全零；检查连接失败且无回显。
         Vless::ServerConfig ServerConfiguration;
         ServerConfiguration.uuid = TestUuid();
         const auto Result = RunVlessConnect(
@@ -320,18 +322,25 @@ namespace
         EXPECT_TRUE(Result.Echo.empty());
     }
 
+    /** @brief 组织拨号拒绝场景；借用对象须保持至协程结束。 */
     struct VlessDialRefusedFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         bool &SawClose;
     };
 
-    /** @brief 驱动 VLESS 拨号拒绝后的真实 EOF 收口。 */
-    auto RunVlessDialRefusedFlow(VlessDialRefusedFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 观察 VLESS 拨号拒绝后的读取结果。
+     * @param Flow 按值接收的场景参数；其中的引用须保持有效直至协程结束。
+     * @return 执行场景及监听器收口的异步任务。
+     * @note SawClose 对零字节或任意读取失败置真，并未单独断言 EOF。
+     */
+    auto RunVlessDialRefusedFlow(VlessDialRefusedFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -377,8 +386,8 @@ namespace
     TEST(TcpListener, VlessTcpConnectDialRefused)
     {
         Net::io_context Io;
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{
                 {}, Vless::ServerConfig{TestUuid()}, {}, {}, true},
@@ -421,19 +430,21 @@ namespace
         EXPECT_EQ(Result.Port, "443");
     }
 
+    /** @brief 组织半关闭场景；借用对象须保持至协程结束。 */
     struct VlessHalfCloseFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessTcpEchoOwner &Echo;
         std::string &EchoBack;
     };
 
     /** @brief 驱动 VLESS 写半关闭后仍读取 echo 的 TCP 场景。 */
-    auto RunVlessHalfCloseFlow(VlessHalfCloseFlow Flow) -> Net::awaitable<void>
+    auto RunVlessHalfCloseFlow(VlessHalfCloseFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -527,8 +538,8 @@ namespace
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
         auto ChainState = std::make_shared<VlessChainState>(
             VlessChainState{Io.get_executor(), EchoPort});
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{
                 ChainState, Vless::ServerConfig{TestUuid()}},
@@ -542,19 +553,26 @@ namespace
         EXPECT_FALSE(*Echo.Failure);
     }
 
+    /** @brief 组织空闲关闭场景；借用对象须保持至协程结束。 */
     struct VlessIdleFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessTcpEchoOwner &Echo;
         bool &Closed;
     };
 
-    /** @brief 驱动 VLESS relay idle timeout 后的真实关闭观察。 */
-    auto RunVlessIdleFlow(VlessIdleFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 观察 VLESS 空闲场景中的读取结果。
+     * @param Flow 按值接收的场景参数；其中的引用须保持有效直至协程结束。
+     * @return 执行场景及收口操作的异步任务。
+     * @note Closed 对零字节或任意读取失败置真，并未单独断言 EOF。
+     */
+    auto RunVlessIdleFlow(VlessIdleFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -604,8 +622,8 @@ namespace
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
         auto ChainState = std::make_shared<VlessChainState>(
             VlessChainState{Io.get_executor(), EchoPort});
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{
                 ChainState, Vless::ServerConfig{TestUuid()}, std::chrono::milliseconds(100)},
@@ -619,19 +637,21 @@ namespace
         EXPECT_FALSE(*Echo.Failure);
     }
 
+    /** @brief 组织流量报告场景；借用对象须保持至协程结束。 */
     struct VlessTrafficFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VlessTcpEchoOwner &Echo;
         TrafficRecorder &Recorder;
     };
 
     /** @brief 驱动 VLESS payload 与流量观测器收尾。 */
-    auto RunVlessTrafficFlow(VlessTrafficFlow Flow) -> Net::awaitable<void>
+    auto RunVlessTrafficFlow(VlessTrafficFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -698,8 +718,8 @@ namespace
             VlessChainState{Io.get_executor(), EchoPort});
         auto RecorderOwner = std::make_shared<TrafficRecorder>();
         auto &Traffic = *RecorderOwner;
-        Runtime::TcpListener Listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen Listener(
+            Runtime::TcpListen::Options{
             .Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{
                 ChainState, Vless::ServerConfig{TestUuid()}, {}, RecorderOwner},

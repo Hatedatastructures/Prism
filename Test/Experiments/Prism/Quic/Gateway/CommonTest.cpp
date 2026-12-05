@@ -14,33 +14,48 @@
 namespace
 {
 
+    /** @brief 记录 H3 和 TUIC 流钩子的调用次数。 */
     class RecordingGateway final : public Prism::Experiments::Quic::GatewayCommon
     {
     protected:
-        auto OnH3Stream(ConnKey, std::span<const std::byte>) -> void override
+        /**
+         * @brief 记录一次 H3 流分发。
+         * @param 1 未使用的连接键。
+         * @param 2 未使用的流数据前缀。
+         */
+        auto OnH3Stream(ConnKey, std::span<const std::byte>)
+            -> void override
         {
             ++H3Streams;
         }
 
-        auto OnTuicStream(ConnKey, std::span<const std::byte>) -> void override
+        /**
+         * @brief 记录一次 TUIC 流分发。
+         * @param 1 未使用的连接键。
+         * @param 2 未使用的流数据前缀。
+         */
+        auto OnTuicStream(ConnKey, std::span<const std::byte>)
+            -> void override
         {
             ++TuicStreams;
         }
 
     public:
+        /** @brief H3 流分发次数。 */
         std::size_t H3Streams{0};
+        /** @brief TUIC 流分发次数。 */
         std::size_t TuicStreams{0};
     };
 
     TEST(Task9Front, GatewayTypedRegistrationAndDrainAreExplicit)
     {
         Prism::Experiments::Quic::GatewayCommon Gateway;
-        EXPECT_EQ(Gateway.RegisterTypedConnection(
-                      0, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 1}),
-                  Prism::Error::BadMessage);
-        EXPECT_EQ(Gateway.RegisterTypedConnection(
-                      21, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 1}),
-                  Prism::Error::None);
+        EXPECT_EQ(
+            Gateway.RegisterTypedConnection(0, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 1}),
+            Prism::Error::BadMessage);
+        EXPECT_EQ(
+            Gateway.RegisterTypedConnection(21, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 1}),
+            Prism::Error::None);
         EXPECT_EQ(Gateway.BeginDrain(21), Prism::Error::None);
         EXPECT_EQ(Gateway.DispatchTyped(21, {}), Prism::Error::Canceled);
         EXPECT_EQ(Gateway.DispatchTyped(21, 7, {}), Prism::Error::Canceled);
@@ -66,8 +81,8 @@ namespace
     TEST(RecognitionQuicCarrier, BoundConnectionOwnsProtocolAcrossInterleavedStreams)
     {
         RecordingGateway Gateway;
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            51, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 0}));
+        ASSERT_TRUE(
+            Gateway.RegisterConnection(51, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 0}));
         const std::array<std::byte, 1> First{std::byte{0x05}};
         const std::array<std::byte, 1> Second{std::byte{0x01}};
 
@@ -84,8 +99,8 @@ namespace
     TEST(RecognitionQuicCarrier, UnknownCidAndSourceDoNotMutateBoundConnection)
     {
         RecordingGateway Gateway;
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            52, {Prism::Experiments::Quic::ConnectionProtocol::Tuic, "tuic", 0}));
+        ASSERT_TRUE(
+            Gateway.RegisterConnection(52, {Prism::Experiments::Quic::ConnectionProtocol::Tuic, "tuic", 0}));
         const std::array<std::byte, 2> Data{std::byte{0xA5}, std::byte{0x5A}};
 
         EXPECT_FALSE(Gateway.Dispatch(999, 7, Data));
@@ -103,8 +118,8 @@ namespace
     TEST(RecognitionQuicCarrier, ConnectionCleanupRemovesCidState)
     {
         RecordingGateway Gateway;
-        ASSERT_TRUE(Gateway.RegisterConnection(
-            53, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 0}));
+        ASSERT_TRUE(
+            Gateway.RegisterConnection(53, {Prism::Experiments::Quic::ConnectionProtocol::H3, "h3", 0}));
         EXPECT_EQ(Gateway.Size(), 1U);
         EXPECT_TRUE(Gateway.EraseConnection(53));
         EXPECT_EQ(Gateway.Size(), 0U);

@@ -1,8 +1,9 @@
 /** @file Control.cpp @brief TUIC 关联释放控制流及其真实退休。 */
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Protocols/Tuic/Admission.hpp>
-#include <Prism/Protocols/Tuic/Detail/DatagramSession.hpp>
+#include <Prism/Protocols/Tuic/ConnAdmit.hpp>
+#include <Prism/Protocols/Tuic/Detail/AdmitTypes.hpp>
+#include <Prism/Protocols/Tuic/Detail/DgramSess.hpp>
 
 #include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -29,7 +30,13 @@ namespace Prism::Tuic
 {
     namespace
     {
-        [[nodiscard]] auto IsRetryableLifecycleFailure(const Prism::Fault::Failure Failure) noexcept -> bool
+        /**
+         * @brief 判断生命周期失败是否可重试。
+         * @param Failure 待判断的失败。
+         * @return 取消、暂不可用或阻塞时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetryableLifecycleFailure(const Prism::Fault::Failure Failure) noexcept
+            -> bool
         {
             return Failure.Failed() &&
                 (Failure.Code == Prism::Fault::Code::Canceled ||
@@ -37,14 +44,25 @@ namespace Prism::Tuic
                     Failure.Code == Prism::Fault::Code::Blocked);
         }
 
+        /** @brief 已解析的关联释放命令和读取时观察到的终态。 */
         struct ControlMessage final
         {
+            /** @brief 要释放的关联标识。 */
             std::uint16_t Id{0};
+            /** @brief 读完命令时同时观察到的传输终态。 */
             std::optional<Prism::Fault::Failure> Terminal;
         };
 
-        [[nodiscard]] auto ReadControlField(Prism::SharedTransmission Carrier, std::span<std::uint8_t> Wire,
-            std::optional<Prism::Fault::Failure>& Terminal) -> Net::awaitable<Prism::Fault::Failure>
+        /**
+         * @brief 从载体读满一个控制字段。
+         * @param Carrier 共享持有的载体。
+         * @param Wire 借用的输出缓冲，须保持有效至协程结束。
+         * @param[out] Terminal 字段读满时观察到的终态，须保持有效至协程结束。
+         * @return 等待读取结束；读满时返回成功，否则返回读取失败。
+         */
+        [[nodiscard]] auto ReadControlField(Prism::SharedIoCarrier Carrier, std::span<std::uint8_t> Wire,
+            std::optional<Prism::Fault::Failure>& Terminal)
+            -> Net::awaitable<Prism::Fault::Failure>
         {
             std::size_t Done = 0;
             while (Done < Wire.size())
@@ -68,7 +86,12 @@ namespace Prism::Tuic
             co_return Prism::Fault::Failure{};
         }
 
-        [[nodiscard]] auto ReadControl(Prism::SharedTransmission Carrier)
+        /**
+         * @brief 读取并解析关联释放命令。
+         * @param Carrier 共享持有的控制流。
+         * @return 等待解析结束；成功返回命令及末次读取终态，失败返回协议或传输错误。
+         */
+        [[nodiscard]] auto ReadControl(Prism::SharedIoCarrier Carrier)
             -> Net::awaitable<std::expected<ControlMessage, Prism::Fault::Failure>>
         {
             std::array<std::uint8_t, 2> Header{};
@@ -90,7 +113,13 @@ namespace Prism::Tuic
                 static_cast<std::uint16_t>(static_cast<std::uint16_t>(Id[0]) << 8U | Id[1]), Terminal};
         }
 
-        [[nodiscard]] auto ExpireControl(Prism::SharedTransmission Carrier, Net::steady_timer& Timer)
+        /**
+         * @brief 计时到期后请求取消和关闭控制流。
+         * @param Carrier 共享持有的控制流。
+         * @param Timer 借用的计时器，须保持有效至协程结束。
+         * @return 等待超时处理结束；成功无值，不可重试的取消或关闭失败及处理异常作为错误返回。
+         */
+        [[nodiscard]] auto ExpireControl(Prism::SharedIoCarrier Carrier, Net::steady_timer& Timer)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             co_await Timer.async_wait(Net::use_awaitable);
@@ -109,11 +138,12 @@ namespace Prism::Tuic
             {
                 Exception = std::current_exception();
             }
-            co_return std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(Exception));
+            co_return std::unexpected(Prism::Contract::InboundAdm::ExceptionFailure(Exception));
         }
     } // namespace
 
-    auto ConnectionAdmission::StartControl(Prism::SharedTransmission Carrier, InputReservation Input) -> void
+    auto ConnAdmit::StartControl(Prism::SharedIoCarrier Carrier, InputReservation Input)
+        -> void
     {
         if (!Carrier || Closed_ || ActiveControls_.size() >= MaxPendingInputs)
         {
@@ -154,7 +184,7 @@ namespace Prism::Tuic
         }
     }
 
-    auto ConnectionAdmission::ServeControl(Prism::SharedTransmission Carrier)
+    auto ConnAdmit::ServeControl(Prism::SharedIoCarrier Carrier)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -201,15 +231,16 @@ namespace Prism::Tuic
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         if (Exception && !Closed_)
-            Result = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(Exception));
+            Result = std::unexpected(Prism::Contract::InboundAdm::ExceptionFailure(Exception));
         const auto Drained = co_await DrainTransmission(Carrier);
         if (!Drained)
             PreserveLifecycleFailure(Result, Drained.error());
         co_return Result;
     }
 
-    auto ConnectionAdmission::FinishControl(std::uint64_t Id, std::exception_ptr Exception,
-        std::expected<void, Prism::Fault::Failure> Result) noexcept -> void
+    auto ConnAdmit::FinishControl(std::uint64_t Id, std::exception_ptr Exception,
+        std::expected<void, Prism::Fault::Failure> Result) noexcept
+        -> void
     {
         const auto Found = ActiveControls_.find(Id);
         if (Found == ActiveControls_.end())
@@ -235,9 +266,10 @@ namespace Prism::Tuic
             ActiveControls_.erase(Found);
     }
 
-    auto ConnectionAdmission::DrainControls() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    auto ConnAdmit::DrainControls()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        std::vector<std::pair<std::uint64_t, Prism::SharedTransmission>> Pending;
+        std::vector<std::pair<std::uint64_t, Prism::SharedIoCarrier>> Pending;
         Pending.reserve(ActiveControls_.size());
         for (const auto& [Id, Value] : ActiveControls_)
         {

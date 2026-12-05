@@ -23,19 +23,12 @@ namespace Prism::Native
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Request.Inbound);
+        auto Prepared = co_await Prism::Contract::InboundAdm::Prepare(Request.Inbound);
         if (!Prepared)
         {
             co_return std::unexpected(Prepared.error());
         }
         auto Admission = std::move(*Prepared);
-        if (!Request.Bytes)
-        {
-            const auto Failure = co_await Admission.Retire(
-                {Prism::Fault::Code::InvalidArgument});
-            co_return std::unexpected(Failure);
-        }
-
         std::exception_ptr Fatal;
         try
         {
@@ -43,7 +36,7 @@ namespace Prism::Native
                 Prism::Transport::Encrypted::DefaultHandshakeTimeout;
             auto Handshake = co_await Prism::Transport::Encrypted::SslHandshake(
                 {std::move(Request.Inbound), Request.Context, Deadline,
-                 std::move(Request.Bytes), Request.Role, std::move(Request.ServerName)});
+                 Request.Role, std::move(Request.ServerName)});
             if (!Handshake.Failure.Succeeded() || !Handshake.Stream)
             {
                 auto Failure = Handshake.Failure;
@@ -54,8 +47,8 @@ namespace Prism::Native
                 if (Handshake.Stream)
                 {
                     auto TlsOwner = std::make_shared<Prism::Transport::Encrypted>(
-                        std::move(Handshake.Stream), std::move(Handshake.Bytes));
-                    auto Child = std::static_pointer_cast<Prism::Transmission>(TlsOwner);
+                        std::move(Handshake.Stream));
+                    auto Child = std::static_pointer_cast<Prism::IoCarrier>(TlsOwner);
                     const auto Tracked = Admission.Track(Child);
                     if (!Tracked)
                     {
@@ -70,8 +63,8 @@ namespace Prism::Native
             }
 
             auto Transport = std::make_shared<Prism::Transport::Encrypted>(
-                std::move(Handshake.Stream), std::move(Handshake.Bytes));
-            auto Child = std::static_pointer_cast<Prism::Transmission>(Transport);
+                std::move(Handshake.Stream));
+            auto Child = std::static_pointer_cast<Prism::IoCarrier>(Transport);
             const auto Tracked = Admission.Track(Child);
             if (!Tracked)
             {
@@ -90,28 +83,30 @@ namespace Prism::Native
             Admission.Release();
             co_return Negotiated;
         }
-        catch (const std::bad_alloc &)
+        catch (const std::bad_alloc&)
         {
             Fatal = std::current_exception();
         }
-        auto Failure = Prism::Contract::InboundAdmission::ExceptionFailure(
+        auto Failure = Prism::Contract::InboundAdm::ExceptionFailure(
             std::move(Fatal));
         Failure = co_await Admission.Retire(Failure);
         co_return std::unexpected(Failure);
     }
 
-    auto Accept(AcceptRequest Request) -> Net::awaitable<AcceptResult>
+    auto Accept(AcceptRequest Request)
+        -> Net::awaitable<AcceptResult>
     {
         co_return co_await Detail::RunStrictHandshake(Detail::StrictHandshakeRequest{
-            std::move(Request.Raw), Request.SslContext, {}, std::move(Request.Bytes),
+            std::move(Request.Raw), Request.SslContext, {},
             Prism::Transport::Encrypted::HandshakeRole::Server});
     }
 
-    auto Connect(ConnectRequest Request) -> Net::awaitable<ConnectResult>
+    auto Connect(ConnectRequest Request)
+        -> Net::awaitable<ConnectResult>
     {
         auto Result = co_await Detail::RunStrictHandshake(Detail::StrictHandshakeRequest{
             std::move(Request.Raw), Request.SslContext, std::move(Request.ServerName),
-            std::move(Request.Bytes), Prism::Transport::Encrypted::HandshakeRole::Client});
+            Prism::Transport::Encrypted::HandshakeRole::Client});
         if (!Result)
         {
             co_return std::unexpected(Result.error());

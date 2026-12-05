@@ -3,13 +3,13 @@
  * @brief TrustTunnel HTTP/2 driver 对合并字节与终态的处理测试。
  */
 
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Contract/Io/IoResult.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Protocols/Http2/Session.hpp>
 #include <Prism/Protocols/Http2/Types.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/ReadCompletion.hpp>
-#include <Prism/Protocols/Trusttunnel/Detail/Http2/Transport.hpp>
+#include <Prism/Protocols/Trusttunnel/Detail/Http2/ReadStep.hpp>
+#include <Prism/Protocols/Trusttunnel/Detail/Http2/H2Carrier.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -35,8 +35,19 @@ namespace
     namespace Trusttunnel = Prism::Trusttunnel::Detail;
 
     using ReadStep = Trusttunnel::Http2ReadStep;
-    using ReadTransport = Trusttunnel::Http2Transport;
+    using ReadTransport = Trusttunnel::H2Carrier;
     using WriteResult = std::expected<void, Prism::Fault::Failure>;
+
+    template <typename Expected>
+    [[nodiscard]] auto ExpectedErrorCode(const Expected &Value)
+        -> unsigned int
+    {
+        if (Value)
+        {
+            return 0U;
+        }
+        return static_cast<unsigned int>(Value.error().Code);
+    }
 
     auto NoopTransportWrite(std::int32_t, std::span<const std::byte>)
         -> Net::awaitable<WriteResult>
@@ -44,16 +55,23 @@ namespace
         co_return WriteResult{};
     }
 
+    /**
+     * @brief 驱动测试协程，并重新抛出完成回调中的异常。
+     * @tparam Awaitable 测试协程的 awaitable 类型。
+     * @param[in,out] IoContext 驱动协程的事件循环，完成回调会停止它。
+     * @param Operation 待运行的测试协程。
+     */
     template <typename Awaitable>
-    auto RunCoro(Net::io_context &IoContext, Awaitable Operation) -> void
+    auto RunCoro(Net::io_context& IoContext, Awaitable Operation)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Operation),
-            [&Exception, &IoContext](std::exception_ptr Error)
-            {
-                Exception = std::move(Error);
-                IoContext.stop();
-            });
+                      [&Exception, &IoContext](std::exception_ptr Error)
+                      {
+                          Exception = std::move(Error);
+                          IoContext.stop();
+                      });
         IoContext.run();
         if (Exception)
         {
@@ -61,28 +79,36 @@ namespace
         }
     }
 
-    [[nodiscard]] auto MakeClientSettingsWire(Net::io_context &IoContext)
+    [[nodiscard]] auto MakeClientSettingsWire(Net::io_context& IoContext)
         -> std::vector<std::byte>
     {
         H2::Session Client(IoContext.get_executor(), false);
-        const std::array<H2::SettingsEntry, 1> Settings{{
-            {H2::SettingsMaxConcurrentStreams, 10}}};
+        const std::array<H2::SettingsEntry, 1> Settings{{{H2::SettingsMaxConcurrentStreams, 10}}};
         Client.SendSettings(Settings);
         std::vector<std::byte> Wire;
         (void)Client.Collect(Wire);
         return Wire;
     }
 
+    /** @brief 记录分段读取的数据、字节数和终态。 */
     struct ReadTerminalObservation final
     {
+        /** @brief 所有读取拼接后的数据。 */
         std::vector<std::byte> Data;
+        /** @brief 每次读取交付的字节数。 */
         std::array<std::size_t, 6> Counts{};
+        /** @brief 最后两次读取交付的终态。 */
         std::array<Prism::Fault::Failure, 2> Terminal{};
     };
 
-    auto ReadQueuedDataAndRepeatTerminal(
-        const std::shared_ptr<ReadTransport> &Transport,
-        const std::shared_ptr<ReadTerminalObservation> &Observation)
+    /**
+     * @brief 读取排队数据并重复读取终态。
+     * @param Transport 接收数据的 HTTP/2 传输。
+     * @param[out] Observation 保存各次读取结果。
+     * @return 等待读取和断言结束。
+     */
+    auto ReadQueuedDataAndRepeatTerminal(const std::shared_ptr<ReadTransport>& Transport,
+                                         const std::shared_ptr<ReadTerminalObservation>& Observation)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 2> Buffer{};
@@ -90,25 +116,29 @@ namespace
         {
             const auto Part = co_await Transport->ReadSome(Buffer);
             EXPECT_LE(Part.Bytes, Buffer.size());
-            if (Part.Bytes > Buffer.size()) co_return;
+            if (Part.Bytes > Buffer.size())
+                co_return;
             Observation->Counts[Index] = Part.Bytes;
-            Observation->Data.insert(
-                Observation->Data.end(), Buffer.begin(),
-                Buffer.begin() + static_cast<std::ptrdiff_t>(Part.Bytes));
-            if (Index >= 4) Observation->Terminal[Index - 4] = Part.Failure;
-            if (Index < 4) EXPECT_FALSE(Part.Failure.Failed());
-            else EXPECT_TRUE(Part.Failure.Failed());
+            Observation->Data.insert(Observation->Data.end(), Buffer.begin(),
+                                     Buffer.begin() + static_cast<std::ptrdiff_t>(Part.Bytes));
+            if (Index >= 4)
+                Observation->Terminal[Index - 4] = Part.Failure;
+            if (Index < 4)
+                EXPECT_FALSE(Part.Failure.Failed());
+            else
+                EXPECT_TRUE(Part.Failure.Failed());
         }
     }
 
-    [[nodiscard]] auto HasSettingsAck(const std::vector<std::byte> &Wire) -> bool
+    [[nodiscard]] auto HasSettingsAck(const std::vector<std::byte>& Wire)
+        -> bool
     {
-        return Wire.size() >= 9U &&
-            std::to_integer<std::uint8_t>(Wire[3]) == 4U &&
+        return Wire.size() >= 9U && std::to_integer<std::uint8_t>(Wire[3]) == 4U &&
             std::to_integer<std::uint8_t>(Wire[4]) == 1U;
     }
 
-    [[nodiscard]] auto CountSettingsAcks(const std::vector<std::byte> &Wire) -> std::size_t
+    [[nodiscard]] auto CountSettingsAcks(const std::vector<std::byte>& Wire)
+        -> std::size_t
     {
         std::size_t Count = 0;
         std::size_t Offset = 0;
@@ -124,10 +154,8 @@ namespace
             }
             const bool IsConnectionSettingsAck = PayloadLength == 0U &&
                 std::to_integer<std::uint8_t>(Wire[Offset + 3U]) == 4U &&
-                std::to_integer<std::uint8_t>(Wire[Offset + 4U]) == 1U &&
-                Wire[Offset + 5U] == std::byte{0} &&
-                Wire[Offset + 6U] == std::byte{0} &&
-                Wire[Offset + 7U] == std::byte{0} &&
+                std::to_integer<std::uint8_t>(Wire[Offset + 4U]) == 1U && Wire[Offset + 5U] == std::byte{0} &&
+                Wire[Offset + 6U] == std::byte{0} && Wire[Offset + 7U] == std::byte{0} &&
                 Wire[Offset + 8U] == std::byte{0};
             if (IsConnectionSettingsAck)
             {
@@ -138,10 +166,16 @@ namespace
         return Count;
     }
 
-    auto RunReadCompletion(
-        const Trusttunnel::Http2ReadCompletion &Completion,
-        const std::shared_ptr<H2::Session> &Session,
-        const std::shared_ptr<std::vector<std::byte>> &Output)
+    /**
+     * @brief 处理一次读取完成，并按需收集会话输出。
+     * @param Completion 本次读取的输入字节和结果。
+     * @param Session 接收输入的 HTTP/2 会话。
+     * @param[out] Output 非空时接收会话输出。
+     * @return 等待处理结束并交付读取步骤或错误。
+     */
+    auto RunReadCompletion(const Trusttunnel::Http2ReadCompletion& Completion,
+                           const std::shared_ptr<H2::Session>& Session,
+                           const std::shared_ptr<std::vector<std::byte>>& Output)
         -> Net::awaitable<std::expected<ReadStep, Prism::Fault::Failure>>
     {
         // 同步喂入语义：读完成只负责 Feed；Feed 生成的控制帧留在会话 TxBuffer，
@@ -153,17 +187,15 @@ namespace
         }
         co_return Result;
     }
-
+    /** @brief 收到请求头后提交 HTTP/2 响应并记录失败；借用对象须活到回调结束。 */
     struct ClientResponseOnHeaders final
     {
-        H2::Session &Server;
-        const std::array<std::byte, 7> &Payload;
-        std::optional<Prism::Fault::Failure> &Failure;
+        H2::Session& Server;
+        const std::array<std::byte, 7>& Payload;
+        std::optional<Prism::Fault::Failure>& Failure;
 
-        auto operator()(
-            const std::int32_t StreamId,
-            const H2::HeaderList &,
-            const bool) const -> void
+        auto operator()(const std::int32_t StreamId, const H2::HeaderList&, const bool) const
+            -> void
         {
             const auto Headers = Server.SubmitHeaders(StreamId, {{":status", "200"}}, false);
             if (!Headers)
@@ -186,14 +218,11 @@ TEST(TrusttunnelHttp2ReadCompletion, FeedsFrameBeforeEof)
     auto Session = std::make_shared<H2::Session>(IoContext.get_executor(), true);
     auto Output = std::make_shared<std::vector<std::byte>>();
     const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>(Input),
-        Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
+        std::span<const std::byte>(Input), Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -211,10 +240,9 @@ TEST(TrusttunnelHttp2ReadCompletion, PreservesPartialDataBeforeEof)
     Sender.SendSettings();
     const auto Stream = Sender.OpenStream({{":method", "POST"}, {":path", "/"}}, false);
     ASSERT_TRUE(Stream);
-    const std::array<std::byte, 3> CompletePayload{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
-    const std::array<std::byte, 4> PartialPayload{
-        std::byte{'d'}, std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 3> CompletePayload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    const std::array<std::byte, 4> PartialPayload{std::byte{'d'}, std::byte{'e'}, std::byte{'f'},
+                                                  std::byte{'g'}};
     ASSERT_EQ(Sender.SubmitData(*Stream, CompletePayload, false), H2::SubmitDataStatus::Accepted);
     ASSERT_EQ(Sender.SubmitData(*Stream, PartialPayload, true), H2::SubmitDataStatus::Accepted);
     std::vector<std::byte> Input;
@@ -228,14 +256,11 @@ TEST(TrusttunnelHttp2ReadCompletion, PreservesPartialDataBeforeEof)
     { Received.insert(Received.end(), Data.begin(), Data.end()); };
     auto Output = std::make_shared<std::vector<std::byte>>();
     const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>(Input),
-        Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
+        std::span<const std::byte>(Input), Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -252,33 +277,28 @@ TEST(TrusttunnelHttp2ReadCompletion, DeliversDataFramesBeforeSameReadEof)
     Sender.SendSettings();
     const auto Stream = Sender.OpenStream({{":method", "POST"}, {":path", "/"}}, false);
     ASSERT_TRUE(Stream);
-    const std::array<std::byte, 3> First{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
-    const std::array<std::byte, 4> Second{
-        std::byte{'d'}, std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 3> First{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    const std::array<std::byte, 4> Second{std::byte{'d'}, std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
     ASSERT_EQ(Sender.SubmitData(*Stream, First, false), H2::SubmitDataStatus::Accepted);
     ASSERT_EQ(Sender.SubmitData(*Stream, Second, true), H2::SubmitDataStatus::Accepted);
     std::vector<std::byte> Input;
     ASSERT_TRUE(Sender.Collect(Input));
 
-    auto Transport = std::make_shared<ReadTransport>(ReadTransport::Options{
-        .Executor = IoContext.get_executor(),
-        .Write = ReadTransport::WriteCb{NoopTransportWrite},
-        .Finish = ReadTransport::FinishCb{},
-        .Close = ReadTransport::CloseCb{}});
+    auto Transport = std::make_shared<ReadTransport>(
+        ReadTransport::Options{.Executor = IoContext.get_executor(),
+                               .Write = ReadTransport::WriteCb{NoopTransportWrite},
+                               .Finish = ReadTransport::FinishCb{},
+                               .Close = ReadTransport::CloseCb{}});
     auto Session = std::make_shared<H2::Session>(IoContext.get_executor(), true);
     Session->OnData = [Transport](std::int32_t, const std::span<const std::byte> Data)
     { Transport->Push(Data); };
     auto Output = std::make_shared<std::vector<std::byte>>();
     const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>(Input),
-        Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
+        std::span<const std::byte>(Input), Prism::IoResult{Input.size(), {Prism::Fault::Code::Eof}}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -289,9 +309,8 @@ TEST(TrusttunnelHttp2ReadCompletion, DeliversDataFramesBeforeSameReadEof)
     auto Observation = std::make_shared<ReadTerminalObservation>();
     RunCoro(IoContext, ReadQueuedDataAndRepeatTerminal(Transport, Observation));
 
-    const std::array<std::byte, 7> Expected{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
-        std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 7> Expected{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
+                                            std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
     EXPECT_EQ(Observation->Data, std::vector<std::byte>(Expected.begin(), Expected.end()));
     EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 1U, 2U, 2U, 0U, 0U}));
     EXPECT_EQ(Observation->Terminal[0].Code, Prism::Fault::Code::Eof);
@@ -300,10 +319,7 @@ TEST(TrusttunnelHttp2ReadCompletion, DeliversDataFramesBeforeSameReadEof)
     EXPECT_TRUE(Transport->Close());
     IoContext.restart();
     std::expected<void, Prism::Fault::Failure> Drain;
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Drain = co_await Transport->Activity()->Drain();
-    }());
+    RunCoro(IoContext, [&]() -> Net::awaitable<void> { Drain = co_await Transport->Activity()->Drain(); }());
     EXPECT_TRUE(Drain);
 }
 
@@ -312,14 +328,11 @@ TEST(TrusttunnelHttp2ReadCompletion, ZeroSuccessReadIsNotCleanEof)
     Net::io_context IoContext;
     auto Session = std::make_shared<H2::Session>(IoContext.get_executor(), true);
     auto Output = std::make_shared<std::vector<std::byte>>();
-    const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>{}, Prism::IoResult{0U, {}}};
+    const Trusttunnel::Http2ReadCompletion Completion{std::span<const std::byte>{}, Prism::IoResult{0U, {}}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -337,14 +350,11 @@ TEST(TrusttunnelHttp2ReadCompletion, FeedsFrameBeforeNativeFailure)
     auto Output = std::make_shared<std::vector<std::byte>>();
     const auto Native = std::make_error_code(std::errc::connection_reset);
     const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>(Input),
-        Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}};
+        std::span<const std::byte>(Input), Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -363,14 +373,11 @@ TEST(TrusttunnelHttp2ReadCompletion, FeedsFrameBeforeCanceledRead)
     auto Output = std::make_shared<std::vector<std::byte>>();
     const auto Native = std::make_error_code(std::errc::operation_canceled);
     const Trusttunnel::Http2ReadCompletion Completion{
-        std::span<const std::byte>(Input),
-        Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}};
+        std::span<const std::byte>(Input), Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}};
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Result;
 
     RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Result.emplace(co_await RunReadCompletion(Completion, Session, Output));
-    }());
+            { Result.emplace(co_await RunReadCompletion(Completion, Session, Output)); }());
 
     ASSERT_TRUE(Result.has_value());
     ASSERT_TRUE(Result->has_value());
@@ -385,9 +392,8 @@ TEST(TrusttunnelHttp2ReadCompletion, FeedsFrameBeforeCanceledRead)
 TEST(TrusttunnelHttp2ReadCompletion, QueuesSessionDataBeforeSameReadReset)
 {
     Net::io_context IoContext;
-    const std::array<std::byte, 7> Payload{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
-        std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 7> Payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
+                                           std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
     H2::Session Sender(IoContext.get_executor(), false);
     Sender.SendSettings();
     const auto StreamId = Sender.OpenStream({{":method", "POST"}, {":path", "/"}}, false);
@@ -397,32 +403,31 @@ TEST(TrusttunnelHttp2ReadCompletion, QueuesSessionDataBeforeSameReadReset)
     ASSERT_TRUE(Sender.Collect(Input));
 
     const auto CarrierCloseCalls = std::make_shared<std::size_t>(0);
-    auto Transport = std::make_shared<ReadTransport>(ReadTransport::Options{
-        .Executor = IoContext.get_executor(),
-        .Write = ReadTransport::WriteCb{NoopTransportWrite},
-        .Finish = ReadTransport::FinishCb{},
-        .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
-        {
-            ++*CarrierCloseCalls;
-            return WriteResult{};
-        }}});
+    auto Transport = std::make_shared<ReadTransport>(
+        ReadTransport::Options{.Executor = IoContext.get_executor(),
+                               .Write = ReadTransport::WriteCb{NoopTransportWrite},
+                               .Finish = ReadTransport::FinishCb{},
+                               .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
+                                                               {
+                                                                   ++*CarrierCloseCalls;
+                                                                   return WriteResult{};
+                                                               }}});
     auto Session = std::make_shared<H2::Session>(IoContext.get_executor(), true);
     Session->OnData = [Transport](std::int32_t, const std::span<const std::byte> Data)
-    {
-        Transport->Push(Data);
-    };
+    { Transport->Push(Data); };
     auto Output = std::make_shared<std::vector<std::byte>>();
     const auto Native = std::make_error_code(std::errc::connection_reset);
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Step;
 
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Step.emplace(co_await RunReadCompletion(
-            Trusttunnel::Http2ReadCompletion{
-                std::span<const std::byte>(Input),
-                Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}},
-            Session, Output));
-    }());
+    RunCoro(IoContext,
+            [&]() -> Net::awaitable<void>
+            {
+                Step.emplace(co_await RunReadCompletion(
+                    Trusttunnel::Http2ReadCompletion{
+                        std::span<const std::byte>(Input),
+                        Prism::IoResult{Input.size(), Prism::Fault::FromNative(Native)}},
+                    Session, Output));
+            }());
 
     ASSERT_TRUE(Step.has_value());
     ASSERT_TRUE(Step->has_value());
@@ -438,41 +443,30 @@ TEST(TrusttunnelHttp2ReadCompletion, QueuesSessionDataBeforeSameReadReset)
     RunCoro(IoContext, ReadQueuedDataAndRepeatTerminal(Transport, Observation));
     EXPECT_EQ(Observation->Data, std::vector<std::byte>(Payload.begin(), Payload.end()));
     EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 2U, 2U, 1U, 0U, 0U}));
-    for (const auto &Terminal : Observation->Terminal)
+    for (const auto& Terminal : Observation->Terminal)
     {
         EXPECT_EQ(Terminal.Code, Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Terminal.Native, Native);
     }
 
     IoContext.restart();
-    IoContext.restart();
-    IoContext.restart();
-    IoContext.restart();
-    IoContext.restart();
-    IoContext.restart();
-    IoContext.restart();
     const auto Closed = Transport->Close();
-    ASSERT_TRUE(Closed) << (Closed ? 0U : static_cast<unsigned>(Closed.error().Code));
+    ASSERT_TRUE(Closed) << ExpectedErrorCode(Closed);
     IoContext.restart();
     std::expected<void, Prism::Fault::Failure> Drain;
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Drain = co_await Transport->Activity()->Drain();
-    }());
-    ASSERT_TRUE(Drain) << (Drain ? 0U : static_cast<unsigned>(Drain.error().Code));
+    RunCoro(IoContext, [&]() -> Net::awaitable<void> { Drain = co_await Transport->Activity()->Drain(); }());
+    ASSERT_TRUE(Drain) << ExpectedErrorCode(Drain);
     EXPECT_EQ(*CarrierCloseCalls, 1U);
 }
 
 TEST(TrusttunnelHttp2ReadCompletion, ClientSessionQueuesResponseBeforeSameReadReset)
 {
     Net::io_context IoContext;
-    const std::array<std::byte, 7> Payload{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
-        std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 7> Payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
+                                           std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
     auto Client = std::make_shared<H2::Session>(IoContext.get_executor(), false);
     Client->SendSettings();
-    const auto StreamId = Client->OpenStream(
-        {{":method", "CONNECT"}, {":authority", "example.test"}}, false);
+    const auto StreamId = Client->OpenStream({{":method", "CONNECT"}, {":authority", "example.test"}}, false);
     ASSERT_TRUE(StreamId);
     std::vector<std::byte> RequestWire;
     ASSERT_TRUE(Client->Collect(RequestWire));
@@ -488,31 +482,30 @@ TEST(TrusttunnelHttp2ReadCompletion, ClientSessionQueuesResponseBeforeSameReadRe
     ASSERT_TRUE(Server.Collect(ResponseWire));
 
     const auto CarrierCloseCalls = std::make_shared<std::size_t>(0);
-    auto Transport = std::make_shared<ReadTransport>(ReadTransport::Options{
-        .Executor = IoContext.get_executor(),
-        .Write = ReadTransport::WriteCb{NoopTransportWrite},
-        .Finish = ReadTransport::FinishCb{},
-        .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
-        {
-            ++*CarrierCloseCalls;
-            return WriteResult{};
-        }}});
+    auto Transport = std::make_shared<ReadTransport>(
+        ReadTransport::Options{.Executor = IoContext.get_executor(),
+                               .Write = ReadTransport::WriteCb{NoopTransportWrite},
+                               .Finish = ReadTransport::FinishCb{},
+                               .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
+                                                               {
+                                                                   ++*CarrierCloseCalls;
+                                                                   return WriteResult{};
+                                                               }}});
     Client->OnData = [Transport](std::int32_t, const std::span<const std::byte> Data)
-    {
-        Transport->Push(Data);
-    };
+    { Transport->Push(Data); };
     auto Output = std::make_shared<std::vector<std::byte>>();
     const auto Native = std::make_error_code(std::errc::connection_reset);
     std::optional<std::expected<ReadStep, Prism::Fault::Failure>> Step;
 
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Step.emplace(co_await RunReadCompletion(
-            Trusttunnel::Http2ReadCompletion{
-                std::span<const std::byte>(ResponseWire),
-                Prism::IoResult{ResponseWire.size(), Prism::Fault::FromNative(Native)}},
-            Client, Output));
-    }());
+    RunCoro(IoContext,
+            [&]() -> Net::awaitable<void>
+            {
+                Step.emplace(co_await RunReadCompletion(
+                    Trusttunnel::Http2ReadCompletion{
+                        std::span<const std::byte>(ResponseWire),
+                        Prism::IoResult{ResponseWire.size(), Prism::Fault::FromNative(Native)}},
+                    Client, Output));
+            }());
 
     ASSERT_TRUE(Step.has_value());
     ASSERT_TRUE(Step->has_value());
@@ -527,36 +520,30 @@ TEST(TrusttunnelHttp2ReadCompletion, ClientSessionQueuesResponseBeforeSameReadRe
     RunCoro(IoContext, ReadQueuedDataAndRepeatTerminal(Transport, Observation));
     EXPECT_EQ(Observation->Data, std::vector<std::byte>(Payload.begin(), Payload.end()));
     EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 2U, 2U, 1U, 0U, 0U}));
-    for (const auto &Terminal : Observation->Terminal)
+    for (const auto& Terminal : Observation->Terminal)
     {
         EXPECT_EQ(Terminal.Code, Prism::Fault::Code::ConnectionReset);
         EXPECT_EQ(Terminal.Native, Native);
     }
 
     IoContext.restart();
-    IoContext.restart();
     const auto Closed = Transport->Close();
-    ASSERT_TRUE(Closed) << (Closed ? 0U : static_cast<unsigned>(Closed.error().Code));
+    ASSERT_TRUE(Closed) << ExpectedErrorCode(Closed);
     IoContext.restart();
     std::expected<void, Prism::Fault::Failure> Drain;
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Drain = co_await Transport->Activity()->Drain();
-    }());
-    ASSERT_TRUE(Drain) << (Drain ? 0U : static_cast<unsigned>(Drain.error().Code));
+    RunCoro(IoContext, [&]() -> Net::awaitable<void> { Drain = co_await Transport->Activity()->Drain(); }());
+    ASSERT_TRUE(Drain) << ExpectedErrorCode(Drain);
     EXPECT_EQ(*CarrierCloseCalls, 1U);
 }
 
 TEST(TrusttunnelHttp2ReadCompletion, ClientSessionDrainsDataBeforeEofAckWriteFailure)
 {
     Net::io_context IoContext;
-    const std::array<std::byte, 7> Payload{
-        std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
-        std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
+    const std::array<std::byte, 7> Payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, std::byte{'d'},
+                                           std::byte{'e'}, std::byte{'f'}, std::byte{'g'}};
     auto Client = std::make_shared<H2::Session>(IoContext.get_executor(), false);
     Client->SendSettings();
-    const auto StreamId = Client->OpenStream(
-        {{":method", "CONNECT"}, {":authority", "example.test"}}, false);
+    const auto StreamId = Client->OpenStream({{":method", "CONNECT"}, {":authority", "example.test"}}, false);
     ASSERT_TRUE(StreamId);
     std::vector<std::byte> RequestWire;
     ASSERT_TRUE(Client->Collect(RequestWire));
@@ -572,31 +559,27 @@ TEST(TrusttunnelHttp2ReadCompletion, ClientSessionDrainsDataBeforeEofAckWriteFai
     ASSERT_TRUE(Server.Collect(ResponseWire));
 
     const auto CarrierCloseCalls = std::make_shared<std::size_t>(0);
-    auto Transport = std::make_shared<ReadTransport>(ReadTransport::Options{
-        .Executor = IoContext.get_executor(),
-        .Write = ReadTransport::WriteCb{NoopTransportWrite},
-        .Finish = ReadTransport::FinishCb{},
-        .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
-        {
-            ++*CarrierCloseCalls;
-            return WriteResult{};
-        }}});
+    auto Transport = std::make_shared<ReadTransport>(
+        ReadTransport::Options{.Executor = IoContext.get_executor(),
+                               .Write = ReadTransport::WriteCb{NoopTransportWrite},
+                               .Finish = ReadTransport::FinishCb{},
+                               .Close = ReadTransport::CloseCb{[CarrierCloseCalls]
+                                                               {
+                                                                   ++*CarrierCloseCalls;
+                                                                   return WriteResult{};
+                                                               }}});
     Client->OnData = [Transport](std::int32_t, const std::span<const std::byte> Data)
-    {
-        Transport->Push(Data);
-    };
-    const auto Read = Prism::IoResult{
-        ResponseWire.size(), Prism::Fault::Failure{Prism::Fault::Code::Eof}};
+    { Transport->Push(Data); };
+    const auto Read = Prism::IoResult{ResponseWire.size(), Prism::Fault::Failure{Prism::Fault::Code::Eof}};
     std::optional<ReadStep> Step;
 
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Step = Trusttunnel::ProcessHttp2ReadCompletion(
-            Trusttunnel::Http2ReadCompletion{
-                std::span<const std::byte>(ResponseWire), Read},
-            Client);
-        co_return;
-    }());
+    RunCoro(IoContext,
+            [&]() -> Net::awaitable<void>
+            {
+                Step = Trusttunnel::ProcessHttp2ReadCompletion(
+                    Trusttunnel::Http2ReadCompletion{std::span<const std::byte>(ResponseWire), Read}, Client);
+                co_return;
+            }());
 
     ASSERT_TRUE(Step.has_value());
     EXPECT_TRUE(Step->Terminal);
@@ -618,20 +601,17 @@ TEST(TrusttunnelHttp2ReadCompletion, ClientSessionDrainsDataBeforeEofAckWriteFai
     RunCoro(IoContext, ReadQueuedDataAndRepeatTerminal(Transport, Observation));
     EXPECT_EQ(Observation->Data, std::vector<std::byte>(Payload.begin(), Payload.end()));
     EXPECT_EQ(Observation->Counts, (std::array<std::size_t, 6>{2U, 2U, 2U, 1U, 0U, 0U}));
-    for (const auto &Terminal : Observation->Terminal)
+    for (const auto& Terminal : Observation->Terminal)
     {
         EXPECT_EQ(Terminal.Code, Prism::Fault::Code::Eof);
     }
 
     IoContext.restart();
     const auto Closed = Transport->Close();
-    ASSERT_TRUE(Closed) << (Closed ? 0U : static_cast<unsigned>(Closed.error().Code));
+    ASSERT_TRUE(Closed) << ExpectedErrorCode(Closed);
     IoContext.restart();
     std::expected<void, Prism::Fault::Failure> Drain;
-    RunCoro(IoContext, [&]() -> Net::awaitable<void>
-    {
-        Drain = co_await Transport->Activity()->Drain();
-    }());
-    ASSERT_TRUE(Drain) << (Drain ? 0U : static_cast<unsigned>(Drain.error().Code));
+    RunCoro(IoContext, [&]() -> Net::awaitable<void> { Drain = co_await Transport->Activity()->Drain(); }());
+    ASSERT_TRUE(Drain) << ExpectedErrorCode(Drain);
     EXPECT_EQ(*CarrierCloseCalls, 1U);
 }

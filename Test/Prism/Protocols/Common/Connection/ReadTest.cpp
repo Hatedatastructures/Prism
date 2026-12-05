@@ -4,8 +4,6 @@
  */
 
 #include <gtest/gtest.h>
-#include <boost/asio/as_tuple.hpp>
-#include <boost/asio/deferred.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -17,229 +15,147 @@
 #include <memory>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
-#include <Prism/Foundation/Error.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Protocols/Common/Read.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 namespace
 {
     namespace Net = boost::asio;
     namespace Fault = Prism::Fault;
-    using Prism::PrismMockTransport;
 
-template <typename Factory>
-    auto RunCoro(Net::io_context &IoContext, Factory FactoryFn) -> void
+    template <typename Factory>
+    auto RunCoro(Net::io_context &IoContext, Factory FactoryFn)
+        -> void
     {
         std::exception_ptr Failure;
-        Net::co_spawn(IoContext, FactoryFn(), [&](std::exception_ptr ErrorValue)
-                      {
-                          Failure = ErrorValue;
-                          IoContext.stop();
-                      });
+        bool Finished = false;
+        Net::co_spawn(IoContext, FactoryFn(), [&Failure, &Finished](std::exception_ptr ErrorValue)
+        {
+            Failure = std::move(ErrorValue);
+            Finished = true;
+        });
         IoContext.run();
+        EXPECT_TRUE(Finished);
         if (Failure)
         {
             std::rethrow_exception(Failure);
         }
     }
 
-class PartialErrorTransport final : public Prism::Transmission
+    /** @brief 同一次 I/O 回执交付部分字节和原生错误。 */
+    class PartialErrorTransport final : public Prism::IoCarrier
     {
     public:
-        explicit PartialErrorTransport(Net::any_io_executor Ex, const bool WriteMode = false)
-            : Prism::Transmission(Ex), Ex_(std::move(Ex)), WriteMode_(WriteMode)
+        explicit PartialErrorTransport(Net::any_io_executor Executor) : Prism::IoCarrier(Executor) {}
+
+        [[nodiscard]] auto ReadCalls() const noexcept
+            -> std::size_t { return ReadCalls_; }
+
+    protected:
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
+            std::size_t Count = 0U;
+            if (ReadCalls_++ == 0)
+            {
+                Count = (std::min)(Buffer.size(), Bytes_.size());
+            }
+            std::copy_n(Bytes_.begin(), Count, Buffer.begin());
+            PostResult(Executor(), std::move(Handler), {Count, ResetFailure()});
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            return Ex_;
+            const auto Count = (std::min)(Buffer.size(), Bytes_.size());
+            PostResult(Executor(), std::move(Handler), {Count, ResetFailure()});
         }
 
-        [[nodiscard]] auto IsOpen() const -> bool override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            return !Closed_;
+            PostResult(Executor(), std::move(Handler), {});
         }
 
-        [[nodiscard]] auto ReadCalls() const noexcept -> std::size_t
-        {
-            return ReadCalls_;
-        }
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override { return {}; }
 
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(ReadWork{}, Ex_), Handler,
-                ReadInput{std::static_pointer_cast<PartialErrorTransport>(
-                              Prism::Transmission::shared_from_this()),
-                          Buffer});
-        }
-
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(WriteWork{}, Ex_), Handler,
-                WriteInput{std::static_pointer_cast<PartialErrorTransport>(
-                               Prism::Transmission::shared_from_this()),
-                           Buffer});
-        }
-
-        auto StartWriteShutdown(Completion Handler) -> void override
-        {
-            Prism::Transmission::PostResult(Ex_, std::move(Handler), {});
-        }
-
-        [[nodiscard]] auto OnClose() -> ControlResult override
-        {
-            Closed_ = true;
-            return {};
-        }
-
-        [[nodiscard]] auto OnCancel() -> ControlResult override
-        {
-            return {};
-        }
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override { return {}; }
 
     private:
-        struct ReadInput final
+        [[nodiscard]] static auto ResetFailure() noexcept
+            -> Fault::Failure
         {
-            std::shared_ptr<PartialErrorTransport> Owner;
-            std::span<std::byte> Buffer;
-        };
-        struct WriteInput final
-        {
-            std::shared_ptr<PartialErrorTransport> Owner;
-            std::span<const std::byte> Buffer;
-        };
-        /** @brief 原协程体原位保留，新前门一次性映射正式结果。 */
-        struct ReadWork final
-        {
-            template<class State>
-            auto operator()(State Operation, ReadInput Input) const -> void
-            {
-                Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                auto [Exception, Count] = co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->ReadPartial(Input.Buffer, Error),
-                    Net::as_tuple(Net::deferred));
-                if (Exception)
-                {
-                    co_return std::tuple{Prism::IoResult{0,
-                        Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception))}};
-                }
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
-            }
-        };
-        struct WriteWork final
-        {
-            template<class State>
-            auto operator()(State Operation, WriteInput Input) const -> void
-            {
-                Prism::Transmission::ConfigureIo(Operation);
-                std::error_code Error;
-                auto [Exception, Count] = co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->WritePartial(Input.Buffer, Error),
-                    Net::as_tuple(Net::deferred));
-                if (Exception)
-                {
-                    co_return std::tuple{Prism::IoResult{0,
-                        Prism::Contract::InboundAdmission::ExceptionFailure(std::move(Exception))}};
-                }
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
-            }
-        };
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code &Error)
-            -> Net::awaitable<std::size_t>
-        {
-            ++ReadCalls_;
-            if (WriteMode_)
-            {
-                Error = std::make_error_code(std::errc::connection_reset);
-                co_return 0;
-            }
-            Error = std::make_error_code(std::errc::connection_reset);
-            if (Consumed_ || Buffer.size() < Data_.size())
-            {
-                co_return 0;
-            }
-            std::copy(Data_.begin(), Data_.end(), Buffer.begin());
-            Consumed_ = true;
-            co_return Data_.size();
+            return Fault::FromNative(std::make_error_code(std::errc::connection_reset));
         }
-        [[nodiscard]] auto WritePartial(std::span<const std::byte>, std::error_code &Error)
-            -> Net::awaitable<std::size_t>
-        {
-            if (WriteMode_)
-            {
-                Error = std::make_error_code(std::errc::connection_reset);
-                co_return Data_.size();
-            }
-            Error = std::make_error_code(std::errc::broken_pipe);
-            co_return 0;
-        }
-        Net::any_io_executor Ex_;
-        std::array<std::byte, 2> Data_{std::byte{0xA1}, std::byte{0xA2}};
+        const std::array<std::byte, 2> Bytes_{std::byte{0xA1}, std::byte{0xA2}};
         std::size_t ReadCalls_{0};
-        bool WriteMode_{false};
-        bool Consumed_{false};
-        bool Closed_{false};
     };
 
     /** @brief 先交付有效前缀，再返回带 reset cause 的非法 overreport。 */
-    class ExactIoOverreportTransport final : public Prism::Transmission
+    class ExactIoOverreportTransport final : public Prism::IoCarrier
     {
     public:
+        /** @brief 指定模拟载体何时回报超出缓冲大小的字节数。 */
         enum class Mode : std::uint8_t
         {
+            /** @brief 先交付有效前缀，再回报超出大小的结果。 */
             AfterValidPrefix,
+            /** @brief 首次读取即回报超出大小的结果。 */
             FirstRead,
+            /** @brief 首次写入即回报超出大小的结果。 */
             FirstWrite
         };
 
         explicit ExactIoOverreportTransport(
             Net::any_io_executor Executor,
             Mode OverreportMode = Mode::AfterValidPrefix)
-            : Prism::Transmission(Executor), Executor_(std::move(Executor)),
+            : Prism::IoCarrier(Executor), Executor_(std::move(Executor)),
               OverreportMode_(OverreportMode)
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Executor_;
         }
 
-        [[nodiscard]] auto IsOpen() const -> bool override
+        [[nodiscard]] auto IsOpen() const
+            -> bool override
         {
             return !Closed_;
         }
 
-        [[nodiscard]] auto Written() const noexcept -> std::span<const std::uint8_t>
+        [[nodiscard]] auto Written() const noexcept
+            -> std::span<const std::uint8_t>
         {
             return Written_;
         }
 
-        [[nodiscard]] auto ReadCalls() const noexcept -> std::size_t
+        [[nodiscard]] auto ReadCalls() const noexcept
+            -> std::size_t
         {
             return ReadCalls_;
         }
 
-        [[nodiscard]] auto WriteCalls() const noexcept -> std::size_t
+        [[nodiscard]] auto WriteCalls() const noexcept
+            -> std::size_t
         {
             return WriteCalls_;
         }
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++ReadCalls_;
             if (ReadCalls_ == 1U && OverreportMode_ == Mode::FirstRead)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor_, std::move(Handler), {Buffer.size() + 1U, ResetFailure()});
                 return;
             }
@@ -247,19 +163,20 @@ class PartialErrorTransport final : public Prism::Transmission
             if (ReadCalls_ == 1U)
             {
                 std::fill_n(Buffer.begin(), Count, std::byte{0xA1});
-                Prism::Transmission::PostResult(Executor_, std::move(Handler), {Count, {}});
+                Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {Count, {}});
                 return;
             }
-            Prism::Transmission::PostResult(
+            Prism::IoCarrier::PostResult(
                 Executor_, std::move(Handler), {Buffer.size() + 1U, ResetFailure()});
         }
 
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             ++WriteCalls_;
             if (WriteCalls_ == 1U && OverreportMode_ == Mode::FirstWrite)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor_, std::move(Handler), {Buffer.size() + 1U, ResetFailure()});
                 return;
             }
@@ -268,31 +185,35 @@ class PartialErrorTransport final : public Prism::Transmission
             {
                 const auto *First = reinterpret_cast<const std::uint8_t *>(Buffer.data());
                 Written_.insert(Written_.end(), First, First + Count);
-                Prism::Transmission::PostResult(Executor_, std::move(Handler), {Count, {}});
+                Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {Count, {}});
                 return;
             }
-            Prism::Transmission::PostResult(
+            Prism::IoCarrier::PostResult(
                 Executor_, std::move(Handler), {Buffer.size() + 1U, ResetFailure()});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor_, std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             Closed_ = true;
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             return {};
         }
 
     private:
-        [[nodiscard]] static auto ResetFailure() -> Fault::Failure
+        [[nodiscard]] static auto ResetFailure()
+            -> Fault::Failure
         {
             return Fault::FromNative(std::make_error_code(std::errc::connection_reset));
         }
@@ -386,120 +307,56 @@ TEST(CommonRead, WriteAllIoRejectsFirstWriteOverreportWithoutCountingInvalidByte
     EXPECT_TRUE(Raw->Written().empty());
 }
 
-TEST(CommonRead, RejectsOverreportedReadMin)
+TEST(CommonRead, ExactIoPreservesBytesAndNativeErrorFromSameRead)
+{
+    Net::io_context Io;
+    auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
+    std::array<std::uint8_t, 2> Buffer{};
+    RunCoro(Io, [&]() -> Net::awaitable<void>
     {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PrismMockTransport>(Io.get_executor());
-        Raw->OverreportRead = true;
-        std::array<std::byte, 4> Buffer{};
+        const auto Result = co_await Prism::Protocol::Common::ReadExactIo(Raw, Buffer);
+        EXPECT_EQ(Result.Bytes, Buffer.size());
+        EXPECT_EQ(Result.Failure.Code, Fault::Code::ConnectionReset);
+        EXPECT_EQ(Result.Failure.Native, std::make_error_code(std::errc::connection_reset));
+        EXPECT_EQ(Buffer, (std::array<std::uint8_t, 2>{0xA1, 0xA2}));
+    });
+    EXPECT_EQ(Raw->ReadCalls(), 1U);
+}
 
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto [Code, Count] = co_await Prism::Protocol::Common::ReadMin(*Raw, Buffer, 2);
-                    EXPECT_EQ(Code, Fault::Code::IoError);
-                    EXPECT_EQ(Count, 0U);
-                });
-    }
+TEST(CommonRead, TransmissionReadExactPreservesPartialCountWithError)
+{
+    Net::io_context Io;
+    auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
+    std::array<std::byte, 2> Buffer{};
+    std::error_code Error;
+    std::size_t Count = 0;
 
-TEST(CommonRead, PreservesPartialReadCountWhenReadMinReturnsError)
+    RunCoro(Io, [&]() -> Net::awaitable<void>
     {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
-        std::array<std::byte, 2> Buffer{};
+        const auto Result = co_await Raw->ReadExact(Buffer);
+        Error = Prism::Fault::ToNative(Result.Failure);
+        Count = Result.Bytes;
+    });
 
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto [Code, Count] = co_await Prism::Protocol::Common::ReadMin(*Raw, Buffer, 2);
-                    EXPECT_EQ(Code, Fault::Code::ConnectionReset);
-                    EXPECT_EQ(Count, 2U);
-                    EXPECT_EQ(Buffer, (std::array<std::byte, 2>{std::byte{0xA1}, std::byte{0xA2}}));
-                });
-        EXPECT_EQ(Raw->ReadCalls(), 1U);
-    }
+    EXPECT_EQ(Count, 2U);
+    EXPECT_EQ(Error, std::make_error_code(std::errc::connection_reset));
+}
 
-TEST(CommonRead, RejectsOverreportedReadRemaining)
+TEST(CommonRead, TransmissionWriteExactPreservesPartialCountWithError)
+{
+    Net::io_context Io;
+    auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
+    const std::array<std::byte, 2> Buffer{std::byte{0xB1}, std::byte{0xB2}};
+    std::error_code Error;
+    std::size_t Count = 0;
+
+    RunCoro(Io, [&]() -> Net::awaitable<void>
     {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PrismMockTransport>(Io.get_executor());
-        Raw->OverreportRead = true;
-        std::array<std::byte, 4> Buffer{};
+        const auto Result = co_await Raw->WriteExact(Buffer);
+        Error = Prism::Fault::ToNative(Result.Failure);
+        Count = Result.Bytes;
+    });
 
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto [Code, Count] = co_await Prism::Protocol::Common::ReadRemaining(
-                        Prism::Protocol::Common::RemainingOpts{*Raw, Buffer, 0, 2});
-                    EXPECT_EQ(Code, Fault::Code::IoError);
-                    EXPECT_EQ(Count, 0U);
-        });
-    }
-
-TEST(CommonRead, PreservesPartialReadCountWhenReadRemainingReturnsError)
-    {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
-        std::array<std::byte, 2> Buffer{};
-
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto [Code, Count] = co_await Prism::Protocol::Common::ReadRemaining(
-                        Prism::Protocol::Common::RemainingOpts{*Raw, Buffer, 0, 2});
-                    EXPECT_EQ(Code, Fault::Code::ConnectionReset);
-                    EXPECT_EQ(Count, 2U);
-                    EXPECT_EQ(Buffer, (std::array<std::byte, 2>{std::byte{0xA1}, std::byte{0xA2}}));
-                });
-        EXPECT_EQ(Raw->ReadCalls(), 1U);
-    }
-
-TEST(CommonRead, TransmissionAsyncReadPreservesPartialCountWhenReturningError)
-    {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor());
-        std::array<std::byte, 2> Buffer{};
-        std::error_code Error;
-        std::size_t Count = 0;
-
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto Result = co_await Raw->ReadExact(Buffer);
-                    Error = Prism::Fault::ToNative(Result.Failure);
-                    Count = Result.Bytes;
-                });
-
-        EXPECT_EQ(Count, 2U);
-        EXPECT_EQ(Error, std::make_error_code(std::errc::connection_reset));
-    }
-
-TEST(CommonRead, TransmissionAsyncWritePreservesPartialCountWhenReturningError)
-    {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PartialErrorTransport>(Io.get_executor(), true);
-        const std::array<std::byte, 2> Buffer{std::byte{0xB1}, std::byte{0xB2}};
-        std::error_code Error;
-        std::size_t Count = 0;
-
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto Result = co_await Raw->WriteExact(Buffer);
-                    Error = Prism::Fault::ToNative(Result.Failure);
-                    Count = Result.Bytes;
-                });
-
-        EXPECT_EQ(Count, 2U);
-        EXPECT_EQ(Error, std::make_error_code(std::errc::connection_reset));
-    }
-
-TEST(CommonRead, RejectsInvalidReadWindowBeforeSubspan)
-    {
-        Net::io_context Io;
-        auto Raw = std::make_shared<PrismMockTransport>(Io.get_executor());
-        std::array<std::byte, 4> Buffer{};
-
-        RunCoro(Io, [&]() -> Net::awaitable<void>
-                {
-                    const auto [Code, Count] = co_await Prism::Protocol::Common::ReadRemaining(
-                        Prism::Protocol::Common::RemainingOpts{*Raw, Buffer, 5, 5});
-                    EXPECT_EQ(Code, Fault::Code::IoError);
-                    EXPECT_EQ(Count, 5U);
-                    EXPECT_EQ(Raw->ReadsDone, 0U);
-                });
-    }
+    EXPECT_EQ(Count, 2U);
+    EXPECT_EQ(Error, std::make_error_code(std::errc::connection_reset));
+}

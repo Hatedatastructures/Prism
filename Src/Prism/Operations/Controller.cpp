@@ -1,7 +1,7 @@
 /** @file Controller.cpp @brief 管理 HTTP 控制器启动与排空实现。 */
 #include <Prism/Operations/Controller.hpp>
 
-#include <Prism/Foundation/Fault/FailureState.hpp>
+#include <Prism/Foundation/Fault/FailState.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/executor_work_guard.hpp>
@@ -28,17 +28,18 @@
 
 namespace Prism::Operations
 {
+    /** @brief 持有管理控制器的执行域、路由、服务和退出状态。 */
     struct Controller::State final
     {
         using IoContext = Net::io_context;
         using WorkGuard = Net::executor_work_guard<IoContext::executor_type>;
-        using DrainSignal = Net::experimental::concurrent_channel<
-            void(boost::system::error_code, Controller::Deadline)>;
+        using DrainSignal =
+            Net::experimental::concurrent_channel<void(boost::system::error_code, Controller::Deadline)>;
 
         explicit State(Controller::Options OptionsValue)
             : Configuration(std::move(OptionsValue)), Io(1), Work(Net::make_work_guard(Io)),
               OperationsRouter(Io.get_executor(), std::move(Configuration.Handlers),
-                  Controller::MakeRouterOptions(Configuration)),
+                               Controller::MakeRouterOptions(Configuration)),
               Server(std::make_unique<HttpServer>(
                   Controller::MakeServerOptions(Io.get_executor(), Configuration, OperationsRouter)))
         {
@@ -54,9 +55,10 @@ namespace Prism::Operations
         std::atomic<bool> DrainStarted{false};
         std::atomic<bool> DrainSucceeded{false};
         std::atomic<bool> IoReturned{false};
-        Prism::Fault::FailureState IoFailure;
+        Prism::Fault::FailState IoFailure;
         std::atomic<std::shared_ptr<DrainSignal>> IoExitWaiter;
 
+        /** @brief 等待结束时关闭回执并撤销匹配的退出等待登记。 */
         struct DrainWaiterReset final
         {
             std::shared_ptr<State> Owner;
@@ -64,7 +66,8 @@ namespace Prism::Operations
 
             ~DrainWaiterReset() noexcept
             {
-                if (!Owner || !Receipt) return;
+                if (!Owner || !Receipt)
+                    return;
                 try
                 {
                     (void)Receipt->close();
@@ -73,23 +76,24 @@ namespace Prism::Operations
                 {
                 }
                 auto Expected = Receipt;
-                (void)Owner->IoExitWaiter.compare_exchange_strong(
-                    Expected, std::shared_ptr<DrainSignal>{}, std::memory_order_acq_rel);
+                (void)Owner->IoExitWaiter.compare_exchange_strong(Expected, std::shared_ptr<DrainSignal>{},
+                                                                  std::memory_order_acq_rel);
             }
         };
     };
 
-    Controller::Controller(Options OptionsValue)
-        : State_(std::make_shared<State>(std::move(OptionsValue)))
+    Controller::Controller(Options OptionsValue) : State_(std::make_shared<State>(std::move(OptionsValue)))
     {
     }
 
-    auto Controller::LocalEndpoint() const -> Endpoint
+    auto Controller::LocalEndpoint() const
+        -> Endpoint
     {
         return State_->Server->LocalEndpoint();
     }
 
-    auto Controller::Start() -> HttpServerStartResult
+    auto Controller::Start()
+        -> StartRes
     {
         if (State_->StartAttempted.exchange(true, std::memory_order_acq_rel))
         {
@@ -97,14 +101,15 @@ namespace Prism::Operations
                 boost::system::errc::make_error_code(boost::system::errc::operation_in_progress));
         }
 
-        std::optional<HttpServerStartResult> Result;
+        std::optional<StartRes> Result;
         std::exception_ptr Failure;
         Net::co_spawn(State_->Io, State_->Server->Start(),
-            [&Result, &Failure](std::exception_ptr Exception, HttpServerStartResult Started)
-            {
-                Failure = std::move(Exception);
-                if (!Failure) Result.emplace(std::move(Started));
-            });
+                      [&Result, &Failure](std::exception_ptr Exception, StartRes Started)
+                      {
+                          Failure = std::move(Exception);
+                          if (!Failure)
+                              Result.emplace(std::move(Started));
+                      });
 
         while (!Result && !Failure)
         {
@@ -127,7 +132,8 @@ namespace Prism::Operations
         if (!Result || !*Result)
         {
             State_->Work.reset();
-            if (Result) return std::move(*Result);
+            if (Result)
+                return std::move(*Result);
             return std::unexpected(
                 boost::system::errc::make_error_code(boost::system::errc::operation_canceled));
         }
@@ -146,7 +152,8 @@ namespace Prism::Operations
         return std::move(*Result);
     }
 
-    auto Controller::Drain(const Deadline Limit) -> Net::awaitable<DrainResult>
+    auto Controller::Drain(const Deadline Limit)
+        -> Net::awaitable<DrainResult>
     {
         const auto StateValue = State_;
         if (!StateValue->ThreadStarted.load(std::memory_order_acquire))
@@ -162,35 +169,39 @@ namespace Prism::Operations
             StateValue->IoExitWaiter.store(Receipt, std::memory_order_release);
             const State::DrainWaiterReset ResetWaiter{StateValue, Receipt};
             auto Result = co_await Net::co_spawn(StateValue->Io.get_executor(),
-                DrainOnManagementIo(StateValue, Limit), Net::use_awaitable);
-            if (Result.Failure.Failed()) co_return Result;
+                                                 DrainOnManagementIo(StateValue, Limit), Net::use_awaitable);
+            if (Result.Failure.Failed())
+                co_return Result;
 
             boost::system::error_code ReceiptError;
-            const auto ExitRace = co_await (
-                Receipt->async_receive(Net::redirect_error(Net::use_awaitable, ReceiptError)) ||
-                WaitUntil(Limit));
+            const auto ExitRace =
+                co_await (Receipt->async_receive(Net::redirect_error(Net::use_awaitable, ReceiptError)) ||
+                          WaitUntil(Limit));
             if (ExitRace.index() == 1U)
             {
                 const auto Error = std::get<1>(ExitRace);
                 if (Error)
                 {
                     const auto Failure = StateValue->IoFailure.Load();
-                    if (Failure.Failed()) Result.Failure = Failure;
-                    else Result.Failure = Prism::Fault::FromNative(static_cast<std::error_code>(Error));
+                    if (Failure.Failed())
+                        Result.Failure = Failure;
+                    else
+                        Result.Failure = Prism::Fault::FromNative(static_cast<std::error_code>(Error));
                 }
                 else
                 {
                     Result.Failure = Prism::Fault::Failure{Prism::Fault::Code::Timeout,
-                        std::make_error_code(std::errc::timed_out)};
+                                                           std::make_error_code(std::errc::timed_out)};
                 }
                 co_return Result;
             }
             if (ReceiptError)
             {
                 const auto Failure = StateValue->IoFailure.Load();
-                if (Failure.Failed()) Result.Failure = Failure;
-                else Result.Failure = Prism::Fault::FromNative(
-                    static_cast<std::error_code>(ReceiptError));
+                if (Failure.Failed())
+                    Result.Failure = Failure;
+                else
+                    Result.Failure = Prism::Fault::FromNative(static_cast<std::error_code>(ReceiptError));
                 co_return Result;
             }
 
@@ -198,7 +209,7 @@ namespace Prism::Operations
             if (EventTime >= Limit)
             {
                 Result.Failure = Prism::Fault::Failure{Prism::Fault::Code::Timeout,
-                    std::make_error_code(std::errc::timed_out)};
+                                                       std::make_error_code(std::errc::timed_out)};
                 co_return Result;
             }
             if (StateValue->IoFailure.Load().Failed())
@@ -220,7 +231,8 @@ namespace Prism::Operations
         }
     }
 
-    auto Controller::Join() noexcept -> std::expected<void, Prism::Fault::Failure>
+    auto Controller::Join() noexcept
+        -> std::expected<void, Prism::Fault::Failure>
     {
         if (!State_->DrainSucceeded.load(std::memory_order_acquire) ||
             !State_->IoReturned.load(std::memory_order_acquire) || !ManagementThread_.joinable())
@@ -242,7 +254,8 @@ namespace Prism::Operations
         return {};
     }
 
-    auto Controller::MakeRouterOptions(const Options& OptionsValue) -> RouterOptions
+    auto Controller::MakeRouterOptions(const Options& OptionsValue)
+        -> RouterOptions
     {
         RouterOptions Result;
         Result.Endpoint.Address = OptionsValue.BindEndpoint.address().to_string();
@@ -251,31 +264,36 @@ namespace Prism::Operations
         return Result;
     }
 
-    auto Controller::MakeServerOptions(Net::any_io_executor Executor,
-        const Options& OptionsValue, const Router& OperationsRouter) -> HttpServer::Options
+    auto Controller::MakeServerOptions(Net::any_io_executor Executor, const Options& OptionsValue,
+                                       const Router& OperationsRouter)
+        -> HttpServer::Options
     {
-        return HttpServer::Options{std::move(Executor), OptionsValue.BindEndpoint, OperationsRouter,
-            OptionsValue.ReadDeadline, OptionsValue.DrainTimeout, OptionsValue.Bootstrap,
-            OptionsValue.WebResources};
+        return HttpServer::Options{std::move(Executor),       OptionsValue.BindEndpoint,
+                                   OperationsRouter,          OptionsValue.ReadDeadline,
+                                   OptionsValue.DrainTimeout, OptionsValue.Bootstrap,
+                                   OptionsValue.WebResources};
     }
 
-    auto Controller::RecordIoFailure(State& StateValue, Prism::Fault::Failure Failure) noexcept -> void
+    auto Controller::RecordIoFailure(State& StateValue, Prism::Fault::Failure Failure) noexcept
+        -> void
     {
         (void)StateValue.IoFailure.TrySet(Failure);
     }
 
-    auto Controller::RunManagementIo(const std::shared_ptr<State>& StateValue) noexcept -> void
+    auto Controller::RunManagementIo(const std::shared_ptr<State>& StateValue) noexcept
+        -> void
     {
         while (true)
         {
             try
             {
-                if (StateValue->Io.run() == 0U) break;
+                if (StateValue->Io.run() == 0U)
+                    break;
             }
             catch (const boost::system::system_error& Error)
             {
                 RecordIoFailure(*StateValue,
-                    Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
+                                Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
                 StateValue->Io.restart();
             }
             catch (const std::system_error& Error)
@@ -296,7 +314,8 @@ namespace Prism::Operations
     auto Controller::FailureFromException(const std::exception_ptr& Exception) noexcept
         -> Prism::Fault::Failure
     {
-        if (!Exception) return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+        if (!Exception)
+            return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
         try
         {
             std::rethrow_exception(Exception);
@@ -315,7 +334,8 @@ namespace Prism::Operations
         }
     }
 
-    auto Controller::WaitUntil(const Deadline Limit) -> Net::awaitable<boost::system::error_code>
+    auto Controller::WaitUntil(const Deadline Limit)
+        -> Net::awaitable<boost::system::error_code>
     {
         const auto Executor = co_await Net::this_coro::executor;
         Net::steady_timer Timer(Executor);
@@ -325,22 +345,26 @@ namespace Prism::Operations
         co_return Error;
     }
 
-    auto Controller::DrainOnManagementIo(const std::shared_ptr<State>& StateValue,
-        const Deadline Limit) -> Net::awaitable<DrainResult>
+    auto Controller::DrainOnManagementIo(const std::shared_ptr<State>& StateValue, const Deadline Limit)
+        -> Net::awaitable<DrainResult>
     {
         auto Result = co_await StateValue->Server->Drain(Limit);
         if (!Result.Failure.Failed())
         {
-            if (StateValue->IoFailure.Load().Failed()) Result.Failure = StateValue->IoFailure.Load();
-            else StateValue->Work.reset();
+            if (StateValue->IoFailure.Load().Failed())
+                Result.Failure = StateValue->IoFailure.Load();
+            else
+                StateValue->Work.reset();
         }
         co_return Result;
     }
 
-    auto Controller::PublishIoExit(const std::shared_ptr<State>& StateValue) noexcept -> void
+    auto Controller::PublishIoExit(const std::shared_ptr<State>& StateValue) noexcept
+        -> void
     {
         const auto Receipt = StateValue->IoExitWaiter.load(std::memory_order_acquire);
-        if (!Receipt) return;
+        if (!Receipt)
+            return;
         try
         {
             if (!Receipt->try_send(boost::system::error_code{}, std::chrono::steady_clock::now()))
@@ -352,7 +376,7 @@ namespace Prism::Operations
         catch (const boost::system::system_error& Error)
         {
             RecordIoFailure(*StateValue,
-                Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
+                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
             Receipt->close();
         }
         catch (const std::system_error& Error)
@@ -367,19 +391,23 @@ namespace Prism::Operations
         }
     }
 
-    auto Controller::CloseFailedStart(const std::shared_ptr<State>& StateValue) noexcept -> void
+    auto Controller::CloseFailedStart(const std::shared_ptr<State>& StateValue) noexcept
+        -> void
     {
         try
         {
             const auto Closed = StateValue->Server->CloseAdmission();
-            if (!Closed) RecordIoFailure(*StateValue, Closed.error());
+            if (!Closed)
+                RecordIoFailure(*StateValue, Closed.error());
             StateValue->Io.restart();
-            while (StateValue->Io.poll() != 0U) {}
+            while (StateValue->Io.poll() != 0U)
+            {
+            }
         }
         catch (const boost::system::system_error& Error)
         {
             RecordIoFailure(*StateValue,
-                Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
+                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
         }
         catch (const std::system_error& Error)
         {

@@ -1,3 +1,4 @@
+// Package main 提供 AnyTLS 认证握手和单连接回显的参考工具。
 package main
 
 import (
@@ -17,6 +18,7 @@ const (
 	padLen   = 16
 )
 
+// writeAll 持续写入全部字节，并报告写入错误或无效的短写。
 func writeAll(conn net.Conn, data []byte) error {
 	for len(data) > 0 {
 		written, err := conn.Write(data)
@@ -31,6 +33,7 @@ func writeAll(conn net.Conn, data []byte) error {
 	return nil
 }
 
+// writeHandshake 写出密码摘要、填充长度和固定测试填充。
 func writeHandshake(conn net.Conn) error {
 	hash := sha256.Sum256([]byte(password))
 	frame := make([]byte, 32+2+padLen)
@@ -42,6 +45,7 @@ func writeHandshake(conn net.Conn) error {
 	return writeAll(conn, frame)
 }
 
+// readHandshake 读取并跳过填充，再校验密码摘要。
 func readHandshake(conn net.Conn) error {
 	frame := make([]byte, 34)
 	if _, err := io.ReadFull(conn, frame); err != nil {
@@ -59,6 +63,7 @@ func readHandshake(conn net.Conn) error {
 	return nil
 }
 
+// runServer 接受一个连接，校验握手与载荷后回写数据。
 func runServer(addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -91,6 +96,7 @@ func runServer(addr string) error {
 	return nil
 }
 
+// runClient 发送认证握手和测试载荷，并核对回显。
 func runClient(addr string) error {
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -114,6 +120,7 @@ func runClient(addr string) error {
 	return nil
 }
 
+// main 按指定模式运行参考客户端或服务端。
 func main() {
 	mode := flag.String("mode", "client", "client or server")
 	addr := flag.String("addr", "127.0.0.1:19094", "TCP address")

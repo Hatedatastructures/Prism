@@ -1,5 +1,5 @@
-// Package main provides a minimal standard-library TLS reference endpoint for
-// the Prism native TLS carrier interoperability cases.
+// Package main 提供基于 Go 标准库的 TLS 参考端点。
+// 它用于验证 Prism 原生 TLS 承载的互操作。
 package main
 
 import (
@@ -19,11 +19,13 @@ import (
 
 const payload = "prism-native-tls-external-interop-payload"
 
+// options 保存原生 TLS 互操作工具的模式与监听地址。
 type options struct {
 	mode string
 	addr string
 }
 
+// makeTLSConfig 生成自签名证书并构造服务端 TLS 配置。
 func makeTLSConfig() (*tls.Config, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -36,11 +38,11 @@ func makeTLSConfig() (*tls.Config, error) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber: serial,
-		NotBefore:   now.Add(-time.Minute),
-		NotAfter:    now.Add(time.Hour),
-		DNSNames:    []string{"native", "localhost"},
-		KeyUsage:   x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		DNSNames:     []string{"native", "localhost"},
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -56,6 +58,7 @@ func makeTLSConfig() (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"http/1.1"}}, nil
 }
 
+// runServer 接受一个 TLS 连接并回写收到的数据。
 func runServer(address string) error {
 	config, err := makeTLSConfig()
 	if err != nil {
@@ -78,6 +81,7 @@ func runServer(address string) error {
 	return nil
 }
 
+// runClient 跳过证书验证，连接服务端并核对回显数据。
 func runClient(address string) error {
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", address, &tls.Config{
 		InsecureSkipVerify: true,
@@ -101,6 +105,7 @@ func runClient(address string) error {
 	return nil
 }
 
+// main 按启动模式运行参考客户端或 TLS 回显服务端。
 func main() {
 	mode := flag.String("mode", "client", "client or server")
 	address := flag.String("addr", "127.0.0.1:19092", "TCP endpoint")

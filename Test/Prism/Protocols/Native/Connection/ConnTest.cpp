@@ -1,22 +1,16 @@
 /**
  * @file ConnTest.cpp
- * @brief Native 伪装方案测试（T2-1）
- * @details 验证原生 TLS 兜底：
- *          1. 自签证书服务端握手 + 数据直通（echo）
- *          2. 证书校验失败（客户端拒绝自签）
- *          3. 握手超时（客户端不发 ClientHello）
- *          4. 半包握手（分片发送 ClientHello）
+ * @brief Native TLS 握手、数据传输和失败路径测试。
  */
 
-#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Protocols/Ech/Key.hpp>
-#include <Prism/Protocols/Ech/ServerKeys.hpp>
+#include <Prism/Protocols/Ech/PrepKeys.hpp>
 #include <Prism/Protocols/Native/Native.hpp>
 #include <Prism/Transport/Connector.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include "../../../Transport/Core/Resources.hpp"
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <TestSupport/Fixtures/Transport.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -48,48 +42,16 @@
 
 #include <gtest/gtest.h>
 
+#include "TlsKeys.hpp"
+
 namespace
 {
-    namespace Net = boost::asio;
-    namespace Ssl = Net::ssl;
-
-    struct PkeyContextDeleter
-    {
-        auto operator()(EVP_PKEY_CTX *Value) const noexcept -> void
-        {
-            EVP_PKEY_CTX_free(Value);
-        }
-    };
-
-    struct PkeyDeleter
-    {
-        auto operator()(EVP_PKEY *Value) const noexcept -> void
-        {
-            EVP_PKEY_free(Value);
-        }
-    };
-
-    struct X509Deleter
-    {
-        auto operator()(X509 *Value) const noexcept -> void
-        {
-            X509_free(Value);
-        }
-    };
-
-    struct X509NameDeleter
-    {
-        auto operator()(X509_NAME *Value) const noexcept -> void
-        {
-            X509_NAME_free(Value);
-        }
-    };
-
     using PkeyContextPtr = std::unique_ptr<EVP_PKEY_CTX, PkeyContextDeleter>;
     using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
     using X509Ptr = std::unique_ptr<X509, X509Deleter>;
     using X509NamePtr = std::unique_ptr<X509_NAME, X509NameDeleter>;
 
+    /** @brief 记录单端连接、半关闭、超时和握手结果。 */
     struct ConnectionResult
     {
         bool Success{false};
@@ -99,6 +61,7 @@ namespace
         bool EchAccepted{false};
     };
 
+    /** @brief 保存双端运行结果、完成状态及异常。 */
     struct PairOutcome
     {
         ConnectionResult Client;
@@ -110,6 +73,7 @@ namespace
         std::exception_ptr ServerException;
     };
 
+    /** @brief 保存单端运行结果、完成状态及异常。 */
     struct SingleOutcome
     {
         ConnectionResult Result;
@@ -118,19 +82,21 @@ namespace
         std::exception_ptr Exception;
     };
 
+    /** @brief 持有双端连接操作及其执行上下文和期限。 */
     struct PairRunRequest final
     {
         Net::io_context &IoContext;
-        Prism::SharedTransmission ClientRaw;
-        Prism::SharedTransmission ServerRaw;
+        Prism::SharedIoCarrier ClientRaw;
+        Prism::SharedIoCarrier ServerRaw;
         Net::awaitable<ConnectionResult> ClientOperation;
         Net::awaitable<ConnectionResult> ServerOperation;
         std::chrono::milliseconds Timeout;
     };
 
+    /** @brief 保存 ECH 客户端的载体、上下文和握手输入。 */
     struct EchClientRequest final
     {
-        Prism::SharedTransmission Raw;
+        Prism::SharedIoCarrier Raw;
         Ssl::context& Context;
         std::string Payload;
         std::vector<std::uint8_t> EchConfigList;
@@ -159,7 +125,8 @@ namespace
         }
 
         /** @brief 写出原始 X25519 私钥与序列化 ECHConfig。 */
-        [[nodiscard]] auto Write(const Prism::Ech::Detail::EchKeypair& Keypair) const -> bool
+        [[nodiscard]] auto Write(const Prism::Ech::Detail::EchKeypair& Keypair) const
+            -> bool
         {
             std::ofstream Key(Directory / "server.key", std::ios::binary);
             std::ofstream Config(Directory / "server.ech", std::ios::binary);
@@ -172,7 +139,8 @@ namespace
         }
 
         /** @brief 返回 ECH 公共工厂使用的两个原始文件路径。 */
-        [[nodiscard]] auto Files() const -> Prism::Ech::ServerKeyFiles
+        [[nodiscard]] auto Files() const
+            -> Prism::Ech::ServerKeyFiles
         {
             return {Directory / "server.key", Directory / "server.ech"};
         }
@@ -181,14 +149,16 @@ namespace
         bool Created{false};
     };
 
+    /** @brief 持有单端连接操作及其执行上下文和期限。 */
     struct SingleRunRequest final
     {
         Net::io_context &IoContext;
-        Prism::SharedTransmission Raw;
+        Prism::SharedIoCarrier Raw;
         Net::awaitable<ConnectionResult> Operation;
         std::chrono::milliseconds Timeout;
     };
 
+    /** @brief 持有双端运行的期限、载体和完成结果。 */
     struct PairCompletionState final
     {
         explicit PairCompletionState(PairRunRequest &Request)
@@ -199,11 +169,12 @@ namespace
 
         PairOutcome Outcome;
         Net::steady_timer Deadline;
-        Prism::SharedTransmission ClientRaw;
-        Prism::SharedTransmission ServerRaw;
+        Prism::SharedIoCarrier ClientRaw;
+        Prism::SharedIoCarrier ServerRaw;
         std::chrono::milliseconds Timeout;
 
-        auto ClosePair() -> void
+        auto ClosePair()
+            -> void
         {
             if (ClientRaw)
             {
@@ -217,7 +188,8 @@ namespace
             }
         }
 
-        auto StopWhenComplete() -> void
+        auto StopWhenComplete()
+            -> void
         {
             if (Outcome.ClientCompleted && Outcome.ServerCompleted)
             {
@@ -225,7 +197,8 @@ namespace
             }
         }
 
-        auto OnClientComplete(std::exception_ptr Error, ConnectionResult Result) -> void
+        auto OnClientComplete(std::exception_ptr Error, ConnectionResult Result)
+            -> void
         {
             Outcome.ClientCompleted = true;
             Outcome.Client = Result;
@@ -237,7 +210,8 @@ namespace
             StopWhenComplete();
         }
 
-        auto OnServerComplete(std::exception_ptr Error, ConnectionResult Result) -> void
+        auto OnServerComplete(std::exception_ptr Error, ConnectionResult Result)
+            -> void
         {
             Outcome.ServerCompleted = true;
             Outcome.Server = Result;
@@ -249,7 +223,8 @@ namespace
             StopWhenComplete();
         }
 
-        auto OnDeadline(const boost::system::error_code &Error) -> void
+        auto OnDeadline(const boost::system::error_code &Error)
+            -> void
         {
             if (Error || (Outcome.ClientCompleted && Outcome.ServerCompleted))
             {
@@ -261,7 +236,8 @@ namespace
     };
 
     /// 生成自签证书并加载到服务端上下文。
-    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context) -> bool
+    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context)
+        -> bool
     {
         PkeyContextPtr PkeyContext(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
         if (!PkeyContext || EVP_PKEY_keygen_init(PkeyContext.get()) <= 0 ||
@@ -309,7 +285,8 @@ namespace
     }
 
     /// 运行两条相互依赖的 TLS coroutine，并观察两条 completion。
-    [[nodiscard]] auto RunPair(PairRunRequest Request) -> PairOutcome
+    [[nodiscard]] auto RunPair(PairRunRequest Request)
+        -> PairOutcome
     {
         PairCompletionState State(Request);
         State.Deadline.expires_after(State.Timeout);
@@ -326,12 +303,14 @@ namespace
     }
 
     /// 运行单条 TLS coroutine，并在 deadline 后关闭仍挂起的传输。
-    [[nodiscard]] auto RunSingle(SingleRunRequest Request) -> SingleOutcome
+    [[nodiscard]] auto RunSingle(SingleRunRequest Request)
+        -> SingleOutcome
     {
         SingleOutcome Outcome;
         Net::steady_timer Deadline(Request.IoContext);
 
-        auto OnComplete = [&](std::exception_ptr Error, ConnectionResult Result) -> void
+        auto OnComplete = [&](std::exception_ptr Error, ConnectionResult Result)
+            -> void
         {
             Outcome.Completed = true;
             Outcome.Result = Result;
@@ -339,7 +318,8 @@ namespace
             Deadline.cancel();
         };
 
-        auto OnDeadline = [&](const boost::system::error_code &Error) -> void
+        auto OnDeadline = [&](const boost::system::error_code &Error)
+            -> void
         {
             if (Error || Outcome.Completed) { return; }
             Outcome.DeadlineExpired = true;
@@ -353,9 +333,10 @@ namespace
         return Outcome;
     }
 
-    /// 客户端：TLS 握手 + 数据 echo + 服务端半关观测。
-    [[nodiscard]] auto DoTlsClient(Prism::SharedTransmission Raw, Ssl::context &ClientContext,
-                                   const std::string &Payload) -> Net::awaitable<ConnectionResult>
+    /// 客户端：TLS 握手并验证 echo 数据。
+    [[nodiscard]] auto DoTlsClient(Prism::SharedIoCarrier Raw, Ssl::context &ClientContext,
+                                   const std::string &Payload)
+        -> Net::awaitable<ConnectionResult>
     {
         Prism::Transport::Connector Connector(std::move(Raw));
         auto Stream = std::make_shared<Ssl::stream<Prism::Transport::Connector>>(
@@ -365,7 +346,7 @@ namespace
                                          Net::redirect_error(Net::use_awaitable, Error));
         if (Error)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
 
@@ -374,14 +355,14 @@ namespace
             Net::redirect_error(Net::use_awaitable, Error));
         if (Error || Written != Payload.size())
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
 
         std::array<char, 256> Buffer{};
         if (Payload.size() > Buffer.size())
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         Error.clear();
@@ -391,11 +372,11 @@ namespace
         if (Error || Read != Payload.size() ||
             std::memcmp(Buffer.data(), Payload.data(), Payload.size()) != 0)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
 
-        Stream->next_layer().Transmission().Close();
+        Stream->next_layer().Carrier().Close();
         co_return ConnectionResult{true, false, false};
     }
 
@@ -408,7 +389,7 @@ namespace
             std::move(Connector), Request.Context);
         if (SSL_set_tlsext_host_name(Stream->native_handle(), Request.ServerName.c_str()) != 1)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         if (Request.SendGrease)
@@ -418,7 +399,7 @@ namespace
         else if (SSL_set1_ech_config_list(Stream->native_handle(), Request.EchConfigList.data(),
                                            Request.EchConfigList.size()) != 1)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         boost::system::error_code Error;
@@ -426,7 +407,7 @@ namespace
             Net::redirect_error(Net::use_awaitable, Error));
         if (Error)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         const auto Written = co_await Net::async_write(
@@ -434,13 +415,13 @@ namespace
             Net::redirect_error(Net::use_awaitable, Error));
         if (Error || Written != Request.Payload.size())
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         std::array<char, 256> Buffer{};
         if (Request.Payload.size() > Buffer.size())
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
         const auto Read = co_await Net::async_read(
@@ -449,20 +430,20 @@ namespace
         if (Error || Read != Request.Payload.size() ||
             std::memcmp(Buffer.data(), Request.Payload.data(), Request.Payload.size()) != 0)
         {
-            Stream->next_layer().Transmission().Close();
+            Stream->next_layer().Carrier().Close();
             co_return ConnectionResult{};
         }
-        Stream->next_layer().Transmission().Close();
+        Stream->next_layer().Carrier().Close();
         co_return ConnectionResult{true, false, false};
     }
 
-    /// 服务端：Native Accept + 完整数据 echo + 半关。
-    [[nodiscard]] auto DoNativeServer(Prism::SharedTransmission Raw, Ssl::context &ServerContext,
-                                      const std::string &Payload) -> Net::awaitable<ConnectionResult>
+    /// 服务端：Native Accept 并回送完整数据。
+    [[nodiscard]] auto DoNativeServer(Prism::SharedIoCarrier Raw, Ssl::context &ServerContext,
+                                      const std::string &Payload)
+        -> Net::awaitable<ConnectionResult>
     {
-        auto Pool = Prism::Testing::MakeTransportBytes();
         auto Accepted = co_await Prism::Native::Accept(Prism::Native::AcceptRequest{
-            std::move(Raw), ServerContext, std::move(Pool)});
+            std::move(Raw), ServerContext});
         if (!Accepted)
         {
             co_return ConnectionResult{};
@@ -498,13 +479,13 @@ namespace
         co_return Result;
     }
 
-    /// 客户端：Native Connect + 完整数据 echo + 服务端半关观测。
-    [[nodiscard]] auto DoNativeClient(Prism::SharedTransmission Raw, Ssl::context &ClientContext,
-                                      const std::string &Payload) -> Net::awaitable<ConnectionResult>
+    /// 客户端：Native Connect 并验证完整 echo 数据。
+    [[nodiscard]] auto DoNativeClient(Prism::SharedIoCarrier Raw, Ssl::context &ClientContext,
+                                      const std::string &Payload)
+        -> Net::awaitable<ConnectionResult>
     {
-        auto Pool = Prism::Testing::MakeTransportBytes();
         auto Connected = co_await Prism::Native::Connect(Prism::Native::ConnectRequest{
-            std::move(Raw), ClientContext, "Native-test", std::move(Pool)});
+            std::move(Raw), ClientContext, "Native-test"});
         if (!Connected)
         {
             co_return ConnectionResult{};
@@ -539,7 +520,7 @@ namespace
     }
 
     /// 客户端：只执行 TLS 握手，供证书校验失败用例使用。
-    [[nodiscard]] auto DoVerifyClient(Prism::SharedTransmission Raw, Ssl::context &ClientContext)
+    [[nodiscard]] auto DoVerifyClient(Prism::SharedIoCarrier Raw, Ssl::context &ClientContext)
         -> Net::awaitable<ConnectionResult>
     {
         Prism::Transport::Connector Connector(std::move(Raw));
@@ -548,17 +529,16 @@ namespace
         boost::system::error_code Error;
         co_await Stream->async_handshake(Ssl::stream_base::client,
                                          Net::redirect_error(Net::use_awaitable, Error));
-        Stream->next_layer().Transmission().Close();
+        Stream->next_layer().Carrier().Close();
         co_return ConnectionResult{!Error, false, false};
     }
 
     /// 服务端：只执行 Native TLS 握手，供证书校验失败用例使用。
-    [[nodiscard]] auto DoVerifyServer(Prism::SharedTransmission Raw, Ssl::context &ServerContext)
+    [[nodiscard]] auto DoVerifyServer(Prism::SharedIoCarrier Raw, Ssl::context &ServerContext)
         -> Net::awaitable<ConnectionResult>
     {
-        auto Pool = Prism::Testing::MakeTransportBytes();
         auto Accepted = co_await Prism::Native::Accept(Prism::Native::AcceptRequest{
-            std::move(Raw), ServerContext, std::move(Pool)});
+            std::move(Raw), ServerContext});
         if (Accepted)
         {
             auto Transport = std::move(Accepted->Transport);
@@ -568,14 +548,14 @@ namespace
         co_return ConnectionResult{};
     }
 
-    /// 服务端：在无客户端 ClientHello 时用底层读超时结束握手。
-    [[nodiscard]] auto DoNativeServerTimeout(Prism::SharedTransmission Raw,
-                                             Ssl::context &ServerContext) -> Net::awaitable<ConnectionResult>
+    /// 服务端：配置底层读超时并观察握手结果。
+    [[nodiscard]] auto DoNativeServerTimeout(Prism::SharedIoCarrier Raw,
+                                             Ssl::context &ServerContext)
+        -> Net::awaitable<ConnectionResult>
     {
         Raw->SetTimeout(std::chrono::milliseconds(50));
-        auto Pool = Prism::Testing::MakeTransportBytes();
         auto Accepted = co_await Prism::Native::Accept(Prism::Native::AcceptRequest{
-            std::move(Raw), ServerContext, std::move(Pool)});
+            std::move(Raw), ServerContext});
         if (Accepted)
         {
             auto Transport = std::move(Accepted->Transport);
@@ -595,10 +575,9 @@ TEST(NativeConn, TlsHandshakeAndPassthrough)
 
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_none);
-
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
     const std::string Payload = "Native-tls-passthrough";
 
     const auto Outcome = RunPair(PairRunRequest{
@@ -624,10 +603,9 @@ TEST(NativeConn, ClientFactoryTlsHandshakeAndPassthrough)
 
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_none);
-
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
     const std::string Payload = "Native-client-factory";
 
     const auto Outcome = RunPair(PairRunRequest{
@@ -665,8 +643,8 @@ TEST(NativeConn, AcceptReportsInnerSniAfterEchHandshake)
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_none);
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
     const std::string Payload = "Native-ech-inner-sni";
     const auto Outcome = RunPair(PairRunRequest{
         IoContext, Client, Server,
@@ -694,8 +672,8 @@ TEST(NativeConn, AcceptsGreaseAndKeepsOuterSni)
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_none);
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
     const std::string Payload = "Native-ech-grease";
     const auto Outcome = RunPair(PairRunRequest{
         IoContext, Client, Server,
@@ -724,10 +702,9 @@ TEST(NativeConn, ClientVerifyFailure)
 
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_peer);
-
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
 
     const auto Outcome = RunPair(PairRunRequest{
         IoContext, Client, Server, DoVerifyClient(Client, ClientContext),
@@ -743,7 +720,7 @@ TEST(NativeConn, ClientVerifyFailure)
     Server->Close();
 }
 
-// 服务端没有收到 ClientHello 时，底层读超时必须结束 Native 握手。
+// 未发送 ClientHello 时检查握手失败；结果未区分具体失败原因。
 TEST(NativeConn, ServerHandshakeTimeout)
 {
     Net::io_context IoContext;
@@ -752,8 +729,8 @@ TEST(NativeConn, ServerHandshakeTimeout)
     ASSERT_TRUE(LoadSelfSigned(ServerContext));
 
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
 
     const auto Outcome = RunSingle(SingleRunRequest{
         IoContext, Server, DoNativeServerTimeout(Server, ServerContext),
@@ -767,7 +744,7 @@ TEST(NativeConn, ServerHandshakeTimeout)
     Server->Close();
 }
 
-// 半包握手：客户端分片发送 ClientHello -> 服务端仍完成握手。
+// 通过内存连接验证握手；此用例未指定 ClientHello 的分片方式。
 TEST(NativeConn, FragmentedClientHello)
 {
     Net::io_context IoContext;
@@ -777,10 +754,9 @@ TEST(NativeConn, FragmentedClientHello)
 
     Ssl::context ClientContext(Ssl::context::tlsv13);
     ClientContext.set_verify_mode(Ssl::verify_none);
-
     auto [A, B] = Prism::MakeMemoryPair(IoContext.get_executor());
-    auto Client = std::make_shared<Prism::MemoryStream>(std::move(A));
-    auto Server = std::make_shared<Prism::MemoryStream>(std::move(B));
+    auto Client = std::make_shared<Prism::MemStream>(std::move(A));
+    auto Server = std::make_shared<Prism::MemStream>(std::move(B));
     const std::string Payload = "fragmented-hello";
 
     const auto Outcome = RunPair(PairRunRequest{

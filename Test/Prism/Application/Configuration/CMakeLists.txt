@@ -1,36 +1,36 @@
 # configuration 子模块测试
-AddPrismTest(AssemblyTest.cpp ConfigurationAssemblyTest)
-AddPrismTest(PreflightTest.cpp ConfigurationPreflightTest)
+AddPrismTest(Assemble.cpp ConfigurationAssemblyTest)
+AddPrismTest(Preflight.cpp ConfigurationPreflightTest)
 AddPrismTest(SchemaTest.cpp ConfigurationSchemaTest)
 AddPrismTest(SecretTest.cpp ConfigurationSecretTest)
-AddPrismTest(CapabilityTest.cpp ConfigCapabilityTest)
-AddPrismTest(GenerationTest.cpp ConfigGenerationTest)
+AddPrismTest(CapsTest.cpp ConfigCapabilityTest)
+AddPrismTest(GenTest.cpp ConfigGenerationTest)
 target_link_libraries(ConfigurationAssemblyTest PRIVATE
     PrismApplication PrismConfiguration PrismComposition PrismNetworkModel PrismProtocolVless
     PrismRuntime PrismTestSupport)
-target_sources(ConfigurationAssemblyTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigurationAssemblyTest PRIVATE CfgHelp.hpp)
 target_link_libraries(ConfigurationPreflightTest PRIVATE
     PrismConfiguration PrismComposition PrismRuntime PrismTestSupport)
-target_sources(ConfigurationPreflightTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigurationPreflightTest PRIVATE CfgHelp.hpp)
 target_link_libraries(ConfigurationSchemaTest PRIVATE
     PrismConfiguration PrismComposition PrismRuntime PrismTestSupport)
-target_sources(ConfigurationSchemaTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigurationSchemaTest PRIVATE CfgHelp.hpp)
 target_link_libraries(ConfigurationSecretTest PRIVATE
     PrismConfiguration PrismComposition PrismRuntime PrismTestSupport)
-target_sources(ConfigurationSecretTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigurationSecretTest PRIVATE CfgHelp.hpp)
 target_link_libraries(ConfigCapabilityTest PRIVATE
     PrismConfiguration PrismComposition PrismRuntime PrismTestSupport)
-target_sources(ConfigCapabilityTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigCapabilityTest PRIVATE CfgHelp.hpp)
 target_link_libraries(ConfigGenerationTest PRIVATE
     PrismConfiguration PrismComposition PrismRuntime PrismTestSupport)
-target_sources(ConfigGenerationTest PRIVATE ConfigSupport.hpp)
+target_sources(ConfigGenerationTest PRIVATE CfgHelp.hpp)
 AddPrismTest(OrderTest.cpp ConfigurationOrderTest)
 target_link_libraries(ConfigurationOrderTest PRIVATE PrismConfiguration PrismComposition PrismTestSupport)
-AddPrismTest(ValidationHeadersTest.cpp)
+AddPrismTest(ValHeader.cpp ValidationHeadersTest)
 target_link_libraries(ValidationHeadersTest PRIVATE PrismConfiguration PrismComposition PrismTestSupport)
-AddPrismTest(SecretStageTest.cpp SecretResolutionStageTest)
+AddPrismTest(SecretFlow.cpp SecretResolutionStageTest)
 target_link_libraries(SecretResolutionStageTest PRIVATE PrismConfiguration PrismComposition PrismTestSupport)
-AddPrismTest(StageOrderTest.cpp ConfigStageOrderTest)
+AddPrismTest(StageOrder.cpp ConfigStageOrderTest)
 target_link_libraries(ConfigStageOrderTest PRIVATE
     PrismApplication PrismConfiguration PrismComposition)
 foreach(PrismConfigurationWhiteboxTarget IN ITEMS

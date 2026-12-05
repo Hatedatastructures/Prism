@@ -1,25 +1,21 @@
 /**
  * @file E2ETest.cpp
- * @brief Trojan 纵向链路测试（链 P：代理协议 L3 经 adapter 接入缝）
- * @details 与 SOCKS5/VLESS 共用同一套 runtime Session 编排：
- *          listener → recognition → adapter::MakeAcceptTrojan →
- *          Dial Middleware → relay Middleware → echo 上游。
- *          验证点：runtime 零协议特判；Trojan 仅经 adapter 提供握手与数据面。
+ * @brief Trojan TCP 监听接入与中继测试。
+ * @details 覆盖认证、半关闭和空闲超时。
  */
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -41,9 +37,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
-#include "RuntimeTestSupport.hpp"
+#include "RunHelp.hpp"
 
 namespace
 {
@@ -54,7 +50,7 @@ namespace
     namespace Trojan = Prism::Trojan;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
     using Tcp = Net::ip::tcp;
 
     namespace TrojanE2E = Prism::Testing::TrojanE2E;
@@ -66,15 +62,15 @@ namespace
     using TrojanE2E::MakeTrojanListenerAccounts;
     using TrojanE2E::RunCoro;
     using TrojanE2E::StartTrojanTcpEcho;
-    using TrojanE2E::TailReadGuarded;
     using TrojanE2E::TrojanChainState;
     using TrojanE2E::TrojanSessionFactory;
     using TrojanE2E::TrojanTcpEchoOwner;
 
+    /** @brief 组织 Trojan 建连场景；借用对象须保持至协程结束。 */
     struct TrojanConnectFlow final
     {
         Net::io_context& Ioc;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         TrojanTcpEchoOwner& Echo;
         const Trojan::Address& Target;
         const Trojan::ClientConfig& ClientConfig;
@@ -83,11 +79,12 @@ namespace
     };
 
     /** @brief 驱动 Trojan TCP listener→admission→dial→echo 纵向链路。 */
-    auto RunTrojanConnectFlow(TrojanConnectFlow Flow) -> Net::awaitable<void>
+    auto RunTrojanConnectFlow(TrojanConnectFlow Flow)
+        -> Net::awaitable<void>
     {
         auto& Result = Flow.Result;
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             const auto StartResult =
@@ -99,7 +96,7 @@ namespace
             else
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     Network::Target{*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (!Raw)
@@ -172,7 +169,8 @@ namespace
 
     /// 通用 Trojan TCP 真实链路运行器（自建 ioc）
     auto RunTrojanConnect(const Trojan::Address& Target, Trojan::ClientConfig ClientConfig = {},
-        Trojan::ServerConfig ServerConfig = {}) -> ConnectResult
+        Trojan::ServerConfig ServerConfig = {})
+        -> ConnectResult
     {
         ConnectResult Output;
         Net::io_context IoContext;
@@ -182,7 +180,7 @@ namespace
             TrojanChainState{IoContext.get_executor(), EchoPort});
         auto Accounts = MakeTrojanListenerAccounts(ServerConfig, Prism::GenerationId{1});
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory =
                 TrojanSessionFactory{.Chain = StateObj, .Configuration = ServerConfig, .Accounts = Accounts},
             .Publication = Accounts->Publication});
@@ -250,18 +248,20 @@ namespace
         EXPECT_TRUE(Result.Echo.empty());
     }
 
+    /** @brief 组织拨号拒绝场景；借用对象须保持至协程结束。 */
     struct TrojanDialRefusedFlow final
     {
         Net::io_context& Ioc;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         bool& SawClose;
     };
 
     /** @brief 驱动 Trojan 拨号拒绝后的真实 EOF/错误收口。 */
-    auto RunTrojanDialRefusedFlow(TrojanDialRefusedFlow Flow) -> Net::awaitable<void>
+    auto RunTrojanDialRefusedFlow(TrojanDialRefusedFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             const auto StartResult =
@@ -270,7 +270,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     Network::Target{*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw)
@@ -329,7 +329,7 @@ namespace
         Net::io_context IoContext;
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{2});
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = TrojanSessionFactory{.Configuration = Configuration,
                 .Accounts = Accounts,
                 .RejectDial = true},
@@ -341,19 +341,21 @@ namespace
         EXPECT_TRUE(SawClose);
     }
 
+    /** @brief 组织半关闭场景；借用对象须保持至协程结束。 */
     struct TrojanHalfCloseFlow final
     {
         Net::io_context& Ioc;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         TrojanTcpEchoOwner& Echo;
         bool& CleanEof;
     };
 
     /** @brief 驱动 Trojan 写半关闭后的真实 EOF 收口。 */
-    auto RunTrojanHalfCloseFlow(TrojanHalfCloseFlow Flow) -> Net::awaitable<void>
+    auto RunTrojanHalfCloseFlow(TrojanHalfCloseFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             const auto StartResult =
@@ -362,7 +364,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     Network::Target{*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw)
@@ -410,10 +412,9 @@ namespace
                         const auto Shutdown = co_await Proxy->WriteShutdown();
                         EXPECT_TRUE(Shutdown);
                         std::array<std::byte, 8> Tail{};
-                        std::error_code TailError;
-                        const auto Count = co_await Prism::Testing::TailReadGuarded(Proxy, Tail, TailError);
-                        Flow.CleanEof =
-                            Count == 0 && Prism::Fault::ToCode(TailError) == Prism::Fault::Code::Eof;
+                        const auto TailResult = co_await Prism::Testing::TailReadOutcomeGuarded(Proxy, Tail);
+                        Flow.CleanEof = TailResult.Result.Bytes == 0 &&
+                            TailResult.Result.Failure.Code == Prism::Fault::Code::Eof;
                     }
                 }
             }
@@ -450,7 +451,7 @@ namespace
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{3});
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory =
                 TrojanSessionFactory{.Chain = StateObj, .Configuration = Configuration, .Accounts = Accounts},
             .Publication = Accounts->Publication});
@@ -462,19 +463,21 @@ namespace
         EXPECT_FALSE(*Echo.Failure);
     }
 
+    /** @brief 组织空闲关闭场景；借用对象须保持至协程结束。 */
     struct TrojanIdleFlow final
     {
         Net::io_context& Ioc;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         TrojanTcpEchoOwner& Echo;
         bool& Closed;
     };
 
     /** @brief 驱动 Trojan relay idle timeout 关闭观察。 */
-    auto RunTrojanIdleFlow(TrojanIdleFlow Flow) -> Net::awaitable<void>
+    auto RunTrojanIdleFlow(TrojanIdleFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedTransmission Proxy;
+        SharedIoCarrier Proxy;
         try
         {
             const auto StartResult =
@@ -483,7 +486,7 @@ namespace
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-                Network::StreamEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                 auto Raw = co_await Dialer.Connect(
                     Network::Target{*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw)
@@ -551,7 +554,7 @@ namespace
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{4});
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = TrojanSessionFactory{.Chain = StateObj,
                 .Configuration = Configuration,
                 .Accounts = Accounts,

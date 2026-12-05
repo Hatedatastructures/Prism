@@ -25,9 +25,9 @@
 
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Protocols/Tuic/Tuic.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Transport/Reliable.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
 
 namespace Net = boost::asio;
 
@@ -38,7 +38,7 @@ namespace
     using Address = Tuic::Address;
     using Error = Prism::Error;
     using ExecutorType = Net::any_io_executor;
-    using MemoryStream = Prism::MemoryStream;
+    using MemStream = Prism::MemStream;
     using Reliable = Prism::Transport::Reliable;
     using Tcp = Net::ip::tcp;
     using CompletionChannel =
@@ -47,7 +47,8 @@ namespace
     template <typename Awaitable>
     auto RunCoroutine(
         Net::io_context &IoContext,
-        Awaitable Coroutine) -> void
+        Awaitable Coroutine)
+        -> void
     {
         std::exception_ptr Exception;
         auto Completion =
@@ -67,7 +68,8 @@ namespace
         }
     }
 
-    [[nodiscard]] auto MakeUuid() -> std::array<std::uint8_t, 16>
+    [[nodiscard]] auto MakeUuid()
+        -> std::array<std::uint8_t, 16>
     {
         std::array<std::uint8_t, 16> Uuid{};
         for (std::size_t Index = 0; Index < Uuid.size(); ++Index)
@@ -80,7 +82,8 @@ namespace
     [[nodiscard]] auto TestExporter(
         std::span<std::uint8_t> Output,
         std::span<const std::uint8_t> Label,
-        std::string_view Context) -> bool
+        std::string_view Context)
+        -> bool
     {
         std::uint8_t State = 0x5A;
         for (const auto Byte : Label)
@@ -128,10 +131,12 @@ namespace
         RequireStaticCredential,
     };
 
-    class RecordingDirectoryAuthenticator final : public Prism::Authenticator
+    /** @brief 记录认证请求并按测试模式检查凭据。 */
+    class RecordingDirectoryAuthenticator final : public Prism::AuthPort
     {
     public:
-        static auto StaticPassword() noexcept -> std::string_view
+        static auto StaticPassword() noexcept
+            -> std::string_view
         {
             return "static-account-password";
         }
@@ -157,7 +162,8 @@ namespace
 
         [[nodiscard]] auto Authenticate(
             const Prism::AuthenticationRequest &Request) const
-            noexcept -> Prism::AuthenticationResult override
+            noexcept
+            -> Prism::AuthenticationResult override
         {
             ++Calls_;
             LastKind_ = Request.Credential.Kind();
@@ -182,7 +188,8 @@ namespace
                 .Rate = Request.Rate});
         }
 
-        [[nodiscard]] auto CallCount() const noexcept -> std::size_t
+        [[nodiscard]] auto CallCount() const noexcept
+            -> std::size_t
         {
             return Calls_;
         }
@@ -205,7 +212,7 @@ namespace
     };
 
     [[nodiscard]] auto MakeStaticAccounts()
-        -> std::shared_ptr<Prism::Testing::ProviderAccounts>
+        -> std::shared_ptr<Prism::Testing::ProvAcct>
     {
         return Prism::Testing::ProviderAccount(
             Prism::Account::Credential::Password(
@@ -221,6 +228,7 @@ namespace
                 RecordingDirectoryAuthenticator::StaticPassword()));
     }
 
+    /** @brief 驱动 TUIC 客户端连接和服务端接入回环测试。 */
     struct ConnectAcceptScenario final
     {
         Net::io_context &IoContext;
@@ -232,7 +240,8 @@ namespace
         std::string Echoed;
         bool ServerAccepted{false};
 
-        auto RunServer() -> Net::awaitable<void>
+        auto RunServer()
+            -> Net::awaitable<void>
         {
             auto Socket = co_await Acceptor.async_accept(Net::use_awaitable);
             auto ServerTransport = std::make_shared<Reliable>(std::move(Socket));
@@ -257,7 +266,8 @@ namespace
             (void)Request;
         }
 
-        auto Run() -> Net::awaitable<void>
+        auto Run()
+            -> Net::awaitable<void>
         {
             const auto ServerDone = SpawnTask(
                 IoContext.get_executor(),
@@ -277,7 +287,7 @@ namespace
             }
             const std::string Message = "tuic-Stream";
             const auto MessageBytes =
-                Prism::AsBytes(Prism::AsU8Span(Message));
+                Prism::AsBytes(Prism::AsU8(Message));
             const auto WriteResult = co_await Connection->WriteExact(MessageBytes);
             EXPECT_FALSE(WriteResult.Failure.Failed());
             std::array<std::byte, 64> Buffer{};
@@ -293,21 +303,26 @@ namespace
         }
     };
 
+    /**
+     * @brief 验证导出密钥认证被拒绝时的服务端结果。
+     * @tparam RecordType 账户记录句柄类型。
+     */
     template <typename RecordType>
     struct ExporterRejectionScenario final
     {
         Net::io_context &IoContext;
-        MemoryStream ClientStream;
-        MemoryStream ServerStream;
+        MemStream ClientStream;
+        MemStream ServerStream;
         Tuic::ClientConfig ClientConfig;
         Tuic::ServerConfig ServerConfig;
         RecordType &Record;
         bool ServerRejected{false};
 
-        auto RunServer() -> Net::awaitable<void>
+        auto RunServer()
+            -> Net::awaitable<void>
         {
             auto [ErrorValue, Request, Connection] = co_await Tuic::Accept(
-                std::make_shared<MemoryStream>(std::move(ServerStream)),
+                std::make_shared<MemStream>(std::move(ServerStream)),
                 ServerConfig);
             ServerRejected = ErrorValue == Error::BadAuth && !Connection;
             EXPECT_EQ(ErrorValue, Error::BadAuth);
@@ -320,13 +335,14 @@ namespace
             (void)Request;
         }
 
-        auto Run() -> Net::awaitable<void>
+        auto Run()
+            -> Net::awaitable<void>
         {
             const auto ServerDone = SpawnTask(
                 IoContext.get_executor(),
                 RunServer());
             auto [ErrorValue, Connection] = co_await Tuic::Connect(
-                std::make_shared<MemoryStream>(std::move(ClientStream)),
+                std::make_shared<MemStream>(std::move(ClientStream)),
                 ClientConfig,
                 Address{Tuic::AddressType::Domain, "example.com", 443});
             EXPECT_EQ(ErrorValue, Error::None);
@@ -340,22 +356,27 @@ namespace
         }
     };
 
+    /**
+     * @brief 验证有效导出密钥的认证流程。
+     * @tparam RecordType 账户记录句柄类型。
+     */
     template <typename RecordType>
     struct ValidExporterScenario final
     {
         Net::io_context &IoContext;
-        MemoryStream ClientStream;
-        MemoryStream ServerStream;
+        MemStream ClientStream;
+        MemStream ServerStream;
         Tuic::ClientConfig ClientConfig;
         Tuic::ServerConfig ServerConfig;
         RecordType &Record;
         std::shared_ptr<RecordingDirectoryAuthenticator> Authenticator;
         bool ServerAuthenticated{false};
 
-        auto RunServer() -> Net::awaitable<void>
+        auto RunServer()
+            -> Net::awaitable<void>
         {
             auto [ErrorValue, Request, Connection] = co_await Tuic::Accept(
-                std::make_shared<MemoryStream>(std::move(ServerStream)),
+                std::make_shared<MemStream>(std::move(ServerStream)),
                 ServerConfig);
             ServerAuthenticated = ErrorValue == Error::None &&
                                   static_cast<bool>(Connection);
@@ -392,13 +413,14 @@ namespace
             (void)Request;
         }
 
-        auto Run() -> Net::awaitable<void>
+        auto Run()
+            -> Net::awaitable<void>
         {
             const auto ServerDone = SpawnTask(
                 IoContext.get_executor(),
                 RunServer());
             auto [ErrorValue, Connection] = co_await Tuic::Connect(
-                std::make_shared<MemoryStream>(std::move(ClientStream)),
+                std::make_shared<MemStream>(std::move(ClientStream)),
                 ClientConfig,
                 Address{Tuic::AddressType::Domain, "example.com", 443});
             EXPECT_EQ(ErrorValue, Error::None);
@@ -412,31 +434,34 @@ namespace
         }
     };
 
+    /** @brief 驱动错误密码的连接认证测试。 */
     struct WrongPasswordScenario final
     {
         Net::io_context &IoContext;
-        MemoryStream ClientStream;
-        MemoryStream ServerStream;
+        MemStream ClientStream;
+        MemStream ServerStream;
         Tuic::ClientConfig ClientConfig;
         Tuic::ServerConfig ServerConfig;
 
-        auto RunServer() -> Net::awaitable<void>
+        auto RunServer()
+            -> Net::awaitable<void>
         {
             auto [ErrorValue, Request, Connection] = co_await Tuic::Accept(
-                std::make_shared<MemoryStream>(std::move(ServerStream)),
+                std::make_shared<MemStream>(std::move(ServerStream)),
                 ServerConfig);
             EXPECT_EQ(ErrorValue, Error::BadAuth);
             EXPECT_FALSE(Connection);
             (void)Request;
         }
 
-        auto Run() -> Net::awaitable<void>
+        auto Run()
+            -> Net::awaitable<void>
         {
             const auto ServerDone = SpawnTask(
                 IoContext.get_executor(),
                 RunServer());
             auto [ErrorValue, Connection] = co_await Tuic::Connect(
-                std::make_shared<MemoryStream>(std::move(ClientStream)),
+                std::make_shared<MemStream>(std::move(ClientStream)),
                 ClientConfig,
                 Address{Tuic::AddressType::Domain, "example.com", 443});
             EXPECT_EQ(ErrorValue, Error::None);
@@ -451,6 +476,7 @@ namespace
         }
     };
 
+    /** @brief 驱动无效协议帧的服务端拒绝测试。 */
     struct BadFrameScenario final
     {
         Net::io_context &IoContext;
@@ -459,7 +485,8 @@ namespace
         Tuic::ServerConfig ServerConfig;
         bool AcceptRejected{false};
 
-        auto RunServer() -> Net::awaitable<void>
+        auto RunServer()
+            -> Net::awaitable<void>
         {
             auto Socket = co_await Acceptor.async_accept(Net::use_awaitable);
             auto Transport = std::make_shared<Reliable>(std::move(Socket));
@@ -470,7 +497,8 @@ namespace
             (void)Connection;
         }
 
-        auto Run() -> Net::awaitable<void>
+        auto Run()
+            -> Net::awaitable<void>
         {
             const auto ServerDone = SpawnTask(
                 IoContext.get_executor(),
@@ -502,13 +530,13 @@ namespace
         Tuic::ClientConfig ClientConfig;
         ClientConfig.uuid = MakeUuid();
         ClientConfig.password = "pw";
-        ClientConfig.AuthStream = std::make_shared<MemoryStream>(
+        ClientConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthClient));
         ClientConfig.Exporter = TestExporter;
         Tuic::ServerConfig ServerConfig;
         ServerConfig.uuid = MakeUuid();
         ServerConfig.password = "pw";
-        ServerConfig.AuthStream = std::make_shared<MemoryStream>(
+        ServerConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthServer));
         ServerConfig.Exporter = TestExporter;
         const auto Target = Address{
@@ -544,13 +572,13 @@ namespace
         Tuic::ClientConfig ClientConfig;
         ClientConfig.uuid = MakeUuid();
         ClientConfig.password = "wrong-exporter-password";
-        ClientConfig.AuthStream = std::make_shared<MemoryStream>(
+        ClientConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthClient));
         ClientConfig.Exporter = TestExporter;
         Tuic::ServerConfig ServerConfig;
         ServerConfig.uuid = MakeUuid();
         ServerConfig.password = "expected-exporter-password";
-        ServerConfig.AuthStream = std::make_shared<MemoryStream>(
+        ServerConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthServer));
         ServerConfig.Exporter = TestExporter;
         ServerConfig.Credential = MakeStaticCredential();
@@ -585,13 +613,13 @@ namespace
         Tuic::ClientConfig ClientConfig;
         ClientConfig.uuid = MakeUuid();
         ClientConfig.password = "exporter-password";
-        ClientConfig.AuthStream = std::make_shared<MemoryStream>(
+        ClientConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthClient));
         ClientConfig.Exporter = TestExporter;
         Tuic::ServerConfig ServerConfig;
         ServerConfig.uuid = MakeUuid();
         ServerConfig.password = "exporter-password";
-        ServerConfig.AuthStream = std::make_shared<MemoryStream>(
+        ServerConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthServer));
         ServerConfig.Exporter = TestExporter;
         ServerConfig.Credential = MakeStaticCredential();
@@ -620,13 +648,13 @@ namespace
         Tuic::ClientConfig ClientConfig;
         ClientConfig.uuid = MakeUuid();
         ClientConfig.password = "client-password";
-        ClientConfig.AuthStream = std::make_shared<MemoryStream>(
+        ClientConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthClient));
         ClientConfig.Exporter = TestExporter;
         Tuic::ServerConfig ServerConfig;
         ServerConfig.uuid = MakeUuid();
         ServerConfig.password = "server-password";
-        ServerConfig.AuthStream = std::make_shared<MemoryStream>(
+        ServerConfig.AuthStream = std::make_shared<MemStream>(
             std::move(AuthServer));
         ServerConfig.Exporter = TestExporter;
         WrongPasswordScenario Scenario{

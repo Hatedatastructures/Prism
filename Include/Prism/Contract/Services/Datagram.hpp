@@ -3,7 +3,7 @@
 #include <Prism/Net/Target.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Utility/TrafficSink.hpp>
+#include <Prism/Foundation/Utility/FlowSink.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
@@ -14,17 +14,20 @@
 namespace Prism::Contract
 {
 
-    /**
-     * @brief 解析函数拥有 resolver，按值接管完整 Target；协程取消传播至解析。
-     * @details Traffic 共享 owner 随协议 session 存活，观察失败不得中断业务。
-     */
+    /** @brief 协议数据报解析、流量观察和空闲超时服务。 */
     struct DatagramServices final
     {
+        /**
+         * @brief 解析函数拥有 resolver、按值接管 Target，并将协程取消传播至解析。
+         * @note 等待体携带 UDP 端点或 Failure；异常与取消结果由解析实现处理。
+         */
         using ResolveFn = std::function<boost::asio::awaitable<
-            std::expected<boost::asio::ip::udp::endpoint, Prism::Fault::Failure>>(
-                Prism::Network::Target)>;
+            std::expected<boost::asio::ip::udp::endpoint, Prism::Fault::Failure>>(Prism::Network::Target)>;
+        /** @brief 数据报会话的空闲超时。 */
         std::chrono::milliseconds IdleTimeout{std::chrono::seconds(60)};
+        /** @brief 解析目标的可调用对象。 */
         ResolveFn Resolve;
-        std::shared_ptr<Prism::Foundation::TrafficSink> Traffic;
+        /** @brief 随会话保活的流量观察 owner；观察失败不得中断业务。 */
+        std::shared_ptr<Prism::Foundation::FlowSink> Traffic;
     };
 }

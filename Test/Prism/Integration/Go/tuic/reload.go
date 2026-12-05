@@ -12,6 +12,8 @@ import (
 	"github.com/metacubex/quic-go"
 )
 
+// reloadExchange 使用现有连接发送数据报，并在八秒内核对回显。
+// 连接由调用方持有和关闭。
 func reloadExchange(conn *quic.Conn, target *net.UDPAddr, payload string) error {
 	frame, err := makeDatagramFrame(target, []byte(payload))
 	if err != nil {
@@ -30,6 +32,7 @@ func reloadExchange(conn *quic.Conn, target *net.UDPAddr, payload string) error 
 	return err
 }
 
+// tryReloadAssociation 新建连接并发送认证帧，交换一次数据报后关闭连接。
 func tryReloadAssociation(options clientOptions, target *net.UDPAddr, payload string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -41,6 +44,8 @@ func tryReloadAssociation(options clientOptions, target *net.UDPAddr, payload st
 	return reloadExchange(conn, target, payload)
 }
 
+// runReload 验证重载前后旧连接、新配置与过期配置的数据报行为。
+// 它等待标准输入信号后继续，并在结束时关闭旧连接和回显端。
 func runReload(options clientOptions) error {
 	if options.Password == "" || options.Uuid == "" {
 		return errors.New("reload fixture credential missing")

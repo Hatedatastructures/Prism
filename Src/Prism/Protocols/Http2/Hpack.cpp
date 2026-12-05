@@ -3,7 +3,7 @@
  * @brief HPACK 帧头编解码与动态表状态实现。
  */
 #include <Prism/Protocols/Http2/Detail/Codec.hpp>
-#include <Prism/Protocols/Http2/Detail/StaticTable.hpp>
+#include <Prism/Protocols/Http2/Detail/HpackTable.hpp>
 
 #include <limits>
 #include <string>
@@ -83,7 +83,8 @@ namespace Prism::Http2::Detail
         return Table;
     }
 
-    auto EncodeInt(const HpackInteger &Input, std::vector<std::byte> &Output) -> void
+    auto EncodeInt(const HpackInteger &Input, std::vector<std::byte> &Output)
+        -> void
     {
         const auto PrefixMask = static_cast<std::uint8_t>((1U << Input.PrefixBits) - 1U);
         auto Value = Input.Value;
@@ -106,7 +107,8 @@ namespace Prism::Http2::Detail
     auto DecodeInt(
         const std::span<const std::byte> Data,
         const std::uint8_t PrefixBits,
-        std::size_t &Offset) -> std::optional<std::uint64_t>
+        std::size_t &Offset)
+        -> std::optional<std::uint64_t>
     {
         if (PrefixBits == 0 || PrefixBits > 8)
         {
@@ -149,7 +151,8 @@ namespace Prism::Http2::Detail
 
     auto EncodeString(
         const std::string_view Text,
-        std::vector<std::byte> &Output) -> void
+        std::vector<std::byte> &Output)
+        -> void
     {
         EncodeInt({Text.size(), 7, 0x00}, Output);
         for (const auto Character : Text)
@@ -160,7 +163,8 @@ namespace Prism::Http2::Detail
 
     auto DecodeString(
         const std::span<const std::byte> Data,
-        std::size_t &Offset) -> std::optional<std::string>
+        std::size_t &Offset)
+        -> std::optional<std::string>
     {
         if (Offset >= Data.size())
         {
@@ -197,7 +201,8 @@ namespace Prism::Http2::Detail
 
     auto LookupStatic(
         const std::string_view Name,
-        const std::string_view Value) -> std::size_t
+        const std::string_view Value)
+        -> std::size_t
     {
         const auto &Table = StaticTable();
         for (std::size_t Index = 0; Index < Table.size(); ++Index)
@@ -210,7 +215,8 @@ namespace Prism::Http2::Detail
         return 0;
     }
 
-    auto LookupStaticName(const std::string_view Name) -> std::size_t
+    auto LookupStaticName(const std::string_view Name)
+        -> std::size_t
     {
         const auto &Table = StaticTable();
         for (std::size_t Index = 0; Index < Table.size(); ++Index)
@@ -223,7 +229,8 @@ namespace Prism::Http2::Detail
         return 0;
     }
 
-    auto HpackEncoder::Encode(const HeaderList &Headers) -> std::vector<std::byte>
+    auto HpackEncoder::Encode(const HeaderList &Headers)
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> Output;
         for (const auto &Field : Headers)
@@ -236,7 +243,8 @@ namespace Prism::Http2::Detail
     auto HpackEncoder::EncodeHeader(
         const std::string_view Name,
         const std::string_view Value,
-        std::vector<std::byte> &Output) -> void
+        std::vector<std::byte> &Output)
+        -> void
     {
         const auto FullIndex = LookupStatic(Name, Value);
         if (FullIndex != 0)
@@ -319,7 +327,8 @@ namespace Prism::Http2::Detail
 
     auto HpackDecoder::DecodeIndexed(
         const std::span<const std::byte> Data,
-        std::size_t &Offset) -> std::optional<Header>
+        std::size_t &Offset)
+        -> std::optional<Header>
     {
         const auto Index = DecodeInt(Data, 7, Offset);
         if (!Index)
@@ -331,7 +340,8 @@ namespace Prism::Http2::Detail
 
     auto HpackDecoder::ApplyTableSizeUpdate(
         const std::span<const std::byte> Data,
-        std::size_t &Offset) -> bool
+        std::size_t &Offset)
+        -> bool
     {
         const auto NewCapacity = DecodeInt(Data, 5, Offset);
         if (!NewCapacity || *NewCapacity > DynCapacity)
@@ -346,7 +356,8 @@ namespace Prism::Http2::Detail
     auto HpackDecoder::DecodeLiteral(
         const std::span<const std::byte> Data,
         std::size_t &Offset,
-        const std::uint8_t PrefixBits) -> std::optional<Header>
+        const std::uint8_t PrefixBits)
+        -> std::optional<Header>
     {
         const auto Index = DecodeInt(Data, PrefixBits, Offset);
         if (!Index)
@@ -382,7 +393,8 @@ namespace Prism::Http2::Detail
         return Header{std::move(Name), std::move(*ValueOptional)};
     }
 
-    auto HpackDecoder::InsertDynamic(const Header &Field) -> void
+    auto HpackDecoder::InsertDynamic(const Header &Field)
+        -> void
     {
         const auto Size = EntrySizeOf(Field);
         if (Size > DynamicCapacity_)
@@ -400,7 +412,8 @@ namespace Prism::Http2::Detail
         DynUsed_ += Size;
     }
 
-    auto HpackDecoder::EvictDynamic(const std::size_t NewCapacity) -> void
+    auto HpackDecoder::EvictDynamic(const std::size_t NewCapacity)
+        -> void
     {
         while (!Dynamic_.empty() && DynUsed_ > NewCapacity)
         {
@@ -409,7 +422,8 @@ namespace Prism::Http2::Detail
         }
     }
 
-    auto HpackDecoder::LookupIndex(const std::size_t Index) -> std::optional<Header>
+    auto HpackDecoder::LookupIndex(const std::size_t Index)
+        -> std::optional<Header>
     {
         const auto &Table = StaticTable();
         if (Index >= 1 && Index <= Table.size())

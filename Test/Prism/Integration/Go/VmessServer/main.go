@@ -16,8 +16,10 @@ import (
 
 const defaultUUID = "123e4567-e89b-12d3-a456-426614174000"
 
+// echoHandler 将接入的流和数据报回显给客户端。
 type echoHandler struct{}
 
+// NewConnection 先执行零长度写入，再回显流数据并在返回时关闭连接。
 func (echoHandler) NewConnection(_ context.Context, conn net.Conn, _ M.Metadata) error {
 	defer conn.Close()
 	if _, err := conn.Write(nil); err != nil {
@@ -27,6 +29,7 @@ func (echoHandler) NewConnection(_ context.Context, conn net.Conn, _ M.Metadata)
 	return err
 }
 
+// NewPacketConnection 按数据报来源回显载荷，并在返回时关闭连接。
 func (echoHandler) NewPacketConnection(_ context.Context, conn N.PacketConn, _ M.Metadata) error {
 	defer conn.Close()
 	reader, ok := conn.(N.NetPacketReader)
@@ -52,8 +55,10 @@ func (echoHandler) NewPacketConnection(_ context.Context, conn N.PacketConn, _ M
 	}
 }
 
+// NewError 满足参考服务的错误回调接口，不额外处理错误。
 func (echoHandler) NewError(_ context.Context, _ error) {}
 
+// main 启动带测试账户的 VMess 参考服务并接收连接。
 func main() {
 	listen := flag.String("listen", "127.0.0.1:19083", "server listen address")
 	uuid := flag.String("uuid", defaultUUID, "VMess UUID")

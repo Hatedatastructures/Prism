@@ -1,6 +1,8 @@
 /** @file Target.cpp @brief VLESS wire 地址到正式网络目标的转换。 */
 #include "Target.hpp"
 
+#include <utility>
+
 namespace Prism::Vless::Detail
 {
 

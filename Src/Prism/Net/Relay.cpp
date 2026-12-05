@@ -1,11 +1,12 @@
 /** @file Relay.cpp @brief 有界双向中继状态、泵循环与运行入口。 */
-#include <Prism/Contract/Services/FirstTransferObserver.hpp>
+#include <Prism/Contract/Services/FirstXfer.hpp>
 #include <Prism/Net/Relay/Relay.hpp>
-#include <Prism/Net/Services/StreamRelay.hpp>
-#include <Prism/Transport/ConnectionLifetime.hpp>
-#include <Prism/Transport/IByteStream.hpp>
+#include <Prism/Net/Services/RelaySvc.hpp>
+#include <Prism/Transport/ConnLife.hpp>
+#include <Prism/Transport/ByteStream.hpp>
 #include <Prism/Transport/RelayLane.hpp>
-#include <Prism/Transport/RelaySession.hpp>
+#include <Prism/Transport/RelaySess.hpp>
+#include <Prism/Transport/Reliable.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -35,15 +36,35 @@ namespace Prism::Network::Relay
 {
     namespace
     {
-        [[nodiscard]] auto CurrentFailure() noexcept -> Fault::Failure;
+        [[nodiscard]] auto CurrentFailure() noexcept
+            -> Fault::Failure;
 
-        [[nodiscard]] auto MakeRelayExecutor(const Net::any_io_executor& Executor) -> Net::any_io_executor
+        /**
+         * @brief 为转发方向构造首次传输通知函数。
+         * @param Observer 可选的共享观察者。
+         * @return 持有观察者的通知函数；观察者为空时返回空函数。
+         */
+        [[nodiscard]] auto MakeFirstTransferHandler(
+            const std::shared_ptr<Prism::Contract::Services::FirstXfer>& Observer)
+            -> std::function<void(std::size_t)>
+        {
+            if (Observer)
+            {
+                return [Observer](const std::size_t Direction) noexcept
+                { Observer->OnFirstTransfer(Direction); };
+            }
+            return {};
+        }
+
+        [[nodiscard]] auto MakeRelayExecutor(const Net::any_io_executor& Executor)
+            -> Net::any_io_executor
         {
             if (Executor.target<Net::strand<Net::any_io_executor>>())
                 return Executor;
             return Net::make_strand(Executor);
         }
 
+        /** @brief 持有中继请求、执行域、缓冲及双向转发状态。 */
         class RelayState final
         {
         public:
@@ -55,13 +76,13 @@ namespace Prism::Network::Relay
             static constexpr std::size_t ImmediateBatchSize{16U};
             static constexpr auto BufferIdleTime{std::chrono::seconds(2)};
 
-            explicit RelayState(Request Value)
-                : Input(std::move(Value)), Executor(MakeRelayExecutor(Input.Inbound->Executor())),
-                  Idle(Executor)
+            explicit RelayState(Request& Value, const bool Raw, Net::any_io_executor Domain)
+                : Executor(std::move(Domain)), Idle(Executor), Input(std::move(Value)), RawOutbound(Raw)
             {
             }
 
-            auto AdaptBuffer(const std::size_t Direction, const std::size_t Transferred) noexcept -> void
+            auto AdaptBuffer(const std::size_t Direction, const std::size_t Transferred) noexcept
+                -> void
             {
                 const auto Current = Buffers[Direction].Size();
                 const auto Minimum = (std::min)(InitialBufferSize, Input.BufferSize);
@@ -102,7 +123,8 @@ namespace Prism::Network::Relay
                     Buffers[Direction] = std::move(*Replacement);
             }
 
-            auto Record(const std::size_t Direction, Fault::Failure Failure) noexcept -> void
+            auto Record(const std::size_t Direction, Fault::Failure Failure) noexcept
+                -> void
             {
                 if (Failure.Succeeded())
                     return;
@@ -116,13 +138,14 @@ namespace Prism::Network::Relay
                 }
             }
 
-            auto Close() noexcept -> void
+            auto Close() noexcept
+                -> void
             {
                 if (Closed)
                     return;
                 Closed = true;
                 CloseCarrier(Input.Inbound, 0);
-                CloseCarrier(Input.Outbound, 1);
+                CloseCarrier(Outbound(), 1);
                 try
                 {
                     (void)Idle.cancel();
@@ -133,7 +156,8 @@ namespace Prism::Network::Relay
                 }
             }
 
-            auto FinishPump() -> void
+            auto FinishPump()
+                -> void
             {
                 ++Completed;
                 if (Completed == 2)
@@ -141,7 +165,8 @@ namespace Prism::Network::Relay
             }
 
             [[nodiscard]] auto AcceptReadiness(const std::size_t Direction,
-                const Transport::RelayWaitResult& Ready) -> bool
+                                               const Transport::RelayWaitResult& Ready)
+                -> bool
             {
                 if (Closed)
                     return false;
@@ -162,7 +187,8 @@ namespace Prism::Network::Relay
             }
 
             [[nodiscard]] auto TryRead(const std::size_t Direction, std::span<std::byte> Buffer,
-                const bool Cancelled) -> std::optional<IoResult>
+                                       const bool Cancelled)
+                -> std::optional<IoResult>
             {
                 if (Cancelled)
                     return IoResult{0, {Fault::Code::Canceled}};
@@ -172,7 +198,8 @@ namespace Prism::Network::Relay
             }
 
             [[nodiscard]] auto TryWrite(const std::size_t Direction, std::span<const std::byte> Buffer,
-                const bool Cancelled) -> std::optional<IoResult>
+                                        const bool Cancelled)
+                -> std::optional<IoResult>
             {
                 if (Cancelled)
                     return IoResult{0, {Fault::Code::Canceled}};
@@ -180,7 +207,7 @@ namespace Prism::Network::Relay
             }
 
             [[nodiscard]] auto TryShutdown(const std::size_t Direction, const bool Cancelled)
-                -> std::optional<Prism::Transmission::ControlResult>
+                -> std::optional<Prism::IoCarrier::ControlResult>
             {
                 if (Cancelled)
                     return std::unexpected(Fault::Failure{Fault::Code::Canceled});
@@ -189,8 +216,61 @@ namespace Prism::Network::Relay
                 return Direct[Direction]->ShutdownSend();
             }
 
+            /**
+             * @brief 计算读取等待使用的缓冲空闲期限。
+             * @param Direction 读取方向。
+             * @return 缓冲为空时返回零，否则返回预设空闲时长。
+             */
+            [[nodiscard]] auto ReadIdleAfter(const std::size_t Direction) const noexcept
+                -> std::chrono::milliseconds
+            {
+                if (Buffers[Direction].Size() == 0)
+                {
+                    return std::chrono::milliseconds{0};
+                }
+                return std::chrono::duration_cast<std::chrono::milliseconds>(BufferIdleTime);
+            }
+
+            /** @brief 保证当前读取方向有缓冲；获取失败由同一个 relay owner 关闭载体。 */
+            [[nodiscard]] auto PrepareReadBuffer(const std::size_t Direction)
+                -> bool
+            {
+                if (Buffers[Direction].Size() != 0)
+                    return true;
+                auto InitialSize = InitialBufferSize;
+                if (Direct[Direction])
+                {
+                    InitialSize = DirectInitialBufferSize;
+                }
+                const auto Size = (std::min)(InitialSize, Input.BufferSize);
+                auto Storage = Input.Bytes->TryAcquireCompact(Size);
+                if (!Storage)
+                {
+                    Record(Direction, Storage.error());
+                    Close();
+                    return false;
+                }
+                Buffers[Direction] = std::move(*Storage);
+                return true;
+            }
+
+            /** @brief EOF 半关闭由泵处理；其余读终态统一保留首因并关闭。 */
+            [[nodiscard]] auto ContinueAfterRead(const std::size_t Direction, const IoResult Part)
+                -> bool
+            {
+                if (Part.Failure.Succeeded() && Part.Bytes != 0)
+                    return true;
+                auto Failure = Part.Failure;
+                if (Failure.Succeeded())
+                    Failure = {Fault::Code::WouldBlock};
+                Record(Direction, Failure);
+                Close();
+                return false;
+            }
+
             [[nodiscard]] auto AcceptRead(const std::size_t Direction, const IoResult Part,
-                const std::size_t Capacity) -> bool
+                                          const std::size_t Capacity)
+                -> bool
             {
                 if (Part.Bytes <= Capacity)
                     return true;
@@ -199,7 +279,8 @@ namespace Prism::Network::Relay
                 return false;
             }
 
-            auto Touch() -> void
+            auto Touch()
+                -> void
             {
                 if (Input.IdleTimeout.count() > 0)
                 {
@@ -207,18 +288,35 @@ namespace Prism::Network::Relay
                 }
             }
 
+            [[nodiscard]] auto Outbound() const
+                -> const SharedIoCarrier&
+            {
+                return std::get<SharedIoCarrier>(Input.Outbound);
+            }
+
             /** @brief 借用状态自有传输；调用者须保持 RelayState owner 存活。 */
-            [[nodiscard]] auto Source(const std::size_t Direction) const -> const SharedTransmission&
+            [[nodiscard]] auto Source(const std::size_t Direction) const
+                -> const SharedIoCarrier&
             {
-                return Direction == 0 ? Input.Inbound : Input.Outbound;
+                if (Direction == 0)
+                {
+                    return Input.Inbound;
+                }
+                return Outbound();
             }
 
-            [[nodiscard]] auto Destination(const std::size_t Direction) const -> const SharedTransmission&
+            [[nodiscard]] auto Destination(const std::size_t Direction) const
+                -> const SharedIoCarrier&
             {
-                return Direction == 0 ? Input.Outbound : Input.Inbound;
+                if (Direction == 0)
+                {
+                    return Outbound();
+                }
+                return Input.Inbound;
             }
 
-            auto ReportFirstTransfer(const std::size_t Direction) noexcept -> void
+            auto ReportFirstTransfer(const std::size_t Direction) noexcept
+                -> void
             {
                 if (Direction >= FirstTransferReported.size() || FirstTransferReported[Direction] ||
                     !Input.FirstTransfer)
@@ -230,7 +328,8 @@ namespace Prism::Network::Relay
             }
 
             [[nodiscard]] auto CommitWrite(const std::size_t Direction, const std::size_t Remaining,
-                const IoResult Part) -> bool
+                                           const IoResult Part)
+                -> bool
             {
                 if (Part.Bytes > Remaining)
                 {
@@ -243,8 +342,11 @@ namespace Prism::Network::Relay
                     ReportFirstTransfer(Direction);
                 if (Input.Observation.Sink)
                 {
-                    const auto Flow = Direction == 0 ? Foundation::TrafficObservation::Direction::Upload
-                                                     : Foundation::TrafficObservation::Direction::Download;
+                    auto Flow = Foundation::TrafficObservation::Direction::Download;
+                    if (Direction == 0)
+                    {
+                        Flow = Foundation::TrafficObservation::Direction::Upload;
+                    }
                     Input.Observation.Transfer(Part.Bytes, Flow);
                 }
                 if (Part.Failure.Failed() || Part.Bytes == 0)
@@ -260,18 +362,19 @@ namespace Prism::Network::Relay
                 return true;
             }
 
+            // 执行域和定时器构造成功后才移动载体，构造失败仍能由调用方关闭。
+            const Net::any_io_executor Executor;
+            Net::steady_timer Idle;
             Request Input;
+            bool RawOutbound{false};
             std::array<Memory::OwnedBytes, 2> Buffers;
-            std::array<std::unique_ptr<Transport::RelaySession>, 2> Direct;
-            std::array<std::unique_ptr<Transport::IByteStream>, 2> Fast;
+            std::array<std::unique_ptr<Transport::RelaySess>, 2> Direct;
+            std::array<std::unique_ptr<Transport::ByteStream>, 2> Fast;
             std::array<std::shared_ptr<Transport::RelaySessionRetirement>, 2> Retirement;
             std::array<std::size_t, 2> FullReads{};
             std::array<std::size_t, 2> SmallReads{};
             std::array<bool, 2> TryImmediateRead{};
             std::array<bool, 2> TrimOnIdle{};
-            // 同一个 strand 只做一次类型擦除，双向泵与定时器共享该执行器。
-            const Net::any_io_executor Executor;
-            Net::steady_timer Idle;
             std::chrono::steady_clock::time_point LastActivity{};
             Result Output;
             std::size_t Completed{0};
@@ -281,18 +384,23 @@ namespace Prism::Network::Relay
 
         private:
             /** @brief 按共享池的预约块观察值限制缓冲，并用滞回避免边界抖动。 */
-            [[nodiscard]] auto BufferLimit() noexcept -> std::size_t
+            [[nodiscard]] auto BufferLimit() noexcept
+                -> std::size_t
             {
                 const auto Used = Input.Bytes->UsedBytes();
                 if (Used >= PressureHighWater)
                     MemoryConstrained = true;
                 else if (Used <= PressureLowWater)
                     MemoryConstrained = false;
-                return MemoryConstrained ? (std::min)(Input.BufferSize, PressureBufferSize)
-                                         : Input.BufferSize;
+                if (MemoryConstrained)
+                {
+                    return (std::min)(Input.BufferSize, PressureBufferSize);
+                }
+                return Input.BufferSize;
             }
 
-            auto CloseCarrier(const SharedTransmission& Carrier, const std::size_t Direction) noexcept -> void
+            auto CloseCarrier(const SharedIoCarrier& Carrier, const std::size_t Direction) noexcept
+                -> void
             {
                 try
                 {
@@ -318,7 +426,8 @@ namespace Prism::Network::Relay
         };
 
         [[nodiscard]] auto ShutdownDestination(const std::shared_ptr<RelayState> Owner,
-            const std::size_t Direction) -> Net::awaitable<Prism::Transmission::ControlResult>
+                                               const std::size_t Direction)
+            -> Net::awaitable<Prism::IoCarrier::ControlResult>
         {
             const auto Cancellation = co_await Net::this_coro::cancellation_state;
             const auto DestinationIndex = 1U - Direction;
@@ -341,9 +450,7 @@ namespace Prism::Network::Relay
                 if (Owner->Direct[Direction] &&
                     (Owner->Buffers[Direction].Size() == 0 || Owner->TrimOnIdle[Direction]))
                 {
-                    const auto IdleAfter = Owner->Buffers[Direction].Size() == 0
-                        ? std::chrono::milliseconds{0}
-                        : std::chrono::duration_cast<std::chrono::milliseconds>(RelayState::BufferIdleTime);
+                    const auto IdleAfter = Owner->ReadIdleAfter(Direction);
                     const auto Ready = co_await Owner->Direct[Direction]->WaitReadable(IdleAfter);
                     Suspended = true;
                     if (!Owner->AcceptReadiness(Direction, Ready))
@@ -352,21 +459,8 @@ namespace Prism::Network::Relay
                         continue;
                     Owner->TryImmediateRead[Direction] = true;
                 }
-                if (Owner->Buffers[Direction].Size() == 0)
-                {
-                    const auto Size =
-                        (std::min)(Owner->Direct[Direction] ? RelayState::DirectInitialBufferSize
-                                                            : RelayState::InitialBufferSize,
-                            Owner->Input.BufferSize);
-                    auto Storage = Owner->Input.Bytes->TryAcquireCompact(Size);
-                    if (!Storage)
-                    {
-                        Owner->Record(Direction, Storage.error());
-                        Owner->Close();
-                        break;
-                    }
-                    Owner->Buffers[Direction] = std::move(*Storage);
-                }
+                if (!Owner->PrepareReadBuffer(Direction))
+                    break;
                 const auto Buffer = Owner->Buffers[Direction].WritableBytes();
                 IoResult Part;
                 if (Owner->Fast[Direction])
@@ -448,15 +542,8 @@ namespace Prism::Network::Relay
                     }
                     break;
                 }
-                if (Part.Failure.Failed() || Part.Bytes == 0)
-                {
-                    auto Failure = Part.Failure;
-                    if (Failure.Succeeded())
-                        Failure = {Fault::Code::WouldBlock};
-                    Owner->Record(Direction, Failure);
-                    Owner->Close();
+                if (!Owner->ContinueAfterRead(Direction, Part))
                     break;
-                }
                 Owner->TrimOnIdle[Direction] = Part.Bytes <= Buffer.size() / 4U && Owner->Direct[Direction] &&
                     !Owner->Direct[Direction]->HasBufferedInput();
                 Owner->AdaptBuffer(Direction, Part.Bytes);
@@ -472,7 +559,8 @@ namespace Prism::Network::Relay
             Owner->FinishPump();
         }
 
-        [[nodiscard]] auto WaitIdle(const std::shared_ptr<RelayState> Owner) -> Net::awaitable<void>
+        [[nodiscard]] auto WaitIdle(const std::shared_ptr<RelayState> Owner)
+            -> Net::awaitable<void>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
             while (!Owner->Closed && Owner->Completed != 2)
@@ -505,12 +593,23 @@ namespace Prism::Network::Relay
             }
         }
 
-        [[nodiscard]] auto Reject(Request Input, Fault::Failure Failure) -> Net::awaitable<Result>
+        [[nodiscard]] auto Reject(Request Input, Fault::Failure Failure)
+            -> Net::awaitable<Result>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
             co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
             Result Output{.Failure = Failure};
-            std::array<SharedTransmission, 2> Carriers{std::move(Input.Inbound), std::move(Input.Outbound)};
+            SharedIoCarrier Outbound;
+            if (auto* Carrier = std::get_if<SharedIoCarrier>(&Input.Outbound))
+                Outbound = std::move(*Carrier);
+            else
+            {
+                boost::system::error_code Error;
+                std::get<Net::ip::tcp::socket>(Input.Outbound).close(Error);
+                if (Error)
+                    Output.DirectionFailure[1] = Fault::FromNative(static_cast<std::error_code>(Error));
+            }
+            std::array<SharedIoCarrier, 2> Carriers{std::move(Input.Inbound), std::move(Outbound)};
             for (std::size_t Direction = 0; Direction < Carriers.size(); ++Direction)
             {
                 const auto& Carrier = Carriers[Direction];
@@ -519,28 +618,36 @@ namespace Prism::Network::Relay
                 const auto Close = Carrier->Close();
                 if (!Close)
                 {
+                    Output.RetirementPending = true;
                     Output.DirectionFailure[Direction] = Close.error();
-                    Output.Failure = Close.error();
+                    if (Output.Failure.Succeeded())
+                        Output.Failure = Close.error();
                     continue;
                 }
                 auto Activity = Carrier->Activity();
                 if (!Activity)
                 {
+                    Output.RetirementPending = true;
                     Output.DirectionFailure[Direction] = {Fault::Code::Blocked};
-                    Output.Failure = {Fault::Code::Blocked};
+                    if (Output.Failure.Succeeded())
+                        Output.Failure = {Fault::Code::Blocked};
                     continue;
                 }
                 const auto DrainResult = co_await Activity->Drain();
                 if (!DrainResult)
                 {
                     Output.DirectionFailure[Direction] = DrainResult.error();
-                    Output.Failure = DrainResult.error();
+                    if (Output.Failure.Succeeded())
+                        Output.Failure = DrainResult.error();
                 }
+                if (!Activity->IsRetired())
+                    Output.RetirementPending = true;
             }
             co_return Output;
         }
 
-        [[nodiscard]] auto CurrentFailure() noexcept -> Fault::Failure
+        [[nodiscard]] auto CurrentFailure() noexcept
+            -> Fault::Failure
         {
             try
             {
@@ -564,9 +671,10 @@ namespace Prism::Network::Relay
             }
         }
 
-        [[nodiscard]] auto FinishByteRelay(const std::shared_ptr<RelayState> Owner) -> Net::awaitable<void>
+        [[nodiscard]] auto FinishByteRelay(const std::shared_ptr<RelayState> Owner)
+            -> Net::awaitable<void>
         {
-            co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+            co_await Net::this_coro::throw_if_cancelled(false);
             std::array<bool, 2> Pending{};
             for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
             {
@@ -584,7 +692,6 @@ namespace Prism::Network::Relay
                         {
                             if (Finished.Failure.Succeeded())
                                 Owner->Record(Direction, {Fault::Code::Blocked});
-                            Retirement->RequestRetirement();
                         }
                     }
                     else if (Session)
@@ -599,14 +706,28 @@ namespace Prism::Network::Relay
                 {
                     Owner->Record(Direction, CurrentFailure());
                     Pending[Direction] = true;
-                    if (Retirement)
-                        Retirement->RequestRetirement();
                 }
+            }
+            for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
+            {
+                const auto& Retirement = Owner->Retirement[Direction];
+                if (!Pending[Direction] || !Retirement)
+                    continue;
+                const auto Receipt = Retirement->RequestRetirementReceipt();
+                if (!Receipt)
+                    Owner->Record(Direction, Receipt.error());
             }
             for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
             {
+                const auto& Retirement = Owner->Retirement[Direction];
+                if (Pending[Direction] && Retirement)
+                    Pending[Direction] = !Retirement->IsRetired();
                 if (Pending[Direction])
+                {
+                    Owner->Output.RetirementPending = true;
+                    Owner->Record(Direction, {Fault::Code::Blocked});
                     continue;
+                }
                 try
                 {
                     const auto Activity = Owner->Source(Direction)->Activity();
@@ -626,99 +747,202 @@ namespace Prism::Network::Relay
             }
         }
 
-        [[nodiscard]] auto RunByteRelay(const std::shared_ptr<RelayState> Owner) -> Net::awaitable<bool>
+        enum class RawPreparation
         {
-            if (!Owner->Input.RelayBuffers || Owner->Input.BufferSize > Transport::BufferPool::BlockSize)
+            Ready,
+            Fallback,
+            Failed
+        };
+
+        /** @brief 准备失败时归还已登记的两端预约，再允许通用泵使用原载体。 */
+        [[nodiscard]] auto PrepareRaw(const std::shared_ptr<RelayState>& Owner,
+                                      const std::shared_ptr<Transport::ConnLife>& Lifetime)
+            -> RawPreparation
+        {
+            bool Ready = true;
+            for (auto& Retirement : Owner->Retirement)
             {
-                co_return false;
-            }
-            // 混合链保留可直接驱动的预约，由下方双泵处理。
-            if (!Owner->Direct[0] || !Owner->Direct[1])
-                co_return false;
-            std::shared_ptr<Transport::ConnectionLifetime> Lifetime;
-            std::optional<Transport::ConnectionLifetime::Directions> Directions;
-            std::array<std::unique_ptr<Transport::IByteStream>, 2> Streams;
-            try
-            {
-                Lifetime = std::make_shared<Transport::ConnectionLifetime>(Owner->Input.Inbound->Executor());
-                Directions = Lifetime->AcquireDirections();
-                bool Prepared = Directions.has_value();
-                if (!Prepared)
-                    Owner->Record(0, {Fault::Code::Canceled});
-                for (std::size_t Direction = 0; Prepared && Direction < Owner->Direct.size(); ++Direction)
+                if (!Retirement->Session()->PrepareStream(Lifetime))
                 {
-                    const auto Activated = co_await Owner->Direct[Direction]->ActivateTls();
-                    if (!Activated)
+                    Ready = false;
+                    break;
+                }
+            }
+            if (Ready)
+                return RawPreparation::Ready;
+            bool Released = true;
+            for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
+            {
+                auto& Retirement = Owner->Retirement[Direction];
+                const auto Finished = Retirement->ReleaseUncommitted();
+                if (!Finished)
+                {
+                    Owner->Record(Direction, Finished.error());
+                    Released = false;
+                }
+                if (!Retirement->IsRetired())
+                    Released = false;
+                else
+                    Retirement.reset();
+            }
+            if (Released)
+            {
+                return RawPreparation::Fallback;
+            }
+            return RawPreparation::Failed;
+        }
+
+        /** @brief 原生出站和两端均无 TLS 时可回退未提交预约。 */
+        [[nodiscard]] auto CanRollbackRaw(const RelayState& Owner) noexcept
+            -> bool
+        {
+            return Owner.RawOutbound && !Owner.Direct[0]->HasTls() && !Owner.Direct[1]->HasTls();
+        }
+
+        /** @brief 保存字节流转发的生命周期、方向预约和两端流。 */
+        struct ByteLaneWork final
+        {
+            std::shared_ptr<Transport::ConnLife> Lifetime;
+            std::optional<Transport::ConnLife::Directions> Directions;
+            std::array<std::unique_ptr<Transport::ByteStream>, 2> Streams;
+        };
+
+        [[nodiscard]] auto PrepareAndRunLane(const std::shared_ptr<RelayState>& Owner, ByteLaneWork& Work,
+                                             const std::size_t LaneBuffer)
+            -> Net::awaitable<bool>
+        {
+            auto& Lifetime = Work.Lifetime;
+            auto& Directions = Work.Directions;
+            auto& Streams = Work.Streams;
+            Lifetime = std::make_shared<Transport::ConnLife>(Owner->Input.Inbound->Executor());
+            Directions = Lifetime->AcquireDirections();
+            bool Prepared = Directions.has_value();
+            if (!Prepared)
+                Owner->Record(0, {Fault::Code::Canceled});
+            const bool CanRollback = CanRollbackRaw(*Owner);
+            for (std::size_t Direction = 0; Prepared && !CanRollback && Direction < Owner->Direct.size();
+                 ++Direction)
+            {
+                const auto Activated = co_await Owner->Direct[Direction]->ActivateTls();
+                if (!Activated)
+                {
+                    Owner->Record(Direction, Activated.error());
+                    Prepared = false;
+                }
+            }
+            for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
+            {
+                if (!Prepared)
+                    break;
+                if (!Owner->Direct[Direction])
+                    continue;
+                auto Retirement = Transport::RelaySessionRetirement::Create(Owner->Direct[Direction]);
+                if (Retirement)
+                {
+                    Owner->Retirement[Direction] = std::move(*Retirement);
+                    if (Owner->Input.Register)
                     {
-                        Owner->Record(Direction, Activated.error());
-                        Prepared = false;
+                        Registration Item{.Retirement = Owner->Retirement[Direction], .Direction = Direction};
+                        const auto Registered = Owner->Input.Register(Item);
+                        if (!Registered)
+                        {
+                            Owner->Record(Direction, Registered.error());
+                            Prepared = false;
+                            break;
+                        }
                     }
                 }
+                else
+                {
+                    Owner->Record(Direction, Retirement.error());
+                    Prepared = false;
+                    break;
+                }
+            }
+            if (Prepared && CanRollback)
+            {
+                const auto Preparation = PrepareRaw(Owner, Lifetime);
+                if (Preparation != RawPreparation::Ready)
+                {
+                    Directions.reset();
+                    if (Preparation == RawPreparation::Fallback)
+                        co_return false;
+                    Prepared = false;
+                }
+            }
+            if (Prepared && !CanRollback)
+            {
+                for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
+                {
+                    if (!Owner->Retirement[Direction])
+                        continue;
+                    const auto Result = Owner->Retirement[Direction]->Session()->PrepareStream(Lifetime);
+                    if (Result)
+                        continue;
+                    Owner->Record(Direction, Result.error());
+                    Prepared = false;
+                    break;
+                }
+            }
+            if (Prepared)
+            {
                 for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
                 {
-                    if (!Prepared)
-                        break;
-                    if (!Owner->Direct[Direction])
+                    if (!Owner->Retirement[Direction])
                         continue;
-                    auto Retirement = Transport::RelaySessionRetirement::Create(Owner->Direct[Direction]);
-                    if (Retirement)
+                    auto Result = Owner->Retirement[Direction]->Session()->CommitStream();
+                    if (!Result)
                     {
-                        Owner->Retirement[Direction] = std::move(*Retirement);
-                    }
-                    else
-                    {
-                        Owner->Record(Direction, Retirement.error());
-                        Prepared = false;
-                        break;
-                    }
-                }
-                if (Prepared)
-                {
-                    for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
-                    {
-                        if (!Owner->Retirement[Direction])
-                            continue;
-                        const auto Result = Owner->Retirement[Direction]->Session()->PrepareStream(Lifetime);
-                        if (Result)
-                            continue;
                         Owner->Record(Direction, Result.error());
                         Prepared = false;
                         break;
                     }
+                    Streams[Direction] = std::move(*Result);
                 }
-                if (Prepared)
-                {
-                    for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
-                    {
-                        if (!Owner->Retirement[Direction])
-                            continue;
-                        auto Result = Owner->Retirement[Direction]->Session()->CommitStream();
-                        if (!Result)
-                        {
-                            Owner->Record(Direction, Result.error());
-                            Prepared = false;
-                            break;
-                        }
-                        Streams[Direction] = std::move(*Result);
-                    }
-                }
-                if (Prepared && Streams[0] && Streams[1])
-                {
-                    const auto Output = co_await Transport::RelayLane::Run(Transport::RelayLaneInput{
-                        .First = std::move(Streams[0]),
-                        .Second = std::move(Streams[1]),
-                        .Buffers = Owner->Input.RelayBuffers.get(),
-                        .Lifetime = Lifetime,
-                        .Directions = std::move(Directions),
-                        .BufferSize = Owner->Input.BufferSize,
-                        .Observation = Owner->Input.Observation,
-                        .FirstTransfer = Owner->Input.FirstTransfer
-                            ? [Observer = Owner->Input.FirstTransfer](const std::size_t Direction) noexcept
-                            { Observer->OnFirstTransfer(Direction); }
-                            : std::function<void(std::size_t)>{},
-                        .IdleTimeout = Owner->Input.IdleTimeout});
-                    Owner->Output = Result{Output.Failure, Output.Total, Output.DirectionFailure};
-                }
+            }
+            if (Prepared && Streams[0] && Streams[1])
+            {
+                const auto Output = co_await Transport::RelayLane::Run(Transport::RelayLaneInput{
+                    .First = std::move(Streams[0]),
+                    .Second = std::move(Streams[1]),
+                    .Buffers = Owner->Input.RelayBuffers.get(),
+                    .Lifetime = Lifetime,
+                    .Directions = std::move(Directions),
+                    .BufferSize = LaneBuffer,
+                    .Observation = Owner->Input.Observation,
+                    .FirstTransfer = MakeFirstTransferHandler(Owner->Input.FirstTransfer),
+                    .IdleTimeout = Owner->Input.IdleTimeout});
+                Owner->Output = Result{Output.Failure, Output.Total, Output.DirectionFailure};
+            }
+            co_return true;
+        }
+
+        [[nodiscard]] auto RunByteRelay(const std::shared_ptr<RelayState> Owner)
+            -> Net::awaitable<bool>
+        {
+            // 混合链继续使用已经预约的直接端点和通用端点。
+            if (!Owner->Direct[0] || !Owner->Direct[1])
+                co_return false;
+            auto LaneBuffer = Owner->Input.BufferSize;
+            if (!Owner->Input.ReadLimit && CanRollbackRaw(*Owner) && Owner->Input.NativeBufferSize != 0)
+                LaneBuffer = Owner->Input.NativeBufferSize;
+            auto Limit = Transport::BufferPool::BlockSize;
+            if (Owner->RawOutbound)
+            {
+                Limit = Transport::RelayLaneInput::MaxBufferSize;
+            }
+            if (!Owner->Input.RelayBuffers || LaneBuffer < 2U || LaneBuffer > Limit)
+            {
+                co_return false;
+            }
+            ByteLaneWork Work;
+            auto& Lifetime = Work.Lifetime;
+            auto& Directions = Work.Directions;
+            auto& Streams = Work.Streams;
+            try
+            {
+                if (!co_await PrepareAndRunLane(Owner, Work, LaneBuffer))
+                    co_return false;
             }
             catch (...)
             {
@@ -750,7 +974,11 @@ namespace Prism::Network::Relay
                     try
                     {
                         if (Owner->Retirement[Direction])
+                        {
+                            if (!Owner->Retirement[Direction]->IsRetired())
+                                Owner->Output.RetirementPending = true;
                             Owner->Retirement[Direction]->RequestRetirement();
+                        }
                     }
                     catch (...)
                     {
@@ -761,7 +989,8 @@ namespace Prism::Network::Relay
             co_return true;
         }
 
-        auto ReleaseNonDirectSessions(const std::shared_ptr<RelayState>& Owner) noexcept -> void
+        auto ReleaseNonDirectSessions(const std::shared_ptr<RelayState>& Owner) noexcept
+            -> void
         {
             for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
             {
@@ -779,9 +1008,11 @@ namespace Prism::Network::Relay
             }
         }
 
-        [[nodiscard]] auto RunOnExecutor(const std::shared_ptr<RelayState> Owner) -> Net::awaitable<Result>
+        [[nodiscard]] auto RunOnExecutor(const std::shared_ptr<RelayState> Owner)
+            -> Net::awaitable<Result>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
+            // 回复的 completion 退栈后才能预约同一入站载体。
             co_await Net::post(Owner->Executor, Net::use_awaitable);
             const auto Domain = Owner->Input.Inbound->Executor();
             for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
@@ -789,7 +1020,7 @@ namespace Prism::Network::Relay
                 try
                 {
                     Owner->Direct[Direction] =
-                        co_await Transport::RelaySession::Open(Owner->Source(Direction), Domain);
+                        co_await Transport::RelaySess::Open(Owner->Source(Direction), Domain);
                 }
                 catch (...)
                 {
@@ -857,60 +1088,295 @@ namespace Prism::Network::Relay
             const auto First = co_await Owner->Input.Inbound->Activity()->Drain();
             if (!First)
                 Owner->Record(0, First.error());
-            const auto Second = co_await Owner->Input.Outbound->Activity()->Drain();
+            const auto Second = co_await Owner->Outbound()->Activity()->Drain();
             if (!Second)
                 Owner->Record(1, Second.error());
             co_return std::move(Owner->Output);
         }
     } // namespace
 
-    auto Run(Request Input) -> Net::awaitable<Result>
+    namespace
+    {
+        /** @brief 记录回复是否已尝试及对应失败结果。 */
+        struct ReplyResult final
+        {
+            Fault::Failure Failure{};
+            bool Attempted{false};
+        };
+
+        /** @brief 取消后不得启动回复；一旦调用，即使异常也不能重复回复。 */
+        [[nodiscard]] auto ReplyOnce(Request& Input, Fault::Failure Status)
+            -> Net::awaitable<ReplyResult>
+        {
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            bool Canceled = Status.Code == Fault::Code::Canceled ||
+                Cancellation.cancelled() != Net::cancellation_type::none;
+            try
+            {
+                if (Input.IsCancelled && Input.IsCancelled())
+                    Canceled = true;
+            }
+            catch (...)
+            {
+                Input.Reply = {};
+                co_return ReplyResult{CurrentFailure(), false};
+            }
+            if (Canceled)
+            {
+                Input.Reply = {};
+                co_return ReplyResult{{Fault::Code::Canceled}, false};
+            }
+            if (!Input.Reply)
+                co_return ReplyResult{};
+            auto Action = std::move(Input.Reply);
+            Input.Reply = {};
+            Fault::Failure Failure;
+            try
+            {
+                Failure = co_await Action(Status);
+            }
+            catch (...)
+            {
+                Failure = CurrentFailure();
+            }
+            co_return ReplyResult{Failure, true};
+        }
+
+        /** @brief 先尝试失败回复，再关闭与排空；设置失败仍是返回首因。 */
+        [[nodiscard]] auto RejectSetup(Request& Input, Fault::Failure Failure)
+            -> Net::awaitable<Result>
+        {
+            const auto ReplyFailure = co_await ReplyOnce(Input, Failure);
+            auto Output = co_await Reject(std::move(Input), Failure);
+            Output.SetupFailed = true;
+            if (ReplyFailure.Attempted)
+                Output.FailureReply = ReplyFailure.Failure;
+            co_return Output;
+        }
+
+        /**
+         * @brief 包装、装饰并登记上游端点。
+         * @param Input 持有端点和一次性装饰动作的请求，原地更新载体。
+         * @return 上游准备首因。发生装饰失败时仍登记可关闭的原载体。
+         */
+        [[nodiscard]] auto PrepareOutbound(Request& Input)
+            -> Fault::Failure
+        {
+            if (auto* Socket = std::get_if<Net::ip::tcp::socket>(&Input.Outbound))
+            {
+                if (!Socket->is_open())
+                    return {Fault::Code::BadGateway};
+                Input.Outbound = SharedIoCarrier{std::make_shared<Transport::Reliable>(std::move(*Socket))};
+            }
+            auto& Carrier = std::get<SharedIoCarrier>(Input.Outbound);
+            if (!Carrier)
+                return {Fault::Code::BadGateway};
+            Fault::Failure Failure;
+            if (auto Decorate = std::exchange(Input.DecorateOutbound, {}))
+            {
+                try
+                {
+                    auto Decorated = Decorate(Carrier);
+                    if (Decorated)
+                        Carrier = std::move(Decorated);
+                    else
+                        Failure = {Fault::Code::IoError};
+                }
+                catch (...)
+                {
+                    Failure = CurrentFailure();
+                }
+            }
+            if (!Input.Register)
+                return Failure;
+            Registration Item{.Outbound = Carrier};
+            try
+            {
+                const auto Registered = Input.Register(Item);
+                if (!Registered)
+                {
+                    if (Failure.Failed())
+                    {
+                        return Failure;
+                    }
+                    return Registered.error();
+                }
+                if (!Item.Outbound)
+                {
+                    if (Failure.Failed())
+                    {
+                        return Failure;
+                    }
+                    return Fault::Failure{Fault::Code::Blocked};
+                }
+                Carrier = std::move(Item.Outbound);
+            }
+            catch (...)
+            {
+                if (Failure.Succeeded())
+                    Failure = CurrentFailure();
+            }
+            return Failure;
+        }
+
+        /** @brief 判断端点能否按原生上限准备，装饰后的上游由实际载体处理。
+         * @param Input 转发请求。
+         * @return 对未装饰的原生 socket 返回真。
+         */
+        [[nodiscard]] auto HasRawOutbound(const Request& Input) noexcept
+            -> bool
+        {
+            return std::holds_alternative<Net::ip::tcp::socket>(Input.Outbound) && !Input.DecorateOutbound;
+        }
+
+        [[nodiscard]] auto RunPrepared(const std::shared_ptr<Request> Submission)
+            -> Net::awaitable<Result>
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            auto& Input = *Submission;
+            if (Input.SetupFailure.Failed())
+                co_return co_await RejectSetup(Input, Input.SetupFailure);
+            const bool Raw = HasRawOutbound(Input);
+            Fault::Failure SetupFailure;
+            try
+            {
+                SetupFailure = PrepareOutbound(Input);
+            }
+            catch (...)
+            {
+                SetupFailure = CurrentFailure();
+            }
+            if (Input.ReadLimit)
+                Input.BufferSize = (std::min)(Input.BufferSize, *Input.ReadLimit);
+            if (SetupFailure.Succeeded())
+            {
+                if (!Input.Inbound)
+                    SetupFailure = {Fault::Code::BadGateway};
+                else if (!Input.Bytes)
+                    SetupFailure = {Fault::Code::ResourceUnavailable};
+                else if (Input.BufferSize < 2 || Input.BufferSize > Input.Bytes->BlockSize())
+                    SetupFailure = {Fault::Code::InvalidArgument};
+            }
+            std::shared_ptr<RelayState> Owner;
+            if (SetupFailure.Succeeded())
+            {
+                const auto Executor = co_await Net::this_coro::executor;
+                try
+                {
+                    Owner = std::make_shared<RelayState>(Input, Raw, Executor);
+                }
+                catch (...)
+                {
+                    SetupFailure = CurrentFailure();
+                }
+            }
+            if (!Owner)
+            {
+                if (SetupFailure.Succeeded())
+                    SetupFailure = {Fault::Code::ResourceUnavailable};
+                co_return co_await RejectSetup(Input, SetupFailure);
+            }
+            const auto ReplyFailure = co_await ReplyOnce(Owner->Input, {});
+            if (ReplyFailure.Failure.Failed())
+            {
+                auto Result = co_await Reject(std::move(Owner->Input), ReplyFailure.Failure);
+                Result.ReplyFailed = ReplyFailure.Attempted;
+                Result.SetupFailed = !ReplyFailure.Attempted;
+                co_return Result;
+            }
+            Result Output;
+            Fault::Failure Fatal;
+            try
+            {
+                Output = co_await RunOnExecutor(Owner);
+            }
+            catch (...)
+            {
+                Fatal = CurrentFailure();
+            }
+            if (Fatal.Succeeded())
+                co_return Output;
+            Owner->Record(0, Fatal);
+            for (auto& Stream : Owner->Fast)
+                Stream.reset();
+            Owner->Close();
+            for (std::size_t Direction = 0; Direction < Owner->Retirement.size(); ++Direction)
+                if (Owner->Retirement[Direction] && !Owner->Retirement[Direction]->Arm())
+                    Owner->Record(Direction, {Fault::Code::Blocked});
+            try
+            {
+                co_await FinishByteRelay(Owner);
+            }
+            catch (...)
+            {
+                Owner->Record(0, CurrentFailure());
+                for (const auto& Retirement : Owner->Retirement)
+                    if (Retirement)
+                    {
+                        if (!Retirement->IsRetired())
+                            Owner->Output.RetirementPending = true;
+                        Retirement->RequestRetirement();
+                    }
+            }
+            co_return std::move(Owner->Output);
+        }
+    }
+
+    auto Run(Request Input)
+        -> Net::awaitable<Result>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
-        if (!Input.Inbound || !Input.Outbound)
-        {
+        if (!Input.Inbound)
             co_return co_await Reject(std::move(Input), {Fault::Code::BadGateway});
-        }
-        if (!Input.Bytes)
+        std::shared_ptr<Request> Submission;
+        Fault::Failure Failure;
+        try
         {
-            co_return co_await Reject(std::move(Input), {Fault::Code::ResourceUnavailable});
+            const auto Executor = MakeRelayExecutor(Input.Inbound->Executor());
+            Submission = std::make_shared<Request>(std::move(Input));
+            auto Operation = RunPrepared(Submission);
+            co_return co_await Net::co_spawn(Executor, std::move(Operation), Net::use_awaitable);
         }
-        if (Input.BufferSize < 2 || Input.BufferSize > Input.Bytes->BlockSize())
+        catch (...)
         {
-            co_return co_await Reject(std::move(Input), {Fault::Code::InvalidArgument});
+            Failure = CurrentFailure();
         }
-        auto Owner = std::make_shared<RelayState>(std::move(Input));
-        co_return co_await Net::co_spawn(Owner->Executor, RunOnExecutor(Owner), Net::use_awaitable);
+        if (Submission && Submission->Inbound)
+            co_return co_await RejectSetup(*Submission, Failure);
+        if (!Submission)
+            co_return co_await RejectSetup(Input, Failure);
+        co_return Result{.Failure = Failure};
     }
 } // namespace Prism::Network::Relay
 
 namespace Prism::Network
 {
-    StreamRelayService::StreamRelayService(StreamRelayOptions Options) : Options_(std::move(Options))
+    RelaySvc::RelaySvc(StreamRelayOptions Options) : Options_(std::move(Options))
     {
     }
 
-    auto StreamRelayService::Run(Prism::Contract::StreamRelayRequest Request)
+    auto RelaySvc::Run(Prism::Contract::StreamRelayRequest Request)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         return RunOwned(Options_, std::move(Request));
     }
 
-    auto StreamRelayService::RunOwned(StreamRelayOptions Options, Prism::Contract::StreamRelayRequest Request)
+    auto RelaySvc::RunOwned(StreamRelayOptions Options, Prism::Contract::StreamRelayRequest Request)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        Prism::Foundation::TrafficObservation Observation{Options.Traffic,
+        Prism::Foundation::TrafficObservation Observation{
+            Options.Traffic,
             Prism::Foundation::TrafficEvent{.Generation = Request.Metadata.TaskIdentity.Generation,
-                .Worker = Request.Metadata.TaskIdentity.WorkerId,
-                .Session = Request.Metadata.TaskIdentity.SessionId,
-                .Stream = Request.Metadata.TaskIdentity.StreamId,
-                .Task = Request.Metadata.TaskIdentity.TaskId,
-                .Account = Request.AccountId}};
+                                            .Worker = Request.Metadata.TaskIdentity.WorkerId,
+                                            .Session = Request.Metadata.TaskIdentity.SessionId,
+                                            .Stream = Request.Metadata.TaskIdentity.StreamId,
+                                            .Task = Request.Metadata.TaskIdentity.TaskId,
+                                            .Account = Request.AccountId}};
         Observation.Transfer(Request.InitialUploadBytes,
-            Prism::Foundation::TrafficObservation::Direction::Upload);
-        const auto Result =
-            co_await Prism::Network::Relay::Run({std::move(Request.Inbound), std::move(Request.Outbound),
-                Options.BufferSize, Options.IdleTimeout, Observation, Options.Bytes});
+                             Prism::Foundation::TrafficObservation::Direction::Upload);
+        const auto Result = co_await Prism::Network::Relay::Run(
+            {std::move(Request.Inbound), std::move(Request.Outbound), Options.BufferSize, Options.IdleTimeout,
+             Observation, Options.Bytes});
         Observation.Complete(Result.Failure);
         if (Result.Failure.Failed())
             co_return std::unexpected(Result.Failure);

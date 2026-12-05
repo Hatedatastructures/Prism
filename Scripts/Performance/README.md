@@ -74,7 +74,7 @@ For concurrent downloads, set `-Streams` and the per-stream `-DownloadBytes`. Th
 
 ## Guard and process ownership
 
-The script refuses to start its sampler, listener, or workload unless `PRISM_GUARD_ACTIVE=1`. Use the repository's existing `Scripts/InvokePrismGuarded.ps1` wrapper to set that flag for the Node child. The flag is only an operator gate. The guard's Job Object covers its own child process tree; an externally supplied proxy PID is outside that tree and is **not protected by the guard**, even when `PRISM_GUARD_ACTIVE=1`. Supply the exact PID of the already running proxy only for read-only memory sampling. The script never signals or terminates that PID. It may stop its own PowerShell sampling helper during cleanup.
+The script refuses to start its sampler, listener, or workload unless `PRISM_GUARD_ACTIVE=1`. Use the repository's existing `Scripts/Guard.ps1` wrapper to set that flag for the Node child. The flag is only an operator gate. The guard's Job Object covers its own child process tree; an externally supplied proxy PID is outside that tree and is **not protected by the guard**, even when `PRISM_GUARD_ACTIVE=1`. Supply the exact PID of the already running proxy only for read-only memory sampling. The script never signals or terminates that PID. It may stop its own PowerShell sampling helper during cleanup.
 
 The current wrapper limits its child process tree to one logical-core equivalent. The Node benchmark's payload generator and verifier, loopback echo server, and memory sampler share that CPU allowance. They can limit observed throughput and add latency. A measured winner applies only to this guarded setup and these options. The guard's sampler, watchdog, and controller failure-injection behavior remains unverified. The host has previously frozen under load. The supported maximums are bounds, not a recommended workload.
 
@@ -83,7 +83,7 @@ Example, with the endpoint and PID replaced by values already configured on this
 ```powershell
 $nodePath = (Get-Command node).Source
 $scriptPath = (Resolve-Path .\TaskWorkspace\Scripts\Socks5LoopbackBenchmark.mjs).Path
-& .\Scripts\InvokePrismGuarded.ps1 -FilePath $nodePath -CommandArgument @(
+& .\Scripts\Guard.ps1 -FilePath $nodePath -CommandArgument @(
     $scriptPath,
     '--proxy-host', '127.0.0.1',
     '--proxy-port', '1080',

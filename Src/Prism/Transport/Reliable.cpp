@@ -1,9 +1,9 @@
 /** @file Reliable.cpp @brief TCP socket ownership、deadline I/O 与 half-close 实现。 */
-#include <Prism/Transport/ConnectionLifetime.hpp>
-#include <Prism/Transport/Detail/DirectTlsByteStream.hpp>
-#include <Prism/Transport/Detail/RevocableIoLease.hpp>
-#include <Prism/Transport/IByteStream.hpp>
-#include <Prism/Transport/Io/Completion.hpp>
+#include <Prism/Transport/ConnLife.hpp>
+#include <Prism/Transport/Detail/TlsDirect.hpp>
+#include <Prism/Transport/Detail/IoLease.hpp>
+#include <Prism/Transport/ByteStream.hpp>
+#include <Prism/Transport/Io/IoCallback.hpp>
 #include <Prism/Transport/Reliable.hpp>
 #include <Prism/Transport/TcpStream.hpp>
 
@@ -39,8 +39,13 @@ namespace Prism::Transport
 {
     namespace
     {
-        /** @brief 判断当前线程是否运行在给定叶 executor 的串行域。 */
-        [[nodiscard]] auto IsRelayWorker(const Net::any_io_executor& Executor) noexcept -> bool
+        /**
+         * @brief 判断当前线程是否运行在 TCP 载体的执行域。
+         * @param Executor 待检查的类型擦除执行器。
+         * @return 当前线程属于受支持的 strand 或 io_context 时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsRelayWorker(const Net::any_io_executor& Executor) noexcept
+            -> bool
         {
             if (const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>())
                 return Strand->running_in_this_thread();
@@ -51,29 +56,40 @@ namespace Prism::Transport
             return false;
         }
 
-        [[nodiscard]] auto RelayNeedsAsyncIo(const boost::system::error_code& Error) noexcept -> bool
+        /**
+         * @brief 判断即时 socket 操作是否需要转为异步等待。
+         * @param Error 即时操作返回的原生错误。
+         * @return would_block、try_again 或 interrupted 时为 true，否则为 false。
+         */
+        [[nodiscard]] auto RelayNeedsAsyncIo(const boost::system::error_code& Error) noexcept
+            -> bool
         {
             return Error == Net::error::would_block || Error == Net::error::try_again ||
                 Error == Net::error::interrupted;
         }
     } // namespace
 
-    class Reliable::RelayLease final : public Detail::RevocableIoLease<Transmission::IoSequence>
+    /** @brief 为 TCP 载体管理可撤销的中继预约。 */
+    class Reliable::RelayLease final : public Detail::IoLease<IoCarrier::IoSequence>
     {
     public:
-        using Base = Detail::RevocableIoLease<Transmission::IoSequence>;
+        using Base = Detail::IoLease<IoCarrier::IoSequence>;
         using Base::Base;
     };
 
     /**
      * @brief Reliable 原 worker 上的借用式 socket 数据面。
-     * @details 适配器持有 owner 与一个整连接可撤销活动预约，每方向串行一项操作。Close 到达时撤销
-     *          空闲预约，在途方向真实退出后释放活动槽。它不取得最终关闭权，不转移 socket，也不改变
-     *          ConnectionLifetime；读超时存在时 AcquireRelayStream 拒绝借用，保持原 deadline 语义。
+     * @details 每方向最多一项操作。
+     * @note 关闭时撤销空闲预约，在途操作退出后才归还；不转移 socket 或最终关闭权。
      */
-    class Reliable::RelayStream final : public IByteStream, public Detail::DirectTlsByteStream
+    class Reliable::RelayStream final : public ByteStream, public Detail::TlsDirect
     {
     public:
+        /**
+         * @brief 接管 TCP 载体的中继租约并尝试启用非阻塞模式。
+         * @param Owner 中继期间持有的 TCP 载体。
+         * @param Lease 管理本层预约和撤销状态的租约。
+         */
         RelayStream(std::shared_ptr<Reliable> Owner, std::shared_ptr<RelayLease> Lease)
             : Owner_(std::move(Owner)), Lease_(std::move(Lease))
         {
@@ -90,6 +106,7 @@ namespace Prism::Transport
             }
         }
 
+        /** @brief 清除借用标记，并在需要时尝试恢复 socket 原先的非阻塞设置。 */
         ~RelayStream() override
         {
             Owner_->RelayLease_.reset();
@@ -104,7 +121,14 @@ namespace Prism::Transport
             Owner_->RelayBorrowed_ = false;
         }
 
-        [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult> override
+        /**
+         * @brief 从 TCP socket 读取一部分字节。
+         * @param[out] Buffer 借用的接收缓冲，须保持有效至操作完成。
+         * @return 等待读取后交付字节数和失败；撤销、并发读取及终态分别返回相应错误。
+         * @note 非空读取成功但零字节时按 EOF 交付。
+         */
+        [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult> override
         {
             co_await Net::this_coro::throw_if_cancelled(false);
             const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -151,6 +175,11 @@ namespace Prism::Transport
             co_return CompleteRead({Bytes, Fault::FromNative(static_cast<std::error_code>(Error))});
         }
 
+        /**
+         * @brief 向 TCP socket 写入一部分字节。
+         * @param Buffer 借用的输入缓冲，须保持有效且不变至操作完成。
+         * @return 等待写入后交付字节数和失败；撤销、并发写入及终态分别返回相应错误。
+         */
         [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult> override
         {
@@ -199,7 +228,13 @@ namespace Prism::Transport
             co_return CompleteWrite({Bytes, Fault::FromNative(static_cast<std::error_code>(Error))});
         }
 
-        [[nodiscard]] auto ShutdownWrite() -> Net::awaitable<ControlResult> override
+        /**
+         * @brief 请求关闭 TCP 写方向。
+         * @return 等待操作后交付成功或失败；已经半关闭时返回成功。
+         * @note 成功后读取方向仍可用。
+         */
+        [[nodiscard]] auto ShutdownWrite()
+            -> Net::awaitable<ControlResult> override
         {
             co_await Net::this_coro::throw_if_cancelled(false);
             const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -233,15 +268,32 @@ namespace Prism::Transport
             co_return ControlResult{};
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取 TCP 载体使用的执行器。
+         * @return 载体的执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Owner_->Executor();
         }
-        [[nodiscard]] auto Leaf() noexcept -> Reliable* override
+
+        /**
+         * @brief 获取本次中继借用的 TCP 叶子。
+         * @return 借用的 TCP 载体指针；其生命周期由本流持有。
+         */
+        [[nodiscard]] auto Leaf() noexcept
+            -> Reliable* override
         {
             return Owner_.get();
         }
-        [[nodiscard]] auto PrepareWriteOnlyLease() noexcept -> bool override
+
+        /**
+         * @brief 恢复原非阻塞设置并将中继租约调整为仅写借用。
+         * @return socket 存在、租约有效且设置恢复成功时为 true，否则为 false。
+         */
+        [[nodiscard]] auto PrepareWriteOnlyLease() noexcept
+            -> bool override
         {
             if (!Owner_->Socket_ || Lease_->IsRevoked())
                 return false;
@@ -254,7 +306,8 @@ namespace Prism::Transport
                 if (OriginalNativeNonBlocking_ && !OriginalNonBlocking_)
                 {
                     Owner_->Socket_->native_non_blocking(true, Error);
-                    if (Error) return false;
+                    if (Error)
+                        return false;
                 }
                 NonBlocking_ = OriginalNonBlocking_;
                 NonBlockingChanged_ = false;
@@ -268,36 +321,61 @@ namespace Prism::Transport
             Owner_->RelayBorrowed_ = false;
             return true;
         }
-        [[nodiscard]] auto TryUpgradeToDuplex() noexcept -> bool override
+
+        /**
+         * @brief 尝试从仅写借用升级为双向中继借用。
+         * @return 预约及非阻塞设置均取得时为 true，不满足条件或发生异常时为 false。
+         * @note 活动直通操作、读取超时或已关闭的 socket 阻止升级。
+         */
+        [[nodiscard]] auto TryUpgradeToDuplex() noexcept
+            -> bool override
         {
             try
             {
                 if (!Owner_->DirectWriteBorrowed_ || Owner_->RelayBorrowed_ || !Owner_->IoIdle() ||
-                    Owner_->HasActiveDirectOperation() || Owner_->Timeout_.count() > 0 ||
-                    !Owner_->Socket_ || !Owner_->Socket_->is_open() || !Lease_->CanRestoreReservation())
+                    Owner_->HasActiveDirectOperation() || Owner_->Timeout_.count() > 0 || !Owner_->Socket_ ||
+                    !Owner_->Socket_->is_open() || !Lease_->CanRestoreReservation())
                     return false;
                 auto Reservation = Owner_->AcquireIoSequence();
-                if (!Reservation) return false;
+                if (!Reservation)
+                    return false;
                 if (!NonBlocking_)
                 {
                     boost::system::error_code Error;
                     Owner_->Socket_->non_blocking(true, Error);
-                    if (Error) return false;
+                    if (Error)
+                        return false;
                     NonBlocking_ = true;
                     NonBlockingChanged_ = !OriginalNonBlocking_;
                 }
+                Lease_->RestoreReservation(std::move(*Reservation));
                 DuplexPinned_ = true;
                 Owner_->DirectWriteBorrowed_ = false;
                 Owner_->RelayBorrowed_ = true;
                 return true;
             }
-            catch (...) { return false; }
+            catch (...)
+            {
+                return false;
+            }
         }
-        [[nodiscard]] auto IsDuplexValid() const noexcept -> bool override
+
+        /**
+         * @brief 查询双向借用和 socket 是否仍可使用。
+         * @return 借用已固定且未撤销、socket 存在并打开时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsDuplexValid() const noexcept
+            -> bool override
         {
             return DuplexPinned_ && !Lease_->IsRevoked() && Owner_->Socket_ && Owner_->Socket_->is_open();
         }
-        [[nodiscard]] auto AcquireOperationLease() -> std::shared_ptr<void> override
+
+        /**
+         * @brief 取得一次 TCP 叶子直通操作的预约。
+         * @return 成功时返回共享预约；租约撤销、socket 不可用或预约失败时为空。
+         */
+        [[nodiscard]] auto AcquireOperationLease()
+            -> std::shared_ptr<void> override
         {
             if (Lease_->IsRevoked() || !Owner_->Socket_ || !Owner_->Socket_->is_open())
                 return {};
@@ -305,10 +383,15 @@ namespace Prism::Transport
         }
 
     private:
+        /** @brief 在操作退出时复位忙状态并通知租约。 */
         struct BusyReset final
         {
+            /** @brief 本次操作占用的方向标记。 */
             bool& Active;
+            /** @brief 在操作退出时通知的租约。 */
             RelayLease& Lease;
+
+            /** @brief 清除方向占用并归还租约中的在途计数。 */
             ~BusyReset()
             {
                 Active = false;
@@ -316,7 +399,13 @@ namespace Prism::Transport
             }
         };
 
-        [[nodiscard]] auto CompleteRead(Prism::IoResult Result) -> Prism::IoResult
+        /**
+         * @brief 保存读取终态并将非空读取的零字节成功转为 EOF。
+         * @param Result socket 读取的字节数和失败原因。
+         * @return 转换后的本次读取结果。
+         */
+        [[nodiscard]] auto CompleteRead(Prism::IoResult Result)
+            -> Prism::IoResult
         {
             if (Result.Bytes == 0 && !Result.Failure.Failed())
                 Result.Failure = {Fault::Code::Eof};
@@ -325,52 +414,91 @@ namespace Prism::Transport
             return Result;
         }
 
-        [[nodiscard]] auto CompleteWrite(Prism::IoResult Result) -> Prism::IoResult
+        /**
+         * @brief 保存首次写入失败。
+         * @param Result socket 写入的字节数和失败原因。
+         * @return 原样交付的本次写入结果。
+         */
+        [[nodiscard]] auto CompleteWrite(Prism::IoResult Result)
+            -> Prism::IoResult
         {
             if (Result.Failure.Failed() && !WriteFailure_)
                 WriteFailure_ = Result.Failure;
             return Result;
         }
 
+        /** @brief 连续尝试即时读写的次数上限。 */
         static constexpr std::size_t ImmediateIoBudget = 32;
+        /** @brief 中继流持有的 TCP 载体。 */
         std::shared_ptr<Reliable> Owner_;
+        /** @brief 记录撤销及在途操作的中继租约。 */
         std::shared_ptr<RelayLease> Lease_;
+        /** @brief 连续成功的即时读取次数。 */
         std::size_t ImmediateReads_{0};
+        /** @brief 连续成功的即时写入次数。 */
         std::size_t ImmediateWrites_{0};
+        /** @brief 是否允许尝试即时读取。 */
         bool ImmediateReadsEnabled_{true};
+        /** @brief 是否允许尝试即时写入。 */
         bool ImmediateWritesEnabled_{true};
+        /** @brief 当前是否已启用中继所需的非阻塞模式。 */
         bool NonBlocking_{false};
+        /** @brief 借用前 socket 的非阻塞设置。 */
         bool OriginalNonBlocking_{false};
+        /** @brief 借用前原生 socket 的非阻塞设置。 */
         bool OriginalNativeNonBlocking_{false};
+        /** @brief 本流是否改变过非阻塞设置并需尝试恢复。 */
         bool NonBlockingChanged_{false};
+        /** @brief 是否已固定双向中继借用。 */
         bool DuplexPinned_{false};
+        /** @brief 是否有异步 socket 读取在途。 */
         bool AsyncReadPending_{false};
+        /** @brief 是否有异步 socket 写入在途。 */
         bool AsyncWritePending_{false};
+        /** @brief 是否有读取操作占用本方向。 */
         bool ReadActive_{false};
+        /** @brief 是否有写入或写半关闭操作占用本方向。 */
         bool WriteActive_{false};
+        /** @brief TCP 写方向是否已经成功半关闭。 */
         bool WriteClosed_{false};
+        /** @brief 已保存的首个读取终态。 */
         std::optional<Fault::Failure> ReadFailure_{};
+        /** @brief 已保存的首个写入终态。 */
         std::optional<Fault::Failure> WriteFailure_{};
     };
 
+    /** @brief 保存连接目标和超时设置。 */
     struct Reliable::ConnectOptions final
     {
+        /** @brief 待连接的 TCP 端点。 */
         Net::ip::tcp::endpoint Endpoint;
+        /** @brief 连接超时；非正值表示不设截止时间。 */
         std::chrono::milliseconds Timeout;
     };
 
+    /** @brief 保存连接操作的载体和参数。 */
     struct Reliable::ConnectInput final
     {
+        /** @brief 保活连接操作所使用的 TCP 载体。 */
         std::shared_ptr<Reliable> Owner;
+        /** @brief 连接端点和超时。 */
         ConnectOptions Options;
     };
 
+    /** @brief 在活动预约内执行 TCP 连接。 */
     struct Reliable::ConnectOperation final
     {
+        /**
+         * @brief 启动 TCP 连接并汇总连接和计时器结果。
+         * @tparam State 异步组合操作的状态类型。
+         * @param Operation 接收连接结果的组合操作状态。
+         * @param Input 按值持有的载体和连接参数。
+         */
         template <class State>
-        auto operator()(State Operation, ConnectInput Input) const -> void
+        auto operator()(State Operation, ConnectInput Input) const
+            -> void
         {
-            Prism::Transmission::ConfigureIo(Operation);
+            Prism::IoCarrier::ConfigureIo(Operation);
             if (!Input.Owner->Socket_)
                 co_return std::tuple{IoResult{0, {Fault::Code::InvalidArgument}}};
             Net::steady_timer Timer(Input.Owner->Executor());
@@ -395,10 +523,18 @@ namespace Prism::Transport
         }
     };
 
+    /** @brief 保存连接输入并接收完成处理器。 */
     struct Reliable::ConnectWork final
     {
+        /** @brief 待执行的连接载体和参数。 */
         ConnectInput Input;
-        auto operator()(Completion Handler) -> void
+
+        /**
+         * @brief 在载体执行域启动连接操作。
+         * @param Handler 接收连接结果的完成回调。
+         */
+        auto operator()(Completion Handler)
+            -> void
         {
             const auto Executor = Input.Owner->Executor();
             Completion Routed(Detail::OriginalCompletion(Executor, std::move(Handler)));
@@ -407,27 +543,38 @@ namespace Prism::Transport
         }
     };
 
+    /** @brief 绑定完成处理器并发起 TCP 连接。 */
     struct Reliable::ConnectInitiation final
     {
+        /** @brief 连接期间持有的 TCP 载体。 */
         std::shared_ptr<Reliable> Owner;
+        /** @brief 连接端点和超时。 */
         ConnectOptions Options;
+        /** @brief 回调未关联执行器时使用的执行器。 */
         ExecutorType Executor;
+
+        /**
+         * @brief 保留关联执行器并发起连接。
+         * @tparam Handler 异步完成处理器类型。
+         * @param Callback 接收连接结果的处理器。
+         */
         template <class Handler>
-        auto operator()(Handler&& Callback) -> void
+        auto operator()(Handler&& Callback)
+            -> void
         {
             const auto Domain = Net::get_associated_executor(Callback, Executor);
             Completion Bound(Net::bind_executor(Domain, std::forward<Handler>(Callback)));
             if (!Owner)
             {
-                Prism::Transmission::PostResult(Executor, std::move(Bound),
-                    {0, {Fault::Code::InvalidArgument}});
+                Prism::IoCarrier::PostResult(Executor, std::move(Bound), {0, {Fault::Code::InvalidArgument}});
                 return;
             }
             Owner->StartOwned(ConnectWork{{Owner, Options}}, std::move(Bound));
         }
     };
 
-    auto Reliable::AwaitConnect(ConnectInitiation Initiation) -> Net::awaitable<ControlResult>
+    auto Reliable::AwaitConnect(ConnectInitiation Initiation)
+        -> Net::awaitable<ControlResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
@@ -441,16 +588,29 @@ namespace Prism::Transport
         co_return ControlResult{};
     }
 
+    /** @brief 汇总限时读取的结果并交付处理器。 */
     class Reliable::TimedRead final : public Detail::AssociatedCompletion<Completion>
     {
     public:
+        /**
+         * @brief 持有读超时计时器并接管完成回调。
+         * @param Timer 限时读取使用的计时器。
+         * @param Handler 接收字节数和失败原因的完成回调。
+         */
         TimedRead(std::shared_ptr<Net::steady_timer> Timer, Completion Handler)
             : AssociatedCompletion(std::move(Handler)), Timer_(std::move(Timer))
         {
         }
+
+        /**
+         * @brief 汇总读取与计时器的完成结果。
+         * @param Result 完成顺序、读取错误、字节数和计时器错误。
+         * @note 计时器先成功完成时将领域错误标记为 Timeout。
+         */
         auto operator()(std::tuple<std::array<std::size_t, 2>, boost::system::error_code, std::size_t,
-            boost::system::error_code>
-                Result) -> void
+                                   boost::system::error_code>
+                            Result)
+            -> void
         {
             auto [Order, Error, Bytes, TimerError] = Result;
             auto Failure = Fault::FromNative(static_cast<std::error_code>(Error));
@@ -460,18 +620,28 @@ namespace Prism::Transport
         }
 
     private:
+        /** @brief 在完成处理器执行前保活的计时器。 */
         std::shared_ptr<Net::steady_timer> Timer_;
     };
 
-    /** @brief 一次 TLS 操作的叶活动 token；最后一个 token 在关闭已请求时完成物理关闭。 */
+    /**
+     * @brief 持有一次 TLS 直通操作的 TCP 叶活动预约。
+     * @note 最后一个操作退出且已请求关闭时再次提交关闭，真实关闭仍需等待回执。
+     */
     class Reliable::DirectLeaseState final
     {
     public:
-        DirectLeaseState(std::shared_ptr<Reliable> Owner, Transmission::IoSequence Operation)
+        /**
+         * @brief 接管 TCP 载体和操作预约。
+         * @param Owner 操作期间持有的 TCP 载体。
+         * @param Operation 按值移交的活动预约。
+         */
+        DirectLeaseState(std::shared_ptr<Reliable> Owner, IoCarrier::IoSequence Operation)
             : Owner_(std::move(Owner)), Operation_(std::move(Operation))
         {
         }
 
+        /** @brief 归还预约；最后一个操作退出时按需重新提交关闭。 */
         ~DirectLeaseState() noexcept
         {
             Operation_.reset();
@@ -480,15 +650,17 @@ namespace Prism::Transport
         }
 
     private:
+        /** @brief 预约持有期间保活的 TCP 载体。 */
         std::shared_ptr<Reliable> Owner_;
-        std::optional<Transmission::IoSequence> Operation_;
+        /** @brief 释放直通操作前先归还的活动预约。 */
+        std::optional<IoCarrier::IoSequence> Operation_;
     };
 
-    Reliable::Reliable(Net::any_io_executor Executor) : Transmission(Executor), Socket_(Executor)
+    Reliable::Reliable(Net::any_io_executor Executor) : IoCarrier(Executor), Socket_(Executor)
     {
     }
 
-    Reliable::Reliable(SocketType Socket) : Transmission(Socket.get_executor()), Socket_(std::move(Socket))
+    Reliable::Reliable(SocketType Socket) : IoCarrier(Socket.get_executor()), Socket_(std::move(Socket))
     {
     }
 
@@ -496,10 +668,12 @@ namespace Prism::Transport
         -> Net::awaitable<ControlResult>
     {
         return AwaitConnect(ConnectInitiation{std::static_pointer_cast<Reliable>(weak_from_this().lock()),
-            {Endpoint, Timeout}, Executor()});
+                                              {Endpoint, Timeout},
+                                              Executor()});
     }
 
-    auto Reliable::ReleaseSocket() noexcept -> std::optional<SocketType>
+    auto Reliable::ReleaseSocket() noexcept
+        -> std::optional<SocketType>
     {
         if (RelayReserved_ || RelayBorrowed_ || DirectWriteBorrowed_ || HasDirectState())
         {
@@ -510,12 +684,14 @@ namespace Prism::Transport
         return Result;
     }
 
-    auto Reliable::DataPlaneLeaf() noexcept -> std::shared_ptr<Reliable>
+    auto Reliable::DataPlaneLeaf() noexcept
+        -> std::shared_ptr<Reliable>
     {
         return std::static_pointer_cast<Reliable>(weak_from_this().lock());
     }
 
-    auto Reliable::AcquireRelayStream() -> std::unique_ptr<IByteStream>
+    auto Reliable::AcquireRelayStream()
+        -> std::unique_ptr<ByteStream>
     {
         try
         {
@@ -542,7 +718,8 @@ namespace Prism::Transport
         }
     }
 
-    auto Reliable::TryBeginDirectOperation() noexcept -> bool
+    auto Reliable::TryBeginDirectOperation() noexcept
+        -> bool
     {
         auto Current = DirectState_.load(std::memory_order_acquire);
         for (;;)
@@ -550,12 +727,13 @@ namespace Prism::Transport
             if ((Current & DirectClosingFlag) != 0)
                 return false;
             if (DirectState_.compare_exchange_weak(Current, Current + 1, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
+                                                   std::memory_order_acquire))
                 return true;
         }
     }
 
-    auto Reliable::EndDirectOperation() noexcept -> bool
+    auto Reliable::EndDirectOperation() noexcept
+        -> bool
     {
         auto Current = DirectState_.load(std::memory_order_acquire);
         for (;;)
@@ -564,12 +742,13 @@ namespace Prism::Transport
                 return false;
             const auto Next = Current - 1;
             if (DirectState_.compare_exchange_weak(Current, Next, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
+                                                   std::memory_order_acquire))
                 return (Next & DirectClosingFlag) != 0 && (Next & DirectOperationMask) == 0;
         }
     }
 
-    auto Reliable::AcquireDirectOperation() -> std::shared_ptr<void>
+    auto Reliable::AcquireDirectOperation()
+        -> std::shared_ptr<void>
     {
         if (!IsRelayWorker(Executor()) || !Socket_ || !Socket_->is_open() || !TryBeginDirectOperation())
             return {};
@@ -596,13 +775,15 @@ namespace Prism::Transport
         }
     }
 
-    auto Reliable::ReleaseDirectOperation() noexcept -> void
+    auto Reliable::ReleaseDirectOperation() noexcept
+        -> void
     {
         if (EndDirectOperation())
             RequestCloseAfterDirectRelease();
     }
 
-    auto Reliable::RequestCloseAfterDirectRelease() noexcept -> void
+    auto Reliable::RequestCloseAfterDirectRelease() noexcept
+        -> void
     {
         try
         {
@@ -628,17 +809,20 @@ namespace Prism::Transport
         }
     }
 
-    auto Reliable::HasDirectState() const noexcept -> bool
+    auto Reliable::HasDirectState() const noexcept
+        -> bool
     {
         return DirectState_.load(std::memory_order_acquire) != 0;
     }
 
-    auto Reliable::HasActiveDirectOperation() const noexcept -> bool
+    auto Reliable::HasActiveDirectOperation() const noexcept
+        -> bool
     {
         return (DirectState_.load(std::memory_order_acquire) & DirectOperationMask) != 0;
     }
 
-    auto Reliable::FinishClose() -> ControlResult
+    auto Reliable::FinishClose()
+        -> ControlResult
     {
         if (CloseFinished_)
             return {};
@@ -650,7 +834,7 @@ namespace Prism::Transport
             const auto Failure = RelayLifetime_->CancellationFailure();
             if (Failure.Failed())
                 return std::unexpected(Failure);
-            // RelayLifetime_ 的物理关闭由 RelaySession/FinishTransferred 负责。
+            // RelayLifetime_ 的物理关闭由 RelaySess/FinishTransferred 负责。
             return {};
         }
         if (RelayReserved_ && RelayRetirement_)
@@ -663,7 +847,16 @@ namespace Prism::Transport
             }
             const auto Closed = RelayRetirement_->Close();
             if (RelayFailure_.Succeeded())
-                RelayFailure_ = Closed ? Fault::Failure{Fault::Code::Canceled} : Closed.error();
+            {
+                if (Closed)
+                {
+                    RelayFailure_ = Fault::Failure{Fault::Code::Canceled};
+                }
+                else
+                {
+                    RelayFailure_ = Closed.error();
+                }
+            }
             if (!Closed)
                 return Closed;
             CloseFinished_ = true;
@@ -674,30 +867,39 @@ namespace Prism::Transport
             Socket_->close(Error);
         const auto Failure = Fault::FromNative(static_cast<std::error_code>(Error));
         if ((RelayReserved_ || RelayBorrowed_ || DirectWriteBorrowed_) && RelayFailure_.Succeeded())
-            RelayFailure_ = Failure.Failed() ? Failure : Fault::Failure{Fault::Code::Canceled};
+        {
+            if (Failure.Failed())
+            {
+                RelayFailure_ = Failure;
+            }
+            else
+            {
+                RelayFailure_ = Fault::Failure{Fault::Code::Canceled};
+            }
+        }
         if (Failure.Failed())
             return std::unexpected(Failure);
         CloseFinished_ = true;
         return {};
     }
 
-    auto Reliable::StartRead(std::span<std::byte> Buffer, Completion Handler) -> void
+    auto Reliable::StartRead(std::span<std::byte> Buffer, Completion Handler)
+        -> void
     {
         if (RelayBorrowed_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
             return;
         }
         if (!Socket_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         if (Timeout_.count() <= 0)
         {
             Socket_->async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
-                Detail::NativeCompletion(std::move(Handler)));
+                                     Detail::NativeCompletion(std::move(Handler)));
             return;
         }
         auto Timer = std::make_shared<Net::steady_timer>(Executor());
@@ -706,46 +908,47 @@ namespace Prism::Transport
             Socket_->async_read_some(Net::buffer(Buffer.data(), Buffer.size()), Net::deferred),
             Timer->async_wait(Net::deferred))
             .async_wait(Net::experimental::wait_for_one(),
-                Net::as_tuple(TimedRead(std::move(Timer), std::move(Handler))));
+                        Net::as_tuple(TimedRead(std::move(Timer), std::move(Handler))));
     }
 
-    auto Reliable::StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void
+    auto Reliable::StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+        -> void
     {
         if (RelayBorrowed_ || DirectWriteBorrowed_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
             return;
         }
         if (!Socket_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         Socket_->async_write_some(Net::buffer(Buffer.data(), Buffer.size()),
-            Detail::NativeCompletion(std::move(Handler)));
+                                  Detail::NativeCompletion(std::move(Handler)));
     }
 
-    auto Reliable::StartWriteShutdown(Completion Handler) -> void
+    auto Reliable::StartWriteShutdown(Completion Handler)
+        -> void
     {
         if (RelayBorrowed_ || DirectWriteBorrowed_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::WouldBlock}});
             return;
         }
         boost::system::error_code Error;
         if (!Socket_)
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler),
-                {0, {Fault::Code::InvalidArgument}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Fault::Code::InvalidArgument}});
             return;
         }
         Socket_->shutdown(SocketType::shutdown_send, Error);
-        Prism::Transmission::PostResult(Executor(), std::move(Handler),
-            {0, Fault::FromNative(static_cast<std::error_code>(Error))});
+        Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                                     {0, Fault::FromNative(static_cast<std::error_code>(Error))});
     }
 
-    auto Reliable::OnClose() -> ControlResult
+    auto Reliable::OnClose()
+        -> ControlResult
     {
         if (auto Lease = RelayLease_.lock())
             Lease->Revoke();
@@ -769,7 +972,8 @@ namespace Prism::Transport
         return std::unexpected(Fault::Failure{Fault::Code::WouldBlock});
     }
 
-    auto Reliable::OnCancel() -> ControlResult
+    auto Reliable::OnCancel()
+        -> ControlResult
     {
         if (RelayLifetime_)
         {
@@ -784,18 +988,23 @@ namespace Prism::Transport
             Socket_->cancel(Error);
         const auto Failure = Fault::FromNative(static_cast<std::error_code>(Error));
         if ((RelayReserved_ || RelayBorrowed_ || DirectWriteBorrowed_) && RelayFailure_.Succeeded())
-            RelayFailure_ = Failure.Failed() ? Failure : Fault::Failure{Fault::Code::Canceled};
+        {
+            if (Failure.Failed())
+            {
+                RelayFailure_ = Failure;
+            }
+            else
+            {
+                RelayFailure_ = Fault::Failure{Fault::Code::Canceled};
+            }
+        }
         if (Failure.Failed())
             return std::unexpected(Failure);
         return {};
     }
 
-    auto MakeReliable(const Net::any_io_executor& Executor) -> SharedTransmission
-    {
-        return std::make_shared<Reliable>(Executor);
-    }
-
-    auto MakeReliable(Net::ip::tcp::socket Socket) -> SharedTransmission
+    auto MakeReliable(Net::ip::tcp::socket Socket)
+        -> SharedIoCarrier
     {
         return std::make_shared<Reliable>(std::move(Socket));
     }

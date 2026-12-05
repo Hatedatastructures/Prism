@@ -2,77 +2,70 @@
 PrismAddStaticTarget(PrismByteStream
     SOURCES
         BufferPool.cpp
-        ConnectionLifetime.cpp
-        DataPlaneWriter.cpp
-        EstablishedStream.cpp
+        ConnLife.cpp
+        PrefixIo.cpp
         RelayLane.cpp
         TcpStream.cpp
-        NativeStreamRetirement.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/BufferPool.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ConnectionLifetime.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/DataPlaneWriter.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/EstablishedStream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ConnLife.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/PrefixIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ByteStream.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelayLane.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/TcpStream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeStreamRetirement.hpp
 )
 
 PrismAddStaticTarget(PrismTransport
     SOURCES
-        ActivityGroup.cpp
-        CarrierStream.cpp
+        ActOwner.cpp
+        IoAdapter.cpp
         Encrypted.cpp
-        EstablishedActivation.cpp
-        IoCompletion.cpp
+        Takeover.cpp
+        IoCallback.cpp
         IoActivity.cpp
-        MemoryStream.cpp
         NativeTls.cpp
-        Pad.cpp
-        PadPolicy.cpp
-        Preview.cpp
+        PreviewIo.cpp
         Reliable.cpp
-        RelaySession.cpp
-        Replay.cpp
+        RelaySess.cpp
+        ReplayIo.cpp
         TlsStream.cpp
-        Transmission.cpp
-        TransmissionControl.cpp
-        Unreliable.cpp
+        IoCarrier.cpp
+        IoControl.cpp
         Writer.cpp
-        Detail/PadDriver.cpp
-        Detail/TlsDataPlane.cpp
+        Detail/TlsPlane.cpp
     HEADERS
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ActivityGroupFactory.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/CarrierStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ActOwner.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IoAdapter.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Connector.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/Io.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/Completion.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad/Driver.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/TrackedCompletion.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/IoActivity.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/IoAlloc.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/IoCallback.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/IoOps.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/IoReq.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Io/IoTraits.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IoTransfer.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Activity/TrackedIo.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Encrypted.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/EstablishedActivation.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/MemoryStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Takeover.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/NativeTls.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Pad.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/PadPolicy.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Preview.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/PreviewIo.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Reliable.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelaySession.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Replay.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Stream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/StreamAlgorithms.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Transmission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/RelaySess.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/ReplayIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/IoCarrier.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/TlsStream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Unreliable.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/WriteDriver.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/WritePort.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Transport/Writer.hpp
     PRIVATE_HEADERS
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TransmissionControl.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/DirectTlsByteStream.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/RevocableIoLease.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsDataPlane.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/IoControl.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/Delivery.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsDirect.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/IoLease.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsPlane.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsInput.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsOperations.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsOps.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsEngine.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsInvoke.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/TlsStart.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Transport/Detail/WriteState.hpp
 )

@@ -16,12 +16,14 @@ namespace Prism::Operations
 {
     namespace
     {
-        [[nodiscard]] auto IsWhitespace(const char Value) noexcept -> bool
+        [[nodiscard]] auto IsWhitespace(const char Value) noexcept
+            -> bool
         {
             return Value == ' ' || Value == '\t' || Value == '\r' || Value == '\n';
         }
 
-        auto SkipWhitespace(const std::string_view Input, std::size_t &Offset) noexcept -> void
+        auto SkipWhitespace(const std::string_view Input, std::size_t& Offset) noexcept
+            -> void
         {
             while (Offset < Input.size() && IsWhitespace(Input[Offset]))
             {
@@ -29,8 +31,8 @@ namespace Prism::Operations
             }
         }
 
-        [[nodiscard]] auto ParseString(const std::string_view Input, std::size_t &Offset,
-                                               std::string &Output) -> bool
+        [[nodiscard]] auto ParseString(const std::string_view Input, std::size_t& Offset, std::string& Output)
+            -> bool
         {
             if (Offset >= Input.size() || Input[Offset] != '"')
             {
@@ -63,11 +65,16 @@ namespace Prism::Operations
                 {
                     Output.push_back(Escaped);
                 }
-                else if (Escaped == 'b') Output.push_back('\b');
-                else if (Escaped == 'f') Output.push_back('\f');
-                else if (Escaped == 'n') Output.push_back('\n');
-                else if (Escaped == 'r') Output.push_back('\r');
-                else if (Escaped == 't') Output.push_back('\t');
+                else if (Escaped == 'b')
+                    Output.push_back('\b');
+                else if (Escaped == 'f')
+                    Output.push_back('\f');
+                else if (Escaped == 'n')
+                    Output.push_back('\n');
+                else if (Escaped == 'r')
+                    Output.push_back('\r');
+                else if (Escaped == 't')
+                    Output.push_back('\t');
                 else if (Escaped == 'u')
                 {
                     if (Input.size() - Offset < 4U)
@@ -79,10 +86,14 @@ namespace Prism::Operations
                     {
                         const char Digit = Input[Offset++];
                         std::uint32_t Value{};
-                        if (Digit >= '0' && Digit <= '9') Value = static_cast<std::uint32_t>(Digit - '0');
-                        else if (Digit >= 'a' && Digit <= 'f') Value = static_cast<std::uint32_t>(Digit - 'a' + 10);
-                        else if (Digit >= 'A' && Digit <= 'F') Value = static_cast<std::uint32_t>(Digit - 'A' + 10);
-                        else return false;
+                        if (Digit >= '0' && Digit <= '9')
+                            Value = static_cast<std::uint32_t>(Digit - '0');
+                        else if (Digit >= 'a' && Digit <= 'f')
+                            Value = static_cast<std::uint32_t>(Digit - 'a' + 10);
+                        else if (Digit >= 'A' && Digit <= 'F')
+                            Value = static_cast<std::uint32_t>(Digit - 'A' + 10);
+                        else
+                            return false;
                         Codepoint = (Codepoint << 4U) | Value;
                     }
                     if (Codepoint > 0x7fU)
@@ -99,8 +110,9 @@ namespace Prism::Operations
             return false;
         }
 
-        [[nodiscard]] auto SkipValue(const std::string_view Input, std::size_t &Offset,
-                                             const char RequiredOpening) -> bool
+        [[nodiscard]] auto SkipValue(const std::string_view Input, std::size_t& Offset,
+                                     const char RequiredOpening)
+            -> bool
         {
             if (Offset >= Input.size() || Input[Offset] != RequiredOpening)
             {
@@ -144,7 +156,14 @@ namespace Prism::Operations
                     {
                         return false;
                     }
-                    Closers[Depth++] = Character == '{' ? '}' : ']';
+                    if (Character == '{')
+                    {
+                        Closers[Depth++] = '}';
+                    }
+                    else
+                    {
+                        Closers[Depth++] = ']';
+                    }
                     continue;
                 }
                 if (Character == '}' || Character == ']')
@@ -164,8 +183,8 @@ namespace Prism::Operations
             return false;
         }
 
-        [[nodiscard]] auto ParseBaseGeneration(const std::string_view Text,
-                                                       Prism::GenerationId &Generation) -> bool
+        [[nodiscard]] auto ParseBaseGeneration(const std::string_view Text, Prism::GenerationId& Generation)
+            -> bool
         {
             if (Text.empty())
             {
@@ -242,10 +261,14 @@ namespace Prism::Operations
                 {
                     return std::unexpected(ReloadDocumentError::Malformed);
                 }
-                if (Mode == "validate_only") Result.Mode = ReloadMode::ValidateOnly;
-                else if (Mode == "apply") Result.Mode = ReloadMode::Apply;
-                else if (Mode == "apply_and_persist") Result.Mode = ReloadMode::ApplyAndPersist;
-                else return std::unexpected(ReloadDocumentError::Malformed);
+                if (Mode == "validate_only")
+                    Result.Mode = ReloadMode::ValidateOnly;
+                else if (Mode == "apply")
+                    Result.Mode = ReloadMode::Apply;
+                else if (Mode == "apply_and_persist")
+                    Result.Mode = ReloadMode::ApplyAndPersist;
+                else
+                    return std::unexpected(ReloadDocumentError::Malformed);
             }
             else if (Key == "base_generation")
             {
@@ -255,8 +278,7 @@ namespace Prism::Operations
                 }
                 BaseSeen = true;
                 std::string Base;
-                if (!ParseString(Json, Offset, Base) ||
-                    !ParseBaseGeneration(Base, Result.BaseGeneration))
+                if (!ParseString(Json, Offset, Base) || !ParseBaseGeneration(Base, Result.BaseGeneration))
                 {
                     return std::unexpected(ReloadDocumentError::Malformed);
                 }

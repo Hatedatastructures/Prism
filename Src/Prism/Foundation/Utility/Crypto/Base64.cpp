@@ -8,7 +8,8 @@
 
 namespace Prism::Crypto
 {
-    auto Base64Decode(const std::string_view Input) -> std::string
+    auto Base64Decode(const std::string_view Input)
+        -> std::string
     {
         if (Input.empty())
         {
@@ -112,7 +113,8 @@ namespace Prism::Crypto
         return Result;
     }
 
-    auto Base64Encode(const std::span<const std::uint8_t> Input) -> std::string
+    auto Base64Encode(const std::span<const std::uint8_t> Input)
+        -> std::string
     {
         if (Input.empty())
         {

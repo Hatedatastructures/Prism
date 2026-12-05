@@ -1,54 +1,72 @@
 /** @file EventJson.cpp @brief 事件 JSON 编码实现。 */
 #include <Prism/Operations/Routes/EventJson.hpp>
 
-#include <Prism/Operations/Routes/TrafficJson.hpp>
-#include <Prism/Operations/Detail/TrafficJsonSupport.hpp>
+#include <Prism/Operations/Routes/FlowJson.hpp>
+#include <Prism/Operations/Detail/FlowHelp.hpp>
 
 #include <string_view>
 
 namespace Prism::Operations::HttpDetail
 {
     /** @brief 映射事件环记录的实际分类。 */
-    [[nodiscard]] auto EventKindName(
-        const Prism::Statistics::EventKind Value) -> std::string_view
+    [[nodiscard]] auto EventKindName(const Prism::Statistics::EventKind Value)
+        -> std::string_view
     {
         switch (Value)
         {
-        case Prism::Statistics::EventKind::Data: return "data";
-        case Prism::Statistics::EventKind::Started: return "started";
-        case Prism::Statistics::EventKind::Failed: return "failed";
-        case Prism::Statistics::EventKind::SessionClosed: return "session_closed";
-        case Prism::Statistics::EventKind::StreamClosed: return "stream_closed";
-        case Prism::Statistics::EventKind::TaskCompleted: return "task_completed";
-        case Prism::Statistics::EventKind::TaskCanceled: return "task_canceled";
-        case Prism::Statistics::EventKind::WorkerDrained: return "worker_drained";
-        case Prism::Statistics::EventKind::GenerationReloaded: return "generation_reloaded";
-        case Prism::Statistics::EventKind::OperationAccepted: return "operation_accepted";
-        case Prism::Statistics::EventKind::OperationCompleted: return "operation_completed";
-        case Prism::Statistics::EventKind::OperationFailed: return "operation_failed";
+        case Prism::Statistics::EventKind::Data:
+            return "data";
+        case Prism::Statistics::EventKind::Started:
+            return "started";
+        case Prism::Statistics::EventKind::Failed:
+            return "failed";
+        case Prism::Statistics::EventKind::SessionClosed:
+            return "session_closed";
+        case Prism::Statistics::EventKind::StreamClosed:
+            return "stream_closed";
+        case Prism::Statistics::EventKind::TaskCompleted:
+            return "task_completed";
+        case Prism::Statistics::EventKind::TaskCanceled:
+            return "task_canceled";
+        case Prism::Statistics::EventKind::WorkerDrained:
+            return "worker_drained";
+        case Prism::Statistics::EventKind::GenerationReloaded:
+            return "generation_reloaded";
+        case Prism::Statistics::EventKind::OperationAccepted:
+            return "operation_accepted";
+        case Prism::Statistics::EventKind::OperationCompleted:
+            return "operation_completed";
+        case Prism::Statistics::EventKind::OperationFailed:
+            return "operation_failed";
         }
         return "unknown";
     }
 
     /** @brief 映射事件环记录的实际目标作用域。 */
-    [[nodiscard]] auto EventScopeName(
-        const Prism::Statistics::Scope Value) -> std::string_view
+    [[nodiscard]] auto EventScopeName(const Prism::Statistics::Scope Value)
+        -> std::string_view
     {
         switch (Value)
         {
-        case Prism::Statistics::Scope::Process: return "process";
-        case Prism::Statistics::Scope::Worker: return "worker";
-        case Prism::Statistics::Scope::Account: return "account";
-        case Prism::Statistics::Scope::Session: return "session";
-        case Prism::Statistics::Scope::Stream: return "stream";
-        case Prism::Statistics::Scope::Task: return "task";
+        case Prism::Statistics::Scope::Process:
+            return "process";
+        case Prism::Statistics::Scope::Worker:
+            return "worker";
+        case Prism::Statistics::Scope::Account:
+            return "account";
+        case Prism::Statistics::Scope::Session:
+            return "session";
+        case Prism::Statistics::Scope::Stream:
+            return "stream";
+        case Prism::Statistics::Scope::Task:
+            return "task";
         }
         return "unknown";
     }
 
     /** @brief 映射 EventRing producer 显式写入的真实 severity 枚举。 */
-    [[nodiscard]] auto EventSeverityName(
-        const Prism::Statistics::EventSeverity Value) -> std::string_view
+    [[nodiscard]] auto EventSeverityName(const Prism::Statistics::EventSeverity Value)
+        -> std::string_view
     {
         switch (Value)
         {
@@ -65,10 +83,8 @@ namespace Prism::Operations::HttpDetail
     }
 
     /** @brief 同步编码事件值；输入只在本次写入期间借用，不持有事件或日志 owner。 */
-    [[nodiscard]] auto AppendEvent(
-        JsonWriter &Writer,
-        const EventSnapshot &Value,
-        const bool IncludeDetails) -> bool
+    [[nodiscard]] auto AppendEvent(JsonWriter& Writer, const EventSnapshot& Value, const bool IncludeDetails)
+        -> bool
     {
         if (!Writer.Append("{") || !Writer.Key("sequence") || !Writer.Decimal(Value.Sequence) ||
             !Writer.Append(",") || !Writer.Key("timestamp") || !AppendUtcTimestamp(Writer, Value.Timestamp) ||
@@ -85,14 +101,13 @@ namespace Prism::Operations::HttpDetail
             !Writer.Append(",") || !Writer.Key("parent_task") || !AppendId(Writer, Value.ParentTask) ||
             !Writer.Append(",") || !Writer.Key("task") || !AppendId(Writer, Value.Task) ||
             !Writer.Append(",") || !Writer.Key("severity") ||
-            !Writer.String(EventSeverityName(Value.Severity)) ||
-            !Writer.Append(",") || !Writer.Key("terminal") || !Writer.Boolean(Value.Terminal) ||
-            !Writer.Append(",") || !Writer.Key("truncated") || !Writer.Boolean(Value.Truncated))
+            !Writer.String(EventSeverityName(Value.Severity)) || !Writer.Append(",") ||
+            !Writer.Key("terminal") || !Writer.Boolean(Value.Terminal) || !Writer.Append(",") ||
+            !Writer.Key("truncated") || !Writer.Boolean(Value.Truncated))
         {
             return false;
         }
-        if (IncludeDetails &&
-            (!Writer.Append(",") || !Writer.Key("detail") || !Writer.String(Value.Detail)))
+        if (IncludeDetails && (!Writer.Append(",") || !Writer.Key("detail") || !Writer.String(Value.Detail)))
         {
             return false;
         }
@@ -100,10 +115,9 @@ namespace Prism::Operations::HttpDetail
     }
 
     /** @brief 输出真实事件页和丢失区间，并标明服务端支持 severity 过滤。 */
-    [[nodiscard]] auto AppendEventPage(
-        JsonWriter &Writer,
-        const Prism::Statistics::EventPage &Page,
-        const bool IncludeDetails) -> bool
+    [[nodiscard]] auto AppendEventPage(JsonWriter& Writer, const Prism::Statistics::EventPage& Page,
+                                       const bool IncludeDetails)
+        -> bool
     {
         if (!Writer.Append("{\"severity_filter_supported\":true,\"dropped\":") ||
             !Writer.Decimal(Page.Dropped) || !Writer.Append(",\"terminal_dropped\":") ||
@@ -113,7 +127,7 @@ namespace Prism::Operations::HttpDetail
             return false;
         }
         bool First = true;
-        for (const auto &Event : Page.Items)
+        for (const auto& Event : Page.Items)
         {
             if (!AppendComma(Writer, First) || !AppendEvent(Writer, Event, IncludeDetails))
             {
@@ -129,11 +143,11 @@ namespace Prism::Operations::HttpDetail
             return false;
         }
         First = true;
-        for (const auto &Range : Page.LostRanges)
+        for (const auto& Range : Page.LostRanges)
         {
             if (!AppendComma(Writer, First) || !Writer.Append("{\"first\":") ||
-                !Writer.Decimal(Range.First) || !Writer.Append(",\"last\":") ||
-                !Writer.Decimal(Range.Last) || !Writer.Append("}"))
+                !Writer.Decimal(Range.First) || !Writer.Append(",\"last\":") || !Writer.Decimal(Range.Last) ||
+                !Writer.Append("}"))
             {
                 return false;
             }

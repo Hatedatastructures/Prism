@@ -1,38 +1,39 @@
 PrismAddStaticTarget(PrismProtocolShadowsocks2022
     SOURCES
         Codec.cpp
-        KeyDerivation.cpp
-        RequestState.cpp
+        KeyDerive.cpp
+        Parser.cpp
         Detail/Target.cpp
         Binding.cpp
-        GatewayProcess.cpp
-        GatewaySession.cpp
-        Shadowsocks2022.cpp
-        TcpAdmission.cpp
+        GateRun.cpp
+        GateSess.cpp
+        Ss2022.cpp
+        TcpIngress.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Binding.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/ChunkCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Connection.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Datagram.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Handshake.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Options.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Record.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/RecordReadWindow.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Session.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Dgram.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/GatewayState.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/KeyDerivation.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/Conn.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/ConnOps.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/DgramIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/ConnHs.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/ConnOpts.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/ConnRecord.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/RecOps.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/RecWindow.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Connection/ConnSess.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/GateState.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/KeyDerive.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Prepared.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/RequestState.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/RequestWire.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/ResponseCodec.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Parser.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/ReqWire.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/RespCodec.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Ss2022.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Ss2022Gateway.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/TcpAdmission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/TcpIngress.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Shadowsocks2022/Types.hpp
     PRIVATE_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Accept.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/AdmissionBatch.hpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/GatewaySession.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/AdmitBatch.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/GateSess.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Target.hpp
 )

@@ -3,7 +3,7 @@
  * @brief Prism gun-lite 与独立 Go reference 的双向 TCP 互操作端点
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -38,19 +38,22 @@ namespace
 
     constexpr std::string_view Payload{"prism-gun-lite-external-interop-payload"};
 
+    /** @brief 保存 Gun 互操作程序的运行模式和地址。 */
     struct Options
     {
         std::string Mode{"client"};
         std::string Address{"127.0.0.1:19095"};
     };
 
+    /** @brief 保存从目标地址解析出的主机名和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -65,7 +68,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -94,7 +98,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -117,8 +122,16 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto WriteAll(const Prism::SharedTransmission &Transport,
-                                std::span<const std::byte> Data) -> Net::awaitable<bool>
+    /**
+     * @brief 分次写入完整载荷。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Data 借用的输入缓冲区，须在操作期间保持有效。
+     * @return 全部写入返回 true；失败、零进度或超额写入返回 false。
+     * @note 返回失败时，之前的部分写入不会回滚。
+     */
+    [[nodiscard]] auto WriteAll(const Prism::SharedIoCarrier &Transport,
+                                std::span<const std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -134,8 +147,16 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto ReadExact(const Prism::SharedTransmission &Transport,
-                                 std::span<std::byte> Data) -> Net::awaitable<bool>
+    /**
+     * @brief 分次读取并填满缓冲区。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Data 借用的输出缓冲区，须在操作期间保持有效。
+     * @return 填满缓冲区返回 true；失败、零进度或超额读取返回 false。
+     * @note 返回失败时，缓冲区可能已写入部分数据。
+     */
+    [[nodiscard]] auto ReadExact(const Prism::SharedIoCarrier &Transport,
+                                 std::span<std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -151,7 +172,8 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         if (!Server)
@@ -159,7 +181,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed gun-lite server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialOperation = Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         auto DialResult = co_await std::move(DialOperation);
         if (!DialResult)
@@ -206,7 +228,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -253,8 +276,12 @@ namespace
         auto Accepted = co_await std::move(GunAcceptOperation);
         if (!Accepted || Accepted->Host != "example.com" || !Accepted->Connection)
         {
-            std::fprintf(stderr, "FAIL: gun-lite server handshake (%u)\n",
-                         Accepted ? 0U : static_cast<unsigned>(Accepted.error().Code));
+            unsigned int FailureCode = 0U;
+            if (!Accepted)
+            {
+                FailureCode = static_cast<unsigned>(Accepted.error().Code);
+            }
+            std::fprintf(stderr, "FAIL: gun-lite server handshake (%u)\n", FailureCode);
             co_return 1;
         }
         auto Conn = std::move(Accepted->Connection);
@@ -278,7 +305,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

@@ -18,17 +18,17 @@ namespace
 
     TEST(SmuxFrame, BuildPushRoundtrip)
     {
-        const std::string payload = "smux Data";
-        const auto wire =
+        const std::string Payload = "smux Data";
+        const auto Wire =
             Smux::Detail::BuildPush(42, std::span<const std::uint8_t>(
-                                     reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()));
-        Smux::FrameHeader out{};
-        EXPECT_EQ(Smux::Detail::ParseHeader(std::span<const std::uint8_t>(wire), out), Error::None);
-        EXPECT_EQ(out.cmd, Smux::Command::Push);
-        EXPECT_EQ(out.StreamId, 42u);
+                reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size()));
+        Smux::FrameHeader Header{};
+        EXPECT_EQ(Smux::Detail::ParseHeader(std::span<const std::uint8_t>(Wire), Header), Error::None);
+        EXPECT_EQ(Header.cmd, Smux::Command::Push);
+        EXPECT_EQ(Header.StreamId, 42u);
         EXPECT_EQ(
-            std::string(reinterpret_cast<const char *>(wire.data() + Smux::FrameHdrsize), payload.size()),
-            payload);
+            std::string(reinterpret_cast<const char*>(Wire.data() + Smux::FrameHdrsize), Payload.size()),
+            Payload);
     }
 
 } // namespace

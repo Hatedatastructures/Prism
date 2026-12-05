@@ -1,17 +1,17 @@
 PrismAddInterfaceTarget(PrismIoContracts HEADERS
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/CarrierActivity.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/CarrierCloseReceipt.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/CarrAct.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/CarrClsAck.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/IoResult.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/PacketTransferResult.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/FirstTransferObserver.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Io/PktXferRes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/FirstXfer.hpp"
 )
 
 PrismAddInterfaceTarget(PrismIngressModel HEADERS
     "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Protocol.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/ProtocolConfiguration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/RequestMetadata.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/ProviderFailure.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/CarrierConfiguration.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/ProtConfig.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/ReqMeta.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/ProvFail.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/CarrConfig.hpp"
 )
 
 PrismAddStaticTarget(PrismDatagramContract
@@ -20,7 +20,7 @@ PrismAddStaticTarget(PrismDatagramContract
     HEADERS
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/Raw.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram/Association.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram/DgramAssoc.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Datagram/Egress.hpp"
 )
 
@@ -31,25 +31,25 @@ PrismAddInterfaceTarget(PrismStreamContract HEADERS
 PrismAddStaticTarget(PrismIngressContract
     SOURCES
         Ingress/Admission/Transport/Retirement.cpp
-        Ingress/AdmissionRetirement.cpp
-        Ingress/InboundAdmission.cpp
-        Ingress/MuxRootCreateRequest.cpp
-        Ingress/QuicConnection.cpp
-        Ingress/StreamCatalog.cpp
+        Ingress/AdmitState.cpp
+        Ingress/InboundAdm.cpp
+        Ingress/MuxRootReq.cpp
+        Ingress/QuicConn.cpp
+        Ingress/StreamCat.cpp
     HEADERS
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Admission/Transport/Retirement.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/CarrierCatalogOwner.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/Selection.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/Session.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/CarrCatOwn.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/DgramSel.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/Datagram/DgramSess.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/DataPlane.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/InboundAdmission.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/MuxRootCreateRequest.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/InboundAdm.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/MuxRootReq.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/MuxSession.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/QuicConnection.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/StreamCatalog.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/StreamFactory.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Authentication.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/QuicConn.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/StreamCat.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Ingress/StrmFact.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/AuthSvcs.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Contract/Services/Quic.hpp"
     PRIVATE_HEADERS
-        Ingress/Detail/AdmissionRetirementState.hpp
+        Ingress/Detail/AdmitState.hpp
 )

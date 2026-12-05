@@ -22,10 +22,11 @@ namespace Prism::Crypto
         return PublicKey;
     }
 
-    auto GenerateKeypair() -> std::expected<X25519Keypair, Fault::Failure>
+    auto GenerateKeypair()
+        -> std::expected<X25519Keypair, Fault::Failure>
     {
         X25519Keypair Keypair;
-        const SecretScope Cleanup{Keypair.PrivateKey};
+        const SecretWipe Cleanup{Keypair.PrivateKey};
         const auto Random = FillRandom(Keypair.PrivateKey);
         if (!Random)
         {
@@ -41,7 +42,7 @@ namespace Prism::Crypto
     }
 
     auto X25519(const std::span<const std::uint8_t> PrivateKey,
-        const std::span<const std::uint8_t> PeerPubkey)
+                const std::span<const std::uint8_t> PeerPubkey)
         -> std::expected<std::array<std::uint8_t, X25519Slen>, Fault::Failure>
     {
         if (PrivateKey.size() != X25519Klen || PeerPubkey.size() != X25519Klen)
@@ -49,7 +50,7 @@ namespace Prism::Crypto
             return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument, {}});
         }
         std::array<std::uint8_t, X25519Slen> SharedSecret{};
-        const SecretScope Cleanup{SharedSecret};
+        const SecretWipe Cleanup{SharedSecret};
         ERR_clear_error();
         if (::X25519(SharedSecret.data(), PrivateKey.data(), PeerPubkey.data()) != 1)
         {

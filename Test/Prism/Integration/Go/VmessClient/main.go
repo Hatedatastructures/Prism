@@ -14,6 +14,8 @@ import (
 
 const uuid = "123e4567-e89b-12d3-a456-426614174000"
 
+// echoServer 启动 TCP 回显监听并返回实际端口。
+// 它只返回端口，没有提供关闭监听器的入口。
 func echoServer() (uint16, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -34,6 +36,8 @@ func echoServer() (uint16, error) {
 	return uint16(ln.Addr().(*net.TCPAddr).Port), nil
 }
 
+// udpEchoServer 启动 UDP 回显监听并返回实际端口。
+// 它只返回端口，没有提供关闭套接字的入口。
 func udpEchoServer() (uint16, error) {
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -52,6 +56,8 @@ func udpEchoServer() (uint16, error) {
 	return uint16(conn.LocalAddr().(*net.UDPAddr).Port), nil
 }
 
+// testTCP 借用 client，建立 VMess TCP 流并检查一次回显。
+// 本次建立的连接由函数关闭。
 func testTCP(client *vmess.Client, addr string, echoPort uint16) error {
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -87,6 +93,8 @@ func testTCP(client *vmess.Client, addr string, echoPort uint16) error {
 	return nil
 }
 
+// testUDP 借用 client，建立 VMess 数据报关联并检查一次回显。
+// 本次建立的连接由函数关闭。
 func testUDP(client *vmess.Client, addr string, echoPort uint16) error {
 	raw, err := net.Dial("tcp", addr)
 	if err != nil {
@@ -123,6 +131,7 @@ func testUDP(client *vmess.Client, addr string, echoPort uint16) error {
 	return nil
 }
 
+// main 启动本地回显端，并依次运行 TCP 和 UDP 检查。
 func main() {
 	echoPort, err := echoServer()
 	if err != nil {

@@ -1,12 +1,7 @@
 /**
  * @file Session.cpp
  * @brief Trojan Conn/Dgram 会话层双向测试（Client + Server 视角）
- * @details 覆盖：
- * 1. 客户端 Connect / 服务端 Accept 握手（domain / ipv4 目标）+ 双向回显
- * 2. 预读缓冲消费路径（ReadSome 的 Used_ > 0 分支）
- * 3. UDP 数据面：ConnectPacket / AcceptPacket + Dgram 收发往返
- * 4. 错误分支：bad_auth / bad_magic / bad_message / unsupported / eof
- * 5. 装饰器链方法：Executor / Close / Cancel / NextLayer / Release
+ * @details 覆盖握手、数据收发和错误路径。
  * @note 使用 MakeMemoryPair 建立内存传输对，同一进程内双向互操作。
  */
 
@@ -27,42 +22,15 @@
 #include <tuple>
 #include <vector>
 
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 #include <gtest/gtest.h>
+
+#include "SessTask.hpp"
 
 namespace
 {
-    namespace Net = boost::asio;
-    namespace Trojan = Prism::Trojan;
-    using Prism::AsBytes;
-    using Prism::AsU8Span;
-    using Prism::Error;
-    using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::PrismMockTransport;
-    using Prism::SharedTransmission;
-
-    /// 构造 trojan 目标地址
-    auto MakeAddress(Trojan::AddressType Type, std::string Host, std::uint16_t Port)
-        -> Trojan::Address
-    {
-        Trojan::Address Address{};
-        Address.Type = Type;
-        Address.Host = std::move(Host);
-        Address.Port = Port;
-        return Address;
-    }
-
-    using CompletionChannel = Net::experimental::channel<void(boost::system::error_code)>;
-
-    struct EagerVoidTask final
-    {
-        std::shared_ptr<CompletionChannel> Done;
-        std::shared_ptr<std::exception_ptr> Failure;
-    };
-
     /** @brief 立即启动 void awaitable，并拥有 completion/首异常状态。 */
     auto SpawnEagerVoid(Net::any_io_executor Executor, Net::awaitable<void> Operation)
         -> EagerVoidTask
@@ -82,7 +50,8 @@ namespace
     }
 
     /** @brief 等待 eager void task 的真实 completion，并传播首异常。 */
-    auto WaitEagerVoid(EagerVoidTask State) -> Net::awaitable<void>
+    auto WaitEagerVoid(EagerVoidTask State)
+        -> Net::awaitable<void>
     {
         (void)co_await State.Done->async_receive(Net::use_awaitable);
         if (*State.Failure)
@@ -92,7 +61,7 @@ namespace
     }
 
     using HandshakeResult = std::expected<Trojan::AcceptedConnection, Prism::Fault::Failure>;
-
+    /** @brief 保存握手协程的完成通知、异常和结果。 */
     struct EagerHandshakeTask final
     {
         std::shared_ptr<CompletionChannel> Done;
@@ -103,8 +72,9 @@ namespace
     /** @brief 立即启动 Trojan Accept，并拥有 typed handshake result。 */
     auto SpawnEagerAccept(
         Net::any_io_executor Executor,
-        SharedTransmission Server,
-        Trojan::ServerConfig Config) -> EagerHandshakeTask
+        SharedIoCarrier Server,
+        Trojan::ServerConfig Config)
+        -> EagerHandshakeTask
     {
         EagerHandshakeTask State{
             std::make_shared<CompletionChannel>(Executor, 1),
@@ -126,7 +96,8 @@ namespace
     }
 
     /** @brief 等待 typed Accept completion 并返回 owning result。 */
-    auto WaitEagerAccept(EagerHandshakeTask State) -> Net::awaitable<HandshakeResult>
+    auto WaitEagerAccept(EagerHandshakeTask State)
+        -> Net::awaitable<HandshakeResult>
     {
         (void)co_await State.Done->async_receive(Net::use_awaitable);
         if (*State.Failure)
@@ -141,7 +112,7 @@ namespace
     }
 
     /** @brief 在拥有任务退栈后关闭两端并等待实际 I/O drain。 */
-    auto CloseAndDrain(SharedTransmission Client, SharedTransmission Server)
+    auto CloseAndDrain(SharedIoCarrier Client, SharedIoCarrier Server)
         -> Net::awaitable<void>
     {
         const auto ClientClose = Client->Close();
@@ -153,7 +124,8 @@ namespace
     }
 
     /** @brief 关闭单个协议 owner 并等待其 I/O activity 完全退栈。 */
-    auto CloseAndDrain(SharedTransmission Connection) -> Net::awaitable<void>
+    auto CloseAndDrain(SharedIoCarrier Connection)
+        -> Net::awaitable<void>
     {
         if (!Connection)
         {
@@ -165,17 +137,18 @@ namespace
         EXPECT_TRUE(Drain);
     }
 
+    /** @brief 被拒绝握手场景中客户端采用的发起方式。 */
     enum class RejectClientAction
     {
         RawWire,
         Connect,
         ConnectPacket
     };
-
+    /** @brief 提供握手拒绝场景的载体、凭据、输入和预期。 */
     struct HandshakeRejectRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         Trojan::ServerConfig Config;
         std::vector<std::uint8_t> Wire;
         Trojan::Address Target;
@@ -185,7 +158,8 @@ namespace
     };
 
     /** @brief 接收流/UDP 禁用或非法握手并验证错误码与空连接。 */
-    auto RunHandshakeRejectServer(HandshakeRejectRequest Request) -> Net::awaitable<void>
+    auto RunHandshakeRejectServer(HandshakeRejectRequest Request)
+        -> Net::awaitable<void>
     {
         if (Request.Action == RejectClientAction::ConnectPacket)
         {
@@ -206,7 +180,8 @@ namespace
     }
 
     /** @brief 驱动 raw wire、Connect 或 ConnectPacket 错误握手并等待 server。 */
-    auto RunHandshakeReject(HandshakeRejectRequest Request) -> Net::awaitable<void>
+    auto RunHandshakeReject(HandshakeRejectRequest Request)
+        -> Net::awaitable<void>
     {
         auto ServerTask = SpawnEagerVoid(
             Request.Server->Executor(),
@@ -259,16 +234,17 @@ namespace
         }
     }
 
-
+    /** @brief 持有回显测试的双方载体和载荷。 */
     struct EchoRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::string Payload;
     };
 
     /** @brief Trojan 服务端认证、读取并回显一个 stream payload。 */
-    auto RunEchoServer(EchoRequest Request) -> Net::awaitable<void>
+    auto RunEchoServer(EchoRequest Request)
+        -> Net::awaitable<void>
     {
         Trojan::ServerConfig Config;
         Config.Password = "pw123456";
@@ -303,7 +279,8 @@ namespace
     }
 
     /** @brief 驱动 Trojan stream raw handshake 与双向回显。 */
-    auto RunEcho(EchoRequest Request) -> Net::awaitable<void>
+    auto RunEcho(EchoRequest Request)
+        -> Net::awaitable<void>
     {
         auto ServerTask = SpawnEagerVoid(
             Request.Server->Executor(),
@@ -340,20 +317,21 @@ namespace
             std::rethrow_exception(ParentFailure);
         }
     }
-
+    /** @brief 持有 IPv4 工厂接入测试的双方载体。 */
     struct FactoryIpv4Request final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
     };
 
     /** @brief 驱动 Trojan factory Connect/Accept 的 IPv4 场景。 */
-    auto RunFactoryIpv4(FactoryIpv4Request Request) -> Net::awaitable<void>
+    auto RunFactoryIpv4(FactoryIpv4Request Request)
+        -> Net::awaitable<void>
     {
         auto ServerTask = SpawnEagerAccept(
             Request.Server->Executor(),
             Request.Server, Trojan::ServerConfig{"pw"});
-        SharedTransmission ClientConnection;
+        SharedIoCarrier ClientConnection;
         std::exception_ptr ParentFailure;
         try
         {
@@ -387,14 +365,16 @@ namespace
         }
     }
 
+    /** @brief 持有 UDP 往返测试的双方载体。 */
     struct UdpRoundtripRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
     };
 
-    /** @brief Trojan UDP server side receives both original datagrams. */
-    auto RunUdpRoundtripServer(UdpRoundtripRequest Request) -> Net::awaitable<void>
+    /** @brief Trojan UDP 服务端接收并验证两个数据报。 */
+    auto RunUdpRoundtripServer(UdpRoundtripRequest Request)
+        -> Net::awaitable<void>
     {
         Trojan::ServerConfig Config;
         Config.Password = "pw";
@@ -412,7 +392,7 @@ namespace
             co_return;
         }
         EXPECT_EQ(RequestValue.Cmd, Trojan::Command::UdpAssociate);
-        EXPECT_EQ(Datagram->TransportType(), Prism::Transmission::Type::Udp);
+        EXPECT_EQ(Datagram->TransportType(), Prism::IoCarrier::Type::Udp);
         for (int Index = 0; Index < 2; ++Index)
         {
             Trojan::Address Source;
@@ -431,7 +411,15 @@ namespace
                 EXPECT_EQ(Source.Host, "8.8.8.8");
                 EXPECT_EQ(Source.Port, 443u);
             }
-            const std::string Expected = Index == 0 ? "dns query" : "second pkt";
+            std::string Expected;
+            if (Index == 0U)
+            {
+                Expected = "dns query";
+            }
+            else
+            {
+                Expected = "second pkt";
+            }
             EXPECT_EQ(std::string(Payload.begin(), Payload.end()), Expected);
         }
         EXPECT_TRUE(Datagram->Stream());
@@ -439,12 +427,13 @@ namespace
     }
 
     /** @brief 驱动 Trojan UDP client，并等待服务端收到两包。 */
-    auto RunUdpRoundtrip(UdpRoundtripRequest Request) -> Net::awaitable<void>
+    auto RunUdpRoundtrip(UdpRoundtripRequest Request)
+        -> Net::awaitable<void>
     {
         auto ServerTask = SpawnEagerVoid(
             Request.Server->Executor(),
             RunUdpRoundtripServer(UdpRoundtripRequest{Request.Client, Request.Server}));
-        SharedTransmission ClientDatagram;
+        SharedIoCarrier ClientDatagram;
         std::exception_ptr ParentFailure;
         try
         {
@@ -452,17 +441,17 @@ namespace
                 Request.Client, Trojan::ClientConfig{"pw"},
                 MakeAddress(Trojan::AddressType::Domain, "example.com", 53));
             EXPECT_TRUE(ConnectResult);
-        if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+            if (ConnectResult) EXPECT_TRUE(*ConnectResult);
             if (ConnectResult && *ConnectResult)
             {
                 auto Datagram = std::move(*ConnectResult);
                 const std::string First = "dns query";
                 const auto FirstError = co_await Datagram->AsyncSendTo(
-                    MakeAddress(Trojan::AddressType::Domain, "example.com", 53), AsU8Span(First));
+                    MakeAddress(Trojan::AddressType::Domain, "example.com", 53), AsU8(First));
                 EXPECT_TRUE(FirstError.Failure.Succeeded());
                 const std::string Second = "second pkt";
                 const auto SecondError = co_await Datagram->AsyncSendTo(
-                    MakeAddress(Trojan::AddressType::Ipv4, "8.8.8.8", 443), AsU8Span(Second));
+                    MakeAddress(Trojan::AddressType::Ipv4, "8.8.8.8", 443), AsU8(Second));
                 EXPECT_TRUE(SecondError.Failure.Succeeded());
                 ClientDatagram = std::move(Datagram);
             }
@@ -484,21 +473,23 @@ namespace
     }
 
     /** @brief 接收 Trojan Mux 命令并返回握手 tuple。 */
-    auto RunMuxAccept(SharedTransmission Server)
+    auto RunMuxAccept(SharedIoCarrier Server)
         -> Net::awaitable<std::expected<Trojan::AcceptedConnection, Prism::Fault::Failure>>
     {
         co_return co_await Trojan::Accept(
             std::move(Server), Trojan::ServerConfig{"pw"});
     }
 
+    /** @brief 持有 Mux 接入交接测试的双方载体。 */
     struct MuxHandoffRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
     };
 
     /** @brief 驱动 Trojan Mux 命令并验证 TCP handoff。 */
-    auto RunMuxHandoff(MuxHandoffRequest Request) -> Net::awaitable<void>
+    auto RunMuxHandoff(MuxHandoffRequest Request)
+        -> Net::awaitable<void>
     {
         auto ServerTask = SpawnEagerAccept(
             Request.Server->Executor(), Request.Server, Trojan::ServerConfig{"pw"});
@@ -532,20 +523,22 @@ namespace
         }
     }
 
+    /** @brief 持有装饰器链测试使用的载体和对端。 */
     struct DecoratorChainRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Peer;
+        SharedIoCarrier Client;
+        SharedIoCarrier Peer;
     };
 
     /** @brief 验证 Trojan Conn 装饰器导航、组合读写和 Release。 */
-    auto RunDecoratorChain(DecoratorChainRequest Request) -> Net::awaitable<void>
+    auto RunDecoratorChain(DecoratorChainRequest Request)
+        -> Net::awaitable<void>
     {
         auto Connection = std::make_shared<Trojan::Conn<>>(
             std::move(Request.Client), "pw");
         EXPECT_TRUE(Connection->Executor());
         EXPECT_NE(Connection->NextLayer(), nullptr);
-        EXPECT_NE(Connection->lowest_layer<MemoryStream>(), nullptr);
+        EXPECT_NE(Connection->lowest_layer<MemStream>(), nullptr);
         const auto *ConstConnection = Connection.get();
         EXPECT_NE(ConstConnection->NextLayer(), nullptr);
         const std::string Payload = "passthrough";
@@ -583,9 +576,15 @@ namespace
         EXPECT_EQ(Connection->NextLayer(), nullptr);
     }
 
-    /// 运行协程直至完成（异常重抛）
-    template <typename A>
-    auto RunCoroutine(Net::io_context &IoContext, A Coroutine) -> void
+    /**
+     * @brief 驱动测试协程，并重新抛出完成回调中的异常。
+     * @tparam Awaitable 测试协程的 awaitable 类型。
+     * @param[in,out] IoContext 驱动协程的事件循环，完成回调会停止它。
+     * @param Coroutine 待运行的测试协程。
+     */
+    template <typename Awaitable>
+    auto RunCoroutine(Net::io_context &IoContext, Awaitable Coroutine)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Coroutine),
@@ -607,8 +606,8 @@ namespace
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
         const std::string Payload = "trojan echo payload";
         RunCoroutine(IoContext, RunEcho(EchoRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)), Payload}));
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)), Payload}));
     }
 
     TEST(TrojanConnSession, FactoryConnectAcceptIpv4)
@@ -616,8 +615,8 @@ namespace
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
         RunCoroutine(IoContext, RunFactoryIpv4(FactoryIpv4Request{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream))}));
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream))}));
     }
 
     TEST(TrojanConnSession, UdpDgramRoundtrip)
@@ -625,8 +624,8 @@ namespace
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
         RunCoroutine(IoContext, RunUdpRoundtrip(UdpRoundtripRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream))}));
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream))}));
     }
 
     TEST(TrojanConnSession, BadAuthRejected)
@@ -637,8 +636,8 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.insert(Wire.end(), {'\r', '\n', 0x01, 0x01, 1, 2, 3, 4, 0, 80, '\r', '\n'});
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"Expect-pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "wrong-pw", Error::BadAuth, RejectClientAction::RawWire}));
@@ -652,8 +651,8 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.insert(Wire.end(), {'\r', 'X'});
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::BadMagic, RejectClientAction::RawWire}));
@@ -667,8 +666,8 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.insert(Wire.end(), {'\r', '\n', 0x99, 0x01, 1, 1, 0, 0, 0, 0, '\r', '\n'});
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::BadMessage, RejectClientAction::RawWire}));
@@ -679,20 +678,19 @@ namespace
         Net::io_context Ioc;
         auto [Client, Server] = MakeMemoryPair(Ioc.get_executor());
         RunCoroutine(Ioc, RunMuxHandoff(MuxHandoffRequest{
-            std::make_shared<MemoryStream>(std::move(Client)),
-            std::make_shared<MemoryStream>(std::move(Server))}));
+            std::make_shared<MemStream>(std::move(Client)),
+            std::make_shared<MemStream>(std::move(Server))}));
     }
 
     TEST(TrojanConnSession, TcpDisabledRejected)
     {
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
-
         Trojan::ServerConfig Config{"pw"};
         Config.EnableTcp = false;
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Config, {}, MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::Unsupported, RejectClientAction::Connect}));
     }
@@ -701,12 +699,11 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
-
         Trojan::ServerConfig Config{"pw"};
         Config.EnableUdp = false;
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Config, {}, MakeAddress(Trojan::AddressType::Domain, "example.com", 53),
             "pw", Error::Unsupported, RejectClientAction::ConnectPacket}));
     }
@@ -719,8 +716,8 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.insert(Wire.end(), {'\r', '\n', 0x01, 0x99});
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::BadMessage, RejectClientAction::RawWire}));
@@ -734,8 +731,8 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.insert(Wire.end(), {'\r', '\n', 0x01, 0x01, 1, 2, 3, 4, 0x00, 0x50, '\r', 'X'});
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::BadMagic, RejectClientAction::RawWire}));
@@ -749,16 +746,17 @@ namespace
         std::vector<std::uint8_t> Wire(Credential.begin(), Credential.end());
         Wire.push_back('\r');
         RunCoroutine(IoContext, RunHandshakeReject(HandshakeRejectRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream)),
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream)),
             Trojan::ServerConfig{"pw"}, Wire,
             MakeAddress(Trojan::AddressType::Domain, "example.com", 443),
             "pw", Error::UnexpectedEof, RejectClientAction::RawWire}));
     }
 
     auto RunWriteToClosedPeer(
-        std::shared_ptr<MemoryStream> ClientOwner,
-        std::shared_ptr<MemoryStream> ServerOwner) -> Net::awaitable<void>
+        std::shared_ptr<MemStream> ClientOwner,
+        std::shared_ptr<MemStream> ServerOwner)
+        -> Net::awaitable<void>
     {
         co_await CloseAndDrain(ServerOwner);
         auto Result = co_await Trojan::Connect(Trojan::ConnectParameters{
@@ -776,8 +774,8 @@ namespace
     {
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
-        auto ClientOwner = std::make_shared<MemoryStream>(std::move(ClientStream));
-        auto ServerOwner = std::make_shared<MemoryStream>(std::move(ServerStream));
+        auto ClientOwner = std::make_shared<MemStream>(std::move(ClientStream));
+        auto ServerOwner = std::make_shared<MemStream>(std::move(ServerStream));
         RunCoroutine(IoContext, RunWriteToClosedPeer(ClientOwner, ServerOwner));
     }
 
@@ -786,8 +784,7 @@ namespace
         Net::io_context IoContext;
         auto [ClientStream, ServerStream] = MakeMemoryPair(IoContext.get_executor());
         RunCoroutine(IoContext, RunDecoratorChain(DecoratorChainRequest{
-            std::make_shared<MemoryStream>(std::move(ClientStream)),
-            std::make_shared<MemoryStream>(std::move(ServerStream))}));
+            std::make_shared<MemStream>(std::move(ClientStream)),
+            std::make_shared<MemStream>(std::move(ServerStream))}));
     }
-
 } // namespace

@@ -2,7 +2,7 @@
 add_subdirectory(Go)
 
 # Mihomo 矩阵用的本地 HTTP 目标服务器，不依赖旧版生产库。
-add_executable(PrismMatrixFileServer Matrix/MatrixServer.cpp)
+add_executable(PrismMatrixFileServer Matrix/MatrixSrv.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(PrismMatrixFileServer PRIVATE -g1 -Os)
 endif()
@@ -13,27 +13,30 @@ endif()
 set_target_properties(PrismMatrixFileServer PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Test/Prism/Integration")
 
-AddPrismTest(Hysteria2/TcpEchoFramingTest.cpp)
+AddPrismTest(Hysteria2/EchoFrame.cpp TcpEchoFramingTest)
 target_sources(TcpEchoFramingTest PRIVATE Hysteria2/TcpEcho.hpp)
 target_link_libraries(TcpEchoFramingTest PRIVATE PrismFoundation)
-AddPrismTest(Application/FrontIntegration.cpp Task9FrontIntegration)
-target_sources(Task9FrontIntegration PRIVATE ../../TestSupport/Prism/QuicFactory.hpp)
+AddPrismTest(Application/FrontTest.cpp Task9FrontIntegration)
+target_sources(Task9FrontIntegration PRIVATE ../../TestSupport/Prism/QuicFact.hpp)
 target_link_libraries(Task9FrontIntegration PRIVATE PrismRuntime PrismComposition PrismProtocolQuic PrismProtocolQuicNative
-    PrismProtocolSocks5 PrismBoundary PrismFoundation PrismIngressContract PrismTestSupport)
-AddPrismTest(Interop/TuicEchoTerminalTest.cpp)
+    PrismBoundary PrismFoundation PrismIngressContract PrismTestSupport)
+AddPrismTest(Interop/TuicEcho.cpp TuicEchoTerminalTest)
 target_sources(TuicEchoTerminalTest PRIVATE
-    Interop/TuicLifecycle.hpp Interop/TuicTerminalIo.hpp)
+    Interop/TuicLife.hpp Interop/TuicTerm.hpp)
 target_link_libraries(TuicEchoTerminalTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismProtocolTuic PrismTestSupport
     BoostSystemHeaderOnly)
+AddPrismTest(Interop/Hy2Watch.cpp Hy2WatchTest)
+target_sources(Hy2WatchTest PRIVATE Interop/Hy2Diag.hpp)
+target_link_libraries(Hy2WatchTest PRIVATE PrismProtocolHttp3 PrismProtocolQuic BoostSystemHeaderOnly)
 
 add_executable(InteropSs2022Client Interop/Ss2022Client.cpp)
 target_compile_options(InteropSs2022Client PRIVATE -g1 -Os)
 target_link_libraries(InteropSs2022Client PRIVATE PrismProtocolShadowsocks2022 PrismFoundation PrismTestSupport BoostSystemHeaderOnly)
-add_executable(InteropProviderDatagrams Interop/ProviderDatagrams.cpp)
+add_executable(InteropProviderDatagrams Interop/ProvDgram.cpp)
 target_compile_options(InteropProviderDatagrams PRIVATE -g1 -Os)
 target_link_libraries(InteropProviderDatagrams PRIVATE PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismFoundation BoostSystemHeaderOnly)
-add_executable(InteropUdpEchoTarget Interop/UdpEchoTarget.cpp)
+add_executable(InteropUdpEchoTarget Interop/UdpEcho.cpp)
 target_compile_options(InteropUdpEchoTarget PRIVATE -g1 -Os)
 target_link_libraries(InteropUdpEchoTarget PRIVATE BoostSystemHeaderOnly)
 if(WIN32)
@@ -49,34 +52,34 @@ target_compile_options(InteropPrismL4 PRIVATE -g1 -Os)
 target_link_libraries(InteropPrismL4 PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolsCommon PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolTrojan PrismProtocolVless PrismProtocolVmess PrismTestSupport BoostSystemHeaderOnly)
 
 # Trojan 外部互操作：client（普通 TCP/application-mux）与 server 分离。
-add_executable(InteropTrojanClient Interop/TrojanClient.cpp)
+add_executable(InteropTrojanClient Interop/TrojanCli.cpp)
 target_compile_options(InteropTrojanClient PRIVATE -g1 -Os)
 target_link_libraries(InteropTrojanClient PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolTrojan BoostSystemHeaderOnly)
 add_executable(InteropTrojanMux Interop/TrojanMux.cpp)
 target_compile_options(InteropTrojanMux PRIVATE -g1 -Os)
 target_link_libraries(InteropTrojanMux PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolTrojan
         PrismProtocolHttp2 PrismProtocolMux BoostSystemHeaderOnly)
-add_executable(InteropTrojanServer Interop/TrojanServer.cpp)
+add_executable(InteropTrojanServer Interop/TrojanSrv.cpp)
 target_compile_options(InteropTrojanServer PRIVATE -g1 -Os)
 target_link_libraries(InteropTrojanServer PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolTrojan BoostSystemHeaderOnly)
 
 # VMess 外部互操作：普通 client、application-mux 与 server 分离。
-add_executable(InteropVmessClient Interop/VmessClient.cpp)
+add_executable(InteropVmessClient Interop/VmessCli.cpp)
 target_compile_options(InteropVmessClient PRIVATE -g1 -Os)
 target_link_libraries(InteropVmessClient PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolVmess BoostSystemHeaderOnly)
 add_executable(InteropVmessMux Interop/VmessMux.cpp)
 target_compile_options(InteropVmessMux PRIVATE -g1 -Os)
 target_link_libraries(InteropVmessMux PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolVmess
         PrismProtocolHttp2 PrismProtocolMux BoostSystemHeaderOnly)
-add_executable(InteropVmessServer Interop/VmessServer.cpp)
+add_executable(InteropVmessServer Interop/VmessSrv.cpp)
 target_compile_options(InteropVmessServer PRIVATE -g1 -Os)
 target_link_libraries(InteropVmessServer PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolVmess BoostSystemHeaderOnly)
 
 # VLESS 外部互操作：client（TCP/UDP/XUDP）与 server 分离。
-add_executable(InteropVlessClient Interop/VlessClient.cpp)
+add_executable(InteropVlessClient Interop/VlessCli.cpp)
 target_compile_options(InteropVlessClient PRIVATE -g1 -Os)
 target_link_libraries(InteropVlessClient PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolVless BoostSystemHeaderOnly)
-add_executable(InteropVlessServer Interop/VlessServer.cpp)
+add_executable(InteropVlessServer Interop/VlessSrv.cpp)
 target_compile_options(InteropVlessServer PRIVATE -g1 -Os)
 target_link_libraries(InteropVlessServer PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolVless BoostSystemHeaderOnly)
 
@@ -90,8 +93,8 @@ add_executable(InteropHttp Interop/Http.cpp)
 target_compile_options(InteropHttp PRIVATE -g1 -Os)
 target_link_libraries(InteropHttp PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolHttp BoostSystemHeaderOnly)
 
-# 双模式真实单端口识别：外部 Go client -> Profile -> TcpListener -> handler -> echo。
-add_executable(InteropRecognition Interop/Recognition.cpp)
+# 双模式真实单端口识别：外部 Go client -> Profile -> TcpListen -> handler -> echo。
+add_executable(InteropRecognition Interop/RecInterop.cpp)
 target_compile_options(InteropRecognition PRIVATE -g1 -Os)
 target_link_libraries(InteropRecognition PRIVATE PrismFoundation PrismTransport PrismNet PrismNetworkModel PrismRuntime
         PrismComposition PrismProtocolHttp PrismProtocolSocks5 PrismProtocolVless PrismProtocolVmess PrismTestSupport
@@ -111,7 +114,7 @@ target_link_libraries(InteropShadowtls PRIVATE PrismFoundation PrismTransport Pr
 
 # WebSocket RFC 6455 外部互操作：Prism 帧连接与独立 Go reference 双向 TCP。
 add_executable(InteropWs Interop/Ws.cpp)
-target_sources(InteropWs PRIVATE ../Protocols/Ws/Admission/FactorySupport.hpp)
+target_sources(InteropWs PRIVATE ../Protocols/Ws/Admission/FactHelp.hpp)
 target_compile_options(InteropWs PRIVATE -g1 -Os)
 target_link_libraries(InteropWs PRIVATE PrismFoundation PrismTransport PrismNet PrismProtocolWs
         BoostSystemHeaderOnly)
@@ -142,7 +145,7 @@ target_link_libraries(InteropXhttp PRIVATE PrismFoundation PrismTransport PrismN
         OpenSSL::SSL OpenSSL::Crypto BoostSystemHeaderOnly)
 
 # TrustTunnel 标准 TLS/HTTP2 CONNECT 外部互操作：Go x/net/http2 双向。
-add_executable(InteropTrusttunnel Interop/Trusttunnel.cpp)
+add_executable(InteropTrusttunnel Interop/TrustTun.cpp)
 target_compile_options(InteropTrusttunnel PRIVATE -g1 -Os)
 target_link_libraries(InteropTrusttunnel PRIVATE PrismFoundation PrismTransport PrismProtocolTrusttunnel
         PrismProtocolHttp2 OpenSSL::SSL OpenSSL::Crypto BoostSystemHeaderOnly)
@@ -150,9 +153,9 @@ target_link_libraries(InteropTrusttunnel PRIVATE PrismFoundation PrismTransport 
 # TUIC v5 外部互操作：Prism 原生 QUIC 服务端与独立 quic-go 客户端。
 # 此目标只验证 Native standalone harness，不覆盖 Prism Application ingress。
 add_executable(InteropTuic Interop/Tuic.cpp Interop/TuicServer.cpp)
-target_sources(InteropTuic PRIVATE Interop/TuicLifecycle.hpp Interop/TuicOptions.hpp
-    Interop/TuicTerminalIo.hpp
-    ../../TestSupport/Prism/QuicFactory.hpp)
+target_sources(InteropTuic PRIVATE Interop/TuicLife.hpp Interop/TuicOpts.hpp
+    Interop/TuicTerm.hpp
+    ../../TestSupport/Prism/QuicFact.hpp)
 target_compile_options(InteropTuic PRIVATE -g1 -Os)
 target_link_libraries(InteropTuic PRIVATE PrismFoundation PrismTransport PrismNet PrismIngressContract
     PrismProtocolQuic PrismProtocolQuicNative PrismProtocolTuic BoostSystemHeaderOnly)
@@ -210,7 +213,7 @@ if(PRISM_ENABLE_INTEROP AND WIN32)
     endforeach()
     add_test(NAME PrismTuicApplicationIngress
         COMMAND ${PrismTuicInteropPowerShell} -NoProfile -ExecutionPolicy Bypass
-                -File ${CMAKE_CURRENT_SOURCE_DIR}/TuicApplication.ps1
+                -File ${CMAKE_CURRENT_SOURCE_DIR}/TuicApp.ps1
                 -RepoRoot ${CMAKE_SOURCE_DIR}
                 -PrismExe $<TARGET_FILE:Prism>
                 -TuicClient ${PrismTuicGoClientBinary}
@@ -223,7 +226,7 @@ if(PRISM_ENABLE_INTEROP AND WIN32)
 
     add_test(NAME PrismHysteria2ApplicationIngress
         COMMAND ${PrismTuicInteropPowerShell} -NoProfile -ExecutionPolicy Bypass
-                -File ${CMAKE_CURRENT_SOURCE_DIR}/Hysteria2Application.ps1
+                -File ${CMAKE_CURRENT_SOURCE_DIR}/Hy2App.ps1
                 -RepoRoot ${CMAKE_SOURCE_DIR}
                 -PrismExe $<TARGET_FILE:Prism>
                 -Go ${PrismTuicInteropGo}
@@ -238,22 +241,23 @@ endif()
 # Hysteria2 外部互操作：Prism 原生 QUIC/HTTP3 与独立 sing-quic 客户端。
 add_executable(InteropHysteria2
     Interop/Hysteria2.cpp
-    Interop/Hysteria2TcpServer.cpp
-    Interop/Hysteria2UdpServer.cpp
-    Interop/Hysteria2Support.cpp)
-target_sources(InteropHysteria2 PRIVATE Interop/Hysteria2Support.hpp)
-target_sources(InteropHysteria2 PRIVATE ../../TestSupport/Prism/QuicFactory.hpp)
+    Interop/Hy2TcpSrv.cpp
+    Interop/Hy2UdpSrv.cpp
+    Interop/Hy2Support.cpp)
+target_sources(InteropHysteria2 PRIVATE Interop/Hy2Support.hpp)
+target_sources(InteropHysteria2 PRIVATE Interop/Hy2SrvDiag.hpp)
+target_sources(InteropHysteria2 PRIVATE ../../TestSupport/Prism/QuicFact.hpp)
 target_sources(InteropHysteria2 PRIVATE Hysteria2/TcpEcho.hpp)
 target_compile_options(InteropHysteria2 PRIVATE -g1 -Os)
-target_link_libraries(InteropHysteria2 PRIVATE PrismFoundation PrismAccount PrismIngressContract PrismRuntime PrismProtocolHysteria2
+target_link_libraries(InteropHysteria2 PRIVATE PrismFoundation PrismAccount PrismIngressContract PrismRuntime PrismProtocolHysteria2 PrismProtocolMux
     PrismProtocolHttp3 PrismProtocolQuic PrismProtocolQuicNative PrismTestSupport BoostSystemHeaderOnly)
-add_executable(InteropHysteria2Client Interop/Hysteria2Client.cpp)
+add_executable(InteropHysteria2Client Interop/Hy2Client.cpp)
 target_compile_options(InteropHysteria2Client PRIVATE -g1 -Os)
 target_link_libraries(InteropHysteria2Client PRIVATE PrismFoundation PrismProtocolHysteria2 PrismProtocolHttp3
     PrismProtocolQuic PrismProtocolQuicNative OpenSSL::SSL BoostSystemHeaderOnly)
 
 # Hysteria2 HTTP/3 初始化失败路径回归；真实外部互操作由 InteropHysteria2 执行。
-add_executable(Hysteria2InteropBlocker Hysteria2/InteropBlocker.cpp)
+add_executable(Hysteria2InteropBlocker Hysteria2/InitBlock.cpp)
 target_compile_options(Hysteria2InteropBlocker PRIVATE -g1 -Os)
 target_link_libraries(Hysteria2InteropBlocker PRIVATE PrismProtocolHttp3 PrismProtocolQuic)
 add_test(NAME Hysteria2InteropBlocker COMMAND $<TARGET_FILE:Hysteria2InteropBlocker>)

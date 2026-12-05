@@ -13,7 +13,8 @@ namespace Prism::Http3
     {
     }
 
-    auto Server::Init(std::function<std::int64_t()> OpenUniStream) -> bool
+    auto Server::Init(std::function<std::int64_t()> OpenUniStream)
+        -> bool
     {
         return Session_.Init(std::move(OpenUniStream));
     }
@@ -21,7 +22,8 @@ namespace Prism::Http3
     auto Server::Feed(
         const std::int64_t StreamId,
         const std::span<const std::byte> Data,
-        const bool Fin) -> Fault::Code
+        const bool Fin)
+        -> Fault::Code
     {
         return Session_.Feed(StreamId, Data, Fin);
     }
@@ -29,47 +31,56 @@ namespace Prism::Http3
     auto Server::Feed(
         const std::int64_t StreamId,
         std::vector<std::byte> &&Data,
-        const bool Fin) -> Fault::Code
+        const bool Fin)
+        -> Fault::Code
     {
         return Session_.Feed(StreamId, std::move(Data), Fin);
     }
 
-    auto Server::TakeEvent() -> std::optional<ServerEvent>
+    auto Server::TakeEvent()
+        -> std::optional<ServerEvent>
     {
         return Session_.TakeEvent();
     }
 
-    auto Server::PumpOutput(std::vector<OutPacket> &Output) -> bool
+    auto Server::PumpOutput(std::vector<OutPacket> &Output)
+        -> bool
     {
         return Session_.PumpOutput(Output);
     }
 
-    auto Server::AddWriteOffset(const std::int64_t StreamId, const std::size_t Written) -> void
+    auto Server::AddWriteOffset(const std::int64_t StreamId, const std::size_t Written)
+        -> void
     {
         Session_.AddWriteOffset(StreamId, Written);
     }
 
-    auto Server::SubmitResponse(ResponseHead Response) -> Fault::Code
+    auto Server::SubmitResponse(ResponseHead Response)
+        -> Fault::Code
     {
         return Session_.SubmitResponse(std::move(Response));
     }
 
-    auto Server::Close() noexcept -> void
+    auto Server::Close() noexcept
+        -> void
     {
         Session_.Close();
     }
 
-    auto Server::IsOpen() const noexcept -> bool
+    auto Server::IsOpen() const noexcept
+        -> bool
     {
         return Session_.IsOpen();
     }
 
-    auto ServerFactory::Create(ServerOptions Options) const -> SharedServer
+    auto ServerFactory::Create(ServerOptions Options) const
+        -> SharedServer
     {
         return std::make_shared<Server>(Options);
     }
 
-    auto MakeServer(const ServerOptions &Options) -> SharedServer
+    auto MakeServer(const ServerOptions &Options)
+        -> SharedServer
     {
         return std::make_shared<Server>(Options);
     }

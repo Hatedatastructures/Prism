@@ -1,20 +1,20 @@
-AddPrismTest(FactoryLeaseTest.cpp TuicFactoryLeaseTest)
+AddPrismTest(FactLease.cpp TuicFactoryLeaseTest)
 target_sources(TuicFactoryLeaseTest PRIVATE
-    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFactoryFixture.hpp)
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFix.hpp)
 target_link_libraries(TuicFactoryLeaseTest PRIVATE
     PrismFoundation PrismAccount PrismTransport PrismNet PrismRuntime
-    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolTuic PrismTestSupport)
+    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolMux PrismProtocolTuic PrismTestSupport)
 
-AddPrismTest(ConnectionLeaseTest.cpp TuicConnectionLeaseTest)
+AddPrismTest(ConnLease.cpp TuicConnectionLeaseTest)
 target_sources(TuicConnectionLeaseTest PRIVATE
-    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFactoryFixture.hpp)
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFix.hpp)
 target_link_libraries(TuicConnectionLeaseTest PRIVATE
     PrismFoundation PrismAccount PrismTransport PrismNet PrismRuntime
-    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolTuic PrismTestSupport)
+    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolMux PrismProtocolTuic PrismTestSupport)
 
-AddPrismTest(UdpAdmissionTest.cpp TuicUdpAdmissionTest)
+AddPrismTest(UdpAdTest.cpp TuicUdpAdmissionTest)
 target_sources(TuicUdpAdmissionTest PRIVATE
-    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFactoryFixture.hpp)
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Prism/TuicFix.hpp)
 target_link_libraries(TuicUdpAdmissionTest PRIVATE
     PrismApplication PrismFoundation PrismAccount PrismTransport PrismNet PrismRuntime
-    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolTuic PrismTestSupport)
+    PrismProtocolQuic PrismProtocolQuicNative PrismProtocolMux PrismProtocolTuic PrismTestSupport)

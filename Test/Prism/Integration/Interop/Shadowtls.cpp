@@ -22,11 +22,11 @@
 #include <system_error>
 
 #include <Prism/Protocols/Shadowtls/Shadowtls.hpp>
-#include <Prism/Composition/Recognition/TlsCandidateFactory.hpp>
-#include <Prism/Composition/Recognition/ShadowtlsCarrier.hpp>
+#include <Prism/Composition/Recognition/TlsFactory.hpp>
+#include <Prism/Composition/Recognition/Shadowtls.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Runtime/Recognition/Profile.hpp>
-#include <Prism/Runtime/Recognition/Recognition.hpp>
+#include <Prism/Runtime/Recognition/Pipeline.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
 #include <algorithm>
@@ -39,17 +39,19 @@ namespace
     namespace Shadowtls = Prism::Shadowtls;
     namespace Network = Prism::Network;
     using Tcp = Net::ip::tcp;
-    using SharedTransmission = Prism::SharedTransmission;
+    using SharedIoCarrier = Prism::SharedIoCarrier;
 
     constexpr std::string_view Payload{"prism-shadowtls-external-payload"};
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         std::uint32_t Port = 0;
         const auto [End, Ec] = std::from_chars(Value.data(), Value.data() + Value.size(), Port);
@@ -60,7 +62,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto ParseHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto ParseHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         const auto Colon = Value.rfind(':');
         if (Colon == std::string_view::npos || Colon == 0 || Colon + 1 >= Value.size())
@@ -75,6 +78,7 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Address{"127.0.0.1:19096"};
@@ -83,7 +87,7 @@ namespace
     };
 
     auto DialShadowtlsTarget(Network::Target Target)
-        -> Net::awaitable<std::expected<SharedTransmission, Prism::Fault::Failure>>
+        -> Net::awaitable<std::expected<SharedIoCarrier, Prism::Fault::Failure>>
     {
         const auto Address = Network::IpAddress(Target.Host);
         if (!Address)
@@ -102,7 +106,8 @@ namespace
         co_return std::make_shared<Transport::Reliable>(std::move(TargetSocket));
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -129,7 +134,14 @@ namespace
         return Result;
     }
 
-    auto ReadExact(const SharedTransmission &Transport, std::span<std::byte> Buffer)
+    /**
+     * @brief 分次读取并填满缓冲区。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Buffer 借用的输出缓冲区，须在操作期间保持有效。
+     * @return 填满返回 true；读取失败、零进度或超额读取返回 false。
+     * @note 返回失败时，缓冲区可能已写入部分数据。
+     */
+    auto ReadExact(const SharedIoCarrier &Transport, std::span<std::byte> Buffer)
         -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
@@ -145,7 +157,14 @@ namespace
         co_return true;
     }
 
-    auto WriteAll(const SharedTransmission &Transport, std::span<const std::byte> Buffer)
+    /**
+     * @brief 分次写入完整缓冲区。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Buffer 借用的输入缓冲区，须在操作期间保持有效。
+     * @return 全部写入返回 true；写入失败、零进度或超额写入返回 false。
+     * @note 返回失败时，之前的部分写入不会回滚。
+     */
+    auto WriteAll(const SharedIoCarrier &Transport, std::span<const std::byte> Buffer)
         -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
@@ -161,14 +180,21 @@ namespace
         co_return true;
     }
 
+    /** @brief 保存 ShadowTLS 互操作会话的载体、选项和目标。 */
     struct ShadowtlsSessionRequest final
     {
-        SharedTransmission Inbound;
+        SharedIoCarrier Inbound;
         Options OptionsValue;
         Net::ip::address TargetAddress;
         std::uint16_t TargetPort;
     };
 
+    /**
+     * @brief 识别 ShadowTLS 连接并校验固定载荷的回显。
+     * @param Request 按值持有的入站载体、选项和握手目标。
+     * @return 载荷校验与回显成功返回 0，场景检查失败返回 1。
+     * @note 回显路径请求关闭载体，但不等待排空。
+     */
     auto RunShadowtlsSession(ShadowtlsSessionRequest Request)
         -> Net::awaitable<int>
     {
@@ -177,12 +203,12 @@ namespace
             std::to_string(Request.TargetPort);
         CarrierOptions.Password = Request.OptionsValue.Password;
         CarrierOptions.Dial = [](const Network::Target& Target)
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+            -> Net::awaitable<std::expected<Prism::Network::DialStream,
                 Prism::Fault::Failure>>
         {
             auto Dialed = co_await DialShadowtlsTarget(Target);
             if (!Dialed) co_return std::unexpected(Dialed.error());
-            co_return Prism::Middleware::Context::DialStream{std::move(*Dialed)};
+            co_return Prism::Network::DialStream{std::move(*Dialed)};
         };
         auto Carrier = Prism::Composition::Recognition::MakeConfiguredShadowtlsServerAccept(
             std::move(CarrierOptions));
@@ -200,7 +226,7 @@ namespace
         CandidateOptions.ServerNames = {"target"};
         CandidateOptions.Alpn = {"h2", "http/1.1"};
         CandidateOptions.Carrier = Prism::Composition::Recognition::TlsCarrier::Shadowtls;
-        auto Binding = Prism::Composition::Recognition::TlsCandidateFactory::Make(
+        auto Binding = Prism::Composition::Recognition::TlsFactory::Make(
             std::move(CandidateOptions), std::move(*Carrier));
         Prism::Recognition::ProfileSpec ProfileSpec;
         ProfileSpec.ConfiguredCandidate = 1;
@@ -256,7 +282,8 @@ namespace
         co_return 0;
     }
 
-    auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = ParseHostPort(OptionsValue.Address);
         const auto Target = ParseHostPort(OptionsValue.Target);
@@ -316,7 +343,8 @@ namespace
 
 } // namespace
 
-auto main(int Argc, char **Argv) -> int
+auto main(int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

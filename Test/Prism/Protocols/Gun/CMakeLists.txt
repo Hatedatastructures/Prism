@@ -1,38 +1,42 @@
 AddPrismTest(Codec/Deep.cpp GunCodecDeep)
-target_sources(GunCodecDeep PRIVATE Codec/MessageDecoderStreamingTest.cpp)
+target_sources(GunCodecDeep PRIVATE Codec/DecodeFlow.cpp)
 target_link_libraries(GunCodecDeep PRIVATE PrismFoundation PrismTransport PrismProtocolGun)
 
-AddPrismTest(Core/GrpcContractTest.cpp GunGrpcContractTest)
+AddPrismTest(Core/Contract.cpp GunGrpcContractTest)
 target_sources(GunGrpcContractTest PRIVATE
-    Core/GrpcClientReceiveOwnershipTest.cpp
-    Core/GrpcEmptyResponseTest.cpp
-    Connection/StreamEndTest.cpp
-    Connection/StreamCloseTest.cpp
-    Connection/GrpcReadTest.cpp)
+    Core/ClientRecv.cpp
+    Core/EmptyResp.cpp
+    Connection/EndTest.cpp
+    Connection/CloseTest.cpp
+    Connection/ReadTest.cpp
+    Core/FailWire.hpp Core/GrpcRead.hpp
+    Connection/FrameScan.hpp)
 target_include_directories(GunGrpcContractTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(GunGrpcContractTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismIngressContract PrismLifecycle Threads::Threads
     PrismProtocolGun PrismProtocolHttp2)
 
-AddPrismTest(Connection/ClientPriorityTest.cpp GunClientPriorityTest)
+AddPrismTest(Connection/CliPrio.cpp GunClientPriorityTest)
 target_include_directories(GunClientPriorityTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(GunClientPriorityTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismProtocolGun PrismProtocolHttp2)
 
-AddPrismTest(Connection/TerminalPriorityTest.cpp GunTerminalPriorityTest)
+AddPrismTest(Connection/EndPrio.cpp GunTerminalPriorityTest)
 target_include_directories(GunTerminalPriorityTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(GunTerminalPriorityTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismProtocolGun PrismProtocolHttp2)
 
-AddPrismTest(Connection/TerminalReadTest.cpp GunConnTerminalReadTest)
+AddPrismTest(Connection/ReadEnd.cpp GunConnTerminalReadTest)
 target_link_libraries(GunConnTerminalReadTest PRIVATE
     PrismFoundation PrismIoContracts PrismTransport PrismProtocolGun)
 
-AddPrismTest(Codec/FrameCodecTest.cpp GunFrameCodecTest)
+AddPrismTest(Codec/FrameTest.cpp GunFrameCodecTest)
 target_link_libraries(GunFrameCodecTest PRIVATE PrismProtocolGun)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismPerfTest(Performance/SocketGrpcPerf.cpp GunSocketGrpcPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Gun/SockPerf.cpp GunSocketGrpcPerf)
+    target_sources(GunSocketGrpcPerf PRIVATE ../../../Performance/Protocol/Gun/CountIo.hpp
+        ../../../Performance/Protocol/Gun/SockResult.hpp)
     target_include_directories(GunSocketGrpcPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(GunSocketGrpcPerf PRIVATE
         PrismFoundation
@@ -46,3 +50,5 @@ if(PRISM_ENABLE_BENCHMARK)
         target_link_libraries(GunSocketGrpcPerf PRIVATE psapi)
     endif()
 endif()
+
+target_sources(GunGrpcContractTest PRIVATE Connection/CloseWire.hpp)

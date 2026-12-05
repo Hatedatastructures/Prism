@@ -1,8 +1,6 @@
 /**
  * @file State.hpp
  * @brief 多路复用会话的流状态和公开会话操作。
- * @details 本文件拥有流表、入向队列和会话可用性相关的 API；窗口、写入、
- *          帧分发和最终拆除由其他职责头提供。
  */
 
 #pragma once
@@ -13,7 +11,7 @@
 #include <algorithm>
 #include <memory>
 
-#include <Prism/Protocols/Mux/Session/Contract.hpp>
+#include <Prism/Protocols/Mux/Session/Session.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -32,10 +30,10 @@ namespace Prism::Mux
 
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::OpenStream()
-        -> Net::awaitable<std::shared_ptr<StreamHandle<Memory>>>
+        -> Net::awaitable<std::shared_ptr<StreamHdl<Memory>>>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
-        if (SessionClosed_ || !Raw_ || !Raw_->IsOpen())
+        if (SessionClosed_ || PeerGoaway_ || !Raw_ || !Raw_->IsOpen())
         {
             co_return nullptr;
         }
@@ -48,7 +46,7 @@ namespace Prism::Mux
             }
             co_return nullptr;
         }
-        auto Handle = std::make_shared<StreamHandle<Memory>>(
+        auto Handle = std::make_shared<StreamHdl<Memory>>(
             StreamOptions{Id, Opt_.MaxStreamRxBytes, TaskContextForStream(Id)},
             this->shared_from_this());
         Streams_[Id] = Handle;
@@ -63,7 +61,7 @@ namespace Prism::Mux
 
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::AcceptStream()
-        -> Net::awaitable<std::shared_ptr<StreamHandle<Memory>>>
+        -> Net::awaitable<std::shared_ptr<StreamHdl<Memory>>>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         while (Raw_ && Raw_->IsOpen())
@@ -92,7 +90,8 @@ namespace Prism::Mux
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::PushData(
         const std::uint32_t StreamId,
-        const std::span<const std::uint8_t> Data) -> Net::awaitable<ProtocolEc>
+        const std::span<const std::uint8_t> Data)
+        -> Net::awaitable<ProtocolEc>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         if (SessionClosed_ || !Raw_ || !Raw_->IsOpen())
@@ -169,7 +168,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::RemoveStream(const std::uint32_t StreamId) -> void
+    inline auto Session<C, Memory>::RemoveStream(const std::uint32_t StreamId)
+        -> void
     {
         if (const auto It = Streams_.find(StreamId); It != Streams_.end())
         {
@@ -183,26 +183,29 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    [[nodiscard]] inline auto Session<C, Memory>::IsOpen() const -> bool
+    [[nodiscard]] inline auto Session<C, Memory>::IsOpen() const
+        -> bool
     {
         return !SessionClosed_ && Raw_ && Raw_->IsOpen();
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    [[nodiscard]] inline auto Session<C, Memory>::Executor() const -> Net::any_io_executor
+    [[nodiscard]] inline auto Session<C, Memory>::Executor() const
+        -> Net::any_io_executor
     {
         return Ex_;
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    [[nodiscard]] inline auto Session<C, Memory>::StreamCount() const -> std::size_t
+    [[nodiscard]] inline auto Session<C, Memory>::StreamCount() const
+        -> std::size_t
     {
         return Streams_.size();
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
     [[nodiscard]] inline auto Session<C, Memory>::Tasks() const noexcept
-        -> std::shared_ptr<Prism::Lifecycle::TaskRegistry>
+        -> std::shared_ptr<Prism::Lifecycle::TaskReg>
     {
         return Tasks_;
     }

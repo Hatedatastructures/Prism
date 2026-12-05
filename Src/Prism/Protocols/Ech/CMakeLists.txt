@@ -1,7 +1,7 @@
 set(PrismProtocolEchHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ech/Key.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ech/Keys/ServerMaterial.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ech/ServerKeys.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ech/Keys/SrvKeys.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Ech/PrepKeys.hpp"
 )
 set(PrismProtocolEchPrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Ech/Detail/Hello.hpp"

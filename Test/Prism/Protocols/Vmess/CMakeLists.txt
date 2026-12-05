@@ -2,9 +2,9 @@
 AddPrismTest(Codec/BeastTest.cpp VmessBeastTest)
 target_link_libraries(VmessBeastTest PRIVATE PrismFoundation PrismProtocolVmess)
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismPerfTest(Performance/ClientServerPerf.cpp VmessClientServerPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Vmess/ClientSrv.cpp VmessClientServerPerf)
     target_link_libraries(VmessClientServerPerf PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolVmess)
-    AddPrismPerfTest(Performance/DatagramBufferPerf.cpp VmessDatagramBufferPerf)
+    AddPrismBenchmarkTest(../../Benchmark/Protocol/Vmess/DgramBuf.cpp VmessDatagramBufferPerf 1800 RUN_SERIAL)
     target_link_libraries(VmessDatagramBufferPerf PRIVATE
         PrismFoundation
         PrismIoContracts
@@ -12,21 +12,25 @@ if(PRISM_ENABLE_BENCHMARK)
         PrismProtocolVmess)
 endif()
 AddPrismTest(Codec/Deep.cpp VmessCodecDeep)
-target_sources(VmessCodecDeep PRIVATE Codec/NonceLifetimeTest.cpp)
+target_sources(VmessCodecDeep PRIVATE Codec/NonceTest.cpp)
 target_link_libraries(VmessCodecDeep PRIVATE PrismFoundation PrismProtocolVmess)
-AddPrismTest(Connection/ErrorMatrix.cpp VmessConnErrorMatrix)
+AddPrismTest(Connection/ErrMatrix.cpp VmessConnErrorMatrix)
 target_link_libraries(VmessConnErrorMatrix PRIVATE PrismAccount PrismFoundation PrismRuntime PrismTransport
     PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolVmess)
-target_sources(VmessConnErrorMatrix PRIVATE Connection/SessionSupport.hpp)
-AddPrismTest(Connection/TerminalReadTest.cpp VmessConnTerminalReadTest)
-target_sources(VmessConnTerminalReadTest PRIVATE Connection/TerminalWriteTest.cpp Connection/MemoryTest.cpp)
+target_sources(VmessConnErrorMatrix PRIVATE Connection/SessHelp.hpp)
+AddPrismTest(Connection/ReadTest.cpp VmessConnTerminalReadTest)
+target_sources(VmessConnTerminalReadTest PRIVATE Connection/WriteTest.cpp Connection/MemoryTest.cpp)
 target_link_libraries(VmessConnTerminalReadTest PRIVATE
     PrismAccount
     PrismFoundation
     PrismIoContracts
     PrismTransport
     PrismProtocolVmess)
-AddPrismTest(Datagram/TerminalTest.cpp VmessDatagramTerminalTest)
+AddPrismTest(Datagram/EndTest.cpp VmessDatagramTerminalTest)
+target_sources(VmessDatagramTerminalTest PRIVATE
+    Datagram/TermRun.cpp
+    Datagram/TermRun.hpp
+)
 target_link_libraries(VmessDatagramTerminalTest PRIVATE
     PrismAccount
     PrismFoundation
@@ -44,24 +48,20 @@ target_link_libraries(VmessConnSession PRIVATE
     PrismProtocolShadowsocks2022
     PrismProtocolSocks5
     PrismProtocolVmess)
-target_sources(VmessConnSession PRIVATE Connection/SessionSupport.hpp)
+target_sources(VmessConnSession PRIVATE Connection/SessHelp.hpp)
 AddPrismTest(Datagram/Session.cpp VmessDgramSession)
 target_link_libraries(VmessDgramSession PRIVATE PrismAccount PrismFoundation PrismRuntime PrismTransport
     PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolVmess)
-target_sources(VmessDgramSession PRIVATE Connection/SessionSupport.hpp)
-AddPrismTest(Connection/ChunkOwnerTest.cpp VmessChunkOwnerTest)
-target_link_libraries(VmessChunkOwnerTest PRIVATE PrismProtocolVmess)
+target_sources(VmessDgramSession PRIVATE Connection/SessHelp.hpp)
 AddPrismTest(Datagram/ErrorTest.cpp VmessDatagramErrorTest)
 target_link_libraries(VmessDatagramErrorTest PRIVATE PrismAccount PrismFoundation PrismNet PrismRuntime PrismTransport
     PrismProtocolHttp PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolVmess)
-target_sources(VmessDatagramErrorTest PRIVATE Connection/SessionSupport.hpp)
+target_sources(VmessDatagramErrorTest PRIVATE Connection/SessHelp.hpp Datagram/NativeFail.hpp)
 target_compile_options(VmessDatagramErrorTest PRIVATE -O0 -fno-inline)
-AddPrismTest(Codec/CodecFuzzTest.cpp VmessCodecFuzzTest)
+AddPrismTest(Codec/FuzzTest.cpp VmessCodecFuzzTest)
 target_link_libraries(VmessCodecFuzzTest PRIVATE PrismFoundation PrismProtocolVmess)
-AddPrismTest(Codec/GoldenVectorTest.cpp VmessGoldenVectorTest)
+AddPrismTest(Codec/GoldTest.cpp VmessGoldenVectorTest)
 target_link_libraries(VmessGoldenVectorTest PRIVATE PrismFoundation PrismProtocolVmess)
-if(PRISM_ENABLE_STRESS)
-    AddPrismStressTest(Stress/StressTest.cpp VmessStressTest)
-    target_link_libraries(VmessStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolVmess)
-endif()
 target_compile_options(VmessCodecDeep PRIVATE -O0 -fno-inline)
+
+target_sources(VmessConnTerminalReadTest PRIVATE Connection/TermRead.hpp)

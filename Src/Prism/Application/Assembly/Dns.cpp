@@ -4,14 +4,18 @@
 namespace Prism::Application::Assembly
 {
 
-    auto MakeDnsConfig(
-        const Prism::Application::Configuration::DnsConfiguration &Configured)
+    auto MakeDnsConfig(const Prism::Application::Configuration::DnsConfiguration& Configured)
         -> Prism::Network::Dns::Config
     {
         Prism::Network::Dns::Config Result;
         Result.TimeoutMs = Configured.Timeout;
         Result.DisableIpv6 = true;
-        for (const auto &Server : Configured.Servers)
+        Result.NegativeOnTimeout = false;
+        Result.NegativeTtl = std::chrono::seconds{0};
+        Result.TtlMin = 60;
+        Result.TtlMax = 3600;
+        Result.MaxWaitersPerFlight = 256;
+        for (const auto& Server : Configured.Servers)
         {
             Result.Servers.push_back(Prism::Network::Dns::ParseServer(Server));
         }

@@ -1,8 +1,7 @@
 /**
  * @file Writer.hpp
  * @brief 多路复用会话的唯一 writer 和写入预算职责。
- * @details producer 只入队并等待完成通知；writer 在会话执行器上串行处理
- *          partial write，确保帧边界和 producer 顺序。
+ * @details 写入在会话执行器上串行推进。
  */
 
 #pragma once
@@ -16,7 +15,7 @@
 #include <utility>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Mux/Session/Contract.hpp>
+#include <Prism/Protocols/Mux/Session/Session.hpp>
 #include <Prism/Protocols/Mux/Session/WriteLoop.hpp>
 #include <array>
 #include <cstddef>
@@ -71,10 +70,12 @@ namespace Prism::Mux
         }
         co_return Detail::FrameWriteResult{};
     }
+
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::EnqueueWrite(
         std::vector<std::uint8_t> Frame,
-        ProtocolEc &ErrorCode) -> std::shared_ptr<WriteRequest>
+        ProtocolEc &ErrorCode)
+        -> std::shared_ptr<WriteRequest>
     {
         if (SessionClosed_ || !Raw_ || !Raw_->IsOpen())
         {
@@ -133,7 +134,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::StartWriter() -> void
+    inline auto Session<C, Memory>::StartWriter()
+        -> void
     {
         if (WriterRunning_ || SessionClosed_ || !PlaneReady_)
         {
@@ -146,16 +148,21 @@ namespace Prism::Mux
         Request.StartOnSubmit = true;
         const auto WeakSelf = std::weak_ptr<Session>(Self);
         Request.Cancel = [WeakSelf]
-        { if (const auto Owner = WeakSelf.lock()) Owner->CancelRaw(); };
+        {
+            if (const auto Owner = WeakSelf.lock()) Owner->CancelRaw();
+        };
         if (!Tasks_->SpawnTracked(std::move(Request), RunWriter(Self)))
-        { WriterRunning_ = false; FailPendingWrites(make_error_code(Error::Canceled)); }
-
+        {
+            WriterRunning_ = false;
+            FailPendingWrites(make_error_code(Error::Canceled));
+        }
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::CompleteWriteRequest(
         const std::shared_ptr<WriteRequest> &Request,
-        const ProtocolEc &ErrorCode) -> void
+        const ProtocolEc &ErrorCode)
+        -> void
     {
         if (!Request || Request->CompletionSent)
         {
@@ -167,7 +174,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::FailPendingWrites(const ProtocolEc &ErrorCode) -> void
+    inline auto Session<C, Memory>::FailPendingWrites(const ProtocolEc &ErrorCode)
+        -> void
     {
         while (!PendingWrites_.empty())
         {
@@ -182,7 +190,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::WriteLoop() -> Net::awaitable<void>
+    inline auto Session<C, Memory>::WriteLoop()
+        -> Net::awaitable<void>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         std::shared_ptr<WriteRequest> Request;

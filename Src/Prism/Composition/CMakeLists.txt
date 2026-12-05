@@ -1,78 +1,72 @@
 set(PrismCompositionPublicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/Builtin.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/Capability.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/CapSet.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/Descriptor.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/ProtocolBuiltins.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/ProtoBuilt.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/Registry.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/Snapshot.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Protocol/ProtocolCatalog.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/BoundCatalog.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/MuxProvider.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/Credential/Preparation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/ProviderBindingVariants.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/ProviderCatalog.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/ProviderCatalogInputs.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/TlsCarrierCatalogOwner.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/TlsCarrierProvider.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/AnytlsCarrier.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandidateFactory.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandidateModel.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandidateRegistry.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/LayeredCandidateFactory.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/ProfileBuilder.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/ProtocolMatrix.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/RestlsCarrier.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/ShadowtlsCarrier.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsCandidateFactory.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsCandidateModel.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsCarrierHelpers.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TrusttunnelCandidate.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Builtin/BuiltSnap.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Protocol/ProtoCat.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/BoundCat.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/MuxProv.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/Credential/Prepare.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/BindTypes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/ProvCat.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/CatInputs.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/TlsOwner.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Provider/TlsProvCat.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandFact.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandModel.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/CandReg.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/LayerMaker.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/ProfBuild.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/Restls.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/Shadowtls.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsFactory.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsModel.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TlsHelpers.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Composition/Recognition/TunnCand.hpp"
 )
 
 set(PrismCompositionPrivateHeaders
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Detail/BoundCatalogOwnerClosure.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Detail/BoundClose.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Provider/Candidate/Detail/Projection.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CarrierCatalog.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Detail/TlsCarrierMaterialBinding.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Provider/Instance/Detail/Preparation.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CarrierFailure.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/TrusttunnelFailure.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CandidateFactory.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/InnerProtocolDispatch.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/TlsCatTpl.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Detail/TlsBinding.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Provider/Instance/Detail/Prepare.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CarrFail.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/TunnFail.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CandPrep.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/Helpers.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CarrierRunners.hpp")
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Composition/Recognition/Detail/CarrRun.hpp")
 
 PrismAddStaticTarget(PrismComposition
     SOURCES
-        Provider/BoundCatalog.cpp
-        Provider/MuxProvider.cpp
-        Provider/ProviderCatalog.cpp
-        Provider/Credential/Preparation.cpp
-        Provider/Instance/Preparation.cpp
-        Provider/TlsCarrierCatalogOwner.cpp
-        Provider/TlsCarrierProvider.cpp
+        Provider/BoundCat.cpp
+        Provider/MuxProv.cpp
+        Provider/ProvCat.cpp
+        Provider/Credential/Prepare.cpp
+        Provider/Instance/Prepare.cpp
+        Provider/TlsOwner.cpp
+        Provider/TlsProvCat.cpp
         Builtin/Registry.cpp
-        Builtin/Snapshot.cpp
-        Builtin/ProtocolBuiltins.cpp
-        Protocol/ProtocolCatalog.cpp
-        Recognition/TlsCandidateFactory.cpp
-        Recognition/ProtocolMatrix.cpp
-        Recognition/CandidateFactory.cpp
-        Recognition/CandidateFactoryHelpers.cpp
-        Recognition/CandidateRegistry.cpp
-        Recognition/TlsCarrierHelpers.cpp
-        Recognition/WebsocketCarrier.cpp
-        Recognition/XhttpCarrier.cpp
+        Builtin/BuiltSnap.cpp
+        Builtin/ProtoBuilt.cpp
+        Protocol/ProtoCat.cpp
+        Recognition/TlsFactory.cpp
+        Recognition/CandFact.cpp
+        Recognition/FactHelper.cpp
+        Recognition/CandReg.cpp
+        Recognition/TlsHelpers.cpp
+        Recognition/Websocket.cpp
+        Recognition/Xhttp.cpp
         Recognition/GunCarrier.cpp
-        Recognition/RealityCarrier.cpp
-        Recognition/NativeTlsCarrier.cpp
-        Recognition/AnytlsCarrier.cpp
-        Recognition/RestlsCarrier.cpp
-        Recognition/ShadowtlsCarrier.cpp
-        Recognition/TrusttunnelCandidate.cpp
-        Recognition/LayeredCandidateFactory.cpp
-        Recognition/ProfileBuilder.cpp
-        Recognition/TlsCandidateModel.cpp
-        Recognition/TlsRecognitionHelpers.cpp
+        Recognition/Reality.cpp
+        Recognition/NativeTls.cpp
+        Recognition/Restls.cpp
+        Recognition/Shadowtls.cpp
+        Recognition/TunnCand.cpp
+        Recognition/LayerMaker.cpp
+        Recognition/ProfBuild.cpp
+        Recognition/TlsModel.cpp
+        Recognition/TlsRecogn.cpp
     HEADERS ${PrismCompositionPublicHeaders}
     PRIVATE_HEADERS ${PrismCompositionPrivateHeaders})

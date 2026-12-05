@@ -2,6 +2,7 @@
 // Prism TrustTunnel authentication）：
 //   - basicAuth：Basic base64(user:pass)
 //   - parseBasicAuth：解析校验 "Basic <base64>"
+//
 // 用固定测试向量输出参考字节，供 C++ TrustTunnel 测试比对。
 package main
 
@@ -33,6 +34,7 @@ func parseBasicAuth(authorization string) (string, string, bool) {
 	return parts[0], parts[1], true
 }
 
+// main 构造并解析固定 Basic 认证向量。
 func main() {
 	username := "user1"
 	password := "password1"

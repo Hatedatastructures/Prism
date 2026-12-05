@@ -14,14 +14,16 @@
 
 namespace Prism::Protocols::Detail
 {
-    [[nodiscard]] auto IsRetryableProviderDrainFailure(const Prism::Fault::Failure Failure) noexcept -> bool
+    [[nodiscard]] auto IsRetryableProviderDrainFailure(const Prism::Fault::Failure Failure) noexcept
+        -> bool
     {
         return Failure.Failed() &&
             (Failure.Code == Prism::Fault::Code::Canceled || Failure.Code == Prism::Fault::Code::WouldBlock);
     }
 
     [[nodiscard]] auto ClassifyProviderDrainAttempt(const Prism::Fault::Failure AttemptFailure,
-        const bool PhysicallyRetired, const bool DispatchUnavailable) noexcept -> ProviderDrainOutcome
+        const bool PhysicallyRetired, const bool DispatchUnavailable) noexcept
+        -> ProviderDrainOutcome
     {
         if (AttemptFailure.Succeeded())
         {
@@ -58,7 +60,8 @@ namespace Prism::Protocols::Detail
     }
 
     auto PreserveProviderDrainFailure(Prism::Fault::Failure& Primary,
-        const Prism::Fault::Failure& Secondary) noexcept -> void
+        const Prism::Fault::Failure& Secondary) noexcept
+        -> void
     {
         if (Secondary.Succeeded())
             return;
@@ -94,7 +97,8 @@ namespace Prism::Protocols::Detail
     {
     }
 
-    auto ProviderSessionDrainAttempt::Publish(Result Value) noexcept -> void
+    auto ProviderSessionDrainAttempt::Publish(Result Value) noexcept
+        -> void
     {
         bool Idle = false;
         if (!Publishing_.compare_exchange_strong(Idle, true, std::memory_order_acq_rel,
@@ -112,7 +116,8 @@ namespace Prism::Protocols::Detail
         }
     }
 
-    [[nodiscard]] auto ProviderSessionDrainAttempt::PublishedResult() const -> Result
+    [[nodiscard]] auto ProviderSessionDrainAttempt::PublishedResult() const
+        -> Result
     {
         if (!IsPublished())
         {
@@ -121,7 +126,8 @@ namespace Prism::Protocols::Detail
         return Result_;
     }
 
-    auto ProviderSessionDrainAttempt::RegisterWaiter(const std::shared_ptr<Waiter>& Value) -> bool
+    auto ProviderSessionDrainAttempt::RegisterWaiter(const std::shared_ptr<Waiter>& Value)
+        -> bool
     {
         auto Current = Waiters_.load(std::memory_order_acquire);
         auto Node = std::make_shared<WaiterNode>();
@@ -139,7 +145,8 @@ namespace Prism::Protocols::Detail
     }
 
     [[nodiscard]] auto ProviderSessionDrainAttempt::WaitPinned(
-        std::shared_ptr<ProviderSessionDrainAttempt> Self) -> Net::awaitable<Result>
+        std::shared_ptr<ProviderSessionDrainAttempt> Self)
+        -> Net::awaitable<Result>
     {
         try
         {
@@ -200,7 +207,8 @@ namespace Prism::Protocols::Detail
         co_return Self->PublishedResult();
     }
 
-    auto ProviderSessionDrainAttempt::Notify(const std::shared_ptr<Waiter>& Value) noexcept -> void
+    auto ProviderSessionDrainAttempt::Notify(const std::shared_ptr<Waiter>& Value) noexcept
+        -> void
     {
         try
         {
@@ -236,12 +244,14 @@ namespace Prism::Protocols::Detail
     }
 
     auto ProviderSessionDrainCoordinator::DrainTurn::SetResult(
-        ProviderSessionDrainAttempt::Result Value) noexcept -> void
+        ProviderSessionDrainAttempt::Result Value) noexcept
+        -> void
     {
         Result_ = std::move(Value);
     }
 
-    auto ProviderSessionDrainCoordinator::DrainTurn::Publish() noexcept -> void
+    auto ProviderSessionDrainCoordinator::DrainTurn::Publish() noexcept
+        -> void
     {
         if (Owner_)
         {
@@ -250,18 +260,21 @@ namespace Prism::Protocols::Detail
         }
     }
 
-    auto ProviderSessionDrainCoordinator::SignalOwnerClose() noexcept -> bool
+    auto ProviderSessionDrainCoordinator::SignalOwnerClose() noexcept
+        -> bool
     {
         return Signal(OwnerCloseBit, AcceptAttemptCompleteBit);
     }
 
-    auto ProviderSessionDrainCoordinator::SignalAcceptAttemptComplete() noexcept -> bool
+    auto ProviderSessionDrainCoordinator::SignalAcceptAttemptComplete() noexcept
+        -> bool
     {
         return Signal(AcceptAttemptCompleteBit,
             static_cast<std::uint8_t>(OwnerCloseBit | MuxRootRetirementBit));
     }
 
-    auto ProviderSessionDrainCoordinator::SignalMuxRootRetirement() noexcept -> bool
+    auto ProviderSessionDrainCoordinator::SignalMuxRootRetirement() noexcept
+        -> bool
     {
         return Signal(MuxRootRetirementBit, AcceptAttemptCompleteBit);
     }
@@ -305,7 +318,8 @@ namespace Prism::Protocols::Detail
     }
 
     auto ProviderSessionDrainCoordinator::Signal(const std::uint8_t Bit,
-        const std::uint8_t TriggerMask) noexcept -> bool
+        const std::uint8_t TriggerMask) noexcept
+        -> bool
     {
         const auto Previous = RetirementSignals_.fetch_or(Bit, std::memory_order_acq_rel);
         return (Previous & TriggerMask) != 0U;

@@ -5,7 +5,7 @@ target_link_libraries(SS2022E2ETest PRIVATE
     PrismProtocolAnytls PrismProtocolShadowsocks2022 PrismProtocolTrojan PrismProtocolVless
     PrismProtocolVmess PrismTestSupport)
 
-AddPrismTest(DirectRelayTest.cpp SS2022DirectRelayTest)
+AddPrismTest(Direct.cpp SS2022DirectRelayTest)
 target_link_libraries(SS2022DirectRelayTest PRIVATE
     PrismFoundation
     PrismTransport
@@ -15,9 +15,9 @@ target_link_libraries(SS2022DirectRelayTest PRIVATE
     PrismProtocolShadowsocks2022
     PrismTestSupport)
 
-AddPrismTest(Ss2022GatewayTest.cpp)
+AddPrismTest(GateTest.cpp Ss2022GatewayTest)
 target_sources(Ss2022GatewayTest PRIVATE
-    Ss2022GatewayFixture.hpp Ss2022BatchReservationTest.cpp Ss2022CryptoReuseTest.cpp)
+    GateFix.hpp GateNet.cpp BatchTest.cpp ReuseTest.cpp)
 target_include_directories(Ss2022GatewayTest PRIVATE "${CMAKE_SOURCE_DIR}/Src")
 target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismFoundation
@@ -31,8 +31,10 @@ target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismRuntime
     PrismProtocolShadowsocks2022)
 
-AddPrismTest(DatagramAssociationIsolationTest.cpp)
+AddPrismTest(AssocIso.cpp DatagramAssociationIsolationTest)
 target_link_libraries(DatagramAssociationIsolationTest PRIVATE
     PrismFoundation
     PrismNet
     PrismDatagramContract)
+
+target_sources(Ss2022GatewayTest PRIVATE TrafficSig.hpp)

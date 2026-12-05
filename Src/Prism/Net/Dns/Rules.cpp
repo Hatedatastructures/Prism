@@ -10,12 +10,13 @@
 namespace Prism::Network::Dns::Detail
 {
     RuleConfigurationError::RuleConfigurationError()
-        : Exception::Deviant(Fault::make_error_code(Fault::Code::ConfigErr),
-              "DNS 规则包含非法域名、通配符或 IP")
+        : Exception::Deviant(Fault::MakeErrorCode(Fault::Code::ConfigErr),
+                             "DNS 规则包含非法域名、通配符或 IP")
     {
     }
 
-    auto RuleConfigurationError::TypeName() const noexcept -> std::string_view
+    auto RuleConfigurationError::TypeName() const noexcept
+        -> std::string_view
     {
         return "DNS";
     }
@@ -23,12 +24,14 @@ namespace Prism::Network::Dns::Detail
 
 namespace Prism::Network::Dns
 {
-    auto DomainTrie::Insert(const DomainName &Domain) -> Node &
+    auto DomainTrie::Insert(const DomainName& Domain)
+        -> Node&
     {
         return Locate(Domain.View());
     }
 
-    auto DomainTrie::InsertWildcard(const std::optional<DomainName> &Parent) -> Node &
+    auto DomainTrie::InsertWildcard(const std::optional<DomainName>& Parent)
+        -> Node&
     {
         if (!Parent)
         {
@@ -37,10 +40,11 @@ namespace Prism::Network::Dns
         return Locate(Parent->View());
     }
 
-    auto DomainTrie::Search(const DomainName &Domain) const noexcept -> Hit
+    auto DomainTrie::Search(const DomainName& Domain) const noexcept
+        -> Hit
     {
         const auto Text = Domain.View();
-        const Node *Current = &Root_;
+        const Node* Current = &Root_;
         Hit Result;
         if (Root_.Wildcard)
         {
@@ -78,9 +82,10 @@ namespace Prism::Network::Dns
         return Result;
     }
 
-    auto DomainTrie::Locate(const std::string_view Text) -> Node &
+    auto DomainTrie::Locate(const std::string_view Text)
+        -> Node&
     {
-        auto *Current = &Root_;
+        auto* Current = &Root_;
         auto End = Text.size();
         while (End != 0)
         {
@@ -100,7 +105,8 @@ namespace Prism::Network::Dns
         return *Current;
     }
 
-    auto DomainTrie::EnsureChild(Node &Parent, const std::string_view Label) -> Node &
+    auto DomainTrie::EnsureChild(Node& Parent, const std::string_view Label)
+        -> Node&
     {
         const auto Found = Parent.Children.find(Label);
         if (Found != Parent.Children.end())
@@ -112,12 +118,12 @@ namespace Prism::Network::Dns
     }
 
     RulesEngine::RulesEngine(RulesOptions Options)
-        : Blacklist_(std::move(Options.BlacklistAddrs)),
-          NetsV4_(std::move(Options.BlacklistV4)), NetsV6_(std::move(Options.BlacklistV6))
+        : Blacklist_(std::move(Options.BlacklistAddrs)), NetsV4_(std::move(Options.BlacklistV4)),
+          NetsV6_(std::move(Options.BlacklistV6))
     {
-        for (auto &Rule : Options.AddressRules)
+        for (auto& Rule : Options.AddressRules)
         {
-            auto &Result = LocateSlot(Rule.Domain);
+            auto& Result = LocateSlot(Rule.Domain);
             if (Rule.Negative)
             {
                 Result.Action = RuleAction::Negative;
@@ -130,11 +136,10 @@ namespace Prism::Network::Dns
             {
                 Result.Action = RuleAction::Rewrite;
             }
-            Result.Addresses.insert(Result.Addresses.end(),
-                std::make_move_iterator(Rule.Addresses.begin()),
-                std::make_move_iterator(Rule.Addresses.end()));
+            Result.Addresses.insert(Result.Addresses.end(), std::make_move_iterator(Rule.Addresses.begin()),
+                                    std::make_move_iterator(Rule.Addresses.end()));
         }
-        for (const auto &Rule : Options.CnameRules)
+        for (const auto& Rule : Options.CnameRules)
         {
             auto Target = DomainName::Parse(Rule.Target);
             if (!Target)
@@ -143,7 +148,7 @@ namespace Prism::Network::Dns
             }
             LocateSlot(Rule.Domain).CnameTarget = std::move(*Target);
         }
-        for (const auto &Item : Options.Blacklist)
+        for (const auto& Item : Options.Blacklist)
         {
             boost::system::error_code ErrorCode;
             const auto Address = boost::asio::ip::make_address(Item, ErrorCode);
@@ -155,7 +160,8 @@ namespace Prism::Network::Dns
         }
     }
 
-    auto RulesEngine::Match(const DomainName &Domain) const noexcept -> const RuleResult *
+    auto RulesEngine::Match(const DomainName& Domain) const noexcept
+        -> const RuleResult*
     {
         const auto Found = Trie_.Search(Domain);
         if (Found.Exact)
@@ -165,19 +171,20 @@ namespace Prism::Network::Dns
         return Found.Wild;
     }
 
-    auto RulesEngine::IsBlacklisted(const boost::asio::ip::address &Address) const noexcept -> bool
+    auto RulesEngine::IsBlacklisted(const boost::asio::ip::address& Address) const noexcept
+        -> bool
     {
         if (Address.is_v4())
         {
             const auto Raw = Address.to_v4().to_uint();
-            for (const auto &Item : Blacklist_)
+            for (const auto& Item : Blacklist_)
             {
                 if (Item.is_v4() && Item.to_v4().to_uint() == Raw)
                 {
                     return true;
                 }
             }
-            for (const auto &Network : NetsV4_)
+            for (const auto& Network : NetsV4_)
             {
                 if ((Raw & Network.netmask().to_uint()) == Network.network().to_uint())
                 {
@@ -187,14 +194,14 @@ namespace Prism::Network::Dns
             return false;
         }
         const auto Bytes = Address.to_v6().to_bytes();
-        for (const auto &Item : Blacklist_)
+        for (const auto& Item : Blacklist_)
         {
             if (Item.is_v6() && Item.to_v6().to_bytes() == Bytes)
             {
                 return true;
             }
         }
-        for (const auto &Network : NetsV6_)
+        for (const auto& Network : NetsV6_)
         {
             if (MatchesV6(Network, Bytes))
             {
@@ -204,12 +211,14 @@ namespace Prism::Network::Dns
         return false;
     }
 
-    auto RulesEngine::BlacklistSize() const noexcept -> std::size_t
+    auto RulesEngine::BlacklistSize() const noexcept
+        -> std::size_t
     {
         return Blacklist_.size() + NetsV4_.size() + NetsV6_.size();
     }
 
-    auto RulesEngine::LocateSlot(const std::string_view Pattern) -> RuleResult &
+    auto RulesEngine::LocateSlot(const std::string_view Pattern)
+        -> RuleResult&
     {
         bool Wildcard = false;
         if (Pattern == "*")
@@ -229,13 +238,13 @@ namespace Prism::Network::Dns
         }
         if (Wildcard)
         {
-            return EnsureRule(Trie_.InsertWildcard(
-                std::optional<DomainName>(*Domain)).Wildcard);
+            return EnsureRule(Trie_.InsertWildcard(std::optional<DomainName>(*Domain)).Wildcard);
         }
         return EnsureRule(Trie_.Insert(*Domain).Exact);
     }
 
-    auto RulesEngine::EnsureRule(std::optional<RuleResult> &Rule) -> RuleResult &
+    auto RulesEngine::EnsureRule(std::optional<RuleResult>& Rule)
+        -> RuleResult&
     {
         if (!Rule)
         {
@@ -244,8 +253,9 @@ namespace Prism::Network::Dns
         return *Rule;
     }
 
-    auto RulesEngine::MatchesV6(const boost::asio::ip::network_v6 &Network,
-        const std::array<unsigned char, 16> &Bytes) noexcept -> bool
+    auto RulesEngine::MatchesV6(const boost::asio::ip::network_v6& Network,
+                                const std::array<unsigned char, 16>& Bytes) noexcept
+        -> bool
     {
         const auto NetworkBytes = Network.network().to_bytes();
         const auto Prefix = Network.prefix_length();

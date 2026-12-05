@@ -64,9 +64,9 @@ Listener（开门接收连接）
 
 ## Mihomo / Clash 互操作
 
-仓库保留了当前互操作用的 [`PrismConfigurationMatrix.json`](../../PrismConfigurationMatrix.json) 和 [`PrismClient.yaml`](../../PrismClient.yaml)。它们是测试 fixture，不是生产默认配置；其中的节点和注释区分了常规用例、手工验证用例以及尚未验证的组合，不应把整份矩阵当成所有客户端都兼容的承诺。
+仓库保留了当前互操作用的 [`Matrix.json`](../../Matrix.json) 和 [`Client.yaml`](../../Client.yaml)。它们是测试 fixture，不是生产默认配置；其中的节点和注释区分了常规用例、手工验证用例以及尚未验证的组合，不应把整份矩阵当成所有客户端都兼容的承诺。
 
-手动 runner 位于 [`RunCurrentMixedCase.ps1`](../../Test/Prism/Integration/Matrix/RunCurrentMixedCase.ps1)。运行条件、命令和结果目录见[构建与测试](../Testing.md)。目前该 runner 要求 Windows PowerShell 7.4+、已构建的 Prism 和矩阵 file server，并固定将隔离结果写到 `H:\` 根目录；没有 H 盘时不能直接使用它。
+手动 runner 位于 [`RunMixed.ps1`](../../Test/Prism/Integration/Matrix/RunMixed.ps1)。运行条件、命令和结果目录见[构建与测试](../Testing.md)。目前该 runner 要求 Windows PowerShell 7.4+、已构建的 Prism 和矩阵 file server，并固定将隔离结果写到 `H:\` 根目录；没有 H 盘时不能直接使用它。
 
 如果目标组合不在现有 fixture 中，应先按配置结构建立独立的协议和客户端用例，再将对应的成功结果作为该组合的互操作证据。配置解析成功或源码中存在协议实现都不能替代真实请求验证。
 

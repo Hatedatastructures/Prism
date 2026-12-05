@@ -1,27 +1,23 @@
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 
-#include <TestSupport/Prism/ProviderBindings.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
 /**
  * @file UdpE2ETest.cpp
- * @brief SOCKS5 UDP ASSOCIATE 纵向链路测试（阶段 3 遗留：真实 UDP 数据面）
- * @details 与 TCP 链路共用 runtime Session 编排，验证 Dgram 分支：
- *          Client TCP 握手 UDP_ASSOCIATE → BND 端口 →
- *          Client UDP 帧 → UdpAssoc 解帧 → 上游 echo → 封帧回包。
- *          覆盖：多包往返、非法帧丢弃、空闲超时、TCP 控制断开终止。
+ * @brief SOCKS5 UDP ASSOCIATE 纵向链路测试。
+ * @details 覆盖往返、异常帧和控制连接关闭。
  */
 
 #include <Prism/Contract/Services/Datagram.hpp>
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
 #include <Prism/Protocols/Socks5/Socks5.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -41,26 +37,26 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <system_error>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 #include <vector>
 
-#include "UdpE2ETestSupport.hpp"
+#include "UdpHelp.hpp"
 
 namespace
 {
 
     namespace Net = boost::asio;
     namespace Fault = Prism::Fault;
-    namespace Middleware = Prism::Middleware;
     namespace Network = Prism::Network;
     namespace Runtime = Prism::Runtime;
     namespace Socks5 = Prism::Socks5;
     using Tcp = Net::ip::tcp;
     using Udp = Net::ip::udp;
     using Prism::Error;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
 
-    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RuntimeTestHelpers.hpp>）
+    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RunHelp.hpp>）
     using Prism::Testing::RunCoro;
     using TrafficRecorder = Prism::Testing::TrafficRecorder;
     using Prism::Testing::UdpEchoServer;
@@ -69,10 +65,54 @@ namespace
     using Socks5UdpTestSupport::RunSocks5UdpFamilyFlow;
     using Socks5UdpTestSupport::RunSocks5UdpPeerFlow;
     using Socks5UdpTestSupport::RunUdpRoundtrip;
-    using Socks5UdpTestSupport::SendSocks5UdpAssociateRequest;
     using Socks5UdpTestSupport::Socks5UdpFamilyFlow;
     using Socks5UdpTestSupport::Socks5UdpPeerFlow;
     using Socks5UdpTestSupport::Socks5UdpSessionFactory;
+
+    /**
+     * @brief 写入完整 SOCKS5 帧。
+     * @param Connection 借用的连接句柄，须保持有效直至协程结束。
+     * @param Wire 借用的帧数据，须保持有效直至协程结束。
+     * @return 无原生错误且写入长度完整时返回 true，否则返回 false。
+     */
+    auto WriteSocks5Wire(const SharedIoCarrier& Connection, const std::vector<std::uint8_t>& Wire)
+        -> Net::awaitable<bool>
+    {
+        const auto Bytes = std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(Wire.data()), Wire.size());
+        const auto Written = co_await Connection->WriteExact(Bytes);
+        const auto ErrorCode = Prism::Fault::ToNative(Written.Failure);
+        co_return !ErrorCode && Written.Bytes == Wire.size();
+    }
+
+    /**
+     * @brief 完成无认证协商并写出 UDP_ASSOCIATE 请求。
+     * @param Connection 借用的连接句柄，须保持有效直至协程结束。
+     * @return 请求写出成功返回 true；协商或写入检查失败返回 false。
+     * @note 本函数不读取请求回复，也不关闭控制连接。
+     */
+    auto SendSocks5UdpAssociateRequest(const SharedIoCarrier& Connection)
+        -> Net::awaitable<bool>
+    {
+        Socks5::Greeting GreetingValue;
+        GreetingValue.Methods = {static_cast<std::uint8_t>(Socks5::AuthMethod::NoAuth)};
+        std::vector<std::uint8_t> GreetingWire;
+        Socks5::BuildGreeting(GreetingValue, GreetingWire);
+        if (!co_await WriteSocks5Wire(Connection, GreetingWire))
+            co_return false;
+        std::array<std::byte, 2> Selection{};
+        const auto Selected = co_await Connection->ReadExact(std::span(Selection));
+        const auto ErrorCode = Prism::Fault::ToNative(Selected.Failure);
+        if (ErrorCode || Selected.Bytes != Selection.size() ||
+            Selection[0] != std::byte{Socks5::Version} ||
+            Selection[1] != std::byte{static_cast<std::uint8_t>(Socks5::AuthMethod::NoAuth)})
+            co_return false;
+        Socks5::Request RequestValue;
+        RequestValue.Cmd = Socks5::Command::UdpAssociate;
+        RequestValue.Target = Socks5::Address{
+            Socks5::AddressType::Domain, "example.com", 53};
+        co_return co_await WriteSocks5Wire(Connection, Socks5::BuildRequest(RequestValue));
+    }
 
     TEST(TcpListener, Socks5UdpAssociateRejectsNonControlPeer)
     {
@@ -91,7 +131,7 @@ namespace
                     *UpstreamFailure = Failure;
             });
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{EchoPort, std::chrono::seconds(5), Recorder, {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{1})});
         bool RogueAccepted = false;
@@ -104,18 +144,24 @@ namespace
         EXPECT_EQ(Recorder->Calls, 1);
     }
 
+    /** @brief reply 失败场景借用的 listener 与请求结果。 */
     struct Socks5UdpReplyFailureFlow final
     {
         Net::io_context& Io;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         bool& RequestSent;
     };
 
-    /** @brief 控制 TCP 在 deferred BND reply 前关闭时，association 仍须完成一次收口。 */
-    auto RunSocks5UdpReplyFailureFlow(Socks5UdpReplyFailureFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 在发送 UDP ASSOCIATE 请求后关闭控制连接。
+     * @param Flow 借用场景资源和请求结果，须存活至等待结束。
+     * @return 等待场景执行和 listener 关闭结束；拨号失败时提前关闭 listener。
+     */
+    auto RunSocks5UdpReplyFailureFlow(Socks5UdpReplyFailureFlow Flow)
+        -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
-        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect(
             {*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
         if (!Dialed || !*Dialed)
@@ -137,7 +183,7 @@ namespace
     {
         Net::io_context IoContext;
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{0, std::chrono::seconds(5), Recorder, {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{2})});
         bool RequestSent = false;
@@ -146,19 +192,25 @@ namespace
         EXPECT_TRUE(RequestSent);
         EXPECT_EQ(Recorder->Calls, 1);
     }
+    /** @brief 非法帧场景借用的 listener 与回显结果。 */
     struct Socks5UdpBadFrameFlow final
     {
         Net::io_context& Io;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         std::string& EchoAfterBad;
     };
 
-    /** @brief 验证 SOCKS5 非法 FRAG 帧丢弃后关联仍可用。 */
-    auto RunSocks5UdpBadFrameFlow(Socks5UdpBadFrameFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 发送非法 FRAG 帧，再尝试一次合法数据报往返。
+     * @param Flow 借用场景资源和回显结果，须存活至等待结束。
+     * @return 等待往返尝试及 listener 关闭结束；连接失败时提前关闭 listener。
+     */
+    auto RunSocks5UdpBadFrameFlow(Socks5UdpBadFrameFlow Flow)
+        -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Dialed || !*Dialed)
         {
@@ -193,19 +245,26 @@ namespace
         co_await Flow.Listener.Shutdown();
     }
 
+    /** @brief 空闲超时场景借用的 listener 与接收观察结果。 */
     struct Socks5UdpIdleFlow final
     {
         Net::io_context& Io;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         bool& Closed;
     };
 
-    /** @brief 驱动 SOCKS5 UDP 关联空闲超时后的真实关闭。 */
-    auto RunSocks5UdpIdleFlow(Socks5UdpIdleFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 在空闲等待后发送数据报并观察接收结果。
+     * @param Flow 借用场景资源和结果，须存活至等待结束。
+     * @return 等待接收观察及 listener 关闭结束；连接失败时提前关闭 listener。
+     * @note Closed 表示接收超时或出错，不直接证明资源已退休。
+     */
+    auto RunSocks5UdpIdleFlow(Socks5UdpIdleFlow Flow)
+        -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Dialed || !*Dialed)
         {
@@ -249,19 +308,26 @@ namespace
         co_await Flow.Listener.Shutdown();
     }
 
+    /** @brief 控制连接关闭场景借用的 listener 与接收观察结果。 */
     struct Socks5UdpTcpCloseFlow final
     {
         Net::io_context& Io;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         bool& Terminated;
     };
 
-    /** @brief 驱动 SOCKS5 UDP 控制 TCP 关闭后的数据面退出。 */
-    auto RunSocks5UdpTcpCloseFlow(Socks5UdpTcpCloseFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 关闭控制连接后再次发送数据报并观察接收结果。
+     * @param Flow 借用场景资源和结果，须存活至等待结束。
+     * @return 等待接收观察及 listener 关闭结束；连接失败时提前关闭 listener。
+     * @note Terminated 表示接收超时或出错，不直接证明资源已退休。
+     */
+    auto RunSocks5UdpTcpCloseFlow(Socks5UdpTcpCloseFlow Flow)
+        -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Dialed || !*Dialed)
         {
@@ -311,24 +377,31 @@ namespace
 
     struct Socks5UdpSilentWatchdogState;
 
+    /** @brief 静默上游场景借用的资源、计时设置与观察结果。 */
     struct Socks5UdpSilentFlow final
     {
         Net::io_context& Io;
-        Runtime::TcpListener& Listener;
+        Runtime::TcpListen& Listener;
         std::chrono::milliseconds IdleTimeout;
         bool& ClosedByIdle;
         bool& WatchdogFired;
         const std::shared_ptr<Socks5UdpSilentWatchdogState>& Watchdog;
     };
 
+    /** @brief 静默场景看门狗使用的监听器、定时器和结果。 */
     struct Socks5UdpSilentWatchdogState final
     {
-        Runtime::TcpListener* Listener;
+        Runtime::TcpListen* Listener;
         std::shared_ptr<Net::steady_timer> Timer;
-        std::shared_ptr<SharedTransmission> Connection;
+        std::shared_ptr<SharedIoCarrier> Connection;
         bool* Fired;
     };
 
+    /**
+     * @brief 计时器到期时关闭当前连接并停止 listener。
+     * @param State 借用的共享状态引用，及其中的指针，须存活至等待结束。
+     * @return 等待看门狗完成；计时器取消或出错时不执行关闭操作。
+     */
     auto RunSocks5UdpSilentWatchdog(const std::shared_ptr<Socks5UdpSilentWatchdogState>& State)
         -> Net::awaitable<void>
     {
@@ -346,12 +419,18 @@ namespace
         State->Listener->Stop();
     }
 
-    /** @brief 驱动静默上游并验证 UDP idle timeout 不会永久等待。 */
-    auto RunSocks5UdpSilentFlow(Socks5UdpSilentFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 向静默上游发送数据报，观察控制连接读取是否先于期限完成。
+     * @param Flow 借用场景资源和结果，须存活至等待结束。
+     * @return 等待观察及 listener 关闭结束；连接失败时提前关闭 listener。
+     * @note ClosedByIdle 只记录读取先完成，未检查读取错误。
+     */
+    auto RunSocks5UdpSilentFlow(Socks5UdpSilentFlow Flow)
+        -> Net::awaitable<void>
     {
         co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         const auto ListenPort = Flow.Listener.LocalEndpoint().port();
-        Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
         if (!Dialed || !*Dialed)
         {
@@ -484,7 +563,7 @@ namespace
                 }
             });
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{EchoPort, std::chrono::seconds(5), {}, {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{3})});
 
@@ -516,7 +595,7 @@ namespace
                 }
             });
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{EchoPort, std::chrono::milliseconds(120), {}, {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{4})});
 
@@ -547,7 +626,7 @@ namespace
                 }
             });
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{EchoPort, std::chrono::seconds(5), {}, {}},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{5})});
 
@@ -570,7 +649,7 @@ namespace
             [](Prism::Network::Target) -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
         { co_return Udp::endpoint(Net::ip::address_v4::loopback(), 1); };
 
-        Runtime::TcpListener Listener(Runtime::TcpListener::Options{.Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = Socks5UdpSessionFactory{0, IdleTimeout, {}, SilentResolver},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{6})});
 
@@ -579,7 +658,7 @@ namespace
         auto WatchdogFailure = std::make_shared<std::exception_ptr>();
         auto WatchdogState = std::make_shared<Socks5UdpSilentWatchdogState>(
             Socks5UdpSilentWatchdogState{&Listener, std::make_shared<Net::steady_timer>(IoContext),
-                std::make_shared<SharedTransmission>(), &WatchdogFired});
+                std::make_shared<SharedIoCarrier>(), &WatchdogFired});
         WatchdogState->Timer->expires_after(std::chrono::seconds(5));
         Net::co_spawn(IoContext.get_executor(), RunSocks5UdpSilentWatchdog(WatchdogState),
             [WatchdogFailure](const std::exception_ptr& ErrorValue)

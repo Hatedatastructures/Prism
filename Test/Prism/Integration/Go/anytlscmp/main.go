@@ -1,6 +1,8 @@
 // Package main 是 AnyTLS 认证帧的 Go 参考实现（对齐 mihomo transport/anytls 与
 // Prism AnyTLS authentication frame）：
-//   认证帧 = [SHA-256(password) 32B][PadLen 2B BE][Padding]
+//
+//	认证帧 = [SHA-256(password) 32B][PadLen 2B BE][Padding]
+//
 // 用固定测试向量输出参考字节，供 C++ Anytls 测试比对。
 package main
 
@@ -40,6 +42,7 @@ func parseAuthFrame(frame []byte) ([32]byte, uint16, bool) {
 	return hash, padLen, true
 }
 
+// main 构造并校验固定 AnyTLS 认证帧向量。
 func main() {
 	password := "anytls_password"
 	padLen := uint16(16)

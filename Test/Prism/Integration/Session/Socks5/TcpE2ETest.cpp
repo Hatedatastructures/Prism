@@ -1,15 +1,11 @@
-#include <Prism/Net/Services/StreamEgress.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
 /**
  * @file TcpE2ETest.cpp
- * @brief SOCKS5 TCP CONNECT 真实纵向链路测试（阶段 5 v2 补缺）
- * @details 覆盖：
- *          - 真实 TCP listener → Session → Composition::Adapters::MakeSocks5Accept →
- *            Dial → PostDial(success) → relay → echo 上游
- *          - CONNECT 应答「拨号后发送」：上游拒绝时客户端收到 connection_refused
- *          - runtime 传给 Dial 的目标地址与客户端请求一致
+ * @brief 测试 SOCKS5 CONNECT 的监听、拨号应答和回显链路。
+ * @details 包含目标地址、拨号拒绝和客户端提前断开场景。
  */
 
+#include <Prism/Net/Services/DialEgress.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
 #include <gtest/gtest.h>
 
 #include <boost/asio/co_spawn.hpp>
@@ -30,18 +26,18 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
+#include <Prism/Net/Dialer/Stream.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
+#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
 #include <Prism/Runtime/Process.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Runtime/WorkerGroup.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <Prism/Runtime/WorkGroup.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -51,17 +47,18 @@ namespace
     namespace Fault = Prism::Fault;
     namespace Network = Prism::Network;
     namespace Runtime = Prism::Runtime;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
 
-    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RuntimeTestHelpers.hpp>）
+    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RunHelp.hpp>）
     using Prism::Testing::RunCoro;
     using Prism::Testing::AcceptEchoLoop;
     using Prism::Testing::TcpEchoServer;
 
+    /** @brief 运行并在析构时停止、汇合工作线程；借用的组须保持有效。 */
     class WorkerGroupRunner final
     {
     public:
-        explicit WorkerGroupRunner(Runtime::WorkerGroup &GroupValue)
+        explicit WorkerGroupRunner(Runtime::WorkGroup &GroupValue)
             : Group_(&GroupValue)
         {
             Threads_.reserve(Group_->Size());
@@ -89,22 +86,26 @@ namespace
         }
 
         WorkerGroupRunner(const WorkerGroupRunner &) = delete;
-        auto operator=(const WorkerGroupRunner &) -> WorkerGroupRunner & = delete;
+
+        auto operator=(const WorkerGroupRunner &)
+            -> WorkerGroupRunner & = delete;
 
     private:
-        Runtime::WorkerGroup *Group_;
+        Runtime::WorkGroup *Group_;
         std::vector<std::thread> Threads_;
     };
 
+    /** @brief 提供监听器测试的事件循环、工作组、代次和拨号配置。 */
     struct Socks5ListenerOptions final
     {
         Net::io_context &IoContext;
-        Runtime::WorkerGroup &Workers;
-        std::shared_ptr<Runtime::GenerationPublication> Publication;
+        Runtime::WorkGroup &Workers;
+        std::shared_ptr<Runtime::GenPublish> Publication;
         std::uint16_t EchoPort;
         bool Refused;
     };
 
+    /** @brief 校验 SOCKS5 目标并按配置拨号或返回拒绝。 */
     struct Socks5TcpDial final
     {
         Net::any_io_executor Executor;
@@ -112,7 +113,7 @@ namespace
         bool Refused;
 
         auto operator()(const Prism::Network::Target &Target) const
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+            -> Net::awaitable<std::expected<Prism::Network::DialStream,
                 Prism::Fault::Failure>>
         {
             EXPECT_EQ(Target.Host, *Prism::Network::ParseHost("example.com"));
@@ -122,9 +123,9 @@ namespace
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ConnectionRefused});
             }
             std::error_code ErrorCode;
-            Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
+            Prism::Network::DialEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), EchoPort});
-            Prism::SharedTransmission Connection;
+            Prism::SharedIoCarrier Connection;
             if (Dialed)
             {
                 Connection = std::move(*Dialed);
@@ -138,10 +139,11 @@ namespace
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable});
             }
-            co_return Prism::Middleware::Context::DialStream{std::move(Connection)};
+            co_return Prism::Network::DialStream{std::move(Connection)};
         }
     };
 
+    /** @brief 创建使用测试拨号器的 SOCKS5 TCP 会话。 */
     struct Socks5TcpSessionFactory final
     {
         Net::any_io_executor Executor;
@@ -165,13 +167,15 @@ namespace
     };
 
     /// SOCKS5 无认证 Greeting
-    auto Socks5Greeting() -> std::string
+    auto Socks5Greeting()
+        -> std::string
     {
         return std::string("\x05\x01\x00", 3);
     }
 
     /// SOCKS5 CONNECT 请求（domain）
-    auto Socks5ConnectRequest(const std::string &Host, std::uint16_t Port) -> std::string
+    auto Socks5ConnectRequest(const std::string &Host, std::uint16_t Port)
+        -> std::string
     {
         std::string Request;
         Request.push_back(0x05); // version
@@ -185,9 +189,15 @@ namespace
         return Request;
     }
 
-    /// 读取 SOCKS5 应答并返回 rep 字段
-    /// @note 使用 ReadExact 读满固定长度，避免半包；错误/EOF 时直接返回
-    auto ReadSocks5Reply(SharedTransmission Conn, std::uint8_t &Reply) -> Net::awaitable<void>
+    /**
+     * @brief 读取 SOCKS5 应答头并尝试跳过地址和端口。
+     * @param Conn 协程按值持有的连接。
+     * @param[out] Reply 借用的应答码输出，须保持有效直至协程结束。
+     * @return 等待读取尝试结束；头部不足或读取失败时提前返回。
+     * @note 读到完整头部即写入 Reply，后续地址读取失败不会清除它。
+     */
+    auto ReadSocks5Reply(SharedIoCarrier Conn, std::uint8_t &Reply)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 4> head{};
         std::error_code ErrorCode;
@@ -231,6 +241,7 @@ namespace
     }
 
     /// SOCKS5 TCP 链路用例结果
+    /** @brief 记录 SOCKS5 CONNECT 应答码和回显数据。 */
     struct Socks5ChainResult
     {
         std::string Echo;                 ///< 回显数据
@@ -239,31 +250,38 @@ namespace
 
     /// 组装 SOCKS5 TCP 会话 listener（识别 → adapter → Dial）
     auto MakeSocks5Listener(Socks5ListenerOptions Options)
-        -> Prism::Runtime::TcpListener
+        -> Prism::Runtime::TcpListen
     {
         auto &IoContext = Options.IoContext;
         const auto Executor = IoContext.get_executor();
-        auto ListenerOptions = Prism::Runtime::TcpListener::Options{};
+        auto ListenerOptions = Prism::Runtime::TcpListen::Options{};
         ListenerOptions.Executor = Executor;
         ListenerOptions.Workers = &Options.Workers;
         ListenerOptions.Publication = std::move(Options.Publication);
         ListenerOptions.Factory = Socks5TcpSessionFactory{
             Executor, Options.EchoPort, Options.Refused};
-        return Prism::Runtime::TcpListener(std::move(ListenerOptions));
+        return Prism::Runtime::TcpListen(std::move(ListenerOptions));
     }
 
+    /** @brief 组织 TCP 建连测试；借用对象须保持至协程结束。 */
     struct Socks5ConnectFlow final
     {
         Net::io_context &Io;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         std::shared_ptr<Net::ip::tcp::acceptor> EchoAcceptor;
         std::shared_ptr<std::exception_ptr> EchoFailure;
         bool Refused;
         Socks5ChainResult &Result;
     };
 
-    /** @brief 驱动 SOCKS5 greeting、CONNECT、dial、relay 与最终 drain。 */
-    auto RunSocks5ConnectFlow(Socks5ConnectFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 驱动 SOCKS5 greeting、CONNECT 和回显场景。
+     * @param Flow 按值接收的场景参数；其中的引用须保持有效直至协程结束。
+     * @return 执行场景及监听器关闭尝试的异步任务。
+     * @note 连接关闭及监听器 Shutdown 的返回值未检查。
+     */
+    auto RunSocks5ConnectFlow(Socks5ConnectFlow Flow)
+        -> Net::awaitable<void>
     {
         const auto StartResult = co_await Flow.Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
@@ -276,9 +294,9 @@ namespace
             co_return;
         }
         std::error_code ErrorCode;
-        Prism::Network::StreamEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({Flow.Io.get_executor(), {}, std::chrono::seconds(10)});
         auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), Flow.Listener.LocalEndpoint().port()});
-        Prism::SharedTransmission Connection;
+        Prism::SharedIoCarrier Connection;
         if (Dialed)
         {
             Connection = std::move(*Dialed);
@@ -356,13 +374,14 @@ namespace
         co_await Flow.Listener.Shutdown();
     }
 
+    /** @brief 延迟拨号以触发客户端应答失败场景。 */
     struct Socks5ReplyFailureDial final
     {
         Net::any_io_executor Executor;
         std::uint16_t EchoPort;
 
         auto operator()(const Prism::Network::Target &)
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+            -> Net::awaitable<std::expected<Prism::Network::DialStream,
                 Prism::Fault::Failure>>
         {
             Net::steady_timer Delay(Executor);
@@ -371,9 +390,9 @@ namespace
             co_await Delay.async_wait(
                 Net::redirect_error(Net::use_awaitable, DelayError));
             std::error_code ConnectError;
-            Prism::Network::StreamEgress Dialer({Executor, {}, std::chrono::seconds(10)});
+            Prism::Network::DialEgress Dialer({Executor, {}, std::chrono::seconds(10)});
             auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), EchoPort});
-            Prism::SharedTransmission Connection;
+            Prism::SharedIoCarrier Connection;
             if (Dialed)
             {
                 Connection = std::move(*Dialed);
@@ -387,10 +406,11 @@ namespace
             {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable});
             }
-            co_return Prism::Middleware::Context::DialStream{std::move(Connection)};
+            co_return Prism::Network::DialStream{std::move(Connection)};
         }
     };
 
+    /** @brief 创建使用延迟拨号器的应答失败测试会话。 */
     struct Socks5ReplyFailureSessionFactory final
     {
         Net::any_io_executor Executor;
@@ -411,6 +431,7 @@ namespace
         }
     };
 
+    /** @brief 持有回显接收循环的借用对象和异常状态。 */
     struct Socks5EchoAcceptLoop final
     {
         Net::io_context &Io;
@@ -444,9 +465,13 @@ namespace
         }
     }
 
-    /// 运行一条 SOCKS5 TCP CONNECT 链路
-    /// @param refused 为 true 时 Dial 返回 connection_refused
-    auto RunSocks5Connect(bool Refused) -> Socks5ChainResult
+    /**
+     * @brief 运行一条 SOCKS5 TCP CONNECT 链路。
+     * @param Refused 为 true 时模拟拨号被拒绝。
+     * @return 记录 SOCKS5 响应码和回显内容。
+     */
+    auto RunSocks5Connect(bool Refused)
+        -> Socks5ChainResult
     {
         Net::io_context IoContext;
         auto EchoAcceptor = std::make_shared<Net::ip::tcp::acceptor>(
@@ -497,14 +522,21 @@ namespace
 
 
 
+    /** @brief 组织应答失败场景；借用对象须保持至协程结束。 */
     struct Socks5ReplyFailureScenario final
     {
         Net::io_context &Ioc;
-        Prism::Runtime::TcpListener &Listener;
+        Prism::Runtime::TcpListen &Listener;
         boost::asio::ip::tcp::acceptor &EchoAcceptor;
         bool &Completed;
     };
 
+    /**
+     * @brief 发送 CONNECT 后关闭客户端，再等待并关闭监听器。
+     * @param Scenario 借用的场景状态，须保持有效直至协程结束。
+     * @return 等待场景结束的异步任务；早期连接或协商失败时提前返回。
+     * @note 等待计时结束后标记 Completed，不单独检查服务端应答写入结果。
+     */
     auto RunSocks5ReplyFailureScenario(Socks5ReplyFailureScenario &Scenario)
         -> Net::awaitable<void>
     {
@@ -514,9 +546,9 @@ namespace
                      const auto ListenPort = Scenario.Listener.LocalEndpoint().port();
 
                      std::error_code ErrorCode;
-                     Prism::Network::StreamEgress Dialer({Scenario.Ioc.get_executor(), {}, std::chrono::seconds(10)});
+                     Prism::Network::DialEgress Dialer({Scenario.Ioc.get_executor(), {}, std::chrono::seconds(10)});
                      auto Dialed = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
-                     Prism::SharedTransmission Conn;
+                     Prism::SharedIoCarrier Conn;
                      if (Dialed)
                      {
                          Conn = std::move(*Dialed);
@@ -571,7 +603,7 @@ namespace
                      ErrorCode = Prism::Fault::ToNative(RequestWrite.Failure);
                      (void)Conn->Close();
 
-                     // 等待服务端完成慢拨号 + 应答写失败收口
+                     // 等待 500 毫秒后进入监听器关闭；这里不读取服务端写失败回执。
                      Net::steady_timer Timer(Scenario.Ioc.get_executor(), std::chrono::milliseconds(500));
                      boost::system::error_code TimerErrorCode;
                      co_await Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerErrorCode));
@@ -583,8 +615,7 @@ namespace
     }
     TEST(Socks5TcpChain, ReplyWriteFailureAfterClientDisconnect)
     {
-        // A-2 回归：客户端 CONNECT 后立即断开，服务端慢拨号完成后应答写在已关闭连接上，
-        // 必须记录错误并收口，不能静默丢失也不得挂起。
+        // 客户端 CONNECT 后立即断开；本用例检查场景完成和 echo 任务未抛异常。
         Net::io_context IoContext;
 
         boost::asio::ip::tcp::acceptor EchoAcceptor(
@@ -611,13 +642,13 @@ namespace
         Prism::Runtime::Process ProcessValue(ProcessOptions);
         WorkerGroupRunner WorkerRunner(ProcessValue.Workers());
 
-        Prism::Runtime::TcpListener::Options ListenerOptions;
+        Prism::Runtime::TcpListen::Options ListenerOptions;
         ListenerOptions.Executor = IoContext.get_executor();
         ListenerOptions.Workers = &ProcessValue.Workers();
         ListenerOptions.Publication = ProcessOptions.Publication;
         ListenerOptions.Factory = Socks5ReplyFailureSessionFactory{
             IoContext.get_executor(), EchoPort};
-        Prism::Runtime::TcpListener Listener(std::move(ListenerOptions));
+        Prism::Runtime::TcpListen Listener(std::move(ListenerOptions));
 
         bool Completed = false;
         Socks5ReplyFailureScenario Scenario{IoContext, Listener, EchoAcceptor, Completed};

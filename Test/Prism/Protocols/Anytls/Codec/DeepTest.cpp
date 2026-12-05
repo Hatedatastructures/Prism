@@ -21,7 +21,13 @@ namespace
     namespace Anytls = Prism::Anytls;
     using Prism::Error;
 
-auto MakeBytes(std::initializer_list<std::uint8_t> List) -> std::vector<std::uint8_t>
+    /**
+     * @brief 将测试字节列表复制为缓冲。
+     * @param List 待复制的字节。
+     * @return 拥有这些字节的缓冲。
+     */
+    auto MakeBytes(std::initializer_list<std::uint8_t> List)
+        -> std::vector<std::uint8_t>
     {
         return std::vector<std::uint8_t>(List);
     }
@@ -35,9 +41,9 @@ TEST(AnyTlsCodecDeep, ParseAuthFrameShort)
         EXPECT_EQ(Anytls::ParseAuthFrame(std::span<const std::uint8_t>(MakeBytes({0x01})), Hash, PadLen),
                   Error::BadLength);
         // 头长足够但 padding 不足
-        std::vector<std::uint8_t> short_pad(34, 0);
-        short_pad[32] = 0x01; // PadLen = 256
-        EXPECT_EQ(Anytls::ParseAuthFrame(short_pad, Hash, PadLen), Error::BadLength);
+        std::vector<std::uint8_t> ShortPad(34, 0);
+        ShortPad[32] = 0x01; // PadLen = 256
+        EXPECT_EQ(Anytls::ParseAuthFrame(ShortPad, Hash, PadLen), Error::BadLength);
         // 成功
         std::vector<std::uint8_t> Ok(34 + 5, 0);
         EXPECT_EQ(Anytls::ParseAuthFrame(Ok, Hash, PadLen), Error::None);

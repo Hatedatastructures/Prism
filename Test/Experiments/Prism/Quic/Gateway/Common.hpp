@@ -1,13 +1,8 @@
 /**
  * @file Common.hpp
  * @brief 仅供实验测试的 QUIC 连接表与分发骨架。
- * @details QUIC 连接在登记时绑定 ALPN/协议，后续数据流只使用该绑定，
- *          不从每条流的首字节重新猜测协议。
- * 仅将已退役旧版实现 src/prism/runtime/front/quic_gateway.cpp 作为历史语义参考；
- * 该路径不代表当前生产实现。本文件提供测试可注入的实验骨架：
- * - GatewayCommon：连接表（ConnKey → 连接状态）+ 分发钩子，
- *   子类重写 OnH3Stream / OnTuicStream 实现具体协议接入
- * @note 不属于 Prism 生产 target 或真实 Native QUIC 启动链；这些测试只验证实验骨架。
+ * @details 数据流按连接绑定的协议分发。
+ * @note 此实验骨架不属于生产 target 或真实 Native QUIC 启动链。
  */
 
 #pragma once
@@ -25,81 +20,94 @@
 namespace Prism::Experiments::Quic
 {
 
-    /**
-     * @enum ConnectionProtocol
-     * @brief QUIC 连接级上层协议绑定
-     */
+    /** @brief 表示绑定到 QUIC 连接的上层协议。 */
     enum class ConnectionProtocol : std::uint8_t
     {
+        /** @brief 尚未绑定协议。 */
         Unknown,
+        /** @brief 绑定 H3 协议。 */
         H3,
+        /** @brief 绑定 TUIC 协议。 */
         Tuic,
     };
 
     /**
-     * @enum ConnectionLifecycle
-     * @brief QUIC 连接的数据面生命周期
-     * @details Draining 状态拒绝新 stream，但允许调用方先完成显式关闭。
+     * @brief 表示连接的数据面生命周期。
+     * @details 排空状态拒绝新数据流。
      */
     enum class ConnectionLifecycle : std::uint8_t
     {
+        /** @brief 连接可接受新的分发。 */
         Active,
+        /** @brief 连接已停止接受新的分发。 */
         Draining,
     };
 
-    /**
-     * @struct ConnectionState
-     * @brief QUIC 连接状态（连接表条目）
-     * @details 记录单条 QUIC 连接的协议判定与认证进度，
-     * 后续可扩展速率、活跃流计数等字段。
-     */
+    /** @brief 保存连接绑定、分发计数和生命周期。 */
     struct ConnectionState
     {
-        ConnectionProtocol Type{ConnectionProtocol::Unknown}; ///< 连接绑定协议
-        std::string Alpn;                             ///< 连接绑定 ALPN
-        std::uint64_t PeerSource{0};                  ///< 最近接受的数据源标识
-        std::uint64_t StreamCount{0};                ///< 已分发数据流数
-        ConnectionLifecycle Lifecycle{ConnectionLifecycle::Active}; ///< 连接生命周期
+        /** @brief 连接绑定的协议。 */
+        ConnectionProtocol Type{ConnectionProtocol::Unknown};
+        /** @brief 连接绑定的 ALPN 副本。 */
+        std::string Alpn;
+        /** @brief 最近记录的数据源标识。 */
+        std::uint64_t PeerSource{0};
+        /** @brief 当前连接记录的已分发数据流数。 */
+        std::uint64_t StreamCount{0};
+        /** @brief 当前连接生命周期。 */
+        ConnectionLifecycle Lifecycle{ConnectionLifecycle::Active};
     };
 
-    /**
-     * @struct ConnectionBinding
-     * @brief 一次连接登记所需的协议、ALPN 与来源值。
-     */
+    /** @brief 保存一次连接登记使用的协议、ALPN 和来源。 */
     struct ConnectionBinding
     {
-        ConnectionProtocol Protocol{ConnectionProtocol::Unknown}; ///< 连接级协议
-        std::string_view Alpn{}; ///< 连接级 ALPN
-        std::uint64_t PeerSource{0}; ///< 对端来源标识
+        /** @brief 连接级协议。 */
+        ConnectionProtocol Protocol{ConnectionProtocol::Unknown};
+        /** @brief 借用的 ALPN；登记时复制到连接状态。 */
+        std::string_view Alpn{};
+        /** @brief 对端来源标识。 */
+        std::uint64_t PeerSource{0};
     };
 
     /**
-     * @class GatewayCommon
-     * @brief QUIC 网关公共骨架
-     * @details 维护连接表（ConnKey → ConnectionState），
-     * 提供统一的分发入口 Dispatch()：按连接绑定协议
-     * 转发到对应虚钩子。子类重写 OnH3Stream / OnTuicStream
-     * 接入具体协议处理；默认实现为空操作。
-     * @note 单线程使用（io_context 线程），无需加锁。
+     * @brief 管理实验连接表并按绑定协议调用分发钩子。
+     * @details 默认钩子不执行操作。
+     * @note 此类型非线程安全，调用方须串行访问。
      */
     class GatewayCommon
     {
     public:
-        /// 连接键（对端端点哈希，对齐生产 ConnKey 语义）
+        /** @brief 实验连接表使用的连接键类型。 */
         using ConnKey = std::uint64_t;
 
+        /** @brief 销毁实验网关。 */
         virtual ~GatewayCommon() = default;
 
+        /** @brief 创建空的实验连接表。 */
         GatewayCommon() = default;
-        GatewayCommon(const GatewayCommon &) = delete;
-        auto operator=(const GatewayCommon &) -> GatewayCommon & = delete;
 
         /**
-         * @brief 登记新连接
-         * @param Key 连接键
-         * @return 是否新增成功（已存在返回 false）
+         * @brief 禁止复制实验网关。
+         * @param 1 禁止复制的网关。
          */
-        [[nodiscard]] auto RegisterConnection(ConnKey Key, ConnectionBinding Binding) -> bool
+        GatewayCommon(const GatewayCommon&) = delete;
+
+        /**
+         * @brief 禁止复制赋值实验网关。
+         * @param 1 禁止赋值的网关。
+         * @return 此操作已删除，不会返回。
+         */
+        auto operator=(const GatewayCommon&)
+            -> GatewayCommon& = delete;
+
+        /**
+         * @brief 按给定绑定登记新连接。
+         * @param Key 连接键。
+         * @param Binding 要复制到连接状态的绑定信息。
+         * @return 成功新增时返回 true，连接键已存在时返回 false。
+         */
+        [[nodiscard]] auto RegisterConnection(ConnKey Key, ConnectionBinding Binding)
+            -> bool
         {
             ConnectionState State;
             State.Type = Binding.Protocol;
@@ -113,22 +121,26 @@ namespace Prism::Experiments::Quic
             return Inserted;
         }
 
-        [[nodiscard]] auto RegisterConnection(ConnKey Key) -> bool
+        /**
+         * @brief 以默认绑定登记新连接。
+         * @param Key 连接键。
+         * @return 成功新增时返回 true，连接键已存在时返回 false。
+         */
+        [[nodiscard]] auto RegisterConnection(ConnKey Key)
+            -> bool
         {
             return RegisterConnection(Key, ConnectionBinding{});
         }
 
         /**
-         * @brief 登记经过完整校验的 typed QUIC 连接
-         * @param Key 连接键
-         * @param Protocol 连接级协议
-         * @param Alpn 已协商的 ALPN
-         * @param PeerSource 当前对端来源标识
-         * @return 明确的登记结果
-         * @details 旧 RegisterConnection 保留给纯连接表测试；真实 front
-         *          必须使用该入口，避免 Unknown/空 ALPN/空 source 进入数据面。
+         * @brief 校验绑定信息并登记连接。
+         * @param Key 非零连接键。
+         * @param Binding 待登记的协议、ALPN 和来源。
+         * @return 登记成功返回 None；无效键、协议或 ALPN 返回 BadMessage，
+         *         来源为零返回 BadAddress，连接键已存在返回 ProtocolError。
          */
-        [[nodiscard]] auto RegisterTypedConnection(ConnKey Key, ConnectionBinding Binding) -> Prism::Error
+        [[nodiscard]] auto RegisterTypedConnection(ConnKey Key, ConnectionBinding Binding)
+            -> Prism::Error
         {
             if (Key == 0 || Binding.Protocol == ConnectionProtocol::Unknown || Binding.Alpn.empty())
             {
@@ -146,11 +158,12 @@ namespace Prism::Experiments::Quic
         }
 
         /**
-         * @brief 移除连接
-         * @param Key 连接键
-         * @return 是否存在并移除
+         * @brief 移除指定连接及其代次。
+         * @param Key 连接键。
+         * @return 连接存在并被移除时返回 true，否则返回 false。
          */
-        auto EraseConnection(ConnKey Key) -> bool
+        auto EraseConnection(ConnKey Key)
+            -> bool
         {
             const auto Erased = Conns_.erase(Key) != 0;
             if (Erased)
@@ -161,13 +174,14 @@ namespace Prism::Experiments::Quic
         }
 
         /**
-         * @brief 停止接受指定连接的新数据流
-         * @param Key 连接键
-         * @return 成功进入或已处于 drain 返回 None
+         * @brief 停止接受指定连接的新数据流。
+         * @param Key 连接键。
+         * @return 成功进入或已处于排空状态时返回 None；连接不存在时返回 NotOpen。
          */
-        [[nodiscard]] auto BeginDrain(ConnKey Key) -> Prism::Error
+        [[nodiscard]] auto BeginDrain(ConnKey Key)
+            -> Prism::Error
         {
-            auto *State = Lookup(Key);
+            auto* State = Lookup(Key);
             if (!State)
             {
                 return Prism::Error::NotOpen;
@@ -177,20 +191,25 @@ namespace Prism::Experiments::Quic
         }
 
         /**
-         * @brief 查询连接是否已经停止接收新数据流
+         * @brief 查询连接是否已停止接收新数据流。
+         * @param Key 连接键。
+         * @return 连接处于排空状态时返回 true；不存在或未排空时返回 false。
          */
-        [[nodiscard]] auto IsDraining(ConnKey Key) const noexcept -> bool
+        [[nodiscard]] auto IsDraining(ConnKey Key) const noexcept
+            -> bool
         {
-            const auto *State = Lookup(Key);
+            const auto* State = Lookup(Key);
             return State && State->Lifecycle == ConnectionLifecycle::Draining;
         }
 
         /**
          * @brief 查询连接状态
          * @param Key 连接键
-         * @return 状态指针；不存在返回 nullptr
+         * @return 存在时返回借用的状态指针，否则返回 nullptr。
+         * @note 删除该连接或销毁表后，返回指针失效。
          */
-        [[nodiscard]] auto Lookup(ConnKey Key) noexcept -> ConnectionState *
+        [[nodiscard]] auto Lookup(ConnKey Key) noexcept
+            -> ConnectionState*
         {
             const auto Iterator = Conns_.find(Key);
             if (Iterator == Conns_.end())
@@ -203,9 +222,11 @@ namespace Prism::Experiments::Quic
         /**
          * @brief 查询连接状态（只读）
          * @param Key 连接键
-         * @return 状态指针；不存在返回 nullptr
+         * @return 存在时返回借用的只读状态指针，否则返回 nullptr。
+         * @note 删除该连接或销毁表后，返回指针失效。
          */
-        [[nodiscard]] auto Lookup(ConnKey Key) const noexcept -> const ConnectionState *
+        [[nodiscard]] auto Lookup(ConnKey Key) const noexcept
+            -> const ConnectionState*
         {
             const auto Iterator = Conns_.find(Key);
             if (Iterator == Conns_.end())
@@ -216,59 +237,64 @@ namespace Prism::Experiments::Quic
         }
 
         /**
-         * @brief 连接表大小
-         * @return 活跃连接数
+         * @brief 查询连接表大小。
+         * @return 表中的连接条目数，包括正在排空的连接。
          */
-        [[nodiscard]] auto Size() const noexcept -> std::size_t
+        [[nodiscard]] auto Size() const noexcept
+            -> std::size_t
         {
             return Conns_.size();
         }
 
         /**
-         * @brief 按连接绑定分发新数据流
-         * @param Key 连接键
-         * @param FirstBytes 流数据前缀（仅作为回调数据，不用于协议猜测）
-         * @return 是否成功分发给已绑定协议
+         * @brief 按连接绑定分发新数据流。
+         * @param Key 连接键。
+         * @param FirstBytes 交给钩子的流数据前缀，不用于猜测协议。
+         * @return 分发成功时返回 true，连接或协议不可用时返回 false。
          */
-        auto Dispatch(ConnKey Key, std::span<const std::byte> FirstBytes) -> bool
+        auto Dispatch(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> bool
         {
             return DispatchTyped(Key, FirstBytes) == Prism::Error::None;
         }
 
         /**
-         * @brief 按连接绑定分发并返回 typed 拒绝原因
-         * @param Key 连接键
-         * @param FirstBytes 流数据前缀
-         * @return 成功或明确的连接/协议错误
+         * @brief 按连接绑定分发并返回结果。
+         * @param Key 连接键。
+         * @param FirstBytes 交给钩子的流数据前缀。
+         * @return 分发成功返回 None，否则返回连接或协议错误。
          */
-        [[nodiscard]] auto DispatchTyped(
-            ConnKey Key,
-            std::span<const std::byte> FirstBytes) -> Prism::Error
+        [[nodiscard]] auto DispatchTyped(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> Prism::Error
         {
             return DispatchBoundTyped(Key, FirstBytes);
         }
 
         /**
-         * @brief 校验 source 并按连接绑定分发数据流
-         * @param Key 连接键
-         * @param Source 数据源标识；非零值可表示 NAT rebinding 后的新来源
-         * @param FirstBytes 流数据前缀
-         * @return source 合法且连接已绑定时返回 true
+         * @brief 校验来源并按连接绑定分发数据流。
+         * @param Key 连接键。
+         * @param Source 非零数据源标识，可表示变更后的来源。
+         * @param FirstBytes 交给钩子的流数据前缀。
+         * @return 分发成功时返回 true，否则返回 false。
          */
-        auto Dispatch(
-            ConnKey Key,
-            std::uint64_t Source,
-            std::span<const std::byte> FirstBytes) -> bool
+        auto Dispatch(ConnKey Key, std::uint64_t Source, std::span<const std::byte> FirstBytes)
+            -> bool
         {
             return DispatchTyped(Key, Source, FirstBytes) == Prism::Error::None;
         }
 
-        [[nodiscard]] auto DispatchTyped(
-            ConnKey Key,
-            std::uint64_t Source,
-            std::span<const std::byte> FirstBytes) -> Prism::Error
+        /**
+         * @brief 校验并记录来源，然后按连接绑定分发数据流。
+         * @param Key 连接键。
+         * @param Source 非零数据源标识。
+         * @param FirstBytes 交给钩子的流数据前缀。
+         * @return 分发成功返回 None，否则返回连接、来源或协议错误。
+         */
+        [[nodiscard]] auto DispatchTyped(ConnKey Key, std::uint64_t Source,
+                                         std::span<const std::byte> FirstBytes)
+            -> Prism::Error
         {
-            auto *State = Lookup(Key);
+            auto* State = Lookup(Key);
             if (!State)
             {
                 return Prism::Error::NotOpen;
@@ -286,16 +312,28 @@ namespace Prism::Experiments::Quic
         }
 
     protected:
-        auto DispatchBound(ConnKey Key, std::span<const std::byte> FirstBytes) -> bool
+        /**
+         * @brief 按连接绑定分发数据流。
+         * @param Key 连接键。
+         * @param FirstBytes 交给钩子的流数据前缀。
+         * @return 分发成功时返回 true，否则返回 false。
+         */
+        auto DispatchBound(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> bool
         {
             return DispatchBoundTyped(Key, FirstBytes) == Prism::Error::None;
         }
 
-        [[nodiscard]] auto DispatchBoundTyped(
-            ConnKey Key,
-            std::span<const std::byte> FirstBytes) -> Prism::Error
+        /**
+         * @brief 按连接绑定调用对应的流分发钩子。
+         * @param Key 连接键。
+         * @param FirstBytes 交给钩子的流数据前缀。
+         * @return 调用钩子后返回 None，否则返回连接或协议错误。
+         */
+        [[nodiscard]] auto DispatchBoundTyped(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> Prism::Error
         {
-            auto *State = Lookup(Key);
+            auto* State = Lookup(Key);
             if (!State)
             {
                 return Prism::Error::NotOpen;
@@ -315,14 +353,14 @@ namespace Prism::Experiments::Quic
             {
             case ConnectionProtocol::H3:
                 OnH3Stream(Key, FirstBytes);
-                if (auto *CurrentState = LookupCurrent(Key, Protocol, Generation))
+                if (auto* CurrentState = LookupCurrent(Key, Protocol, Generation))
                 {
                     ++CurrentState->StreamCount;
                 }
                 return Prism::Error::None;
             case ConnectionProtocol::Tuic:
                 OnTuicStream(Key, FirstBytes);
-                if (auto *CurrentState = LookupCurrent(Key, Protocol, Generation))
+                if (auto* CurrentState = LookupCurrent(Key, Protocol, Generation))
                 {
                     ++CurrentState->StreamCount;
                 }
@@ -333,34 +371,41 @@ namespace Prism::Experiments::Quic
         }
 
         /**
-         * @brief hysteria2 流分发钩子（默认空操作）
-         * @param Key 连接键
-         * @param FirstBytes 流首字节
-         * @details 子类重写：将流接入 nghttp3 认证流程。
+         * @brief H3 流分发钩子，默认不执行操作。
+         * @param Key 连接键。
+         * @param FirstBytes 流数据前缀。
          */
-        virtual auto OnH3Stream(ConnKey Key, std::span<const std::byte> FirstBytes) -> void
+        virtual auto OnH3Stream(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> void
         {
             (void)Key;
             (void)FirstBytes;
         }
 
         /**
-         * @brief tuic 流分发钩子（默认空操作）
-         * @param Key 连接键
-         * @param FirstBytes 流首字节
-         * @details 子类重写：将流接入 tuic 认证/数据流程。
+         * @brief TUIC 流分发钩子，默认不执行操作。
+         * @param Key 连接键。
+         * @param FirstBytes 流数据前缀。
          */
-        virtual auto OnTuicStream(ConnKey Key, std::span<const std::byte> FirstBytes) -> void
+        virtual auto OnTuicStream(ConnKey Key, std::span<const std::byte> FirstBytes)
+            -> void
         {
             (void)Key;
             (void)FirstBytes;
         }
 
     private:
-        [[nodiscard]] auto LookupCurrent(
-            ConnKey Key,
-            ConnectionProtocol Protocol,
-            std::uint64_t Generation) noexcept -> ConnectionState *
+        /**
+         * @brief 查找仍具有指定协议和代次的连接。
+         * @param Key 连接键。
+         * @param Protocol 要匹配的连接协议。
+         * @param Generation 要匹配的连接代次。
+         * @return 匹配时返回借用的连接状态指针，否则返回 nullptr。
+         * @note 删除该连接或销毁表后，返回指针失效。
+         */
+        [[nodiscard]] auto LookupCurrent(ConnKey Key, ConnectionProtocol Protocol,
+                                         std::uint64_t Generation) noexcept
+            -> ConnectionState*
         {
             const auto GenerationIterator = ConnectionGenerations_.find(Key);
             if (GenerationIterator == ConnectionGenerations_.end() ||
@@ -368,7 +413,7 @@ namespace Prism::Experiments::Quic
             {
                 return nullptr;
             }
-            auto *State = Lookup(Key);
+            auto* State = Lookup(Key);
             if (!State || State->Type != Protocol)
             {
                 return nullptr;
@@ -376,9 +421,12 @@ namespace Prism::Experiments::Quic
             return State;
         }
 
-        std::uint64_t NextConnectionGeneration_{1}; ///< 连接代次分配器
-        std::unordered_map<ConnKey, std::uint64_t> ConnectionGenerations_; ///< 活跃连接代次
-        std::unordered_map<ConnKey, ConnectionState> Conns_; ///< 连接表
+        /** @brief 下一个连接代次。 */
+        std::uint64_t NextConnectionGeneration_{1};
+        /** @brief 按连接键保存的连接代次。 */
+        std::unordered_map<ConnKey, std::uint64_t> ConnectionGenerations_;
+        /** @brief 按连接键保存的连接状态。 */
+        std::unordered_map<ConnKey, ConnectionState> Conns_;
     };
 
 } // namespace Prism::Quic

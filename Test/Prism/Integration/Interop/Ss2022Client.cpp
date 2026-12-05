@@ -1,9 +1,7 @@
 /**
  * @file Ss2022Client.cpp
- * @brief SS2022 互操作测试：C++ common 客户端到 Go 真实服务端
- * @details 保留 TCP 连接、握手首包、加密 chunk、服务端响应和回显校验。
- * @param argv[1] 服务端地址，默认 127.0.0.1:19080。
- * @param argv[2] echo 目标地址，默认 127.0.0.1:19090。
+ * @brief SS2022 C++ 客户端到 Go 服务端的互操作端点。
+ * @details 校验加密响应中的回显。
  */
 
 #include <boost/asio.hpp>
@@ -21,7 +19,7 @@
 #include <string_view>
 #include <vector>
 
-#include <Prism/Protocols/Shadowsocks2022/Shadowsocks2022.hpp>
+#include <Prism/Protocols/Shadowsocks2022/Ss2022.hpp>
 #include <Prism/Foundation/Utility/Crypto/Base64.hpp>
 
 namespace
@@ -29,28 +27,45 @@ namespace
     namespace Ss2022 = Prism::Shadowsocks2022;
     namespace Net = boost::asio;
 
+    /** @brief 保存拆分出的主机和端口。 */
     struct HostPort final
     {
+        /** @brief 拥有的主机文本。 */
         std::string Host;
+        /** @brief 解析出的端口号。 */
         std::uint16_t Port{0};
     };
 
+    /** @brief 保存 SS2022 客户端互操作选项。 */
     struct ClientOptions final
     {
+        /** @brief 服务端地址文本。 */
         std::string ServerAddress{"127.0.0.1:19080"};
+        /** @brief 回显目标地址文本。 */
         std::string EchoAddress{"127.0.0.1:19090"};
+        /** @brief 测试使用的预共享密钥。 */
         std::array<std::uint8_t, 16> Psk{
             0xE6, 0x7E, 0x44, 0x4A, 0xEF, 0x79, 0xDE, 0x2F,
             0xE9, 0x8C, 0x8A, 0x74, 0xDA, 0x86, 0x6F, 0x1C};
     };
 
+    /** @brief 保存校验服务端响应所需的密钥和载荷。 */
     struct ClientState final
     {
+        /** @brief 测试使用的预共享密钥。 */
         std::array<std::uint8_t, 16> Psk;
+        /** @brief 发送并期待回显的文本。 */
         std::string PayloadText{"hello interop ss2022"};
     };
 
-    auto ParseHostPort(std::string_view Value) -> std::optional<HostPort>
+    /**
+     * @brief 按最后一个冒号拆分主机和端口。
+     * @param Value 待拆分的地址文本。
+     * @return 拆分结果；缺少主机或端口、端口大于 65535 时返回空。
+     * @details 端口无法转换时会抛出异常。
+     */
+    auto ParseHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         const auto Colon = Value.find_last_of(':');
         if (Colon == std::string_view::npos || Colon == 0 || Colon + 1 >= Value.size())
@@ -66,7 +81,14 @@ namespace
                         static_cast<std::uint16_t>(PortValue)};
     }
 
-    auto ParseClientOptions(int Argc, char *Argv[]) -> std::optional<ClientOptions>
+    /**
+     * @brief 按位置读取客户端地址和可选密钥。
+     * @param Argc 参数总数。
+     * @param Argv 进程参数数组，仅在解析期间借用。
+     * @return 解析后的选项；密钥解码长度不符时返回空。
+     */
+    auto ParseClientOptions(int Argc, char *Argv[])
+        -> std::optional<ClientOptions>
     {
         ClientOptions Options;
         if (Argc > 1)
@@ -90,8 +112,15 @@ namespace
         return Options;
     }
 
+    /**
+     * @brief 向服务端同步发送握手和测试载荷。
+     * @param Socket 已连接的 TCP socket。
+     * @param Options 服务端、目标和认证选项。
+     * @return 保存响应校验所需密钥和载荷的状态；地址或读写错误可抛出异常。
+     */
     auto WriteClientHandshake(Net::ip::tcp::socket &Socket,
-                              const ClientOptions &Options) -> ClientState
+                              const ClientOptions &Options)
+        -> ClientState
     {
         const auto Echo = ParseHostPort(Options.EchoAddress);
         if (!Echo)
@@ -134,8 +163,15 @@ namespace
         return State;
     }
 
+    /**
+     * @brief 同步读取并校验服务端加密响应。
+     * @param Socket 已连接的 TCP socket。
+     * @param State 握手时保存的密钥和预期载荷。
+     * @return 响应解密且回显匹配时返回 true，否则返回 false；读写错误可抛出异常。
+     */
     auto ReadClientResponse(Net::ip::tcp::socket &Socket,
-                            const ClientState &State) -> bool
+                            const ClientState &State)
+        -> bool
     {
         std::array<std::uint8_t, 16 + 43> ResponseHead{};
         Net::read(Socket, Net::buffer(ResponseHead), Net::transfer_exactly(ResponseHead.size()));
@@ -192,7 +228,13 @@ namespace
         return true;
     }
 
-    auto RunClient(const ClientOptions &Options) -> int
+    /**
+     * @brief 连接服务端并运行 SS2022 回显场景。
+     * @param Options 服务端、目标和认证选项。
+     * @return 校验成功返回 0，场景失败返回 1；解析或连接异常向调用方传播。
+     */
+    auto RunClient(const ClientOptions &Options)
+        -> int
     {
         const auto Server = ParseHostPort(Options.ServerAddress);
         if (!Server)
@@ -208,11 +250,27 @@ namespace
         const auto State = WriteClientHandshake(Socket, Options);
         const auto Succeeded = ReadClientResponse(Socket, State);
         Socket.close();
-        return Succeeded ? 0 : 1;
+        int ExitCode;
+        if (Succeeded)
+        {
+            ExitCode = 0;
+        }
+        else
+        {
+            ExitCode = 1;
+        }
+        return ExitCode;
     }
 }
 
-auto main(const int Argc, char *Argv[]) -> int
+/**
+ * @brief 解析参数并运行 SS2022 回显场景。
+ * @param Argc 命令行参数数量。
+ * @param Argv 依次为程序名、服务端地址、回显地址和可选 Base64 密钥；回显目标固定使用本机及给定端口。
+ * @return 场景成功返回 0，场景失败返回 1，密钥长度不符返回 2。
+ */
+auto main(const int Argc, char *Argv[])
+    -> int
 {
     const auto Options = ParseClientOptions(Argc, Argv);
     if (!Options)

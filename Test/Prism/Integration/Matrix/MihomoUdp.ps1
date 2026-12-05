@@ -25,10 +25,10 @@ if ($PSVersionTable.PSVersion -lt [Version]'7.4') {
 }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'MihomoTestSupport.ps1')
-. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\InvokeInterop.ps1') -LibraryOnly
+. (Join-Path $PSScriptRoot 'MihomoHelp.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\Scripts\Interop\Interop.ps1') -LibraryOnly
 if ([string]::IsNullOrWhiteSpace($UdpEchoScript)) {
-    $UdpEchoScript = Join-Path $PSScriptRoot 'RunUdpEchoServer.ps1'
+    $UdpEchoScript = Join-Path $PSScriptRoot 'RunUdpEcho.ps1'
 }
 
 function Write-Utf8NoBom {
@@ -432,7 +432,7 @@ $ChildEnvironment = New-MihomoIsolatedChildEnvironment
             $ClientStdout = Get-MihomoCaseArtifactPath $CaseDirectory $ClientStdout
             $ClientStderr = Get-MihomoCaseArtifactPath $CaseDirectory $ClientStderr
             $ClientScript = Assert-MihomoLocalFixedFilePath (
-                Join-Path $PSScriptRoot 'RunSocks5UdpClient.ps1')
+                Join-Path $PSScriptRoot 'RunS5Udp.ps1')
             if (-not (Test-MihomoOwnedUdpPort $PrismProcessOwner $PrismUdpPort $ServerAddress) -or
                 -not (Test-MihomoOwnedUdpPort $EchoProcessOwner $TargetPort '127.0.0.1') -or
                 -not (Test-MihomoOwnedTcpPort $PrismProcessOwner $PrismPort $ServerAddress) -or

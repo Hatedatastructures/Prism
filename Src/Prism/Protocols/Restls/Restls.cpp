@@ -7,7 +7,7 @@
 #include <Prism/Protocols/Restls/Detail/Codec.hpp>
 #include <Prism/Protocols/Restls/Detail/Conn.hpp>
 #include <Prism/Protocols/Restls/Detail/Retirement.hpp>
-#include <Prism/Protocols/Restls/Detail/ServerSession.hpp>
+#include <Prism/Protocols/Restls/Detail/SrvSession.hpp>
 
 #include <chrono>
 #include <memory>
@@ -15,23 +15,23 @@
 
 namespace Prism::Restls::Detail
 {
-    TransportRetirement::TransportRetirement(SharedTransmission Transport)
+    Retirement::Retirement(SharedIoCarrier Transport)
         : Transport_(std::move(Transport)),
-          Storage_(Prism::Executor::ContextOwner::Storage(Transport_->Executor())),
-          Reclaimer_(Prism::Executor::ExecutorReclaimer::Create(Transport_->Executor()))
+          Storage_(Prism::Executor::IoCtxOwner::Storage(Transport_->Executor())),
+          Reclaimer_(Prism::Executor::ExecReaper::Create(Transport_->Executor()))
     {
-        for (auto *Layer = Transport_.get(); Layer; Layer = Layer->NextLayer())
+        for (auto* Layer = Transport_.get(); Layer; Layer = Layer->NextLayer())
+        {
             Activities_.push_back(Layer->Activity());
+        }
     }
 
-    ServerSession::State::State(Net::any_io_executor Executor)
-        : Signal(std::move(Executor))
+    SrvSession::State::State(Net::any_io_executor Executor) : Signal(std::move(Executor))
     {
         Signal.expires_at(std::chrono::steady_clock::time_point::max());
     }
 
-    ServerSession::ServerSession(ServerOptions Options)
-        : Options_(std::move(Options))
+    SrvSession::SrvSession(ServerOptions Options) : Options_(std::move(Options))
     {
     }
 }
@@ -39,13 +39,13 @@ namespace Prism::Restls::Detail
 namespace Prism::Restls
 {
     ServerSession::ServerSession(ServerOptions Options)
-        : Owner_(std::make_unique<Detail::ServerSession>(std::move(Options)))
+        : Owner_(std::make_unique<Detail::SrvSession>(std::move(Options)))
     {
     }
 
     ServerSession::~ServerSession() noexcept = default;
 
-    auto ServerSession::Run(SharedTransmission Inbound, const ServerConfig &Config)
+    auto ServerSession::Run(SharedIoCarrier Inbound, const ServerConfig& Config)
         -> Net::awaitable<Result<SharedConn>>
     {
         auto Outcome = co_await Owner_->Run(std::move(Inbound), Config);
@@ -56,10 +56,8 @@ namespace Prism::Restls
         co_return SharedConn(std::move(*Outcome));
     }
 
-    auto Connect(
-        SharedTransmission Upstream,
-        const ClientConfig &Config,
-        const std::span<const std::uint8_t> ServerRandom)
+    auto Connect(SharedIoCarrier Upstream, const ClientConfig& Config,
+                 const std::span<const std::uint8_t> ServerRandom)
         -> Net::awaitable<Result<SharedConn>>
     {
         if (!Upstream)
@@ -70,18 +68,19 @@ namespace Prism::Restls
         const auto Handshake = co_await Connection->WriteHandshake(ServerRandom);
         if (!Handshake)
         {
-            const auto Retired = co_await Detail::TransportRetirement::RetireAndDrain(
-                std::move(Connection));
-            const auto CleanupFailure = Retired ? Failure{} : Detail::WireFailure(Retired.error());
+            const auto Retired = co_await Detail::Retirement::RetireAndDrain(std::move(Connection));
+            auto CleanupFailure = Failure{};
+            if (!Retired)
+            {
+                CleanupFailure = Detail::WireFailure(Retired.error());
+            }
             co_return std::unexpected(PreserveFirstFailure(Handshake.error(), CleanupFailure));
         }
         co_return SharedConn(std::move(Connection));
     }
 
-    auto Accept(
-        SharedTransmission Upstream,
-        const ServerConfig &Config,
-        const std::span<const std::uint8_t> ServerRandom)
+    auto Accept(SharedIoCarrier Upstream, const ServerConfig& Config,
+                const std::span<const std::uint8_t> ServerRandom)
         -> Net::awaitable<Result<SharedConn>>
     {
         if (!Upstream)
@@ -92,9 +91,12 @@ namespace Prism::Restls
         const auto Handshake = co_await Connection->ReadHandshake(ServerRandom);
         if (!Handshake)
         {
-            const auto Retired = co_await Detail::TransportRetirement::RetireAndDrain(
-                std::move(Connection));
-            const auto CleanupFailure = Retired ? Failure{} : Detail::WireFailure(Retired.error());
+            const auto Retired = co_await Detail::Retirement::RetireAndDrain(std::move(Connection));
+            auto CleanupFailure = Failure{};
+            if (!Retired)
+            {
+                CleanupFailure = Detail::WireFailure(Retired.error());
+            }
             co_return std::unexpected(PreserveFirstFailure(Handshake.error(), CleanupFailure));
         }
         co_return SharedConn(std::move(Connection));

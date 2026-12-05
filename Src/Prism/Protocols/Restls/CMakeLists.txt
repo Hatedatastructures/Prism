@@ -5,14 +5,15 @@ set(PrismProtocolRestlsHeaders
 set(PrismProtocolRestlsPrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/Codec.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/Conn.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/RestOps.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/Retirement.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/ServerSession.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/SrvSession.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Restls/Detail/WireIo.hpp"
 )
 PrismAddStaticTarget(PrismProtocolRestls
     SOURCES
         Restls.cpp
-        RestlsTypes.cpp
+        Types.cpp
     HEADERS ${PrismProtocolRestlsHeaders}
     PRIVATE_HEADERS ${PrismProtocolRestlsPrivateHeaders}
 )

@@ -1,12 +1,12 @@
 /**
  * @file Request.cpp
- * @brief HTTP/1.1 正向代理请求序列化实现
+ * @brief HTTP/1.1 正向代理请求序列化实现。
  */
 
 #include <Prism/Protocols/Http1/Forward/Request.hpp>
 
 #include <Prism/Protocols/Http1/Parser.hpp>
-#include <Prism/Protocols/Http1/Detail/ParserSupport.hpp>
+#include <Prism/Protocols/Http1/Detail/ParseHelp.hpp>
 
 #include <cstddef>
 #include <string_view>
@@ -15,7 +15,8 @@ namespace Prism::Http11
 {
     namespace
     {
-        [[nodiscard]] auto Iequals(std::string_view Left, std::string_view Right) noexcept -> bool
+        [[nodiscard]] auto Iequals(std::string_view Left, std::string_view Right) noexcept
+            -> bool
         {
             if (Left.size() != Right.size())
             {
@@ -41,7 +42,8 @@ namespace Prism::Http11
             return true;
         }
 
-        auto AppendField(std::string &Output, std::string_view Name, std::string_view RawValue) -> void
+        auto AppendField(std::string &Output, std::string_view Name, std::string_view RawValue)
+            -> void
         {
             Output.append(Name);
             Output.push_back(':');
@@ -49,21 +51,24 @@ namespace Prism::Http11
             Output.append("\r\n");
         }
 
-        auto AppendAuthorityHost(std::string &Output, std::string_view Authority) -> void
+        auto AppendAuthorityHost(std::string &Output, std::string_view Authority)
+            -> void
         {
             Output.append("Host: ");
             Output.append(Authority);
             Output.append("\r\n");
         }
 
-        [[nodiscard]] auto IsAlwaysHopByHop(std::string_view Name) noexcept -> bool
+        [[nodiscard]] auto IsAlwaysHopByHop(std::string_view Name) noexcept
+            -> bool
         {
             return Iequals(Name, "proxy-authorization") || Iequals(Name, "proxy-connection") ||
                    Iequals(Name, "keep-alive") || Iequals(Name, "te");
         }
     } // namespace
 
-    auto BuildForwardRequest(std::string_view Raw, const HttpRequest &Request) -> std::string
+    auto BuildForwardRequest(std::string_view Raw, const HttpRequest &Request)
+        -> std::string
     {
         const auto Resolved = ResolveTarget(Request);
         if (!Resolved || Resolved->Form == RequestForm::Connect || Request.LineEnd > Raw.size() ||
@@ -141,7 +146,14 @@ namespace Prism::Http11
                 {
                     if (IsAbsolute || Request.Headers.ConnectionContains("host"))
                     {
-                        AppendAuthorityHost(Output, IsAbsolute ? Authority : Request.Headers.Host);
+                        if (IsAbsolute)
+                        {
+                            AppendAuthorityHost(Output, Authority);
+                        }
+                        else
+                        {
+                            AppendAuthorityHost(Output, Request.Headers.Host);
+                        }
                     }
                     else
                     {

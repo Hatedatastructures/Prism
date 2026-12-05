@@ -2,7 +2,7 @@
 
 ## 第一次编译和运行测试
 
-如果你只想构建 Prism 服务端并试用 SOCKS5 示例，请按[快速开始](Tutorial/GettingStarted.md)操作。本页讲的是开发者如何编译功能测试并运行 CTest。
+如果你只想构建 Prism 服务端并试用 SOCKS5 示例，请按[快速开始](Tutorial/Start.md)操作。本页讲的是开发者如何编译功能测试并运行 CTest。
 
 下面几个名词的区别是：
 
@@ -28,7 +28,7 @@ Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 cmake --build build --config Release -j 16
 ```
 
-`-j` 是构建工具的并发参数；当前仓库规则固定使用 16 路构建与 16 路 CTest，并通过 `Scripts/InvokePrismGuarded.ps1` 施加资源门禁。实际执行应遵守[仓库执行与临时产物规范](Prism/AgentExecution.md)，避免构建与压测并行。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
+`-j` 是构建工具的并发参数；当前仓库规则固定使用 16 路构建与 16 路 CTest，并通过 `Scripts/Guard.ps1` 施加资源门禁。实际执行应遵守[仓库执行与临时产物规范](Standards/Execute.md)，避免构建与压测并行。首次构建可能需要 CMake 下载依赖，耗时会比后续构建长。
 
 构建完成后先看 CTest 当前发现了什么，再选择运行范围：
 
@@ -42,7 +42,7 @@ ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure -j 16 --tim
 确认改动相关用例通过后，按项目验收要求再运行全量功能测试：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 16 --timeout 30
+ctest --test-dir build --output-on-failure -j 16 -LE 'benchmark|perf|stress|interop'
 ```
 
 如果 CTest 报告找不到测试程序，先确认你构建的是默认目标、而不是只构建了 `Prism`，并确认 `build/` 是当前源码配置生成的构建目录。不要把旧构建目录里的测试结果当成本次源码的结果。
@@ -66,7 +66,7 @@ cmake --build build --config Release --target Prism -j 16
 
 ## 测试
 
-默认启用功能测试。测试代码位于 `Test/Prism/`，共用 runner 和 fixture 位于 `Test/TestSupport/`。可先按当前 CTest 注册名筛选：
+默认启用功能测试。功能测试和组件微基准位于 `Test/Prism/`，性能和压力源码分别位于 `Test/Performance/` 和 `Test/Stress/`。C++ 共用 runner 和 fixture 位于 `Test/TestSupport/`。端到端测量入口、场景矩阵、Go 夹具和自测位于 [Test/Harness](../Test/Harness/README.md)。可先按当前 CTest 注册名筛选：
 
 ```powershell
 ctest --test-dir build -R 'Configuration|Socks5' --output-on-failure
@@ -81,10 +81,11 @@ ctest --test-dir build --output-on-failure -j 16 --timeout 30
 新增联网测试优先绑定端口 `0` 后读取系统分配的端口。必须使用固定端口的测试要通过
 `RESOURCE_LOCK` 或 `RUN_SERIAL` 显式隔离；使用 `AddPrismTest` 时可在 target 和 timeout
 之后传入第四个参数 `RUN_SERIAL`，例如
-`AddPrismTest(Source.cpp TargetTest 300 RUN_SERIAL)`。资源密集、会内部并发运行或测量截止时间的
-基准矩阵不得与普通 16 路 CTest 混跑。
+`AddPrismTest(Source.cpp TargetTest 300 RUN_SERIAL)`。组件微基准、吞吐和延迟、压力及外部互操作单独运行。
 
 改动影响的 focused tests 通过后，再执行更大范围回归。CTest discovery 成功不等于测试已运行；构建成功也不等于真实请求、互操作或性能通过。
+
+Reality 线程缓存与 HTTP/3 随机失败回收测试使用链接器的符号包装，当前只在 MinGW 或非 Apple Unix 的 GNU/Clang 构建中注册；其他平台需要单独验证相同的资源释放行为。
 
 ## 可选验收层
 
@@ -92,33 +93,53 @@ ctest --test-dir build --output-on-failure -j 16 --timeout 30
 | --- | --- | --- |
 | `PRISM_BUILD_TESTING` | 配置 Prism 功能测试 | `ON` |
 | `PRISM_ENABLE_INTEROP` | 注册外部客户端互操作矩阵，需要 PowerShell | `OFF` |
-| `PRISM_ENABLE_BENCHMARK` | 启用 `Test/Prism/Performance` 与已接线的协议基准，及启用实验测试时的实验性能目标 | `OFF` |
-| `PRISM_ENABLE_STRESS` | 启用 `Test/Prism/Stress` 与已接线的协议压力目标 | `OFF` |
+| `PRISM_ENABLE_BENCHMARK` | 启用组件微基准、吞吐和延迟程序及已接线的实验性能目标 | `OFF` |
+| `PRISM_ENABLE_STRESS` | 启用 `Test/Stress` 与已接线的协议压力目标 | `OFF` |
 | `PRISM_ENABLE_EXPERIMENT_TESTS` | 启用独立实验测试 | `OFF` |
 | `PRISM_ENABLE_COVERAGE` | GCC/Clang 覆盖率编译 | `OFF` |
 | `PRISM_ENABLE_ASAN` | GCC/Clang AddressSanitizer | `OFF` |
 
 互操作矩阵由 `Scripts/Interop/RunMatrix.ps1` 驱动；仅打开 CMake 选项不会代替实际运行和结果检查。性能、压力、互操作、Linux 和全量测试应分别记录命令、配置、源码版本、退出码与输出。
 
-`Test/Prism/Performance` 由 `PRISM_ENABLE_BENCHMARK` 接线，`Test/Prism/Stress` 由 `PRISM_ENABLE_STRESS` 接线。性能与压力用例使用显式 `perf`、`stress` 标签；普通用例使用 `AddPrismTest`，性能与压力 GoogleTest 目标分别使用 `AddPrismPerfTest` 和 `AddPrismStressTest`，压力用例单独串行执行。`Test/Experiments/Prism/Performance` 仍由实验选项控制。
+启用互操作后，构建 `Prism` 和 `GoTestXhttp`。安装了 Go 和本机 Prism 产物清理入口时，可运行 `ctest --test-dir build -R '^PrismXhttpHalfCloseInterop$' --output-on-failure`。该用例启动真实 Prism，让独立 HTTP/2 客户端在 1、8、64 条 TLS 连接上写完并半关闭，目标在读到 EOF 后才回传校验值。客户端逐流检查完整响应和结束状态，并验证 StreamOne 拒绝同一连接上的额外流。
 
-`Test/Prism/Integration/Matrix/RunCurrentMihomoCase.ps1`、`MihomoUdp.ps1` 和 `MihomoQuic.ps1` 是手动本机入口，目前没有注册为 CTest 用例，也不由 `RunMatrix.ps1` 调用。它们要求 Windows 上的 PowerShell 7.4 或更新版本；Windows PowerShell 5.1 和 PowerShell 7.0–7.3 不支持这些脚本使用的 `Start-Process -Environment` 参数。
+Windows 上的 `PrismQuicReload_hysteria2`、`PrismQuicReload_tuic` 通过守护器启动真实服务和独立客户端。测试保持第一代的数据报关联，关闭统计后依序发布十个新代次，核对最后一代已写入测试配置，再分别验证旧关联和新连接并请求服务自然停机。
 
-实跑前可先执行 `Test/Prism/Integration/Matrix/RunnerContractTest.ps1 -StaticOnly` 与
-`Test/Prism/Integration/Matrix/QuicRunnerTest.ps1`。前者校验 runner
+| 测试内容 | 源码目录 | 单独运行 |
+| --- | --- | --- |
+| 组件耗时和分配次数 | `Test/Prism/Benchmark/` | `ctest --test-dir build -L '^benchmark$'` |
+| 吞吐、延迟和资源消耗 | `Test/Performance/` | `ctest --test-dir build -L '^perf$'` |
+| 并发负载、关闭和恢复 | `Test/Stress/` | `ctest --test-dir build -L '^stress$'` |
+
+`PRISM_ENABLE_BENCHMARK` 启用组件微基准与性能目标。`SingMuxFirstResponsePerf` 随功能测试配置。协议性能源码放在 `Test/Performance/Protocol/<Name>/`，由各协议的 CMake 注册。需要分配计数的 Mux 目标从 `Test/TestSupport/Benchmark/` 编译共用探针。
+
+`MuxPerf` 覆盖 Smux 和 Yamux；H2Mux 使用 `MuxRealRootMatrix` 中的真实 Mux root 与 HTTP/2 会话测量吞吐和分块往返延迟。历史上名为 `H2muxTransfer100MB` 和 `H2muxThroughputLatency` 的结果来自未接入生产的旧帧实现，不能代表生产 H2Mux，也不能与当前入口混合比较。
+
+`BenchPrismThroughput` 逐块写入并读回固定载荷；只有读回内容一致的完整块计入有效字节和延迟样本，错误结果保留实际读写量。每块开始前初始化接收缓冲，单块延迟在读回完成时停止计时；吞吐的总耗时包含逐块初始化和校验。输出中的 Mbps 使用每秒百万比特，MiB/s 使用每秒 1,048,576 字节，`1 MiB/s = 8.388608 Mbps`。更改校验或计时口径后，受影响的对照两臂须使用同一 runner 重新测量；其他性能入口按各自的测量合同解释。
+
+`PRISM_ENABLE_STRESS` 启用压力目标，CTest 串行执行这些用例。功能、微基准、性能和压力的 GoogleTest 目标分别用 `AddPrismTest`、`AddPrismBenchmarkTest`、`AddPrismPerfTest` 和 `AddPrismStressTest` 注册。`Test/Experiments/Prism/Performance/` 由实验选项控制。
+
+性能和压力源码由 `Test/CMakeLists.txt` 登记。CMake 的二进制子目录分别为 `build/Test/Prism/Performance/` 和 `build/Test/Prism/Stress/`，GoogleTest 可执行文件目录由测试 helper 设定。
+
+默认功能验收包含 `MuxRootWake`、`MuxRootLifecycle` 和 `Http3RequestLifecycle.SequentialReuse`。HTTP/3 顺序复用在同一环回 QUIC 连接上校验 64 次请求，并收齐最后一次响应和关闭回执。
+
+`Test/Prism/Integration/Matrix/RunMihomo.ps1`、`MihomoUdp.ps1` 和 `MihomoQuic.ps1` 是手动本机入口，目前没有注册为 CTest 用例，也不由 `RunMatrix.ps1` 调用。它们要求 Windows 上的 PowerShell 7.4 或更新版本；Windows PowerShell 5.1 和 PowerShell 7.0–7.3 不支持这些脚本使用的 `Start-Process -Environment` 参数。
+
+实跑前可先执行 `Test/Prism/Integration/Matrix/RunnerTest.ps1 -StaticOnly` 与
+`Test/Prism/Integration/Matrix/QuicTest.ps1`。前者校验 runner
 的回环、随机端口、NoProxy、controller 证据与受控清理约束，后者只使用合成结果验证
 QUIC 契约正反例；两者都不启动 Mihomo、Prism 或网络服务。
 
 混合矩阵的独立实跑入口为
-`Test/Prism/Integration/Matrix/RunCurrentMixedCase.ps1`。它读取仓库根目录的
-`PrismConfigurationMatrix.json` 和 `PrismClient.yaml`，并通过 `-MihomoExecutable`
+`Test/Prism/Integration/Matrix/RunMixed.ps1`。它读取仓库根目录的
+`Matrix.json` 和 `Client.yaml`，并通过 `-MihomoExecutable`
 指定本机 Mihomo 程序。运行前确认脚本帮助中的参数，并将 `-CaseDirectory` 设为短标签：
 
 ```powershell
 $env:PRISM_MIHOMO = '<本机 mihomo.exe 的完整路径>'
-pwsh -File .\Test\Prism\Integration\Matrix\RunCurrentMixedCase.ps1 `
-    -PrismTemplate .\PrismConfigurationMatrix.json `
-    -MihomoTemplate .\PrismClient.yaml `
+pwsh -File .\Test\Prism\Integration\Matrix\RunMixed.ps1 `
+    -PrismTemplate .\Matrix.json `
+    -MihomoTemplate .\Client.yaml `
     -CaseDirectory mixed-smoke `
     -MihomoExecutable $env:PRISM_MIHOMO
 ```

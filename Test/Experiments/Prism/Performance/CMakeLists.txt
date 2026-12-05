@@ -11,7 +11,7 @@ else()
     set(_experiment_perf_compile_options)
 endif()
 
-add_executable(PrismExperimentSchedulerBenchmark SchedulerBenchmark.cpp)
+add_executable(PrismExperimentSchedulerBenchmark SchedBench.cpp)
 target_compile_options(PrismExperimentSchedulerBenchmark PRIVATE ${_experiment_perf_compile_options})
 target_link_libraries(PrismExperimentSchedulerBenchmark PRIVATE PrismFoundation)
 add_test(NAME Experiment_Prism_SchedulerBenchmark

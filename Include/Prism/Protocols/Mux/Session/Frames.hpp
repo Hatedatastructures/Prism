@@ -1,16 +1,15 @@
 /**
  * @file Frames.hpp
  * @brief 多路复用会话的帧读取、解析、分发和流 ID 职责。
- * @details 读取失败或帧校验失败统一进入会话拆除；合法帧只通过会话状态和
- *          flow control owner 修改流表。
+ * @details 读取或校验失败会拆除会话。
  */
 
 #pragma once
 
 #include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
 #include <Prism/Protocols/Mux/Codec.hpp>
-#include <Prism/Protocols/Mux/SessionOptions.hpp>
-#include <Prism/Protocols/Mux/Session/Contract.hpp>
+#include <Prism/Protocols/Mux/SessOpts.hpp>
+#include <Prism/Protocols/Mux/Session/Session.hpp>
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -21,13 +20,15 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace Prism::Mux
 {
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::FrameLoop() -> Net::awaitable<void>
+    inline auto Session<C, Memory>::FrameLoop()
+        -> Net::awaitable<void>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         std::vector<std::uint8_t> Header(C::HeaderLen);
@@ -40,6 +41,14 @@ namespace Prism::Mux
                 std::as_writable_bytes(std::span<std::uint8_t>(Header.data(), C::HeaderLen)));
             if (HeaderRead.Bytes != C::HeaderLen)
             {
+                (void)Diagnose::Warn(
+                    Opt_.Trace,
+                    "MuxFrameHeaderReadTerminal Session={} Bytes={} Expected={} FaultCode={} "
+                    "Native={}/{}",
+                    Identity_.SessionId.Value(), HeaderRead.Bytes, C::HeaderLen,
+                    Prism::Fault::Describe(HeaderRead.Failure.Code),
+                    HeaderRead.Failure.Native.category().name(),
+                    HeaderRead.Failure.Native.value());
                 Teardown(HeaderRead.Failure);
                 if (Raw_)
                 {
@@ -50,9 +59,13 @@ namespace Prism::Mux
 
             // 解析帧头。
             FrameType Frame{};
-            if (C::ParseHeader(Header, Frame) != Error::None)
+            const auto ParseError = C::ParseHeader(Header, Frame);
+            if (ParseError != Error::None)
             {
-                (void)Diagnose::Warn(Opt_.Trace, "MuxFrameHeaderParseFailed Action=CloseSession");
+                (void)Diagnose::Warn(
+                    Opt_.Trace,
+                    "MuxFrameHeaderParseFailed Session={} WireError={} Action=CloseSession",
+                    Identity_.SessionId.Value(), static_cast<int>(ParseError));
                 ProtocolErrorTeardown();
                 co_return;
             }
@@ -127,11 +140,82 @@ namespace Prism::Mux
         co_return;
     }
 
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::FailControl(
+        const Prism::Fault::Failure Failure, const ProtocolEc &ErrorCode)
+        -> void
+    {
+        Teardown(Failure, ErrorCode);
+        if (Raw_)
+        {
+            (void)Raw_->Close();
+        }
+    }
+
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::HandleControl(const FrameType &Frame)
+        -> bool
+    {
+        try
+        {
+            auto Action = C::Control(Frame);
+            switch (Action.Kind)
+            {
+            case ControlKind::Stream:
+                return false;
+            case ControlKind::Ignore:
+                return true;
+            case ControlKind::StopOpening:
+                PeerGoaway_ = true;
+                return true;
+            case ControlKind::ProtocolError:
+                ProtocolErrorTeardown();
+                return true;
+            case ControlKind::RemoteError:
+                FailControl({Prism::Fault::Code::ConnectionAborted}, make_error_code(Error::IoError));
+                return true;
+            case ControlKind::Reply:
+            {
+                ProtocolEc ErrorCode;
+                const auto Request = EnqueueWrite(std::move(Action.Response), ErrorCode);
+                if (!Request || Request->Canceled)
+                {
+                    auto Failure = Prism::Fault::Failure{Prism::Fault::Code::IoError};
+                    if (ErrorCode == make_error_code(Error::BadLength))
+                    {
+                        Failure = {Prism::Fault::Code::ResourceUnavailable};
+                    }
+                    else if (Request && Request->Canceled)
+                    {
+                        Failure = {Prism::Fault::Code::Blocked};
+                        ErrorCode = make_error_code(Error::Canceled);
+                    }
+                    FailControl(Failure, ErrorCode);
+                }
+                return true;
+            }
+            }
+        }
+        catch (const std::bad_alloc &)
+        {
+            FailControl({Prism::Fault::Code::ResourceUnavailable}, make_error_code(Error::IoError));
+            return true;
+        }
+        catch (...)
+        {
+            FailControl({Prism::Fault::Code::IoError}, make_error_code(Error::IoError));
+            return true;
+        }
+        ProtocolErrorTeardown();
+        return true;
+    }
+
     /** @brief DATA/FIN 帧以所有权移交交付 payload，消除逐帧全量拷贝；
      *         窗口控制/会话级帧 payload 语义不变（小而罕见，走原拷贝路径）。 */
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::DispatchOwned(const FrameType &Frame,
-        std::vector<std::uint8_t> &&Payload) -> void
+        std::vector<std::uint8_t> &&Payload)
+        -> void
     {
         if constexpr (requires(const FrameType &Value)
                       {
@@ -153,7 +237,7 @@ namespace Prism::Mux
                 else return;
             }
         }
-        if (C::IsControl(Frame))
+        if (HandleControl(Frame))
         {
             return;
         }
@@ -217,7 +301,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::RejectIncomingStream(const std::uint32_t StreamId) -> void
+    inline auto Session<C, Memory>::RejectIncomingStream(const std::uint32_t StreamId)
+        -> void
     {
         if (!IsRejectedStream(StreamId))
         {
@@ -236,7 +321,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::ForgetRejectedStream(const std::uint32_t StreamId) noexcept -> void
+    inline auto Session<C, Memory>::ForgetRejectedStream(const std::uint32_t StreamId) noexcept
+        -> void
     {
         const auto It = std::find(RejectedStreams_.begin(), RejectedStreams_.end(), StreamId);
         if (It != RejectedStreams_.end()) RejectedStreams_.erase(It);
@@ -244,135 +330,138 @@ namespace Prism::Mux
 
     /** @brief 接收 SYN 的唯一 stream 创建与预算 owner；当前 session executor 执行，不产生第二事实。 */
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::DispatchOpen(const FrameType& Frame, std::span<const std::uint8_t> Payload) -> void
+    inline auto Session<C, Memory>::DispatchOpen(const FrameType& Frame, std::span<const std::uint8_t> Payload)
+        -> void
     {
-            const auto Id = C::FrameStreamId(Frame);
-            if (Id == 0 || Streams_.contains(Id))
-            {
-                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidOrDuplicateStream");
-                ProtocolErrorTeardown();
-                return;
-            }
-            if (IsRejectedStream(Id))
-            {
-                RejectIncomingStream(Id);
-                return;
-            }
-            if (!IsPeerStreamId(Id))
-            {
-                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
-                ProtocolErrorTeardown();
-                return;
-            }
-            if (Streams_.size() >= Opt_.MaxStreams)
-            {
-                (void)Diagnose::Warn(Opt_.Trace,
-                    "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
-                if constexpr (requires { C::CanRejectIncomingStream; })
-                {
-                    if constexpr (C::CanRejectIncomingStream)
-                    {
-                        RejectIncomingStream(Id);
-                        return;
-                    }
-                }
-                ProtocolErrorTeardown();
-                return;
-            }
-            auto Handle = std::make_shared<StreamHandle<Memory>>(
-                StreamOptions{Id, Opt_.MaxStreamRxBytes, TaskContextForStream(Id)},
-                this->shared_from_this());
-            Streams_[Id] = Handle;
-            InitializeIncomingFlow(Frame);
-            if constexpr (requires(const FrameType &Value)
-                          {
-                              C::IsOpenFrame(Value);
-                              C::BuildOpenAck(std::uint32_t{});
-                          })
-            {
-                if (C::IsOpenFrame(Frame))
-                {
-                    ProtocolEc AckError;
-                    (void)EnqueueWrite(C::BuildOpenAck(Id), AckError);
-                }
-            }
-            Incoming_.push_back(Handle);
-            AcceptNotify_.try_send(boost::system::error_code{});
-            if (!Payload.empty())
-            {
-                if (!DeliverRx(Handle, Payload))
-                {
-                    ProtocolErrorTeardown();
-                }
-            }
+        const auto Id = C::FrameStreamId(Frame);
+        if (Id == 0 || Streams_.contains(Id))
+        {
+            (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidOrDuplicateStream");
+            ProtocolErrorTeardown();
             return;
-    }
-    /** @brief 已有流 DATA 与显式允许的隐式开流，错误仍由同 session teardown 收口。 */
-    template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::DispatchData(const FrameType& Frame, std::span<const std::uint8_t> Payload) -> void
-    {
-            const auto Id = C::FrameStreamId(Frame);
-            const auto It = Streams_.find(Id);
-            if (It != Streams_.end() && It->second)
+        }
+        if (IsRejectedStream(Id))
+        {
+            RejectIncomingStream(Id);
+            return;
+        }
+        if (!IsPeerStreamId(Id))
+        {
+            (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
+            ProtocolErrorTeardown();
+            return;
+        }
+        if (Streams_.size() >= Opt_.MaxStreams)
+        {
+            (void)Diagnose::Warn(Opt_.Trace,
+                "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
+            if constexpr (requires { C::CanRejectIncomingStream; })
             {
-                if (!DeliverRx(It->second, Payload))
+                if constexpr (C::CanRejectIncomingStream)
                 {
-                    ProtocolErrorTeardown();
-                }
-                return;
-            }
-            if (IsRejectedStream(Id)) return;
-            // 隐式开流（h2mux 无 SYN 帧：首数据帧即开流）。
-            if (Id == 0)
-            {
-                return;
-            }
-            if constexpr (requires { C::AllowsImplicitOpen; })
-            {
-                if (!C::AllowsImplicitOpen)
-                {
-                    ProtocolErrorTeardown();
+                    RejectIncomingStream(Id);
                     return;
                 }
             }
-            else
+            ProtocolErrorTeardown();
+            return;
+        }
+        auto Handle = std::make_shared<StreamHdl<Memory>>(
+            StreamOptions{Id, Opt_.MaxStreamRxBytes, TaskContextForStream(Id)},
+            this->shared_from_this());
+        Streams_[Id] = Handle;
+        InitializeIncomingFlow(Frame);
+        if constexpr (requires(const FrameType &Value)
+                      {
+                          C::IsOpenFrame(Value);
+                          C::BuildOpenAck(std::uint32_t{});
+                      })
+        {
+            if (C::IsOpenFrame(Frame))
+            {
+                ProtocolEc AckError;
+                (void)EnqueueWrite(C::BuildOpenAck(Id), AckError);
+            }
+        }
+        Incoming_.push_back(Handle);
+        AcceptNotify_.try_send(boost::system::error_code{});
+        if (!Payload.empty())
+        {
+            if (!DeliverRx(Handle, Payload))
             {
                 ProtocolErrorTeardown();
-                return;
             }
-            if (!IsPeerStreamId(Id))
+        }
+        return;
+    }
+    /** @brief 已有流 DATA 与显式允许的隐式开流，错误仍由同 session teardown 收口。 */
+    template <typename C, Prism::Memory::Restrict Memory>
+    inline auto Session<C, Memory>::DispatchData(const FrameType& Frame, std::span<const std::uint8_t> Payload)
+        -> void
+    {
+        const auto Id = C::FrameStreamId(Frame);
+        const auto It = Streams_.find(Id);
+        if (It != Streams_.end() && It->second)
+        {
+            if (!DeliverRx(It->second, Payload))
             {
-                (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
                 ProtocolErrorTeardown();
-                return;
-            }
-            if (Streams_.size() >= Opt_.MaxStreams)
-            {
-                (void)Diagnose::Warn(Opt_.Trace,
-                    "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
-                ProtocolErrorTeardown();
-                return;
-            }
-            auto Handle = std::make_shared<StreamHandle<Memory>>(
-                StreamOptions{Id, Opt_.MaxStreamRxBytes, TaskContextForStream(Id)},
-                this->shared_from_this());
-            Streams_[Id] = Handle;
-            Incoming_.push_back(Handle);
-            AcceptNotify_.try_send(boost::system::error_code{});
-            if (!Payload.empty())
-            {
-                if (!DeliverRx(Handle, Payload))
-                {
-                    ProtocolErrorTeardown();
-                }
             }
             return;
+        }
+        if (IsRejectedStream(Id)) return;
+        // 隐式开流（h2mux 无 SYN 帧：首数据帧即开流）。
+        if (Id == 0)
+        {
+            return;
+        }
+        if constexpr (requires { C::AllowsImplicitOpen; })
+        {
+            if (!C::AllowsImplicitOpen)
+            {
+                ProtocolErrorTeardown();
+                return;
+            }
+        }
+        else
+        {
+            ProtocolErrorTeardown();
+            return;
+        }
+        if (!IsPeerStreamId(Id))
+        {
+            (void)Diagnose::Warn(Opt_.Trace, "MuxOpenRejected Reason=InvalidStreamId");
+            ProtocolErrorTeardown();
+            return;
+        }
+        if (Streams_.size() >= Opt_.MaxStreams)
+        {
+            (void)Diagnose::Warn(Opt_.Trace,
+                "MuxOpenRejected Reason=StreamLimit Active={} Limit={}", Streams_.size(), Opt_.MaxStreams);
+            ProtocolErrorTeardown();
+            return;
+        }
+        auto Handle = std::make_shared<StreamHdl<Memory>>(
+            StreamOptions{Id, Opt_.MaxStreamRxBytes, TaskContextForStream(Id)},
+            this->shared_from_this());
+        Streams_[Id] = Handle;
+        Incoming_.push_back(Handle);
+        AcceptNotify_.try_send(boost::system::error_code{});
+        if (!Payload.empty())
+        {
+            if (!DeliverRx(Handle, Payload))
+            {
+                ProtocolErrorTeardown();
+            }
+        }
+        return;
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
     inline auto Session<C, Memory>::Dispatch(
         const FrameType &Frame,
-        const std::span<const std::uint8_t> Payload) -> void
+        const std::span<const std::uint8_t> Payload)
+        -> void
     {
         if constexpr (requires(const FrameType &Value)
                       {
@@ -395,8 +484,7 @@ namespace Prism::Mux
             }
         }
 
-        // 会话级控制帧（心跳/GO_AWAY）：不进入虚拟流状态机。
-        if (C::IsControl(Frame))
+        if (HandleControl(Frame))
         {
             return;
         }
@@ -452,7 +540,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::AllocateId() -> std::uint32_t
+    inline auto Session<C, Memory>::AllocateId()
+        -> std::uint32_t
     {
         if (Streams_.size() >= Opt_.MaxStreams)
         {
@@ -486,7 +575,8 @@ namespace Prism::Mux
 
     template <typename C, Prism::Memory::Restrict Memory>
     [[nodiscard]] inline auto Session<C, Memory>::IsPeerStreamId(
-        const std::uint32_t Id) const noexcept -> bool
+        const std::uint32_t Id) const noexcept
+        -> bool
     {
         const bool PeerOdd = Opt_.Role == Prism::Mux::Role::Server;
         return ((Id & 1U) != 0U) == PeerOdd;

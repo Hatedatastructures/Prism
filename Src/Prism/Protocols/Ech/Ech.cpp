@@ -2,7 +2,7 @@
  * @file Ech.cpp
  * @brief ECH 密钥生成、文件 prepare 和 Native TLS context 安装实现。
  */
-#include <Prism/Protocols/Ech/ServerKeys.hpp>
+#include <Prism/Protocols/Ech/PrepKeys.hpp>
 #include <Prism/Protocols/Ech/Detail/Hello.hpp>
 
 #include <openssl/crypto.h>
@@ -24,9 +24,15 @@
 namespace
 {
 
+    /** @brief 单个序列化 ECHConfig 文件的最大字节数。 */
     constexpr std::size_t MaxSerializedEchConfigBytes = 65535U;
 
-    auto HpkeKeyFree(EVP_HPKE_KEY *Key) -> void
+    /**
+     * @brief 释放 HPKE 密钥。
+     * @param Key 待释放的密钥；允许为空。
+     */
+    auto HpkeKeyFree(EVP_HPKE_KEY* Key)
+        -> void
     {
         if (Key)
         {
@@ -34,13 +40,19 @@ namespace
         }
     }
 
+    /** @brief 独占持有 HPKE 密钥。 */
     using HpkeKeyPtr = std::unique_ptr<EVP_HPKE_KEY, decltype(&HpkeKeyFree)>;
 
+    /**
+     * @brief 从 X25519 私钥构造 HPKE 密钥。
+     * @param PrivateKey 调用期间借用的原始私钥。
+     * @return 拥有密钥的句柄；分配或初始化失败时为空。
+     */
     auto MakeHpkeKey(
         const std::span<const std::uint8_t, Prism::Ech::Detail::PrivateKeyLen> PrivateKey)
         -> HpkeKeyPtr
     {
-        auto *Key = EVP_HPKE_KEY_new();
+        auto* Key = EVP_HPKE_KEY_new();
         if (!Key)
         {
             return HpkeKeyPtr(nullptr, &HpkeKeyFree);
@@ -53,6 +65,11 @@ namespace
         return HpkeKeyPtr(Key, &HpkeKeyFree);
     }
 
+    /**
+     * @brief 为单个 ECHConfig 添加两字节长度前缀。
+     * @param EchConfig 序列化配置。
+     * @return 带长度前缀的配置；长度超过 65535 字节时为空。
+     */
     auto BuildConfigList(const std::span<const std::uint8_t> EchConfig)
         -> std::vector<std::uint8_t>
     {
@@ -68,8 +85,14 @@ namespace
         return List;
     }
 
+    /**
+     * @brief 检查文件大小是否在非零上限内。
+     * @param Path 文件路径。
+     * @param Maximum 允许的最大字节数。
+     * @return 有效大小；查询失败、文件为空或超限时返回错误。
+     */
     [[nodiscard]] auto ReadFileSize(
-        const std::filesystem::path &Path,
+        const std::filesystem::path& Path,
         const std::uintmax_t Maximum)
         -> std::expected<std::uintmax_t, Prism::Fault::Failure>
     {
@@ -92,19 +115,28 @@ namespace
         return Size;
     }
 
+    /** @brief 持有读取期间的私钥副本，析构时清零。 */
     struct SensitivePrivateKey final
     {
+        /** @brief 原始私钥字节。 */
         std::array<std::uint8_t, Prism::Ech::Detail::PrivateKeyLen> Bytes{};
 
+        /** @brief 清零私钥缓冲。 */
         ~SensitivePrivateKey()
         {
             OPENSSL_cleanse(Bytes.data(), Bytes.size());
         }
     };
 
+    /**
+     * @brief 读取固定长度的原始私钥。
+     * @param Path 私钥文件路径。
+     * @param[out] Output 接收私钥；读取失败时可能已部分更新。
+     * @return 读取成功时为空；文件或长度无效时返回错误。
+     */
     [[nodiscard]] auto ReadPrivateKey(
-        const std::filesystem::path &Path,
-        SensitivePrivateKey &Output)
+        const std::filesystem::path& Path,
+        SensitivePrivateKey& Output)
         -> std::expected<void, Prism::Fault::Failure>
     {
         const auto Size = ReadFileSize(Path, Output.Bytes.size());
@@ -123,7 +155,7 @@ namespace
             return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::FileOpenfail});
         }
-        File.read(reinterpret_cast<char *>(Output.Bytes.data()),
+        File.read(reinterpret_cast<char*>(Output.Bytes.data()),
                   static_cast<std::streamsize>(Output.Bytes.size()));
         if (File.gcount() != static_cast<std::streamsize>(Output.Bytes.size()) ||
             File.peek() != std::char_traits<char>::eof())
@@ -134,7 +166,12 @@ namespace
         return {};
     }
 
-    [[nodiscard]] auto ReadSerializedEchConfig(const std::filesystem::path &Path)
+    /**
+     * @brief 读取单个序列化 ECHConfig 文件。
+     * @param Path 配置文件路径。
+     * @return 配置字节；文件为空、超限或读取失败时返回错误。
+     */
+    [[nodiscard]] auto ReadSerializedEchConfig(const std::filesystem::path& Path)
         -> std::expected<std::vector<std::uint8_t>, Prism::Fault::Failure>
     {
         const auto Size = ReadFileSize(Path, MaxSerializedEchConfigBytes);
@@ -149,7 +186,7 @@ namespace
             return std::unexpected(Prism::Fault::Failure{
                 Prism::Fault::Code::FileOpenfail});
         }
-        File.read(reinterpret_cast<char *>(Config.data()),
+        File.read(reinterpret_cast<char*>(Config.data()),
                   static_cast<std::streamsize>(Config.size()));
         if (File.gcount() != static_cast<std::streamsize>(Config.size()) ||
             File.peek() != std::char_traits<char>::eof())
@@ -168,9 +205,10 @@ namespace Prism::Ech::Detail
     auto GenerateKeypair(
         const std::string_view PublicName,
         const std::size_t MaxNameLen,
-        EchKeypair &Output) -> Prism::Fault::Code
+        EchKeypair& Output)
+        -> Prism::Fault::Code
     {
-        auto *RawKey = EVP_HPKE_KEY_new();
+        auto* RawKey = EVP_HPKE_KEY_new();
         if (!RawKey)
         {
             return Prism::Fault::Code::CryptoError;
@@ -194,7 +232,7 @@ namespace Prism::Ech::Detail
         {
             return Prism::Fault::Code::CryptoError;
         }
-        std::uint8_t *ConfigOut = nullptr;
+        std::uint8_t* ConfigOut = nullptr;
         std::size_t ConfigLen = 0;
         if (!SSL_marshal_ech_config(&ConfigOut, &ConfigLen, ConfigId, Key.get(),
                                     std::string(PublicName).c_str(), MaxNameLen))
@@ -214,7 +252,8 @@ namespace Prism::Ech::Detail
         return Prism::Fault::Code::Success;
     }
 
-    auto KeypairFromPrivate(const KeypairParameters &Params) -> Prism::Fault::Code
+    auto KeypairFromPrivate(const KeypairParameters& Params)
+        -> Prism::Fault::Code
     {
         auto Key = MakeHpkeKey(Params.PrivateKey);
         if (!Key)
@@ -222,7 +261,7 @@ namespace Prism::Ech::Detail
             return Prism::Fault::Code::CryptoError;
         }
 
-        std::uint8_t *ConfigOut = nullptr;
+        std::uint8_t* ConfigOut = nullptr;
         std::size_t ConfigLen = 0;
         if (!SSL_marshal_ech_config(&ConfigOut, &ConfigLen, 0, Key.get(),
                                     std::string(Params.PublicName).c_str(), Params.MaxNameLen))
@@ -244,7 +283,8 @@ namespace Prism::Ech::Detail
 
     auto MakeEchKeys(
         const std::span<const std::uint8_t, PrivateKeyLen> PrivateKey,
-        const std::span<const std::uint8_t> EchConfig) -> EchKeys
+        const std::span<const std::uint8_t> EchConfig)
+        -> EchKeys
     {
         auto Key = MakeHpkeKey(PrivateKey);
         if (!Key)
@@ -264,8 +304,8 @@ namespace Prism::Ech::Detail
     }
 
     auto PrepareServerKeyFiles(
-        const std::filesystem::path &PrivateKeyPath,
-        const std::filesystem::path &EchConfigPath)
+        const std::filesystem::path& PrivateKeyPath,
+        const std::filesystem::path& EchConfigPath)
         -> std::expected<EchKeys, Prism::Fault::Failure>
     {
         SensitivePrivateKey PrivateKey;
@@ -287,7 +327,8 @@ namespace Prism::Ech::Detail
         return std::move(Keys);
     }
 
-    auto ContainsEchExtension(const std::span<const std::byte> Raw) -> bool
+    auto ContainsEchExtension(const std::span<const std::byte> Raw)
+        -> bool
     {
         // TLS 记录头：5 字节
         if (Raw.size() < 5 || std::to_integer<std::uint8_t>(Raw[0]) != 0x16)
@@ -395,13 +436,13 @@ namespace Prism::Ech::Detail
 
 namespace Prism::Ech
 {
-    PreparedServerKeys::PreparedServerKeys(Detail::EchKeys Keys)
+    PrepKeys::PrepKeys(Detail::EchKeys Keys)
         : Keys_(std::move(Keys))
     {
     }
 
     auto PrepareServerKeys(const ServerKeyFiles Files)
-        -> std::expected<PreparedServerKeys, Prism::Fault::Failure>
+        -> std::expected<PrepKeys, Prism::Fault::Failure>
     {
         if (Files.PrivateKey.empty() || Files.EchConfig.empty())
         {
@@ -413,10 +454,10 @@ namespace Prism::Ech
         {
             return std::unexpected(Keys.error());
         }
-        return PreparedServerKeys(std::move(*Keys));
+        return PrepKeys(std::move(*Keys));
     }
 
-    auto InstallServerKeys(SSL_CTX *Context, PreparedServerKeys Prepared)
+    auto InstallServerKeys(SSL_CTX* Context, PrepKeys Prepared)
         -> std::expected<void, Prism::Fault::Failure>
     {
         if (!Context || !Prepared.Keys_)

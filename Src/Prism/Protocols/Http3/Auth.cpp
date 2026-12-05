@@ -70,7 +70,8 @@ namespace Prism::Http3
         return {};
     }
 
-    auto HeaderBlock::Clear() noexcept -> void
+    auto HeaderBlock::Clear() noexcept
+        -> void
     {
         Fields.clear();
         if (Storage_)
@@ -80,7 +81,8 @@ namespace Prism::Http3
         }
     }
 
-    auto HeaderBlock::ByteSize() const noexcept -> std::size_t
+    auto HeaderBlock::ByteSize() const noexcept
+        -> std::size_t
     {
         std::size_t Total = 0;
         for (const auto &Field : Fields)
@@ -99,7 +101,8 @@ namespace Prism::Http3
         return Total;
     }
 
-    auto HeaderBlock::WithinLimits() const noexcept -> bool
+    auto HeaderBlock::WithinLimits() const noexcept
+        -> bool
     {
         if (Fields.size() > HeaderLimits::MaxHeaderFields)
         {

@@ -7,8 +7,8 @@
 ## 你需要做的事
 
 1. 保留当前工作状态，再将 Docs/Plan 下的新文档合并到项目相应目录。以本包的 Goal.md 替换旧 Goal 内容；旧 Goal 不再保留副本。
-2. **不要覆盖已有 State.md。** 当前 State 位于 `TaskWorkspace/TransportAllProtocols/State.md`；本包只带 `Templates/State.template.md`，让主会话按需迁移字段并保留真实状态、决策和证据。
-3. 将 StartPrompt.txt 的完整内容粘贴到主会话。提示词也收录于 Docs/Plan/Prompts.md。
+2. **不要覆盖已有 State.md。** 当前 State 位于 `TaskWorkspace/TransportAllProtocols/State.md`；本包只带 `Templates/State.md`，让主会话按需迁移字段并保留真实状态、决策和证据。
+3. 将 Start.txt 的完整内容粘贴到主会话。提示词也收录于 Docs/Plan/Prompts.md。
 4. 主会话先核对真实文件、环境、权限、未提交修改和已有证据，再派发任务并开始第一个可证伪实验。指导文件无需为了本任务提交到 GitHub；执行环境必须实际能读到这些本地文件。
 
 本包没有修改仓库的 AGENTS.md、源码或现有状态。若本地规则与新任务发生实质冲突，由主会话指出具体条款并按当前有效授权解决；不能以本包为理由绕过系统权限、审批控制或用户未授权的行为。
@@ -18,12 +18,12 @@
 | 文件 | 作用 | 读取时机 |
 |---|---|---|
 | Docs/Plan/Goal.md | G1–G4 目标、最终数值门槛、资产保护、闭环 | 主会话开始/恢复；派发时提取子任务所需边界 |
-| Docs/Plan/AgentExecution.md | 角色、依赖、写入归属、状态转换、主会话验收和纠偏 | 主会话首次接手必读部分；之后按当前操作选章节 |
-| Docs/Plan/TaskTemplates.md | 任务卡、接单、提交、问题证据、退回和交接模板 | 创建或验收相应任务时选用 |
+| Docs/Plan/Dispatch.md | 角色、依赖、写入归属、状态转换、主会话验收和纠偏 | 主会话首次接手必读部分；之后按当前操作选章节 |
+| Docs/Plan/Tasks.md | 任务卡、接单、提交、问题证据、退回和交接模板 | 创建或验收相应任务时选用 |
 | Docs/Plan/Validation.md | 测量、正确性和证据有效性 | 做相应验证前读取相关部分 |
 | Docs/Plan/Prompts.md | 主会话、角色、恢复、纠偏、阶段轮转与子代理槽位管理的可复制提示词 | 按需复制对应块 |
-| Docs/Plan/Templates/State.template.md | 未填事实的状态结构 | 只在没有状态时初始化，或补齐已有状态的必要字段 |
-| StartPrompt.txt | 主会话启动提示词的纯文本副本 | 首次启动或更换此执行规则时 |
+| Docs/Plan/Templates/State.md | 未填事实的状态结构 | 只在没有状态时初始化，或补齐已有状态的必要字段 |
+| Start.txt | 主会话启动提示词的纯文本副本 | 首次启动或更换此执行规则时 |
 
 不要在每轮要求模型全文读取本包。每轮的必要上下文是：短 Goal、当前状态、当前任务、相关调用链和有效证据。详细方法由当前行动触发读取。
 

@@ -1,7 +1,8 @@
 /** @file UdpTunnel.cpp @brief VLESS 普通 UDP 帧读写、目标解析与空闲超时实现。 */
-#include <Prism/Protocols/Vless/UdpCodec.hpp>
 #include <Prism/Protocols/Vless/UdpTunnel.hpp>
-#include <Prism/Transport/Transmission.hpp>
+
+#include <Prism/Protocols/Vless/UdpCodec.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -35,14 +36,16 @@ namespace Prism::Vless
 {
     namespace
     {
-        [[nodiscard]] auto IsRetryableLifecycleFailure(const Failure& Value) noexcept -> bool
+        [[nodiscard]] auto IsRetryableLifecycleFailure(const Failure& Value) noexcept
+            -> bool
         {
             return Value.Failed() &&
                 (Value.Code == Prism::Fault::Code::Canceled || Value.Code == Prism::Fault::Code::WouldBlock ||
                     Value.Code == Prism::Fault::Code::Blocked);
         }
 
-        auto PreserveLifecycleFailure(TunnelResult& Primary, const Failure Value) noexcept -> void
+        auto PreserveLifecycleFailure(TunnelResult& Primary, const Failure Value) noexcept
+            -> void
         {
             if (Value.Succeeded())
                 return;
@@ -51,6 +54,7 @@ namespace Prism::Vless
         }
     } // namespace
 
+    /** @brief 协调入站读取、目标回包与各自的取消。 */
     struct UdpTunnel::RunState final
     {
         using Signal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
@@ -60,12 +64,19 @@ namespace Prism::Vless
         {
         }
 
+        /** @brief 首个数据报成功发送后的通知。 */
         Signal FirstSend;
+        /** @brief 入站帧读取结束后的通知。 */
         Signal InputEnd;
+        /** @brief 等待回包的空闲计时器。 */
         Net::steady_timer ReplyIdle;
+        /** @brief 入站读取任务的取消信号。 */
         Net::cancellation_signal ReaderCancellation;
+        /** @brief 回包任务的取消信号。 */
         Net::cancellation_signal ReplyCancellation;
+        /** @brief 是否已有数据报成功发送。 */
         bool HasSent{false};
+        /** @brief 入站帧读取是否已结束。 */
         bool InputEnded{false};
     };
 
@@ -73,7 +84,7 @@ namespace Prism::Vless
         : Stream_(std::move(Stream)), Options_(std::move(Options)),
           Executor_(Net::make_strand(RequireStreamExecutor(Stream_))),
           Frames_(Stream_, Options_.Services.IdleTimeout, Executor_), Egress_(Executor_),
-          Activity_(std::make_shared<Prism::Protocols::ProtocolActivity>(Executor_))
+          Activity_(std::make_shared<Prism::Protocols::ProtoAct>(Executor_))
     {
         Observation_.Sink = Options_.Services.Traffic;
         Observation_.Owner = Prism::Foundation::TrafficEvent{.Generation = Options_.TaskIdentity.Generation,
@@ -92,32 +103,57 @@ namespace Prism::Vless
         return Stream->Executor();
     }
 
-    [[nodiscard]] auto UdpTunnel::Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    [[nodiscard]] auto UdpTunnel::Activity() const
+        -> std::shared_ptr<Prism::Contract::CarrAct>
     {
         return std::const_pointer_cast<UdpTunnel>(weak_from_this().lock());
     }
 
-    auto UdpTunnel::Seal() noexcept -> void
+    auto UdpTunnel::Seal() noexcept
+        -> void
     {
         Activity_->Seal();
     }
 
-    [[nodiscard]] auto UdpTunnel::IsRetired() const noexcept -> bool
+    [[nodiscard]] auto UdpTunnel::IsRetired() const noexcept
+        -> bool
     {
-        const auto Wrapper = Stream_ ? Stream_->Activity() : nullptr;
-        const auto* Underlying = Stream_ ? Stream_->NextLayer() : nullptr;
-        const auto Carrier = Underlying ? Underlying->Activity() : nullptr;
+        const auto Wrapper = [&]() -> std::shared_ptr<Prism::Contract::CarrAct>
+        {
+            if (Stream_)
+            {
+                return Stream_->Activity();
+            }
+            return nullptr;
+        }();
+        const auto* Underlying = [&]() -> Prism::IoCarrier*
+        {
+            if (Stream_)
+            {
+                return Stream_->NextLayer();
+            }
+            return nullptr;
+        }();
+        const auto Carrier = [&]() -> std::shared_ptr<Prism::Contract::CarrAct>
+        {
+            if (Underlying)
+            {
+                return Underlying->Activity();
+            }
+            return nullptr;
+        }();
         return CloseResourcesCompleted_.load(std::memory_order_acquire) && Activity_->IsRetired() &&
             Wrapper && Wrapper->IsRetired() && Carrier && Carrier->IsRetired();
     }
 
-    UdpTunnelFrames::UdpTunnelFrames(std::shared_ptr<Conn<>> Stream, std::chrono::milliseconds Timeout,
+    UdpFrames::UdpFrames(std::shared_ptr<Conn<>> Stream, std::chrono::milliseconds Timeout,
         Net::any_io_executor Executor)
         : Stream_(std::move(Stream)), Timeout_(Timeout), Timer_(std::move(Executor)),
           TimeoutExpired_(std::make_shared<std::atomic<bool>>(false))
     {
     }
-    [[nodiscard]] auto UdpTunnelFrames::Read(std::vector<std::uint8_t>& Frame) -> Net::awaitable<UdpResult>
+    [[nodiscard]] auto UdpFrames::Read(std::vector<std::uint8_t>& Frame)
+        -> Net::awaitable<UdpResult>
     {
         if (Frame.capacity() > MaxRetainedFrameCapacity)
         {
@@ -157,7 +193,7 @@ namespace Prism::Vless
         }
         co_return UdpResult{};
     }
-    [[nodiscard]] auto UdpTunnelFrames::Write(std::span<const std::uint8_t> Frame)
+    [[nodiscard]] auto UdpFrames::Write(std::span<const std::uint8_t> Frame)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         std::size_t Transferred = 0;
@@ -176,7 +212,8 @@ namespace Prism::Vless
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
-    [[nodiscard]] auto UdpTunnelFrames::ReadExact(std::span<std::byte> Buffer) -> Net::awaitable<UdpResult>
+    [[nodiscard]] auto UdpFrames::ReadExact(std::span<std::byte> Buffer)
+        -> Net::awaitable<UdpResult>
     {
         if (PendingTerminal_)
             co_return std::unexpected(UdpFailure{*PendingTerminal_, 0U});
@@ -214,13 +251,13 @@ namespace Prism::Vless
             PendingTerminal_ = ReadResult.Failure;
         co_return Project(ReadResult, Buffer.size());
     }
-    [[nodiscard]] auto UdpTunnelFrames::ReadCarrierExact(std::span<std::byte> Buffer)
+    [[nodiscard]] auto UdpFrames::ReadCarrierExact(std::span<std::byte> Buffer)
         -> Net::awaitable<Prism::IoResult>
     {
-        auto& Carrier = static_cast<Prism::Transmission&>(*Stream_);
+        auto& Carrier = static_cast<Prism::IoCarrier&>(*Stream_);
         co_return co_await Carrier.ReadExact(Buffer);
     }
-    [[nodiscard]] auto UdpTunnelFrames::Project(const Prism::IoResult Result, const std::size_t Expected)
+    [[nodiscard]] auto UdpFrames::Project(const Prism::IoResult Result, const std::size_t Expected)
         -> UdpResult
     {
         if (Result.Bytes > Expected)
@@ -236,7 +273,8 @@ namespace Prism::Vless
         return std::unexpected(UdpFailure{{Prism::Fault::Code::BadMessage}, Result.Bytes});
     }
 
-    auto UdpTunnel::ResolveTarget() -> Net::awaitable<std::expected<Udp::endpoint, Failure>>
+    auto UdpTunnel::ResolveTarget()
+        -> Net::awaitable<std::expected<Udp::endpoint, Failure>>
     {
         const auto Target = Detail::ToNetworkTarget(Options_.Target);
         if (!Target)
@@ -273,12 +311,14 @@ namespace Prism::Vless
         co_return *Resolved;
     }
 
-    auto UdpTunnel::Execute() -> Net::awaitable<TunnelResult>
+    auto UdpTunnel::Execute()
+        -> Net::awaitable<TunnelResult>
     {
         co_return co_await RunCore();
     }
 
-    [[nodiscard]] auto UdpTunnel::Run() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto UdpTunnel::Run()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         if (Started_)
@@ -357,7 +397,8 @@ namespace Prism::Vless
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    [[nodiscard]] auto UdpTunnel::Drain() -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto UdpTunnel::Drain()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::dispatch(Executor_, Net::use_awaitable);
         CloseResources();
@@ -368,8 +409,22 @@ namespace Prism::Vless
         {
             PreserveLifecycleFailure(FirstFailure, Drained.error());
         }
-        const auto Underlying = Stream_ ? Stream_->Underlying() : SharedTransmission{};
-        const auto Carrier = Underlying ? Underlying->Activity() : nullptr;
+        const auto Underlying = [&]() -> SharedIoCarrier
+        {
+            if (Stream_)
+            {
+                return Stream_->Underlying();
+            }
+            return {};
+        }();
+        const auto Carrier = [&]() -> std::shared_ptr<Prism::Contract::CarrAct>
+        {
+            if (Underlying)
+            {
+                return Underlying->Activity();
+            }
+            return nullptr;
+        }();
         if (!Underlying || !Carrier)
         {
             PreserveLifecycleFailure(FirstFailure, {Prism::Fault::Code::Blocked});
@@ -385,7 +440,14 @@ namespace Prism::Vless
         }
         CloseResources();
         const auto CarrierRetired = Carrier && Carrier->IsRetired();
-        const auto Wrapper = Stream_ ? Stream_->Activity() : nullptr;
+        const auto Wrapper = [&]() -> std::shared_ptr<Prism::Contract::CarrAct>
+        {
+            if (Stream_)
+            {
+                return Stream_->Activity();
+            }
+            return nullptr;
+        }();
         if (CarrierRetired && !Wrapper)
         {
             PreserveLifecycleFailure(FirstFailure, {Prism::Fault::Code::Blocked});
@@ -406,14 +468,22 @@ namespace Prism::Vless
         }
         if (IsRetired())
         {
-            CompleteTraffic(!FirstFailure ? FirstFailure.error() : Prism::Fault::Failure{});
+            CompleteTraffic([&]() -> Prism::Fault::Failure
+            {
+                if (!FirstFailure)
+                {
+                    return Prism::Fault::Failure{FirstFailure.error()};
+                }
+                return {};
+            }());
         }
         if (!FirstFailure)
             co_return std::unexpected(FirstFailure.error());
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto UdpTunnel::Cancel() noexcept -> void
+    auto UdpTunnel::Cancel() noexcept
+        -> void
     {
         try
         {
@@ -427,7 +497,8 @@ namespace Prism::Vless
         }
     }
 
-    auto UdpTunnel::Close() noexcept -> void
+    auto UdpTunnel::Close() noexcept
+        -> void
     {
         try
         {
@@ -441,7 +512,8 @@ namespace Prism::Vless
         }
     }
 
-    auto UdpTunnel::RunCore() -> Net::awaitable<TunnelResult>
+    auto UdpTunnel::RunCore()
+        -> Net::awaitable<TunnelResult>
     {
         const auto Target = co_await ResolveTarget();
         if (!Target)
@@ -655,12 +727,14 @@ namespace Prism::Vless
         co_return TunnelResult{};
     }
 
-    [[nodiscard]] auto UdpTunnel::IsCloseCancellation(const Failure& Cause) const noexcept -> bool
+    [[nodiscard]] auto UdpTunnel::IsCloseCancellation(const Failure& Cause) const noexcept
+        -> bool
     {
         return Closed_ && !Cancelled_ && Cause.Code == Prism::Fault::Code::Canceled;
     }
 
-    auto UdpTunnel::RecordFailure(const Failure Value) noexcept -> void
+    auto UdpTunnel::RecordFailure(const Failure Value) noexcept
+        -> void
     {
         if (Value.Code == Prism::Fault::Code::Canceled && Cancelled_)
         {
@@ -671,7 +745,8 @@ namespace Prism::Vless
             (void)RunFailure_.TrySet(Value);
     }
 
-    auto UdpTunnel::Report() noexcept -> void
+    auto UdpTunnel::Report() noexcept
+        -> void
     {
         if (Reported_)
             return;
@@ -688,7 +763,8 @@ namespace Prism::Vless
         Reported_ = true;
     }
 
-    auto UdpTunnel::CompleteTraffic(const Failure Value) noexcept -> void
+    auto UdpTunnel::CompleteTraffic(const Failure Value) noexcept
+        -> void
     {
         if (TrafficCompleted_)
             return;
@@ -698,7 +774,8 @@ namespace Prism::Vless
         TrafficCompleted_ = true;
     }
 
-    auto UdpTunnel::CancelOnExecutor() noexcept -> void
+    auto UdpTunnel::CancelOnExecutor() noexcept
+        -> void
     {
         if (Cancelled_ || Drained_)
         {
@@ -720,12 +797,14 @@ namespace Prism::Vless
         CloseResources();
     }
 
-    auto UdpTunnel::CloseOnExecutor() noexcept -> void
+    auto UdpTunnel::CloseOnExecutor() noexcept
+        -> void
     {
         CloseResources();
     }
 
-    auto UdpTunnel::CloseResources() noexcept -> void
+    auto UdpTunnel::CloseResources() noexcept
+        -> void
     {
         if (Closed_ && CloseResourcesCompleted_.load(std::memory_order_acquire))
         {
@@ -763,7 +842,14 @@ namespace Prism::Vless
         }
         bool CarrierRetired = false;
         bool WrapperRetired = false;
-        const auto Underlying = Stream_ ? Stream_->Underlying() : SharedTransmission{};
+        const auto Underlying = [&]() -> SharedIoCarrier
+        {
+            if (Stream_)
+            {
+                return Stream_->Underlying();
+            }
+            return {};
+        }();
         if (Underlying)
         {
             try

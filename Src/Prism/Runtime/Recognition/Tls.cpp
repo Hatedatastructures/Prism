@@ -11,9 +11,8 @@ namespace Prism::Recognition::detail
 {
     namespace
     {
-        auto AppendHandshake(
-            std::vector<std::uint8_t>& Handshake,
-            const std::span<const std::uint8_t> Bytes) -> void
+        auto AppendHandshake(std::vector<std::uint8_t>& Handshake, const std::span<const std::uint8_t> Bytes)
+            -> void
         {
             Handshake.reserve(Handshake.size() + Bytes.size());
             for (const auto Byte : Bytes)
@@ -23,36 +22,33 @@ namespace Prism::Recognition::detail
         }
     }
 
-    auto ReadU16(const std::span<const std::uint8_t> Data,
-                 const std::size_t Offset,
-                 std::uint16_t& Value) noexcept -> bool
+    auto ReadU16(const std::span<const std::uint8_t> Data, const std::size_t Offset,
+                 std::uint16_t& Value) noexcept
+        -> bool
     {
         if (Offset > Data.size() || Data.size() - Offset < 2)
         {
             return false;
         }
-        Value = static_cast<std::uint16_t>(Data[Offset]) << 8 |
-            static_cast<std::uint16_t>(Data[Offset + 1]);
+        Value = static_cast<std::uint16_t>(Data[Offset]) << 8 | static_cast<std::uint16_t>(Data[Offset + 1]);
         return true;
     }
 
-    auto ReadU24(const std::span<const std::uint8_t> Data,
-                 const std::size_t Offset,
-                 std::size_t& Value) noexcept -> bool
+    auto ReadU24(const std::span<const std::uint8_t> Data, const std::size_t Offset,
+                 std::size_t& Value) noexcept
+        -> bool
     {
         if (Offset > Data.size() || Data.size() - Offset < 3)
         {
             return false;
         }
         Value = static_cast<std::size_t>(Data[Offset]) << 16 |
-            static_cast<std::size_t>(Data[Offset + 1]) << 8 |
-            static_cast<std::size_t>(Data[Offset + 2]);
+            static_cast<std::size_t>(Data[Offset + 1]) << 8 | static_cast<std::size_t>(Data[Offset + 2]);
         return true;
     }
 
-    auto ParseServerName(
-        const std::span<const std::uint8_t> Data,
-        std::string& ServerName) -> bool
+    auto ParseServerName(const std::span<const std::uint8_t> Data, std::string& ServerName)
+        -> bool
     {
         std::uint16_t ListLength = 0;
         if (Data.size() < 2 || !ReadU16(Data, 0, ListLength) || ListLength != Data.size() - 2)
@@ -87,9 +83,8 @@ namespace Prism::Recognition::detail
         return true;
     }
 
-    auto ParseAlpn(
-        const std::span<const std::uint8_t> Data,
-        std::vector<std::string>& Protocols) -> bool
+    auto ParseAlpn(const std::span<const std::uint8_t> Data, std::vector<std::string>& Protocols)
+        -> bool
     {
         std::uint16_t ListLength = 0;
         if (Data.size() < 2 || !ReadU16(Data, 0, ListLength) || ListLength != Data.size() - 2)
@@ -111,9 +106,8 @@ namespace Prism::Recognition::detail
         return Offset == End && !Protocols.empty();
     }
 
-    auto ParseVersions(
-        const std::span<const std::uint8_t> Data,
-        std::vector<std::uint16_t>& Versions) -> bool
+    auto ParseVersions(const std::span<const std::uint8_t> Data, std::vector<std::uint16_t>& Versions)
+        -> bool
     {
         if (Data.empty())
         {
@@ -136,9 +130,8 @@ namespace Prism::Recognition::detail
         return true;
     }
 
-    auto ParseKeyShare(
-        const std::span<const std::uint8_t> Data,
-        ClientHelloFeatures& Features) -> bool
+    auto ParseKeyShare(const std::span<const std::uint8_t> Data, ClientHelloFeatures& Features)
+        -> bool
     {
         constexpr std::uint16_t X25519Group = 0x001D;
         constexpr std::uint16_t X25519MLKEM768Group = 0x11EC;
@@ -177,18 +170,16 @@ namespace Prism::Recognition::detail
             if (Group == X25519MLKEM768Group)
             {
                 Features.HasX25519MLKEM768 = true;
-                if (!HasHybridX25519Key &&
-                    KeyLength == MLKEM768EncapsulationKeySize + X25519KeySize)
+                if (!HasHybridX25519Key && KeyLength == MLKEM768EncapsulationKeySize + X25519KeySize)
                 {
-                    std::copy_n(Data.data() + Offset + MLKEM768EncapsulationKeySize,
-                        X25519KeySize, HybridX25519Key.data());
+                    std::copy_n(Data.data() + Offset + MLKEM768EncapsulationKeySize, X25519KeySize,
+                                HybridX25519Key.data());
                     HasHybridX25519Key = true;
                 }
             }
             else if (Group == X25519Group && KeyLength == Features.X25519Key.size())
             {
-                std::copy_n(Data.data() + Offset,
-                    Features.X25519Key.size(), Features.X25519Key.data());
+                std::copy_n(Data.data() + Offset, Features.X25519Key.size(), Features.X25519Key.data());
                 Features.HasX25519 = true;
             }
             Offset += KeyLength;
@@ -202,7 +193,8 @@ namespace Prism::Recognition::detail
         return true;
     }
 
-    auto ScanClientHello(const std::span<const std::uint8_t> Data) -> ClientHelloScan
+    auto ScanClientHello(const std::span<const std::uint8_t> Data)
+        -> ClientHelloScan
     {
         ClientHelloScan Result;
         std::size_t Offset = 0;
@@ -219,8 +211,8 @@ namespace Prism::Recognition::detail
                 Result.Status = Error::BadMessage;
                 return Result;
             }
-            const auto PayloadLength = static_cast<std::size_t>(Data[Offset + 3]) << 8 |
-                static_cast<std::size_t>(Data[Offset + 4]);
+            const auto PayloadLength =
+                static_cast<std::size_t>(Data[Offset + 3]) << 8 | static_cast<std::size_t>(Data[Offset + 4]);
             if (PayloadLength > MaxTlsRecordPayload)
             {
                 Result.Status = Error::BadLength;
@@ -254,8 +246,7 @@ namespace Prism::Recognition::detail
             }
             if (!HeaderKnown && Result.Handshake.size() >= 4)
             {
-                const auto HandshakeLength =
-                    (static_cast<std::size_t>(Result.Handshake[1]) << 16) |
+                const auto HandshakeLength = (static_cast<std::size_t>(Result.Handshake[1]) << 16) |
                     (static_cast<std::size_t>(Result.Handshake[2]) << 8) |
                     static_cast<std::size_t>(Result.Handshake[3]);
                 if (HandshakeLength > MaxTlsClientHelloBytes - 4)
@@ -268,10 +259,9 @@ namespace Prism::Recognition::detail
             }
             if (HeaderKnown && Result.Handshake.size() < Result.MessageSize && Available > Copied)
             {
-                const auto CopyCount = (std::min)(Available - Copied,
-                    Result.MessageSize - Result.Handshake.size());
-                AppendHandshake(Result.Handshake,
-                    Data.subspan(PayloadStart + Copied, CopyCount));
+                const auto CopyCount =
+                    (std::min)(Available - Copied, Result.MessageSize - Result.Handshake.size());
+                AppendHandshake(Result.Handshake, Data.subspan(PayloadStart + Copied, CopyCount));
             }
             if (HeaderKnown && Result.Handshake.size() >= Result.MessageSize)
             {
@@ -305,7 +295,8 @@ namespace Prism::Recognition::detail
         }
     }
 
-    auto MapProbeFill(const ProbeFillResult& Fill) noexcept -> Error
+    auto MapProbeFill(const ProbeFillResult& Fill) noexcept
+        -> Error
     {
         if (Fill.Status == RecognitionStatus::EndOfStream ||
             Prism::Fault::ToCode(Fill.Error) == Prism::Fault::Code::Eof)
@@ -323,10 +314,9 @@ namespace Prism::Recognition::detail
         return Error::NeedMore;
     }
 
-    auto ParseExtensions(
-        const std::span<const std::uint8_t> Message,
-        std::size_t& Offset,
-        ClientHelloFeatures& Features) -> bool
+    auto ParseExtensions(const std::span<const std::uint8_t> Message, std::size_t& Offset,
+                         ClientHelloFeatures& Features)
+        -> bool
     {
         std::uint16_t ExtensionsLength = 0;
         if (!ReadU16(Message, Offset, ExtensionsLength))
@@ -364,30 +354,46 @@ namespace Prism::Recognition::detail
             switch (Type)
             {
             case 0x0000:
-                if (!ParseServerName(Payload, Features.ServerName)) return false;
+                if (!ParseServerName(Payload, Features.ServerName))
+                {
+                    return false;
+                }
                 break;
             case 0x0010:
-                if (!ParseAlpn(Payload, Features.AlpnProtocols)) return false;
+                if (!ParseAlpn(Payload, Features.AlpnProtocols))
+                {
+                    return false;
+                }
                 Features.HasAlpn = true;
                 break;
             case 0x002B:
-                if (!ParseVersions(Payload, Features.Versions)) return false;
+                if (!ParseVersions(Payload, Features.Versions))
+                {
+                    return false;
+                }
                 break;
             case 0x0033:
-                if (!ParseKeyShare(Payload, Features)) return false;
+                if (!ParseKeyShare(Payload, Features))
+                {
+                    return false;
+                }
                 break;
-            case 0x0029: Features.HasPsk = true; break;
-            case 0xFE0D: Features.HasEch = true; break;
-            default: break;
+            case 0x0029:
+                Features.HasPsk = true;
+                break;
+            case 0xFE0D:
+                Features.HasEch = true;
+                break;
+            default:
+                break;
             }
             Offset += Length;
         }
         return Offset == ExtensionsEnd;
     }
 
-    auto ParseClientHelloMessage(
-        const std::span<const std::uint8_t> Message,
-        ClientHelloFeatures& Features) -> Error
+    auto ParseClientHelloMessage(const std::span<const std::uint8_t> Message, ClientHelloFeatures& Features)
+        -> Error
     {
         if (Message.size() < 4 || Message[0] != 0x01)
         {
@@ -491,7 +497,7 @@ namespace Prism::Recognition
         return Result;
     }
 
-    auto ReadClientHello(Prism::Transmission& Transport, ProbeBuffer& Buffer)
+    auto ReadClientHello(Prism::IoCarrier& Transport, ProbeBuf& Buffer)
         -> Net::awaitable<std::pair<Error, ClientHelloFeatures>>
     {
         while (true)
@@ -524,9 +530,4 @@ namespace Prism::Recognition
         }
     }
 
-    auto ReadClientHello(ProbeBuffer& Buffer, Prism::Transmission& Transport)
-        -> Net::awaitable<std::pair<Error, ClientHelloFeatures>>
-    {
-        co_return co_await ReadClientHello(Transport, Buffer);
-    }
 }

@@ -20,16 +20,14 @@ namespace Prism::Trojan::Detail
             Encoding = Prism::Network::HostEncoding::Domain;
             break;
         default:
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
         }
         auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
         if (!Host)
         {
             return std::unexpected(Host.error());
         }
-        return Prism::Network::Target{
-            std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
+        return Prism::Network::Target{std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
     }
 
 } // namespace Prism::Trojan::Detail

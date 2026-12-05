@@ -1,6 +1,6 @@
 /** @file Binding.cpp @brief AnyTLS provider credential、投影 lease 与关闭实现。 */
 #include <Prism/Protocols/Anytls/Binding.hpp>
-#include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthPort.hpp>
 
 #include <memory>
 #include <string>
@@ -9,17 +9,19 @@
 namespace Prism::Anytls
 {
     [[nodiscard]] auto PrepareAccountCredential(std::string_view Value)
-        ->Prism::Account::Credential
+        -> Prism::Account::Credential
     {
         return Prism::Account::Credential::Password(Value);
     }
 
-    auto Binding::Close() const noexcept -> void
+    auto Binding::Close() const noexcept
+        -> void
     {
         State_->ProjectionGate.fetch_or(ClosedBit, std::memory_order_acq_rel);
     }
 
-    [[nodiscard]] auto Binding::IsRetired() const noexcept -> bool
+    [[nodiscard]] auto Binding::IsRetired() const noexcept
+        -> bool
     {
         const auto Gate = State_->ProjectionGate.load(std::memory_order_acquire);
         return (Gate & ClosedBit) != 0U && (Gate & ProjectionMask) == 0U &&
@@ -27,9 +29,11 @@ namespace Prism::Anytls
     }
 
     Binding::Projection::Projection(Binding::Projection&& Other) noexcept : State_(std::move(Other.State_))
-    {}
+    {
+    }
 
-    auto Binding::Projection::operator=(Binding::Projection&& Other) noexcept -> Binding::Projection&
+    auto Binding::Projection::operator=(Binding::Projection&& Other) noexcept
+        -> Binding::Projection&
     {
         if (this != &Other)
         {
@@ -40,9 +44,12 @@ namespace Prism::Anytls
     }
 
     Binding::Projection::~Projection()
-    { Release(); }
+    {
+        Release();
+    }
 
-    auto Binding::Projection::Release() noexcept -> void
+    auto Binding::Projection::Release() noexcept
+        -> void
     {
         if (State_)
         {
@@ -51,7 +58,8 @@ namespace Prism::Anytls
         }
     }
 
-    [[nodiscard]] auto Binding::BeginProjection() const noexcept -> std::optional<Binding::Projection>
+    [[nodiscard]] auto Binding::BeginProjection() const noexcept
+        -> std::optional<Binding::Projection>
     {
         auto Gate = State_->ProjectionGate.load(std::memory_order_acquire);
         while ((Gate & ClosedBit) == 0U)
@@ -84,10 +92,16 @@ namespace Prism::Anytls
             co_return std::unexpected(
                 Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
         }
+        /** @brief 离开作用域时释放排空进行中标志。 */
         struct DrainRelease final
         {
+            /** @brief 借用的本次排空进行中标志。 */
             std::atomic<bool>& InProgress;
-            ~DrainRelease() { InProgress.store(false, std::memory_order_release); }
+            /** @brief 结束本次排空尝试并释放进行中标志。 */
+            ~DrainRelease()
+            {
+                InProgress.store(false, std::memory_order_release);
+            }
         } Release{State_->DrainInProgress};
         if ((State_->ProjectionGate.load(std::memory_order_acquire) & ProjectionMask) != 0U)
         {
@@ -106,24 +120,24 @@ namespace Prism::Anytls
 
     [[nodiscard]] auto PrepareProviderBinding(
         std::string Instance,
-        Prism::Contract::AuthenticationServices Authentication,
+        Prism::Contract::AuthSvcs Authentication,
         Prism::Contract::StreamServices Streams)
-        -> std::expected<PreparedBinding, Prism::Contract::ProviderFailure>
+        -> std::expected<PreparedBinding, Prism::Contract::ProvFail>
     {
         if (!Authentication.Generation || !Authentication.Authenticator || !Authentication.Credentials)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::MissingAuthentication, {}, "Authentication"});
         }
         if (!Streams.Egress)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::MissingEgress, {}, "Streams.Egress"});
         }
         std::string Password;
         const auto Enumerated = Authentication.Credentials.ForEachCredential(
             Prism::Account::CredentialKind::Password,
-            [&Password](const std::shared_ptr<const Prism::Account::AccountBinding>&,
+            [&Password](const std::shared_ptr<const Prism::Account::AcctBind>&,
                         const Prism::Account::CredentialMaterial& Material)
             {
                 if (!Password.empty()) return;
@@ -132,7 +146,7 @@ namespace Prism::Anytls
             });
         if (!Enumerated || Password.empty())
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::InvalidCredential, {}, "Authentication.Password"});
         }
         IngressOptions Options;

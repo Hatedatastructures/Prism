@@ -6,38 +6,48 @@
 
 namespace Prism::Resource::Storage
 {
-    Executor::Executor() : Pool_(1) {}
+    Executor::Executor() : Pool_(1)
+    {
+    }
 
     Executor::~Executor()
     {
         Pool_.join();
     }
 
-    auto Executor::Join() -> void
+    auto Executor::Join()
+        -> void
     {
         Pool_.join();
     }
 
-    auto Executor::Enter() -> bool
+    auto Executor::Enter()
+        -> bool
     {
         auto Value = Gate_.load(std::memory_order_acquire);
         while (!(Value & ClosedBit))
         {
-            if (Gate_.compare_exchange_weak(Value, Value + 1, std::memory_order_acq_rel)) return true;
+            if (Gate_.compare_exchange_weak(Value, Value + 1, std::memory_order_acq_rel))
+                return true;
         }
         return false;
     }
 
-    auto Executor::Leave() -> void
+    auto Executor::Leave()
+        -> void
     {
-        if (Gate_.fetch_sub(1, std::memory_order_acq_rel) == ClosedBit + 1) NotifyDrain();
+        if (Gate_.fetch_sub(1, std::memory_order_acq_rel) == ClosedBit + 1)
+            NotifyDrain();
     }
 
-    auto Executor::NotifyDrain() -> void
+    auto Executor::NotifyDrain()
+        -> void
     {
-        if (Gate_.load(std::memory_order_acquire) != ClosedBit) return;
+        if (Gate_.load(std::memory_order_acquire) != ClosedBit)
+            return;
         auto Waiting = std::move(DrainWaiters_);
         DrainWaiters_.clear();
-        for (auto& Complete : Waiting) Complete();
+        for (auto& Complete : Waiting)
+            Complete();
     }
-}
+} // namespace Prism::Resource::Storage

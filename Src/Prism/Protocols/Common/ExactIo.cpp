@@ -7,8 +7,9 @@ namespace Prism::Protocol::Common
 {
 
     auto ReadExactIo(
-        const Prism::SharedTransmission &Transport,
-        const std::span<std::uint8_t> Buffer) -> Net::awaitable<Prism::IoResult>
+        const Prism::SharedIoCarrier& Transport,
+        const std::span<std::uint8_t> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         Prism::IoResult Result;
         if (!Transport)
@@ -41,8 +42,9 @@ namespace Prism::Protocol::Common
     }
 
     auto WriteAllIo(
-        const Prism::SharedTransmission &Transport,
-        const std::span<const std::uint8_t> Buffer) -> Net::awaitable<Prism::IoResult>
+        const Prism::SharedIoCarrier& Transport,
+        const std::span<const std::uint8_t> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         Prism::IoResult Result;
         if (!Transport)

@@ -1,11 +1,11 @@
 /** @file E2ETest.cpp @brief 当前 Runtime listener 消费协议正式 mux owner 的真实转发与半关闭。 */
 #include <TestSupport/Fixtures/MuxRoot.hpp>
-#include <TestSupport/Fixtures/StreamFactory.hpp>
+#include <TestSupport/Fixtures/StreamFact.hpp>
 #include <TestSupport/Prism/Protocol/Ingress.hpp>
-#include <Prism/Runtime/Listener.hpp>
-#include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
+#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Contract/Ingress/StreamCatalog.hpp>
+#include <Prism/Contract/Ingress/StreamCat.hpp>
 namespace
 {
     namespace F=Prism::Testing::MuxRoot;
@@ -14,9 +14,9 @@ namespace
     TEST(MuxRootRuntime, FactoryPublishesOwnerBeforeRun)
     {
         Net::io_context Io;auto [C,S]=Prism::MakeMemoryPair(Io.get_executor());
-        auto Transport=std::make_shared<Prism::MemoryStream>(std::move(S));
+        auto Transport=std::make_shared<Prism::MemStream>(std::move(S));
         auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        auto Binding = std::make_shared<Prism::Mux::RootBinding>(Prism::Mux::RootOptions{
+        auto Binding = std::make_shared<Prism::Mux::RootBind>(Prism::Mux::RootOpts{
             .Wire=Prism::Mux::Mode::Smux,
             .Services={.Egress=Prism::Testing::UnavailableEgress()},
             .GenerationUseState=UseState});
@@ -35,16 +35,24 @@ namespace
         Net::co_spawn(Io,Operation(),[&](std::exception_ptr Error){Failure=Error;});Io.run();
         EXPECT_TRUE(Done);EXPECT_FALSE(Failure);EXPECT_FALSE(Transport->IsOpen());EXPECT_TRUE(Weak.expired());
     }
+    /**
+     * @brief 构造带有测试拨号回调的 Mux 运行时会话。
+     * @param S 提供测试资源的共享状态。
+     * @param Factory 按值接收并移交给会话的入站工厂。
+     * @param RuntimeDialCalled 拨号回调写入的标志，须在回调不再使用前保持有效。
+     * @return 持有已配置服务的会话。
+     */
     auto MakeMuxRuntimeSession(std::shared_ptr<F::State> S,
-        std::shared_ptr<Prism::Trojan::IngressFactory> Factory,
-        bool& RuntimeDialCalled) -> std::shared_ptr<Prism::Runtime::Session>
+        std::shared_ptr<Prism::Trojan::IngressFac> Factory,
+        bool& RuntimeDialCalled)
+        -> std::shared_ptr<Prism::Runtime::Session>
     {
         Prism::Runtime::SessionOptions Options;
         Options.Services->Bytes = S->Bytes;
         Options.Services->GenerationUseState = S->UseState;
         Options.Services->AcceptProtocol = std::move(Factory);
         Options.Services->Dial = [&RuntimeDialCalled](const Prism::Network::Target&)
-            -> Net::awaitable<std::expected<Prism::Middleware::Context::DialStream,
+            -> Net::awaitable<std::expected<Prism::Network::DialStream,
                 Prism::Fault::Failure>>
         {
             RuntimeDialCalled = true;
@@ -53,7 +61,13 @@ namespace
         return std::make_shared<Prism::Runtime::Session>(std::move(Options));
     }
 
-    auto RunMuxSessionScenario(std::shared_ptr<F::State> S) -> Net::awaitable<void>
+    /**
+     * @brief 驱动 Mux 根会话、子流转发和关闭场景。
+     * @param S 协程持有的测试状态。
+     * @return 正常完成时已等待监听器关闭和上游收尾；异常向调用方传播。
+     */
+    auto RunMuxSessionScenario(std::shared_ptr<F::State> S)
+        -> Net::awaitable<void>
     {
         Prism::Trojan::ServerConfig Configuration;
         Configuration.Password = std::string(F::Password);
@@ -63,7 +77,7 @@ namespace
                 .Datagrams = {}, .UseState = S->UseState, .Executor = S->Executor},
             Prism::Trojan::IngressRoute{.Mux = S->Binding});
         bool RuntimeDialCalled=false;
-        Prism::Runtime::TcpListener::Options ListenerOptions;
+        Prism::Runtime::TcpListen::Options ListenerOptions;
         ListenerOptions.Executor=S->Executor;
         ListenerOptions.Publication=Prism::Testing::Runtime::MakeListenerTestPublication(
             Prism::GenerationId{7});
@@ -73,7 +87,7 @@ namespace
         {
             return MakeMuxRuntimeSession(S, Factory, RuntimeDialCalled);
         };
-        Prism::Runtime::TcpListener Listener(std::move(ListenerOptions));
+        Prism::Runtime::TcpListen Listener(std::move(ListenerOptions));
         EXPECT_EQ(co_await Listener.Start(F::Tcp::endpoint(F::Tcp::v4(),0)),F::Code::Success);
         F::Tcp::socket Socket(S->Executor);co_await Socket.async_connect(
             F::Tcp::endpoint(Net::ip::address_v4::loopback(),Listener.LocalEndpoint().port()),Net::use_awaitable);
@@ -93,7 +107,7 @@ namespace
             if(!Sessions->empty())
             {
                 const auto& Parent=Sessions->begin()->second;
-                const auto Typed=std::static_pointer_cast<Prism::Mux::StreamTransmission>(Stream);
+                const auto Typed=std::static_pointer_cast<Prism::Mux::StreamTx>(Stream);
                 StreamIdentity={Prism::SessionId{Parent.Id},Parent.Worker,Parent.Generation,
                     Prism::StreamId{Typed->Handle()->Id()}};
                 const auto Lookup=Listener.Registry().FindStream(StreamIdentity);

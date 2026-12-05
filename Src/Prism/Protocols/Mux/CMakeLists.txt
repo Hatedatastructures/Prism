@@ -2,39 +2,42 @@ set(PrismProtocolMuxHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Client.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Codec.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/Child.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/Registry.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/RootReg.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/Retirement.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/RootSess.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Root/State.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/Contract.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/FlowControl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/SessTypes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/FlowCtrl.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/Frames.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/State.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/Teardown.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/WriteLoop.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session/Writer.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/State.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Codec.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/H2Mux.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/SessIface.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/StreamHdl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/ReadOps.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/StreamOpts.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream/StreamOps.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Dispatch.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Server.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/State.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Stream.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/StreamControl.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Types.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/RootBinding.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/RootOptions.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Http2Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/MuxH2State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/Http2Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/H2Run.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/H2Mux/StreamCtrl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/RootBind.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/RootOpts.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Server.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Session.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SessionOptions.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SessOpts.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SingMux/SingMux.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SingMux/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SingMux/SrvStream.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/SingMux/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Smux/Wire/Codec.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Smux/Smux.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Smux/Types.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/StreamTx.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Yamux/Wire/Codec.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Yamux/Yamux.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Mux/Yamux/Types.hpp"
@@ -42,23 +45,22 @@ set(PrismProtocolMuxHeaders
 
 PrismAddStaticTarget(PrismProtocolMux
     SOURCES
-        H2MuxState.cpp
-        H2MuxServer.cpp
-        H2Mux/Stream.cpp
-        H2Mux/StreamControl.cpp
-        H2MuxCodec.cpp
+        MuxH2State.cpp
+        Http2Server.cpp
+        H2Mux/Http2Stream.cpp
+        H2Mux/StreamCtrl.cpp
         RootChild.cpp
-        RootLifecycle.cpp
-        SingMuxCodec.cpp
-        SingMuxRequests.cpp
-        SingMuxStream.cpp
-        SessionWriteLoop.cpp
-        StreamTransmission.cpp
+        RootLife.cpp
+        SingCodec.cpp
+        SingReq.cpp
+        SrvStream.cpp
+        WriteLoop.cpp
+        StreamTx.cpp
         SmuxCodec.cpp
         YamuxCodec.cpp
     PRIVATE_HEADERS
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Mux/Detail/RootChildOwner.hpp"
-        Detail/SingMux/Codec.hpp
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Mux/Detail/ChildOwner.hpp"
+        Detail/SingMux/SingCodec.hpp
         Detail/SingMux/SingMux.hpp
     HEADERS
         ${PrismProtocolMuxHeaders}

@@ -1,8 +1,6 @@
 /**
  * @file Exchange.hpp
- * @brief DNS 上游单次收发、尝试请求与连接池交换细节
- * @details 只负责 Link 的 Send/Receive、尝试级绝对 deadline 和池化连接复用；
- *          查询报文解析、RCODE 和 Fallback/First/Fastest 策略由 Upstream 负责。
+ * @brief DNS 上游单次收发、尝试请求与连接池交换细节。
  */
 
 #pragma once
@@ -24,25 +22,28 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Net/Dns/Answer.hpp>
 #include <Prism/Net/Dns/ConnPool.hpp>
-#include <Prism/Net/Dns/QueryIdentity.hpp>
+#include <Prism/Net/Dns/QueryKey.hpp>
 #include <Prism/Net/Dns/Transport.hpp>
-#include <Prism/Net/Dns/UpstreamTypes.hpp>
+#include <Prism/Net/Dns/UpTypes.hpp>
 
 namespace Prism::Network::Dns::Detail
 {
 
     /**
      * @struct AttemptRequest
-     * @brief 单次上游尝试的借用输入
-     * @details 服务器配置与查询身份只借用到本次尝试完成；UDP、TCP、DoT 与
-     *          DoH 共享这里的同一个绝对 deadline，任何一段都不重置预算。
+     * @brief 单次上游尝试的借用输入。
+     * @details 尝试内各阶段共用绝对截止时刻。
      */
     struct AttemptRequest
     {
-        const Server &ServerConfig;           ///< 上游配置（借用到尝试完成）
-        std::span<const std::uint8_t> Wire;   ///< 已编码查询报文（借用到尝试完成）
-        const QueryIdentity &Identity;        ///< 查询身份（借用到尝试完成）
-        AttemptDeadline Deadline;             ///< 本次尝试的绝对截止时刻
+        /** @brief 上游配置，借用至本次尝试完成。 */
+        const Server& ServerConfig;
+        /** @brief 已编码查询报文，借用至本次尝试完成。 */
+        std::span<const std::uint8_t> Wire;
+        /** @brief 查询身份，借用至本次尝试完成。 */
+        const QueryKey& Identity;
+        /** @brief 本次尝试共用的绝对截止时刻。 */
+        TryExpiry Deadline;
     };
 
     /**
@@ -50,19 +51,19 @@ namespace Prism::Network::Dns::Detail
      * @param Failure CheckAnswers 返回的同步失败值
      * @return DNS 对外错误码；原生 category/value 不经消息转换
      */
-    [[nodiscard]] inline auto CheckedAnswerErrorCode(const Fault::Failure &Failure) noexcept
+    [[nodiscard]] inline auto CheckedAnswerErrorCode(const Fault::Failure& Failure) noexcept
         -> boost::system::error_code
     {
         if (Failure.Native)
         {
-            const auto &Native = Failure.Native;
+            const auto& Native = Failure.Native;
             if (Native.category() == Prism::ErrorCategory())
             {
                 return Prism::make_error_code(static_cast<Prism::Error>(Native.value()));
             }
             if (Native.category() == Fault::Category())
             {
-                return boost::system::make_error_code(static_cast<Fault::Code>(Native.value()));
+                return Prism::Fault::MakeBoostErrorCode(static_cast<Fault::Code>(Native.value()));
             }
             if (Native.category() == std::generic_category())
             {
@@ -78,7 +79,7 @@ namespace Prism::Network::Dns::Detail
         {
             return Prism::make_error_code(Prism::Error::BadMessage);
         }
-        return boost::system::make_error_code(Failure.Code);
+        return Prism::Fault::MakeBoostErrorCode(Failure.Code);
     }
 
     /**
@@ -88,13 +89,20 @@ namespace Prism::Network::Dns::Detail
     template <PoolableTransport Link>
     struct PooledExchangeRequest
     {
-        ConnPool<Link> &Pool;
+        /** @brief 交换期间借用的连接池。 */
+        ConnPool<Link>& Pool;
+        /** @brief 连接池使用的键。 */
         std::string Key;
+        /** @brief 建立新连接时使用的上游地址。 */
         boost::asio::ip::tcp::endpoint Endpoint;
-        const Server &ServerConfig;
+        /** @brief 交换期间借用的上游配置。 */
+        const Server& ServerConfig;
+        /** @brief 交换期间借用的查询报文。 */
         std::span<const std::uint8_t> Wire;
+        /** @brief 按值保存的应答校验参数。 */
         CheckedAnswerRequest CheckedAnswer;
-        AttemptDeadline Deadline;
+        /** @brief 本次交换共用的绝对截止时刻。 */
+        TryExpiry Deadline;
     };
 
     /**
@@ -102,31 +110,32 @@ namespace Prism::Network::Dns::Detail
      * @param ErrorCode 原始传输错误
      * @return 取消或超时返回 true；其他传输失败仍允许旧连接的一次重拨
      */
-    [[nodiscard]] inline auto IsCancellationOrTimeout(
-        const boost::system::error_code &ErrorCode) noexcept -> bool
+    [[nodiscard]] inline auto IsCancellationOrTimeout(const boost::system::error_code& ErrorCode) noexcept
+        -> bool
     {
         if (ErrorCode == boost::asio::error::operation_aborted ||
             ErrorCode == boost::asio::error::timed_out ||
             ErrorCode == Prism::make_error_code(Prism::Error::Canceled) ||
             ErrorCode == Prism::make_error_code(Prism::Error::Timeout) ||
-            ErrorCode == boost::system::make_error_code(Prism::Fault::Code::Canceled) ||
-            ErrorCode == boost::system::make_error_code(Prism::Fault::Code::Timeout))
+            ErrorCode == Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Canceled) ||
+            ErrorCode == Prism::Fault::MakeBoostErrorCode(Prism::Fault::Code::Timeout))
         {
             return true;
         }
         const auto Condition = ErrorCode.default_error_condition();
-        return Condition == boost::system::errc::make_error_condition(
-                               boost::system::errc::operation_canceled) ||
-               Condition == boost::system::errc::make_error_condition(
-                               boost::system::errc::timed_out);
+        return Condition ==
+            boost::system::errc::make_error_condition(boost::system::errc::operation_canceled) ||
+            Condition == boost::system::errc::make_error_condition(boost::system::errc::timed_out);
     }
 
     /**
      * @brief 验证失败时尝试关闭链路，清理异常不覆盖原始结果。
+     * @tparam Link 可池化的 DNS 传输类型。
      * @param LinkObject 当前已移出池的链路
      */
     template <PoolableTransport Link>
-    auto CloseFailedPooledLink(Link &LinkObject) noexcept -> void
+    auto CloseFailedPooledLink(Link& LinkObject) noexcept
+        -> void
     {
         try
         {
@@ -139,16 +148,16 @@ namespace Prism::Network::Dns::Detail
 
     /**
      * @brief 校验已收到的完整 DNS 应答；失败时关闭承载且返回精确错误。
+     * @tparam Link 可池化的 DNS 传输类型。
      * @param LinkObject 当前承载；校验失败时由本函数关闭
      * @param Wire 已接收的 DNS 字节；同步借用到校验返回
      * @param Request 当前 query 身份和真实有界池
      * @return 完整拥有的正式答案或精确保留的校验错误
-     * @details 校验抛出（包括分配异常）时先尝试关闭，再原样重抛；调用方不会将链路归还池。
+     * @note 异常时先尝试关闭再原样重抛；调用方不会将该链路归还池。
      */
     template <PoolableTransport Link>
-    [[nodiscard]] inline auto CheckPooledResponse(Link &LinkObject,
-                                                   const std::vector<std::uint8_t> &Wire,
-                                                   const CheckedAnswerRequest Request)
+    [[nodiscard]] inline auto CheckPooledResponse(Link& LinkObject, const std::vector<std::uint8_t>& Wire,
+                                                  const CheckedAnswerRequest Request)
         -> EcResult<AnswerSet>
     {
         try
@@ -170,14 +179,15 @@ namespace Prism::Network::Dns::Detail
 
     /**
      * @brief 在已连接 Link 上完成一次发送和接收
-     * @param LinkObject 已连接传输
+     * @tparam Link 支持发送和接收的 DNS 传输类型。
+     * @param LinkObject 已连接传输，须保持有效至协程结束。
      * @param Wire DNS 查询报文；只借用到本次尝试完成
      * @param Deadline 本次尝试的绝对截止时刻
      * @return DNS 应答字节或传输错误
      */
     template <typename Link>
-    [[nodiscard]] inline auto ExchangeOnce(Link &LinkObject, std::span<const std::uint8_t> Wire,
-                                           const AttemptDeadline Deadline)
+    [[nodiscard]] inline auto ExchangeOnce(Link& LinkObject, std::span<const std::uint8_t> Wire,
+                                           const TryExpiry Deadline)
         -> boost::asio::awaitable<EcResult<std::vector<std::uint8_t>>>
     {
         if (auto ErrorCode = co_await LinkObject.Send(Wire, Deadline))
@@ -191,10 +201,10 @@ namespace Prism::Network::Dns::Detail
      * @brief 池化交换：复用连接发生普通传输失败时重试一次，校验成功后才归还连接
      * @tparam Link 可池化的 DNS 传输
      * @tparam Factory 建连工厂
-     * @param Request 池化交换参数（含共用绝对 deadline）
-     * @param MakeLink 建连工厂
-     * @return 已校验并拥有的 DNS 答案或传输、校验错误
-     * @details 取消、超时与 DNS 身份/报文失败关闭并返回；只有其他旧连接传输失败会重拨一次。
+     * @param Request 按值接收的交换参数；其中借用对象须保持有效至协程结束。
+     * @param MakeLink 按值接收的建连工厂。
+     * @return 等待交换完成后返回已校验的拥有型答案，或传输、校验错误。
+     * @note 取消、超时和应答校验失败时关闭并返回；仅旧连接的其他传输失败重拨一次。
      */
     template <PoolableTransport Link, typename Factory>
     [[nodiscard]] inline auto ExchangePooled(PooledExchangeRequest<Link> Request, Factory MakeLink)

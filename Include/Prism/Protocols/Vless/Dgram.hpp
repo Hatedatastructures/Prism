@@ -1,8 +1,7 @@
 /**
  * @file Dgram.hpp
  * @brief VLESS 普通 UDP 长度帧连接。
- * @details 一个 VLESS UDP 握手绑定固定目标；数据报 wire 只含
- *          [uint16BE payload length][payload]，不携带逐包地址。
+ * @details 帧包含大端长度和载荷，不携带逐包地址。
  */
 #pragma once
 
@@ -22,8 +21,8 @@
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Contract/Io/PacketTransferResult.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Contract/Io/PktXferRes.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Vless/Types.hpp>
 #include <Prism/Protocols/Vless/UdpCodec.hpp>
 
@@ -36,40 +35,69 @@ namespace Prism::Vless
      * @tparam Memory 调用方提供的会话内存资源策略。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Dgram : public Prism::Transmission
+    class Dgram : public Prism::IoCarrier
     {
     public:
-        /** @brief 接管已完成普通 UDP 握手的唯一流连接。 */
-        explicit Dgram(SharedTransmission Stream)
-            : Prism::Transmission(Stream ? Stream->Executor() : Net::any_io_executor{}),
+        /**
+         * @brief 保存已完成普通 UDP 握手的流连接。
+         * @param Stream 共享持有的底层载体。
+         */
+        explicit Dgram(SharedIoCarrier Stream)
+            : Prism::IoCarrier([&]() -> Net::any_io_executor
+              {
+                  if (Stream)
+                  {
+                      return Stream->Executor();
+                  }
+                  return {};
+              }()),
               NextLayer_(std::move(Stream))
         {
         }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        /**
+         * @brief 获取执行器。
+         * @return 底层执行器；没有底层传输时返回基类执行器。
+         */
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
-            return NextLayer_ ? NextLayer_->Executor() : Prism::Transmission::Executor();
+            if (NextLayer_)
+            {
+                return NextLayer_->Executor();
+            }
+            return Prism::IoCarrier::Executor();
         }
 
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        /**
+         * @brief 获取传输类型。
+         * @return 返回 Udp。
+         */
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Udp;
         }
 
-        /** @brief 编码并完整写出一条长度帧，保留失败原因与真实部分进度。 */
+        /**
+         * @brief 编码并写出一条数据报长度帧。
+         * @param Payload 借用的载荷，须保持有效且不变至协程结束。
+         * @return 等待发送结束，返回载荷和 wire 进度及失败。
+         * @note 调用方须保持本对象有效，并串行使用同方向操作。
+         */
         [[nodiscard]] auto AsyncSendDatagram(
             const std::span<const std::uint8_t> Payload)
-            -> Net::awaitable<Prism::Contract::Io::PacketTransferResult>
+            -> Net::awaitable<Prism::Contract::Io::PktXferRes>
         {
             if (!NextLayer_)
             {
-                co_return Prism::Contract::Io::PacketTransferResult{
+                co_return Prism::Contract::Io::PktXferRes{
                     0, 0, {Prism::Fault::Code::IoError}};
             }
             const auto Encoded = BuildUdpPkt(Payload, TxWire_);
             if (!Encoded)
             {
-                co_return Prism::Contract::Io::PacketTransferResult{
+                co_return Prism::Contract::Io::PktXferRes{
                     0, Encoded.error().Transferred, Encoded.error().Cause};
             }
 
@@ -81,38 +109,47 @@ namespace Prism::Vless
                     AsBytes(std::span<const std::uint8_t>(TxWire_).subspan(Written)));
                 if (Part.Bytes > Remaining)
                 {
-                    const auto Progress = Part.Bytes >
-                        (std::numeric_limits<std::size_t>::max)() - Written
-                        ? (std::numeric_limits<std::size_t>::max)()
-                        : Written + Part.Bytes;
-                    co_return Prism::Contract::Io::PacketTransferResult{
+                    const auto Progress = [&]() -> std::size_t
+                    {
+                        if (Part.Bytes > (std::numeric_limits<std::size_t>::max)() - Written)
+                        {
+                            return (std::numeric_limits<std::size_t>::max)();
+                        }
+                        return Written + Part.Bytes;
+                    }();
+                    co_return Prism::Contract::Io::PktXferRes{
                         0, Progress,
                         {Prism::Fault::Code::InvalidArgument, Part.Failure.Native}};
                 }
                 Written += Part.Bytes;
                 if (Part.Failure.Failed())
                 {
-                    co_return Prism::Contract::Io::PacketTransferResult{
+                    co_return Prism::Contract::Io::PktXferRes{
                         0, Written, Part.Failure};
                 }
                 if (Part.Bytes == 0U)
                 {
-                    co_return Prism::Contract::Io::PacketTransferResult{
+                    co_return Prism::Contract::Io::PktXferRes{
                         0, Written, {Prism::Fault::Code::WouldBlock}};
                 }
             }
-            co_return Prism::Contract::Io::PacketTransferResult{
+            co_return Prism::Contract::Io::PktXferRes{
                 Payload.size(), Written, {}};
         }
 
-        /** @brief 精确读取一条长度帧；EOF、截断、取消与 Native 保持可区分。 */
+        /**
+         * @brief 读取一条数据报长度帧。
+         * @param[out] Payload 借用的输出缓冲，须保持有效至协程结束。
+         * @return 等待接收结束，返回载荷和 wire 进度及失败。
+         * @note 失败时不更新输出；调用方须保活本对象并串行接收。
+         */
         [[nodiscard]] auto AsyncReceiveDatagram(
             std::vector<std::uint8_t> &Payload)
-            -> Net::awaitable<Prism::Contract::Io::PacketTransferResult>
+            -> Net::awaitable<Prism::Contract::Io::PktXferRes>
         {
             if (!NextLayer_)
             {
-                co_return Prism::Contract::Io::PacketTransferResult{
+                co_return Prism::Contract::Io::PktXferRes{
                     0, 0, {Prism::Fault::Code::IoError}};
             }
 
@@ -126,7 +163,7 @@ namespace Prism::Vless
                 {
                     Failure.Cause.Code = Prism::Fault::Code::BadMessage;
                 }
-                co_return Prism::Contract::Io::PacketTransferResult{
+                co_return Prism::Contract::Io::PktXferRes{
                     0, Failure.Transferred, std::move(Failure.Cause)};
             }
 
@@ -144,7 +181,7 @@ namespace Prism::Vless
                     auto Failure = Body.error();
                     if (Failure.Cause.Code == Prism::Fault::Code::Eof)
                         Failure.Cause.Code = Prism::Fault::Code::BadMessage;
-                    co_return Prism::Contract::Io::PacketTransferResult{
+                    co_return Prism::Contract::Io::PktXferRes{
                         0, Length.size() + Failure.Transferred,
                         std::move(Failure.Cause)};
                 }
@@ -155,20 +192,25 @@ namespace Prism::Vless
                 std::span<const std::uint8_t>(RxWire_.data(), RxWire_.size()), View);
             if (!Parsed)
             {
-                co_return Prism::Contract::Io::PacketTransferResult{
+                co_return Prism::Contract::Io::PktXferRes{
                     0, RxWire_.size(), Parsed.error().Cause};
             }
             Payload.assign(View.begin(), View.end());
-            co_return Prism::Contract::Io::PacketTransferResult{
+            co_return Prism::Contract::Io::PktXferRes{
                 Payload.size(), RxWire_.size(), {}};
         }
 
-        /** @brief 透传原始流读取。 */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 向底层载体转交部分读取。
+         * @param Buffer 借用的输出缓冲，须保持有效至回调返回。
+         * @param Handler 接收字节数和读取结果。
+         */
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
@@ -176,12 +218,17 @@ namespace Prism::Vless
             NextLayer_->ReadSome(Buffer, std::move(Handler));
         }
 
-        /** @brief 透传原始流写入。 */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        /**
+         * @brief 向底层载体转交部分写入。
+         * @param Buffer 借用的输入缓冲，须保持有效且不变至回调返回。
+         * @param Handler 接收字节数和写入结果。
+         */
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
@@ -189,12 +236,16 @@ namespace Prism::Vless
             NextLayer_->WriteSome(Buffer, std::move(Handler));
         }
 
-        /** @brief 透传真实写半关闭。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 向底层载体转交写半关闭。
+         * @param Handler 接收半关闭结果。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
@@ -202,37 +253,81 @@ namespace Prism::Vless
             NextLayer_->WriteShutdown(std::move(Handler));
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        /**
+         * @brief 请求关闭底层载体。
+         * @return 底层关闭结果；没有载体时返回成功。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
-            return NextLayer_ ? NextLayer_->Close() : ControlResult{};
+            if (NextLayer_)
+            {
+                return NextLayer_->Close();
+            }
+            return ControlResult{};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        /**
+         * @brief 请求取消底层操作。
+         * @return 底层取消结果；没有载体时返回成功。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
-            return NextLayer_ ? NextLayer_->Cancel() : ControlResult{};
+            if (NextLayer_)
+            {
+                return NextLayer_->Cancel();
+            }
+            return ControlResult{};
         }
 
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
+        /**
+         * @brief 借用底层载体。
+         * @return 底层指针；没有载体时为空，移出载体或销毁连接后不得继续借用。
+         */
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier * override
         {
             return NextLayer_.get();
         }
 
-        [[nodiscard]] auto NextLayer() const noexcept -> const Prism::Transmission * override
+        /**
+         * @brief 借用只读底层载体。
+         * @return 底层指针；没有载体时为空，移出载体或销毁连接后不得继续借用。
+         */
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const Prism::IoCarrier * override
         {
             return NextLayer_.get();
         }
 
-        [[nodiscard]] auto Release() -> SharedTransmission override
+        /**
+         * @brief 移出底层载体句柄。
+         * @return 原共享句柄；没有载体时为空。
+         */
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override
         {
             return std::move(NextLayer_);
         }
 
-        [[nodiscard]] auto Stream() const noexcept -> SharedTransmission
+        /**
+         * @brief 获取底层载体。
+         * @return 共享句柄；没有载体时为空。
+         */
+        [[nodiscard]] auto Stream() const noexcept
+            -> SharedIoCarrier
         {
             return NextLayer_;
         }
 
     private:
+        /**
+         * @brief 从底层载体精确读取字段。
+         * @param Buffer 借用的输出缓冲，须保持有效至协程结束。
+         * @return 等待读取结束；成功无值，失败返回原因和已读字节数。
+         * @note 同次读取包含终态时，即使字节已读满也返回该失败。
+         */
         [[nodiscard]] auto ReadExact(const std::span<std::uint8_t> Buffer)
             -> Net::awaitable<UdpResult>
         {
@@ -259,19 +354,26 @@ namespace Prism::Vless
                 }
                 if (Part.Bytes == 0U)
                 {
-                    co_return std::unexpected(UdpFailure{
-                        {Read == 0U ? Prism::Fault::Code::Eof
-                                    : Prism::Fault::Code::BadMessage}, Read});
+                    if (Read == 0U)
+                    {
+                        co_return std::unexpected(UdpFailure{{Prism::Fault::Code::Eof}, Read});
+                    }
+                    co_return std::unexpected(UdpFailure{{Prism::Fault::Code::BadMessage}, Read});
                 }
             }
             co_return UdpResult{};
         }
 
-        SharedTransmission NextLayer_;
+        /** @brief 共享持有的底层载体。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 连接内存策略。 */
         Memory Mem_;
+        /** @brief 发送帧编码缓冲，由同方向操作串行使用。 */
         typename Memory::template Buffer<std::uint8_t> TxWire_{Mem_.Arena()};
+        /** @brief 接收帧缓冲，由同方向操作串行使用。 */
         typename Memory::template Buffer<std::uint8_t> RxWire_{Mem_.Arena()};
     };
 
+    /** @brief 默认内存策略的数据报连接共享指针。 */
     using SharedDgram = std::shared_ptr<Dgram<>>;
 } // namespace Prism::Vless

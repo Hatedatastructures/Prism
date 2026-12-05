@@ -11,14 +11,16 @@
 
 namespace Prism::Crypto::Detail
 {
-    auto NativeCategory::message(const int Value) const -> std::string
+    auto NativeCategory::message(const int Value) const
+        -> std::string
     {
         std::array<char, 256> Buffer{};
         ERR_error_string_n(static_cast<std::uint32_t>(Value), Buffer.data(), Buffer.size());
         return std::string{Buffer.data()};
     }
 
-    auto NativeFailure(const Fault::Code Code) noexcept -> Fault::Failure
+    auto NativeFailure(const Fault::Code Code) noexcept
+        -> Fault::Failure
     {
         static const NativeCategory Category;
         const auto Native = ERR_peek_last_error();

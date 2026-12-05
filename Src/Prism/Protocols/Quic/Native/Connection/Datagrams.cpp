@@ -1,10 +1,9 @@
 /**
  * @file Datagrams.cpp
- * @brief 原生 QUIC DATAGRAM session owner。
- * @details 负责数据报 provider、发送重试、关闭与有界接收 inbox；
- *          丢弃统计仍由 NativeConnection health 暴露。
+ * @brief 实现原生 QUIC 数据报收发、发送重试和关闭。
  */
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/Detail/ConnDefs.hpp>
 #include <Prism/Protocols/Quic/Native/Stream/Detail/Admission.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -36,6 +35,7 @@ namespace Prism::Quic::Detail
         explicit DatagramSendControl(DatagramSendScope Value) noexcept : Scope(Value)
         {
         }
+
         auto ForwardCancellation(Net::cancellation_type Type) -> void;
 
         DatagramSendScope Scope;
@@ -57,7 +57,7 @@ namespace Prism::Quic::Detail
     struct DatagramSendRegistrationInput final
     {
         std::shared_ptr<DatagramState> State;
-        std::shared_ptr<NativeConnection> Owner;
+        std::shared_ptr<NativeConn> Owner;
         Net::cancellation_slot Parent;
         DatagramSendScope Scope;
     };
@@ -112,6 +112,7 @@ namespace Prism::Quic::Detail
         }
 
         DatagramSendRegistration(const DatagramSendRegistration&) = delete;
+
         auto operator=(const DatagramSendRegistration&) -> DatagramSendRegistration& = delete;
 
         [[nodiscard]] auto Slot() noexcept -> Net::cancellation_slot
@@ -165,6 +166,7 @@ namespace Prism::Quic::Detail
         {
             return Control_->Completed;
         }
+
         [[nodiscard]] auto Result() const noexcept -> std::error_code
         {
             return Control_->Result;
@@ -206,7 +208,7 @@ namespace Prism::Quic::Detail
     private:
         std::shared_ptr<DatagramState> State_;
         std::shared_ptr<DatagramSendControl> Control_;
-        std::shared_ptr<NativeConnection> Owner_;
+        std::shared_ptr<NativeConn> Owner_;
         Net::cancellation_slot Parent_;
         std::uint64_t Generation_;
     };
@@ -236,16 +238,7 @@ namespace Prism::Quic::Detail
             DeadlineTimer_.expires_at(Deadline_);
             DeadlineTimer_.async_wait(
                 [Timer = weak_from_this(), Control](const boost::system::error_code Error)
-                {
-                    if (Error || Timer.expired())
-                        return;
-                    if (const auto Active = Control.lock();
-                        Active && !Active->CancelRequested.load(std::memory_order_acquire))
-                    {
-                        Active->RetryTimedOut = true;
-                        Active->ForwardCancellation(Net::cancellation_type::all);
-                    }
-                });
+                { OnDeadline(Timer, Control, Error); });
         }
 
         auto Wait(Net::cancellation_slot Slot) -> Net::awaitable<boost::system::error_code>
@@ -276,6 +269,20 @@ namespace Prism::Quic::Detail
         }
 
     private:
+        /** @brief 固定截止时只唤醒仍有效且未取消的发送预约。 */
+        static auto OnDeadline(const std::weak_ptr<DatagramRetryTimer>& Timer,
+            const std::weak_ptr<DatagramSendControl>& Control, const boost::system::error_code Error) -> void
+        {
+            if (Error || Timer.expired())
+                return;
+            if (const auto Active = Control.lock();
+                Active && !Active->CancelRequested.load(std::memory_order_acquire))
+            {
+                Active->RetryTimedOut = true;
+                Active->ForwardCancellation(Net::cancellation_type::all);
+            }
+        }
+
         Net::steady_timer Timer_;
         Net::steady_timer DeadlineTimer_;
         std::chrono::steady_clock::time_point Deadline_;
@@ -289,7 +296,7 @@ namespace Prism::Quic::Detail
             Timer->Wake();
     }
 
-    auto NativeConnection::WakeDatagramRetries() noexcept -> void
+    auto NativeCore::WakeDatagramRetries() noexcept -> void
     {
         ++DatagramRetryEpoch_;
         for (auto* Control = DatagramRetryWaiters_; Control; Control = Control->RetryNext)
@@ -299,7 +306,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::DatagramProvider() -> SharedDatagramProvider
+    auto NativeConn::DatagramProvider() -> SharedDatagramProvider
     {
         if (ClosedAtomic_.load(std::memory_order_acquire))
         {
@@ -311,7 +318,7 @@ namespace Prism::Quic::Detail
         return std::make_shared<NativeDatagram>(weak_from_this(), std::move(State), ProtocolExecutor_);
     }
 
-    auto NativeConnection::CompleteDatagramReceipt(const std::weak_ptr<DatagramSendControl>& Receipt,
+    auto NativeCore::CompleteDatagramReceipt(const std::weak_ptr<DatagramSendControl>& Receipt,
         const std::error_code Error) -> void
     {
         const auto Control = Receipt.lock();
@@ -326,7 +333,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::SubmitDatagramPacket(const std::span<const std::byte> Data,
+    auto NativeCore::SubmitDatagramPacket(const std::span<const std::byte> Data,
         OutboundReservation& Reservation, std::weak_ptr<DatagramSendControl> Receipt)
         -> std::expected<bool, std::error_code>
     {
@@ -388,7 +395,7 @@ namespace Prism::Quic::Detail
         return Accepted > 0;
     }
 
-    auto NativeConnection::WaitForDatagramAdmission(DatagramSendRegistration& Registration,
+    auto NativeCore::WaitForDatagramAdmission(DatagramSendRegistration& Registration,
         const Net::cancellation_state Cancellation) -> Net::awaitable<std::error_code>
     {
         if (const auto Error = Registration.Error(Cancellation, Closed_ || !Conn_))
@@ -401,7 +408,7 @@ namespace Prism::Quic::Detail
                 [&ReceiptPermitError](const boost::system::error_code Error) { ReceiptPermitError = Error; });
             if (!Acquired)
             {
-                if (PendingReceiptWaiters_ >= MaxPendingReceiptWaiters)
+                if (PendingReceiptWaiters_ >= QuicLimits::MaxPendingReceiptWaiters)
                 {
                     co_return static_cast<std::error_code>(
                         Net::error::make_error_code(Net::error::no_buffer_space));
@@ -443,7 +450,7 @@ namespace Prism::Quic::Detail
         co_return static_cast<std::error_code>(ReceiptPermitError);
     }
 
-    auto NativeConnection::QueueDatagram(const std::span<const std::byte> Data,
+    auto NativeCore::QueueDatagram(const std::span<const std::byte> Data,
         DatagramSendRegistration& Registration, const Net::cancellation_state Cancellation)
         -> Net::awaitable<std::error_code>
     {
@@ -467,8 +474,11 @@ namespace Prism::Quic::Detail
             if (PermitError)
             {
                 const auto PermitRegistrationError = Registration.Error(Cancellation, Closed_ || !Conn_);
-                co_return PermitRegistrationError ? PermitRegistrationError
-                                                  : static_cast<std::error_code>(PermitError);
+                if (PermitRegistrationError)
+                {
+                    co_return PermitRegistrationError;
+                }
+                co_return static_cast<std::error_code>(PermitError);
             }
             std::uint64_t RetryEpoch = 0U;
             {
@@ -483,13 +493,17 @@ namespace Prism::Quic::Detail
                 RetryEpoch = DatagramRetryEpoch_;
                 std::expected<bool, std::error_code> Submitted{false};
                 {
-                    OutboundReservation Reservation{*this, false};
+                    OutboundReservation Reservation{Self(), false};
                     Submitted = SubmitDatagramPacket(Data, Reservation, Registration.Receipt());
                 }
                 if (!Submitted)
                 {
-                    co_return Registration.IsCompleted() && Registration.Result() ? Registration.Result()
-                                                                                  : Submitted.error();
+                    const bool CompletedWithError = Registration.IsCompleted() && Registration.Result();
+                    if (CompletedWithError)
+                    {
+                        co_return Registration.Result();
+                    }
+                    co_return Submitted.error();
                 }
                 if (*Submitted)
                 {
@@ -526,12 +540,14 @@ namespace Prism::Quic::Detail
     }
 
     /**
-     * @brief 无等待、无挂起地完成常见 datagram 写入。
-     * @details 仅在发送许可、回执额度和出站槽均立即可用时执行；任何竞争或流控
-     *          情况都返回 Unavailable，由完整取消/重试路径继续处理。
+     * @brief 尝试无等待地提交数据报。
+     * @param Data 调用期间借用的输入数据。
+     * @param[out] ErrorCode 提交失败时接收错误。
+     * @return 已提交返回 Accepted，暂不可提交返回 Unavailable，失败返回 Failed。
      */
-    auto NativeConnection::TryWriteDatagramFast(const std::span<const std::byte> Data,
-        std::error_code& ErrorCode) -> FastDatagramWrite
+    auto NativeCore::TryWriteDatagramFast(const std::span<const std::byte> Data,
+        std::error_code& ErrorCode)
+        -> FastDatagramWrite
     {
         if (NativeCallbackDepth_ != 0 || !HasOutboundSpace())
         {
@@ -563,14 +579,18 @@ namespace Prism::Quic::Detail
         }
         try
         {
-            OutboundReservation Reservation{*this, false};
+            OutboundReservation Reservation{Self(), false};
             auto Submitted = SubmitDatagramPacket(Data, Reservation, {});
             if (!Submitted)
             {
                 ErrorCode = Submitted.error();
                 return FastDatagramWrite::Failed;
             }
-            return *Submitted ? FastDatagramWrite::Accepted : FastDatagramWrite::Unavailable;
+            if (*Submitted)
+            {
+                return FastDatagramWrite::Accepted;
+            }
+            return FastDatagramWrite::Unavailable;
         }
         catch (const boost::system::system_error& Error)
         {
@@ -592,7 +612,7 @@ namespace Prism::Quic::Detail
         return FastDatagramWrite::Failed;
     }
 
-    auto NativeConnection::ForwardDatagram(std::shared_ptr<NativeConnection> Owner,
+    auto NativeCore::ForwardDatagram(std::shared_ptr<NativeConn> Owner,
         const std::span<const std::byte> Data, std::error_code& ErrorCode) -> Net::awaitable<std::size_t>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -609,15 +629,25 @@ namespace Prism::Quic::Detail
         }
         catch (const boost::system::system_error& Error)
         {
-            ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
-                ? ToStdError(Prism::Error::Canceled)
-                : static_cast<std::error_code>(Error.code());
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+            {
+                ErrorCode = ToStdError(Prism::Error::Canceled);
+            }
+            else
+            {
+                ErrorCode = static_cast<std::error_code>(Error.code());
+            }
         }
         catch (const std::system_error& Error)
         {
-            ErrorCode = Cancellation.cancelled() != Net::cancellation_type::none
-                ? ToStdError(Prism::Error::Canceled)
-                : Error.code();
+            if (Cancellation.cancelled() != Net::cancellation_type::none)
+            {
+                ErrorCode = ToStdError(Prism::Error::Canceled);
+            }
+            else
+            {
+                ErrorCode = std::error_code{Error.code()};
+            }
         }
         catch (const std::bad_alloc&)
         {
@@ -630,7 +660,7 @@ namespace Prism::Quic::Detail
         co_return 0;
     }
 
-    auto NativeConnection::WriteDatagram(const std::span<const std::byte> Data, std::error_code& ErrorCode)
+    auto NativeConn::WriteDatagram(const std::span<const std::byte> Data, std::error_code& ErrorCode)
         -> Net::awaitable<std::size_t>
     {
         const auto Self = shared_from_this();
@@ -650,7 +680,7 @@ namespace Prism::Quic::Detail
         co_return co_await WriteDatagramOnExecutor(Data, ErrorCode, DatagramSendScope::ProviderOperation);
     }
 
-    auto NativeConnection::WriteDatagramOnExecutor(const std::span<const std::byte> Data,
+    auto NativeConn::WriteDatagramOnExecutor(const std::span<const std::byte> Data,
         std::error_code& ErrorCode, const DatagramSendScope Scope) -> Net::awaitable<std::size_t>
     {
         const auto Self = shared_from_this();
@@ -736,7 +766,7 @@ namespace Prism::Quic::Detail
         co_return Data.size();
     }
 
-    auto NativeConnection::CloseDatagram(const std::shared_ptr<DatagramState>& State) -> void
+    auto NativeConn::CloseDatagram(const std::shared_ptr<DatagramState>& State) -> void
     {
         if (State && !State->Closed)
         {
@@ -750,13 +780,13 @@ namespace Prism::Quic::Detail
             {
                 State->Outbound.cancel();
                 ReceiptPermit_.cancel();
-                WakeOutboundWriter();
+                WakeOutboundWriter(true);
             }
             CancelDatagramSends(*State, true);
         }
     }
 
-    auto NativeConnection::CancelDatagram(const std::shared_ptr<DatagramState>& State) -> void
+    auto NativeConn::CancelDatagram(const std::shared_ptr<DatagramState>& State) -> void
     {
         if (State && !State->Closed)
         {
@@ -769,13 +799,13 @@ namespace Prism::Quic::Detail
             if (State == Datagram_)
             {
                 State->Outbound.cancel();
-                WakeOutboundWriter();
+                WakeOutboundWriter(true);
             }
             CancelDatagramSends(*State, false);
         }
     }
 
-    auto NativeConnection::OnDatagram(const std::span<const std::byte> Data) -> void
+    auto NativeCore::OnDatagram(const std::span<const std::byte> Data) -> void
     {
         if (!Datagram_ || Datagram_->Closed)
         {

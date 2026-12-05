@@ -37,9 +37,8 @@
 #include <utility>
 
 #include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Protocols/Xhttp/Xhttp.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
@@ -54,7 +53,8 @@ namespace
 
     auto ReportXhttpRetirementFailure(
         std::string_view Scope,
-        const Prism::Fault::Failure &Failure) -> void
+        const Prism::Fault::Failure &Failure)
+        -> void
     {
         const auto Code = Prism::Fault::Describe(Failure.Code);
         std::fprintf(
@@ -67,7 +67,8 @@ namespace
     auto ReportXhttpStageFailure(
         std::string_view Scope,
         std::string_view Stage,
-        const Prism::Fault::Failure &Failure) -> void
+        const Prism::Fault::Failure &Failure)
+        -> void
     {
         const auto Code = Prism::Fault::Describe(Failure.Code);
         std::fprintf(
@@ -79,7 +80,65 @@ namespace
             Failure.Native.category().name(), Failure.Native.value());
     }
 
-    [[nodiscard]] auto CloseAndDrainXhttp(Prism::SharedTransmission Transport)
+    [[nodiscard]] auto SelectReadFailure(const Prism::Fault::Failure &Failure)
+        -> Prism::Fault::Failure
+    {
+        if (Failure.Failed())
+        {
+            return Failure;
+        }
+        return Prism::Fault::Failure{Prism::Fault::Code::Eof};
+    }
+
+    [[nodiscard]] auto SelectWriteFailure(const Prism::Fault::Failure &Failure)
+        -> Prism::Fault::Failure
+    {
+        if (Failure.Failed())
+        {
+            return Failure;
+        }
+        return Prism::Fault::Failure{Prism::Fault::Code::IoError};
+    }
+
+    [[nodiscard]] auto SelectEchoStage(const Prism::Fault::Failure &ReadFailure)
+        -> const char *
+    {
+        if (ReadFailure.Failed())
+        {
+            return "echo-read";
+        }
+        return "echo-write";
+    }
+
+    [[nodiscard]] auto SelectEchoFailure(
+        const Prism::Fault::Failure &ReadFailure,
+        const Prism::Fault::Failure &WriteFailure)
+        -> Prism::Fault::Failure
+    {
+        if (ReadFailure.Failed())
+        {
+            return ReadFailure;
+        }
+        return WriteFailure;
+    }
+
+    [[nodiscard]] auto SelectResponseFailure(const Prism::Fault::Failure &ReadFailure)
+        -> Prism::Fault::Failure
+    {
+        if (ReadFailure.Failed())
+        {
+            return ReadFailure;
+        }
+        return Prism::Fault::Failure{Prism::Fault::Code::BadMessage};
+    }
+
+    /**
+     * @brief 在禁止取消的收口阶段请求关闭并等待载体活动排空。
+     * @param Transport 协程按值持有的载体；为空时返回成功。
+     * @return 返回关闭或排空失败；活动缺失、或无其他失败但尚未退休时返回 Blocked。
+     * @note 已退休后的部分取消回执按成功处理；此函数不执行写端半关闭。
+     */
+    [[nodiscard]] auto CloseAndDrainXhttp(Prism::SharedIoCarrier Transport)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -116,14 +175,20 @@ namespace
              FirstFailure.Native == static_cast<std::error_code>(
                  Net::error::make_error_code(Net::error::operation_aborted))))
         {
-            FirstFailure = Activity->IsRetired()
-                ? Prism::Fault::Failure{}
-                : Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+            if (Activity->IsRetired())
+            {
+                FirstFailure = Prism::Fault::Failure{};
+            }
+            else
+            {
+                FirstFailure = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+            }
         }
         if (FirstFailure.Failed()) co_return std::unexpected(FirstFailure);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Address{"127.0.0.1:19096"};
@@ -135,13 +200,15 @@ namespace
         std::uint16_t TargetPort{0};
     };
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         std::uint32_t Port = 0;
         if (Value.empty())
@@ -156,7 +223,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         const auto Colon = Value.rfind(':');
         if (Colon == std::string_view::npos || Colon == 0)
@@ -171,7 +239,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseUuid(std::string_view Value) -> std::optional<std::array<std::byte, 16>>
+    [[nodiscard]] auto ParseUuid(std::string_view Value)
+        -> std::optional<std::array<std::byte, 16>>
     {
         std::array<char, 32> Hex{};
         std::size_t Count = 0;
@@ -227,7 +296,8 @@ namespace
         return Request;
     }
 
-    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context) -> bool
+    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context)
+        -> bool
     {
         auto *KeyContext = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
         EVP_PKEY *Key = nullptr;
@@ -260,6 +330,7 @@ namespace
         return Ready;
     }
 
+    /** @brief 借用 ALPN 协商输入及输出位置。 */
     struct AlpnSelection final
     {
         const unsigned char **Output;
@@ -268,7 +339,8 @@ namespace
         unsigned int InputLength;
     };
 
-    auto SelectH2Protocol(AlpnSelection Selection) -> int
+    auto SelectH2Protocol(AlpnSelection Selection)
+        -> int
     {
         static constexpr unsigned char H2[] = {2, 'h', '2'};
         for (unsigned int Offset = 0;
@@ -287,14 +359,23 @@ namespace
     }
 
     auto SelectH2(SSL *, const unsigned char **Output, unsigned char *OutputLength,
-                  const unsigned char *Input, unsigned int InputLength, void *) -> int
+                  const unsigned char *Input, unsigned int InputLength, void *)
+        -> int
     {
         return SelectH2Protocol(AlpnSelection{Output, OutputLength, Input, InputLength});
     }
 
+    /**
+     * @brief 分次读取并填满缓冲区。
+     * @param Transport 借用的载体句柄，须保持有效直至协程结束。
+     * @param Data 借用的输出缓冲区，须保持有效直至协程结束。
+     * @return 填满返回成功；保留读取失败，零进度或超额读取返回 EOF。
+     * @note 返回失败时，缓冲区可能已写入部分数据。
+     */
     [[nodiscard]] auto ReadExact(
-        const Prism::SharedTransmission &Transport,
-        std::span<std::byte> Data) -> Net::awaitable<Prism::Fault::Failure>
+        const Prism::SharedIoCarrier &Transport,
+        std::span<std::byte> Data)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -302,18 +383,24 @@ namespace
             const auto Read = co_await Transport->ReadSome(Data.subspan(Offset));
             if (Read.Failure.Failed() || Read.Bytes == 0 || Read.Bytes > Data.size() - Offset)
             {
-                co_return Read.Failure.Failed()
-                    ? Read.Failure
-                    : Prism::Fault::Failure{Prism::Fault::Code::Eof};
+                co_return SelectReadFailure(Read.Failure);
             }
             Offset += Read.Bytes;
         }
         co_return Prism::Fault::Failure{};
     }
 
+    /**
+     * @brief 分次写入完整缓冲区。
+     * @param Transport 借用的载体句柄，须保持有效直至协程结束。
+     * @param Data 借用的输入缓冲区，须保持有效直至协程结束。
+     * @return 全部写入返回成功；保留写入失败，零进度或超额写入返回 IoError。
+     * @note 返回失败时，之前的部分写入不会回滚。
+     */
     [[nodiscard]] auto WriteAll(
-        const Prism::SharedTransmission &Transport,
-        std::span<const std::byte> Data) -> Net::awaitable<Prism::Fault::Failure>
+        const Prism::SharedIoCarrier &Transport,
+        std::span<const std::byte> Data)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -321,16 +408,14 @@ namespace
             const auto Written = co_await Transport->WriteSome(Data.subspan(Offset));
             if (Written.Failure.Failed() || Written.Bytes == 0 || Written.Bytes > Data.size() - Offset)
             {
-                co_return Written.Failure.Failed()
-                    ? Written.Failure
-                    : Prism::Fault::Failure{Prism::Fault::Code::IoError};
+                co_return SelectWriteFailure(Written.Failure);
             }
             Offset += Written.Bytes;
         }
         co_return Prism::Fault::Failure{};
     }
 
-    [[nodiscard]] auto ReadVlessResponseHeader(const Prism::SharedTransmission &Transport)
+    [[nodiscard]] auto ReadVlessResponseHeader(const Prism::SharedIoCarrier &Transport)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         std::array<std::byte, 2> Header{};
@@ -352,7 +437,8 @@ namespace
         co_return co_await ReadExact(Transport, std::span(Addons).first(AddonBytes));
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -404,9 +490,7 @@ namespace
         Config.Path = OptionsValue.Path;
         auto Accepted = co_await Prism::Xhttp::Accept(
             Prism::Xhttp::AcceptRequest{
-                std::move(Raw), Tls, Config,
-                std::make_shared<Prism::Memory::BytePool>(
-                    Prism::Memory::BytePoolOptions{.BlockCount = 8})});
+                std::move(Raw), Tls, Config});
         if (!Accepted)
         {
             ReportXhttpStageFailure("server", "accept", Accepted.error());
@@ -415,10 +499,12 @@ namespace
         auto Transport = std::move(Accepted->Transport);
         std::array<std::byte, Payload.size()> Buffer{};
         const auto ReadFailure = co_await ReadExact(Transport, Buffer);
-        const auto WriteFailure = ReadFailure.Succeeded() &&
-                std::memcmp(Buffer.data(), Payload.data(), Payload.size()) == 0
-            ? co_await WriteAll(Transport, Buffer)
-            : Prism::Fault::Failure{};
+        Prism::Fault::Failure WriteFailure;
+        if (ReadFailure.Succeeded() &&
+            std::memcmp(Buffer.data(), Payload.data(), Payload.size()) == 0)
+        {
+            WriteFailure = co_await WriteAll(Transport, Buffer);
+        }
         if (ReadFailure.Failed() ||
             std::memcmp(Buffer.data(), Payload.data(), Payload.size()) != 0 ||
             WriteFailure.Failed())
@@ -428,12 +514,12 @@ namespace
                 ReportXhttpRetirementFailure("echo", Retirement.error());
             ReportXhttpStageFailure(
                 "server",
-                ReadFailure.Failed() ? "echo-read" : "echo-write",
-                ReadFailure.Failed() ? ReadFailure : WriteFailure);
+                SelectEchoStage(ReadFailure),
+                SelectEchoFailure(ReadFailure, WriteFailure));
             co_return 1;
         }
 
-        // 等待客户端关闭请求流，避免进程退出时尚未读取的响应被重置。
+        // 最多等待两秒或一次对端读取，然后继续关闭和排空。
         std::array<std::byte, 1> Drain{};
         Net::steady_timer Deadline(Transport->Executor());
         Deadline.expires_after(std::chrono::seconds(2));
@@ -461,7 +547,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -493,9 +580,7 @@ namespace
         Config.Path = OptionsValue.Path;
         auto Connected = co_await Prism::Xhttp::Connect(
             Prism::Xhttp::ClientConnectRequest{
-                std::move(Raw), &Tls, Config, "example.org",
-                std::make_shared<Prism::Memory::BytePool>(
-                    Prism::Memory::BytePoolOptions{.BlockCount = 8})});
+                std::move(Raw), &Tls, Config, "example.org"});
         if (!Connected)
         {
             ReportXhttpStageFailure(
@@ -565,9 +650,7 @@ namespace
                 ReportXhttpRetirementFailure("client", Retirement.error());
             ReportXhttpStageFailure(
                 "client", "response-read",
-                ReadFailure.Failed()
-                    ? ReadFailure
-                    : Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+                SelectResponseFailure(ReadFailure));
             co_return 1;
         }
         const auto Retirement = co_await CloseAndDrainXhttp(Transport);
@@ -582,7 +665,8 @@ namespace
         co_return 0;
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "client")
         {
@@ -596,7 +680,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     Options OptionsValue;
     for (int Index = 1; Index + 1 < Argc; Index += 2)

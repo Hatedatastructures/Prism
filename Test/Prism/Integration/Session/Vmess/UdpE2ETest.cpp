@@ -1,8 +1,7 @@
 /**
  * @file UdpE2ETest.cpp
- * @brief VMess UDP 纵向测试（链 P：数据面经 adapter 接入缝）
- * @details VMess UDP 命令经 adapter::MakeAcceptVmess 置 is_dgram 并包装
- *          Dgram 数据面；udp_service 在 Dgram（AEAD 承载）与真实 UDP 间中继。
+ * @brief VMess UDP 接入和数据报中继测试。
+ * @details 覆盖往返、空闲与控制连接关闭。
  */
 
 #include <gtest/gtest.h>
@@ -31,20 +30,19 @@
 
 #include <Prism/Foundation/Fault/Code.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Runtime/Middleware/Context.hpp>
 #include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Anytls/IngressFactory.hpp>
-#include <Prism/Protocols/Vless/IngressFactory.hpp>
-#include <Prism/Protocols/Trojan/IngressFactory.hpp>
-#include <Prism/Protocols/Vmess/IngressFactory.hpp>
-#include <Prism/Runtime/Listener.hpp>
+#include <Prism/Protocols/Anytls/Ingress.hpp>
+#include <Prism/Protocols/Vless/Ingress.hpp>
+#include <Prism/Protocols/Trojan/IngressFac.hpp>
+#include <Prism/Protocols/Vmess/IngressFac.hpp>
+#include <Prism/Runtime/TcpListen.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Vmess/Dgram.hpp>
 #include <Prism/Protocols/Vmess/Vmess.hpp>
-#include <Test/Prism/Runtime/Session/AdmissionSupport.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -55,13 +53,14 @@ namespace
     namespace Vmess = Prism::Vmess;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
     using Udp = Net::ip::udp;
     using udp = Udp;
     using Tcp = Net::ip::tcp;
 
     using UdpEchoDone = Net::experimental::channel<void(boost::system::error_code, bool)>;
 
+    /** @brief 持有 UDP 回显套接字、完成信号及打开或运行错误。 */
     struct VmessUdpEchoOwner final
     {
         std::shared_ptr<Udp::socket> Socket;
@@ -70,6 +69,11 @@ namespace
         boost::system::error_code OpenError;
     };
 
+    /**
+     * @brief 回显收到的 UDP 数据报，直至收发出错。
+     * @param Owner 借用的上游状态，须存活至协程结束。
+     * @return 等待上游协程结束。
+     */
     auto RunVmessUdpEchoServer(const VmessUdpEchoOwner &Owner)
         -> Net::awaitable<void>
     {
@@ -95,7 +99,8 @@ namespace
         }
     }
 
-    auto StartVmessUdpEcho(Net::io_context &Io) -> VmessUdpEchoOwner
+    auto StartVmessUdpEcho(Net::io_context &Io)
+        -> VmessUdpEchoOwner
     {
         VmessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
@@ -119,7 +124,8 @@ namespace
         return Owner;
     }
 
-    auto StopVmessUdpEcho(VmessUdpEchoOwner &Owner) -> Net::awaitable<void>
+    auto StopVmessUdpEcho(VmessUdpEchoOwner &Owner)
+        -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
         Owner.Socket->close(ErrorCode);
@@ -130,10 +136,17 @@ namespace
         }
     }
 
-    /** @brief 等待 VMess UDP echo 和 listener 的真实关闭完成。 */
+    /**
+     * @brief 等待 echo 协程及 listener 的 Shutdown 调用结束。
+     * @param Echo 借用的 echo 状态，须存活至等待结束。
+     * @param Listener 借用的 listener，须存活至等待结束。
+     * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
+     * @return 等待两项清理尝试；存在已记录异常时重新抛出。
+     */
     auto FinishVmessUdpFlow(
-        VmessUdpEchoOwner &Echo, Runtime::TcpListener &Listener,
-        std::exception_ptr &FirstFailure) -> Net::awaitable<void>
+        VmessUdpEchoOwner &Echo, Runtime::TcpListen &Listener,
+        std::exception_ptr &FirstFailure)
+        -> Net::awaitable<void>
     {
         try
         {
@@ -164,7 +177,8 @@ namespace
     }
 
     /** @brief 启动 VMess UDP 测试 listener，并统一处理启动结果。 */
-    auto StartVmessUdpListener(Runtime::TcpListener &Listener) -> Net::awaitable<bool>
+    auto StartVmessUdpListener(Runtime::TcpListen &Listener)
+        -> Net::awaitable<bool>
     {
         const auto Result = co_await Listener.Start(
             Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
@@ -172,10 +186,15 @@ namespace
         co_return Result == Fault::Code::Success;
     }
 
-    /** @brief 通过 VMess UDP listener 建立承载连接。 */
+    /**
+     * @brief 通过 VMess UDP listener 建立承载连接。
+     * @param Ioc 借用的事件循环，须存活至拨号结束。
+     * @param Listener 借用的 listener，须存活至拨号结束。
+     * @return 等待拨号完成；成功交付共享连接，失败交付原始错误。
+     */
     auto DialVmessUdpListener(
-        Net::io_context &Ioc, Runtime::TcpListener &Listener)
-        -> Net::awaitable<std::expected<SharedTransmission, Fault::Failure>>
+        Net::io_context &Ioc, Runtime::TcpListen &Listener)
+        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -184,14 +203,15 @@ namespace
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedTransmission Connection =
+        SharedIoCarrier Connection =
             std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
 
     /** @brief 关闭 VMess UDP datagram，并保存首个关闭异常。 */
     auto CloseVmessDatagram(
-        Vmess::SharedDgram &Dgram, std::exception_ptr &FirstFailure) -> void
+        Vmess::SharedDgram &Dgram, std::exception_ptr &FirstFailure)
+        -> void
     {
         try
         {
@@ -209,31 +229,37 @@ namespace
         }
     }
 
-    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RuntimeTestHelpers.hpp>）
+    // 公共样板（RunCoro/echo 上游见 <TestSupport/Fixtures/RunHelp.hpp>）
     using Prism::Testing::MakeUuid;
     using Prism::Testing::RunCoro;
 
     /// 测试 UUID 兼容别名
-    inline auto test_uuid() -> std::array<std::uint8_t, 16>
+    inline auto test_uuid()
+        -> std::array<std::uint8_t, 16>
     {
         return MakeUuid();
     }
 
     /// VMess UDP 纵向测试共享状态
+    /** @brief 保存 VMess UDP 会话的执行器、回显端口、身份和报告计数。 */
     struct vmess_udp_state
     {
         Net::any_io_executor Executor;
         std::uint16_t echo_port{0};
         std::array<std::uint8_t, 16> Uuid{};
-        /// 服务端数据面退出次数（TCP 关闭/空闲超时终止的证据）
+        /** @brief 流量观察器收到的报告次数，包含字节报告和终态报告。 */
         std::shared_ptr<std::atomic<int>> relay_exits{std::make_shared<std::atomic<int>>(0)};
     };
 
-    class ExitObserver final : public Prism::Foundation::TrafficSink
+    /** @brief 统计收到的流量事件报告次数。 */
+    class ExitObserver final : public Prism::Foundation::FlowSink
     {
     public:
         explicit ExitObserver(std::shared_ptr<std::atomic<int>> Exits) : Exits_(std::move(Exits)) {}
-        auto Report(Prism::Foundation::TrafficEvent) noexcept -> void override { ++*Exits_; }
+
+        auto Report(Prism::Foundation::TrafficEvent) noexcept
+            -> void override { ++*Exits_; }
+
         auto Retire(Prism::Foundation::TrafficRetirement Owner)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> override
         { (void)Owner; co_return std::expected<void, Prism::Fault::Failure>{}; }
@@ -254,6 +280,7 @@ namespace
         return Services;
     }
 
+    /** @brief 创建使用测试回显端和空闲期限的 VMess UDP 会话。 */
     struct VmessUdpSessionFactory final
     {
         std::shared_ptr<vmess_udp_state> State;
@@ -277,17 +304,19 @@ namespace
         }
     };
 
+    /** @brief 组织 UDP 回显场景；借用对象须保持至协程结束。 */
     struct VmessUdpEchoFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VmessUdpEchoOwner &Echo;
         std::array<std::uint8_t, 16> Uuid;
         bool &Ok;
     };
 
     /** @brief 驱动 VMess UDP 包往返并等待真实数据面收口。 */
-    auto RunVmessUdpEchoFlow(VmessUdpEchoFlow Flow) -> Net::awaitable<void>
+    auto RunVmessUdpEchoFlow(VmessUdpEchoFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
         Vmess::SharedDgram Dgram;
@@ -356,17 +385,19 @@ namespace
         co_await FinishVmessUdpFlow(Flow.Echo, Flow.Listener, FirstFailure);
     }
 
+    /** @brief 组织 UDP 空闲关闭场景；借用对象须保持至协程结束。 */
     struct VmessUdpIdleFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VmessUdpEchoOwner &Echo;
         std::array<std::uint8_t, 16> Uuid;
         bool &Closed;
     };
 
     /** @brief 驱动 VMess UDP 空闲超时并验证错误收口。 */
-    auto RunVmessUdpIdleFlow(VmessUdpIdleFlow Flow) -> Net::awaitable<void>
+    auto RunVmessUdpIdleFlow(VmessUdpIdleFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
         Vmess::SharedDgram Dgram;
@@ -417,17 +448,24 @@ namespace
         co_await FinishVmessUdpFlow(Flow.Echo, Flow.Listener, FirstFailure);
     }
 
+    /** @brief 组织 TCP 控制连接关闭场景；借用对象须保持至协程结束。 */
     struct VmessUdpTcpCloseFlow final
     {
         Net::io_context &Ioc;
-        Runtime::TcpListener &Listener;
+        Runtime::TcpListen &Listener;
         VmessUdpEchoOwner &Echo;
         const std::shared_ptr<vmess_udp_state> &State;
         bool &Closed;
     };
 
-    /** @brief 驱动 VMess UDP 控制连接关闭后的真实中继退出。 */
-    auto RunVmessUdpTcpCloseFlow(VmessUdpTcpCloseFlow Flow) -> Net::awaitable<void>
+    /**
+     * @brief 完成 UDP 往返后关闭连接，并观察流量报告计数。
+     * @param Flow 借用场景资源和结果，须存活至等待结束。
+     * @return 等待场景和清理尝试结束；发生异常时重新抛出。
+     * @note 报告计数包含普通字节事件，不能单独证明中继已退出。
+     */
+    auto RunVmessUdpTcpCloseFlow(VmessUdpTcpCloseFlow Flow)
+        -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
         Vmess::SharedDgram Dgram;
@@ -514,8 +552,8 @@ namespace
         auto State = std::make_shared<vmess_udp_state>(
             vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::seconds(5)},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -539,8 +577,8 @@ namespace
         auto State = std::make_shared<vmess_udp_state>(
             vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::milliseconds(150)},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
@@ -564,8 +602,8 @@ namespace
         auto State = std::make_shared<vmess_udp_state>(
             vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListener listener(
-            Runtime::TcpListener::Options{
+        Runtime::TcpListen listener(
+            Runtime::TcpListen::Options{
             .Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::seconds(30)},
             .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(

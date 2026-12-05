@@ -1,13 +1,16 @@
-/** @file TlsEngine.hpp @brief 双向 TLS engine 的私有 Asio 实现。 */
+/**
+ * @file TlsEngine.hpp
+ * @brief 双向 TLS engine 的私有 Asio 实现。
+ */
 #pragma once
 
-#include <Prism/Transport/Activity/Io.hpp>
-#include <Prism/Transport/Activity/TrackedCompletion.hpp>
+#include <Prism/Transport/Activity/IoActivity.hpp>
+#include <Prism/Transport/Activity/TrackedIo.hpp>
 #include <Prism/Transport/Connector.hpp>
 #include <Prism/Transport/Detail/TlsInput.hpp>
-#include <Prism/Transport/Detail/TlsOperations.hpp>
-#include <Prism/Transport/Io/Completion.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/Detail/TlsOps.hpp>
+#include <Prism/Transport/Io/IoCallback.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/associated_allocator.hpp>
@@ -41,6 +44,7 @@
 
 namespace Prism::Transport
 {
+    /** @brief 持有 TLS engine 的公开双向流。 */
     class TlsStream;
 }
 
@@ -49,442 +53,371 @@ namespace Prism::Transport::Detail
     /** @brief TLS 一次性结果交付请求，Carrier 保活到最终 handler 退栈。 */
     struct TlsResultRequest final
     {
+        /** @brief 接收结果交付任务的执行器。 */
         Net::any_io_executor QueueExecutor;
+        /** @brief 交付期间保活的 TLS 流，可为空。 */
         std::shared_ptr<TlsStream> Carrier;
-        IoCompletion Handler;
+        /** @brief 接收结果的完成处理器。 */
+        IoCallback Handler;
+        /** @brief 待交付的字节数和失败原因。 */
         Prism::IoResult Result;
     };
-    /** @brief TLS 异步结果先排入 engine executor，再由原 handler 的 associated executor 完成。 */
-    auto PostTlsResult(TlsResultRequest Request) -> void;
 
     /**
-     * @brief 唯一的双向 TLS engine owner：引擎状态只在自己的 strand 上变更，完成一律异步交付。
-     * @details 输入所有权：构造按值接管 Connector，并由 Asio ssl::stream 借用 ssl::context；公开 facade
-     *          作为 Carrier 传入 IoActivity，真实读写及关闭预约退出前始终保活本 engine 和底层 Transmission。
-     *          输出与错误：typed IoResult 原样交付；Asio ABI 转换由 facade 的 completion adapter 执行。
-     *          预约失败异步交付原 Failure，Native category/value 不折叠；Asio ABI 转换只由 public facade 负责。
-     *          取消：排队前由 QueuedCompletion 建立 total-cancellation 子 slot 并保存快照；Launch 在本域
-     *          检查快照，已取消则交付 Canceled，不发起 SSL 操作；真实 I/O 取消由 Asio SSL 操作完成。
-     *          半关闭：TlsWriteShutdownOperation 只发本端 close_notify；完整 async_shutdown 使用 Asio shutdown_op。
-     *          最终关闭者：本 engine 不关闭 socket；裸描述符由 lowest_layer 的 Transmission 关闭。
-     *          executor：复用 Connector 已有的 strand，普通多线程 io_context 才建立 engine strand；
-     *          首次 SSL 调用与所有中间完成均在该串行域上执行，不改变已有 worker 的归属。
-     *          下层 I/O 默认经 Connector；TlsInput 在 fallback 完成后延迟探测，只在完整可见链均为
-     *          Preview、已提交 Replay 和 Reliable 时持有可撤销的递归 RelayStream lease，保留预读、
-     *          终态和操作预约。SSL 引擎消费正字节后才报告原错误；不借裸 socket，也不绕过不透明载体。
+     * @brief TLS 异步结果先排入 engine executor，再由原 handler 的 associated executor 完成。
+     * @param Request 待投递的结果和保活上下文。
+     */
+    auto PostTlsResult(TlsResultRequest Request)
+        -> void;
+
+    /**
+     * @brief 持有并驱动双向 TLS 引擎。
+     * @details 引擎状态在绑定的 strand 上串行推进。
+     * @note 预约保活公开流及底层载体，原生操作退出后才可退休。
+     *       可见纯字节链可按需借用直写能力；最终关闭仍由底层载体负责。
      */
     class TlsEngine final
     {
     public:
+        /** @brief TLS 引擎串行执行器的类型。 */
         using executor_type = Net::any_io_executor;
-        using lowest_layer_type = Prism::Transmission;
+        /** @brief 载体链最底层接口的类型。 */
+        using lowest_layer_type = Prism::IoCarrier;
 
+        /**
+         * @brief 使用底层连接和 TLS 上下文创建引擎。
+         * @param Next 按值持有的底层连接。
+         * @param Context 创建 TLS 引擎的上下文。
+         */
         TlsEngine(Connector Next, Net::ssl::context& Context);
+
+        /** @brief 销毁 TLS 引擎及其持有的资源。 */
         ~TlsEngine();
-        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Prism::Contract::CarrierActivity>;
-        [[nodiscard]] auto IsIdle() const noexcept -> bool;
-        [[nodiscard]] auto RelayActivity() const noexcept -> std::shared_ptr<IoActivity>;
-        [[nodiscard]] auto PlaneActivity() const noexcept -> std::shared_ptr<IoActivity>;
-        [[nodiscard]] auto get_executor() const noexcept -> executor_type;
-        [[nodiscard]] auto next_layer() noexcept -> Connector&;
-        [[nodiscard]] auto next_layer() const noexcept -> const Connector&;
-        [[nodiscard]] auto lowest_layer() noexcept -> Prism::Transmission&;
-        [[nodiscard]] auto native_handle() noexcept -> SSL*;
-        [[nodiscard]] auto TryClaimHandshake() noexcept -> bool;
-        auto ReadSome(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input, IoCompletion Handler)
+
+        /**
+         * @brief 获取普通 TLS 操作的活动句柄。
+         * @return 共享的活动句柄。
+         */
+        [[nodiscard]] auto Activity() const noexcept
+            -> std::shared_ptr<Prism::Contract::CarrAct>;
+
+        /**
+         * @brief 查询普通 TLS 操作是否空闲。
+         * @return 活动空闲时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsIdle() const noexcept
+            -> bool;
+
+        /**
+         * @brief 获取中继操作的活动句柄。
+         * @return 共享的中继活动句柄。
+         */
+        [[nodiscard]] auto RelayActivity() const noexcept
+            -> std::shared_ptr<IoActivity>;
+
+        /**
+         * @brief 获取数据面操作的活动句柄。
+         * @return 共享的数据面活动句柄。
+         */
+        [[nodiscard]] auto PlaneActivity() const noexcept
+            -> std::shared_ptr<IoActivity>;
+
+        /**
+         * @brief 获取 TLS 引擎的串行执行器。
+         * @return 执行器句柄。
+         */
+        [[nodiscard]] auto get_executor() const noexcept
+            -> executor_type;
+
+        /**
+         * @brief 借用底层连接。
+         * @return 引擎存活期间有效的连接引用。
+         */
+        [[nodiscard]] auto next_layer() noexcept
+            -> Connector&;
+
+        /**
+         * @brief 只读借用底层连接。
+         * @return 引擎存活期间有效的连接引用。
+         */
+        [[nodiscard]] auto next_layer() const noexcept
+            -> const Connector&;
+
+        /**
+         * @brief 借用底层载体链的最底层接口。
+         * @return 底层载体保持有效期间可用的引用。
+         */
+        [[nodiscard]] auto lowest_layer() noexcept
+            -> Prism::IoCarrier&;
+
+        /**
+         * @brief 借用 TLS 原生句柄。
+         * @return TLS 引擎持有的 SSL 指针，可能为空。
+         */
+        [[nodiscard]] auto native_handle() noexcept
+            -> SSL*;
+
+        /**
+         * @brief 在 TLS 串行域认领已完成的握手。
+         * @return 首次认领成功时为 true，条件不满足时为 false。
+         */
+        [[nodiscard]] auto TryClaimHandshake() noexcept
+            -> bool;
+
+        /**
+         * @brief 发起一次 TLS 明文读取。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输出缓冲，须保持有效至回调开始。
+         * @param Handler 接收读取字节数和失败原因。
+         */
+        auto ReadSome(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input, IoCallback Handler)
             -> void;
-        auto ReadSomeBound(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input,
-            IoCompletion Handler) -> void;
+
+        /**
+         * @brief 使用已绑定的处理器发起 TLS 明文读取。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输出缓冲，须保持有效至回调开始。
+         * @param Handler 接收读取字节数和失败原因。
+         */
+        auto ReadSomeBound(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input, IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 发起一次 TLS 明文写入。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输入缓冲，须保持有效且不变至回调开始。
+         * @param Handler 接收写入字节数和失败原因。
+         */
         auto WriteSome(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input,
-            IoCompletion Handler) -> void;
+                       IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 使用已绑定的处理器发起 TLS 明文写入。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输入缓冲，须保持有效且不变至回调开始。
+         * @param Handler 接收写入字节数和失败原因。
+         */
         auto WriteSomeBound(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input,
-            IoCompletion Handler) -> void;
-        auto WriteShutdown(std::shared_ptr<TlsStream> Carrier, IoCompletion Handler) -> void;
-        auto WriteShutdownBound(std::shared_ptr<TlsStream> Carrier, IoCompletion Handler) -> void;
+                            IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 发起 TLS 写半关闭。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Handler 接收操作结果。
+         */
+        auto WriteShutdown(std::shared_ptr<TlsStream> Carrier, IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 使用已绑定的处理器发起 TLS 写半关闭。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Handler 接收操作结果。
+         */
+        auto WriteShutdownBound(std::shared_ptr<TlsStream> Carrier, IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 在中继期间读取 TLS 明文。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输出缓冲，须保持有效至操作结束。
+         * @return 等待读取结束，返回字节数及失败原因。
+         */
         [[nodiscard]] auto ReadRelay(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input)
             -> Net::awaitable<Prism::IoResult>;
+
+        /**
+         * @brief 在中继期间写入 TLS 明文。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Input 借用的输入缓冲，须保持有效且不变至操作结束。
+         * @return 等待写入结束，返回字节数及失败原因。
+         */
         [[nodiscard]] auto WriteRelay(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input)
             -> Net::awaitable<Prism::IoResult>;
-        [[nodiscard]] auto WriteShutdownRelay(std::shared_ptr<TlsStream> Carrier)
-            -> Net::awaitable<Prism::Transmission::ControlResult>;
-        [[nodiscard]] auto ReadActive(std::shared_ptr<TlsStream> Carrier, std::span<std::byte> Input)
-            -> Net::awaitable<Prism::IoResult>;
-        [[nodiscard]] auto WriteActive(std::shared_ptr<TlsStream> Carrier, std::span<const std::byte> Input)
-            -> Net::awaitable<Prism::IoResult>;
-        [[nodiscard]] auto WriteShutdownActive(std::shared_ptr<TlsStream> Carrier)
-            -> Net::awaitable<Prism::Transmission::ControlResult>;
-        auto Handshake(std::shared_ptr<TlsStream> Carrier, Net::ssl::stream_base::handshake_type Side,
-            IoCompletion Handler) -> void;
-        auto Shutdown(std::shared_ptr<TlsStream> Carrier, IoCompletion Handler) -> void;
+
         /**
-         * @brief relay 独占接管点：移交稳态密文 I/O 的同步驱动权；只能在 engine strand 内调用一次。
-         * @details 返回空表示任一前置条件不满足：已不在本线程串行域、握手未完成、已有数据面 owner。
-         *          成功后 ReadRelay/WriteRelay/WriteShutdownRelay 封止为 Canceled，防止双驱动；
-         *          PendingInput 指向 stream_core 内部缓冲，调用方必须在同一调用链内按值复制，
-         *          不得跨任何挂起点持有该视图。engine 对象本身不移交，所有权仍属本类。
+         * @brief 在中继期间发起 TLS 写半关闭。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @return 等待半关闭结束；成功无值，失败时返回原因。
+         */
+        [[nodiscard]] auto WriteShutdownRelay(std::shared_ptr<TlsStream> Carrier)
+            -> Net::awaitable<Prism::IoCarrier::ControlResult>;
+
+        /**
+         * @brief 发起 TLS 握手。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Side 客户端或服务端握手角色。
+         * @param Handler 接收握手结果。
+         */
+        auto Handshake(std::shared_ptr<TlsStream> Carrier, Net::ssl::stream_base::handshake_type Side,
+                       IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 发起 TLS 双向关闭。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Handler 接收关闭结果。
+         */
+        auto Shutdown(std::shared_ptr<TlsStream> Carrier, IoCallback Handler)
+            -> void;
+
+        /**
+         * @brief 数据面接管时借用的引擎和缓冲。
+         * @details 调用方须在同一调用链内复制剩余输入。
          */
         struct DataPlaneDriver final
         {
+            /** @brief 借用的 TLS 引擎。 */
             SslDetail::engine& Engine;
+            /** @brief 借用的引擎剩余输入，不得跨挂起点保存。 */
             boost::asio::const_buffer PendingInput;
+            /** @brief 接管期间借用的引擎缓冲。 */
             std::array<boost::asio::mutable_buffer, 2> Scratch;
-        };
-        [[nodiscard]] auto BeginOneWayDataPlane() noexcept -> bool;
-        [[nodiscard]] auto BeginGenericDataPlane() noexcept -> bool;
-        [[nodiscard]] auto TryAcquireDataPlaneDriver() noexcept -> std::optional<DataPlaneDriver>;
-        /** @brief 移交已升级的递归双向密文租约；失败后保持单向封止。 */
-        [[nodiscard]] auto TakeDataPlaneLease(Reliable* Leaf) noexcept -> std::unique_ptr<IByteStream>;
-        auto SealNativeDataPlane() noexcept -> void;
-        /** @brief 仅在数据面构造成功后提交预读密文所有权。 */
-        auto CommitDataPlaneDriver() noexcept -> void;
-    private:
-        struct ReadStart;
-        struct WriteStart;
-        struct HandshakeStart;
-        struct ShutdownStart;
-        struct WriteShutdownStart;
-
-        template <class Start, bool ExecutorBound>
-        auto Initiate(std::shared_ptr<TlsStream> Carrier, Start Work, IoCompletion Handler) -> void
-        {
-            Initiation<Start, ExecutorBound>{this, std::move(Carrier), Executor_, std::move(Work)}(
-                std::move(Handler));
-        }
-
-        template <class Handler, class... Args>
-        class Delivery final : public AssociatedCompletion<Handler>
-        {
-        public:
-            Delivery(std::shared_ptr<TlsStream> Carrier, Handler Callback, std::tuple<Args...> Result)
-                : AssociatedCompletion<Handler>(std::move(Callback)), Carrier_(std::move(Carrier)),
-                  Result_(std::move(Result))
-            {
-            }
-            auto operator()() -> void
-            {
-                std::apply(std::move(this->Handler_), std::move(Result_));
-            }
-
-        private:
-            std::shared_ptr<TlsStream> Carrier_;
-            std::tuple<Args...> Result_;
-        };
-        template <class Handler>
-        class StreamCompletion final : public AssociatedCompletion<Handler>
-        {
-        public:
-            using executor_type = Net::any_io_executor;
-            StreamCompletion(TlsEngine* Owner, std::shared_ptr<TlsStream> Carrier, Handler Callback)
-                : AssociatedCompletion<Handler>(std::move(Callback)), Owner_(Owner),
-                  Carrier_(std::move(Carrier))
-            {
-            }
-            [[nodiscard]] auto get_executor() const noexcept -> executor_type
-            {
-                return Owner_->Executor_;
-            }
-            template <class... Args>
-            auto operator()(Args... Values) -> void
-            {
-                Net::dispatch(Owner_->Executor_,
-                    Delivery<Handler, Args...>(std::move(Carrier_), std::move(this->Handler_),
-                        std::make_tuple(std::move(Values)...)));
-            }
-
-        private:
-            TlsEngine* Owner_;
-            std::shared_ptr<TlsStream> Carrier_;
-        };
-        template <class Start>
-        struct Pending final
-        {
-            Start Work;
-            Net::cancellation_state Cancellation;
         };
 
         /**
-         * @brief 已预约 TLS 操作的排队所有权，Carrier 在 launch 退栈前保活对应 engine。
+         * @brief 在 TLS 串行域开启单向数据面交接。
+         * @return 首次开启成功时为 true，条件不满足时为 false。
+         */
+        [[nodiscard]] auto BeginOneWayDataPlane() noexcept
+            -> bool;
+
+        /**
+         * @brief 在引擎执行域尝试取得数据面驱动权。
+         * @return 成功返回引擎及缓冲视图；执行域、握手或空闲条件不满足时为空。
+         * @details 成功后旧中继操作被封止。
+         */
+        [[nodiscard]] auto TryAcquireDataPlaneDriver() noexcept
+            -> std::optional<DataPlaneDriver>;
+
+        /**
+         * @brief 移交已升级的递归双向密文租约；失败后保持单向封止。
+         * @param Leaf 租约预期的底层可靠载体，不能为空。
+         * @return 成功时返回租约，失败时为空。
+         */
+        [[nodiscard]] auto TakeDataPlaneLease(Reliable* Leaf) noexcept
+            -> std::unique_ptr<ByteStream>;
+
+        /** @brief 原生数据面取得租约后禁止旧的延迟探测重新进入。 */
+        auto SealNativeDataPlane() noexcept
+            -> void;
+
+        /** @brief 仅在数据面构造成功后提交预读密文所有权。 */
+        auto CommitDataPlaneDriver() noexcept
+            -> void;
+
+    private:
+        /** @brief 保存 TLS 读取缓冲的发起器。 */
+        struct ReadStart;
+        /** @brief 保存 TLS 写入缓冲的发起器。 */
+        struct WriteStart;
+        /** @brief 保存握手角色的发起器。 */
+        struct HandshakeStart;
+        /** @brief 发起 TLS 双向关闭的发起器。 */
+        struct ShutdownStart;
+        /** @brief 发起 TLS 写半关闭的发起器。 */
+        struct WriteShutdownStart;
+
+        /**
+         * @brief 在完成回调退栈前保活 TLS 流并交付结果。
+         * @tparam Handler 结果处理器的类型。
+         * @tparam Args 结果参数的类型列表。
+         */
+        template <class Handler, class... Args>
+        class Delivery;
+        /**
+         * @brief 把底层 TLS 完成结果投递到引擎执行域。
+         * @tparam Handler 外围完成处理器的类型。
+         */
+        template <class Handler>
+        class StreamCompletion;
+        /**
+         * @brief 保存待发起的普通 TLS 操作和取消状态。
+         * @tparam Start 操作发起器的类型。
          */
         template <class Start>
-        struct LaunchRequest final
-        {
-            TlsEngine* Owner;
-            std::shared_ptr<TlsStream> Carrier;
-            Pending<Start> Action;
-        };
-
+        struct Pending;
+        /**
+         * @brief 保存普通操作的排队状态、流和引擎。
+         * @tparam Start 操作发起器的类型。
+         */
         template <class Start>
-        struct Launch final : AssociatedCompletion<IoCompletion>
-        {
-            using executor_type = Net::any_io_executor;
-            Launch(LaunchRequest<Start> Request, IoCompletion Callback)
-                : AssociatedCompletion<IoCompletion>(std::move(Callback)), Request_(std::move(Request))
-            {
-            }
-            [[nodiscard]] auto get_executor() const noexcept -> executor_type
-            {
-                return Request_.Owner->Executor_;
-            }
-            auto operator()() -> void
-            {
-                if (Request_.Owner->DataPlaneActive_ ||
-                    Request_.Action.Cancellation.cancelled() != Net::cancellation_type::none)
-                {
-                    const auto QueueExecutor = Request_.Owner->Executor_;
-                    PostTlsResult({QueueExecutor, std::move(Request_.Carrier), std::move(this->Handler_),
-                        {0, {Fault::Code::Canceled}}});
-                    return;
-                }
-                auto Completion = StreamCompletion<NativeCompletion>(Request_.Owner, Request_.Carrier,
-                    NativeCompletion(std::move(this->Handler_)));
-                std::move(Request_.Action.Work)(*Request_.Owner, std::move(Completion));
-            }
-
-        private:
-            LaunchRequest<Start> Request_;
-        };
-
-        struct RelayOwnership
-        {
-            IoActivity::Operation Operation;
-            std::shared_ptr<void> Child;
-            std::shared_ptr<TlsStream> Carrier;
-        };
-
+        struct LaunchRequest;
+        /**
+         * @brief 在引擎执行域启动已预约的普通 TLS 操作。
+         * @tparam Start 操作发起器的类型。
+         */
+        template <class Start>
+        struct Launch;
+        /** @brief 共同持有中继预约、子资源和 TLS 流。 */
+        struct RelayOwnership;
+        /**
+         * @brief 交付中继结果并归还预约资源。
+         * @tparam Handler 外围完成处理器的类型。
+         */
         template <class Handler>
-        class RelayCompletion final : private RelayOwnership, public AssociatedCompletion<Handler>
-        {
-        public:
-            RelayCompletion(Handler Callback, RelayOwnership Ownership)
-                : RelayOwnership(std::move(Ownership)), AssociatedCompletion<Handler>(std::move(Callback))
-            {
-            }
-            template <class... Args>
-            auto operator()(Args... Values) -> void
-            {
-                std::move(this->Handler_)(std::move(Values)...);
-                this->Operation.Returned();
-            }
-        };
-
-        template <class Start, bool Active>
-        struct RelayRequest final
-        {
-            TlsEngine* Owner;
-            Start Work;
-            RelayOwnership Ownership;
-        };
-
-        template <class Start, class Handler, bool Active>
-        class RelayLaunch final : public AssociatedCompletion<Handler>
-        {
-        public:
-            RelayLaunch(RelayRequest<Start, Active> Request, Handler Callback)
-                : AssociatedCompletion<Handler>(std::move(Callback)), Request_(std::move(Request))
-            {
-            }
-            using executor_type = Net::any_io_executor;
-            [[nodiscard]] auto get_executor() const noexcept -> executor_type
-            {
-                return Request_.Owner->Executor_;
-            }
-            auto operator()() -> void
-            {
-                auto Completion = RelayCompletion<Handler>(
-                    std::move(this->Handler_), std::move(Request_.Ownership));
-                if (Request_.Owner->DataPlaneActive_ != Active || (Active && !Request_.Owner->GenericDataPlane_))
-                {
-                    if constexpr (std::is_same_v<Start, WriteShutdownStart>)
-                        Completion(Net::error::operation_aborted);
-                    else
-                        Completion(Net::error::operation_aborted, std::size_t{0});
-                    return;
-                }
-                std::move(Request_.Work)(*Request_.Owner, std::move(Completion));
-            }
-
-        private:
-            RelayRequest<Start, Active> Request_;
-        };
-
-        template <class Start, bool Active = false>
-        struct RelayInitiation
-        {
-            TlsEngine* Owner;
-            Start Work;
-            std::shared_ptr<TlsStream> Carrier;
-
-            template <class Handler>
-            auto operator()(Handler&& Callback) -> void
-            {
-                auto Child = Owner->Input_.AcquireOperationLease();
-                if (Owner->Input_.HasDirectWriteLease() && !Child)
-                {
-                    auto Rejected = std::forward<Handler>(Callback);
-                    Net::post(Owner->Executor_, [Rejected = std::move(Rejected)]() mutable {
-                        if constexpr (std::is_same_v<Start, WriteShutdownStart>)
-                            Rejected(Net::error::operation_aborted);
-                        else
-                            Rejected(Net::error::operation_aborted, std::size_t{0});
-                    });
-                    return;
-                }
-                auto Activity = Active ? Owner->PlaneActivity_ : Owner->RelayActivity_;
-                auto Reservation = Activity->TryAcquire(Carrier);
-                if (!Reservation)
-                {
-                    auto Rejected = std::forward<Handler>(Callback);
-                    const auto Error = ToAsioFailure(Reservation.error());
-                    Net::post(Owner->Executor_, [Rejected = std::move(Rejected), Error,
-                        Carrier = std::move(Carrier)]() mutable {
-                        if constexpr (std::is_same_v<Start, WriteShutdownStart>)
-                            Rejected(Error);
-                        else
-                            Rejected(Error, std::size_t{0});
-                    });
-                    return;
-                }
-                if constexpr (Active) Reservation->DeferRetirement();
-                Net::dispatch(Owner->Executor_,
-                    RelayLaunch<Start, std::decay_t<Handler>, Active>(
-                        RelayRequest<Start, Active>{Owner, std::move(Work),
-                            RelayOwnership{std::move(*Reservation), std::move(Child), std::move(Carrier)}},
-                        std::forward<Handler>(Callback)));
-            }
-        };
-
+        class RelayCompletion;
+        /**
+         * @brief 保存中继操作发起器及预约资源。
+         * @tparam Start 中继操作发起器的类型。
+         */
+        template <class Start>
+        struct RelayRequest;
+        /**
+         * @brief 在引擎执行域启动中继操作。
+         * @tparam Start 中继操作发起器的类型。
+         * @tparam Handler 完成处理器的类型。
+         */
+        template <class Start, class Handler>
+        class RelayLaunch;
+        /**
+         * @brief 预约中继资源并提交 TLS 操作。
+         * @tparam Start 中继操作发起器的类型。
+         */
+        template <class Start>
+        struct RelayInitiation;
+        /**
+         * @brief 预约普通 TLS 操作并按执行器绑定策略投递。
+         * @tparam Start 操作发起器的类型。
+         * @tparam ExecutorBound 是否沿用已绑定的完成处理器。
+         */
         template <class Start, bool ExecutorBound>
-        struct Initiation
-        {
-            TlsEngine* Owner;
-            std::shared_ptr<TlsStream> Carrier;
-            Net::any_io_executor Fallback;
-            Start Work;
-            using executor_type = Net::any_io_executor;
-            [[nodiscard]] auto get_executor() const noexcept -> executor_type
-            {
-                return Fallback;
-            }
-            auto operator()(IoCompletion Callback) -> void
-            {
-                IoCompletion Completion;
-                if constexpr (ExecutorBound)
-                    Completion = std::move(Callback);
-                else
-                {
-                    const auto UserExecutor = Net::get_associated_executor(Callback, Fallback);
-                    auto Bound = Net::bind_executor(UserExecutor, std::move(Callback));
-                    Completion = IoCompletion(std::move(Bound));
-                }
-                if (!Carrier)
-                {
-                    PostTlsResult({Fallback, {}, std::move(Completion), {0, {Fault::Code::InvalidArgument}}});
-                    return;
-                }
-                std::shared_ptr<void> Child;
-                Child = Owner->Input_.AcquireOperationLease();
-                if (Owner->Input_.HasDirectWriteLease() && !Child)
-                {
-                    PostTlsResult({Fallback, std::move(Carrier), std::move(Completion),
-                        {0, {Fault::Code::ResourceUnavailable}}});
-                    return;
-                }
-                auto Reservation = Reserve();
-                if (!Reservation)
-                {
-                    PostTlsResult(
-                        {Fallback, std::move(Carrier), std::move(Completion), {0, Reservation.error()}});
-                    return;
-                }
-                if (Child)
-                    Reservation->AttachChildPin(std::move(Child));
-                QueuedCompletion Queued(
-                    IoCompletion(TrackedCompletion(std::move(*Reservation), std::move(Completion))));
-                auto Cancellation = Queued.Cancellation();
-                IoCompletion Tracked(std::move(Queued));
-                const auto Allocator = Net::get_associated_allocator(Tracked);
-                Net::dispatch(Owner->Executor_,
-                    Net::bind_allocator(Allocator,
-                        Launch<Start>(LaunchRequest<Start>{Owner, std::move(Carrier),
-                                          Pending<Start>{std::move(Work), std::move(Cancellation)}},
-                            std::move(Tracked))));
-            }
+        struct Initiation;
 
-            /** @brief TLS关闭控制操作也独立于engine的数据槽，不在第二层重遇64数据额度。 */
-            [[nodiscard]] auto Reserve() -> std::expected<IoActivity::Operation, Fault::Failure>
-            {
-                if constexpr (std::is_same_v<Start, WriteShutdownStart> ||
-                    std::is_same_v<Start, ShutdownStart>)
-                    return Owner->Activity_->TryAcquireControl(Carrier);
-                return Owner->Activity_->TryAcquire(Carrier);
-            }
-        };
+        /**
+         * @brief 按执行器绑定方式发起 TLS 操作。
+         * @tparam Start 操作发起器的类型。
+         * @tparam ExecutorBound 是否使用已绑定的执行器。
+         * @param Carrier 操作期间保活的 TLS 流。
+         * @param Work 待发起的操作。
+         * @param Handler 接收字节数和失败原因的处理器。
+         */
+        template <class Start, bool ExecutorBound>
+        auto Initiate(std::shared_ptr<TlsStream> Carrier, Start Work, IoCallback Handler)
+            -> void;
 
-        struct ReadStart final
-        {
-            Net::mutable_buffer Buffer;
-            template <class Completion>
-            auto operator()(TlsEngine& Owner, Completion&& Handler) -> void
-            {
-                auto Serialized = Net::bind_executor(Owner.Executor_, std::forward<Completion>(Handler));
-                SslDetail::async_io(Owner.Input_, Owner.Core_,
-                    TlsDataOperation<Net::mutable_buffer, true>(Buffer), Serialized);
-            }
-        };
-
-        struct WriteStart final
-        {
-            Net::const_buffer Buffer;
-            template <class Completion>
-            auto operator()(TlsEngine& Owner, Completion&& Handler) -> void
-            {
-                auto Serialized = Net::bind_executor(Owner.Executor_, std::forward<Completion>(Handler));
-                SslDetail::async_io(Owner.Input_, Owner.Core_,
-                    TlsDataOperation<Net::const_buffer, false>(Buffer), Serialized);
-            }
-        };
-
-        struct HandshakeStart final
-        {
-            Net::ssl::stream_base::handshake_type Side;
-            template <class Completion>
-            auto operator()(TlsEngine& Owner, Completion&& Handler) -> void
-            {
-                auto Serialized = Net::bind_executor(Owner.Executor_, std::forward<Completion>(Handler));
-                SslDetail::async_io(Owner.Input_, Owner.Core_, SslDetail::handshake_op(Side), Serialized);
-            }
-        };
-
-        struct ShutdownStart final
-        {
-            template <class Completion>
-            auto operator()(TlsEngine& Owner, Completion&& Handler) -> void
-            {
-                auto Serialized = Net::bind_executor(Owner.Executor_, std::forward<Completion>(Handler));
-                SslDetail::async_io(Owner.Input_, Owner.Core_, SslDetail::shutdown_op(), Serialized);
-            }
-        };
-
-        struct WriteShutdownStart final
-        {
-            template <class Completion>
-            auto operator()(TlsEngine& Owner, Completion&& Handler) -> void
-            {
-                auto Serialized = Net::bind_executor(Owner.Executor_, std::forward<Completion>(Handler));
-                SslDetail::async_io(Owner.Input_, Owner.Core_, TlsWriteShutdownOperation{}, Serialized);
-            }
-        };
-
+        /** @brief 引擎持有的底层连接。 */
         Connector Next_;
+        /** @brief 串行推进 TLS 引擎的执行器。 */
         executor_type Executor_;
+        /** @brief 引擎使用的底层输入和租约适配器。 */
         TlsInput Input_;
+        /** @brief TLS 引擎及其收发缓冲。 */
         SslDetail::stream_core Core_;
+
+        /** @brief 跟踪普通 TLS 操作的活动。 */
         std::shared_ptr<IoActivity> Activity_;
+        /** @brief 跟踪中继操作的活动。 */
         std::shared_ptr<IoActivity> RelayActivity_;
+        /** @brief 跟踪数据面操作的活动。 */
         std::shared_ptr<IoActivity> PlaneActivity_;
+
+        /** @brief 是否已取得独占数据面驱动权。 */
         bool DataPlaneActive_{false};
+        /** @brief 是否已开始单向数据面交接。 */
         bool DataPlaneOneWay_{false};
-        bool GenericDataPlane_{false};
+        /** @brief 已完成的握手是否已被认领。 */
         bool HandshakeClaimed_{false};
     };
 } // namespace Prism::Transport::Detail

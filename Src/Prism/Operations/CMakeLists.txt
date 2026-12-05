@@ -1,29 +1,29 @@
 PrismAddStaticTarget(PrismOperations
     SOURCES
         Controller.cpp
-        Http/ReadDeadline.cpp
-        Http/ReadCompletion.cpp
+        Http/ReadTimer.cpp
+        Http/ReadDone.cpp
         Http/Lifecycle.cpp
-        HttpRequestBudget.cpp
+        ReqBudget.cpp
         HttpServer.cpp
         Http/JsonWriter.cpp
         Models.cpp
-        QueryNormalization.cpp
+        QueryNorm.cpp
         Redaction.cpp
         Routes/EventJson.cpp
-        Routes/BootstrapJson.cpp
-        Routes/GetCollectionRoute.cpp
+        Routes/BootJson.cpp
+        Routes/ListRoute.cpp
         Routes/HttpJson.cpp
-        Routes/ManagementRoutes.cpp
-        Routes/ManagementJson.cpp
-        Routes/MetricsJson.cpp
+        Routes/AdminRoute.cpp
+        Routes/AdminJson.cpp
+        Routes/MetricJson.cpp
         Routes/ReloadJson.cpp
-        Routes/RequestParser.cpp
-        Routes/RouteDispatch.cpp
-        Routes/RouteTarget.cpp
-        Routes/ScopedCollectionRoutes.cpp
-        Routes/TrafficJson.cpp
-        ResponseDeliveryReceipt.cpp
+        Routes/ReqParser.cpp
+        Routes/Dispatch.cpp
+        Routes/Target.cpp
+        Routes/ScopeRoute.cpp
+        Routes/FlowJson.cpp
+        ReplyDone.cpp
         Router.cpp
         Web/Catalog.cpp
         Web/Loader.cpp
@@ -32,48 +32,48 @@ PrismAddStaticTarget(PrismOperations
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Controller.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Http/JsonWriter.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Http/Limits.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpRequest.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpRequestBudget.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpRequestSecurity.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpReq.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ReqBudget.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ReqAuth.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpServer.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/HttpServerStartResult.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ManagementModels.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/StartRes.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/AdminModel.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Metrics.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Models.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/CmdModel.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Publication/Receipt.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Operations.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/QueryPage.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/QueryResult.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/QueryRes.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Redaction.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ResponseDeliveryReceipt.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ReplyDone.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Router.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/BootstrapJson.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/BootJson.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/EventJson.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/GetCollectionRoute.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ListRoute.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/HttpJson.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ManagementJson.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ManagementRoutes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/MetricsJson.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/AdminJson.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/AdminRoute.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/MetricJson.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ReloadJson.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/RequestParser.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/RouteDispatch.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/RouteTarget.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ScopedCollectionRoutes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/TrafficJson.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ScopedCollectionModels.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ReqParser.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/Dispatch.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/Target.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/ScopeRoute.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Routes/FlowJson.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/ScopeModel.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Web/Catalog.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Web/Loader.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Operations/Web/Response.hpp"
     PRIVATE_HEADERS
         "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/Lifecycle.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/HttpRequestLifecycle.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/QueryNormalization.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/RouterState.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/RouteHttpDispatch.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/TrafficJsonSupport.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/ReqLife.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/QueryNorm.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/RouteState.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/HttpRoute.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Detail/FlowHelp.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/Connection.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadDeadline.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadDeadlineOwner.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadCompletion.hpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadRequestResult.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadTimer.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/TimerOwn.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadDone.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Http/Detail/ReadResult.hpp"
 )

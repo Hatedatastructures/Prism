@@ -1,8 +1,7 @@
 /**
  * @file ConfigTest.cpp
- * @brief DNS 上游地址配置解析测试
- * @details 覆盖 scheme、默认端口、显式端口、DoH 路径和 IPv6
- *          authority 拆分，防止配置解析结果与上游连接层不一致。
+ * @brief DNS 上游地址配置解析测试。
+ * @details 覆盖端口、DoH 路径和 IPv6 拆分。
  */
 
 #include <Prism/Net/Dns/Config.hpp>
@@ -14,6 +13,7 @@ namespace
     using Prism::Network::Dns::ParseServer;
     using Prism::Network::Dns::Protocol;
 
+    /** @brief 检查 UDP 和 TLS 上游省略端口时的默认值。 */
     TEST(DnsConfig, ParseSchemeWithoutExplicitPort)
     {
         const auto udp = ParseServer("udp://1.1.1.1");
@@ -29,6 +29,7 @@ namespace
         EXPECT_EQ(tls.Port, 853);
     }
 
+    /** @brief 检查 HTTPS 上游地址、端口和请求路径。 */
     TEST(DnsConfig, ParseDohPath)
     {
         const auto server = ParseServer("https://dns.example/dns-query");
@@ -39,6 +40,7 @@ namespace
         EXPECT_EQ(server.HttpPath, "/dns-query");
     }
 
+    /** @brief 检查显式 TCP 端口和带方括号的 IPv6 地址。 */
     TEST(DnsConfig, ParseExplicitPortAndBracketedIpv6)
     {
         const auto tcp = ParseServer("tcp://dns.example:5353");
@@ -52,6 +54,7 @@ namespace
         EXPECT_EQ(ipv6.Port, 5353);
     }
 
+    /** @brief 检查非法端口文本保留在地址中并回退默认端口。 */
     TEST(DnsConfig, RejectMalformedPort)
     {
         const auto server = ParseServer("udp://dns.example:53x");

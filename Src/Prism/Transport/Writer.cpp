@@ -1,6 +1,8 @@
 /** @file Writer.cpp @brief 按序写入状态机与异步归还实现。 */
-#include <Prism/Transport/Transmission.hpp>
 #include <Prism/Transport/Writer.hpp>
+
+#include <Prism/Transport/Detail/WriteState.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/bind_allocator.hpp>
@@ -14,7 +16,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <expected>
 #include <limits>
@@ -47,17 +48,20 @@ namespace Prism::Transport
             Owner->Fail();
     }
 
-    auto Writer::CloseCompletion::get_executor() const noexcept -> executor_type
+    auto Writer::CloseCompletion::get_executor() const noexcept
+        -> executor_type
     {
         return Owner->Reclaimer->Executor();
     }
 
-    auto Writer::CloseCompletion::get_allocator() const noexcept -> allocator_type
+    auto Writer::CloseCompletion::get_allocator() const noexcept
+        -> allocator_type
     {
         return {};
     }
 
-    auto Writer::CloseCompletion::operator()(std::exception_ptr Error, ControlResult Result) -> void
+    auto Writer::CloseCompletion::operator()(std::exception_ptr Error, ControlResult Result)
+        -> void
     {
         Returned = true;
         if (Error)
@@ -85,7 +89,8 @@ namespace Prism::Transport
             Owner->Fail();
     }
 
-    auto Writer::CloseRetirement::operator()(boost::system::error_code Error) -> void
+    auto Writer::CloseRetirement::operator()(boost::system::error_code Error)
+        -> void
     {
         Returned = true;
         if (Error)
@@ -116,7 +121,8 @@ namespace Prism::Transport
             Owner->Fail();
     }
 
-    auto Writer::Release::operator()(boost::system::error_code Error) -> void
+    auto Writer::Release::operator()(boost::system::error_code Error)
+        -> void
     {
         if (Error)
         {
@@ -131,7 +137,6 @@ namespace Prism::Transport
             Returned = true;
             return;
         }
-        Entry.Chunk.reset();
         Entry.Input = {};
         Entry.Handler = nullptr;
         Entry.Ready.store(false);
@@ -146,7 +151,7 @@ namespace Prism::Transport
     }
 
     Writer::CompletionDelivery::CompletionDelivery(std::shared_ptr<State> Owner, std::size_t Index,
-        Completion Handler)
+                                                   Completion Handler)
         : Detail::AssociatedCompletion<Completion>(std::move(Handler)), Owner_(std::move(Owner)),
           Index_(Index)
     {
@@ -173,7 +178,8 @@ namespace Prism::Transport
             Owner_->Fail();
     }
 
-    auto Writer::CompletionDelivery::operator()(IoResult Result) -> void
+    auto Writer::CompletionDelivery::operator()(IoResult Result)
+        -> void
     {
         std::move(Handler_)(Result);
         Returned_ = true;
@@ -202,7 +208,8 @@ namespace Prism::Transport
         Owner->Storage->Collect();
     }
 
-    auto Writer::Wake::operator()() -> void
+    auto Writer::Wake::operator()()
+        -> void
     {
         if (Kind != WakeKind::Pump)
             Returned = Owner->Stop();
@@ -213,7 +220,8 @@ namespace Prism::Transport
         }
     }
 
-    auto Writer::CancelRequest::operator()(Net::cancellation_type Type) const -> void
+    auto Writer::CancelRequest::operator()(Net::cancellation_type Type) const
+        -> void
     {
         if (Type == Net::cancellation_type::none)
             return;
@@ -250,7 +258,8 @@ namespace Prism::Transport
         Owner->Storage->Collect();
     }
 
-    auto Writer::CancelAction::operator()() -> void
+    auto Writer::CancelAction::operator()()
+        -> void
     {
         Owner->CancelSlot(Index, Ticket);
         Returned = true;
@@ -275,33 +284,37 @@ namespace Prism::Transport
             Owner_->Fail();
     }
 
-    auto Writer::PartialCompletion::get_executor() const noexcept -> executor_type
+    auto Writer::PartialCompletion::get_executor() const noexcept
+        -> executor_type
     {
         return Owner_->Reclaimer->Executor();
     }
 
-    auto Writer::PartialCompletion::get_allocator() const noexcept -> allocator_type
+    auto Writer::PartialCompletion::get_allocator() const noexcept
+        -> allocator_type
     {
         return Owner_->CleanupMemory;
     }
 
-    auto Writer::PartialCompletion::get_cancellation_slot() const noexcept -> cancellation_slot_type
+    auto Writer::PartialCompletion::get_cancellation_slot() const noexcept
+        -> cancellation_slot_type
     {
         return Owner_->FindSlot(Index_)->Cancel.slot();
     }
 
-    auto Writer::PartialCompletion::operator()(IoResult Result) -> void
+    auto Writer::PartialCompletion::operator()(IoResult Result)
+        -> void
     {
         Owner_->Partial(Index_, Result);
         Returned_ = true;
     }
 
-    Writer::State::State(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Port)
-        : Bytes(std::move(Bytes)), Driver(std::move(Port)),
-          Context(Prism::Executor::ContextOwner::Find(Driver->Executor())),
-          Storage(Prism::Executor::ContextOwner::Storage(Driver->Executor())),
+    Writer::State::State(std::shared_ptr<WritePort> Port)
+        : Driver(std::move(Port)),
+          Context(Prism::Executor::IoCtxOwner::Find(Driver->Executor())),
+          Storage(Prism::Executor::IoCtxOwner::Storage(Driver->Executor())),
           Fatal(Prism::Executor::FatalState::For(Driver->Executor())),
-          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(Net::make_strand(Driver->Executor()))),
+          Reclaimer(Prism::Executor::ExecReaper::Create(Net::make_strand(Driver->Executor()))),
           Barrier(Reclaimer), Tasks(Reclaimer), CloseReturned(Reclaimer->Executor(), 1)
     {
         Slots[Capacity].store(new Slot(Reclaimer->Executor()), std::memory_order_release);
@@ -313,12 +326,14 @@ namespace Prism::Transport
             delete Entry.load(std::memory_order_relaxed);
     }
 
-    auto Writer::State::FindSlot(const std::size_t Index) const noexcept -> Slot*
+    auto Writer::State::FindSlot(const std::size_t Index) const noexcept
+        -> Slot*
     {
         return Slots[Index].load(std::memory_order_acquire);
     }
 
-    auto Writer::State::EnsureSlot(const std::size_t Index) noexcept -> Slot*
+    auto Writer::State::EnsureSlot(const std::size_t Index) noexcept
+        -> Slot*
     {
         if (auto* Entry = FindSlot(Index))
             return Entry;
@@ -335,7 +350,8 @@ namespace Prism::Transport
         }
     }
 
-    auto Writer::State::Fail(Fault::Failure Error) noexcept -> void
+    auto Writer::State::Fail(Fault::Failure Error) noexcept
+        -> void
     {
         if (RetainedFailure.TrySet(Error))
         {
@@ -346,7 +362,8 @@ namespace Prism::Transport
         Storage->Retain(shared_from_this());
     }
 
-    auto Writer::State::PostWake(WakeKind Kind) -> ControlResult
+    auto Writer::State::PostWake(WakeKind Kind)
+        -> ControlResult
     {
         if (!Tasks.Enter())
             return std::unexpected(RetainedFailure.Load());
@@ -356,7 +373,8 @@ namespace Prism::Transport
         return Result;
     }
 
-    auto Writer::State::Notify() -> void
+    auto Writer::State::Notify()
+        -> void
     {
         (void)PostWake(WakeKind::Pump);
     }
@@ -370,8 +388,8 @@ namespace Prism::Transport
         {
             if (Sealed.load())
             {
-                Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler),
-                    {0, {Fault::Code::Canceled}});
+                Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Handler),
+                                             {0, {Fault::Code::Canceled}});
                 return;
             }
             for (Index = 0; Index < Capacity; ++Index)
@@ -379,8 +397,8 @@ namespace Prism::Transport
                     break;
             if (Index == Capacity)
             {
-                Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler),
-                    {0, {Fault::Code::ResourceUnavailable}});
+                Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Handler),
+                                             {0, {Fault::Code::ResourceUnavailable}});
                 return;
             }
         }
@@ -388,8 +406,8 @@ namespace Prism::Transport
         {
             if (SlotUsed[Index].exchange(true, std::memory_order_acq_rel))
             {
-                Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler),
-                    {0, {Fault::Code::WouldBlock}});
+                Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Handler),
+                                             {0, {Fault::Code::WouldBlock}});
                 return;
             }
             Sealed.store(true);
@@ -398,8 +416,8 @@ namespace Prism::Transport
         if (!SlotValue)
         {
             SlotUsed[Index].store(false, std::memory_order_release);
-            Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler),
-                {0, {Fault::Code::ResourceUnavailable}});
+            Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Handler),
+                                         {0, {Fault::Code::ResourceUnavailable}});
             Notify();
             return;
         }
@@ -408,7 +426,6 @@ namespace Prism::Transport
         Entry.Input = Input;
         Entry.Ticket.store(NextTicket.fetch_add(1));
         Entry.Total = 0;
-        Entry.Offset = 0;
         Entry.Canceled = false;
         Entry.Entered = false;
         Entry.Completed.store(false);
@@ -417,36 +434,17 @@ namespace Prism::Transport
             auto Refused = std::move(Entry.Handler);
             Entry.Input = {};
             SlotUsed[Index].store(false, std::memory_order_release);
-            Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Refused),
-                {0, {Fault::Code::Canceled}});
+            Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Refused),
+                                         {0, {Fault::Code::Canceled}});
             return;
         }
         Entry.Entered = true;
-        Entry.Returned.async_receive(Net::bind_allocator(CleanupMemory,
-            Net::bind_executor(Reclaimer->Executor(), Release(shared_from_this(), Index))));
+        Entry.Returned.async_receive(Net::bind_allocator(
+            CleanupMemory, Net::bind_executor(Reclaimer->Executor(), Release(shared_from_this(), Index))));
         if (!Shutdown && Sealed.load())
         {
             Complete(Index, {0, {Fault::Code::Canceled}});
             return;
-        }
-        if (Kind == SubmissionKind::Copied && !Input.empty())
-        {
-            if (Input.size() <= ChunkSize)
-            {
-                if (!Bytes || Bytes->BlockSize() != ChunkSize)
-                {
-                    Complete(Index, {0, {Fault::Code::InvalidArgument}});
-                    return;
-                }
-                auto Lease = Bytes->TryAcquireCompact(Input.size());
-                if (!Lease)
-                {
-                    Complete(Index, {0, Lease.error()});
-                    return;
-                }
-                Entry.Chunk.emplace(std::move(*Lease));
-                std::memcpy(Entry.Chunk->WritableBytes().data(), Input.data(), Entry.Chunk->Size());
-            }
         }
         auto Cancel = Net::get_associated_cancellation_slot(Entry.Handler);
         if (Cancel.is_connected())
@@ -455,7 +453,8 @@ namespace Prism::Transport
         Notify();
     }
 
-    auto Writer::State::Pump() -> void
+    auto Writer::State::Pump()
+        -> void
     {
         if (Active)
             return;
@@ -538,13 +537,13 @@ namespace Prism::Transport
             Notify();
             return;
         }
-        const auto Buffer = Entry.Chunk
-            ? Entry.Chunk->Bytes().subspan(Entry.Offset)
-            : Entry.Input.subspan(Entry.Total, (std::min)(Entry.Input.size() - Entry.Total, ChunkSize));
+        const auto Buffer = Entry.Input.subspan(
+            Entry.Total, (std::min)(Entry.Input.size() - Entry.Total, MaxWriteBytes));
         Driver->WritePartial(Buffer, PartialCompletion(shared_from_this(), Index));
     }
 
-    auto Writer::State::BeginCloseDrain() -> void
+    auto Writer::State::BeginCloseDrain()
+        -> void
     {
         auto Activity = Driver->Activity();
         if (!Activity)
@@ -552,13 +551,13 @@ namespace Prism::Transport
             Fail({Fault::Code::InvalidArgument});
             return;
         }
-        CloseReturned.async_receive(Net::bind_allocator(CleanupMemory,
-            Net::bind_executor(Reclaimer->Executor(), CloseRetirement(shared_from_this()))));
+        CloseReturned.async_receive(Net::bind_allocator(
+            CleanupMemory, Net::bind_executor(Reclaimer->Executor(), CloseRetirement(shared_from_this()))));
         Net::co_spawn(Reclaimer->Executor(), AwaitClose(std::move(Activity)),
-            CloseCompletion(shared_from_this()));
+                      CloseCompletion(shared_from_this()));
     }
 
-    auto Writer::State::AwaitClose(std::shared_ptr<Contract::CarrierActivity> Activity)
+    auto Writer::State::AwaitClose(std::shared_ptr<Contract::CarrAct> Activity)
         -> Net::awaitable<ControlResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -570,21 +569,19 @@ namespace Prism::Transport
         co_return ControlResult{};
     }
 
-    auto Writer::State::Partial(std::size_t Index, IoResult Result) -> void
+    auto Writer::State::Partial(std::size_t Index, IoResult Result)
+        -> void
     {
         auto& Entry = *FindSlot(Index);
         if (Index != Capacity)
         {
-            const auto Remaining = Entry.Chunk ? Entry.Chunk->Size() - Entry.Offset
-                                               : (std::min)(Entry.Input.size() - Entry.Total, ChunkSize);
+            const auto Remaining = (std::min)(Entry.Input.size() - Entry.Total, MaxWriteBytes);
             if (Result.Bytes > Remaining)
             {
                 Result.Bytes = 0;
                 Result.Failure.Code = Fault::Code::InvalidArgument;
             }
             Entry.Total += Result.Bytes;
-            if (Entry.Chunk)
-                Entry.Offset += Result.Bytes;
         }
         if (Result.Failure.Failed())
         {
@@ -616,7 +613,8 @@ namespace Prism::Transport
         Notify();
     }
 
-    auto Writer::State::Complete(std::size_t Index, IoResult Result) -> void
+    auto Writer::State::Complete(std::size_t Index, IoResult Result)
+        -> void
     {
         auto& Entry = *FindSlot(Index);
         if (Entry.Completed.exchange(true))
@@ -625,10 +623,11 @@ namespace Prism::Transport
         if (Cancellation.is_connected())
             Cancellation.clear();
         Completion Handler(CompletionDelivery(shared_from_this(), Index, std::move(Entry.Handler)));
-        Prism::Transmission::PostResult(Reclaimer->Executor(), std::move(Handler), Result);
+        Prism::IoCarrier::PostResult(Reclaimer->Executor(), std::move(Handler), Result);
     }
 
-    auto Writer::State::CancelSlot(std::size_t Index, std::uint64_t Ticket) -> void
+    auto Writer::State::CancelSlot(std::size_t Index, std::uint64_t Ticket)
+        -> void
     {
         if (!SlotUsed[Index].load(std::memory_order_acquire))
             return;
@@ -644,7 +643,8 @@ namespace Prism::Transport
         Notify();
     }
 
-    auto Writer::State::RequestCancel() -> ControlResult
+    auto Writer::State::RequestCancel()
+        -> ControlResult
     {
         Sealed.store(true);
         if (!Barrier.Enter())
@@ -656,7 +656,8 @@ namespace Prism::Transport
         return PostWake(WakeKind::StopCancel);
     }
 
-    auto Writer::State::RequestClose() -> ControlResult
+    auto Writer::State::RequestClose()
+        -> ControlResult
     {
         Sealed.store(true);
         if (Closing.exchange(true))
@@ -674,7 +675,8 @@ namespace Prism::Transport
         return PostWake(WakeKind::StopClose);
     }
 
-    auto Writer::State::RequestRetirement() -> void
+    auto Writer::State::RequestRetirement()
+        -> void
     {
         if (!Closing.load())
         {
@@ -685,24 +687,28 @@ namespace Prism::Transport
             (void)PostWake(WakeKind::StopClose);
     }
 
-    auto Writer::State::Seal() noexcept -> void
+    auto Writer::State::Seal() noexcept
+        -> void
     {
         Sealed.store(true);
         Barrier.Seal();
     }
 
-    auto Writer::State::Executor() const -> Net::any_io_executor
+    auto Writer::State::Executor() const
+        -> Net::any_io_executor
     {
         return Reclaimer->Executor();
     }
 
-    auto Writer::State::Drain() -> Net::awaitable<ControlResult>
+    auto Writer::State::Drain()
+        -> Net::awaitable<ControlResult>
     {
         Seal();
         return DrainState(shared_from_this());
     }
 
-    auto Writer::State::DrainState(std::shared_ptr<State> Owner) -> Net::awaitable<ControlResult>
+    auto Writer::State::DrainState(std::shared_ptr<State> Owner)
+        -> Net::awaitable<ControlResult>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         auto Result = co_await Owner->Barrier.Drain();
@@ -717,7 +723,8 @@ namespace Prism::Transport
         co_return ControlResult{};
     }
 
-    auto Writer::State::Stop() -> bool
+    auto Writer::State::Stop()
+        -> bool
     {
         if (Terminal.Succeeded())
             Terminal = {Fault::Code::Canceled};
@@ -734,65 +741,70 @@ namespace Prism::Transport
         return true;
     }
 
-    auto Writer::State::IsRetired() const noexcept -> bool
+    auto Writer::State::IsRetired() const noexcept
+        -> bool
     {
         return CloseConfirmed.load() && Barrier.Active() == 0 && Tasks.Active() == 0 && !Blocked.load();
     }
 
-    auto Writer::State::IsDispatchUnavailable() const noexcept -> bool
+    auto Writer::State::IsDispatchUnavailable() const noexcept
+        -> bool
     {
         return Blocked.load() &&
             (RetainedFailure.Load().Code == Fault::Code::Blocked || !Reclaimer->CanDispatch());
     }
 
-    Writer::Writer(std::shared_ptr<Memory::BytePool> Bytes, std::shared_ptr<WriteDriver> Driver)
-        : State_(std::make_shared<State>(std::move(Bytes), std::move(Driver)))
+    Writer::Writer(std::shared_ptr<WritePort> Driver)
+        : State_(std::make_shared<State>(std::move(Driver)))
     {
     }
 
-    auto Writer::Write(std::span<const std::byte> Input, Completion Handler) -> void
+    auto Writer::WriteBorrowed(std::span<const std::byte> Input, Completion Handler)
+        -> void
     {
-        State_->Submit(Input, std::move(Handler), SubmissionKind::Copied);
+        State_->Submit(Input, std::move(Handler), SubmissionKind::Data);
     }
 
-    auto Writer::WriteBorrowed(std::span<const std::byte> Input, Completion Handler) -> void
-    {
-        State_->Submit(Input, std::move(Handler), SubmissionKind::Borrowed);
-    }
-
-    auto Writer::WriteShutdown(Completion Handler) -> void
+    auto Writer::WriteShutdown(Completion Handler)
+        -> void
     {
         State_->Submit({}, std::move(Handler), SubmissionKind::Shutdown);
     }
 
-    auto Writer::Close() -> ControlResult
+    auto Writer::Close()
+        -> ControlResult
     {
         State_->Storage->Retain(State_);
         return State_->RequestClose();
     }
 
-    auto Writer::Cancel() -> ControlResult
+    auto Writer::Cancel()
+        -> ControlResult
     {
         return State_->RequestCancel();
     }
 
-    auto Writer::Drain() -> Net::awaitable<ControlResult>
+    auto Writer::Drain()
+        -> Net::awaitable<ControlResult>
     {
         return State_->Drain();
     }
 
-    auto Writer::DrainForTransfer() -> Net::awaitable<ControlResult>
+    auto Writer::DrainForTransfer()
+        -> Net::awaitable<ControlResult>
     {
         State_->Sealed.store(true);
         return State::DrainState(State_);
     }
 
-    auto Writer::Activity() const -> std::shared_ptr<Prism::Contract::CarrierActivity>
+    auto Writer::Activity() const
+        -> std::shared_ptr<Prism::Contract::CarrAct>
     {
         return State_;
     }
 
-    auto Writer::IsIdle() const noexcept -> bool
+    auto Writer::IsIdle() const noexcept
+        -> bool
     {
         return State_->Barrier.Active() == 0 && State_->Tasks.Active() == 0 && !State_->Barrier.IsBlocked();
     }

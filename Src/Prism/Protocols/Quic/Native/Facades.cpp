@@ -17,22 +17,32 @@ namespace Prism::Quic
 {
     namespace
     {
-        /** @brief 冷构造线程补齐 external listener 地址，native executor 不读取共享 socket。 */
-        [[nodiscard]] auto WithExternalLocalEndpoint(const ServerOptions& Options) -> ServerOptions
+        /**
+         * @brief 在构造时补齐外部接收模式的本地地址。
+         * @param Options 调用期间借用的服务端选项。
+         * @return 选项副本；缺少本地端口且查询到非零端口时补入本地端点。
+         * @note 仅外部接收模式尝试查询共享 socket。
+         */
+        [[nodiscard]] auto WithExternalLocalEndpoint(const ServerOptions& Options)
+            -> ServerOptions
         {
             auto Value = Options;
             if (!Value.ExternalReceive || Value.LocalEndpoint.port() != 0U || !Value.Socket)
+            {
                 return Value;
+            }
             boost::system::error_code Error;
             const auto Local = Value.Socket->local_endpoint(Error);
             if (!Error && Local.port() != 0U)
+            {
                 Value.LocalEndpoint = Local;
+            }
             return Value;
         }
     } // namespace
 
     Client::Client(const ClientOptions& Options)
-        : Connection_(std::make_shared<Detail::NativeConnection>(Options))
+        : Connection_(std::make_shared<Detail::NativeConn>(Options))
     {
     }
 
@@ -125,7 +135,7 @@ namespace Prism::Quic
         return DrainConnection(Connection);
     }
 
-    auto Client::DrainConnection(std::shared_ptr<Detail::NativeConnection> Connection)
+    auto Client::DrainConnection(std::shared_ptr<Detail::NativeConn> Connection)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         if (!Connection)
@@ -136,9 +146,9 @@ namespace Prism::Quic
     }
 
     Server::Server(const ServerOptions& Options)
-        : Context_(Prism::Executor::ContextOwner::Find(Options.Executor)), Generation_(Options.Generation),
+        : Context_(Prism::Executor::IoCtxOwner::Find(Options.Executor)), Generation_(Options.Generation),
           TlsContext_(Options.TlsContext),
-          Connection_(std::make_shared<Detail::NativeConnection>(WithExternalLocalEndpoint(Options))),
+          Connection_(std::make_shared<Detail::NativeConn>(WithExternalLocalEndpoint(Options))),
           OnStarted_(Options.OnStarted)
     {
     }

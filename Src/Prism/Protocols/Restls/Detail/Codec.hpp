@@ -1,15 +1,6 @@
 /**
  * @file Codec.hpp
- * @brief Restls 认证编解码（纯函数，BLAKE3）
- * @details 对齐 restls-Client-go 与协议定义：
- *          - DeriveSecret：BLAKE3 DeriveKey(SecretCtx, Password) → 32B
- *          - ComputeServerMask：BLAKE3 keyed(Secret, ServerRandom) → 16B
- *          - ComputeAuthMac：BLAKE3 keyed(Secret, ServerRandom + direction +
- *            counter + [ClientFinished] + TlsHeader + Payload) → 8B
- *          - ComputeMask：BLAKE3 keyed(Secret, ServerRandom + direction +
- *            counter + PlaintextSample[:32]) → 4B
- * @note AuthMacInput/MaskInput 的公共字段名称保持兼容。
- * @note 参考 restls-Client-go 协议规范。
+ * @brief Restls 认证和应用数据记录编解码。
  */
 
 #pragma once
@@ -33,44 +24,61 @@ namespace Prism::Restls::Detail
 {
 
     /**
-     * @struct FrameOptions
-     * @brief Restls TLS ApplicationData 记录构造参数
+     * @brief Restls TLS 应用数据记录的构造参数。
+     * @note 视图字段由调用方持有，构造期间须保持有效。
      */
     struct FrameOptions final
     {
+        /** @brief 认证密钥。 */
         std::span<const std::uint8_t, 32> Secret;
+        /** @brief 服务端随机数。 */
         std::span<const std::uint8_t, 32> ServerRandom;
+        /** @brief 记录方向。 */
         FlowDirection Direction{FlowDirection::ToClient};
+        /** @brief 记录计数器。 */
         std::uint64_t Counter{0};
+        /** @brief 参与认证的客户端 Finished 字节，可为空。 */
         std::span<const std::uint8_t> ClientFinished;
+        /** @brief 待封装的载荷。 */
         std::span<const std::uint8_t> Data;
+        /** @brief 填充字节数。 */
         std::size_t PaddingLength{0};
+        /** @brief 记录命令。 */
         std::uint8_t Command{CmdTypeNoop};
+        /** @brief 命令参数。 */
         std::uint8_t CommandArgument{0};
     };
 
     /**
-     * @struct DecodeOptions
-     * @brief Restls TLS ApplicationData 记录解析参数
+     * @brief Restls TLS 应用数据记录的解析参数。
+     * @note 视图字段由调用方持有，解析期间须保持有效。
      */
     struct DecodeOptions final
     {
+        /** @brief 认证密钥。 */
         std::span<const std::uint8_t, 32> Secret;
+        /** @brief 服务端随机数。 */
         std::span<const std::uint8_t, 32> ServerRandom;
+        /** @brief 记录方向。 */
         FlowDirection Direction{FlowDirection::ToClient};
+        /** @brief 记录计数器。 */
         std::uint64_t Counter{0};
+        /** @brief 参与认证的客户端 Finished 字节，可为空。 */
         std::span<const std::uint8_t> ClientFinished;
     };
 
     /**
-     * @struct DecodedFrame
-     * @brief 已认证的 Restls 应用数据记录
+     * @brief 已认证的 Restls 应用数据记录。
      */
     struct DecodedFrame final
     {
+        /** @brief 解出的记录命令。 */
         std::uint8_t Command{CmdTypeNoop};
+        /** @brief 解出的命令参数。 */
         std::uint8_t CommandArgument{0};
+        /** @brief 记录中的填充字节数。 */
         std::size_t PaddingLength{0};
+        /** @brief 拥有的明文载荷。 */
         std::vector<std::uint8_t> Data;
     };
 
@@ -78,14 +86,14 @@ namespace Prism::Restls::Detail
      * @brief 从密码派生 RestlsSecret
      * @param Password 认证密码
      * @return 32 字节 RestlsSecret
-     * @details BLAKE3 DeriveKey 模式，Context = "restls-traffic-key"。
+     * @note 使用 BLAKE3 DeriveKey，上下文为 restls-traffic-key。
      */
     [[nodiscard]] inline auto DeriveSecret(std::string_view Password)
         -> std::array<std::uint8_t, 32>
     {
         blake3_hasher Hasher;
         blake3_hasher_init_derive_key(&Hasher, SecretCtx.data());
-        blake3_hasher_update(&Hasher, reinterpret_cast<const std::uint8_t *>(Password.data()),
+        blake3_hasher_update(&Hasher, reinterpret_cast<const std::uint8_t*>(Password.data()),
                              Password.size());
         std::array<std::uint8_t, 32> Secret{};
         blake3_hasher_finalize(&Hasher, Secret.data(), Secret.size());
@@ -97,11 +105,10 @@ namespace Prism::Restls::Detail
      * @param Secret RestlsSecret（32 字节）
      * @param ServerRandom TLS ServerHello 随机数（32 字节）
      * @return 16 字节认证掩码
-     * @details BLAKE3 keyed(Secret, ServerRandom)，输出截断 16 字节。
+     * @note 使用密钥化 BLAKE3 处理服务端随机数。
      */
-    [[nodiscard]] inline auto ComputeServerMask(
-        std::span<const std::uint8_t, 32> Secret,
-        std::span<const std::uint8_t, 32> ServerRandom)
+    [[nodiscard]] inline auto ComputeServerMask(std::span<const std::uint8_t, 32> Secret,
+                                                std::span<const std::uint8_t, 32> ServerRandom)
         -> std::array<std::uint8_t, HsMaclen>
     {
         blake3_hasher Hasher;
@@ -112,39 +119,33 @@ namespace Prism::Restls::Detail
         return Mask;
     }
 
-    /**
-     * @brief 计算应用数据认证 MAC
-     * @param Secret RestlsSecret（32 字节）
-     * @param ServerRandom TLS 随机数（32 字节）
-     * @param Direction 数据流方向
-     * @param Counter 记录计数器
-     * @param ClientFinished 客户端 Finished 消息（仅首次 c2s，否则为空）
-     * @param TlsHeader TLS 记录头（5 字节）
-     * @param PayloadAfterMac auth_mac 之后的所有数据
-     * @return 8 字节认证 MAC
-     * @details 输入序列：ServerRandom + direction + counter(8B BE) +
-     * [ClientFinished] + TlsHeader + PayloadAfterMac。
-     */
-    /// 认证 MAC 输入（对齐主库 AuthMacInput）
+    /** @brief 应用数据认证 MAC 的借用输入。 */
     struct AuthMacInput
     {
-        std::span<const std::uint8_t, 32> Secret;            ///< RestlsSecret（32 字节）
-        std::span<const std::uint8_t, 32> ServerRandom;     ///< TLS 随机数（32 字节）
-        FlowDirection direction{FlowDirection::ToClient}; ///< 数据流方向
-        std::uint64_t counter{0};                            ///< 记录计数器
-        std::span<const std::uint8_t> ClientFinished;       ///< 客户端 Finished（首次 c2s）
-        std::span<const std::uint8_t> TlsHeader;            ///< TLS 记录头（5 字节）
-        std::span<const std::uint8_t> PayloadAfterMac;     ///< auth_mac 之后的数据
+        /** @brief 认证使用的 32 字节 RestlsSecret，仅本次调用期间借用。 */
+        std::span<const std::uint8_t, 32> Secret;
+        /** @brief 32 字节 TLS 随机数，仅本次调用期间借用。 */
+        std::span<const std::uint8_t, 32> ServerRandom;
+        /** @brief 记录所属的数据流方向。 */
+        FlowDirection direction{FlowDirection::ToClient};
+        /** @brief 当前记录计数器。 */
+        std::uint64_t counter{0};
+        /** @brief 首次客户端 Finished 字节；其他记录为空。 */
+        std::span<const std::uint8_t> ClientFinished;
+        /** @brief 5 字节 TLS record 头，仅本次调用期间借用。 */
+        std::span<const std::uint8_t> TlsHeader;
+        /** @brief auth_mac 之后的 wire 数据，仅本次调用期间借用。 */
+        std::span<const std::uint8_t> PayloadAfterMac;
     };
 
     /**
      * @brief 计算应用数据认证 MAC
      * @param Input 输入参数
      * @return 8 字节认证 MAC
-     * @details 输入序列：ServerRandom + direction + counter(8B BE) +
-     * [ClientFinished] + TlsHeader + PayloadAfterMac。
+     * @note 依次认证随机数、方向、计数器、可选 Finished、TLS 头和余下载荷。
+     *       计数器按大端字节序编码。
      */
-    [[nodiscard]] inline auto ComputeAuthMac(const AuthMacInput &Input)
+    [[nodiscard]] inline auto ComputeAuthMac(const AuthMacInput& Input)
         -> std::array<std::uint8_t, AppdataMaclen>
     {
         blake3_hasher Hasher;
@@ -159,10 +160,8 @@ namespace Prism::Restls::Detail
         {
             Direction = DirToserver;
         }
-        blake3_hasher_update(
-            &Hasher,
-            reinterpret_cast<const std::uint8_t *>(Direction.data()),
-            Direction.size());
+        blake3_hasher_update(&Hasher, reinterpret_cast<const std::uint8_t*>(Direction.data()),
+                             Direction.size());
         std::array<std::uint8_t, 8> CounterBytes{};
         for (std::size_t I = 0; I < 8; ++I)
         {
@@ -171,10 +170,7 @@ namespace Prism::Restls::Detail
         blake3_hasher_update(&Hasher, CounterBytes.data(), CounterBytes.size());
         if (!Input.ClientFinished.empty())
         {
-            blake3_hasher_update(
-                &Hasher,
-                Input.ClientFinished.data(),
-                Input.ClientFinished.size());
+            blake3_hasher_update(&Hasher, Input.ClientFinished.data(), Input.ClientFinished.size());
         }
         blake3_hasher_update(&Hasher, Input.TlsHeader.data(), Input.TlsHeader.size());
         blake3_hasher_update(&Hasher, Input.PayloadAfterMac.data(), Input.PayloadAfterMac.size());
@@ -183,23 +179,28 @@ namespace Prism::Restls::Detail
         return Mac;
     }
 
-    /// 掩码输入（对齐主库 MaskInput）
+    /** @brief 借用生成记录掩码所需的密钥、随机数和方向。 */
     struct MaskInput
     {
-        std::span<const std::uint8_t, 32> Secret;            ///< RestlsSecret（32 字节）
-        std::span<const std::uint8_t, 32> ServerRandom;     ///< TLS 随机数（32 字节）
-        FlowDirection direction{FlowDirection::ToClient}; ///< 数据流方向
-        std::uint64_t counter{0};                            ///< 记录计数器
-        std::span<const std::uint8_t> PlaintextSample;      ///< 明文样本（XOR 之前）
+        /** @brief 掩码计算使用的 32 字节 RestlsSecret，仅调用期间借用。 */
+        std::span<const std::uint8_t, 32> Secret;
+        /** @brief 32 字节 TLS 随机数，仅调用期间借用。 */
+        std::span<const std::uint8_t, 32> ServerRandom;
+        /** @brief 记录所属的数据流方向。 */
+        FlowDirection direction{FlowDirection::ToClient};
+        /** @brief 当前记录计数器。 */
+        std::uint64_t counter{0};
+        /** @brief XOR 前最多 32 字节的明文样本，仅调用期间借用。 */
+        std::span<const std::uint8_t> PlaintextSample;
     };
 
     /**
      * @brief 计算数据掩码（XOR 掩码，基于明文）
      * @param Input 输入参数
      * @return 4 字节 XOR 掩码
-     * @details 输入序列：ServerRandom + direction + counter(8B BE) + Sample[:32]。
+     * @note 明文样本最多使用前 32 字节。
      */
-    [[nodiscard]] inline auto ComputeMask(const MaskInput &Input)
+    [[nodiscard]] inline auto ComputeMask(const MaskInput& Input)
         -> std::array<std::uint8_t, MaskLen>
     {
         blake3_hasher Hasher;
@@ -214,10 +215,8 @@ namespace Prism::Restls::Detail
         {
             Direction = DirToserver;
         }
-        blake3_hasher_update(
-            &Hasher,
-            reinterpret_cast<const std::uint8_t *>(Direction.data()),
-            Direction.size());
+        blake3_hasher_update(&Hasher, reinterpret_cast<const std::uint8_t*>(Direction.data()),
+                             Direction.size());
         std::array<std::uint8_t, 8> CounterBytes{};
         for (std::size_t I = 0; I < 8; ++I)
         {
@@ -238,9 +237,9 @@ namespace Prism::Restls::Detail
      * @brief 构造完整 Restls ApplicationData TLS 记录
      * @param Input 构造参数
      * @return 错误码与完整 wire；失败时 wire 为空
-     * @details 记录布局为 TLS 头 + auth_mac + masked_len/cmd + data + padding。
+     * @note 输入载荷会复制到返回的记录中。
      */
-    [[nodiscard]] inline auto BuildFrame(const FrameOptions &Input)
+    [[nodiscard]] inline auto BuildFrame(const FrameOptions& Input)
         -> std::pair<Error, std::vector<std::uint8_t>>
     {
         if (Input.Data.size() > MaxDataLength ||
@@ -262,7 +261,7 @@ namespace Prism::Restls::Detail
         Wire[3] = static_cast<std::uint8_t>(PayloadLength >> 8U);
         Wire[4] = static_cast<std::uint8_t>(PayloadLength);
 
-        auto *Payload = Wire.data() + TlsHdrlen;
+        auto* Payload = Wire.data() + TlsHdrlen;
         Payload[AppdataMaclen] = static_cast<std::uint8_t>(Input.Data.size() >> 8U);
         Payload[AppdataMaclen + 1] = static_cast<std::uint8_t>(Input.Data.size());
         Payload[AppdataMaclen + 2] = Input.Command;
@@ -270,26 +269,26 @@ namespace Prism::Restls::Detail
         std::copy(Input.Data.begin(), Input.Data.end(), Payload + AuthHdrlen);
 
         const auto SampleLength = std::min<std::size_t>(32, PayloadLength - AuthHdrlen);
-        const auto Mask = ComputeMask(MaskInput{
-            .Secret = Input.Secret,
-            .ServerRandom = Input.ServerRandom,
-            .direction = Input.Direction,
-            .counter = Input.Counter,
-            .PlaintextSample = std::span<const std::uint8_t>(Payload + AuthHdrlen, SampleLength)});
+        const auto Mask = ComputeMask(
+            MaskInput{.Secret = Input.Secret,
+                      .ServerRandom = Input.ServerRandom,
+                      .direction = Input.Direction,
+                      .counter = Input.Counter,
+                      .PlaintextSample = std::span<const std::uint8_t>(Payload + AuthHdrlen, SampleLength)});
         for (std::size_t Index = 0; Index < 4; ++Index)
         {
             Payload[AppdataMaclen + Index] ^= Mask[Index];
         }
 
-        const auto AuthMac = ComputeAuthMac(AuthMacInput{
-            .Secret = Input.Secret,
-            .ServerRandom = Input.ServerRandom,
-            .direction = Input.Direction,
-            .counter = Input.Counter,
-            .ClientFinished = Input.ClientFinished,
-            .TlsHeader = std::span<const std::uint8_t>(Wire.data(), TlsHdrlen),
-            .PayloadAfterMac = std::span<const std::uint8_t>(Payload + AppdataMaclen,
-                                                              PayloadLength - AppdataMaclen)});
+        const auto AuthMac =
+            ComputeAuthMac(AuthMacInput{.Secret = Input.Secret,
+                                        .ServerRandom = Input.ServerRandom,
+                                        .direction = Input.Direction,
+                                        .counter = Input.Counter,
+                                        .ClientFinished = Input.ClientFinished,
+                                        .TlsHeader = std::span<const std::uint8_t>(Wire.data(), TlsHdrlen),
+                                        .PayloadAfterMac = std::span<const std::uint8_t>(
+                                            Payload + AppdataMaclen, PayloadLength - AppdataMaclen)});
         std::copy(AuthMac.begin(), AuthMac.end(), Payload);
         return {Error::None, std::move(Wire)};
     }
@@ -298,12 +297,12 @@ namespace Prism::Restls::Detail
      * @brief 解析并认证完整 Restls ApplicationData TLS 记录
      * @param Wire 完整记录
      * @param Options 解析参数
-     * @param Output 输出的明文帧
-     * @return 错误码
+     * @param Output 接收明文帧，调用开始时清空。
+     * @return 成功返回 None；数据不足、认证失败或格式错误时返回相应错误。
      */
-    [[nodiscard]] inline auto DecodeFrame(std::span<const std::uint8_t> Wire,
-                                          const DecodeOptions &Options,
-                                          DecodedFrame &Output) -> Error
+    [[nodiscard]] inline auto DecodeFrame(std::span<const std::uint8_t> Wire, const DecodeOptions& Options,
+                                          DecodedFrame& Output)
+        -> Error
     {
         Output = {};
         if (Wire.size() < TlsHdrlen)
@@ -329,16 +328,16 @@ namespace Prism::Restls::Detail
             return Error::BadLength;
         }
 
-        const auto *Payload = Wire.data() + TlsHdrlen;
-        const auto ExpectedMac = ComputeAuthMac(AuthMacInput{
-            .Secret = Options.Secret,
-            .ServerRandom = Options.ServerRandom,
-            .direction = Options.Direction,
-            .counter = Options.Counter,
-            .ClientFinished = Options.ClientFinished,
-            .TlsHeader = Wire.first(TlsHdrlen),
-            .PayloadAfterMac = std::span<const std::uint8_t>(Payload + AppdataMaclen,
-                                                              PayloadLength - AppdataMaclen)});
+        const auto* Payload = Wire.data() + TlsHdrlen;
+        const auto ExpectedMac =
+            ComputeAuthMac(AuthMacInput{.Secret = Options.Secret,
+                                        .ServerRandom = Options.ServerRandom,
+                                        .direction = Options.Direction,
+                                        .counter = Options.Counter,
+                                        .ClientFinished = Options.ClientFinished,
+                                        .TlsHeader = Wire.first(TlsHdrlen),
+                                        .PayloadAfterMac = std::span<const std::uint8_t>(
+                                            Payload + AppdataMaclen, PayloadLength - AppdataMaclen)});
         std::uint8_t Difference = 0;
         for (std::size_t Index = 0; Index < AppdataMaclen; ++Index)
         {
@@ -350,12 +349,12 @@ namespace Prism::Restls::Detail
         }
 
         const auto SampleLength = std::min<std::size_t>(32, PayloadLength - AuthHdrlen);
-        const auto Mask = ComputeMask(MaskInput{
-            .Secret = Options.Secret,
-            .ServerRandom = Options.ServerRandom,
-            .direction = Options.Direction,
-            .counter = Options.Counter,
-            .PlaintextSample = std::span<const std::uint8_t>(Payload + AuthHdrlen, SampleLength)});
+        const auto Mask = ComputeMask(
+            MaskInput{.Secret = Options.Secret,
+                      .ServerRandom = Options.ServerRandom,
+                      .direction = Options.Direction,
+                      .counter = Options.Counter,
+                      .PlaintextSample = std::span<const std::uint8_t>(Payload + AuthHdrlen, SampleLength)});
         std::array<std::uint8_t, 4> LengthAndCommand{};
         std::copy_n(Payload + AppdataMaclen, LengthAndCommand.size(), LengthAndCommand.begin());
         for (std::size_t Index = 0; Index < LengthAndCommand.size(); ++Index)
@@ -363,8 +362,7 @@ namespace Prism::Restls::Detail
             LengthAndCommand[Index] ^= Mask[Index];
         }
 
-        const auto DataLength = (static_cast<std::size_t>(LengthAndCommand[0]) << 8U) |
-                                LengthAndCommand[1];
+        const auto DataLength = (static_cast<std::size_t>(LengthAndCommand[0]) << 8U) | LengthAndCommand[1];
         if (DataLength > PayloadLength - AuthHdrlen)
         {
             return Error::BadLength;
@@ -378,18 +376,12 @@ namespace Prism::Restls::Detail
     }
 
     /**
-    * @brief 从 ServerHello TLS 记录提取 32 字节 random
-     * @param Record 完整 TLS 记录（含 5 字节记录头）
-     * @return 成功返回 32 字节 random；记录非法或非 ServerHello 返回 nullopt
-     * @details 对齐 restls-client-go `restls_server.go` 的
-     *          `parseServerHelloRecord`：记录类型必须为 Handshake(0x16)，
-     *          首个 handshake 消息必须为 ServerHello(0x02)，
-     *          random 位于 body 偏移 2（legacy_version 之后）。
-     * @note HelloRetryRequest 同样表现为 ServerHello 消息，调用方需自行
-     *       比对固定 random 后回落为原始中继。
+     * @brief 从 ServerHello TLS 记录中提取随机数。
+     * @param Record 含 TLS 记录头的输入。
+     * @return 长度和类型检查通过时返回 32 字节随机数，否则返回空值。
+     * @note 不校验完整握手结构；HelloRetryRequest 须由调用方识别。
      */
-    [[nodiscard]] inline auto ParseServerHelloRandom(
-        std::span<const std::uint8_t> Record)
+    [[nodiscard]] inline auto ParseServerHelloRandom(std::span<const std::uint8_t> Record)
         -> std::optional<std::array<std::uint8_t, 32>>
     {
         constexpr std::uint8_t HandshakeRecord = 0x16;
@@ -403,8 +395,7 @@ namespace Prism::Restls::Detail
         {
             return std::nullopt;
         }
-        const auto PayloadLength =
-            (static_cast<std::size_t>(Record[3]) << 8U) | Record[4];
+        const auto PayloadLength = (static_cast<std::size_t>(Record[3]) << 8U) | Record[4];
         if (Record.size() < TlsHdrlen + PayloadLength || PayloadLength < 4U + 2U + 32U)
         {
             return std::nullopt;
@@ -414,8 +405,8 @@ namespace Prism::Restls::Detail
             return std::nullopt;
         }
         std::array<std::uint8_t, 32> Random{};
-        std::copy_n(Record.begin() + static_cast<std::ptrdiff_t>(RandomOffset),
-                    Random.size(), Random.begin());
+        std::copy_n(Record.begin() + static_cast<std::ptrdiff_t>(RandomOffset), Random.size(),
+                    Random.begin());
         return Random;
     }
 
@@ -425,9 +416,12 @@ namespace Prism::Restls::Detail
      */
     struct Tls13ClientAuthInput final
     {
-        std::uint16_t KeyShareGroup{0};                        ///< 首个 key_share 的 group
-        std::vector<std::uint8_t> KeyShareData;                ///< 首个 key_share 的 key_exchange
-        std::vector<std::vector<std::uint8_t>> PskIdentities;  ///< 各 pre_shared_key identity
+        /** @brief 首个 key_share 的命名组编号。 */
+        std::uint16_t KeyShareGroup{0};
+        /** @brief 首个 key_share 的 key_exchange 字节。 */
+        std::vector<std::uint8_t> KeyShareData;
+        /** @brief 各 pre_shared_key identity 的拥有字节。 */
+        std::vector<std::vector<std::uint8_t>> PskIdentities;
     };
 
     /**
@@ -435,27 +429,22 @@ namespace Prism::Restls::Detail
      * @param Secret RestlsSecret（32 字节）
      * @param Input ClientHello 派生输入
      * @return 16 字节认证 MAC
-     * @details 对齐 restls-client-go `restls_server.go` 的
-     *          `checkTLS13ClientAuth`：
-     *          BLAKE3 keyed(secret, [group 2B BE][keyShareData]... +
-     *          [pskIdentity.label]...)，输出截断 16 字节。
+     * @note 按顺序计算 key_share 与各 PSK identity 的认证值。
      */
-    [[nodiscard]] inline auto ComputeTls13ClientAuth(
-        std::span<const std::uint8_t, 32> Secret,
-        const Tls13ClientAuthInput &Input)
+    [[nodiscard]] inline auto ComputeTls13ClientAuth(std::span<const std::uint8_t, 32> Secret,
+                                                     const Tls13ClientAuthInput& Input)
         -> std::array<std::uint8_t, HsMaclen>
     {
         blake3_hasher Hasher;
         blake3_hasher_init_keyed(&Hasher, Secret.data());
-        const std::array<std::uint8_t, 2> Group{
-            static_cast<std::uint8_t>(Input.KeyShareGroup >> 8U),
-            static_cast<std::uint8_t>(Input.KeyShareGroup & 0xFFU)};
+        const std::array<std::uint8_t, 2> Group{static_cast<std::uint8_t>(Input.KeyShareGroup >> 8U),
+                                                static_cast<std::uint8_t>(Input.KeyShareGroup & 0xFFU)};
         blake3_hasher_update(&Hasher, Group.data(), Group.size());
         if (!Input.KeyShareData.empty())
         {
             blake3_hasher_update(&Hasher, Input.KeyShareData.data(), Input.KeyShareData.size());
         }
-        for (const auto &Psk : Input.PskIdentities)
+        for (const auto& Psk : Input.PskIdentities)
         {
             if (!Psk.empty())
             {
@@ -472,14 +461,12 @@ namespace Prism::Restls::Detail
      * @param Secret RestlsSecret（32 字节）
      * @param Input ClientHello 派生输入
      * @param SessionId ClientHello 的 32 字节 legacy_session_id
-     * @return 认证通过返回 true
-     * @details 对齐 restls-client-go：session_id 必须为 32 字节，
-     *          且其前 16 字节等于 ComputeTls13ClientAuth 的结果。
+     * @return SessionId 为 32 字节且前 16 字节与认证值一致时返回 true，否则返回 false。
      */
-    [[nodiscard]] inline auto VerifyTls13ClientAuth(
-        std::span<const std::uint8_t, 32> Secret,
-        const Tls13ClientAuthInput &Input,
-        std::span<const std::uint8_t> SessionId) -> bool
+    [[nodiscard]] inline auto VerifyTls13ClientAuth(std::span<const std::uint8_t, 32> Secret,
+                                                    const Tls13ClientAuthInput& Input,
+                                                    std::span<const std::uint8_t> SessionId)
+        -> bool
     {
         constexpr std::size_t Tls13SessionIdLength = 32;
         if (SessionId.size() != Tls13SessionIdLength)
@@ -497,10 +484,9 @@ namespace Prism::Restls::Detail
      * @param ServerRandom TLS ServerHello random
      * @return 错误码与发给客户端的记录
      */
-    [[nodiscard]] inline auto ProtectFirstEncrypted(
-        std::span<const std::uint8_t> Record,
-        std::span<const std::uint8_t, 32> Secret,
-        std::span<const std::uint8_t, 32> ServerRandom)
+    [[nodiscard]] inline auto ProtectFirstEncrypted(std::span<const std::uint8_t> Record,
+                                                    std::span<const std::uint8_t, 32> Secret,
+                                                    std::span<const std::uint8_t, 32> ServerRandom)
         -> std::pair<Error, std::vector<std::uint8_t>>
     {
         if (Record.size() < TlsHdrlen)

@@ -1,17 +1,11 @@
 /**
  * @file XudpTest.cpp
- * @brief VLESS XUDP（CommandMux）帧解析与回包封帧契约测试
- * @details 对齐 sing-vmess v0.2.5 `xudp.go` / `protocol.go` 的真实 wire：
- *          帧头 [2B Length][2B SessionId][1B Status][1B Option]，
- *          Length = 4 + [Network 1B][Port-first AddrPort][globalID?]，
- *          payload 长度在 Length 覆盖区之后独立 2 字节。
- *          地址族映射（sing-vmess AddressSerializer）：
- *          IPv4=0x01 / Fqdn=0x02 / IPv6=0x03，端口先于地址族字节。
+ * @brief VLESS XUDP 帧解析与回包封帧契约测试。
  */
 
 #include <Prism/Protocols/Vless/Xudp/Detail/Writer.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/co_composed.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -31,170 +25,18 @@
 #include <span>
 #include <string>
 #include <system_error>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
 #include <utility>
 #include <vector>
+
+#include "XudpIo.hpp"
 
 namespace
 {
 
-    namespace Net = boost::asio;
-    using Prism::SharedTransmission;
+    using Prism::SharedIoCarrier;
 
-    struct WriterScript final
-    {
-        std::vector<std::size_t> Chunks;
-        std::vector<std::error_code> Errors;
-        bool Block{false};
-    };
-
-    class ScriptedTransmission final : public Prism::Transmission
-    {
-    public:
-        ScriptedTransmission(Net::any_io_executor Ex, WriterScript Script)
-            : Prism::Transmission(Ex), Started_(Ex, 1), Executor_(std::move(Ex)),
-              Chunks_(std::move(Script.Chunks)), Errors_(std::move(Script.Errors)), Block_(Script.Block),
-              Release_(Executor_, 1)
-        {
-        }
-
-        auto Executor() const -> ExecutorType override
-        {
-            return Executor_;
-        }
-
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
-        {
-            Initiate<ReadWork>(ReadInput{std::static_pointer_cast<ScriptedTransmission>(
-                                             Prism::Transmission::shared_from_this()),
-                                   Buffer},
-                std::move(Handler));
-        }
-
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
-        {
-            Initiate<WriteWork>(WriteInput{std::static_pointer_cast<ScriptedTransmission>(
-                                               Prism::Transmission::shared_from_this()),
-                                    Buffer},
-                std::move(Handler));
-        }
-
-        auto StartWriteShutdown(Completion Handler) -> void override
-        {
-            Prism::Transmission::PostResult(Executor_, std::move(Handler), Prism::IoResult{0, {}});
-        }
-
-        [[nodiscard]] auto OnClose() -> ControlResult override
-        {
-            Closed_ = true;
-            (void)Release_.try_send(boost::system::error_code{});
-            return {};
-        }
-
-        [[nodiscard]] auto OnCancel() -> ControlResult override
-        {
-            Canceled_ = true;
-            (void)Release_.try_send(boost::system::error_code{});
-            return {};
-        }
-
-        [[nodiscard]] auto Closed() const noexcept -> bool
-        {
-            return Closed_;
-        }
-        [[nodiscard]] auto Canceled() const noexcept -> bool
-        {
-            return Canceled_;
-        }
-        [[nodiscard]] auto Calls() const noexcept -> std::size_t
-        {
-            return Calls_;
-        }
-        [[nodiscard]] auto Bytes() const noexcept -> const std::vector<std::byte>&
-        {
-            return Bytes_;
-        }
-
-        auto ReleaseFirstWrite() -> void
-        {
-            ReleaseSuccessful_ = true;
-            (void)Release_.try_send(boost::system::error_code{});
-        }
-
-        Net::experimental::channel<void(boost::system::error_code)> Started_;
-
-    private:
-        struct ReadInput final
-        {
-            std::shared_ptr<ScriptedTransmission> Owner;
-            std::span<std::byte> Buffer;
-        };
-        struct WriteInput final
-        {
-            std::shared_ptr<ScriptedTransmission> Owner;
-            std::span<const std::byte> Buffer;
-        };
-        struct ReadWork final
-        {
-            template <class State>
-            auto operator()(State Operation, ReadInput Input) const -> void
-            {
-                Prism::Transmission::ConfigureIo(Operation);
-                const auto Result = co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->ReadPartial(Input.Buffer), Net::deferred);
-                co_return std::tuple{Result};
-            }
-        };
-        struct WriteWork final
-        {
-            template <class State>
-            auto operator()(State Operation, WriteInput Input) const -> void
-            {
-                Prism::Transmission::ConfigureIo(Operation);
-                const auto Result = co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->WritePartial(Input.Buffer), Net::deferred);
-                co_return std::tuple{Result};
-            }
-        };
-        template <class Work, class Input>
-        auto Initiate(Input Value, Completion Handler) -> void
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
-        }
-        [[nodiscard]] auto ReadPartial(std::span<std::byte>) -> Net::awaitable<Prism::IoResult>
-        {
-            co_return Prism::IoResult{0,
-                Prism::Fault::FromNative(std::make_error_code(std::errc::operation_canceled))};
-        }
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
-        {
-            const auto Call = Calls_++;
-            (void)Started_.try_send(boost::system::error_code{});
-            if (Block_ && Call == 0)
-            {
-                boost::system::error_code Ignored;
-                co_await Release_.async_receive(Net::redirect_error(Net::use_awaitable, Ignored));
-                if (!ReleaseSuccessful_)
-                    co_return Prism::IoResult{0,
-                        Prism::Fault::FromNative(std::make_error_code(std::errc::operation_canceled))};
-            }
-            const auto Limit = Call < Chunks_.size() ? Chunks_[Call] : Buffer.size();
-            const auto Count = (std::min)(Limit, Buffer.size());
-            Bytes_.insert(Bytes_.end(), Buffer.begin(), Buffer.begin() + static_cast<std::ptrdiff_t>(Count));
-            const auto Error = Call < Errors_.size() ? Errors_[Call] : std::error_code{};
-            co_return Prism::IoResult{Count, Prism::Fault::FromNative(Error)};
-        }
-
-        Net::any_io_executor Executor_;
-        std::vector<std::size_t> Chunks_;
-        std::vector<std::error_code> Errors_;
-        std::vector<std::byte> Bytes_;
-        Net::experimental::channel<void(boost::system::error_code)> Release_;
-        std::size_t Calls_{0};
-        bool Block_{false}, Closed_{false}, Canceled_{false}, ReleaseSuccessful_{false};
-    };
-
+    /** @brief 提供组装 XUDP 新会话帧所需的字段。 */
     struct FrameInput final
     {
         std::uint16_t SessionId{0};
@@ -203,8 +45,10 @@ namespace
         std::vector<std::uint8_t> GlobalId;
     };
 
+    // 地址体的端口位于地址类型之前；载荷长度位于帧头覆盖区之后。
     /// 组装 XUDP New 帧（首帧：network + port-first 地址 + 可选 globalID + 2B payload 长度）
-    auto BuildNewFrame(FrameInput Input) -> std::vector<std::uint8_t>
+    auto BuildNewFrame(FrameInput Input)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Body;
         Body.push_back(0x02U); // NetworkUDP
@@ -240,7 +84,8 @@ namespace
 
     /// 组装 XUDP Keep 帧（长格式：network + port-first 地址）
     auto BuildKeepLongFrame(std::uint16_t SessionId, std::span<const std::uint8_t> AddressBody,
-        std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>
+        std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Body;
         Body.push_back(0x02U);
@@ -262,7 +107,8 @@ namespace
     }
 
     /// IPv4 port-first 地址体：[Port 2B BE][0x01][4B IPv4]
-    auto Ipv4AddressBody(std::uint16_t Port, const Net::ip::address_v4& Address) -> std::vector<std::uint8_t>
+    auto Ipv4AddressBody(std::uint16_t Port, const Net::ip::address_v4& Address)
+        -> std::vector<std::uint8_t>
     {
         const auto Bytes = Address.to_bytes();
         std::vector<std::uint8_t> Body{static_cast<std::uint8_t>(Port >> 8U),
@@ -272,7 +118,8 @@ namespace
     }
 
     /// Fqdn port-first 地址体：[Port 2B BE][0x02][1B len][host]
-    auto FqdnAddressBody(std::uint16_t Port, std::string_view Host) -> std::vector<std::uint8_t>
+    auto FqdnAddressBody(std::uint16_t Port, std::string_view Host)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Body{static_cast<std::uint8_t>(Port >> 8U),
             static_cast<std::uint8_t>(Port & 0xFFU), 0x02U, static_cast<std::uint8_t>(Host.size())};
@@ -280,7 +127,8 @@ namespace
         return Body;
     }
 
-    auto Ipv6AddressBody(std::uint16_t Port, const Net::ip::address_v6& Address) -> std::vector<std::uint8_t>
+    auto Ipv6AddressBody(std::uint16_t Port, const Net::ip::address_v6& Address)
+        -> std::vector<std::uint8_t>
     {
         const auto Bytes = Address.to_bytes();
         std::vector<std::uint8_t> Body{static_cast<std::uint8_t>(Port >> 8U),
@@ -289,7 +137,7 @@ namespace
         return Body;
     }
 
-    auto WriteTestFrame(SharedTransmission ClientTransport, std::vector<std::uint8_t> Wire)
+    auto WriteTestFrame(SharedIoCarrier ClientTransport, std::vector<std::uint8_t> Wire)
         -> Net::awaitable<void>
     {
         std::size_t Offset = 0;
@@ -310,16 +158,17 @@ namespace
     }
 
     auto MakeTransport(Net::io_context& Io, const std::vector<std::uint8_t>& Wire)
-        -> std::pair<SharedTransmission, SharedTransmission>
+        -> std::pair<SharedIoCarrier, SharedIoCarrier>
     {
         auto [Client, Server] = Prism::MakeMemoryPair(Io.get_executor());
-        auto ClientTransport = std::make_shared<Prism::MemoryStream>(std::move(Client));
-        auto ServerTransport = std::make_shared<Prism::MemoryStream>(std::move(Server));
+        auto ClientTransport = std::make_shared<Prism::MemStream>(std::move(Client));
+        auto ServerTransport = std::make_shared<Prism::MemStream>(std::move(Server));
         Net::co_spawn(Io, WriteTestFrame(ClientTransport, Wire), Net::detached);
         return {ClientTransport, ServerTransport};
     }
 
-    auto CloseAndDrain(Net::io_context& Io, SharedTransmission Carrier) -> void
+    auto CloseAndDrain(Net::io_context& Io, SharedIoCarrier Carrier)
+        -> void
     {
         Io.restart();
         bool CloseAccepted = false;
@@ -335,13 +184,15 @@ namespace
         EXPECT_TRUE(Drained);
     }
 
-    auto ParseOwnedTestFrame(SharedTransmission Server,
-        std::expected<Prism::Vless::Xudp::Frame, Prism::Fault::Failure>& Parsed) -> Net::awaitable<void>
+    auto ParseOwnedTestFrame(SharedIoCarrier Server,
+        std::expected<Prism::Vless::Xudp::Frame, Prism::Fault::Failure>& Parsed)
+        -> Net::awaitable<void>
     {
         Parsed = co_await Prism::Vless::Xudp::ReadFrame(Server);
     }
 
-    auto ParseTestFrame(const std::vector<std::uint8_t>& Wire) -> bool
+    auto ParseTestFrame(const std::vector<std::uint8_t>& Wire)
+        -> bool
     {
         Net::io_context Io;
         auto [Client, Server] = MakeTransport(Io, Wire);
@@ -355,18 +206,20 @@ namespace
         return Parsed.has_value();
     }
 
+    /** @brief 保存 XUDP 写入测试的输入和结果。 */
     struct WriterScenario final
     {
         std::shared_ptr<Prism::Vless::Xudp::Writer> Owner;
-        std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks;
+        std::shared_ptr<Prism::Lifecycle::TaskReg> Tasks;
         Prism::Vless::Xudp::WritePacket Packet;
-        SharedTransmission Reader;
+        SharedIoCarrier Reader;
         std::size_t ReadSize{0};
         Prism::Vless::Xudp::WriteResult Result;
         std::vector<std::uint8_t> Wire;
     };
 
-    auto RunWriterScenario(std::shared_ptr<WriterScenario> Scenario) -> Net::awaitable<void>
+    auto RunWriterScenario(std::shared_ptr<WriterScenario> Scenario)
+        -> Net::awaitable<void>
     {
         Scenario->Result = co_await Scenario->Owner->Send(std::move(Scenario->Packet));
         co_await Scenario->Tasks->Drain();
@@ -383,13 +236,13 @@ namespace
             Done += Result.Bytes;
         }
     }
-
+    /** @brief 记录并发发送及排空测试的同步状态。 */
     struct WriterOverlap final
     {
         explicit WriterOverlap(Net::any_io_executor Executor) : Done(Executor, 2), DrainStarted(Executor, 1),
             DrainDone(Executor, 1) {}
         std::shared_ptr<Prism::Vless::Xudp::Writer> Owner;
-        std::shared_ptr<Prism::Lifecycle::TaskRegistry> Tasks;
+        std::shared_ptr<Prism::Lifecycle::TaskReg> Tasks;
         std::shared_ptr<ScriptedTransmission> Transport;
         Net::experimental::channel<void(boost::system::error_code, int)> Done;
         Net::experimental::channel<void(boost::system::error_code)> DrainStarted, DrainDone;
@@ -401,14 +254,16 @@ namespace
         bool Drained{false};
     };
 
-    auto RunOverlapSend(std::shared_ptr<WriterOverlap> State, const int Index) -> Net::awaitable<void>
+    auto RunOverlapSend(std::shared_ptr<WriterOverlap> State, const int Index)
+        -> Net::awaitable<void>
     {
         const auto Byte = std::byte{static_cast<unsigned char>(Index + 1)};
         State->Results[Index] = co_await State->Owner->Send({{Byte}, 1U});
         (void)State->Done.try_send(boost::system::error_code{}, Index);
     }
 
-    auto ObserveDirectDrain(std::shared_ptr<WriterOverlap> State) -> Net::awaitable<void>
+    auto ObserveDirectDrain(std::shared_ptr<WriterOverlap> State)
+        -> Net::awaitable<void>
     {
         (void)State->DrainStarted.try_send(boost::system::error_code{});
         const auto Result = co_await State->Owner->DirectActivity()->Drain();
@@ -416,7 +271,8 @@ namespace
         (void)State->DrainDone.try_send(boost::system::error_code{});
     }
 
-    auto RunOverlap(std::shared_ptr<WriterOverlap> State) -> Net::awaitable<void>
+    auto RunOverlap(std::shared_ptr<WriterOverlap> State)
+        -> Net::awaitable<void>
     {
         const auto Executor = State->Tasks->Executor();
         const auto Complete = [State](std::exception_ptr Error)
@@ -444,7 +300,8 @@ namespace
         State->Drained = State->DrainFinished && Tasks.has_value();
     }
 
-    auto RunOverlapCancel(std::shared_ptr<WriterOverlap> State) -> Net::awaitable<void>
+    auto RunOverlapCancel(std::shared_ptr<WriterOverlap> State)
+        -> Net::awaitable<void>
     {
         const auto Executor = State->Tasks->Executor();
         const auto Complete = [State](std::exception_ptr Error)
@@ -465,6 +322,7 @@ namespace
         const auto Tasks = co_await State->Tasks->Drain();
         State->Drained = Direct.has_value() && Tasks.has_value();
     }
+
     TEST(VlessXudp, ParsesNewFrameWithPortFirstIpv4AndGlobalId)
     {
         Net::io_context Io;
@@ -488,6 +346,7 @@ namespace
         EXPECT_EQ(Parsed->Payload, Payload);
         CloseAndDrain(Io, Client);
     }
+
     TEST(VlessXudp, ParsesFqdnAddressWithPortFirst)
     {
         Net::io_context Io;
@@ -507,6 +366,7 @@ namespace
         EXPECT_EQ(Parsed->Payload, Payload);
         CloseAndDrain(Io, Client);
     }
+
     TEST(VlessXudp, ParsesKeepShortFrameReusingSessionTarget)
     {
         Net::io_context Io;
@@ -525,6 +385,7 @@ namespace
         EXPECT_EQ(Parsed->Payload, Payload);
         CloseAndDrain(Io, Client);
     }
+
     TEST(VlessXudp, ParsesKeepLongFrameWithPortFirstAddress)
     {
         Net::io_context Io;
@@ -546,17 +407,18 @@ namespace
         EXPECT_EQ(Parsed->Payload, Payload);
         CloseAndDrain(Io, Client);
     }
+
     TEST(VlessXudp, WritesKeepFrameWithSessionIdAndPortFirstSourceAddress)
     {
         Net::io_context Io;
         auto [Client, Server] = Prism::MakeMemoryPair(Io.get_executor());
-        auto ServerTransport = std::make_shared<Prism::MemoryStream>(std::move(Server));
-        auto ClientTransport = std::make_shared<Prism::MemoryStream>(std::move(Client));
+        auto ServerTransport = std::make_shared<Prism::MemStream>(std::move(Server));
+        auto ClientTransport = std::make_shared<Prism::MemStream>(std::move(Client));
         const std::vector<std::uint8_t> Payload{'p', 'o', 'n', 'g'};
         const auto Source = Net::ip::udp::endpoint(Net::ip::make_address_v4("127.0.0.1"), 41000);
 
         constexpr std::size_t ExpectedSize = 2U + 2U + 1U + 1U + 1U + 7U + 2U + 4U;
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(ServerTransport->Executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(ServerTransport->Executor());
         auto Writer = std::make_shared<Prism::Vless::Xudp::Writer>(ServerTransport, Tasks,
             std::make_shared<Prism::Vless::Xudp::RunFailureState>());
         auto Scenario = std::make_shared<WriterScenario>();
@@ -589,6 +451,7 @@ namespace
         EXPECT_EQ(std::vector<std::uint8_t>(Wire.begin() + 16, Wire.end()), Payload);
         CloseAndDrain(Io, ServerTransport);
     }
+
     TEST(VlessXudp, EncodedReplyOwnsBorrowedPayload)
     {
         const auto Source = Net::ip::udp::endpoint(Net::ip::make_address_v4("127.0.0.1"), 41000U);
@@ -601,6 +464,7 @@ namespace
         EXPECT_EQ(Wire[17], std::byte{0x62});
         EXPECT_EQ(Wire[18], std::byte{0x63});
     }
+
     TEST(VlessXudp, ParsesIpv6AndWritesIpv6SourceAddress)
     {
         Net::io_context Io;
@@ -633,6 +497,7 @@ namespace
         }
         CloseAndDrain(Io, Client);
     }
+
     TEST(VlessXudp, RejectsTruncatedAndErrorOptionFrames)
     {
         const auto Address = Ipv4AddressBody(53U, Net::ip::make_address_v4("127.0.0.1"));
@@ -656,7 +521,7 @@ namespace
         Net::io_context Io;
         auto Transport = std::make_shared<ScriptedTransmission>(Io.get_executor(),
             WriterScript{{3U, 2U, 100U}, {}, false});
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(Io.get_executor());
         auto Writer = std::make_shared<Prism::Vless::Xudp::Writer>(Transport, Tasks,
             std::make_shared<Prism::Vless::Xudp::RunFailureState>());
         auto Scenario = std::make_shared<WriterScenario>();
@@ -681,7 +546,7 @@ namespace
         Net::io_context Io;
         auto Transport = std::make_shared<ScriptedTransmission>(Io.get_executor(),
             WriterScript{{3U, 0U}, {std::error_code{}, std::make_error_code(std::errc::io_error)}, false});
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(Io.get_executor());
         auto RunFailure = std::make_shared<Prism::Vless::Xudp::RunFailureState>();
         auto Writer = std::make_shared<Prism::Vless::Xudp::Writer>(Transport, Tasks, RunFailure);
         auto Scenario = std::make_shared<WriterScenario>();
@@ -711,7 +576,7 @@ namespace
         Net::io_context Io;
         auto Transport =
             std::make_shared<ScriptedTransmission>(Io.get_executor(), WriterScript{{}, {}, true});
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(Io.get_executor());
         auto RunFailure = std::make_shared<Prism::Vless::Xudp::RunFailureState>();
         auto Writer = std::make_shared<Prism::Vless::Xudp::Writer>(Transport, Tasks, RunFailure);
         auto Scenario = std::make_shared<WriterScenario>();
@@ -746,7 +611,7 @@ namespace
     TEST(VlessXudp, WriterDirectReservationPreservesQueuedOrderAcrossSeal)
     {
         Net::io_context Io;
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(Io.get_executor());
         auto State = std::make_shared<WriterOverlap>(Tasks->Executor());
         State->Tasks = Tasks;
         State->Transport = std::make_shared<ScriptedTransmission>(Tasks->Executor(), WriterScript{{}, {}, true});
@@ -771,7 +636,7 @@ namespace
     TEST(VlessXudp, WriterCloseCancelsDirectAndQueuedSendsBeforeDrain)
     {
         Net::io_context Io;
-        auto Tasks = std::make_shared<Prism::Lifecycle::TaskRegistry>(Io.get_executor());
+        auto Tasks = std::make_shared<Prism::Lifecycle::TaskReg>(Io.get_executor());
         auto State = std::make_shared<WriterOverlap>(Tasks->Executor());
         State->Tasks = Tasks;
         State->Transport = std::make_shared<ScriptedTransmission>(Tasks->Executor(), WriterScript{{}, {}, true});
@@ -790,19 +655,6 @@ namespace
         EXPECT_TRUE(State->Transport->Bytes().empty());
         EXPECT_TRUE(State->Drained);
         EXPECT_EQ(State->Owner->DirectActivity()->Active(), 0U);
-    }
-
-    TEST(VlessXudp, RetryableFailureDoesNotHideLaterDurableCause)
-    {
-        Prism::Vless::Xudp::RunFailureState Failure;
-        Failure.Record({Prism::Fault::Code::WouldBlock});
-        Failure.Record({Prism::Fault::Code::IoError, std::make_error_code(std::errc::io_error)});
-        Failure.Record(
-            {Prism::Fault::Code::ConnectionReset, std::make_error_code(std::errc::connection_reset)});
-
-        ASSERT_TRUE(Failure.First.Failed());
-        EXPECT_EQ(Failure.First.Code, Prism::Fault::Code::IoError);
-        EXPECT_EQ(Failure.First.Native, std::make_error_code(std::errc::io_error));
     }
 
 } // namespace

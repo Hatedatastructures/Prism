@@ -10,9 +10,10 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Identifier/Id.hpp>
 #include <Prism/Operations/QueryPage.hpp>
-#include <Prism/Operations/ScopedCollectionModels.hpp>
-#include <Prism/Operations/ManagementModels.hpp>
-#include <Prism/Operations/QueryResult.hpp>
+#include <Prism/Operations/ScopeModel.hpp>
+#include <Prism/Operations/AdminModel.hpp>
+#include <Prism/Operations/QueryRes.hpp>
+#include <Prism/Operations/CmdModel.hpp>
 
 #include <array>
 #include <cstddef>
@@ -26,474 +27,242 @@
 namespace Prism::Operations
 {
 
-    /** @brief 安全配置校验的字段与类别值，不拥有 secret 或执行域。 */
-    struct ConfigurationIssue final
-    {
-        std::string Code;
-        std::string Path;
-        std::string Message;
-    };
-
-    /** @brief 每种异步操作只携带其真实目标所需身份。 */
-    struct ProcessTargetScope final
-    {
-        Prism::ProcessId Process{};
-    };
-
-    /** @brief 单一 worker drain 的进程、代次与 worker 身份。 */
-    struct WorkerTargetScope final
-    {
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-    };
-
-    /** @brief 单一代次内账户撤销的目标。 */
-    struct AccountTargetScope final
-    {
-        Prism::GenerationId Generation{};
-        Prism::AccountId Account{};
-    };
-
-    /** @brief 单一父 session cancel 的真实父身份。 */
-    struct SessionTargetScope final
-    {
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::SessionId Session{};
-    };
-
-    /** @brief 单一 mux child reset 的父、stream 与任务身份。 */
-    struct StreamTargetScope final
-    {
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::SessionId Session{};
-        Prism::StreamId Stream{};
-        Prism::TaskId ParentTask{};
-        Prism::TaskId Task{};
-    };
-
-    /** @brief worker task retirement 的实际生命周期身份。 */
-    struct TaskTargetScope final
-    {
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::SessionId Session{};
-        Prism::StreamId Stream{};
-        Prism::TaskId ParentTask{};
-        Prism::TaskId Task{};
-    };
-
-    using CommandTargetScope = std::variant<
-        ProcessTargetScope, WorkerTargetScope, AccountTargetScope,
-        SessionTargetScope, StreamTargetScope, TaskTargetScope>;
-
-    struct OperationTag;
-    using OperationId = Prism::Identifier::Id<OperationTag>;
-
     /**
-     * @class BootstrapIdentity
      * @brief 单个 Operations listener 的进程身份和命令凭据。
-     * @details 由 Application 冷启动生成并以 const 共享所有；此值不执行网络、取消、
-     *          半关闭或最终关闭，凭据只通过受 Host/Origin 约束的 Bootstrap 响应公开。
+     * @details 凭据通过受 Host 和 Origin 约束的响应公开。
      */
     class BootstrapIdentity final
     {
     public:
+        /** @brief 进程本次启动的 16 字节身份。 */
         using Incarnation = std::array<std::uint8_t, 16>;
+        /** @brief 32 字节管理命令令牌。 */
         using CommandToken = std::array<std::uint8_t, 32>;
 
         /** @brief 冷启动身份和凭据；路由能力由已装配的控制器声明。 */
         struct Options final
         {
+            /** @brief 进程标识。 */
             Prism::ProcessId Process{};
+            /** @brief 本次启动的进程身份。 */
             Incarnation ProcessIncarnation{};
+            /** @brief 命令令牌。 */
             CommandToken Token{};
+            /** @brief 持久实例身份。 */
             std::string InstanceKey;
         };
 
+        /**
+         * @brief 接管启动身份和命令凭据。
+         * @param Value 按值接收的身份及凭据。
+         */
         explicit BootstrapIdentity(Options Value)
-            : Process_(Value.Process),
-              Incarnation_(std::move(Value.ProcessIncarnation)),
-              CommandToken_(std::move(Value.Token)),
-              InstanceKey_(std::move(Value.InstanceKey))
+            : Process_(Value.Process), Incarnation_(std::move(Value.ProcessIncarnation)),
+              CommandToken_(std::move(Value.Token)), InstanceKey_(std::move(Value.InstanceKey))
         {
         }
 
-        /** @brief 返回当前 Runtime::Process 提供的稳定进程身份。 */
-        [[nodiscard]] auto Process() const noexcept -> Prism::ProcessId
+        /**
+         * @brief 获取当前 Runtime::Process 提供的稳定进程身份。
+         * @return 保存的进程标识。
+         */
+        [[nodiscard]] auto Process() const noexcept
+            -> Prism::ProcessId
         {
             return Process_;
         }
 
-        /** @brief 借用本次启动的随机 incarnation 字节。 */
-        [[nodiscard]] auto ProcessIncarnation() const noexcept -> const Incarnation &
+        /**
+         * @brief 获取本次启动的随机 incarnation 字节。
+         * @return 借用的字节数组，使用期间须保持本对象存活。
+         */
+        [[nodiscard]] auto ProcessIncarnation() const noexcept
+            -> const Incarnation&
         {
             return Incarnation_;
         }
 
-        /** @brief 借用本 listener 唯一的 256-bit 命令令牌字节。 */
-        [[nodiscard]] auto Token() const noexcept -> const CommandToken &
+        /**
+         * @brief 获取本 listener 的 256 位命令令牌。
+         * @return 借用的令牌字节，使用期间须保持本对象存活。
+         */
+        [[nodiscard]] auto Token() const noexcept
+            -> const CommandToken&
         {
             return CommandToken_;
         }
 
+        /**
+         * @brief 获取保存的实例身份文本。
+         * @return 借用的身份文本，使用期间须保持本对象存活。
+         */
+        [[nodiscard]] auto InstanceKey() const noexcept
+            -> const std::string&
+        {
+            return InstanceKey_;
+        }
+
     private:
-        /** @brief 持久实例身份由数据目录保存；不由进程 PID 推导。 */
-    public:
-        [[nodiscard]] auto InstanceKey() const noexcept -> const std::string& { return InstanceKey_; }
-    private:
+        /** @brief 进程标识。 */
         Prism::ProcessId Process_{};
+        /** @brief 本次启动的进程身份。 */
         Incarnation Incarnation_{};
+        /** @brief 保存的命令令牌。 */
         CommandToken CommandToken_{};
+        /** @brief 保存的持久实例身份。 */
         std::string InstanceKey_;
     };
+
+    /** @brief 资源健康状态的统计枚举。 */
     using HealthStatus = Prism::Statistics::HealthStatus;
+    /** @brief 资源健康状态和入口就绪情况的值快照。 */
     using HealthSnapshot = Prism::Statistics::HealthSnapshot;
+    /** @brief 配置代次的状态快照。 */
     using GenerationSnapshot = Prism::Statistics::GenerationSnapshot;
+    /** @brief 进程的状态和统计快照。 */
     using ProcessSnapshot = Prism::Statistics::ProcessSnapshot;
+    /** @brief 工作线程的状态和统计快照。 */
     using WorkerSnapshot = Prism::Statistics::WorkerSnapshot;
+    /** @brief 账户的状态和统计快照。 */
     using AccountSnapshot = Prism::Statistics::AccountSnapshot;
+    /** @brief 会话的状态和统计快照。 */
     using SessionSnapshot = Prism::Statistics::SessionSnapshot;
+    /** @brief 流的状态和统计快照。 */
     using StreamSnapshot = Prism::Statistics::StreamSnapshot;
+    /** @brief 任务的执行状态枚举。 */
     using TaskStatus = Prism::Statistics::TaskStatus;
+    /** @brief 任务的身份和状态快照。 */
     using TaskSnapshot = Prism::Statistics::TaskSnapshot;
+    /** @brief 包含数值身份和事件信息的值快照。 */
     using EventSnapshot = Prism::Statistics::DetailedEvent;
 
+    /** @brief 查询运行健康状态。 */
     struct HealthQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
     };
 
+    /** @brief 查询指定进程和代次的状态。 */
     struct GenerationQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 目标进程。 */
         Prism::ProcessId Process{};
+        /** @brief 目标代次。 */
         Prism::GenerationId Id{};
     };
 
+    /** @brief 查询 worker 状态。 */
     struct WorkerQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 分页参数。 */
         PageRequest Page{};
+        /** @brief 目标 worker。 */
         Prism::WorkerId Id{};
     };
 
+    /** @brief 查询账户状态。 */
     struct AccountQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 分页参数。 */
         PageRequest Page{};
+        /** @brief 目标账户。 */
         Prism::AccountId Id{};
     };
 
+    /** @brief 查询会话状态。 */
     struct SessionQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 分页参数。 */
         PageRequest Page{};
+        /** @brief 目标会话。 */
         Prism::SessionId Id{};
     };
 
     /** @brief 以 process/generation/worker/session 完整父身份查询指定 stream。 */
     struct StreamQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 分页参数。 */
         PageRequest Page{};
-        Prism::ProcessId Process{}; ///< stream 所属进程。
-        Prism::SessionId Session{}; ///< stream 所属会话。
-        Prism::StreamId Id{}; ///< 被查询的 stream。
-        Prism::GenerationId Generation{}; ///< 父会话绑定的 generation。
-        Prism::WorkerId Worker{}; ///< 父会话绑定的 worker。
+        /** @brief 流所属进程。 */
+        Prism::ProcessId Process{};
+        /** @brief 流所属会话。 */
+        Prism::SessionId Session{};
+        /** @brief 目标流。 */
+        Prism::StreamId Id{};
+        /** @brief 父会话绑定的代次。 */
+        Prism::GenerationId Generation{};
+        /** @brief 父会话绑定的 worker。 */
+        Prism::WorkerId Worker{};
     };
 
+    /** @brief 按完整父身份查询指定任务。 */
     struct TaskQuery final
     {
+        /** @brief 关联请求标识。 */
         Prism::RequestId Correlation{};
+        /** @brief 分页参数。 */
         PageRequest Page{};
+        /** @brief 任务所属进程。 */
         Prism::ProcessId Process{};
+        /** @brief 任务所属代次。 */
         Prism::GenerationId Generation{};
+        /** @brief 任务所属 worker。 */
         Prism::WorkerId Worker{};
+        /** @brief 关联会话标识。 */
         Prism::SessionId Session{};
+        /** @brief 关联流标识。 */
         Prism::StreamId Stream{};
+        /** @brief 父任务标识。 */
         Prism::TaskId ParentTask{};
+        /** @brief 目标任务。 */
         Prism::TaskId Id{};
     };
 
-    using QueryValue = std::variant<HealthQuery,
-                                    MetricsQuery,
-                                    GenerationQuery,
-                                    ConfigurationQuery,
-                                    WorkerQuery,
-                                    AccountQuery,
-                                    SessionQuery,
-                                    StreamQuery,
-                                    StreamListQuery,
-                                    TaskQuery,
-                                    TaskListQuery,
-                                    ManagementQuery>;
-
+    /** @brief 管理面支持的查询值及其具体参数。 */
+    using QueryValue = std::variant<HealthQuery, MetricsQuery, GenerationQuery, ConfigurationQuery,
+                                    WorkerQuery, AccountQuery, SessionQuery, StreamQuery, StreamListQuery,
+                                    TaskQuery, TaskListQuery, ManagementQuery>;
+    /** @brief 封装一种管理查询及其参数。 */
     struct Query final
     {
+        /** @brief 当前持有的具体查询。 */
         QueryValue Value{};
 
+        /** @brief 创建默认的健康查询。 */
         Query() = default;
 
+        /**
+         * @brief 接管一个具体查询值。
+         * @tparam ValueType QueryValue 可接收的查询类型。
+         * @param ValueObject 按值接收并移入的查询。
+         */
         template <typename ValueType>
         explicit Query(ValueType ValueObject) : Value(std::move(ValueObject))
         {
         }
     };
 
-    enum class ReloadMode : std::uint8_t
-    {
-        ValidateOnly,
-        Apply,
-        ApplyAndPersist,
-    };
-
-    struct ReloadCommand final
-    {
-        Prism::RequestId Correlation{};
-        Prism::GenerationId BaseGeneration{};
-        ReloadMode Mode{ReloadMode::ValidateOnly};
-        std::string ConfigurationJson;
-    };
-
-    struct RevokeCommand final
-    {
-        Prism::RequestId Correlation{};
-        Prism::AccountId Account{};
-        bool CloseSessions{true};
-    };
-
-    struct CancelCommand final
-    {
-        Prism::RequestId Correlation{};
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::SessionId Session{};
-        Prism::StreamId Stream{};
-        Prism::TaskId ParentTask{};
-        Prism::TaskId Task{};
-    };
-
-    /** @brief 完整标识父 Session 与 root task 下单一 mux child stream 的 reset 命令。 */
-    struct StreamResetCommand final
-    {
-        Prism::RequestId Correlation{};
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::SessionId Session{};
-        Prism::StreamId Stream{};
-        Prism::TaskId ParentTask{};
-        Prism::TaskId Task{};
-    };
-
-    struct ProcessDrainCommand final
-    {
-        Prism::RequestId Correlation{};
-        bool Force{false};
-    };
-
-    struct WorkerDrainCommand final
-    {
-        Prism::RequestId Correlation{};
-        Prism::WorkerId Worker{};
-        bool Force{false};
-    };
-
-    using CommandValue = std::variant<ReloadCommand, RevokeCommand, CancelCommand, StreamResetCommand,
-                                      ProcessDrainCommand, WorkerDrainCommand>;
-
-    struct Command final
-    {
-        CommandValue Value{};
-
-        Command() = default;
-
-        template <typename ValueType>
-        explicit Command(ValueType ValueObject) : Value(std::move(ValueObject))
-        {
-        }
-    };
-
-    [[nodiscard]] inline auto CorrelationOf(const Command &CommandValueObject) noexcept
+    /**
+     * @brief 读取具体查询的关联请求标识。
+     * @param QueryValueObject 待读取的查询。
+     * @return 查询中保存的请求标识。
+     */
+    [[nodiscard]] inline auto CorrelationOf(const Query& QueryValueObject) noexcept
         -> Prism::RequestId
     {
-        return std::visit([](const auto &ValueObject) { return ValueObject.Correlation; },
-                          CommandValueObject.Value);
-    }
-
-    [[nodiscard]] inline auto CorrelationOf(const Query &QueryValueObject) noexcept
-        -> Prism::RequestId
-    {
-        return std::visit([](const auto &ValueObject) { return ValueObject.Correlation; },
+        return std::visit([](const auto& ValueObject) { return ValueObject.Correlation; },
                           QueryValueObject.Value);
     }
-
-    enum class CommandStatus : std::uint8_t
-    {
-        Accepted,
-        Completed,
-        Rejected,
-        Unavailable,
-        Failed,
-        TimedOut,
-        Blocked,
-        RestartRequired,
-        Conflict,
-        Invalid,
-    };
-
-    struct CommandResult final
-    {
-        Prism::RequestId Correlation{};
-        CommandStatus Status{CommandStatus::Unavailable};
-        OperationId Operation{};
-        Prism::ProcessId Process{};
-        Prism::GenerationId Generation{};
-        Prism::WorkerId Worker{};
-        Prism::AccountId Account{};
-        Prism::SessionId Session{};
-        Prism::StreamId Stream{};
-        Prism::TaskId Task{};
-        Prism::TaskId ParentTask{};
-        std::vector<ConfigurationIssue> ConfigurationIssues;
-        std::vector<std::string> RestartRequiredFields;
-        std::string Message{};
-        Prism::Fault::Failure Failure{};
-
-        [[nodiscard]] static auto Completed(const Prism::RequestId Correlation,
-                                            const Prism::WorkerId Worker = {},
-                                            const Prism::GenerationId Generation = {}) -> CommandResult
-        {
-            CommandResult Result;
-            Result.Correlation = Correlation;
-            Result.Status = CommandStatus::Completed;
-            Result.Generation = Generation;
-            Result.Worker = Worker;
-            return Result;
-        }
-
-        [[nodiscard]] static auto Accepted(const Prism::RequestId Correlation,
-                                           const OperationId Operation = {}) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Accepted;
-            Result.Operation = Operation;
-            return Result;
-        }
-
-        [[nodiscard]] static auto Rejected(const Prism::RequestId Correlation) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Rejected;
-            Result.Message = "command_rejected";
-            return Result;
-        }
-
-        [[nodiscard]] static auto Invalid(const Prism::RequestId Correlation) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Invalid;
-            Result.Message = "command_invalid";
-            return Result;
-        }
-
-        [[nodiscard]] static auto Unavailable(const Prism::RequestId Correlation) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Unavailable;
-            Result.Message = "handler_unavailable";
-            return Result;
-        }
-
-        [[nodiscard]] static auto Failed(const Prism::RequestId Correlation,
-                                         const Prism::Fault::Failure Failure) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Failed;
-            Result.Message = "handler_failed";
-            Result.Failure = Failure;
-            return Result;
-        }
-
-        [[nodiscard]] static auto TimedOut(const Prism::RequestId Correlation,
-                                           const Prism::Fault::Failure Failure) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::TimedOut;
-            Result.Message = "command_timeout";
-            Result.Failure = Failure;
-            return Result;
-        }
-
-        [[nodiscard]] static auto Blocked(const Prism::RequestId Correlation,
-                                          const Prism::Fault::Failure Failure) -> CommandResult
-        {
-            auto Result = Completed(Correlation);
-            Result.Status = CommandStatus::Blocked;
-            Result.Message = "command_blocked";
-            Result.Failure = Failure;
-            return Result;
-        }
-
-        [[nodiscard]] static auto RestartRequired(
-            const Prism::RequestId Correlation,
-            const Prism::GenerationId Generation) -> CommandResult
-        {
-            auto Result = Rejected(Correlation);
-            Result.Status = CommandStatus::RestartRequired;
-            Result.Generation = Generation;
-            Result.Message = "restart_required";
-            return Result;
-        }
-
-        /** @brief 读取基准已过期；返回真实当前代，未开始候选准备或发布。 */
-        [[nodiscard]] static auto Conflict(const Prism::RequestId Correlation,
-            const Prism::GenerationId Generation) -> CommandResult
-        {
-            auto Result = Completed(Correlation, {}, Generation);
-            Result.Status = CommandStatus::Conflict;
-            Result.Message = "generation_conflict";
-            return Result;
-        }
-
-        [[nodiscard]] static auto FromFailure(const Prism::RequestId Correlation,
-                                              const Prism::Fault::Failure Failure) -> CommandResult
-        {
-            if (Failure.Code == Prism::Fault::Code::Timeout)
-            {
-                return TimedOut(Correlation, Failure);
-            }
-            if (Failure.Code == Prism::Fault::Code::Blocked)
-            {
-                return Blocked(Correlation, Failure);
-            }
-            return Failed(Correlation, Failure);
-        }
-
-        [[nodiscard]] static auto HandlerFailed(const Prism::RequestId Correlation) -> CommandResult
-        {
-            return Failed(Correlation,
-                          Prism::Fault::Failure{Prism::Fault::Code::GenericError});
-        }
-    };
-
-    /** @brief 按目标类型把身份字段写入唯一命令结果。 */
-    auto ApplyCommandTarget(CommandResult &Result, const ProcessTargetScope &Target) noexcept -> void;
-    auto ApplyCommandTarget(CommandResult &Result, const WorkerTargetScope &Target) noexcept -> void;
-    auto ApplyCommandTarget(CommandResult &Result, const AccountTargetScope &Target) noexcept -> void;
-    auto ApplyCommandTarget(CommandResult &Result, const SessionTargetScope &Target) noexcept -> void;
-    auto ApplyCommandTarget(CommandResult &Result, const StreamTargetScope &Target) noexcept -> void;
-    auto ApplyCommandTarget(CommandResult &Result, const TaskTargetScope &Target) noexcept -> void;
-
-    /** @brief 在 Accepted 与 terminal 中投影同一 typed operation target。 */
-    auto ApplyCommandTarget(CommandResult &Result, const CommandTargetScope &Scope) noexcept -> void;
 
 } // namespace Prism::Operations

@@ -18,56 +18,63 @@ namespace Prism::Lifecycle::Detail
 {
     TaskSlotPool::~TaskSlotPool()
     {
-        for (auto &Entry : Segments) delete Entry.load(std::memory_order_relaxed);
+        for (auto& Entry : Segments)
+            delete Entry.load(std::memory_order_relaxed);
     }
 
-    auto TaskSlotPool::EnsureSegment(const std::size_t Index) noexcept -> Segment *
+    auto TaskSlotPool::EnsureSegment(const std::size_t Index) noexcept
+        -> Segment*
     {
-        auto *Current = Segments[Index].load(std::memory_order_acquire);
-        if (Current) return Current;
-        auto *Candidate = new (std::nothrow) Segment{};
-        if (!Candidate) return Segments[Index].load(std::memory_order_acquire);
+        auto* Current = Segments[Index].load(std::memory_order_acquire);
+        if (Current)
+            return Current;
+        auto* Candidate = new (std::nothrow) Segment{};
+        if (!Candidate)
+            return Segments[Index].load(std::memory_order_acquire);
         if (Segments[Index].compare_exchange_strong(Current, Candidate, std::memory_order_acq_rel,
-                std::memory_order_acquire))
+                                                    std::memory_order_acquire))
             return Candidate;
         delete Candidate;
         return Current;
     }
 
-    TaskRegistryState::TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
+    TaskRegistryState::TaskRegistryState(
+        boost::asio::any_io_executor ExecutorValue,
         std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure)
-        : ContextPin(Prism::Executor::ContextOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
+        : ContextPin(Prism::Executor::IoCtxOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
           CommandExecutor(boost::asio::make_strand(Executor)),
-          Reclaimer(Prism::Executor::ExecutorReclaimer::Create(CommandExecutor)),
-          Domain(std::make_shared<CancellationDomain>(CommandExecutor, Reclaimer)), Barrier(Reclaimer),
-          ClosingStorage(Prism::Executor::ContextOwner::Storage(Executor)),
+          Reclaimer(Prism::Executor::ExecReaper::Create(CommandExecutor)),
+          Domain(std::make_shared<CancelTree>(CommandExecutor, Reclaimer)), Barrier(Reclaimer),
+          ClosingStorage(Prism::Executor::IoCtxOwner::Storage(Executor)),
           Pool(std::make_shared<TaskSlotPool>()), OnFailure(std::move(Failure))
     {
     }
 
-    TaskRegistryState::TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
+    TaskRegistryState::TaskRegistryState(
+        boost::asio::any_io_executor ExecutorValue,
         std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure,
         std::shared_ptr<TaskRegistryState> ParentState)
-        : ContextPin(Prism::Executor::ContextOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
+        : ContextPin(Prism::Executor::IoCtxOwner::Find(ExecutorValue)), Executor(std::move(ExecutorValue)),
           CommandExecutor(ParentState->CommandExecutor), Reclaimer(ParentState->Reclaimer),
           Parent(ParentState), Domain(ParentState->Domain->CreateChild()), Traffic(ParentState->Traffic),
-          Barrier(Reclaimer), ClosingStorage(Prism::Executor::ContextOwner::Storage(Executor)),
+          Barrier(Reclaimer), ClosingStorage(Prism::Executor::IoCtxOwner::Storage(Executor)),
           Pool(ParentState->Pool), OnFailure(std::move(Failure))
     {
     }
 
-    auto TaskRegistryState::RetainClosing() noexcept -> void
+    auto TaskRegistryState::RetainClosing() noexcept
+        -> void
     {
         RetirementPending.store(true, std::memory_order_release);
         ClosingRetained.store(true, std::memory_order_release);
         ClosingStorage->Retain(shared_from_this());
     }
 
-    auto TaskRegistryState::RetainUnavailableRetirement() noexcept -> void
+    auto TaskRegistryState::RetainUnavailableRetirement() noexcept
+        -> void
     {
-        RetirementUnavailable.store(
-            !Reclaimer->IsQuarantined() && !Reclaimer->CanDispatch(),
-            std::memory_order_release);
+        RetirementUnavailable.store(!Reclaimer->IsQuarantined() && !Reclaimer->CanDispatch(),
+                                    std::memory_order_release);
         if (Reclaimer->IsQuarantined() || Reclaimer->CanDispatch())
         {
             Blocked.store(true, std::memory_order_release);
@@ -79,52 +86,66 @@ namespace Prism::Lifecycle::Detail
         ClosingStorage->Retain(shared_from_this());
     }
 
-    auto TaskRegistryState::IsRetired() const noexcept -> bool
+    auto TaskRegistryState::IsRetired() const noexcept
+        -> bool
     {
         return !RetirementPending.load(std::memory_order_acquire) &&
-               !RetirementUnavailable.load(std::memory_order_acquire) &&
-               !Blocked.load(std::memory_order_acquire) && !Barrier.IsBlocked() &&
-               Barrier.Active() == 0 && Descendants.Active.load(std::memory_order_acquire) == 0;
+            !RetirementUnavailable.load(std::memory_order_acquire) &&
+            !Blocked.load(std::memory_order_acquire) && !Barrier.IsBlocked() && Barrier.Active() == 0 &&
+            Descendants.Active.load(std::memory_order_acquire) == 0;
     }
 
-    auto TaskRegistryState::IsDispatchUnavailable() const noexcept -> bool
+    auto TaskRegistryState::IsDispatchUnavailable() const noexcept
+        -> bool
     {
         return Blocked.load() || !Reclaimer->CanDispatch();
     }
 
-    auto AggregateCounter(TaskRegistryState &StateValue,
-        const AggregateMetric Metric) noexcept -> std::atomic<std::size_t>&
+    auto AggregateCounter(TaskRegistryState& StateValue, const AggregateMetric Metric) noexcept
+        -> std::atomic<std::size_t>&
     {
         switch (Metric)
         {
-        case AggregateMetric::Active: return StateValue.Descendants.Active;
-        case AggregateMetric::Started: return StateValue.Descendants.Started;
-        case AggregateMetric::Completed: return StateValue.Descendants.Completed;
-        case AggregateMetric::Cancelled: return StateValue.Descendants.Cancelled;
-        case AggregateMetric::Failed: return StateValue.Descendants.Failed;
-        case AggregateMetric::Quarantined: return StateValue.Descendants.Quarantined;
+        case AggregateMetric::Active:
+            return StateValue.Descendants.Active;
+        case AggregateMetric::Started:
+            return StateValue.Descendants.Started;
+        case AggregateMetric::Completed:
+            return StateValue.Descendants.Completed;
+        case AggregateMetric::Cancelled:
+            return StateValue.Descendants.Cancelled;
+        case AggregateMetric::Failed:
+            return StateValue.Descendants.Failed;
+        case AggregateMetric::Quarantined:
+            return StateValue.Descendants.Quarantined;
         }
         std::terminate();
     }
 
-    auto AddAggregate(const std::shared_ptr<TaskRegistryState>& StateValue,
-        const AggregateMetric Metric, const bool Increment) noexcept -> void
+    auto AddAggregate(const std::shared_ptr<TaskRegistryState>& StateValue, const AggregateMetric Metric,
+                      const bool Increment) noexcept
+        -> void
     {
         std::shared_ptr<TaskRegistryState> Parent;
-        if (StateValue) Parent = StateValue->Parent;
+        if (StateValue)
+            Parent = StateValue->Parent;
         while (Parent)
         {
             auto& Counter = AggregateCounter(*Parent, Metric);
-            if (Increment) Counter.fetch_add(1, std::memory_order_relaxed);
-            else Counter.fetch_sub(1, std::memory_order_relaxed);
+            if (Increment)
+                Counter.fetch_add(1, std::memory_order_relaxed);
+            else
+                Counter.fetch_sub(1, std::memory_order_relaxed);
             Parent = Parent->Parent;
         }
     }
 
-    auto MarkAggregateBlocked(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
+    auto MarkAggregateBlocked(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept
+        -> void
     {
         std::shared_ptr<TaskRegistryState> Parent;
-        if (StateValue) Parent = StateValue->Parent;
+        if (StateValue)
+            Parent = StateValue->Parent;
         while (Parent)
         {
             Parent->Descendants.DrainBlocked.store(true, std::memory_order_release);
@@ -132,48 +153,56 @@ namespace Prism::Lifecycle::Detail
         }
     }
 
-    auto MarkTaskRegistryBlocked(const std::shared_ptr<TaskRegistryState>& State) noexcept -> void
+    auto MarkTaskRegistryBlocked(const std::shared_ptr<TaskRegistryState>& State) noexcept
+        -> void
     {
         State->Blocked.store(true);
         State->Barrier.Block();
         MarkAggregateBlocked(State);
     }
 
-    auto SealTaskRegistryState(const std::shared_ptr<TaskRegistryState>& State) noexcept -> void
+    auto SealTaskRegistryState(const std::shared_ptr<TaskRegistryState>& State) noexcept
+        -> void
     {
         State->Accepting.store(false);
         State->Barrier.Seal();
     }
 
-    auto RequestTaskCancel(
-        const std::shared_ptr<TaskRegistryState>& State,
-        const std::shared_ptr<TaskState>& Task) -> void
+    auto RequestTaskCancel(const std::shared_ptr<TaskRegistryState>& State,
+                           const std::shared_ptr<TaskState>& Task)
+        -> void
     {
-        if (!Task) return;
+        if (!Task)
+            return;
         (void)Task->RequestCancel();
-        if (Task->IsCancelDispatchFailed()) MarkTaskRegistryBlocked(State);
+        if (Task->IsCancelDispatchFailed())
+            MarkTaskRegistryBlocked(State);
     }
 
-    auto LeaveTrackedTask(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
+    auto LeaveTrackedTask(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept
+        -> void
     {
         AddAggregate(StateValue, AggregateMetric::Active, false);
         StateValue->Barrier.Leave();
         for (auto Value = StateValue; Value; Value = Value->Parent)
         {
-            if (!Value->ClosingRetained.load()) continue;
+            if (!Value->ClosingRetained.load())
+                continue;
             Value->ClosingStorage->Collect();
             break;
         }
     }
 
-    auto RecordStarted(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
+    auto RecordStarted(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept
+        -> void
     {
         StateValue->Started.fetch_add(1, std::memory_order_relaxed);
         AddAggregate(StateValue, AggregateMetric::Started, true);
     }
 
     auto RecordCompleted(const std::shared_ptr<TaskRegistryState>& StateValue,
-        const TaskOutcome Outcome) noexcept -> void
+                         const TaskOutcome Outcome) noexcept
+        -> void
     {
         StateValue->Completed.fetch_add(1, std::memory_order_relaxed);
         AddAggregate(StateValue, AggregateMetric::Completed, true);
@@ -197,10 +226,11 @@ namespace Prism::Lifecycle::Detail
         }
     }
 
-    auto AddTaskStats(TaskStats& Result,
-        const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
+    auto AddTaskStats(TaskStats& Result, const std::shared_ptr<TaskRegistryState>& StateValue) noexcept
+        -> void
     {
-        if (!StateValue) return;
+        if (!StateValue)
+            return;
         Result.Active += StateValue->Barrier.Active();
         Result.Started += StateValue->Started.load(std::memory_order_acquire);
         Result.Completed += StateValue->Completed.load(std::memory_order_acquire);
@@ -218,7 +248,8 @@ namespace Prism::Lifecycle::Detail
         Result.Quarantined += StateValue->Descendants.Quarantined.load(std::memory_order_acquire);
     }
 
-    auto QuarantineTaskSlots(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept -> void
+    auto QuarantineTaskSlots(const std::shared_ptr<TaskRegistryState>& StateValue) noexcept
+        -> void
     {
         StateValue->CommandCancelled.store(true, std::memory_order_release);
         // 已封止且没有预约时，本 scope 不可能再发布待处理槽。
@@ -249,7 +280,8 @@ namespace Prism::Lifecycle::Detail
         }
     }
 
-    auto TaskRegistryRetirementCommand::operator()() noexcept -> void
+    auto TaskRegistryRetirementCommand::operator()() noexcept
+        -> void
     {
         QuarantineTaskSlots(State);
         State->RetirementUnavailable.store(false, std::memory_order_release);
@@ -258,9 +290,11 @@ namespace Prism::Lifecycle::Detail
             State->ClosingStorage->Collect();
     }
 
-    auto TaskRegistryRetirementCommand::OnQuarantine() noexcept -> void
+    auto TaskRegistryRetirementCommand::OnQuarantine() noexcept
+        -> void
     {
-        if (!State) return;
+        if (!State)
+            return;
         State->Blocked.store(true, std::memory_order_release);
         State->Barrier.Block();
         MarkAggregateBlocked(State);
@@ -268,15 +302,17 @@ namespace Prism::Lifecycle::Detail
         State->RetirementPending.store(false, std::memory_order_release);
     }
 
-    auto TaskRegistryState::RequestRetirement() -> void
+    auto TaskRegistryState::RequestRetirement()
+        -> void
     {
         Accepting.store(false);
         CancelRequested.store(true);
         TearingDown.store(true, std::memory_order_release);
         Barrier.Seal();
         bool Expected = false;
-        if (!RetirementPending.compare_exchange_strong(
-                Expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) return;
+        if (!RetirementPending.compare_exchange_strong(Expected, true, std::memory_order_acq_rel,
+                                                       std::memory_order_acquire))
+            return;
         RetirementUnavailable.store(false, std::memory_order_release);
         auto Self = shared_from_this();
         ClosingRetained.store(true, std::memory_order_release);
@@ -329,8 +365,8 @@ namespace Prism::Lifecycle
             {
                 const auto SlotIndex = static_cast<std::size_t>(std::countr_zero(Available));
                 const auto Mask = std::uint64_t{1} << SlotIndex;
-                if (!Segment->Available.compare_exchange_weak(Available, Available & ~Mask,
-                        std::memory_order_acq_rel, std::memory_order_acquire))
+                if (!Segment->Available.compare_exchange_weak(
+                        Available, Available & ~Mask, std::memory_order_acq_rel, std::memory_order_acquire))
                     continue;
                 auto& Slot = Segment->Slots[SlotIndex];
                 Slot.Used.store(true, std::memory_order_release);
@@ -349,24 +385,27 @@ namespace Prism::Lifecycle
         return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
     }
 
-    auto TaskReservation::Attach(std::shared_ptr<CancellationDomain> Domain) noexcept -> void
+    auto TaskReservation::Attach(std::shared_ptr<CancelTree> Domain) noexcept
+        -> void
     {
         Domain_ = std::move(Domain);
     }
 
-    auto TaskReservation::Publish(std::shared_ptr<TaskState> Task) -> void
+    auto TaskReservation::Publish(std::shared_ptr<TaskState> Task)
+        -> void
     {
         Published_ = true;
         Segment_->Slots[SlotIndex_].Task = std::move(Task);
     }
 
-    auto TaskReservation::SetQuarantine(std::function<void()> Callback) -> void
+    auto TaskReservation::SetQuarantine(std::function<void()> Callback)
+        -> void
     {
         Segment_->Slots[SlotIndex_].Quarantine = std::move(Callback);
     }
 
     TaskReservation::TaskReservation(std::shared_ptr<State> Owner, Detail::TaskSlotPool::Segment* Segment,
-        const std::size_t SlotIndex) noexcept
+                                     const std::size_t SlotIndex) noexcept
         : Owner_(std::move(Owner)), Segment_(Segment), SlotIndex_(SlotIndex)
     {
     }

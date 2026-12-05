@@ -2,7 +2,6 @@
 add_subdirectory(Prism/Performance)
 add_subdirectory(Prism/Scheduler)
 add_subdirectory(Prism/Runtime/Recognition)
-add_subdirectory(Prism/Runtime/Middleware)
 add_subdirectory(Prism/Reality)
 add_subdirectory(Prism/Quic)
 add_subdirectory(Prism/Net)

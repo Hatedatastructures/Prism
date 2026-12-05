@@ -11,7 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <Prism/Protocols/Reality/Detail/SessionId.hpp>
-#include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
+#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
 #include <Prism/Protocols/Reality/Detail/Tls13.hpp>
 
 namespace
@@ -82,8 +82,8 @@ namespace
         Plain[0] = 0x01;
         Plain[8] = 0x42;
         std::array<std::uint8_t, 32> Sealed{};
-        ASSERT_FALSE(
-            Reality::Detail::SealSessionId(Reality::Detail::SessionIdSealInput{AuthKey, ClientRandom, Plain, Hello}, Sealed));
+        ASSERT_FALSE(Reality::Detail::SealSessionId(
+            Reality::Detail::SessionIdSealInput{AuthKey, ClientRandom, Plain, Hello}, Sealed));
 
         // 服务端侧
         std::array<std::uint8_t, 32> SharedTwo{};
@@ -129,10 +129,8 @@ namespace
             Reality::Detail::SessionIdSealInput{AuthKey, ClientRandom, Plain, Hello}, Sealed));
 
         const std::array<std::uint8_t, Reality::SessionIdAuthLen> Cipher{
-            0x14, 0xde, 0x74, 0x05, 0xfa, 0x40, 0x73, 0x57,
-            0xf5, 0xa5, 0x9d, 0xa1, 0x73, 0x24, 0xb0, 0x98,
-            0x10, 0x05, 0x6b, 0x62, 0x9d, 0xce, 0x06, 0x05,
-            0xd6, 0x6f, 0x95, 0x62, 0x25, 0x9a, 0xfe, 0x76};
+            0x14, 0xde, 0x74, 0x05, 0xfa, 0x40, 0x73, 0x57, 0xf5, 0xa5, 0x9d, 0xa1, 0x73, 0x24, 0xb0, 0x98,
+            0x10, 0x05, 0x6b, 0x62, 0x9d, 0xce, 0x06, 0x05, 0xd6, 0x6f, 0x95, 0x62, 0x25, 0x9a, 0xfe, 0x76};
         std::array<std::uint8_t, 16> Opened{};
         EXPECT_TRUE(Reality::Detail::OpenSessionId(
             Reality::Detail::SessionIdOpenInput{AuthKey, ClientRandom, Cipher, Hello}, Opened));
@@ -179,7 +177,6 @@ namespace
         EXPECT_EQ(ShortId[1], 0x02);
 
         const std::array<std::uint8_t, 3> Bytes{0x01, 0x02, 0x03};
-        EXPECT_EQ(Reality::Detail::Base64urlEncode(Bytes), "AQID");
         EXPECT_EQ(Reality::Detail::Base64urlDecode("AQID"),
                   std::vector<std::uint8_t>(Bytes.begin(), Bytes.end()));
 

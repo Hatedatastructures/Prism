@@ -109,7 +109,7 @@ FetchContent_Declare(
     URL https://archives.boost.io/release/1.89.0/source/boost_1_89_0.tar.bz2
     URL_HASH SHA256=85a33fa22621b4f314f8e85e1a5e2a9363d22e4f4992925d4bb3bc631b5a0c7a
     PATCH_COMMAND ${CMAKE_COMMAND} -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchBoostResolver.cmake <SOURCE_DIR>
+        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/BoostFix.cmake <SOURCE_DIR>
 )
 FetchContent_MakeAvailable(boost_src)
 
@@ -260,7 +260,7 @@ if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
 FetchContent_Populate(boringssl)
-include("${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchBoringSslMingw.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/Scripts/SslFix.cmake")
 PrismPatchBoringSslMingw("${boringssl_SOURCE_DIR}")
 
 # MinGW patch: 从 BCM_SOURCES_ASM 中移除 fiat_p256_adx 文件
@@ -445,7 +445,9 @@ FetchContent_Declare(
     PATCH_COMMAND ${CMAKE_COMMAND} -P
         ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchNgtcp2.cmake <SOURCE_DIR>
 )
-FetchContent_MakeAvailable(ngtcp2)# ngtcp2 Release 下禁用 assert（避免 Windows 断言弹窗阻塞）
+FetchContent_MakeAvailable(ngtcp2)
+
+# ngtcp2 Release 下禁用 assert（避免 Windows 断言弹窗阻塞）。
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_compile_options(ngtcp2_static PRIVATE -DNDEBUG)
     target_compile_options(ngtcp2_crypto_boringssl_static PRIVATE -DNDEBUG)
@@ -476,7 +478,7 @@ FetchContent_Declare(
     URL https://github.com/ngtcp2/nghttp3/releases/download/v1.18.0/nghttp3-1.18.0.tar.gz
     URL_HASH SHA256=2812E9C06583FA24C8DC46BDB5291310A69196352CEACA8FBE98106FF36AE7D8
     PATCH_COMMAND ${CMAKE_COMMAND} -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchNghttp3.cmake <SOURCE_DIR>
+        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/H3Fix.cmake <SOURCE_DIR>
 )
 FetchContent_MakeAvailable(nghttp3)
 

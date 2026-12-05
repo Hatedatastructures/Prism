@@ -1,16 +1,13 @@
 /**
  * @file ChunkCodec.hpp
  * @brief VMess 分块 AEAD 编解码与流状态机
- * @details 该文件只负责数据面分块：长度块、载荷块、Nonce 推进以及
- *          ChunkStream 的增量封装。认证头由 AuthCrypto.hpp、AuthKdf.hpp、AuthId.hpp、
- *          AuthHeader.hpp 实现，请求/响应头位于 RequestCodec.hpp 与 ResponseCodec.hpp。
  */
 
 #pragma once
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Utility/Crypto/Aead.hpp>
-#include <Prism/Protocols/Vmess/ChunkMask.hpp>
+#include <Prism/Foundation/Utility/Crypto/AeadCtx.hpp>
+#include <Prism/Protocols/Vmess/ShakeXof.hpp>
 #include <Prism/Protocols/Vmess/Types.hpp>
 
 #include <array>
@@ -19,9 +16,6 @@
 #include <expected>
 #include <optional>
 #include <span>
-#include <string>
-#include <system_error>
-#include <vector>
 
 namespace Prism::Vmess
 {
@@ -35,16 +29,8 @@ namespace Prism::Vmess
     class ChunkEncryptor
     {
     public:
-        /// 分块开销：2 长度 + 16 长度 tag + 16 载荷 tag
+        /** @brief 分块开销：2 长度、16 长度标签和 16 载荷标签字节。 */
         static constexpr std::size_t Overhead = 2 + 16 + 16;
-
-        /**
-         * @brief 构造
-         * @param Key 16 字节分块密钥
-         * @param Nonce 12 字节起始 Nonce
-         */
-        explicit ChunkEncryptor(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 12> Nonce);
 
         /**
          * @brief 构造标准 VMess 数据块编码器
@@ -53,58 +39,78 @@ namespace Prism::Vmess
          * @param OptionsValue 请求头 option 位
          */
         explicit ChunkEncryptor(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 16> Nonce, std::uint8_t OptionsValue);
+                                std::span<const std::uint8_t, 16> Nonce, std::uint8_t OptionsValue);
 
         /**
          * @brief 加密一块数据
-         * @details 明文长度不得超过 MaxChunkLen；Finish 成功后进入终态，后续 Seal 返回 0。
-         * @param Plain 明文
+         * @param Plain 明文，长度不得超过 MaxChunkLen。
          * @param Out 输出（容量至少为 Plain.size() + Overhead）
-         * @return 写入字节数（含块头）
+         * @return 写入字节数（含块头）；失败或 Finish 后返回零。
+         * @details 成功推进本模式所需 nonce，失败不推进。
          */
-        auto Seal(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Out) -> std::size_t;
+        auto Seal(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Out)
+            -> std::size_t;
 
         /**
          * @brief 写出流结束标记
-         * @details 成功后进入终态，后续 Seal 和 Finish 返回 0；缓冲不足时不改变状态。
-         * @param Out 输出（容量至少为 18）
-         * @return AuthenticatedLength 写入认证长度 marker，否则写入两字节零长度。
+         * @param Out 输出缓冲；认证长度模式至少 18 字节，否则至少 2 字节。
+         * @return 写入的标记长度；缓冲不足、加密失败或已结束时返回零。
+         * @details 成功后进入终态，缓冲不足不改变状态。
          */
-        auto Finish(std::span<std::uint8_t> Out) -> std::size_t;
+        auto Finish(std::span<std::uint8_t> Out)
+            -> std::size_t;
 
     private:
+        /**
+         * @brief 用指定 nonce 加密并认证一段明文。
+         * @param Nonce 本次 AEAD 操作使用的 nonce。
+         * @param Plain 调用期间借用的明文。
+         * @param[out] Out 接收密文及认证标签的缓冲；长度须等于明文加标签。
+         * @return 加密成功返回 true，否则返回 false。
+         */
         [[nodiscard]] auto SealChunk(std::span<const std::uint8_t> Nonce, std::span<const std::uint8_t> Plain,
-            std::span<std::uint8_t> Out) -> bool;
+                                     std::span<std::uint8_t> Out)
+            -> bool;
 
-        [[nodiscard]] auto UseAuthenticatedLength() const noexcept -> bool;
+        /**
+         * @brief 检查是否启用认证长度模式。
+         * @return 选项包含 AuthenticatedLength 时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto UseAuthenticatedLength() const noexcept
+            -> bool;
 
-        [[nodiscard]] auto NextMask() -> std::uint16_t;
+        /**
+         * @brief 取得并推进下一段长度掩码。
+         * @return 启用掩码时返回两字节掩码；未启用时返回零。
+         */
+        [[nodiscard]] auto NextMask()
+            -> std::uint16_t;
 
+        /** @brief 保存的数据层 AEAD 密钥。 */
         std::array<std::uint8_t, 16> Key_;
+        /** @brief 用于构造分块 nonce 和长度掩码的种子。 */
         std::array<std::uint8_t, 16> NonceSeed_;
+        /** @brief 认证长度模式下递增使用的 nonce。 */
         std::array<std::uint8_t, 12> LegacyNonce_;
-        Prism::Crypto::AeadContext Aead_;
+        /** @brief 执行分块加密或解密的 AEAD 上下文。 */
+        Prism::Crypto::AeadCtx Aead_;
+        /** @brief 控制长度认证和掩码的协议选项位。 */
         std::uint8_t Options_{static_cast<std::uint8_t>(Option::AuthenticatedLength)};
+        /** @brief 非认证长度模式下的数据块 nonce 计数。 */
         std::uint16_t NonceCount_{0};
-        std::optional<ShakeStream> MaskStream_;
+        /** @brief 启用分块掩码时使用的 SHAKE 输出流。 */
+        std::optional<ShakeXof> MaskStream_;
+        /** @brief 是否已写出或读到流结束标记。 */
         bool Finished_{false};
     };
 
     /**
      * @brief VMess 分块解密器（状态机，支持增量两步解析）
-     * @details 识别结束 marker 后进入终态；后续 OpenLen、OpenPayload 和 Open 均返回 ProtocolError。
+     * @details 识别结束标记后进入终态。
      */
     class ChunkDecryptor
     {
     public:
-        /**
-         * @brief 构造
-         * @param Key 16 字节分块密钥
-         * @param Nonce 12 字节起始 Nonce
-         */
-        explicit ChunkDecryptor(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 12> Nonce);
-
         /**
          * @brief 构造标准 VMess 数据块解码器
          * @param Key 16 字节数据层密钥
@@ -112,98 +118,79 @@ namespace Prism::Vmess
          * @param OptionsValue 请求头 option 位
          */
         explicit ChunkDecryptor(std::span<const std::uint8_t, 16> Key,
-            std::span<const std::uint8_t, 16> Nonce, std::uint8_t OptionsValue);
+                                std::span<const std::uint8_t, 16> Nonce, std::uint8_t OptionsValue);
 
         /**
-         * @brief 解密长度字段（2 字节密文 + 16 tag）
-         * @param Head 18 字节块头
-         * @return 载荷长度、AuthenticatedLength EOF marker 或错误码；legacy 零长度也结束流。
-         * @note 识别任一结束 marker 后进入终态，后续解析返回 ProtocolError。
+         * @brief 解码长度字段。
+         * @param Head 认证长度模式至少 18 字节，否则至少 2 字节。
+         * @return 认证长度模式返回明文长度或结束标记；其他模式返回密文长度或零长度结束标记；失败返回错误。
          */
-        auto OpenLen(std::span<const std::uint8_t> Head) -> std::expected<std::size_t, Error>;
+        auto OpenLen(std::span<const std::uint8_t> Head)
+            -> std::expected<std::size_t, Error>;
 
         /**
          * @brief 解密载荷字段
          * @param Data 载荷密文块（长度 + 16）
-         * @param Out 输出明文
-         * @return 错误码；识别结束 marker 后调用返回 ProtocolError。
+         * @param[out] Out 输出明文，容量至少为密文长度减去 16 字节标签。
+         * @return 成功返回 None；数据不足、认证失败或已结束时返回对应错误。
+         * @details 认证成功推进本模式所需 nonce，失败不推进。
          */
-        auto OpenPayload(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out) -> Error;
+        auto OpenPayload(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out)
+            -> Error;
 
         /**
          * @brief 解密一块完整数据
          * @param Data 完整密文块
-         * @param Out 输出明文
-         * @param Consumed 输出消耗字节数；错误时为 0，成功 marker 时为头部长度。
-         * @return 错误码；NeedMore 表示数据不足
+         * @param[out] Out 输出明文；容量须至少覆盖解密后载荷。
+         * @param[out] Consumed 输出消耗字节数；错误时为 0，成功结束标记时为头部长度。
+         * @return 成功返回 None；数据不足、认证失败或已结束时返回对应错误。
+         * @details 失败时恢复长度和载荷状态。
          */
         auto Open(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out, std::size_t& Consumed)
             -> Error;
 
     private:
+        /**
+         * @brief 用指定 nonce 验证并解密一段密文。
+         * @param Nonce 本次 AEAD 操作使用的 nonce。
+         * @param Cipher 调用期间借用的密文及认证标签。
+         * @param[out] Out 接收明文的缓冲；长度须匹配密文载荷。
+         * @return 验证和解密成功返回 true，否则返回 false。
+         */
         [[nodiscard]] auto OpenChunk(std::span<const std::uint8_t> Nonce,
-            std::span<const std::uint8_t> Cipher, std::span<std::uint8_t> Out) -> bool;
+                                     std::span<const std::uint8_t> Cipher, std::span<std::uint8_t> Out)
+            -> bool;
 
-        [[nodiscard]] auto UseAuthenticatedLength() const noexcept -> bool;
+        /**
+         * @brief 检查是否启用认证长度模式。
+         * @return 选项包含 AuthenticatedLength 时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto UseAuthenticatedLength() const noexcept
+            -> bool;
 
-        [[nodiscard]] auto NextMask() -> std::uint16_t;
+        /**
+         * @brief 取得并推进下一段长度掩码。
+         * @return 启用掩码时返回两字节掩码；未启用时返回零。
+         */
+        [[nodiscard]] auto NextMask()
+            -> std::uint16_t;
 
+        /** @brief 保存的数据层 AEAD 密钥。 */
         std::array<std::uint8_t, 16> Key_;
+        /** @brief 用于构造分块 nonce 和长度掩码的种子。 */
         std::array<std::uint8_t, 16> NonceSeed_;
+        /** @brief 认证长度模式下递增使用的 nonce。 */
         std::array<std::uint8_t, 12> LegacyNonce_;
-        Prism::Crypto::AeadContext Aead_;
+        /** @brief 执行分块加密或解密的 AEAD 上下文。 */
+        Prism::Crypto::AeadCtx Aead_;
+        /** @brief 控制长度认证和掩码的协议选项位。 */
         std::uint8_t Options_{static_cast<std::uint8_t>(Option::AuthenticatedLength)};
+        /** @brief 非认证长度模式下的数据块 nonce 计数。 */
         std::uint16_t NonceCount_{0};
-        std::optional<ShakeStream> MaskStream_;
+        /** @brief 启用分块掩码时使用的 SHAKE 输出流。 */
+        std::optional<ShakeXof> MaskStream_;
+        /** @brief 是否已写出或读到流结束标记。 */
         bool Finished_{false};
-    };
-
-    /**
-     * @brief VMess 会话级分块流（Beast 风格封装）
-     * @details 加密和解密方向各自维护独立 Nonce 状态。
-     */
-    class ChunkStream
-    {
-    public:
-        /**
-         * @brief 解密结果
-         */
-        struct Result
-        {
-            /// 错误码（Error::None 成功）
-            std::error_code Ec;
-            /// 已消耗 wire 字节数
-            std::size_t Consumed{0};
-        };
-
-        /**
-         * @brief 初始化
-         * @param Key 16 字节分块密钥
-         * @param Iv 16 字节分块 IV（Nonce 取前 12 字节）
-         */
-        auto Init(std::span<const std::uint8_t, 16> Key, std::span<const std::uint8_t, 16> Iv) -> void;
-
-        /**
-         * @brief 加密一块载荷；空输入写入 VMess 结束 marker。
-         * @details marker 成功写出后流进入终态，后续 Encrypt 返回失败。
-         * @param Payload 明文
-         * @param Wire 输出密文
-         * @return false 表示成功，true 表示加密失败
-         */
-        auto Encrypt(std::span<const std::uint8_t> Payload, std::string& Wire) -> bool;
-
-        /**
-         * @brief 解密一块密文
-         * @details 解码结束 marker 后流进入终态，后续 Decrypt 返回 ProtocolError。
-         * @param Wire 密文（完整块）
-         * @param Plain 输出明文
-         * @return 解密结果
-         */
-        auto Decrypt(std::span<const std::uint8_t> Wire, std::string& Plain) -> Result;
-
-    private:
-        ChunkEncryptor Enc_{std::array<std::uint8_t, 16>{}, std::array<std::uint8_t, 12>{}};
-        ChunkDecryptor Dec_{std::array<std::uint8_t, 16>{}, std::array<std::uint8_t, 12>{}};
     };
 
 } // namespace Prism::Vmess

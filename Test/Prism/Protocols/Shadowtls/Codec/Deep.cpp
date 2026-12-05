@@ -1,8 +1,6 @@
 /**
  * @file Deep.cpp
- * @brief shadowtls Codec 字节级深测（纯函数）
- * @details 覆盖：SessionId 派生、ClientHello 验证、帧 HMAC、
- *          KDF 派生的确定性/差异性与错误路径。
+ * @brief ShadowTLS 编解码、认证标记及密钥派生测试。
  */
 
 #include <algorithm>
@@ -13,15 +11,16 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <Prism/Protocols/Shadowtls/Detail/ClientHello.hpp>
-#include <Prism/Protocols/Shadowtls/Detail/RecordProtector.hpp>
+#include <Prism/Protocols/Shadowtls/Detail/Hello.hpp>
+#include <Prism/Protocols/Shadowtls/Detail/RecProtect.hpp>
 
 namespace
 {
     namespace Shadowtls = Prism::Shadowtls;
     using Prism::Error;
 
-    auto MakeStandardClientHello() -> std::vector<std::uint8_t>
+    auto MakeStandardClientHello()
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Hello(75, 0);
         Hello[0] = 0x03;
@@ -67,7 +66,8 @@ namespace
         return Record;
     }
 
-    auto MakeStandardServerHello() -> std::vector<std::uint8_t>
+    auto MakeStandardServerHello()
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Hello(78, 0);
         Hello[0] = 0x03;
@@ -107,7 +107,7 @@ namespace
 
     TEST(ShadowtlsCodecDeep, SessionIdDerivation)
     {
-        // 构造最小合法 ClientHello（SessionId 占位 32 字节，偏移 39）
+        // 构造足够长的输入以覆盖 SessionId 区域
         std::array<std::uint8_t, 96> ClientHello{};
         ClientHello[0] = 0x03;
         ClientHello[1] = 0x03; // TLS 1.2 版本
@@ -118,7 +118,7 @@ namespace
         EXPECT_EQ(Shadowtls::Detail::GenerateSessionId(Input), Error::None);
         EXPECT_NE(SessionId.back(), 0u); // 后 4 字节 HMAC 已写入
 
-        // 同输入确定性（SessionId 前 28 随机 → 仅后 4 字节 HMAC 稳定）
+        // 相同输入和初始 SessionId 的标记末字节一致
         const Shadowtls::Detail::SessionIdInput SecondInput{"pw", ClientHello, SecondSessionId};
         EXPECT_EQ(Shadowtls::Detail::GenerateSessionId(SecondInput), Error::None);
         EXPECT_EQ(SessionId.back(), SecondSessionId.back());
@@ -174,10 +174,10 @@ namespace
             Value.fill(0x41);
             return Value;
         }();
-        Shadowtls::Detail::RecordProtector Encoder{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, Shadowtls::TagClient}};
-        Shadowtls::Detail::RecordProtector Decoder{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, Shadowtls::TagClient}};
+        Shadowtls::Detail::RecProtect Encoder{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
+        Shadowtls::Detail::RecProtect Decoder{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
         const std::array<std::uint8_t, 7> First{1, 2, 3, 4, 5, 6, 7};
         const std::array<std::uint8_t, 3> Second{8, 9, 10};
         const std::vector<std::uint8_t> ExpectedFirstPayload(First.begin(), First.end());
@@ -206,10 +206,10 @@ namespace
     TEST(ShadowtlsCodecDeep, ApplicationRecordRejectsWrongDirectionAndTampering)
     {
         const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x52};
-        Shadowtls::Detail::RecordProtector Encoder{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, Shadowtls::TagServer}};
-        Shadowtls::Detail::RecordProtector WrongDirection{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, Shadowtls::TagClient}};
+        Shadowtls::Detail::RecProtect Encoder{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagServer}};
+        Shadowtls::Detail::RecProtect WrongDirection{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
         const std::array<std::uint8_t, 4> Payload{0xA0, 0xA1, 0xA2, 0xA3};
         std::vector<std::uint8_t> Wire;
         std::vector<std::uint8_t> Decoded;
@@ -223,12 +223,12 @@ namespace
     TEST(ShadowtlsCodecDeep, ApplicationRecordBoundsAndDirection)
     {
         const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x63};
-        Shadowtls::Detail::RecordProtector InvalidDirection{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, 'X'}};
+        Shadowtls::Detail::RecProtect InvalidDirection{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, 'X'}};
         EXPECT_FALSE(InvalidDirection.IsValid());
 
-        Shadowtls::Detail::RecordProtector Protector{Shadowtls::Detail::RecordProtectionOptions{
-            "pw", ServerRandom, Shadowtls::TagClient}};
+        Shadowtls::Detail::RecProtect Protector{
+            Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
         std::vector<std::uint8_t> Wire;
         std::vector<std::uint8_t> Payload;
         const std::span<const std::uint8_t> EmptyRecord;
@@ -247,7 +247,7 @@ namespace
     TEST(ShadowtlsCodecDeep, EncodePreservesInputAndReusesRecordStorage)
     {
         const std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom{0x6A};
-        Shadowtls::Detail::RecordProtector Encoder{
+        Shadowtls::Detail::RecProtect Encoder{
             Shadowtls::Detail::RecordProtectionOptions{"pw", ServerRandom, Shadowtls::TagClient}};
         std::array<std::uint8_t, Shadowtls::MaxTlsPlaintext> First{};
         for (std::size_t Index = 0; Index < First.size(); ++Index)
@@ -264,14 +264,14 @@ namespace
         const auto CapAfterFirst = Wire.capacity();
         EXPECT_TRUE(std::equal(First.begin(), First.end(), FirstCopy.begin()));
         EXPECT_TRUE(std::equal(Wire.begin() + Shadowtls::TlsHdrsize + Shadowtls::HmacSize, Wire.end(),
-            First.begin()));
+                               First.begin()));
 
         ASSERT_EQ(Encoder.Encode(Second, Wire), Error::None);
         ASSERT_EQ(Wire.size(), Shadowtls::TlsHdrsize + Shadowtls::HmacSize + Second.size());
         EXPECT_GE(Wire.capacity(), CapAfterFirst);
         EXPECT_TRUE(std::equal(Second.begin(), Second.end(), SecondCopy.begin()));
         EXPECT_TRUE(std::equal(Wire.begin() + Shadowtls::TlsHdrsize + Shadowtls::HmacSize, Wire.end(),
-            Second.begin()));
+                               Second.begin()));
     }
 
     TEST(ShadowtlsCodecDeep, ServerFlightUsesUnchainedHmacAndXor)
@@ -281,17 +281,11 @@ namespace
         {
             ServerRandom[I] = static_cast<std::uint8_t>(0x80 + I);
         }
-        Shadowtls::Detail::RecordProtector Encoder{Shadowtls::Detail::RecordProtectionOptions{
-            "relay-password",
-            ServerRandom,
-            Shadowtls::TagServer,
-            Shadowtls::RecordSeed::ServerRandomOnly,
+        Shadowtls::Detail::RecProtect Encoder{Shadowtls::Detail::RecordProtectionOptions{
+            "relay-password", ServerRandom, Shadowtls::TagServer, Shadowtls::RecordSeed::ServerRandomOnly,
             Shadowtls::Detail::ProtectionMode::ServerFlight}};
-        Shadowtls::Detail::RecordProtector Decoder{Shadowtls::Detail::RecordProtectionOptions{
-            "relay-password",
-            ServerRandom,
-            Shadowtls::TagServer,
-            Shadowtls::RecordSeed::ServerRandomOnly,
+        Shadowtls::Detail::RecProtect Decoder{Shadowtls::Detail::RecordProtectionOptions{
+            "relay-password", ServerRandom, Shadowtls::TagServer, Shadowtls::RecordSeed::ServerRandomOnly,
             Shadowtls::Detail::ProtectionMode::ServerFlight}};
         const std::array<std::uint8_t, 3> First{0xD1, 0xD2, 0xD3};
         const std::array<std::uint8_t, 2> Second{0xE1, 0xE2};

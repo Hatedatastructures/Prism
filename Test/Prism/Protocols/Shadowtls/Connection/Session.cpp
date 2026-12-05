@@ -1,10 +1,7 @@
 /**
  * @file Session.cpp
  * @brief ShadowTLS v3 Conn 会话层双向测试（Client + Server 视角）
- * @details 覆盖：
- * 1. 客户端 Connect / 服务端 Accept 握手（ClientHello SessionId HMAC）→ 双向回显
- * 2. 错误分支：bad_auth（密码不匹配）/ not_open（未握手读写）
- * 3. 装饰器链方法：Executor / Close / Cancel / NextLayer / Release
+ * @details 覆盖握手、双向回显和错误路径。
  * @note 使用 MakeMemoryPair 建立内存传输对，同一进程内双向互操作。
  */
 
@@ -26,9 +23,9 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Transport/MemoryStream.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Protocols/Shadowtls/Detail/ClientHello.hpp>
+#include <Prism/Protocols/Shadowtls/Detail/Hello.hpp>
 #include <Prism/Protocols/Shadowtls/Detail/Conn.hpp>
 #include <Prism/Protocols/Shadowtls/Detail/Retirement.hpp>
 #include <Prism/Protocols/Shadowtls/Shadowtls.hpp>
@@ -40,10 +37,11 @@ namespace
     namespace Shadowtls = Prism::Shadowtls;
     using Prism::Error;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::SharedTransmission;
+    using Prism::MemStream;
+    using Prism::SharedIoCarrier;
 
-    auto ErrorOf(const Shadowtls::Failure &Failure) -> Error
+    auto ErrorOf(const Shadowtls::Failure& Failure)
+        -> Error
     {
         const auto Native = boost::system::error_code(Failure.Native);
         if (&Native.category() == &Prism::ErrorCategory())
@@ -51,7 +49,8 @@ namespace
         return Shadowtls::ToProtocolError(Failure.Code);
     }
 
-    auto ErrorOf(const Prism::Fault::Failure &Failure) -> Error
+    auto ErrorOf(const Prism::Fault::Failure& Failure)
+        -> Error
     {
         const auto Native = boost::system::error_code(Failure.Native);
         if (Native && &Native.category() == &Prism::ErrorCategory())
@@ -59,13 +58,8 @@ namespace
         return Shadowtls::ToProtocolError(Failure.Code);
     }
 
-    auto ErrorOf(const Prism::Transmission::ControlResult &Outcome) -> Error
-    {
-        return Outcome ? Error::None : ErrorOf(Outcome.error());
-    }
-
-    template <class Value>
-    auto ErrorOf(const Shadowtls::Result<Value> &Outcome) -> Error
+    auto ErrorOf(const Prism::IoCarrier::ControlResult& Outcome)
+        -> Error
     {
         if (Outcome)
         {
@@ -75,22 +69,41 @@ namespace
     }
 
     template <class Value>
-    auto TakeValue(Shadowtls::Result<Value> &Outcome) -> Value
+    auto ErrorOf(const Shadowtls::Result<Value>& Outcome)
+        -> Error
     {
-        if (!Outcome) return {};
+        if (Outcome)
+        {
+            return Error::None;
+        }
+        return ErrorOf(Outcome.error());
+    }
+
+    template <class Value>
+    auto TakeValue(Shadowtls::Result<Value>& Outcome)
+        -> Value
+    {
+        if (!Outcome)
+            return {};
         return std::move(*Outcome);
     }
 
-    auto RetireTransport(SharedTransmission Transport) -> Net::awaitable<void>
+    auto RetireTransport(SharedIoCarrier Transport)
+        -> Net::awaitable<void>
     {
-        auto Retired = co_await Shadowtls::Detail::TransportRetirement::RetireAndDrain(
-            std::move(Transport));
+        auto Retired = co_await Shadowtls::Detail::Retirement::RetireAndDrain(std::move(Transport));
         EXPECT_EQ(ErrorOf(Retired), Error::None);
     }
 
-    /// 运行协程直至完成（异常重抛）
-    template <typename A>
-    auto RunCoroutine(Net::io_context &IoContext, A Coroutine) -> void
+    /**
+     * @brief 驱动测试协程，并重新抛出完成回调中的异常。
+     * @tparam Awaitable 测试协程的 awaitable 类型。
+     * @param[in,out] IoContext 驱动协程的事件循环，完成回调会停止它。
+     * @param Coroutine 待运行的测试协程。
+     */
+    template <typename Awaitable>
+    auto RunCoroutine(Net::io_context& IoContext, Awaitable Coroutine)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Coroutine),
@@ -106,35 +119,39 @@ namespace
         }
     }
 
-    /// 构造 32 字节随机数（固定模式）
-    auto make_random(std::uint8_t seed) -> std::array<std::uint8_t, 32>
+    /**
+     * @brief 生成固定模式的测试随机数字节。
+     * @param Seed 固定模式的初始值。
+     * @return 32 字节的测试数据。
+     */
+    auto MakeRandom(std::uint8_t Seed)
+        -> std::array<std::uint8_t, 32>
     {
-        std::array<std::uint8_t, 32> rnd{};
-        for (std::size_t i = 0; i < rnd.size(); ++i)
+        std::array<std::uint8_t, 32> Random{};
+        for (std::size_t Index = 0; Index < Random.size(); ++Index)
         {
-            rnd[i] = static_cast<std::uint8_t>(i * 3 + seed);
+            Random[Index] = static_cast<std::uint8_t>(Index * 3 + Seed);
         }
-        return rnd;
+        return Random;
     }
 
-    using CompletionChannel =
-        Net::experimental::channel<void(boost::system::error_code, bool)>;
-
+    using CompletionChannel = Net::experimental::channel<void(boost::system::error_code, bool)>;
+    /** @brief 提供服务端回显协程的载体、负载和完成通知。 */
     struct ShadowEchoServerRequest final
     {
-        SharedTransmission Server;
+        SharedIoCarrier Server;
         std::string Payload;
         std::shared_ptr<CompletionChannel> Done;
     };
 
     /** @brief 服务端完成 ShadowTLS HMAC 握手并回显 inner payload。 */
-    auto RunShadowEchoServer(ShadowEchoServerRequest Request) -> Net::awaitable<void>
+    auto RunShadowEchoServer(ShadowEchoServerRequest Request)
+        -> Net::awaitable<void>
     {
         bool Succeeded = false;
         try
         {
-            auto Accepted = co_await Shadowtls::Accept(
-                Request.Server, Shadowtls::ServerConfig{"pw123456"});
+            auto Accepted = co_await Shadowtls::Accept(Request.Server, Shadowtls::ServerConfig{"pw123456"});
             const auto ErrorValue = ErrorOf(Accepted);
             auto Connection = TakeValue(Accepted);
             if (ErrorValue != Error::None || !Connection)
@@ -146,9 +163,10 @@ namespace
                 std::array<std::byte, 1024> Buffer{};
                 const auto Read = co_await Connection->ReadSome(Buffer);
                 EXPECT_FALSE(Read.Failure.Failed());
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Request.Payload);
-                const auto Written = co_await Connection->WriteSome(
-                    std::span<const std::byte>(Buffer.data(), Read.Bytes));
+                EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes),
+                          Request.Payload);
+                const auto Written =
+                    co_await Connection->WriteSome(std::span<const std::byte>(Buffer.data(), Read.Bytes));
                 EXPECT_FALSE(Written.Failure.Failed());
                 co_await RetireTransport(Connection);
                 Succeeded = true;
@@ -160,62 +178,63 @@ namespace
         }
         (void)Request.Done->try_send(boost::system::error_code{}, Succeeded);
     }
-
+    /** @brief 提供客户端与服务端回显场景的载体、随机数和负载。 */
     struct ShadowEchoRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ClientRandom;
         std::string Payload;
     };
 
     /** @brief 驱动 ShadowTLS client/server echo 并等待服务端实际退出。 */
-    auto RunShadowEcho(ShadowEchoRequest Request) -> Net::awaitable<void>
+    auto RunShadowEcho(ShadowEchoRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<CompletionChannel>(Request.Server->Executor(), 1);
-        Net::co_spawn(Request.Server->Executor(), RunShadowEchoServer(
-            ShadowEchoServerRequest{Request.Server, Request.Payload, Done}),
-            [Done](std::exception_ptr Failure)
-            { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
-        auto Connected = co_await Shadowtls::Connect({
-            Request.Client, Shadowtls::ClientConfig{"pw123456"}, Request.ServerRandom, Request.ClientRandom});
+        Net::co_spawn(Request.Server->Executor(),
+                      RunShadowEchoServer(ShadowEchoServerRequest{Request.Server, Request.Payload, Done}),
+                      [Done](std::exception_ptr Failure)
+                      { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
+        auto Connected = co_await Shadowtls::Connect({Request.Client, Shadowtls::ClientConfig{"pw123456"},
+                                                      Request.ServerRandom, Request.ClientRandom});
         const auto ErrorValue = ErrorOf(Connected);
         auto Connection = TakeValue(Connected);
         EXPECT_EQ(ErrorValue, Error::None);
         if (Connection)
         {
-            const auto Written = co_await Connection->WriteSome(
-                std::span<const std::byte>(reinterpret_cast<const std::byte *>(Request.Payload.data()),
-                                           Request.Payload.size()));
+            const auto Written = co_await Connection->WriteSome(std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size()));
             EXPECT_FALSE(Written.Failure.Failed());
             EXPECT_EQ(Written.Bytes, Request.Payload.size());
             std::array<std::byte, 1024> Buffer{};
             const auto Read = co_await Connection->ReadSome(Buffer);
             EXPECT_FALSE(Read.Failure.Failed());
-            EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Request.Payload);
+            EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes), Request.Payload);
             co_await RetireTransport(Connection);
         }
         const auto ServerCompleted = co_await Done->async_receive(Net::use_awaitable);
         EXPECT_TRUE(ServerCompleted);
     }
-
+    /** @brief 提供受保护记录回显服务端的载体、随机数和完成通知。 */
     struct ProtectedServerRequest final
     {
-        SharedTransmission Server;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::string Payload;
         std::shared_ptr<CompletionChannel> Done;
     };
 
     /** @brief 服务端开启显式 record protection、回显并确认 peer EOF。 */
-    auto RunProtectedServer(ProtectedServerRequest Request) -> Net::awaitable<void>
+    auto RunProtectedServer(ProtectedServerRequest Request)
+        -> Net::awaitable<void>
     {
         bool Succeeded = false;
         try
         {
-            auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(
-                std::move(Request.Server), "record-pw");
+            auto Connection =
+                std::make_shared<Shadowtls::Detail::Conn<>>(std::move(Request.Server), "record-pw");
             auto Handshake = co_await Connection->ReadHandshake();
             const auto ErrorValue = ErrorOf(Handshake);
             EXPECT_EQ(ErrorValue, Error::None);
@@ -223,16 +242,17 @@ namespace
             if (Handshake)
             {
                 EXPECT_EQ(ErrorOf(Connection->EnableRecordProtection(
-                    Request.ServerRandom,
-                    Shadowtls::RecordDirections{
-                        .Write = Shadowtls::TagServer,
-                        .Read = Shadowtls::TagClient})), Error::None);
+                              Request.ServerRandom,
+                              Shadowtls::RecordDirections{.Write = Shadowtls::TagServer,
+                                                          .Read = Shadowtls::TagClient})),
+                          Error::None);
                 std::array<std::byte, 128> Buffer{};
                 const auto Read = co_await Connection->ReadSome(Buffer);
                 EXPECT_FALSE(Read.Failure.Failed());
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Request.Payload);
-                const auto Written = co_await Connection->WriteSome(
-                    std::span<const std::byte>(Buffer.data(), Read.Bytes));
+                EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes),
+                          Request.Payload);
+                const auto Written =
+                    co_await Connection->WriteSome(std::span<const std::byte>(Buffer.data(), Read.Bytes));
                 EXPECT_FALSE(Written.Failure.Failed());
                 EXPECT_EQ(Written.Bytes, Read.Bytes);
                 std::array<std::byte, 1> CloseBuffer{};
@@ -253,48 +273,48 @@ namespace
         }
         (void)Request.Done->try_send(boost::system::error_code{}, Succeeded);
     }
-
+    /** @brief 提供记录保护场景的两端载体、随机数和负载。 */
     struct ProtectedRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ClientRandom;
         std::string Payload;
     };
 
     /** @brief 驱动显式 record protection、partial read/write 和 close notify。 */
-    auto RunProtectedRecords(ProtectedRequest Request) -> Net::awaitable<void>
+    auto RunProtectedRecords(ProtectedRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<CompletionChannel>(Request.Server->Executor(), 1);
-        Net::co_spawn(Request.Server->Executor(), RunProtectedServer(
-            ProtectedServerRequest{Request.Server, Request.ServerRandom, Request.Payload, Done}),
-            [Done](std::exception_ptr Failure)
-            { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
-        auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(
-            std::move(Request.Client), "record-pw");
+        Net::co_spawn(Request.Server->Executor(),
+                      RunProtectedServer(ProtectedServerRequest{Request.Server, Request.ServerRandom,
+                                                                Request.Payload, Done}),
+                      [Done](std::exception_ptr Failure)
+                      { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
+        auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(std::move(Request.Client), "record-pw");
         auto Handshake = co_await Connection->WriteHandshake(Request.ServerRandom, Request.ClientRandom);
         const auto ErrorValue = ErrorOf(Handshake);
         EXPECT_EQ(ErrorValue, Error::None);
         if (Handshake)
         {
             EXPECT_EQ(ErrorOf(Connection->EnableRecordProtection(Request.ServerRandom)), Error::None);
-            const auto Written = co_await Connection->WriteSome(
-                std::span<const std::byte>(reinterpret_cast<const std::byte *>(Request.Payload.data()),
-                                           Request.Payload.size()));
+            const auto Written = co_await Connection->WriteSome(std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size()));
             EXPECT_FALSE(Written.Failure.Failed());
             EXPECT_EQ(Written.Bytes, Request.Payload.size());
             std::array<std::byte, 128> Buffer{};
             const auto Read = co_await Connection->ReadSome(Buffer);
             EXPECT_FALSE(Read.Failure.Failed());
-            EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Request.Payload);
+            EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes), Request.Payload);
             const std::array<std::uint8_t, 7> CloseNotify{0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00};
-            auto *RawClient = Connection->NextLayer();
+            auto* RawClient = Connection->NextLayer();
             EXPECT_NE(RawClient, nullptr);
             if (RawClient)
             {
-                const auto CloseWritten = co_await RawClient->WriteSome(
-                    std::as_bytes(std::span<const std::uint8_t>(CloseNotify)));
+                const auto CloseWritten =
+                    co_await RawClient->WriteSome(std::as_bytes(std::span<const std::uint8_t>(CloseNotify)));
                 EXPECT_FALSE(CloseWritten.Failure.Failed());
             }
         }
@@ -302,23 +322,24 @@ namespace
         const auto ServerCompleted = co_await Done->async_receive(Net::use_awaitable);
         EXPECT_TRUE(ServerCompleted);
     }
-
+    /** @brief 提供对端自然关闭场景的服务端载体与观察所需数据。 */
     struct RawPeerCloseServerRequest final
     {
-        SharedTransmission Server;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::string Payload;
         std::shared_ptr<CompletionChannel> Done;
     };
 
     /** @brief 服务端完成 record boundary 回显并等待对端自然 EOF。 */
-    auto RunRawPeerCloseServer(RawPeerCloseServerRequest Request) -> Net::awaitable<void>
+    auto RunRawPeerCloseServer(RawPeerCloseServerRequest Request)
+        -> Net::awaitable<void>
     {
         bool Succeeded = false;
         try
         {
-            auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(
-                std::move(Request.Server), "close-pw");
+            auto Connection =
+                std::make_shared<Shadowtls::Detail::Conn<>>(std::move(Request.Server), "close-pw");
             auto Handshake = co_await Connection->ReadHandshake();
             const auto ErrorValue = ErrorOf(Handshake);
             EXPECT_EQ(ErrorValue, Error::None);
@@ -326,16 +347,17 @@ namespace
             if (Handshake)
             {
                 EXPECT_EQ(ErrorOf(Connection->EnableRecordProtection(
-                    Request.ServerRandom,
-                    Shadowtls::RecordDirections{
-                        .Write = Shadowtls::TagServer,
-                        .Read = Shadowtls::TagClient})), Error::None);
+                              Request.ServerRandom,
+                              Shadowtls::RecordDirections{.Write = Shadowtls::TagServer,
+                                                          .Read = Shadowtls::TagClient})),
+                          Error::None);
                 std::array<std::byte, 128> Buffer{};
                 const auto Read = co_await Connection->ReadSome(Buffer);
                 EXPECT_FALSE(Read.Failure.Failed());
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Request.Payload);
-                const auto Written = co_await Connection->WriteSome(
-                    std::span<const std::byte>(Buffer.data(), Read.Bytes));
+                EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes),
+                          Request.Payload);
+                const auto Written =
+                    co_await Connection->WriteSome(std::span<const std::byte>(Buffer.data(), Read.Bytes));
                 EXPECT_FALSE(Written.Failure.Failed());
                 EXPECT_EQ(Written.Bytes, Read.Bytes);
                 const auto Eof = co_await Connection->ReadSome(Buffer);
@@ -355,39 +377,38 @@ namespace
         }
         (void)Request.Done->try_send(boost::system::error_code{}, Succeeded);
     }
-
+    /** @brief 提供记录边界关闭场景的两端载体、随机数和负载。 */
     struct RawPeerCloseRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ClientRandom;
         std::string Payload;
     };
 
     /** @brief 驱动 record boundary close，并等待服务端完成 EOF 观察。 */
-    auto RunRawPeerClose(RawPeerCloseRequest Request) -> Net::awaitable<void>
+    auto RunRawPeerClose(RawPeerCloseRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<CompletionChannel>(Request.Server->Executor(), 1);
-        Net::co_spawn(Request.Server->Executor(), RunRawPeerCloseServer(
-            RawPeerCloseServerRequest{Request.Server, Request.ServerRandom, Request.Payload, Done}),
-            [Done](std::exception_ptr Failure)
-            { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
+        Net::co_spawn(Request.Server->Executor(),
+                      RunRawPeerCloseServer(RawPeerCloseServerRequest{Request.Server, Request.ServerRandom,
+                                                                      Request.Payload, Done}),
+                      [Done](std::exception_ptr Failure)
+                      { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
 
-        auto Client = std::make_shared<Shadowtls::Detail::Conn<>>(
-            std::move(Request.Client), "close-pw");
-        auto Handshake = co_await Client->WriteHandshake(
-            std::span<const std::uint8_t>(Request.ServerRandom),
-            std::span<const std::uint8_t>(Request.ClientRandom));
+        auto Client = std::make_shared<Shadowtls::Detail::Conn<>>(std::move(Request.Client), "close-pw");
+        auto Handshake = co_await Client->WriteHandshake(std::span<const std::uint8_t>(Request.ServerRandom),
+                                                         std::span<const std::uint8_t>(Request.ClientRandom));
         const auto HandshakeError = ErrorOf(Handshake);
         EXPECT_EQ(HandshakeError, Error::None);
         EXPECT_TRUE(Handshake);
         if (Handshake)
         {
             EXPECT_EQ(ErrorOf(Client->EnableRecordProtection(Request.ServerRandom)), Error::None);
-            const auto Written = co_await Client->WriteSome(
-                std::span<const std::byte>(reinterpret_cast<const std::byte *>(Request.Payload.data()),
-                                           Request.Payload.size()));
+            const auto Written = co_await Client->WriteSome(std::span<const std::byte>(
+                reinterpret_cast<const std::byte*>(Request.Payload.data()), Request.Payload.size()));
             EXPECT_FALSE(Written.Failure.Failed());
             EXPECT_EQ(Written.Bytes, Request.Payload.size());
             std::array<std::byte, 128> Buffer{};
@@ -400,8 +421,9 @@ namespace
         EXPECT_TRUE(ServerCompleted);
     }
 
-    /** @brief 构造并认证标准 TLS ClientHello wire。 */
-    auto MakeStandardClientHelloWire() -> std::vector<std::uint8_t>
+    /** @brief 构造带认证标记的标准 TLS ClientHello wire。 */
+    auto MakeStandardClientHelloWire()
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Hello(75, 0);
         Hello[0] = 0x03;
@@ -431,28 +453,26 @@ namespace
         Record[8] = static_cast<std::uint8_t>(Hello.size());
         std::copy(Hello.begin(), Hello.end(), Record.begin() + 9);
         std::span<std::uint8_t, Shadowtls::TlsSessionIdSz> SessionId(
-            Record.data() + Shadowtls::TlsHdrsize + Shadowtls::SessionIdStart,
-            Shadowtls::TlsSessionIdSz);
-        EXPECT_EQ(Shadowtls::Detail::GenerateSessionId(
-                      Shadowtls::Detail::SessionIdInput{"pw", std::span<const std::uint8_t>(Record).subspan(5),
-                                                SessionId}),
+            Record.data() + Shadowtls::TlsHdrsize + Shadowtls::SessionIdStart, Shadowtls::TlsSessionIdSz);
+        EXPECT_EQ(Shadowtls::Detail::GenerateSessionId(Shadowtls::Detail::SessionIdInput{
+                      "pw", std::span<const std::uint8_t>(Record).subspan(5), SessionId}),
                   Error::None);
         return Record;
     }
-
+    /** @brief 提供标准 ClientHello 读取场景的两端载体和输入字节。 */
     struct ReadStandardClientHelloRequest final
     {
-        SharedTransmission Source;
-        SharedTransmission Target;
+        SharedIoCarrier Source;
+        SharedIoCarrier Target;
         std::vector<std::uint8_t> Wire;
     };
 
     /** @brief 发送标准 ClientHello 并验证服务端保留完整 wire。 */
-    auto RunReadStandardClientHello(ReadStandardClientHelloRequest Request) -> Net::awaitable<void>
+    auto RunReadStandardClientHello(ReadStandardClientHelloRequest Request)
+        -> Net::awaitable<void>
     {
-        const auto Written = co_await Request.Source->WriteSome(
-            std::span<const std::byte>(reinterpret_cast<const std::byte *>(Request.Wire.data()),
-                                       Request.Wire.size()));
+        const auto Written = co_await Request.Source->WriteSome(std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(Request.Wire.data()), Request.Wire.size()));
         EXPECT_FALSE(Written.Failure.Failed());
         EXPECT_EQ(Written.Bytes, Request.Wire.size());
         auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(Request.Target, "pw");
@@ -460,10 +480,10 @@ namespace
         EXPECT_EQ(Connection->TakeClientHelloWire(), Request.Wire);
         co_await RetireTransport(Connection);
     }
-
+    /** @brief 提供标准 ClientHello 接入所需的读取载体和密码。 */
     struct AcceptStandardClientHelloRequest final
     {
-        SharedTransmission Reader;
+        SharedIoCarrier Reader;
         std::string Password;
     };
 
@@ -471,32 +491,30 @@ namespace
     auto RunAcceptStandardClientHello(AcceptStandardClientHelloRequest Request)
         -> Net::awaitable<Shadowtls::Result<Shadowtls::ServerHandover>>
     {
-        co_return co_await Shadowtls::AcceptStandard(
-            std::move(Request.Reader), Shadowtls::ServerConfig{std::move(Request.Password)});
+        co_return co_await Shadowtls::AcceptStandard(std::move(Request.Reader),
+                                                     Shadowtls::ServerConfig{std::move(Request.Password)});
     }
-
+    /** @brief 提供标准 ClientHello 写入验证的两端载体、模板和密码。 */
     struct WriteStandardClientHelloRequest final
     {
-        SharedTransmission Writer;
-        SharedTransmission Reader;
+        SharedIoCarrier Writer;
+        SharedIoCarrier Reader;
         std::vector<std::uint8_t> Template;
         std::string Password;
     };
 
     /** @brief 写入并验证标准 ClientHello 的 SessionId/HMAC 与服务端 wire。 */
-    auto RunWriteStandardClientHello(WriteStandardClientHelloRequest Request) -> Net::awaitable<void>
+    auto RunWriteStandardClientHello(WriteStandardClientHelloRequest Request)
+        -> Net::awaitable<void>
     {
         const auto ReaderExecutor = Request.Reader->Executor();
         auto ReaderTask = Net::co_spawn(
             ReaderExecutor,
-            RunAcceptStandardClientHello(
-                AcceptStandardClientHelloRequest{Request.Reader, Request.Password}),
+            RunAcceptStandardClientHello(AcceptStandardClientHelloRequest{Request.Reader, Request.Password}),
             Net::use_awaitable);
         auto WriterResult = co_await Shadowtls::ConnectStandard(
-            Shadowtls::StandardConnectParameters{
-                Request.Writer,
-                Shadowtls::ClientConfig{Request.Password},
-                std::span<const std::uint8_t>(Request.Template)});
+            Shadowtls::StandardConnectParameters{Request.Writer, Shadowtls::ClientConfig{Request.Password},
+                                                 std::span<const std::uint8_t>(Request.Template)});
         const auto WriteError = ErrorOf(WriterResult);
         auto WriterOutcome = TakeValue(WriterResult);
         auto WriterWire = std::move(WriterOutcome.ClientHelloWire);
@@ -511,7 +529,7 @@ namespace
         EXPECT_EQ(WriterWire, ReaderWire);
         EXPECT_TRUE(Shadowtls::Detail::VerifyClientHello(
             Request.Password,
-            std::span<const std::byte>(reinterpret_cast<const std::byte *>(WriterWire.data()),
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(WriterWire.data()),
                                        WriterWire.size())));
         if (Writer)
         {
@@ -522,27 +540,28 @@ namespace
             co_await RetireTransport(Reader);
         }
     }
-
+    /** @brief 提供错误密码场景的服务端载体和完成通知。 */
     struct BadAuthServerRequest final
     {
-        SharedTransmission Server;
+        SharedIoCarrier Server;
         std::shared_ptr<CompletionChannel> Done;
     };
 
     /** @brief 服务端确认错误密码只产生 BadAuth 且不交付连接。 */
-    auto RunBadAuthServer(BadAuthServerRequest Request) -> Net::awaitable<void>
+    auto RunBadAuthServer(BadAuthServerRequest Request)
+        -> Net::awaitable<void>
     {
         bool Succeeded = false;
         try
         {
-            auto Accepted = co_await Shadowtls::Accept(
-                Request.Server, Shadowtls::ServerConfig{"Expect-pw"});
+            auto Accepted = co_await Shadowtls::Accept(Request.Server, Shadowtls::ServerConfig{"Expect-pw"});
             const auto ErrorValue = ErrorOf(Accepted);
             auto Connection = TakeValue(Accepted);
             EXPECT_EQ(ErrorValue, Error::BadAuth);
             EXPECT_FALSE(Connection);
             Succeeded = ErrorValue == Error::BadAuth && !Connection;
-            if (Connection) co_await RetireTransport(Connection);
+            if (Connection)
+                co_await RetireTransport(Connection);
         }
         catch (...)
         {
@@ -550,28 +569,27 @@ namespace
         }
         (void)Request.Done->try_send(boost::system::error_code{}, Succeeded);
     }
-
+    /** @brief 提供错误密码握手场景的两端载体和随机数。 */
     struct BadAuthRequest final
     {
-        SharedTransmission Client;
-        SharedTransmission Server;
+        SharedIoCarrier Client;
+        SharedIoCarrier Server;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ServerRandom;
         std::array<std::uint8_t, Shadowtls::TlsRndSize> ClientRandom;
     };
 
     /** @brief 驱动错误密码握手并等待服务端完成认证拒绝。 */
-    auto RunBadAuth(BadAuthRequest Request) -> Net::awaitable<void>
+    auto RunBadAuth(BadAuthRequest Request)
+        -> Net::awaitable<void>
     {
         const auto Done = std::make_shared<CompletionChannel>(Request.Server->Executor(), 1);
-        Net::co_spawn(Request.Server->Executor(), RunBadAuthServer(
-            BadAuthServerRequest{Request.Server, Done}),
-            [Done](std::exception_ptr Failure)
-            { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
-        auto Connected = co_await Shadowtls::Connect({
-            Request.Client,
-            Shadowtls::ClientConfig{"wrong-pw"},
-            std::span<const std::uint8_t>(Request.ServerRandom),
-            std::span<const std::uint8_t>(Request.ClientRandom)});
+        Net::co_spawn(Request.Server->Executor(),
+                      RunBadAuthServer(BadAuthServerRequest{Request.Server, Done}),
+                      [Done](std::exception_ptr Failure)
+                      { (void)Done->try_send(boost::system::error_code{}, Failure == nullptr); });
+        auto Connected = co_await Shadowtls::Connect({Request.Client, Shadowtls::ClientConfig{"wrong-pw"},
+                                                      std::span<const std::uint8_t>(Request.ServerRandom),
+                                                      std::span<const std::uint8_t>(Request.ClientRandom)});
         const auto HandshakeError = ErrorOf(Connected);
         auto Client = TakeValue(Connected);
         EXPECT_EQ(HandshakeError, Error::None);
@@ -582,14 +600,15 @@ namespace
         const auto ServerCompleted = co_await Done->async_receive(Net::use_awaitable);
         EXPECT_TRUE(ServerCompleted);
     }
-
+    /** @brief 提供未握手连接测试使用的客户端载体。 */
     struct NotOpenRequest final
     {
-        SharedTransmission Client;
+        SharedIoCarrier Client;
     };
 
     /** @brief 验证未握手 Conn 的错误、导航、取消和底层所有权释放。 */
-    auto RunNotOpen(NotOpenRequest Request) -> Net::awaitable<void>
+    auto RunNotOpen(NotOpenRequest Request)
+        -> Net::awaitable<void>
     {
         auto Connection = std::make_shared<Shadowtls::Detail::Conn<>>(std::move(Request.Client), "pw");
         std::array<std::byte, 64> Buffer{};
@@ -604,8 +623,8 @@ namespace
         co_await RetireTransport(Connection);
         EXPECT_TRUE(Connection->Executor());
         EXPECT_NE(Connection->NextLayer(), nullptr);
-        EXPECT_NE(Connection->lowest_layer<MemoryStream>(), nullptr);
-        const auto *ConstConnection = Connection.get();
+        EXPECT_NE(Connection->lowest_layer<MemStream>(), nullptr);
+        const auto* ConstConnection = Connection.get();
         EXPECT_NE(ConstConnection->NextLayer(), nullptr);
         auto Released = Connection->Release();
         EXPECT_TRUE(Released);
@@ -616,48 +635,52 @@ namespace
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        const auto server_rnd = make_random(0x11);
-        const auto client_rnd = make_random(0x22);
+        const auto server_rnd = MakeRandom(0x11);
+        const auto client_rnd = MakeRandom(0x22);
         const std::string payload = "shadowtls echo payload";
 
-        RunCoroutine(ioc, RunShadowEcho(ShadowEchoRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), server_rnd, client_rnd, payload}));
+        RunCoroutine(ioc,
+                     RunShadowEcho(ShadowEchoRequest{std::make_shared<MemStream>(std::move(a)),
+                                                     std::make_shared<MemStream>(std::move(b)), server_rnd,
+                                                     client_rnd, payload}));
     }
 
     TEST(ShadowtlsConnSession, StandardApplicationRecordsAfterExplicitEnable)
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        const auto server_rnd = make_random(0x61);
-        const auto client_rnd = make_random(0x72);
+        const auto server_rnd = MakeRandom(0x61);
+        const auto client_rnd = MakeRandom(0x72);
         const std::string payload = "shadowtls protected payload";
 
-        RunCoroutine(ioc, RunProtectedRecords(ProtectedRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), server_rnd, client_rnd, payload}));
+        RunCoroutine(ioc,
+                     RunProtectedRecords(ProtectedRequest{std::make_shared<MemStream>(std::move(a)),
+                                                          std::make_shared<MemStream>(std::move(b)),
+                                                          server_rnd, client_rnd, payload}));
     }
 
     TEST(ShadowtlsConnSession, RawPeerCloseAtRecordBoundaryIsCleanEof)
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        const auto server_rnd = make_random(0x31);
-        const auto client_rnd = make_random(0x42);
+        const auto server_rnd = MakeRandom(0x31);
+        const auto client_rnd = MakeRandom(0x42);
         const std::string payload = "shadowtls close-boundary payload";
 
-        RunCoroutine(ioc, RunRawPeerClose(RawPeerCloseRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), server_rnd, client_rnd, payload}));
+        RunCoroutine(ioc,
+                     RunRawPeerClose(RawPeerCloseRequest{std::make_shared<MemStream>(std::move(a)),
+                                                         std::make_shared<MemStream>(std::move(b)),
+                                                         server_rnd, client_rnd, payload}));
     }
 
     TEST(ShadowtlsConnSession, ReadsAndRetainsStandardClientHelloWire)
     {
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
-        RunCoroutine(ioc, RunReadStandardClientHello(ReadStandardClientHelloRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), MakeStandardClientHelloWire()}));
+        RunCoroutine(ioc,
+                     RunReadStandardClientHello(ReadStandardClientHelloRequest{
+                         std::make_shared<MemStream>(std::move(a)),
+                         std::make_shared<MemStream>(std::move(b)), MakeStandardClientHelloWire()}));
     }
 
     TEST(ShadowtlsConnSession, WritesStandardClientHelloWithComputedSessionId)
@@ -691,9 +714,10 @@ namespace
         Template[83] = 0;
         const std::string Password = "standard-pw";
 
-        RunCoroutine(ioc, RunWriteStandardClientHello(WriteStandardClientHelloRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), std::move(Template), Password}));
+        RunCoroutine(ioc,
+                     RunWriteStandardClientHello(WriteStandardClientHelloRequest{
+                         std::make_shared<MemStream>(std::move(a)),
+                         std::make_shared<MemStream>(std::move(b)), std::move(Template), Password}));
     }
 
     TEST(ShadowtlsConnSession, StandardHandshakeRejectsNullTransport)
@@ -701,14 +725,16 @@ namespace
         EXPECT_THROW((void)std::make_shared<Shadowtls::Detail::Conn<>>(nullptr, "pw"), std::invalid_argument);
         Net::io_context ioc;
         RunCoroutine(ioc,
-                 [&]() -> Net::awaitable<void>
-                 {
-                     const Shadowtls::ServerConfig ServerConfig{"pw"};
-                     const Shadowtls::ClientConfig ClientConfig{"pw"};
-                     EXPECT_EQ(ErrorOf(co_await Shadowtls::AcceptStandard(nullptr, ServerConfig)), Error::NotOpen);
-                     EXPECT_EQ(ErrorOf(co_await Shadowtls::ConnectStandard({
-                         nullptr, ClientConfig, std::span<const std::uint8_t>{}})), Error::NotOpen);
-                 });
+                     [&]() -> Net::awaitable<void>
+                     {
+                         const Shadowtls::ServerConfig ServerConfig{"pw"};
+                         const Shadowtls::ClientConfig ClientConfig{"pw"};
+                         EXPECT_EQ(ErrorOf(co_await Shadowtls::AcceptStandard(nullptr, ServerConfig)),
+                                   Error::NotOpen);
+                         EXPECT_EQ(ErrorOf(co_await Shadowtls::ConnectStandard(
+                                       {nullptr, ClientConfig, std::span<const std::uint8_t>{}})),
+                                   Error::NotOpen);
+                     });
     }
 
     TEST(ShadowtlsConnSession, BadAuthRejected)
@@ -716,9 +742,10 @@ namespace
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
 
-        RunCoroutine(ioc, RunBadAuth(BadAuthRequest{
-            std::make_shared<MemoryStream>(std::move(a)),
-            std::make_shared<MemoryStream>(std::move(b)), make_random(0x33), make_random(0x44)}));
+        RunCoroutine(ioc,
+                     RunBadAuth(BadAuthRequest{std::make_shared<MemStream>(std::move(a)),
+                                               std::make_shared<MemStream>(std::move(b)), MakeRandom(0x33),
+                                               MakeRandom(0x44)}));
     }
 
     TEST(ShadowtlsConnSession, NotOpenRejected)
@@ -726,8 +753,7 @@ namespace
         Net::io_context ioc;
         auto [a, b] = MakeMemoryPair(ioc.get_executor());
 
-        RunCoroutine(ioc, RunNotOpen(NotOpenRequest{
-            std::make_shared<MemoryStream>(std::move(a))}));
+        RunCoroutine(ioc, RunNotOpen(NotOpenRequest{std::make_shared<MemStream>(std::move(a))}));
     }
 
 } // namespace

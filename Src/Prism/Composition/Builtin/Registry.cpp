@@ -21,8 +21,7 @@ namespace Prism::Composition::Builtin
             return std::unexpected(Prism::Foundation::Error::InvalidDescriptor);
         }
 
-        const Key KeyValue{
-            std::string(Descriptor.Kind.Value()), std::string(Descriptor.Name.Value())};
+        const Key KeyValue{std::string(Descriptor.Kind.Value()), std::string(Descriptor.Name.Value())};
         if (Keys_.contains(KeyValue))
         {
             return std::unexpected(Prism::Foundation::Error::Duplicate);
@@ -40,7 +39,7 @@ namespace Prism::Composition::Builtin
     }
 
     auto Registry::Freeze(FreezeRequest Request)
-        -> Prism::Foundation::Expected<std::shared_ptr<const BuiltinSnapshot>>
+        -> Prism::Foundation::Expected<std::shared_ptr<const BuiltSnap>>
     {
         if (Frozen_)
         {
@@ -51,8 +50,7 @@ namespace Prism::Composition::Builtin
             return std::unexpected(Prism::Foundation::Error::MissingCapability);
         }
 
-        auto ImmutableSnapshot = BuiltinSnapshot::Make(
-            Entries_, Capabilities_, std::move(Request));
+        auto ImmutableSnapshot = BuiltSnap::Make(Entries_, Capabilities_, std::move(Request));
         Snapshot_ = ImmutableSnapshot;
         Frozen_ = true;
         return ImmutableSnapshot;

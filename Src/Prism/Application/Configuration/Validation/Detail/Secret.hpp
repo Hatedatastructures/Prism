@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include <Prism/Application/Configuration/PreparedConfiguration.hpp>
+#include <Prism/Application/Configuration/PrepConfig.hpp>
 #include <Prism/Application/Configuration/Detail/Secrets.hpp>
 #include <Prism/Application/Configuration/Validation/Detail/Common.hpp>
 
@@ -15,9 +15,17 @@
 namespace Prism::Application::Configuration::Validation
 {
 
-    [[nodiscard]] inline auto ValidateSecretReference(const std::string &Reference,
-                                                      const std::string &Path,
-                                                      const ValidationOptions &Options) -> Result
+    /**
+     * @brief 校验秘密引用并按选项检查解析结果。
+     * @param Reference 同步借用的秘密引用名。
+     * @param Path 同步借用的配置路径。
+     * @param Options 同步借用的校验选项和可选解析回调。
+     * @return 引用有效且按选项完成检查时成功；缺失或无法解析时返回配置错误。
+     * @note 解析回调异常按未解析处理；临时拥有的秘密在离开作用域时擦除。
+     */
+    [[nodiscard]] inline auto ValidateSecretReference(const std::string& Reference, const std::string& Path,
+                                                      const ValidationOptions& Options)
+        -> Result
     {
         if (const auto ResultValue = RequireText(Reference, Path, "SecretRef is required"); !ResultValue)
         {
@@ -30,7 +38,7 @@ namespace Prism::Application::Configuration::Validation
 
         if (Options.SecretLookup)
         {
-            ResolvedSecrets::View Secret;
+            SecretSet::View Secret;
             try
             {
                 Secret = Options.SecretLookup(Reference);
@@ -41,8 +49,7 @@ namespace Prism::Application::Configuration::Validation
             }
             if (Secret.empty())
             {
-                return Failure(ConfigurationErrorCode::UnresolvedSecret,
-                               Path,
+                return Failure(ConfigurationErrorCode::UnresolvedSecret, Path,
                                "SecretRef cannot be resolved");
             }
             return {};
@@ -59,16 +66,12 @@ namespace Prism::Application::Configuration::Validation
         }
         if (!Secret)
         {
-            return Failure(ConfigurationErrorCode::UnresolvedSecret,
-                           Path,
-                           "SecretRef cannot be resolved");
+            return Failure(ConfigurationErrorCode::UnresolvedSecret, Path, "SecretRef cannot be resolved");
         }
         Detail::SensitiveStringWiper Wiper(*Secret);
         if (Secret->empty())
         {
-            return Failure(ConfigurationErrorCode::UnresolvedSecret,
-                           Path,
-                           "SecretRef cannot be resolved");
+            return Failure(ConfigurationErrorCode::UnresolvedSecret, Path, "SecretRef cannot be resolved");
         }
         return {};
     }

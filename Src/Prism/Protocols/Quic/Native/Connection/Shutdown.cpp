@@ -1,8 +1,9 @@
 /**
  * @file Shutdown.cpp
- * @brief 原生 QUIC 流 FIN、typed 关闭结果和首个发送错误 owner。
+ * @brief 原生 QUIC 流 FIN、关闭结果与发送错误处理。
  */
 #include <Prism/Protocols/Quic/Native/Connection/Providers.hpp>
+#include <Prism/Protocols/Quic/Native/Connection/Detail/ConnDefs.hpp>
 #include <Prism/Protocols/Quic/Native/Stream/Detail/Admission.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -26,13 +27,22 @@ namespace Prism::Quic::Detail
 {
     namespace
     {
+        /**
+         * @brief 构造立即交付关闭失败的协程。
+         * @param Failure 要交付的失败原因。
+         * @return 等待结束后返回该失败原因。
+         */
         [[nodiscard]] auto FailedShutdown(Prism::Fault::Failure Failure)
             -> Net::awaitable<StreamProvider::ShutdownResult>
         {
             co_return std::unexpected(std::move(Failure));
         }
 
-        /** @brief 本地 FIN 已确认且对端未 reset/stop时，自然 stream close 是成功半关闭。 */
+        /**
+         * @brief 判断关闭的流是否已成功确认本地 FIN。
+         * @param State 待检查的流状态。
+         * @return 流已关闭、FIN 已提交且偏移已知并获确认、无终止错误时为 true，否则为 false。
+         */
         [[nodiscard]] auto IsAcknowledgedFinClose(const StreamState& State) noexcept -> bool
         {
             return State.Closed && State.FinSubmitted && State.FinOffsetKnown && State.FinAcknowledged &&
@@ -40,23 +50,35 @@ namespace Prism::Quic::Detail
                 !State.LocalWriteFailure.Failed();
         }
 
-        /** @brief 确认未到达时，检查 stream 或连接是否已进入终态。 */
+        /**
+         * @brief 判断流或连接是否已进入终态。
+         * @param State 待检查的流状态。
+         * @param Connection 所属连接。
+         * @return 任一对象已终止时为 true，否则为 false。
+         */
         [[nodiscard]] auto IsAcknowledgementTerminal(const StreamState& State,
-            const NativeConnection& Connection) noexcept -> bool
+            const NativeConn& Connection) noexcept -> bool
         {
             return State.Closed || State.NativeTerminal.load(std::memory_order_acquire) ||
                 Connection.Health().Closed;
         }
     } // namespace
 
+    /**
+     * @brief 取得对端导致的流写入错误。
+     * @param State 待检查的流状态。
+     * @return 对端写入错误；未记录时返回连接重置错误。
+     */
     [[nodiscard]] inline auto PeerStreamFailure(const StreamState& State) -> Prism::Fault::Failure
     {
-        return Prism::Fault::FromNative(State.PeerWriteFailure
-                ? State.PeerWriteFailure
-                : std::make_error_code(std::errc::connection_reset));
+        if (State.PeerWriteFailure)
+        {
+            return Prism::Fault::FromNative(State.PeerWriteFailure);
+        }
+        return Prism::Fault::FromNative(std::make_error_code(std::errc::connection_reset));
     }
 
-    auto NativeConnection::ForwardStreamShutdown(std::shared_ptr<NativeConnection> Owner,
+    auto NativeCore::ForwardStreamShutdown(std::shared_ptr<NativeConn> Owner,
         std::shared_ptr<StreamState> State) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
@@ -86,7 +108,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::ShutdownStreamWrite(std::shared_ptr<StreamState> State)
+    auto NativeConn::ShutdownStreamWrite(std::shared_ptr<StreamState> State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Self = shared_from_this();
@@ -145,30 +167,53 @@ namespace Prism::Quic::Detail
         }
         catch (const boost::system::system_error& Error)
         {
-            State->LocalWriteFailure = SendFailure_.Failed()
-                ? SendFailure_
-                : Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
+            if (SendFailure_.Failed())
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{SendFailure_};
+            }
+            else
+            {
+                State->LocalWriteFailure =
+                    Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()));
+            }
         }
         catch (const std::system_error& Error)
         {
-            State->LocalWriteFailure =
-                SendFailure_.Failed() ? SendFailure_ : Prism::Fault::FromNative(Error.code());
+            if (SendFailure_.Failed())
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{SendFailure_};
+            }
+            else
+            {
+                State->LocalWriteFailure = Prism::Fault::FromNative(Error.code());
+            }
         }
         catch (const std::bad_alloc&)
         {
-            State->LocalWriteFailure = SendFailure_.Failed()
-                ? SendFailure_
-                : Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable};
+            if (SendFailure_.Failed())
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{SendFailure_};
+            }
+            else
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable};
+            }
         }
         catch (...)
         {
-            State->LocalWriteFailure =
-                SendFailure_.Failed() ? SendFailure_ : Prism::Fault::Failure{Prism::Fault::Code::IoError};
+            if (SendFailure_.Failed())
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{SendFailure_};
+            }
+            else
+            {
+                State->LocalWriteFailure = Prism::Fault::Failure{Prism::Fault::Code::IoError};
+            }
         }
         co_return std::unexpected(State->LocalWriteFailure);
     }
 
-    auto NativeConnection::QueueStreamFin(std::shared_ptr<StreamState> State)
+    auto NativeCore::QueueStreamFin(std::shared_ptr<StreamState> State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         using ShutdownResult = std::expected<void, Prism::Fault::Failure>;
@@ -187,9 +232,14 @@ namespace Prism::Quic::Detail
                 }
                 if (!co_await WaitForSendDrain())
                 {
-                    const auto Failure = SendFailure_.Failed()
-                        ? SendFailure_
-                        : Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe));
+                    const auto Failure = [&]() -> Prism::Fault::Failure
+                    {
+                        if (SendFailure_.Failed())
+                        {
+                            return Prism::Fault::Failure{SendFailure_};
+                        }
+                        return Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe));
+                    }();
                     co_return StoreFailure(Failure);
                 }
                 if (State->PeerStopSending)
@@ -212,9 +262,14 @@ namespace Prism::Quic::Detail
             }
             if (!co_await WaitForSendDrain())
             {
-                const auto Failure = SendFailure_.Failed()
-                    ? SendFailure_
-                    : Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe));
+                const auto Failure = [&]() -> Prism::Fault::Failure
+                {
+                    if (SendFailure_.Failed())
+                    {
+                        return Prism::Fault::Failure{SendFailure_};
+                    }
+                    return Prism::Fault::FromNative(ToStdError(Prism::Error::BrokenPipe));
+                }();
                 co_return StoreFailure(Failure);
             }
             if (State->PeerStopSending)
@@ -247,10 +302,10 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::TryQueueFinPacket(const std::shared_ptr<StreamState>& State)
+    auto NativeCore::TryQueueFinPacket(const std::shared_ptr<StreamState>& State)
         -> std::expected<FinPacketAttempt, Prism::Fault::Failure>
     {
-        OutboundReservation Reservation{*this, false};
+        OutboundReservation Reservation{Self(), false};
         auto& Packet = Reservation.Packet();
         ngtcp2_path_storage PathStorage{};
         auto Local = LocalEndpoint();
@@ -319,12 +374,18 @@ namespace Prism::Quic::Detail
         return FinPacketAttempt::Retry;
     }
 
-    auto NativeConnection::QueueFinUntilAccepted(std::shared_ptr<StreamState> State)
+    auto NativeCore::QueueFinUntilAccepted(std::shared_ptr<StreamState> State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         using ShutdownResult = std::expected<void, Prism::Fault::Failure>;
         const auto FailureFor = [this](const std::error_code Fallback) -> Prism::Fault::Failure
-        { return SendFailure_.Failed() ? SendFailure_ : Prism::Fault::FromNative(Fallback); };
+        {
+            if (SendFailure_.Failed())
+            {
+                return SendFailure_;
+            }
+            return Prism::Fault::FromNative(Fallback);
+        };
         const auto Cancellation = co_await Net::this_coro::cancellation_state;
         if (Closed_ || !Conn_ || State->Closed || State->PeerStopSending)
         {
@@ -343,8 +404,11 @@ namespace Prism::Quic::Detail
             {
                 if (State->PeerStopSending)
                     co_return std::unexpected(PeerStreamFailure(*State));
-                co_return std::unexpected(FailureFor(SpaceError ? static_cast<std::error_code>(SpaceError)
-                                                                : ToStdError(Prism::Error::BrokenPipe)));
+                if (SpaceError)
+                {
+                    co_return std::unexpected(FailureFor(static_cast<std::error_code>(SpaceError)));
+                }
+                co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
             }
             FinPacketAttempt Attempt = FinPacketAttempt::Retry;
             {
@@ -423,13 +487,17 @@ namespace Prism::Quic::Detail
         }
         if (!FinQueued)
         {
-            co_return std::unexpected(
-                FailureFor(ToStdError(Closed_ || !Conn_ ? Prism::Error::BrokenPipe : Prism::Error::IoError)));
+            const bool ConnectionUnavailable = Closed_ || !Conn_;
+            if (ConnectionUnavailable)
+            {
+                co_return std::unexpected(FailureFor(ToStdError(Prism::Error::BrokenPipe)));
+            }
+            co_return std::unexpected(FailureFor(ToStdError(Prism::Error::IoError)));
         }
         co_return ShutdownResult{};
     }
 
-    auto NativeConnection::CloseStream(const std::shared_ptr<StreamState>& State) -> void
+    auto NativeConn::CloseStream(const std::shared_ptr<StreamState>& State) -> void
     {
         if (!State || Closed_)
         {
@@ -441,7 +509,7 @@ namespace Prism::Quic::Detail
         (void)State->FinAcknowledgedNotify.try_send(boost::system::error_code{});
         (void)WakeStreamFlowWaiter(*State);
         (void)WakeFlowWaiters();
-        WakeOutboundWriter();
+        WakeOutboundWriter(true);
         if (State->FinSenderDrained && State->PeerFin)
         {
             State->StreamCloseFailure = {};
@@ -463,7 +531,7 @@ namespace Prism::Quic::Detail
         }
     }
 
-    auto NativeConnection::OnStreamDataAcknowledged(const std::int64_t StreamId, const std::uint64_t Offset,
+    auto NativeConn::OnStreamDataAcknowledged(const std::int64_t StreamId, const std::uint64_t Offset,
         const std::uint64_t DataLength) -> void
     {
         const auto It = Streams_.find(StreamId);
@@ -505,7 +573,7 @@ namespace Prism::Quic::Detail
         (void)State->FinAcknowledgedNotify.try_send(boost::system::error_code{});
     }
 
-    auto NativeConnection::OnStreamReset(const std::int64_t StreamId, const std::uint64_t FinalSize,
+    auto NativeConn::OnStreamReset(const std::int64_t StreamId, const std::uint64_t FinalSize,
         const std::uint64_t ApplicationErrorCode) -> void
     {
         const auto It = Streams_.find(StreamId);
@@ -521,7 +589,7 @@ namespace Prism::Quic::Detail
         (void)State.Notify.try_send(boost::system::error_code{});
     }
 
-    auto NativeConnection::OnPeerStopSending(const std::int64_t StreamId,
+    auto NativeConn::OnPeerStopSending(const std::int64_t StreamId,
         const std::uint64_t ApplicationErrorCode) -> void
     {
         const auto It = Streams_.find(StreamId);
@@ -539,7 +607,7 @@ namespace Prism::Quic::Detail
         (void)State.FinAcknowledgedNotify.try_send(boost::system::error_code{});
         (void)WakeStreamFlowWaiter(*It->second);
         (void)WakeFlowWaiters();
-        WakeOutboundWriter();
+        WakeOutboundWriter(true);
         if (!Conn_)
         {
             return;
@@ -550,7 +618,7 @@ namespace Prism::Quic::Detail
             if (!SendFailure_.Failed())
                 SendFailure_ = NgTcp2IoFailure(Result);
             State.LocalWriteFailure = SendFailure_;
-            BoundedFailureAtomic_.store(true, std::memory_order_release);
+            RecordBoundedFailure({Prism::Fault::Code::Blocked});
             return;
         }
         FlushPending_ = true;
@@ -577,7 +645,7 @@ namespace Prism::Quic::Detail
     }
 
     auto NativeStream::AcknowledgementOwned(std::shared_ptr<NativeStream> Owner,
-        NativeStreamActivity::Operation ProviderReservation) -> Net::awaitable<ShutdownResult>
+        StreamAct::Operation ProviderReservation) -> Net::awaitable<ShutdownResult>
     {
         (void)ProviderReservation;
         if (!Owner || !Owner->State_)
@@ -586,7 +654,7 @@ namespace Prism::Quic::Detail
         }
         const auto State = Owner->State_;
         const auto Connection = Owner->Owner_.lock();
-        std::optional<NativeConnection::OperationReservation> NativeReservation;
+        std::optional<NativeCore::OperationReservation> NativeReservation;
         if (Connection)
         {
             NativeReservation.emplace(Connection);

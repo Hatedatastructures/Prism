@@ -1,4 +1,4 @@
-// XudpProbe measures authenticated VLESS XUDP round trips to a real UDP echo target.
+// Package main 测量经 VLESS 认证的 XUDP 往返，并提供 UDP 回显端。
 package main
 
 import (
@@ -18,18 +18,29 @@ import (
 	"time"
 )
 
+// result 保存测量阶段的流量、往返延迟和计时器数据。
 type result struct {
-	Packets      int   `json:"packets"`
+	// Packets 是不含预热的测量往返次数。
+	Packets int `json:"packets"`
+	// PayloadBytes 是测量阶段收发的载荷总字节数。
 	PayloadBytes int64 `json:"payloadBytes"`
-	ElapsedNS    int64 `json:"elapsedNs"`
-	P50NS        int64 `json:"p50Ns"`
-	P95NS        int64 `json:"p95Ns"`
-	P99NS        int64 `json:"p99Ns"`
-	StartTick    int64 `json:"startTick"`
-	EndTick      int64 `json:"endTick"`
-	Frequency    int64 `json:"frequency"`
+	// ElapsedNS 是测量阶段的总耗时，单位为纳秒。
+	ElapsedNS int64 `json:"elapsedNs"`
+	// P50NS 是往返延迟的第 50 百分位，单位为纳秒。
+	P50NS int64 `json:"p50Ns"`
+	// P95NS 是往返延迟的第 95 百分位，单位为纳秒。
+	P95NS int64 `json:"p95Ns"`
+	// P99NS 是往返延迟的第 99 百分位，单位为纳秒。
+	P99NS int64 `json:"p99Ns"`
+	// StartTick 是测量开始时的计时器读数。
+	StartTick int64 `json:"startTick"`
+	// EndTick 是测量结束时的计时器读数。
+	EndTick int64 `json:"endTick"`
+	// Frequency 是计时器每秒的计数频率。
+	Frequency int64 `json:"frequency"`
 }
 
+// uuidBytes 去除连字符后解析 UUID，长度或编码错误时返回错误。
 func uuidBytes(value string) ([]byte, error) {
 	compact := strings.ReplaceAll(value, "-", "")
 	b, err := hex.DecodeString(compact)
@@ -39,6 +50,7 @@ func uuidBytes(value string) ([]byte, error) {
 	return b, nil
 }
 
+// writeAll 持续写入全部字节，并报告写入错误或无效的短写。
 func writeAll(w io.Writer, b []byte) error {
 	for len(b) > 0 {
 		n, err := w.Write(b)
@@ -53,13 +65,15 @@ func writeAll(w io.Writer, b []byte) error {
 	return nil
 }
 
+// writeRequest 写入不含目标地址的 VLESS Mux 请求头。
 func writeRequest(w io.Writer, uuid []byte) error {
 	request := make([]byte, 19)
 	copy(request[1:17], uuid)
-	request[18] = 3 // CommandMux, no destination in VLESS header.
+	request[18] = 3 // CommandMux；VLESS 头中不携带目标地址。
 	return writeAll(w, request)
 }
 
+// writePacket 写入 XUDP 数据帧；首帧携带 IPv4 目标。
 func writePacket(w io.Writer, target *net.UDPAddr, payload []byte, first bool) error {
 	ip := target.IP.To4()
 	if ip == nil || target.Port <= 0 || target.Port > 65535 || len(payload) > 65507 {
@@ -84,6 +98,7 @@ func writePacket(w io.Writer, target *net.UDPAddr, payload []byte, first bool) e
 	return writeAll(w, frame)
 }
 
+// readResponse 读取响应帧并核对可选源地址、长度与载荷。
 func readResponse(r io.Reader, target *net.UDPAddr, payload []byte) error {
 	var header [6]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -120,6 +135,8 @@ func readResponse(r io.Reader, target *net.UDPAddr, payload []byte) error {
 	return nil
 }
 
+// runClient 完成预热和测量，返回往返延迟与字节统计。
+// 若提供 barrier，会在预热结束后、开始计时前等待。
 func runClient(address string, target *net.UDPAddr, uuid []byte, warmup, count, size int, barrier func() error) (result, error) {
 	var output result
 	if count <= 0 || warmup < 0 || size < 8 || size > 65507 {
@@ -185,6 +202,7 @@ func runClient(address string, target *net.UDPAddr, uuid []byte, warmup, count, 
 	return output, nil
 }
 
+// runEcho 向每个 UDP 数据报来源原样回写载荷。
 func runEcho(address string) error {
 	socket, err := net.ListenPacket("udp4", address)
 	if err != nil {
@@ -208,6 +226,7 @@ func runEcho(address string) error {
 	}
 }
 
+// main 按模式启动 XUDP 测量客户端或 UDP 回显端。
 func main() {
 	mode := flag.String("mode", "client", "client or echo")
 	address := flag.String("address", "127.0.0.1:0", "server or echo listen address")

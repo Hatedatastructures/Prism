@@ -1,6 +1,6 @@
 /** @file Binding.cpp @brief VLESS account credential 与 provider binding 实现。 */
 #include <Prism/Protocols/Vless/Binding.hpp>
-#include <Prism/Protocols/Common/UuidCredentialSelection.hpp>
+#include <Prism/Protocols/Common/UuidPicker.hpp>
 
 #include <array>
 #include <cstddef>
@@ -18,30 +18,51 @@ namespace Prism::Vless
         int High = -1;
         for (const auto Character : Value)
         {
-            if (Character == '-') continue;
+            if (Character == '-')
+            {
+                continue;
+            }
             int Digit = -1;
-            if (Character >= '0' && Character <= '9') Digit = Character - '0';
-            if (Character >= 'a' && Character <= 'f') Digit = Character - 'a' + 10;
-            if (Character >= 'A' && Character <= 'F') Digit = Character - 'A' + 10;
-            if (Digit < 0 || Output >= Result.size()) return std::nullopt;
-            if (High < 0) High = Digit;
+            if (Character >= '0' && Character <= '9')
+            {
+                Digit = Character - '0';
+            }
+            if (Character >= 'a' && Character <= 'f')
+            {
+                Digit = Character - 'a' + 10;
+            }
+            if (Character >= 'A' && Character <= 'F')
+            {
+                Digit = Character - 'A' + 10;
+            }
+            if (Digit < 0 || Output >= Result.size())
+            {
+                return std::nullopt;
+            }
+            if (High < 0)
+            {
+                High = Digit;
+            }
             else
             {
                 Result[Output++] = static_cast<std::uint8_t>((High << 4) | Digit);
                 High = -1;
             }
         }
-        if (Output != Result.size() || High >= 0) return std::nullopt;
+        if (Output != Result.size() || High >= 0)
+        {
+            return std::nullopt;
+        }
         return Result;
     }
 
     [[nodiscard]] auto PrepareAccountCredential(std::string_view Value)
-        -> std::expected<Prism::Account::Credential, Prism::Contract::ProviderFailure>
+        -> std::expected<Prism::Account::Credential, Prism::Contract::ProvFail>
     {
         const auto Parsed = ParseAccountUuid(Value);
         if (!Parsed)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::InvalidCredential, {}, "Credential.Uuid"});
         }
         Prism::Account::UuidBytes Bytes{};
@@ -53,18 +74,24 @@ namespace Prism::Vless
     }
 
     Binding::~Binding()
-    { Close(); }
+    {
+        Close();
+    }
 
-    [[nodiscard]] auto Binding::Begin(Prism::SharedTransmission Inbound) const
+    [[nodiscard]] auto Binding::Begin(Prism::SharedIoCarrier Inbound) const
         -> std::expected<Binding::AcceptAttempt, Prism::Fault::Failure>
     {
         return Lifetime_->Begin(std::move(Inbound));
     }
 
-    auto Binding::Close() const noexcept -> void
-    { Lifetime_->Close(); }
+    auto Binding::Close() const noexcept
+        -> void
+    {
+        Lifetime_->Close();
+    }
 
-    [[nodiscard]] auto Binding::Drain() const -> boost::asio::awaitable<
+    [[nodiscard]] auto Binding::Drain() const
+        -> boost::asio::awaitable<
         std::expected<void, Prism::Fault::Failure>>
     {
         return Lifetime_->Drain();
@@ -89,17 +116,17 @@ namespace Prism::Vless
     }
 
     [[nodiscard]] auto PrepareProviderBinding(ProviderRequest Request)
-        -> std::expected<PreparedBinding, Prism::Contract::ProviderFailure>
+        -> std::expected<PreparedBinding, Prism::Contract::ProvFail>
     {
         if (!Request.Authentication.Generation || !Request.Authentication.Authenticator ||
             !Request.Authentication.Credentials)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::MissingAuthentication, {}, "Authentication"});
         }
         if (!Request.GenerationUseState || !Request.Executor)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::GenerationMismatch, Request.Instance,
                 "Generation.UseState"});
         }
@@ -107,7 +134,7 @@ namespace Prism::Vless
             Request.Authentication.Credentials);
         if (!Uuid)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
+            return std::unexpected(Prism::Contract::ProvFail{
                 Prism::Contract::ProviderError::InvalidCredential, {}, "Authentication.Uuid"});
         }
         ServerConfig Configuration;

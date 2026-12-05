@@ -1,14 +1,14 @@
 PrismAddStaticTarget(PrismResource
     SOURCES
-        ProcessResources.cpp
+        ProcRes.cpp
         Storage/Executor.cpp
-        WorkerMemory/Service.cpp
-        WorkerResources.cpp
+        WorkerMemory/WorkMem.cpp
+        WorkRes.cpp
     HEADERS
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/ProcessResources.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/ResourceMemorySnapshot.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/ProcRes.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/MemSnap.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/Storage/Executor.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/WorkerResources.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Resource/WorkRes.hpp"
     PRIVATE_HEADERS
-        WorkerMemory/Detail/Service.hpp
+        WorkerMemory/Detail/WorkMem.hpp
 )

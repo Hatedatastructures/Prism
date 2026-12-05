@@ -1,11 +1,16 @@
 @import './Palette.css';
-@import "tailwindcss";
-@import './ShadcnAdmin.css';
-@import './AccessWorkspace.css';
-@import './ConfigurationWorkspace.css';
-@import './OverviewWorkspace.css';
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
+@import 'tailwindcss';
+@import './Shadcn.css';
+@import './Access.css';
+@import './Config.css';
+@import './Overview.css';
+@import './Traffic.css';
+@import './Service.css';
+@import './Accounts.css';
+@import './Events.css';
+@import './Resources.css';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -55,8 +60,8 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
+    --radius-sm: var(--radius-small);
+    --radius-md: var(--radius-control);
     --radius-lg: var(--radius);
     --radius-xl: calc(var(--radius) * 1.4);
     --radius-2xl: calc(var(--radius) * 1.8);
@@ -65,17 +70,26 @@
 }
 
 :root {
+    --prism-topbar-height: 48px;
+    --prism-frame-inset: 0px;
+    --workspace-gap: 10px;
+    --workspace-inset: 14px;
+    --workspace-control: 30px;
+    --workspace-heading: 0.875rem;
+    --workspace-meta: 0.75rem;
+    --workspace-reading: clamp(1.25rem, 1.8vw, 1.5rem);
+    --workspace-chart-rail: minmax(12.5rem, 22%);
     --motion-quick: 140ms;
     --motion-disclosure: 180ms;
     --motion-ease: cubic-bezier(.2, .65, .3, 1);
     /* Shadcn 语义 token 只引用 Palette；所有原始色值仍由唯一色板持有。 */
-    --background: var(--canvas);
+    --background: var(--frame-surface);
     --foreground: var(--ink);
     --card: var(--surface);
     --card-foreground: var(--ink);
     --popover: var(--surface-raised);
     --popover-foreground: var(--ink);
-    --primary: var(--brand);
+    --primary: var(--accent);
     --primary-foreground: var(--on-accent);
     --secondary: var(--surface-subtle);
     --secondary-foreground: var(--ink-soft);
@@ -100,31 +114,54 @@
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+    * {
+        @apply border-border outline-ring/50;
     }
-  body {
-    @apply bg-background text-foreground;
-    margin: 0;
-    min-width: 320px;
-    font-size: 16px;
-    line-height: 1.6;
-    -webkit-font-smoothing: antialiased;
+
+    body {
+        @apply text-foreground;
+        background-color: var(--canvas);
+        margin: 0;
+        min-width: 320px;
+        font-size: 16px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
     }
-  html {
-    @apply font-sans;
-    min-width: 320px;
-    scrollbar-color: var(--line-strong) transparent;
+
+    html {
+        @apply font-sans;
+        min-width: 320px;
+        scrollbar-color: var(--line-strong) transparent;
     }
 }
 
-.table-scroll-shell { position: relative; min-width: 0; }
+.table-scroll-shell {
+    position: relative;
+    min-width: 0;
+}
 .table-scroll-shell::before,
-.table-scroll-shell::after { position: absolute; z-index: 1; top: 0; bottom: 0; width: 18px; content: ''; pointer-events: none; opacity: 0; }
-.table-scroll-shell::before { left: 0; background: linear-gradient(to right, var(--surface-subtle), transparent); }
-.table-scroll-shell::after { right: 0; background: linear-gradient(to left, var(--surface-subtle), transparent); }
+.table-scroll-shell::after {
+    position: absolute;
+    z-index: 1;
+    top: 0;
+    bottom: 0;
+    width: 18px;
+    content: '';
+    pointer-events: none;
+    opacity: 0;
+}
+.table-scroll-shell::before {
+    left: 0;
+    background: linear-gradient(to right, var(--surface-subtle), transparent);
+}
+.table-scroll-shell::after {
+    right: 0;
+    background: linear-gradient(to left, var(--surface-subtle), transparent);
+}
 .table-scroll-shell[data-can-scroll-left='true']::before,
-.table-scroll-shell[data-can-scroll-right='true']::after { opacity: 1; }
+.table-scroll-shell[data-can-scroll-right='true']::after {
+    opacity: 1;
+}
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {

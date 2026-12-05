@@ -1,6 +1,6 @@
 /** @file Trojan.cpp @brief Trojan 连接工厂握手实现。 */
 #include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
 
 #include <exception>
 #include <expected>
@@ -18,7 +18,7 @@ namespace Prism::Trojan
             co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
         }
         /** @brief 预预约进入协议工厂的 carrier 失败退休，不替代 listener 入口准入。 */
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Params.Upstream);
+        auto Prepared = co_await Prism::Contract::InboundAdm::Prepare(Params.Upstream);
         if (!Prepared)
         {
             co_return std::unexpected(Prepared.error());
@@ -32,8 +32,8 @@ namespace Prism::Trojan
         }
         catch (...)
         {
-            Construction = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(
-                std::current_exception()));
+            Construction = std::unexpected(
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         if (!Construction)
         {
@@ -52,8 +52,8 @@ namespace Prism::Trojan
         }
         catch (...)
         {
-            Handshake = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(
-                std::current_exception()));
+            Handshake = std::unexpected(
+                Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception()));
         }
         if (!Handshake)
         {
@@ -64,14 +64,12 @@ namespace Prism::Trojan
         co_return SharedConn(std::move(C));
     }
 
-    [[nodiscard]] auto ConnectPacket(
-        SharedTransmission Upstream,
-        const ClientConfig &Config,
-        const Address &Target)
+    [[nodiscard]] auto ConnectPacket(SharedIoCarrier Upstream, const ClientConfig& Config,
+                                     const Address& Target)
         -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
     {
-        auto Result = co_await Connect(
-            ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
+        auto Result =
+            co_await Connect(ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
         if (!Result)
         {
             co_return std::unexpected(Result.error());
@@ -79,21 +77,15 @@ namespace Prism::Trojan
         co_return std::make_shared<Dgram<>>(std::move(*Result));
     }
 
-    [[nodiscard]] auto Accept(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+    [[nodiscard]] auto Accept(SharedIoCarrier Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
     {
         if (!Upstream)
         {
             co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
         }
-        auto C = std::make_shared<Conn<>>(
-            std::move(Upstream),
-            Config.Password,
-            Config.AuthenticatorOwner);
-        auto Handshake = co_await C->ReadHandshake(
-            Config.EnableTcp, Config.EnableUdp, Config.EnableMux);
+        auto C = std::make_shared<Conn<>>(std::move(Upstream), Config.Password, Config.AuthenticatorOwner);
+        auto Handshake = co_await C->ReadHandshake(Config.EnableTcp, Config.EnableUdp, Config.EnableMux);
         if (!Handshake)
         {
             co_return std::unexpected(Handshake.error());
@@ -101,9 +93,7 @@ namespace Prism::Trojan
         co_return AcceptedConnection{std::move(*Handshake), SharedConn(std::move(C))};
     }
 
-    [[nodiscard]] auto AcceptPacket(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+    [[nodiscard]] auto AcceptPacket(SharedIoCarrier Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
     {
         auto Result = co_await Accept(std::move(Upstream), Config);

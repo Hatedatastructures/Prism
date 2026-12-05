@@ -1,6 +1,6 @@
 /** @file Vless.cpp @brief VLESS 连接工厂握手实现。 */
 #include <Prism/Protocols/Vless/Vless.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
 
 #include <exception>
 #include <expected>
@@ -18,7 +18,7 @@ namespace Prism::Vless
             co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen));
         }
         /** @brief 预预约进入协议工厂的 carrier 失败退休，不替代 listener 入口准入。 */
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Params.Upstream);
+        auto Prepared = co_await Prism::Contract::InboundAdm::Prepare(Params.Upstream);
         if (!Prepared)
         {
             co_return std::unexpected(Prepared.error());
@@ -32,7 +32,7 @@ namespace Prism::Vless
         }
         catch (...)
         {
-            Construction = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(
+            Construction = std::unexpected(Prism::Contract::InboundAdm::ExceptionFailure(
                 std::current_exception()));
         }
         if (!Construction)
@@ -52,7 +52,7 @@ namespace Prism::Vless
         }
         catch (...)
         {
-            Handshake = std::unexpected(Prism::Contract::InboundAdmission::ExceptionFailure(
+            Handshake = std::unexpected(Prism::Contract::InboundAdm::ExceptionFailure(
                 std::current_exception()));
         }
         if (!Handshake)
@@ -65,9 +65,10 @@ namespace Prism::Vless
     }
 
     [[nodiscard]] auto ConnectPacket(
-        SharedTransmission Upstream,
-        const ClientConfig &Config,
-        const Address &Target) -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
+        SharedIoCarrier Upstream,
+        const ClientConfig& Config,
+        const Address& Target)
+        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
     {
         auto Result = co_await Connect(
             ConnectParameters{std::move(Upstream), Config, Target, Command::Udp});
@@ -79,8 +80,8 @@ namespace Prism::Vless
     }
 
     [[nodiscard]] auto Accept(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+        SharedIoCarrier Upstream,
+        const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
     {
         if (!Upstream)
@@ -102,8 +103,8 @@ namespace Prism::Vless
     }
 
     [[nodiscard]] auto AcceptPacket(
-        SharedTransmission Upstream,
-        const ServerConfig &Config)
+        SharedIoCarrier Upstream,
+        const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedDatagram, Prism::Fault::Failure>>
     {
         auto Result = co_await Accept(std::move(Upstream), Config);

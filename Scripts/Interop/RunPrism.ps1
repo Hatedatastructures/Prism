@@ -247,7 +247,7 @@ if ($LibraryOnly) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-. (Join-Path $RepoRoot 'Scripts/Interop/InvokeInterop.ps1') -LibraryOnly
+. (Join-Path $RepoRoot 'Scripts/Interop/Interop.ps1') -LibraryOnly
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $RepoRoot 'build/prism-runner'
 }

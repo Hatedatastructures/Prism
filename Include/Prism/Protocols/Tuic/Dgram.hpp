@@ -1,12 +1,8 @@
 /**
  * @file Dgram.hpp
- * @brief Tuic UDP 包连接对象（Transmission 装饰器）
- * @details UDP 数据面连接：将底层数据报传输（Unreliable，
- * 或任意包边界的传输）包装为 Tuic packet 帧编解码层。
- * TUIC packet 携带 association、packet ID、分片信息、地址和载荷。
- * association 由调用方随每个包显式提供；packet ID 由本对象维护。
- * @note 继承 Prism::Transmission，构造函数传入底层传输（相当于
- * socket 收发的持有者），对齐 Conn 的装饰器链模式。
+ * @brief Tuic UDP 包连接对象（IoCarrier 装饰器）
+ * @details 在数据报或流载体上编解码 TUIC packet。
+ * @note 关联标识由调用方提供；本对象维护 packet ID。
  */
 
 #pragma once
@@ -38,9 +34,9 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Tuic/Datagram/Packets.hpp>
-#include <Prism/Protocols/Tuic/DgramPacketReceiver.hpp>
+#include <Prism/Protocols/Tuic/DgramRx.hpp>
 #include <Prism/Protocols/Tuic/Codec.hpp>
 #include <Prism/Protocols/Tuic/Types.hpp>
 #include <tuple>
@@ -49,42 +45,52 @@ namespace Prism::Tuic
 {
     /**
      * @class Dgram
-     * @brief Tuic UDP 包连接对象（Transmission 装饰器）
-     * @details 持有底层数据报传输的独占所有权，对外暴露包级 API
-     * （AsyncSendTo / AsyncReceiveFrom），内部完成 packet 帧
-     * 编解码（Codec.hpp 纯函数）。由工厂（ConnectPacket /
-     * AcceptPacket）创建。
+     * @brief 在底层载体上编解码 TUIC packet 帧。
+     * @tparam Memory 缓冲使用的会话内存策略。
+     * @details 与调用方共享底层载体所有权。
+     * @note QUIC 提供者可由 MakeDgram 创建包连接。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Dgram : public Prism::Transmission
+    class Dgram : public Prism::IoCarrier
     {
     public:
         /**
          * @brief 构造函数（工厂调用）
-         * @param Upstream 底层数据报或已认证 QUIC 数据流（所有权移交）
+         * @param Upstream 底层数据报或已认证 QUIC 数据流，按值接收共享所有权。
          */
-        explicit Dgram(SharedTransmission Upstream)
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
+        explicit Dgram(SharedIoCarrier Upstream)
+            : Prism::IoCarrier([&]() -> Net::any_io_executor
+              {
+                  if (Upstream)
+                  {
+                      return Upstream->Executor();
+                  }
+                  return {};
+              }()),
               NextLayer_(std::move(Upstream))
         {
         }
 
         /**
-         * @brief 获取执行器（委托底层传输）
+         * @brief 获取执行器。
+         * @return 底层执行器；没有底层传输时返回基类执行器。
          */
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             if (!NextLayer_)
             {
-                return Prism::Transmission::Executor();
+                return Prism::IoCarrier::Executor();
             }
             return NextLayer_->Executor();
         }
 
         /**
-         * @brief 传输类型（数据报）
+         * @brief 获取传输类型。
+         * @return 返回 Udp。
          */
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Udp;
         }
@@ -92,7 +98,7 @@ namespace Prism::Tuic
         /**
          * @brief 发送一个 UDP 数据报（WriteTo 语义）
          * @param Request 按值转移的 association、帧内地址和载荷。
-         * @return 正式失败值；保留底层取消与原生错误的 category/value。
+         * @return 等待发送结束；成功返回空失败值，失败保留底层取消和原生错误。
          * @note 调用方须持有本对象直到完成，并从串行 executor/strand 驱动连接状态；
          * 流载体上的完整发送须串行，重叠写入尚无仲裁。取消和最终关闭由连接 owner 负责，
          * 本操作不执行半关闭。每次调用拥有独立地址与 wire 小缓冲，并在操作完成前由协程持有。
@@ -129,7 +135,7 @@ namespace Prism::Tuic
             std::pmr::monotonic_buffer_resource WireResource(
                 WireStorage.data(), WireStorage.size(), std::pmr::new_delete_resource());
             typename Memory::template Buffer<std::uint8_t> Wire{&WireResource};
-            const bool DatagramTransport = Transport->TransportType() == Prism::Transmission::Type::Udp;
+            const bool DatagramTransport = Transport->TransportType() == Prism::IoCarrier::Type::Udp;
             const auto Plan = Detail::BuildDatagramPlan(Detail::DatagramBuildRequest{
                 Request.AssocId, PacketId_, Request.Destination, Request.Payload.size(), DatagramTransport},
                 AddressWire);
@@ -148,7 +154,14 @@ namespace Prism::Tuic
             std::size_t Offset = 0;
             for (std::size_t Index = 0; Index < Plan->FragTotal; ++Index)
             {
-                const auto Capacity = Index == 0U ? Plan->FirstPayloadSize : Plan->LaterPayloadSize;
+                const auto Capacity = [&]() -> std::size_t
+                {
+                    if (Index == 0U)
+                    {
+                        return Plan->FirstPayloadSize;
+                    }
+                    return Plan->LaterPayloadSize;
+                }();
                 const auto Count = (std::min)(Capacity, Request.Payload.size() - Offset);
                 MessageValue.FragId = static_cast<std::uint8_t>(Index);
                 MessageValue.Size = static_cast<std::uint16_t>(Count);
@@ -187,12 +200,13 @@ namespace Prism::Tuic
 
         /**
          * @brief 接收一个 UDP 数据报（ReadFrom 语义）
-         * @param Output 调用方借出至操作完成的拥有型结果；失败时不修改。
-         * @return 正式失败值；完整包先于同读终态交付，并保留原生错误身份。
+         * @param[out] Output 调用方借出至操作完成的拥有型结果；失败时不修改。
+         * @return 等待接收结束；成功返回空失败值，失败保留原生错误身份。
+         * @note 完整包先于同次读取观察到的终态交付。
          * @note 调用方须持有本对象与 Output 直到完成，并从串行 executor/strand
          * 驱动接收。取消和最终关闭由连接 owner 负责；本操作不执行半关闭。
          */
-        [[nodiscard]] auto AsyncReceiveFrom(ReceivedDatagram &Output)
+        [[nodiscard]] auto AsyncReceiveFrom(ReceivedDatagram& Output)
             -> Net::awaitable<Prism::Fault::Failure>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
@@ -210,7 +224,7 @@ namespace Prism::Tuic
             {
                 const auto Failure = *PendingReceiveTerminal_;
                 if (NextLayer_ &&
-                    NextLayer_->TransportType() == Prism::Transmission::Type::Udp)
+                    NextLayer_->TransportType() == Prism::IoCarrier::Type::Udp)
                 {
                     PendingReceiveTerminal_.reset();
                 }
@@ -226,7 +240,7 @@ namespace Prism::Tuic
             {
                 co_return Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable};
             }
-            Detail::DgramPacketReceiver Receiver(Transport, DatagramBuffer);
+            Detail::DgramRx Receiver(Transport, DatagramBuffer);
             while (true)
             {
                 auto Received = co_await Receiver.Receive();
@@ -244,7 +258,7 @@ namespace Prism::Tuic
                     if (PendingReceiveTerminal_)
                     {
                         const auto Failure = *PendingReceiveTerminal_;
-                        if (Transport->TransportType() == Prism::Transmission::Type::Udp)
+                        if (Transport->TransportType() == Prism::IoCarrier::Type::Udp)
                             PendingReceiveTerminal_.reset();
                         co_return Failure;
                     }
@@ -263,7 +277,7 @@ namespace Prism::Tuic
                     {
                         const auto Failure = *PendingReceiveTerminal_;
                         if (Transport->TransportType() ==
-                            Prism::Transmission::Type::Udp)
+                            Prism::IoCarrier::Type::Udp)
                         {
                             PendingReceiveTerminal_.reset();
                         }
@@ -279,36 +293,53 @@ namespace Prism::Tuic
         }
 
         /**
-         * @brief 透传读取（底层数据报原样）
+         * @brief 向底层载体转交读取。
+         * @param Buffer 借用的输出缓冲，须保持有效至 Handler 开始执行。
+         * @param Handler 接收读取进度和结果。
          */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Initiate<DgramReadWork>(DgramRead{std::static_pointer_cast<Dgram>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            Initiate<DgramReadWork>(
+                DgramRead{std::static_pointer_cast<Dgram>(IoCarrier::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
         /**
-         * @brief 透传写入（底层数据报原样）
+         * @brief 向底层载体转交写入。
+         * @param Buffer 借用的输入缓冲，须保持有效且不变至 Handler 开始执行。
+         * @param Handler 接收写入进度和结果。
          */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
-            Initiate<DgramWriteWork>(DgramWrite{std::static_pointer_cast<Dgram>(Transmission::shared_from_this()), Buffer}, std::move(Handler));
+            Initiate<DgramWriteWork>(
+                DgramWrite{std::static_pointer_cast<Dgram>(IoCarrier::shared_from_this()), Buffer},
+                std::move(Handler));
         }
 
-        /** @brief 真实写半关闭转交底层数据报载体；读取方向保持可用。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 向底层载体转交写半关闭。
+         * @param Handler 接收半关闭结果。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                    Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
             }
             NextLayer_->WriteShutdown(std::move(Handler));
         }
 
         /**
-         * @brief 关闭底层传输
+         * @brief 请求关闭底层传输。
+         * @return 底层关闭结果；没有底层传输时返回成功。
          */
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             if (NextLayer_)
             {
@@ -324,9 +355,11 @@ namespace Prism::Tuic
         }
 
         /**
-         * @brief 取消挂起操作
+         * @brief 请求取消底层挂起操作。
+         * @return 底层取消结果；没有底层传输时返回成功。
          */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
         {
             if (NextLayer_)
             {
@@ -336,72 +369,128 @@ namespace Prism::Tuic
         }
 
         /**
-         * @brief 获取底层传输（装饰器链导航）
+         * @brief 借用底层传输。
+         * @return 底层指针；没有底层传输时为空。
+         * @note 释放或销毁对象后需要另行保活底层传输。
          */
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 获取底层传输（const 版本）
+         * @brief 借用只读底层传输。
+         * @return 底层指针；没有底层传输时为空。
+         * @note 释放或销毁对象后需要另行保活底层传输。
          */
-        [[nodiscard]] auto NextLayer() const noexcept -> const Prism::Transmission * override
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const Prism::IoCarrier* override
         {
             return NextLayer_.get();
         }
 
         /**
-         * @brief 释放底层传输所有权
+         * @brief 移出底层传输句柄。
+         * @return 原共享句柄；没有底层传输时为空。
          */
-        [[nodiscard]] auto Release() -> SharedTransmission override
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override
         {
             return std::move(NextLayer_);
         }
 
         /**
          * @brief 获取底层传输共享引用
-         * @return 底层传输共享指针
+         * @return 底层传输共享句柄；没有底层传输时为空。
          */
-        [[nodiscard]] auto Stream() const noexcept -> SharedTransmission
+        [[nodiscard]] auto Stream() const noexcept
+            -> SharedIoCarrier
         {
             return NextLayer_;
         }
 
     private:
-        struct DgramRead final { std::shared_ptr<Dgram> Owner; std::span<std::byte> Buffer; };
-        struct DgramWrite final { std::shared_ptr<Dgram> Owner; std::span<const std::byte> Buffer; };
+        /** @brief 携带数据报载体异步读取所需的对象和借用缓冲。 */
+        struct DgramRead final
+        {
+            /** @brief 持有数据报载体。 */
+            std::shared_ptr<Dgram> Owner;
+            /** @brief 借用的读取缓冲。 */
+            std::span<std::byte> Buffer;
+        };
+        /** @brief 携带数据报载体异步写入所需的对象和借用缓冲。 */
+        struct DgramWrite final
+        {
+            /** @brief 持有数据报载体。 */
+            std::shared_ptr<Dgram> Owner;
+            /** @brief 借用的只读写入缓冲。 */
+            std::span<const std::byte> Buffer;
+        };
+        /** @brief 在载体执行器上执行异步读取。 */
         struct DgramReadWork final
         {
-            template<class State>
-            auto operator()(State Operation, DgramRead Input) const -> void
+            /**
+             * @brief 配置操作并在载体执行器上执行读取。
+             * @tparam State 组合操作状态类型。
+             * @param Operation 按值接收的组合操作状态。
+             * @param Input 持有载体并借用缓冲的输入。
+             * @return 读取结果；输入缺少载体时返回 InvalidArgument。
+             */
+            template <class State>
+            auto operator()(State Operation, DgramRead Input) const
+                -> void
             {
-                Prism::Transmission::ConfigureIo(Operation);
+                Prism::IoCarrier::ConfigureIo(Operation);
                 if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 co_return std::tuple{co_await Net::co_spawn(
                     Input.Owner->Executor(), Input.Owner->ReadPartial(Input.Buffer), Net::deferred)};
             }
         };
+
+        /** @brief 在载体执行器上执行异步写入。 */
         struct DgramWriteWork final
         {
-            template<class State>
-            auto operator()(State Operation, DgramWrite Input) const -> void
+            /**
+             * @brief 配置操作并在载体执行器上执行写入。
+             * @tparam State 组合操作状态类型。
+             * @param Operation 按值接收的组合操作状态。
+             * @param Input 持有载体并借用缓冲的输入。
+             * @return 写入结果；输入缺少载体时返回 InvalidArgument。
+             */
+            template <class State>
+            auto operator()(State Operation, DgramWrite Input) const
+                -> void
             {
-                Prism::Transmission::ConfigureIo(Operation);
+                Prism::IoCarrier::ConfigureIo(Operation);
                 if (!Input.Owner) co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
                 co_return std::tuple{co_await Net::co_spawn(
                     Input.Owner->Executor(), Input.Owner->WritePartial(Input.Buffer), Net::deferred)};
             }
         };
-        template<class Work, class Input>
-        auto Initiate(Input Value, Completion Handler) -> void
+
+        /**
+         * @brief 以组合操作提交载体 I/O。
+         * @tparam Work 执行读写的工作对象类型。
+         * @tparam Input 持有载体并借用缓冲的输入类型。
+         * @param Value 按值移交的工作输入。
+         * @param Handler 接收 I/O 结果的完成处理器。
+         */
+        template <class Work, class Input>
+        auto Initiate(Input Value, Completion Handler)
+            -> void
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
                 Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
         }
 
-        /** @brief 切到连接 executor 后透传真实部分读；上游已释放返回确定失败码。 */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 切到连接 executor 后透传真实部分读；上游已释放返回确定失败码。
+         * @param Buffer 借用的输出缓冲，须保持有效至协程结束。
+         * @return 等待读取结束，返回实际字节数和结果；没有底层载体时返回 IoError。
+         */
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
@@ -411,8 +500,13 @@ namespace Prism::Tuic
             co_return co_await NextLayer_->ReadSome(Buffer);
         }
 
-        /** @brief 切到连接 executor 后透传真实部分写；上游已释放返回确定失败码。 */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 切到连接 executor 后透传真实部分写；上游已释放返回确定失败码。
+         * @param Buffer 借用的输入缓冲，须保持有效且不变至协程结束。
+         * @return 等待写入结束，返回实际字节数和结果；没有底层载体时返回 IoError。
+         */
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
@@ -422,7 +516,12 @@ namespace Prism::Tuic
             co_return co_await NextLayer_->WriteSome(Buffer);
         }
 
-        [[nodiscard]] auto DispatchToExecutor() -> Net::awaitable<void>
+        /**
+         * @brief 存在底层载体时切换到其执行器。
+         * @return 等待切换结束；没有底层载体时直接结束。
+         */
+        [[nodiscard]] auto DispatchToExecutor()
+            -> Net::awaitable<void>
         {
             if (NextLayer_)
             {
@@ -430,8 +529,12 @@ namespace Prism::Tuic
             }
         }
 
-        /** @brief 首次接收时分配连接级缓冲，并跨 packet 复用至 owner 销毁。 */
-        [[nodiscard]] auto ReceiveDatagramBuffer() noexcept -> std::span<std::uint8_t>
+        /**
+         * @brief 首次接收时分配连接级缓冲，并跨 packet 复用至 owner 销毁。
+         * @return 65536 字节的借用视图；分配失败时为空，视图随 owner 销毁失效。
+         */
+        [[nodiscard]] auto ReceiveDatagramBuffer() noexcept
+            -> std::span<std::uint8_t>
         {
             try
             {
@@ -448,17 +551,23 @@ namespace Prism::Tuic
             }
         }
 
-        SharedTransmission NextLayer_; ///< 底层数据报传输（独占所有权）
+        /** @brief 共享持有的底层传输。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 延迟创建并复用于后续接收的数据报缓冲。 */
         std::unique_ptr<std::array<std::uint8_t, 65536>> ReceiveDatagramBuffer_{};
-        std::uint16_t PacketId_{0};     ///< 下一个 UDP 包 ID（从 0 开始）
-        Detail::DatagramReassembler Reassembler_; ///< TUIC packet 分片重组器
-        std::optional<Prism::Fault::Failure> PendingReceiveTerminal_{}; ///< TCP 流终态持续保留；UDP 错误延迟交付一次。
-        std::atomic<bool> CloseDelivered_{false}; ///< 本层最终关闭命令已交付，后续数据报操作按关闭错误返回。
+        /** @brief 下一个 UDP 包标识，从零开始。 */
+        std::uint16_t PacketId_{0};
+        /** @brief 跨 packet 保存分片的 TUIC 重组器。 */
+        Detail::DatagramReassembler Reassembler_;
+        /** @brief 待交付的载体终态；流载体保留，数据报载体交付一次。 */
+        std::optional<Prism::Fault::Failure> PendingReceiveTerminal_{};
+        /** @brief 最终关闭是否已交付，后续数据报操作据此拒绝。 */
+        std::atomic<bool> CloseDelivered_{false};
     };
 
-    /// 包连接共享指针
+    /** @brief 包连接的默认共享指针。 */
     using SharedDgram = std::shared_ptr<Dgram<>>;
 
-    static_assert(Prism::TransmissionLike<Dgram<>>);
+    static_assert(Prism::IoCarrierLike<Dgram<>>);
 
 } // namespace Prism::Tuic

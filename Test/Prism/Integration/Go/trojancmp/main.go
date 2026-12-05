@@ -7,11 +7,13 @@ import (
 	"fmt"
 )
 
+// credential 返回密码 SHA-224 摘要的小写十六进制字节。
 func credential(password string) []byte {
 	sum := sha256.Sum224([]byte(password))
 	return []byte(hex.EncodeToString(sum[:]))
 }
 
+// encodeDomainRequest 构造带域名目标的 Trojan TCP 请求测试向量。
 func encodeDomainRequest(password, domain string, port uint16) []byte {
 	request := append([]byte{}, credential(password)...)
 	request = append(request, '\r', '\n', 0x01, 0x03, byte(len(domain)))
@@ -20,6 +22,7 @@ func encodeDomainRequest(password, domain string, port uint16) []byte {
 	return request
 }
 
+// main 校验固定 Trojan 请求向量中的认证、目标和分隔符。
 func main() {
 	wire := encodeDomainRequest("trojan_password", "example.com", 443)
 	cred := credential("trojan_password")

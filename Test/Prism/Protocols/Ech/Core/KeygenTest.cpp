@@ -1,18 +1,13 @@
 /**
  * @file KeygenTest.cpp
- * @brief ECH 密钥生成与检测测试（T2-3）
- * @details 覆盖：
- *          - GenerateKeypair：随机密钥 + ECHConfig 序列化
- *          - KeypairFromPrivate：私钥恢复 ECHConfig（确定性）
- *          - MakeEchKeys：SSL_ECH_KEYS 构造
- *          - ContainsEchExtension：ClientHello 扫描（含/不含）
+ * @brief ECH 密钥生成、服务端密钥准备和 ClientHello 检测测试。
  */
 
 #include <Prism/Protocols/Ech/Detail/Hello.hpp>
 #include <Prism/Protocols/Ech/Key.hpp>
-#include <Prism/Protocols/Ech/ServerKeys.hpp>
+#include <Prism/Protocols/Ech/PrepKeys.hpp>
 
-#include <TestSupport/Tls/MockTlsServer.hpp>
+#include <TestSupport/Tls/TlsServer.hpp>
 
 #include <openssl/bio.h>
 #include <openssl/curve25519.h>
@@ -38,8 +33,13 @@ namespace
 {
     namespace Ech = Prism::Ech;
 
+    /** @brief 持有测试密钥文件的临时目录并在析构时清理。 */
     struct TemporaryEchFiles final
     {
+        /**
+         * @brief 根据标签和计时值创建测试目录。
+         * @param Label 目录名称中的测试标签。
+         */
         explicit TemporaryEchFiles(const std::string_view Label)
         {
             const auto Unique = std::to_string(
@@ -52,6 +52,7 @@ namespace
             Created = std::filesystem::create_directory(Directory, Error) && !Error;
         }
 
+        /** @brief 删除本对象成功创建的目录。 */
         ~TemporaryEchFiles()
         {
             std::error_code Error;
@@ -61,7 +62,13 @@ namespace
             }
         }
 
-        [[nodiscard]] auto Write(const Ech::Detail::EchKeypair& Keypair) const -> bool
+        /**
+         * @brief 写入私钥与单个 ECHConfig 文件。
+         * @param Keypair 待写入的密钥和配置。
+         * @return 两个流写入后均保持正常状态时为 true，否则为 false。
+         */
+        [[nodiscard]] auto Write(const Ech::Detail::EchKeypair& Keypair) const
+            -> bool
         {
             std::ofstream Key(PrivateKey, std::ios::binary);
             std::ofstream Config(EchConfig, std::ios::binary);
@@ -76,62 +83,107 @@ namespace
             return Key.good() && Config.good();
         }
 
-        [[nodiscard]] auto Files() const -> Ech::ServerKeyFiles
+        /**
+         * @brief 获取测试文件路径。
+         * @return 私钥与 ECHConfig 路径的副本。
+         */
+        [[nodiscard]] auto Files() const
+            -> Ech::ServerKeyFiles
         {
             return {PrivateKey, EchConfig};
         }
 
+        /** @brief 测试目录。 */
         std::filesystem::path Directory;
+        /** @brief 原始私钥文件路径。 */
         std::filesystem::path PrivateKey;
+        /** @brief 配置文件路径。 */
         std::filesystem::path EchConfig;
+        /** @brief 本对象是否成功创建目录。 */
         bool Created{false};
     };
 
+    /** @brief 释放 BoringSSL 上下文的删除器。 */
     struct SslContextDeleter final
     {
-        auto operator()(SSL_CTX* Context) const noexcept -> void
+        /**
+         * @brief 释放 TLS 上下文。
+         * @param Context 待释放的上下文。
+         */
+        auto operator()(SSL_CTX* Context) const noexcept
+            -> void
         {
             SSL_CTX_free(Context);
         }
     };
 
+    /** @brief 释放 BoringSSL 连接的删除器。 */
     struct SslDeleter final
     {
-        auto operator()(SSL* Connection) const noexcept -> void
+        /**
+         * @brief 释放 TLS 连接。
+         * @param Connection 待释放的连接。
+         */
+        auto operator()(SSL* Connection) const noexcept
+            -> void
         {
             SSL_free(Connection);
         }
     };
 
+    /** @brief 释放 BoringSSL BIO 的删除器。 */
     struct BioDeleter final
     {
-        auto operator()(BIO* Value) const noexcept -> void
+        /**
+         * @brief 释放 BIO。
+         * @param Value 待释放的 BIO。
+         */
+        auto operator()(BIO* Value) const noexcept
+            -> void
         {
             BIO_free(Value);
         }
     };
 
+    /** @brief 独占持有 TLS 上下文。 */
     using SslContextPtr = std::unique_ptr<SSL_CTX, SslContextDeleter>;
+    /** @brief 独占持有 TLS 连接。 */
     using SslPtr = std::unique_ptr<SSL, SslDeleter>;
+    /** @brief 独占持有尚未移交连接的 BIO。 */
     using BioPtr = std::unique_ptr<BIO, BioDeleter>;
 
+    /** @brief 两端握手和服务端 ECH 观察结果。 */
     struct HandshakeObservation final
     {
+        /** @brief 客户端握手是否完成。 */
         bool ClientComplete{false};
+        /** @brief 服务端握手是否完成。 */
         bool ServerComplete{false};
+        /** @brief 服务端是否接受 ECH。 */
         bool EchAccepted{false};
+        /** @brief 服务端观察到的名称。 */
         std::string ServerName;
     };
 
     /** @brief 单次测试 ClientHello 的 server_name、ECHConfigList 和 GREASE 选择。 */
     struct EchClientHelloOptions final
     {
+        /** @brief 测试期间借用的 ECH 配置列表。 */
         std::span<const std::uint8_t> EchConfigList;
+        /** @brief 测试期间借用的服务端名称。 */
         std::string_view ServerName;
+        /** @brief 是否发送 ECH GREASE。 */
         bool SendGrease{false};
     };
 
-    [[nodiscard]] auto ProgressHandshake(SSL* Connection, bool& Complete) -> bool
+    /**
+     * @brief 推进一端的 TLS 握手。
+     * @param Connection 待推进的 TLS 连接。
+     * @param[in,out] Complete 握手成功时置为 true。
+     * @return 已完成或等待读写时为 true，其他握手错误时为 false。
+     */
+    [[nodiscard]] auto ProgressHandshake(SSL* Connection, bool& Complete)
+        -> bool
     {
         const auto Result = SSL_do_handshake(Connection);
         if (Result == 1)
@@ -143,9 +195,16 @@ namespace
         return Error == SSL_ERROR_WANT_READ || Error == SSL_ERROR_WANT_WRITE;
     }
 
+    /**
+     * @brief 通过内存 BIO 驱动两端 TLS 握手。
+     * @param ServerContext 服务端 TLS 上下文。
+     * @param Options 客户端名称、配置和 GREASE 选项。
+     * @return 两端握手完成时返回观察结果；初始化、握手失败或未在限次内完成时为空。
+     */
     [[nodiscard]] auto RunEchHandshake(
         SSL_CTX* ServerContext,
-        const EchClientHelloOptions& Options) -> std::optional<HandshakeObservation>
+        const EchClientHelloOptions& Options)
+        -> std::optional<HandshakeObservation>
     {
         SslContextPtr ClientContext(SSL_CTX_new(TLS_method()));
         if (!ClientContext || SSL_CTX_set_min_proto_version(ClientContext.get(), TLS1_3_VERSION) != 1 ||
@@ -220,8 +279,12 @@ namespace
         return Result;
     }
 
-    /// 构造最小 ClientHello（无扩展）
-    auto MakeClientHello() -> std::vector<std::byte>
+    /**
+     * @brief 构造不含扩展的 ClientHello 测试字节。
+     * @return 长度字段尚待填充的记录。
+     */
+    [[nodiscard]] auto MakeClientHello()
+        -> std::vector<std::byte>
     {
         std::vector<std::byte> ClientHello;
         // 记录头
@@ -257,8 +320,14 @@ namespace
         return ClientHello;
     }
 
-    /// 追加扩展项
-    void AddExtension(std::vector<std::byte> &ClientHello, std::uint16_t Type, std::span<const std::byte> Data)
+    /**
+     * @brief 为无扩展的测试 ClientHello 追加一个扩展并更新长度。
+     * @param[in,out] ClientHello 待追加扩展的记录。
+     * @param Type 扩展类型。
+     * @param Data 扩展内容。
+     */
+    auto AddExtension(std::vector<std::byte>& ClientHello, std::uint16_t Type, std::span<const std::byte> Data)
+        -> void
     {
         // 定位 extensions 长度位置：固定在末尾（无扩展时）
         // 先加 extensions 头（2 字节长度），再追加项

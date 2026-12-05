@@ -15,7 +15,8 @@
 namespace Prism::Anytls
 {
 
-    auto PasswordHash(std::string_view Password) -> std::array<std::uint8_t, PasswordHashLen>
+    auto PasswordHash(std::string_view Password)
+        -> std::array<std::uint8_t, PasswordHashLen>
     {
         std::array<std::uint8_t, PasswordHashLen> Output{};
         unsigned int Length = 0;
@@ -23,7 +24,8 @@ namespace Prism::Anytls
         return Output;
     }
 
-    auto BuildAuthFrame(std::string_view Password, std::uint16_t PadLen, std::string& Output) -> Error
+    auto BuildAuthFrame(std::string_view Password, std::uint16_t PadLen, std::string& Output)
+        -> Error
     {
         const auto Hash = PasswordHash(Password);
         Output.clear();
@@ -39,7 +41,8 @@ namespace Prism::Anytls
     }
 
     auto ParseAuthFrame(std::span<const std::uint8_t> Data, std::array<std::uint8_t, PasswordHashLen>& Hash,
-        std::uint16_t& PadLen) -> Error
+        std::uint16_t& PadLen)
+        -> Error
     {
         if (Data.size() < AuthFrameHdrlen)
         {
@@ -47,10 +50,15 @@ namespace Prism::Anytls
         }
         std::memcpy(Hash.data(), Data.data(), PasswordHashLen);
         PadLen = static_cast<std::uint16_t>(Data[PasswordHashLen]) << 8 | Data[PasswordHashLen + 1];
-        return Data.size() < AuthFrameHdrlen + PadLen ? Error::BadLength : Error::None;
+        if (Data.size() < AuthFrameHdrlen + PadLen)
+        {
+            return Error::BadLength;
+        }
+        return Error::None;
     }
 
-    auto VerifyAuth(std::string_view Password, const std::array<std::uint8_t, PasswordHashLen>& Hash) -> bool
+    auto VerifyAuth(std::string_view Password, const std::array<std::uint8_t, PasswordHashLen>& Hash)
+        -> bool
     {
         const auto Expected = PasswordHash(Password);
         return CRYPTO_memcmp(Expected.data(), Hash.data(), Hash.size()) == 0;
@@ -61,7 +69,8 @@ namespace Prism::Anytls
         inline constexpr std::size_t FrameHeaderSize = 7U;
 
         [[nodiscard]] auto EncodeFrameHeader(const Command Kind, const std::uint32_t StreamId,
-            const std::size_t PayloadSize) -> std::array<std::byte, FrameHeaderSize>
+            const std::size_t PayloadSize)
+            -> std::array<std::byte, FrameHeaderSize>
         {
             return {std::byte{static_cast<std::uint8_t>(Kind)},
                 std::byte{static_cast<std::uint8_t>(StreamId >> 24U)},
@@ -72,7 +81,8 @@ namespace Prism::Anytls
                 std::byte{static_cast<std::uint8_t>(PayloadSize)}};
         }
 
-        [[nodiscard]] auto FrameReadFailure(Prism::Fault::Failure Failure) -> std::expected<Frame, Error>
+        [[nodiscard]] auto FrameReadFailure(Prism::Fault::Failure Failure)
+            -> std::expected<Frame, Error>
         {
             if (Failure.Code == Prism::Fault::Code::Eof)
             {
@@ -82,19 +92,19 @@ namespace Prism::Anytls
         }
     } // namespace
 
-    FrameReader::FrameReader(Prism::SharedTransmission Stream) : Stream_(std::move(Stream))
+    FrameReader::FrameReader(Prism::SharedIoCarrier Stream) : Stream_(std::move(Stream))
     {
     }
 
-    FrameReader::FrameReader(Prism::SharedTransmission Stream,
-        std::unique_ptr<Prism::Transport::IByteStream> Fast)
+    FrameReader::FrameReader(Prism::SharedIoCarrier Stream,
+        std::unique_ptr<Prism::Transport::ByteStream> Fast)
         : Stream_(std::move(Stream)), Fast_(std::move(Fast))
     {
     }
 
-    FrameReader::FrameReader(Prism::SharedTransmission Stream,
-        std::unique_ptr<Prism::Transport::IByteStream> Fast,
-        Prism::Transport::IByteStream* Plane)
+    FrameReader::FrameReader(Prism::SharedIoCarrier Stream,
+        std::unique_ptr<Prism::Transport::ByteStream> Fast,
+        Prism::Transport::ByteStream* Plane)
         : Stream_(std::move(Stream)), Fast_(std::move(Fast)), Plane_(Plane)
     {
     }
@@ -156,15 +166,22 @@ namespace Prism::Anytls
             }
             if (Count == 0U)
             {
-                Terminal_ = Prism::Fault::Failure{
-                    Offset == 0U ? Prism::Fault::Code::Eof : Prism::Fault::Code::ProtocolError};
+                if (Offset == 0U)
+                {
+                    Terminal_ = Prism::Fault::Failure{Prism::Fault::Code::Eof};
+                }
+                else
+                {
+                    Terminal_ = Prism::Fault::Failure{Prism::Fault::Code::ProtocolError};
+                }
                 co_return std::unexpected(*Terminal_);
             }
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto FrameReader::Read() -> Net::awaitable<std::expected<Frame, Error>>
+    auto FrameReader::Read()
+        -> Net::awaitable<std::expected<Frame, Error>>
     {
         if (Terminal_)
         {
@@ -199,7 +216,8 @@ namespace Prism::Anytls
         co_return std::move(Result);
     }
 
-    auto Encode(Frame Value) -> std::vector<std::byte>
+    auto Encode(Frame Value)
+        -> std::vector<std::byte>
     {
         if (Value.Payload.size() > 65535)
             return {};
@@ -212,7 +230,8 @@ namespace Prism::Anytls
         return EncodeView(FrameView{Value.Kind, Value.StreamId, Value.Payload});
     }
 
-    auto EncodeView(const FrameView Value) -> std::vector<std::byte>
+    auto EncodeView(const FrameView Value)
+        -> std::vector<std::byte>
     {
         if (Value.Payload.size() > 65535)
             return {};

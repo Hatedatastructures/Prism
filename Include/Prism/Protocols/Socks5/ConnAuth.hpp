@@ -1,8 +1,7 @@
 /**
  * @file ConnAuth.hpp
- * @brief SOCKS5 RFC1929 认证 owner
- * @details 解析用户名/密码子协商、调用协议认证器并持有认证产生的
- *          AccountLease。租约和身份状态随 Conn 生命周期存活。
+ * @brief SOCKS5 RFC 1929 用户名和密码认证状态。
+ * @details 认证后的账户租约可转移给调用方。
  */
 
 #pragma once
@@ -19,33 +18,32 @@
 #include <utility>
 
 #include <Prism/Account/Credential.hpp>
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Account/AuthenticationRetry.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Account/AuthRetry.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Protocols/Socks5/ConnTransport.hpp>
+#include <Prism/Protocols/Socks5/ConnIo.hpp>
 
 namespace Prism::Socks5
 {
 
     /**
      * @class ConnAuth
-     * @brief SOCKS5 用户名/密码认证状态和账户租约 owner
-     * @tparam Memory 会话内存策略
+     * @brief 保存 SOCKS5 用户名和密码认证结果。
+     * @tparam Memory 会话使用的内存策略。
      */
     template <Prism::Memory::Restrict Memory>
     class ConnAuth final
     {
     public:
         /**
-         * @brief 读取 RFC1929 凭据并完成认证
-         * @param Transport 已拥有底层连接和预读缓冲的传输 owner
-         * @param Auth 唯一拥有认证器；只通过 typed Authenticate 取得租约。
-         * @return 认证结果；读写失败为 IoError，凭据失败为 BadAuth
+         * @brief 读取 RFC 1929 凭据并执行认证。
+         * @param Transport 借用的传输对象，保持有效至协程完成。
+         * @param Auth 借用的认证器共享句柄，保持有效至协程完成；为空时认证失败。
+         * @return 等待操作结束；成功表示认证通过且应答已写入，失败返回认证或传输错误。
+         * @note 读取失败或版本无效时可能在发送应答前返回。
          */
-        [[nodiscard]] auto UserpassAuth(
-            ConnTransport &Transport,
-            const Prism::SharedAuthenticator& Auth)
+        [[nodiscard]] auto UserpassAuth(ConnIo& Transport, const Prism::SharedAuthenticator& Auth)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             std::array<std::uint8_t, 2> Head{};
@@ -56,8 +54,7 @@ namespace Prism::Socks5
             }
             if (Head[0] != 0x01)
             {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
             }
 
             std::vector<std::uint8_t> UserBytes(Head[1]);
@@ -67,8 +64,8 @@ namespace Prism::Socks5
                 co_return std::unexpected(UserRead.Failure);
             }
             std::array<std::uint8_t, 1> PasswordLength{};
-            const auto PasswordLengthRead = co_await Transport.ReadExact(
-                std::span<std::uint8_t>(PasswordLength));
+            const auto PasswordLengthRead =
+                co_await Transport.ReadExact(std::span<std::uint8_t>(PasswordLength));
             if (PasswordLengthRead.Failure.Failed())
             {
                 co_return std::unexpected(PasswordLengthRead.Failure);
@@ -83,21 +80,23 @@ namespace Prism::Socks5
             const std::string UserValue(UserBytes.begin(), UserBytes.end());
             const std::string PasswordValue(PasswordBytes.begin(), PasswordBytes.end());
             bool Authenticated = !UserValue.empty() && !PasswordValue.empty();
-            Prism::Fault::Failure AuthenticationFailure = Authenticated
-                ? Prism::Fault::Failure{}
-                : Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth);
+            Prism::Fault::Failure AuthenticationFailure;
+            if (!Authenticated)
+            {
+                AuthenticationFailure = Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth);
+            }
             if (Authenticated && Auth)
             {
-                auto AuthenticationResult = Auth->Authenticate(
-                    Prism::AuthenticationRequest{
-                        .AccountId = {},
-                        .Identity = UserValue,
-                        .Credential = Prism::Account::CredentialView::Password(PasswordValue),
-                        .Rate = {}});
-                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                auto AuthenticationResult = Auth->Authenticate(Prism::AuthenticationRequest{
+                    .AccountId = {},
+                    .Identity = UserValue,
+                    .Credential = Prism::Account::CredentialView::Password(PasswordValue),
+                    .Rate = {}});
+                if (!AuthenticationResult &&
+                    Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
                 {
-                    auto Retry = [Owner = Auth, User = UserValue, Password = PasswordValue]()
-                        -> Prism::AuthenticationResult
+                    auto Retry = [Owner = Auth, User = UserValue,
+                                  Password = PasswordValue]() -> Prism::AuthenticationResult
                     {
                         return Owner->Authenticate(Prism::AuthenticationRequest{
                             .AccountId = {},
@@ -130,12 +129,15 @@ namespace Prism::Socks5
             else
             {
                 Authenticated = false;
-                AuthenticationFailure =
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth);
+                AuthenticationFailure = Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth);
             }
 
-            const std::array<std::uint8_t, 2> Response{
-                0x01, Authenticated ? std::uint8_t{0x00} : std::uint8_t{0x01}};
+            std::uint8_t Status{0x01};
+            if (Authenticated)
+            {
+                Status = 0x00;
+            }
+            const std::array<std::uint8_t, 2> Response{0x01, Status};
             const auto ResponseWrite = co_await Transport.SendBytes(Response);
             if (ResponseWrite.Failure.Failed())
             {
@@ -150,30 +152,54 @@ namespace Prism::Socks5
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
+        /**
+         * @brief 移交认证取得的账户租约。
+         * @return 已保存的租约；没有租约时返回空租约。
+         */
+        [[nodiscard]] auto TakeAuthLease()
+            -> Prism::Account::AccountLease
         {
             return std::move(AuthLease_);
         }
 
-        [[nodiscard]] auto AccountId() const noexcept -> Prism::AccountId
+        /**
+         * @brief 获取已保存的账户标识。
+         * @return 账户标识；尚未成功认证时为默认值。
+         */
+        [[nodiscard]] auto AccountId() const noexcept
+            -> Prism::AccountId
         {
             return AccountId_;
         }
 
-        [[nodiscard]] auto Identity() const noexcept -> std::string_view
+        /**
+         * @brief 获取已保存的身份文本。
+         * @return 借用视图；更新身份或销毁对象时失效。
+         */
+        [[nodiscard]] auto Identity() const noexcept
+            -> std::string_view
         {
             return Identity_;
         }
 
-        [[nodiscard]] auto DisplayIdentity() const noexcept -> std::string_view
+        /**
+         * @brief 获取已保存的展示身份文本。
+         * @return 借用视图；更新身份或销毁对象时失效。
+         */
+        [[nodiscard]] auto DisplayIdentity() const noexcept
+            -> std::string_view
         {
             return DisplayIdentity_;
         }
 
     private:
+        /** @brief 尚未移交的账户租约。 */
         Prism::Account::AccountLease AuthLease_{};
+        /** @brief 已认证账户的标识。 */
         Prism::AccountId AccountId_{};
+        /** @brief 已认证账户的身份文本。 */
         std::string Identity_{};
+        /** @brief 已认证账户的展示身份文本。 */
         std::string DisplayIdentity_{};
     };
 

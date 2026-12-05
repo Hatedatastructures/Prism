@@ -3,7 +3,7 @@
  * @brief Prism HTTP/1.1 CONNECT 与独立 Go reference 的双向 TCP 端点
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -27,9 +27,9 @@
 #include <system_error>
 #include <vector>
 
-#include <Prism/Contract/Io/CarrierActivity.hpp>
+#include <Prism/Contract/Io/CarrAct.hpp>
 #include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Protocols/Http1/Conn.hpp>
+#include <Prism/Protocols/Http1/ServerConn.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
 namespace
@@ -38,6 +38,7 @@ namespace
     namespace Net = boost::asio;
     using Tcp = Net::ip::tcp;
 
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Mode{"client"};
@@ -45,20 +46,28 @@ namespace
         std::string Target{"example.com:443"};
     };
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
+    /**
+     * @brief 请求关闭载体并等待已取得的各层活动回执。
+     * @param Transport 协程按值持有的载体；为空时直接返回 false。
+     * @return 各层均有活动对象且关闭与排空成功时返回 true，否则返回 false。
+     * @note 单层排空抛异常时仍尝试等待其余活动，并返回 false。
+     */
     [[nodiscard]] auto CloseAndDrain(
-        Prism::SharedTransmission Transport) -> Net::awaitable<bool>
+        Prism::SharedIoCarrier Transport)
+        -> Net::awaitable<bool>
     {
         if (!Transport)
         {
             co_return false;
         }
-        std::vector<std::shared_ptr<Prism::Contract::CarrierActivity>> Activities;
+        std::vector<std::shared_ptr<Prism::Contract::CarrAct>> Activities;
         bool HasAllActivities = true;
         for (auto *Layer = Transport.get(); Layer != nullptr; Layer = Layer->NextLayer())
         {
@@ -87,7 +96,8 @@ namespace
         co_return CloseResult.has_value() && AllDrained;
     }
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -104,7 +114,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         const auto Separator = Value.find_last_of(':');
         if (Separator == std::string_view::npos || Separator == 0)
@@ -119,7 +130,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Separator)), *Port};
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> Options
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> Options
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -142,7 +154,13 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto Echo(Prism::SharedTransmission Transport) -> Net::awaitable<bool>
+    /**
+     * @brief 回显已接收的数据并在结束时关闭、排空载体。
+     * @param Transport 协程按值持有的载体。
+     * @return 已回显字节、读取到 EOF 且关闭排空成功时返回 true，否则返回 false。
+     */
+    [[nodiscard]] auto Echo(Prism::SharedIoCarrier Transport)
+        -> Net::awaitable<bool>
     {
         std::array<std::byte, 4096> Buffer{};
         bool EchoedBytes = false;
@@ -188,7 +206,8 @@ namespace
         }
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         if (!Server)
@@ -196,7 +215,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -249,7 +268,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunEcho(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunEcho(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -267,7 +287,14 @@ namespace
 
         boost::system::error_code Error;
         Tcp::acceptor Acceptor(co_await Net::this_coro::executor);
-        Acceptor.open(Address.is_v4() ? Tcp::v4() : Tcp::v6(), Error);
+        if (Address.is_v4())
+        {
+            Acceptor.open(Tcp::v4(), Error);
+        }
+        else
+        {
+            Acceptor.open(Tcp::v6(), Error);
+        }
 #if !defined(_WIN32)
         Acceptor.set_option(Tcp::acceptor::reuse_address(true), Error);
 #endif
@@ -320,7 +347,13 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto ServeConnection(Tcp::socket Socket) -> Net::awaitable<bool>
+    /**
+     * @brief 处理一个 CONNECT 请求并回显后续字节。
+     * @param Socket 按值接管的 TCP 连接。
+     * @return 握手成功后返回回显结果；读取失败、请求不是 CONNECT 或发送响应失败时返回 false。
+     */
+    [[nodiscard]] auto ServeConnection(Tcp::socket Socket)
+        -> Net::awaitable<bool>
     {
         auto Transport = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
         Prism::Http11::ServerConn Server(
@@ -343,7 +376,8 @@ namespace
         co_return co_await Echo(Server.Release());
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -394,7 +428,14 @@ namespace
         }
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    /**
+     * @brief 按运行模式执行 CONNECT、原始回显或客户端场景。
+     * @param OptionsValue 按值持有的运行选项。
+     * @param ExitCode 借用的退出码输出，须保持有效直至协程结束。
+     * @return 执行所选场景并写入退出码的异步任务。
+     */
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "server")
         {

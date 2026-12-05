@@ -1,6 +1,6 @@
 /**
  * @file ErrorTest.cpp
- * @brief 按功能拆分的 GoogleTest 行为契约。
+ * @brief VLESS 数据报收发与隧道错误边界测试。
  */
 
 #include <boost/asio/co_spawn.hpp>
@@ -24,9 +24,9 @@
 #include <Prism/Foundation/ByteSpan.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Contract/Services/Datagram.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
 #include <Prism/Protocols/Vless/Vless.hpp>
 #include <gtest/gtest.h>
 
@@ -36,15 +36,21 @@ namespace
     namespace Vless = Prism::Vless;
     namespace Fault = Prism::Fault;
     using Prism::AsBytes;
-    using Prism::AsU8Span;
+    using Prism::AsU8;
     using Prism::MakeMemoryPair;
-    using Prism::MemoryStream;
-    using Prism::PrismMockTransport;
-    using Prism::Transmission;
+    using Prism::MemStream;
+    using Prism::MockTrans;
+    using Prism::IoCarrier;
 
-    /// 运行协程直至完成（异常重抛）
+    /**
+     * @brief 驱动测试协程并重抛完成时的异常。
+     * @tparam A 测试协程类型。
+     * @param IoContext 驱动协程的事件循环；协程完成时停止。
+     * @param Coroutine 待运行的测试协程。
+     */
     template <typename A>
-    auto RunCoroutine(Net::io_context &IoContext, A Coroutine) -> void
+    auto RunCoroutine(Net::io_context& IoContext, A Coroutine)
+        -> void
     {
         std::exception_ptr Exception;
         Net::co_spawn(IoContext, std::move(Coroutine),
@@ -59,28 +65,45 @@ namespace
             std::rethrow_exception(Exception);
         }
     }
-    /// dgram 错误矩阵使用有限注入流，耗尽后按旧桩契约显式返回 EOF。
-    auto MakeMock(Net::any_io_executor Executor) -> std::shared_ptr<PrismMockTransport>
+    /**
+     * @brief 创建输入耗尽后返回 EOF 的数据报测试桩。
+     * @param Executor 测试桩使用的执行器。
+     * @return 新建的测试传输。
+     */
+    auto MakeMock(Net::any_io_executor Executor)
+        -> std::shared_ptr<MockTrans>
     {
-        auto Mock = std::make_shared<PrismMockTransport>(Executor);
+        auto Mock = std::make_shared<MockTrans>(Executor);
         Mock->EofOnDrain = true;
-        Mock->TransportKind = Prism::Transmission::Type::Udp;
+        Mock->TransportKind = Prism::IoCarrier::Type::Udp;
         return Mock;
     }
 
-    auto RunSendWriteFail(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证帧发送遇到写入错误时的进度和失败。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待发送断言结束。
+     */
+    auto RunSendWriteFail(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->FailNextWrite = true;
         auto Datagram = std::make_shared<Vless::Dgram<>>(Raw);
         const std::string Payload = "x";
-        const auto Result = co_await Datagram->AsyncSendDatagram(AsU8Span(Payload));
+        const auto Result = co_await Datagram->AsyncSendDatagram(AsU8(Payload));
         EXPECT_TRUE(Result.Failure.Failed());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::IoError);
         EXPECT_EQ(Result.WireBytes, 0U);
     }
 
-    auto RunReceiveHeadEof(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证读取帧头前遇到 EOF。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceiveHeadEof(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         auto Datagram = std::make_shared<Vless::Dgram<>>(Raw);
@@ -91,7 +114,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 0U);
     }
 
-    auto RunReceiveTruncatedLengthPrefix(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证长度前缀截断时的错误和进度。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceiveTruncatedLengthPrefix(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00};
@@ -103,7 +132,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 1U);
     }
 
-    auto RunReceiveTruncatedPayload(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证载荷部分到达后截断时的错误和进度。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceiveTruncatedPayload(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00, 0x02, 'a'};
@@ -115,7 +150,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 3U);
     }
 
-    auto RunReceiveLengthWithoutPayload(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证读完长度后缺少载荷时的错误和进度。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceiveLengthWithoutPayload(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00, 0x01};
@@ -127,7 +168,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 2U);
     }
 
-    auto RunReceivePayloadIoError(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证读取载荷时的 I/O 错误和帧进度。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceivePayloadIoError(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00, 0x01};
@@ -140,7 +187,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 2U);
     }
 
-    auto RunReceivePayloadEof(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证读取载荷时遇到 EOF。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceivePayloadEof(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00, 0x01};
@@ -152,7 +205,13 @@ namespace
         EXPECT_EQ(Result.WireBytes, 2U);
     }
 
-    auto RunReceivePartialHeaderNative(Net::io_context& Io) -> Net::awaitable<void>
+    /**
+     * @brief 验证读取帧头时保留原生失败和已读字节。
+     * @param Io 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待接收断言结束。
+     */
+    auto RunReceivePartialHeaderNative(Net::io_context& Io)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(Io.get_executor());
         Raw->ToRead = {0x00, 0x04, 0x21, 0x22};
@@ -168,14 +227,20 @@ namespace
         EXPECT_EQ(Result.WireBytes, 2U);
     }
 
+    /** @brief 保存解析失败测试的隧道、对端和观测数据。 */
     struct UdpTunnelResolverFailureRequest final
     {
         std::shared_ptr<Vless::UdpTunnel> Tunnel;
-        MemoryStream PeerMemory;
+        MemStream PeerMemory;
         std::error_code Native;
         std::shared_ptr<Prism::Testing::TrafficRecorder> Traffic;
     };
 
+    /**
+     * @brief 验证解析失败经运行、排空和流量事件保留原生原因。
+     * @param Request 移交的隧道、对端和预期失败。
+     * @return 等待断言和排空尝试结束。
+     */
     auto RunUdpTunnelResolverFailure(UdpTunnelResolverFailureRequest Request)
         -> Net::awaitable<void>
     {
@@ -195,8 +260,13 @@ namespace
         (void)Request.PeerMemory.Close();
     }
 
-    /** @brief 验证关闭后的 VLESS 数据报发送与接收均返回状态错误。 */
-    auto RunClosedStateOperations(Net::io_context &IoContext) -> Net::awaitable<void>
+    /**
+     * @brief 验证关闭后的 VLESS 数据报发送与接收均返回状态错误。
+     * @param IoContext 驱动测试载体的事件循环，须保持至协程结束。
+     * @return 等待排空及收发断言结束。
+     */
+    auto RunClosedStateOperations(Net::io_context& IoContext)
+        -> Net::awaitable<void>
     {
         auto Raw = MakeMock(IoContext.get_executor());
         auto Datagram = std::make_shared<Vless::Dgram<>>(Raw);
@@ -214,7 +284,7 @@ namespace
             co_return;
         }
         const std::string Payload = "x";
-        const auto Send = co_await Datagram->AsyncSendDatagram(AsU8Span(Payload));
+        const auto Send = co_await Datagram->AsyncSendDatagram(AsU8(Payload));
         EXPECT_TRUE(Send.Failure.Failed());
         std::vector<std::uint8_t> Output;
         const auto Receive = co_await Datagram->AsyncReceiveDatagram(Output);
@@ -223,73 +293,73 @@ namespace
 } // namespace
 
 TEST(VlessDgramErr, SendWriteFail)
-    {
-        Net::io_context ioc;
-        RunCoroutine(ioc, RunSendWriteFail(ioc));
-    }
+{
+    Net::io_context Ioc;
+    RunCoroutine(Ioc, RunSendWriteFail(Ioc));
+}
 
 TEST(VlessDgramErr, ReceiveHeadEof)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceiveHeadEof(ioc));
-    }
+    RunCoroutine(Ioc, RunReceiveHeadEof(Ioc));
+}
 
 TEST(VlessDgramErr, ReceiveTruncatedLengthPrefix)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceiveTruncatedLengthPrefix(ioc));
-    }
+    RunCoroutine(Ioc, RunReceiveTruncatedLengthPrefix(Ioc));
+}
 
 TEST(VlessDgramErr, ReceiveTruncatedPayload)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceiveTruncatedPayload(ioc));
-    }
+    RunCoroutine(Ioc, RunReceiveTruncatedPayload(Ioc));
+}
 
 TEST(VlessDgramErr, ReceiveLengthWithoutPayload)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceiveLengthWithoutPayload(ioc));
-    }
+    RunCoroutine(Ioc, RunReceiveLengthWithoutPayload(Ioc));
+}
 
 TEST(VlessDgramErr, ReceivePayloadIoError)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceivePayloadIoError(ioc));
-    }
+    RunCoroutine(Ioc, RunReceivePayloadIoError(Ioc));
+}
 
 TEST(VlessDgramErr, ReceivePayloadEof)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceivePayloadEof(ioc));
-    }
+    RunCoroutine(Ioc, RunReceivePayloadEof(Ioc));
+}
 
 TEST(VlessDgramErr, ReceivePartialHeaderPreservesNative)
-    {
-        Net::io_context ioc;
+{
+    Net::io_context Ioc;
 
-        RunCoroutine(ioc, RunReceivePartialHeaderNative(ioc));
-    }
+    RunCoroutine(Ioc, RunReceivePartialHeaderNative(Ioc));
+}
 
 TEST(VlessDgramErr, ClosedStateOperations)
-    {
-        Net::io_context IoContext;
-        RunCoroutine(IoContext, RunClosedStateOperations(IoContext));
-    }
+{
+    Net::io_context IoContext;
+    RunCoroutine(IoContext, RunClosedStateOperations(IoContext));
+}
 
 TEST(VlessDgramErr, UdpTunnelCleanFrameBoundaryEofDrainsSuccessfully)
 {
     Net::io_context Ioc;
     auto [ClientMemory, PeerMemory] = MakeMemoryPair(Ioc.get_executor());
-    auto Peer = std::make_shared<MemoryStream>(std::move(PeerMemory));
+    auto Peer = std::make_shared<MemStream>(std::move(PeerMemory));
     auto Connection = std::make_shared<Vless::Conn<>>(
-        std::make_shared<MemoryStream>(std::move(ClientMemory)),
+        std::make_shared<MemStream>(std::move(ClientMemory)),
         std::array<std::uint8_t, Vless::UuidLen>{});
     Vless::UdpTunnelOptions Options;
     Options.Target = Vless::Address{Vless::AddressType::Ipv4, "127.0.0.1", 53};
@@ -313,7 +383,7 @@ TEST(VlessDgramErr, UdpTunnelResolverFailurePreservesNativeThroughDrain)
     Net::io_context Ioc;
     auto [ClientMemory, PeerMemory] = MakeMemoryPair(Ioc.get_executor());
     auto Connection = std::make_shared<Vless::Conn<>>(
-        std::make_shared<MemoryStream>(std::move(ClientMemory)),
+        std::make_shared<MemStream>(std::move(ClientMemory)),
         std::array<std::uint8_t, Vless::UuidLen>{});
     Vless::UdpTunnelOptions Options;
     auto Traffic = std::make_shared<Prism::Testing::TrafficRecorder>();

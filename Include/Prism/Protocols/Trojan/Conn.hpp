@@ -1,18 +1,26 @@
 /**
  * @file Conn.hpp
  * @brief Trojan 流连接对象（装饰器模式：内存策略模板化）
- * @details 单条 TCP 协议连接的完整状态：持有上游传输（所有权，
- * SharedTransmission 运行时多态）、预读缓冲、凭据。读写经虚接口
- * 静态委托给上游具体传输（内存流 / 可靠连接均满足 TransmissionLike）。
- * - 客户端：WriteHandshake 发送请求头（凭据 + 命令 + 地址）
- * - 服务端：ReadHandshake 解析校验请求头
- * UDP 数据面由 Dgram.hpp 提供（独立包连接类型，嵌入本连接）。
+ * @details 包装底层载体并保存请求和认证状态。
  * @note 对齐 mihomo transport：TCP 采用纯流传输语义。
- * @note 模板参数仅 Memory（会话内存策略：Arena 复用零分配），
- *      上游传输类型经 Transmission 虚接口擦除，装饰器链统一。
  */
 
 #pragma once
+#include <Prism/Account/AuthRetry.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Foundation/Error.hpp>
+#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Foundation/Memory/Pointer.hpp>
+#include <Prism/Protocols/Common/Address.hpp>
+#include <Prism/Protocols/Common/ExactIo.hpp>
+#include <Prism/Protocols/Trojan/AddrCodec.hpp>
+#include <Prism/Protocols/Trojan/Parser.hpp>
+#include <Prism/Protocols/Trojan/CredCodec.hpp>
+#include <Prism/Protocols/Trojan/ReqCodec.hpp>
+#include <Prism/Protocols/Trojan/Types.hpp>
+#include <Prism/Protocols/Trojan/UdpCodec.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 
@@ -31,21 +39,6 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Account/Authenticator.hpp>
-#include <Prism/Account/AuthenticationRetry.hpp>
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Protocols/Common/Address.hpp>
-#include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <Prism/Protocols/Trojan/AddressCodec.hpp>
-#include <Prism/Protocols/Trojan/BeastCodec.hpp>
-#include <Prism/Protocols/Trojan/CredentialCodec.hpp>
-#include <Prism/Protocols/Trojan/RequestCodec.hpp>
-#include <Prism/Protocols/Trojan/UdpCodec.hpp>
-#include <Prism/Protocols/Trojan/Types.hpp>
-
 namespace Prism::Trojan
 {
 
@@ -54,199 +47,196 @@ namespace Prism::Trojan
     /**
      * @class Conn
      * @brief Trojan 流连接对象（装饰器模式）
-     * @tparam Memory 会话内存策略（默认 8KB Arena）
-     * @details 单条 TCP 连接的协议状态：握手（客户端写 / 服务端读）、
-     * 数据透传、预读缓冲。读写经传输虚接口委托上游具体类型。
-     * 由工厂（Connect / Accept）创建，调用方以 shared_ptr 持有。
+     * @tparam Memory 连接内部缓冲使用的会话内存策略。
+     * @details 共享持有底层载体并管理预读缓冲。
+     * @note 握手协程不接管自身所有权；调用方须保持连接有效至协程完成。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Conn : public Prism::Transmission
+    class Conn : public Prism::IoCarrier
     {
     public:
         /**
          * @brief 构造函数（工厂调用）
-         * @param Upstream 上游传输（所有权移交）
-         * @param Password 协议密码（派生 SHA224 hex 凭据）
-         * @param AuthOwner 认证器共享所有权
+         * @param Upstream 按值持有的底层载体共享句柄。
+         * @param Password 用于派生 SHA-224 十六进制凭据的协议密码。
+         * @param AuthOwner 可选的共享认证器；为空时由连接本地校验凭据。
          */
-        explicit Conn(
-            SharedTransmission Upstream,
-            std::string Password,
+        explicit Conn(SharedIoCarrier Upstream, std::string Password,
             Prism::SharedAuthenticator AuthOwner = {})
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
+            : Prism::IoCarrier([&Upstream]() -> Net::any_io_executor
+              {
+                  if (Upstream)
+                  {
+                      return Upstream->Executor();
+                  }
+                  return {};
+              }()),
               NextLayer_(std::move(Upstream)), AuthOwner_(std::move(AuthOwner))
         {
             Cred_ = Credential(Password);
         }
 
         /**
-         * @brief 获取执行器（静态分派到上游）
+         * @brief 获取底层载体的执行器。
+         * @return 有底层载体时返回其执行器，否则返回基类执行器。
          */
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-        {
-            if (!NextLayer_)
-            {
-                return Prism::Transmission::Executor();
-            }
-            return NextLayer_->Executor();
-        }
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override;
 
         /**
-         * @brief 预读缓冲优先的部分读；结果与借用沿正式前门交付一次
-         * @param Buffer 接收缓冲区（借用到 completion 返回）
-         * @param Handler 正式完成；命中预读缓冲或上游已释放时异步交付
-         * @details 握手阶段预读的剩余字节先被消费，清空后透传底层。
+         * @brief 优先交付握手预读，再启动底层部分读。
+         * @param[out] Buffer 借用的接收缓冲，保持有效至完成回调返回。
+         * @param Handler 接收字节数和失败的完成回调；底层超报映射为 BrokenPipe。
+         * @details 预读优先；无上游时交付终态或 IoError。
          */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             if (Used_ > 0 || ReadTerminal_ || !NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), TakePending(Buffer));
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler), TakePending(Buffer));
                 return;
             }
             const auto Limit = Buffer.size();
-            NextLayer_->ReadSome(
-                Buffer,
+            NextLayer_->ReadSome(Buffer,
                 [Limit, Handler = std::move(Handler)](Prism::IoResult Result) mutable
                 {
                     if (Result.Bytes > Limit)
                     {
-                        Result = {0, Prism::Fault::FromNative(
-                                        Prism::make_error_code(Error::BrokenPipe))};
+                        Result = {0, Prism::Fault::FromNative(Prism::make_error_code(Error::BrokenPipe))};
                     }
                     Handler(std::move(Result));
                 });
         }
 
         /**
-         * @brief 底层透传写入，保持短写语义
+         * @brief 向底层载体启动一次部分写入。
+         * @param Buffer 借用的发送缓冲，保持有效且不变至完成回调返回。
+         * @param Handler 接收字节数和失败的完成回调；底层超报映射为 BrokenPipe。
+         * @details 上游缺失时异步交付 IoError。
          */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                    Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
             }
             const auto Limit = Buffer.size();
-            NextLayer_->WriteSome(
-                Buffer,
+            NextLayer_->WriteSome(Buffer,
                 [Limit, Handler = std::move(Handler)](Prism::IoResult Result) mutable
                 {
                     if (Result.Bytes > Limit)
                     {
-                        Result = {0, Prism::Fault::FromNative(
-                                        Prism::make_error_code(Error::BrokenPipe))};
+                        Result = {0, Prism::Fault::FromNative(Prism::make_error_code(Error::BrokenPipe))};
                     }
                     Handler(std::move(Result));
                 });
         }
 
-        /** @brief 真实写半关闭转交底层载体；读取方向保持可用。 */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        /**
+         * @brief 将写半关闭请求转交底层载体。
+         * @param Handler 接收半关闭结果的完成回调；无上游时收到 IoError。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {Prism::Fault::Code::IoError}});
+                Prism::IoCarrier::PostResult(Executor(), std::move(Handler),
+                    Prism::IoResult{0, {Prism::Fault::Code::IoError}});
                 return;
             }
             NextLayer_->WriteShutdown(std::move(Handler));
         }
 
-        /** @brief 封止并交付底层关闭；实际退出由 Activity()->Drain() 另行等待。 */
-        [[nodiscard]] auto OnClose() -> ControlResult override
-        {
-            if (NextLayer_)
-            {
-                return NextLayer_->Close();
-            }
-            return {};
-        }
-
-        /** @brief 可重复取消底层 I/O；成功不表示连接已关闭。 */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
-        {
-            if (NextLayer_)
-            {
-                return NextLayer_->Cancel();
-            }
-            return {};
-        }
+        /**
+         * @brief 向底层载体交付关闭请求。
+         * @return 底层关闭请求的结果；没有载体时返回成功。
+         * @note 请求完成不表示活动已排空。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override;
 
         /**
-         * @brief 获取内层传输（装饰器链导航）
+         * @brief 请求取消底层 I/O。
+         * @return 底层取消请求的结果；没有载体时返回成功。
+         * @note 成功不表示连接已关闭。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override;
+
+        /**
+         * @brief 获取内层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
          */
         [[nodiscard]] auto NextLayer() noexcept
-            -> Prism::Transmission * override
-        {
-            return NextLayer_.get();
-        }
+            -> Prism::IoCarrier* override;
 
         /**
-         * @brief 获取内层传输（const 版本）
+         * @brief 获取只读内层载体。
+         * @return 借用指针；没有载体时为空，本对象持有载体期间有效。
          */
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::Transmission * override
-        {
-            return NextLayer_.get();
-        }
+            -> const Prism::IoCarrier* override;
 
         /**
-         * @brief 释放底层传输所有权
+         * @brief 移交本对象持有的底层载体句柄。
+         * @return 共享句柄；没有载体时为空。
          */
-        [[nodiscard]] auto Release() -> SharedTransmission override
-        {
-            return std::move(NextLayer_);
-        }
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override;
 
         /**
-         * @brief 会话是否有效（已握手且底层存在）
-         * @return 有效返回 true
+         * @brief 查询连接是否已握手且仍持有底层载体。
+         * @return 已握手且底层载体存在时返回 true，否则返回 false。
          */
-        [[nodiscard]] auto IsValid() const noexcept -> bool
+        [[nodiscard]] auto IsValid() const noexcept
+            -> bool
         {
             return NextLayer_ != nullptr && Handshaken_;
         }
 
         /**
-         * @brief 获取底层传输引用（非拥有）
-         * @return 底层传输
+         * @brief 获取底层载体的共享句柄。
+         * @return 底层载体的共享句柄；没有载体时为空。
          */
-        [[nodiscard]] auto Underlying() noexcept -> SharedTransmission
+        [[nodiscard]] auto Underlying() noexcept
+            -> SharedIoCarrier
         {
             return NextLayer_;
         }
 
         /**
-         * @brief 获取会话级内存竞技场
-         * @return 非拥有资源指针（供握手/解析的临时分配）
-         * @note 分配的对象随 Conn 存活，Conn 析构时一次性回收
+         * @brief 获取会话级内存资源。
+         * @return 非拥有资源指针，其有效期不超过本对象。
+         * @note 使用该资源的对象须在资源失效前销毁。
          */
-        [[nodiscard]] auto Arena() noexcept -> Prism::Memory::ResourcePointer
-        {
-            return Mem_.Arena();
-        }
+        [[nodiscard]] auto Arena() noexcept
+            -> Prism::Memory::ResourcePointer;
 
         /**
-         * @brief 客户端握手：发送请求头（凭据 + 命令 + 地址）
-         * @param Target 目标地址
-         * @param Cmd 命令（CONNECT / udp_associate / mux）
-         * @return 错误码
-         * @details 构造并发送请求头，不读响应（对齐主库 trojan）。
-         * 由工厂 Connect 内部调用。
+         * @brief 客户端发送包含凭据、命令和目标的请求头。
+         * @param Target 编码请求头时读取的目标地址，保持有效至编码完成。
+         * @param Cmd 请求的连接、数据报或多路复用命令。
+         * @return 等待请求头写入结束；成功无值，失败返回协议或传输错误。
+         * @note 此操作只写请求头，不读取对端响应；调用方须保持 Conn 有效至协程完成。
          */
-        [[nodiscard]] auto WriteHandshake(
-            const Address &Target,
-            Command Cmd = Command::Connect) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+        [[nodiscard]] auto WriteHandshake(const Address& Target, Command Cmd = Command::Connect)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
             if (Cmd != Command::Connect && Cmd != Command::UdpAssociate && Cmd != Command::Mux)
             {
-                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadMessage));
+                co_return std::unexpected(
+                    Prism::Protocol::Common::FailureFromProtocolError(Error::BadMessage));
             }
             const auto Wire = BuildRequest(Cred_, Cmd, Target);
             if (Wire.empty())
             {
-                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAddress));
+                co_return std::unexpected(
+                    Prism::Protocol::Common::FailureFromProtocolError(Error::BadAddress));
             }
             const auto Written = co_await Prism::Protocol::Common::WriteAllIo(NextLayer_, Wire);
             if (Written.Failure.Failed())
@@ -258,16 +248,14 @@ namespace Prism::Trojan
         }
 
         /**
-         * @brief 服务端握手：解析请求头
-         * @param EnableTcp 是否允许 CONNECT 命令
-         * @param EnableUdp 是否允许 UDP_ASSOCIATE 命令
-         * @return 错误码与解析的请求
-         * @details 通过共享 Parser 增量读取并校验（凭据/CRLF/命令开关/atyp/尾部）。
-         * 认证失败不发送响应，静默断开（对齐 trojan-gfw）。
-         * 由工厂 Accept 内部调用。
+         * @brief 服务端读取并验证请求头。
+         * @param EnableTcp 是否允许 CONNECT 命令。
+         * @param EnableUdp 是否允许 UDP_ASSOCIATE 命令。
+         * @param EnableMux 是否允许多路复用命令。
+         * @return 支持的请求通过认证时返回请求；失败返回读取、协议、认证或取消错误。
+         * @note 此操作不发送协议响应；调用方须保持 Conn 有效至协程完成。
          */
-        [[nodiscard]] auto ReadHandshake(bool EnableTcp = true, bool EnableUdp = false,
-                                         bool EnableMux = true)
+        [[nodiscard]] auto ReadHandshake(bool EnableTcp = true, bool EnableUdp = false, bool EnableMux = true)
             -> Net::awaitable<std::expected<RequestHeader, Prism::Fault::Failure>>
         {
             Parser RequestParser("");
@@ -287,12 +275,11 @@ namespace Prism::Trojan
                 if (ParseError && ParseError != NeedMore)
                 {
                     const auto ParserError = static_cast<Error>(ParseError.value());
-                    co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
+                    co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(ParserError));
                 }
             }
 
-            const auto Parsed = RequestParser.Get();
+            auto Parsed = RequestParser.Get();
             const auto Cmd = Parsed.Cmd;
             if (Cmd == Command::Mux && !EnableMux)
             {
@@ -310,24 +297,26 @@ namespace Prism::Trojan
                     Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
             }
 
-            if (const auto *Authenticator = AuthOwner_.get())
+            if (const auto* Authenticator = AuthOwner_.get())
             {
                 const auto CredentialValue = RequestParser.CredentialValue();
-                auto AuthenticationResult = Authenticator->Authenticate(Prism::AuthenticationRequest{
-                    .AccountId = {},
-                    .Identity = {},
-                    .Credential = Prism::Account::CredentialView::Token(CredentialValue),
-                    .Rate = {}});
-                if (!AuthenticationResult && Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
+                auto AuthenticationResult =
+                    Authenticator->Authenticate(Prism::AuthenticationRequest{.AccountId = {},
+                        .Identity = {},
+                        .Credential = Prism::Account::CredentialView::Token(CredentialValue),
+                        .Rate = {}});
+                if (!AuthenticationResult &&
+                    Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
                 {
-                    auto Retry = [Owner = AuthOwner_, Credential = std::string(CredentialValue)]()
-                        -> Prism::AuthenticationResult
+                    auto Retry = [Owner = AuthOwner_,
+                                     Credential =
+                                         std::string(CredentialValue)]() -> Prism::AuthenticationResult
                     {
                         return Owner->Authenticate(Prism::AuthenticationRequest{
                             .Credential = Prism::Account::CredentialView::Token(Credential)});
                     };
-                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(
-                        std::move(Retry), AuthenticationResult.error());
+                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(std::move(Retry),
+                        AuthenticationResult.error());
                 }
                 if (!AuthenticationResult)
                 {
@@ -342,72 +331,108 @@ namespace Prism::Trojan
                 Identity_ = std::string(AuthLease_.Identity());
             }
 
-            RequestHeader RequestValue;
-            RequestValue.Cmd = Cmd;
-            RequestValue.Target = Parsed.Target;
-
-            Request_ = RequestValue;
+            Request_ = Parsed;
             Handshaken_ = true;
-            co_return RequestValue;
+            co_return Parsed;
         }
 
         /**
-         * @brief 获取服务端握手解析的请求
-         * @return 请求（ReadHandshake 成功后有效）
+         * @brief 获取服务端握手解析的请求。
+         * @return 请求头的借用引用；握手前为默认值，下一次成功握手会覆盖，且引用不得越过对象生命期。
          */
-        [[nodiscard]] auto Request() const -> const RequestHeader &
-        {
-            return Request_;
-        }
+        [[nodiscard]] auto Request() const
+            -> const RequestHeader&;
 
         /**
-         * @brief 转移协议认证产生的账户租约
-         * @return 已认证账户租约；静态密码认证时为空
+         * @brief 移交协议认证取得的账户租约。
+         * @return 尚无账户租约时为空；移交后本对象不再持有该租约。
          */
-        [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
+        [[nodiscard]] auto TakeAuthLease()
+            -> Prism::Account::AccountLease
         {
             return std::move(AuthLease_);
         }
 
-        /** @brief 获取认证后的 typed 账户身份。 */
-        [[nodiscard]] auto AccountId() const noexcept -> Prism::AccountId
+        /**
+         * @brief 获取认证后的账户标识。
+         * @return 当前记录的账户标识，尚未设置时为默认值。
+         */
+        [[nodiscard]] auto AccountId() const noexcept
+            -> Prism::AccountId
         {
             return AccountId_;
         }
 
-        /** @brief 获取认证后的非敏感身份文本。 */
-        [[nodiscard]] auto Identity() const noexcept -> std::string_view
+        /**
+         * @brief 获取认证后的身份文本。
+         * @return 尚无身份时为空；视图在身份更新或销毁对象后失效。
+         */
+        [[nodiscard]] auto Identity() const noexcept
+            -> std::string_view
         {
             return Identity_;
         }
 
     private:
-        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept -> std::size_t override
+        /**
+         * @brief 消费握手期间保存的转发前缀。
+         * @param Buffer 仅在调用期间借用的目标缓冲。
+         * @return 复制的字节数；缓冲或前缀为空时返回零。
+         */
+        [[nodiscard]] auto ReadForwardingPrefix(std::span<std::byte> Buffer) noexcept
+            -> std::size_t override
         {
-            return Buffer.empty() || Used_ == 0 ? 0 : TakePending(Buffer).Bytes;
+            if (Buffer.empty())
+            {
+                return 0;
+            }
+            if (Used_ == 0)
+            {
+                return 0;
+            }
+            return TakePending(Buffer).Bytes;
         }
 
-        [[nodiscard]] auto AcquireTransferNext() noexcept -> SharedTransmission override
+        /**
+         * @brief 为已握手的 CONNECT 请求获取下层转发载体。
+         * @return 握手未完成、命令非 CONNECT 或底层已移交时为空，否则返回底层句柄。
+         */
+        [[nodiscard]] auto AcquireTransferNext() noexcept
+            -> SharedIoCarrier override
         {
-            if (!Handshaken_ || Request_.Cmd != Command::Connect) return {};
+            if (!Handshaken_ || Request_.Cmd != Command::Connect)
+                return {};
             return NextLayer_;
         }
 
-        [[nodiscard]] auto SnapshotTransferRead() const noexcept -> std::optional<TransferReadState> override
+        /**
+         * @brief 在原域借用本层完整读取状态。
+         * @return 始终包含预读前缀和终态，并随末批前缀交付终态；前缀视图仅在本次同步检查或复制期间有效。
+         */
+        [[nodiscard]] auto SnapshotTransferRead() const noexcept
+            -> std::optional<TransferReadState> override
         {
             return TransferReadState{std::as_bytes(std::span(Buf_.data(), Used_)),
                 ReadTerminal_.value_or(Prism::Fault::Failure{}), TransferTerminalDelivery::WithLastPrefix};
         }
 
-        auto CommitTransferRead() noexcept -> void override
+        /** @brief 确认转发移交后清除已移交的预读和终态。 */
+        auto CommitTransferRead() noexcept
+            -> void override
         {
             Buf_.clear();
             Used_ = 0;
             ReadTerminal_.reset();
         }
 
-        /** @brief 预读缓冲优先的真实部分读；内部精确读与协议前门共用同一实现。 */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 读取一段数据，优先消费握手期间的预读。
+         * @param[out] Buffer 借用的接收缓冲，保持有效至协程完成。
+         * @return 返回读取字节数和终态；无上游且无预读终态时返回 IoError。
+         * @note 调用方须保持 Conn 有效至协程完成。
+         */
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             if (Used_ > 0 || ReadTerminal_)
             {
@@ -420,8 +445,14 @@ namespace Prism::Trojan
             co_return co_await NextLayer_->ReadSome(Buffer);
         }
 
-        /** @brief 底层透传的真实部分写；失败与短写语义由底层定义。 */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer) -> Net::awaitable<Prism::IoResult>
+        /**
+         * @brief 向底层载体写入一段数据。
+         * @param Buffer 借用且保持不变至协程完成的发送缓冲。
+         * @return 返回底层交付的字节数和失败；无上游时返回 IoError。
+         * @note 调用方须保持 Conn 有效至协程完成。
+         */
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             if (!NextLayer_)
             {
@@ -430,8 +461,13 @@ namespace Prism::Trojan
             co_return co_await NextLayer_->WriteSome(Buffer);
         }
 
-        /** @brief 消费预读缓冲；无缓冲或上游已释放时返回 0 字节与确定的领域失败码。 */
-        [[nodiscard]] auto TakePending(std::span<std::byte> Buffer) -> Prism::IoResult
+        /**
+         * @brief 消费握手期间缓存的预读字节。
+         * @param[out] Buffer 借用的目标缓冲；为空时不消费数据。
+         * @return 有预读字节时返回复制数且暂不交付终态；无字节时返回缓存终态或 IoError。
+         */
+        [[nodiscard]] auto TakePending(std::span<std::byte> Buffer)
+            -> Prism::IoResult
         {
             if (Used_ == 0)
             {
@@ -456,166 +492,46 @@ namespace Prism::Trojan
         }
 
         /**
-         * @brief 读取地址体（ATYP 已由调用方解析）
-         * @param Output 输出地址
-         * @return 错误码
-         * @note 转发层：统一实现见 Protocol/common::ReadAddressBody
+         * @brief 精确读取指定缓冲并保留超读字节与读取终态。
+         * @param[out] Buffer 借用的目标缓冲，保持有效至协程完成。
+         * @return 空缓冲成功返回 0；填满时返回累计字节，提前失败或无进展时返回已读字节及错误；满缓冲后的终态留给后续读取。
+         * @note 超报映射为 InvalidArgument 并缓存为终态；调用方须保持 Conn 有效至协程完成。
          */
-        [[nodiscard]] auto ReadAddressBody(Address &Output) -> Net::awaitable<Error>
-        {
-            return Prism::Trojan::ReadAddressBody(
-                Output,
-                [this](std::span<std::uint8_t> Buffer) -> Net::awaitable<bool>
-                {
-                    return ReadExactImpl(Buffer);
-                });
-        }
-
-        /**
-         * @brief 精确读取指定字节数（内部缓冲优先 + 底层补充）
-         * @param Buffer 目标缓冲区
-         * @return true = 失败（EOF / 底层错误）
-         * @details 超读字节保留在内部缓冲供后续消费。
-         */
-        [[nodiscard]] auto ReadExactImpl(std::span<std::uint8_t> Buffer)
-            -> Net::awaitable<bool>
-        {
-            const auto Result = co_await ReadExactIo(Buffer);
-            co_return Result.Failure.Failed() || Result.Bytes != Buffer.size();
-        }
-
-        /** @brief 精确读取字段，完整字节先交付并保留 overread 尾部与终态。 */
         [[nodiscard]] auto ReadExactIo(std::span<std::uint8_t> Buffer)
-            -> Net::awaitable<Prism::IoResult>
-        {
-            Prism::IoResult Result;
-            std::size_t Done = 0;
-            while (Done < Buffer.size())
-            {
-                if (Used_ > 0)
-                {
-                    const auto N = std::min(Buffer.size() - Done, Used_);
-                    std::memcpy(Buffer.data() + Done, Buf_.data(), N);
-                    if (N < Used_)
-                    {
-                        std::memmove(Buf_.data(), Buf_.data() + N, Used_ - N);
-                        Used_ -= N;
-                    }
-                    else
-                    {
-                        Buf_.clear();
-                        Used_ = 0;
-                    }
-                    Done += N;
-                    Result.Bytes = Done;
-                    continue;
-                }
-                if (ReadTerminal_)
-                {
-                    Result.Failure = *ReadTerminal_;
-                    co_return Result;
-                }
-                if (!NextLayer_)
-                {
-                    Result.Failure = {Prism::Fault::Code::IoError};
-                    co_return Result;
-                }
-                std::array<std::uint8_t, 512> Chunk;
-                const auto Part = co_await NextLayer_->ReadSome(
-                    std::span<std::byte>(reinterpret_cast<std::byte*>(Chunk.data()), Chunk.size()));
-                if (Part.Bytes > Chunk.size())
-                {
-                    ReadTerminal_ = Prism::Fault::Failure{
-                        Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
-                    Result.Failure = *ReadTerminal_;
-                    co_return Result;
-                }
-                const auto Consumed = std::min(Buffer.size() - Done, Part.Bytes);
-                if (Consumed != 0)
-                {
-                    std::memcpy(Buffer.data() + Done, Chunk.data(), Consumed);
-                    Done += Consumed;
-                    Result.Bytes = Done;
-                }
-                if (Part.Bytes > Consumed)
-                {
-                    Buf_.insert(
-                        Buf_.end(), Chunk.begin() + static_cast<std::ptrdiff_t>(Consumed),
-                        Chunk.begin() + static_cast<std::ptrdiff_t>(Part.Bytes));
-                    Used_ += Part.Bytes - Consumed;
-                }
-                if (Part.Failure.Failed())
-                {
-                    ReadTerminal_ = Part.Failure;
-                    if (Done == Buffer.size())
-                    {
-                        co_return Result;
-                    }
-                    Result.Failure = Part.Failure;
-                    co_return Result;
-                }
-                if (Part.Bytes == 0)
-                {
-                    Result.Failure = {Prism::Fault::Code::WouldBlock};
-                    co_return Result;
-                }
-            }
-            co_return Result;
-        }
+            -> Net::awaitable<Prism::IoResult>;
 
-        /**
-         * @brief 发送全部字节
-         * @param Data 数据
-         * @return true = 失败
-         */
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
-            -> Net::awaitable<bool>
-        {
-            std::size_t Done = 0;
-            while (Done < Data.size())
-            {
-                if (!NextLayer_)
-                {
-                    co_return true;
-                }
-                const auto Part = co_await NextLayer_->WriteSome(
-                    std::span<const std::byte>(reinterpret_cast<const std::byte *>(Data.data() + Done),
-                                               Data.size() - Done));
-                if (Part.Failure.Failed())
-                {
-                    co_return true;
-                }
-                if (Part.Bytes == 0)
-                {
-                    co_return true; // 底层零字节写入，防死循环
-                }
-                if (Part.Bytes > Data.size() - Done)
-                {
-                    co_return true;
-                }
-                Done += Part.Bytes;
-            }
-            co_return false;
-        }
-
-        SharedTransmission NextLayer_;              ///< 上游传输（基类传参，运行时多态）
-        std::string Cred_;                            ///< 预计算凭据（SHA224 hex）
-        Prism::SharedAuthenticator AuthOwner_{}; ///< 认证器共享所有权
-        Prism::Account::AccountLease AuthLease_{}; ///< 协议认证租约
-        Prism::AccountId AccountId_{};              ///< typed 账户身份
-        std::string Identity_{};                      ///< 非敏感身份文本
-        RequestHeader Request_;                      ///< 服务端握手解析结果
-        Memory Mem_;                                  ///< 会话内存策略（Arena，热路径零释放分配）
-        typename Memory::template Buffer<std::uint8_t> Buf_{Mem_.Arena()}; ///< 预读缓冲（隧道数据暂存）
-        std::size_t Used_{0};                                              ///< 缓冲中有效字节数
-        std::optional<Prism::Fault::Failure> ReadTerminal_{}; ///< 缓存字节排空后的终态
-        bool Handshaken_{false};                                           ///< 握手完成标志
+        /** @brief 共享持有的底层传输。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 预计算的 SHA224 十六进制凭据。 */
+        std::string Cred_;
+        /** @brief 共享持有的认证器。 */
+        Prism::SharedAuthenticator AuthOwner_{};
+        /** @brief 协议认证取得的账户租约。 */
+        Prism::Account::AccountLease AuthLease_{};
+        /** @brief 认证后的账户标识。 */
+        Prism::AccountId AccountId_{};
+        /** @brief 认证后保存的身份文本。 */
+        std::string Identity_{};
+        /** @brief 服务端握手解析出的请求。 */
+        RequestHeader Request_;
+        /** @brief 会话使用的内存策略。 */
+        Memory Mem_;
+        /** @brief 暂存握手期间预读字节的缓冲。 */
+        typename Memory::template Buffer<std::uint8_t> Buf_{Mem_.Arena()};
+        /** @brief 预读缓冲中的有效字节数。 */
+        std::size_t Used_{0};
+        /** @brief 缓存字节排空后交付的读取终态。 */
+        std::optional<Prism::Fault::Failure> ReadTerminal_{};
+        /** @brief 是否已经完成协议握手。 */
+        bool Handshaken_{false};
     };
 
-    /// 流连接共享指针
+    /** @brief 使用默认内存策略的 Trojan 连接共享句柄。 */
     using SharedConn = std::shared_ptr<Conn<>>;
 
     // 编译期验证：Conn 满足传输接口概念（可被其他协议工厂接收）
-    static_assert(Prism::TransmissionLike<Conn<>>);
+    static_assert(Prism::IoCarrierLike<Conn<>>);
 
 } // namespace Prism::Trojan
+
+#include <Prism/Protocols/Trojan/ConnImpl.hpp>

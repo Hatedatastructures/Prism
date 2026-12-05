@@ -1,8 +1,6 @@
 /**
  * @file Profile.hpp
  * @brief Prism 识别 Profile 的编译编排与只读查询。
- * @details Profile 发布已排序候选 owner、首字节决策表和 SNI 路由索引；
- *          启动校验与索引构造分别位于独立的 support headers。
  */
 
 #pragma once
@@ -18,15 +16,16 @@
 #include <vector>
 
 #include <Prism/Runtime/Recognition/Candidate.hpp>
-#include <Prism/Runtime/Recognition/CandidateHandle.hpp>
-#include <Prism/Runtime/Recognition/DecisionTable.hpp>
-#include <Prism/Runtime/Recognition/ProfileRoutes.hpp>
-#include <Prism/Runtime/Recognition/ProfileTypes.hpp>
+#include <Prism/Runtime/Recognition/CandHandle.hpp>
+#include <Prism/Runtime/Recognition/DecTable.hpp>
+#include <Prism/Runtime/Recognition/ProfRoutes.hpp>
+#include <Prism/Runtime/Recognition/ProfTypes.hpp>
 
 namespace Prism::Recognition
 {
 
     class Profile;
+    /** @brief 不可变识别 Profile 的共享 owner。 */
     using SharedProfile = std::shared_ptr<const Profile>;
 
     /**
@@ -36,69 +35,140 @@ namespace Prism::Recognition
      */
     struct ProfileModel
     {
+        /** @brief 识别模式。 */
         RecognitionMode Mode{RecognitionMode::Configured};
+        /** @brief 配置指定的候选编号。 */
         CandidateId ConfiguredCandidate{InvalidCandidate};
+        /** @brief 识别预算。 */
         RecognitionBudget Budget{};
+        /** @brief 持有候选的共享 owner。 */
         SharedCandidateStore Candidates{};
-        DecisionTable Decision;
+        /** @brief 已构造的首字节决策表。 */
+        DecTable Decision;
+        /** @brief 已构造的 SNI 路由索引。 */
         ProfileRouteIndex Routes;
     };
 
     namespace ProfileSupport
     {
+        /**
+         * @brief 根据候选构造并发布首字节决策表。
+         * @param Candidates 调用期间借用的候选列表。
+         * @param[in,out] Decision 尚未发布的决策表；不清除已有内容，失败时可能已部分更新。
+         * @return 成功发布时为空，否则返回构造错误；已发布的表会拒绝修改或再次发布。
+         * @note 候选首字节集合复制所需的分配异常向调用方传播。
+         */
         [[nodiscard]] auto BuildDecisionTable(const std::vector<CandidateSpec>& Candidates,
-            DecisionTable& Decision) -> std::optional<ProfileError>;
+                                              DecTable& Decision)
+            -> std::optional<ProfileError>;
     }
 
     /**
      * @class Profile
      * @brief 已编译且不可变的识别 Profile。
-     * @details 编译只发生在启动/配置冷路径；在线调用只读取已发布 owner。
+     * @details 在线调用只读取已发布 owner。
      */
     class Profile : public std::enable_shared_from_this<Profile>
     {
     public:
-        Profile(const Profile &) = delete;
-        auto operator=(const Profile &) -> Profile & = delete;
-        Profile(Profile &&) = delete;
-        auto operator=(Profile &&) -> Profile & = delete;
+        /**
+         * @brief 禁止复制 Profile。
+         * @param 1 被禁止复制的 Profile。
+         */
+        Profile(const Profile&) = delete;
+
+        /**
+         * @brief 禁止复制赋值。
+         * @param 1 被禁止复制的 Profile。
+         * @return 此操作已禁用。
+         */
+        auto operator=(const Profile&)
+            -> Profile& = delete;
+
+        /**
+         * @brief 禁止移动 Profile。
+         * @param 1 被禁止移动的 Profile。
+         */
+        Profile(Profile&&) = delete;
+
+        /**
+         * @brief 禁止移动赋值。
+         * @param 1 被禁止移动的 Profile。
+         * @return 此操作已禁用。
+         */
+        auto operator=(Profile&&)
+            -> Profile& = delete;
+
+        /** @brief 释放本 Profile 持有的共享状态。 */
         ~Profile() = default;
 
         /**
          * @brief 编译并验证 Profile。
-         * @param Spec 启动阶段配置；函数取得其候选和路由值的所有权。
-         * @return 成功时返回不可变 Profile。
+         * @param Spec 按值接收的启动配置。
+         * @return 成功时返回不可变 Profile，校验或索引构造失败时返回 ProfileError。
+         * @note 分配等未捕获异常会传播给调用方。
          */
-        [[nodiscard]] static auto Compile(ProfileSpec Spec) -> std::expected<SharedProfile, ProfileError>;
+        [[nodiscard]] static auto Compile(ProfileSpec Spec)
+            -> std::expected<SharedProfile, ProfileError>;
 
-        /// 识别模式。
-        [[nodiscard]] auto Mode() const noexcept -> RecognitionMode
+        /**
+         * @brief 查询识别模式。
+         * @return 编译时保存的模式。
+         */
+        [[nodiscard]] auto Mode() const noexcept
+            -> RecognitionMode
         {
             return Mode_;
         }
 
-        /// Configured 模式明确选中的候选编号。
-        [[nodiscard]] auto ConfiguredCandidate() const noexcept -> CandidateId
+        /**
+         * @brief 查询配置指定的候选。
+         * @return 编译时保存的候选编号；未指定时为 InvalidCandidate。
+         */
+        [[nodiscard]] auto ConfiguredCandidate() const noexcept
+            -> CandidateId
         {
             return ConfiguredCandidate_;
         }
 
-        /// 总预算。
-        [[nodiscard]] auto Budget() const noexcept -> RecognitionBudget
+        /**
+         * @brief 查询识别预算。
+         * @return 编译时保存的预算副本。
+         */
+        [[nodiscard]] auto Budget() const noexcept
+            -> RecognitionBudget
         {
             return Budget_;
         }
 
-        /// 候选数量。
-        [[nodiscard]] auto CandidateCount() const noexcept -> std::size_t
+        /**
+         * @brief 查询候选数量。
+         * @return 已发布的候选数量；没有候选存储时返回零。
+         */
+        [[nodiscard]] auto CandidateCount() const noexcept
+            -> std::size_t
         {
-            return Candidates_ ? Candidates_->Size() : 0;
+            if (Candidates_)
+            {
+                return Candidates_->Size();
+            }
+            return 0;
         }
 
-        [[nodiscard]] auto HasTlsCandidate() const noexcept -> bool;
+        /**
+         * @brief 查询是否包含 TLS 候选。
+         * @return 存在 TLS 载体类别或 TLS 协议候选时为 true，否则为 false。
+         */
+        [[nodiscard]] auto HasTlsCandidate() const noexcept
+            -> bool;
 
-        /// 按稳定 tier/priority 顺序获取候选 ID。
-        [[nodiscard]] auto CandidateIdAt(std::size_t Index) const noexcept -> CandidateId
+        /**
+         * @brief 按稳定 tier/priority 顺序查询候选编号。
+         * @param Index 从零开始的位置。
+         * @return 对应编号；候选存储为空或位置越界时为 InvalidCandidate。
+         */
+        [[nodiscard]] auto CandidateIdAt(std::size_t Index) const noexcept
+            -> CandidateId
         {
             if (!Candidates_ || Index >= Candidates_->Size())
             {
@@ -107,75 +177,135 @@ namespace Prism::Recognition
             return Candidates_->Values()[Index].Id;
         }
 
-        [[nodiscard]] auto CandidateName(CandidateId Id) const -> std::string;
+        /**
+         * @brief 按身份查询候选名称。
+         * @param Id 候选身份。
+         * @return 候选名称的副本；未找到时返回空字符串。
+         * @note 复制名称的分配异常向调用方传播。
+         */
+        [[nodiscard]] auto CandidateName(CandidateId Id) const
+            -> std::string;
 
+        /**
+         * @brief 按身份查询候选的协议类型。
+         * @param Id 候选身份。
+         * @return 协议类型；未找到时返回 Unknown。
+         */
         [[nodiscard]] auto CandidateProtocol(CandidateId Id) const noexcept
             -> Prism::Contract::ProtocolType;
 
-        /// 查询首字节候选；返回固定大小位图，不暴露 Profile 内部存储。
-        [[nodiscard]] auto LookupCandidates(std::uint8_t FirstByte) const noexcept -> CandidateBitmap
+        /**
+         * @brief 查询指定首字节的候选。
+         * @param FirstByte 输入首字节。
+         * @return 索引候选与 fallback 候选并集的位图副本。
+         */
+        [[nodiscard]] auto LookupCandidates(std::uint8_t FirstByte) const noexcept
+            -> CandidateBitmap
         {
             return Decision_.Lookup(FirstByte);
         }
 
-        /// 查询 fallback 候选；返回固定大小位图。
-        [[nodiscard]] auto FallbackCandidates() const noexcept -> CandidateBitmap
+        /**
+         * @brief 查询 fallback 候选。
+         * @return fallback 候选位图的副本。
+         */
+        [[nodiscard]] auto FallbackCandidates() const noexcept
+            -> CandidateBitmap
         {
             return Decision_.Fallback();
         }
 
-        /// 查询仅由显式 FirstBytes 产生的首字节候选，不包含 fallback。
-        [[nodiscard]] auto IndexedCandidates(std::uint8_t FirstByte) const noexcept -> CandidateBitmap;
+        /**
+         * @brief 查询去除 fallback 后的首字节候选。
+         * @param FirstByte 输入首字节。
+         * @return 索引结果去除所有 fallback 位后的位图副本。
+         * @note TLS 候选可以使用隐式首字节索引。
+         */
+        [[nodiscard]] auto IndexedCandidates(std::uint8_t FirstByte) const noexcept
+            -> CandidateBitmap;
 
-        /// 决策表已发布。
-        [[nodiscard]] auto IsDecisionSealed() const noexcept -> bool
+        /**
+         * @brief 查询决策表是否已发布。
+         * @return 已发布时为 true，否则为 false。
+         */
+        [[nodiscard]] auto IsDecisionSealed() const noexcept
+            -> bool
         {
             return Decision_.IsSealed();
         }
 
-        /// 返回持有候选 owner 的句柄；句柄可安全跨协程保存。
-        [[nodiscard]] auto FindCandidate(CandidateId Id) const -> CandidateHandle
+        /**
+         * @brief 按编号创建候选访问句柄。
+         * @param Id 要查询的候选编号。
+         * @return 持有候选存储的句柄；编号未找到时句柄无效。
+         */
+        [[nodiscard]] auto FindCandidate(CandidateId Id) const
+            -> CandHandle
         {
-            return CandidateHandle(Candidates_, Id);
+            return CandHandle(Candidates_, Id);
         }
 
         /**
          * @brief 查询 SNI 路由。
-         * @param Sni 客户端 SNI。
-         * @return 精确或最长单标签 wildcard 的候选 ID，最后才使用默认候选。
+         * @param Sni 调用期间借用的客户端 SNI。
+         * @return 精确或最长单标签通配匹配的编号；无匹配时使用默认候选，均无则返回空值。
+         * @note 规范化 SNI 的分配异常向调用方传播。
          */
-        [[nodiscard]] auto LookupRoute(std::string_view Sni) const -> std::optional<CandidateId>
+        [[nodiscard]] auto LookupRoute(std::string_view Sni) const
+            -> std::optional<CandidateId>
         {
             return ProfileSupport::LookupRoute(Routes_, Sni);
         }
 
-        /// 精确路由条目数。
-        [[nodiscard]] auto ExactRouteCount() const noexcept -> std::size_t
+        /**
+         * @brief 查询精确路由数量。
+         * @return 精确路由条目数。
+         */
+        [[nodiscard]] auto ExactRouteCount() const noexcept
+            -> std::size_t
         {
             return Routes_.Exact.size();
         }
 
-        /// wildcard 路由条目数。
-        [[nodiscard]] auto WildcardRouteCount() const noexcept -> std::size_t
+        /**
+         * @brief 查询通配路由数量。
+         * @return 通配路由条目数。
+         */
+        [[nodiscard]] auto WildcardRouteCount() const noexcept
+            -> std::size_t
         {
             return Routes_.Wildcards.size();
         }
 
-        /// 是否配置了至少一个 SNI 路由。
-        [[nodiscard]] auto HasRoutes() const noexcept -> bool
+        /**
+         * @brief 查询是否配置了路由或默认候选。
+         * @return 存在精确路由、通配路由或默认候选时为 true，否则为 false。
+         */
+        [[nodiscard]] auto HasRoutes() const noexcept
+            -> bool
         {
             return !Routes_.Exact.empty() || !Routes_.Wildcards.empty() ||
                 Routes_.DefaultCandidate != InvalidCandidate;
         }
 
     private:
+        /**
+         * @brief 按值接管编译后的 Profile 状态。
+         * @param Data 候选存储、决策表和路由等已编译值。
+         */
         explicit Profile(ProfileModel Data);
 
+        /** @brief 已发布的识别模式。 */
         RecognitionMode Mode_{RecognitionMode::Configured};
+        /** @brief 配置指定的候选编号。 */
         CandidateId ConfiguredCandidate_{InvalidCandidate};
+        /** @brief 已发布的识别预算。 */
         RecognitionBudget Budget_{};
+        /** @brief 持有候选数据的共享 owner。 */
         SharedCandidateStore Candidates_{};
-        DecisionTable Decision_{};
+        /** @brief 已发布的首字节决策表。 */
+        DecTable Decision_{};
+        /** @brief 已发布的 SNI 路由索引。 */
         ProfileRouteIndex Routes_{};
     };
 

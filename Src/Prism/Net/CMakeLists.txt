@@ -1,7 +1,7 @@
 # 网络值模型与 socket/DNS owner。
 PrismAddStaticTarget(PrismNetworkModel
     SOURCES
-        NetworkValues.cpp
+        NetValues.cpp
     HEADERS
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/DomainName.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Host.hpp
@@ -12,33 +12,32 @@ target_link_libraries(PrismNetworkModel PRIVATE BoostSystemHeaderOnly)
 
 PrismAddStaticTarget(PrismNet
     SOURCES
-        Dns/AddressList.cpp
+        Dns/AddrList.cpp
         Dns/Answer.cpp
         Dns/Cache.cpp
         Dns/Config.cpp
         Dialer/Dialer.cpp
         Dns/Doh.cpp
-        Dns/Format.cpp
-        Dns/QueryExecutor.cpp
-        Dns/QueryIdentity.cpp
+        Dns/QueryExec.cpp
+        Dns/QueryKey.cpp
         Dns/QueryIds.cpp
         Dns/Record.cpp
         Dns/Resolver.cpp
-        Dns/ResolverState.cpp
+        Dns/ResState.cpp
         Dns/Rules.cpp
         Dns/TcpFrame.cpp
         Dns/Upstream.cpp
-        Datagram/Association.cpp
-        Datagram/Egress.cpp
+        Datagram/AssocFact.cpp
+        Datagram/UdpEgress.cpp
         Relay.cpp
-        Tcp/SocketExecutorTransfer.cpp
-        UdpRelay.cpp
+        Tcp/SockXfer.cpp
     HEADERS
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/Association.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/Egress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/AssocFact.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Datagram/UdpEgress.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dialer/Dialer.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/AttemptDeadline.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/AddressList.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dialer/Stream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/TryExpiry.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/AddrList.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Answer.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/AnswerSet.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Cache.hpp
@@ -46,42 +45,40 @@ PrismAddStaticTarget(PrismNet
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Config.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/ConnPool.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Doh.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Format.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/QueryIdentity.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/QueryKey.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/QueryType.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Resolver.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Rules.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Transport.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/Upstream.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/UpstreamTypes.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Dns/UpTypes.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Relay/Relay.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/StreamEgress.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/StreamRelay.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/WorkerDialService.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Tcp/SocketExecutorTransfer.hpp
-        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/UdpRelay.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/DialEgress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/RelaySvc.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Services/WorkerDial.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Net/Tcp/SockXfer.hpp
     PRIVATE_HEADERS
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dialer/Detail/AttemptRetirement.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/AliasIndex.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/CheckedAnswer.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ConfigOptions.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/CheckAns.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResOpts.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Deadline.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/DohResponse.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/DohReply.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Exchange.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Fallback.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Maintenance.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/MaintOwner.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Name.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/QueryExecutor.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/QueryExec.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/QueryIds.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Record.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResolverCacheResults.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResolverFailure.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResolverOwner.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/CacheRes.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResFault.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/ResOwner.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Scan.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/TcpTransport.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/TlsTransport.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UdpTransport.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UpstreamState.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/TcpLink.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/TlsLink.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UdpLink.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UpReq.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UpState.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/UpOps.hpp
         ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Dns/Detail/Wire.hpp
-        ${PROJECT_SOURCE_DIR}/Src/Prism/Net/Udp/Detail/EndpointRetirement.hpp
 )

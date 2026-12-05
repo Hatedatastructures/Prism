@@ -1,17 +1,19 @@
-AddPrismTest(CatalogTest.cpp ProviderCatalogTest)
-AddPrismTest(AnytlsRetirementTest.cpp)
-AddPrismTest(QuicProviderTest.cpp)
-target_sources(AnytlsRetirementTest PRIVATE CatalogFixture.hpp)
+AddPrismTest(CatTest.cpp ProviderCatalogTest)
+target_sources(ProviderCatalogTest PRIVATE CatOwner.hpp)
+AddPrismTest(AnytlsRet.cpp AnytlsRetirementTest)
+AddPrismTest(QuicTest.cpp QuicProviderTest)
+target_sources(AnytlsRetirementTest PRIVATE CatFix.hpp)
 target_link_libraries(AnytlsRetirementTest PRIVATE
     PrismFoundation PrismAccount PrismTransport PrismRuntime PrismComposition
     PrismProtocolAnytls PrismTestSupport)
 target_link_libraries(QuicProviderTest PRIVATE
     PrismComposition PrismFoundation PrismAccount PrismNet PrismIngressContract
     PrismProtocolQuic PrismProtocolQuicNative)
-target_sources(QuicProviderTest PRIVATE QuicFixture.hpp CatalogFixture.hpp ../../../TestSupport/Prism/QuicFactory.hpp)
+target_sources(QuicProviderTest PRIVATE QuicFix.hpp CatFix.hpp ../../../TestSupport/Prism/QuicFact.hpp)
 
-AddPrismTest(Hysteria2FactoryTest.cpp)
-target_sources(Hysteria2FactoryTest PRIVATE QuicFixture.hpp CatalogFixture.hpp)
+AddPrismTest(Hyst2Fact.cpp Hysteria2FactoryTest)
+target_include_directories(Hysteria2FactoryTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_sources(Hysteria2FactoryTest PRIVATE QuicFix.hpp CatFix.hpp)
 target_link_libraries(Hysteria2FactoryTest PRIVATE
     PrismFoundation PrismAccount PrismTransport PrismNet PrismRuntime
     PrismComposition PrismProtocolQuic PrismProtocolQuicNative
@@ -20,8 +22,8 @@ target_link_libraries(Hysteria2FactoryTest PRIVATE
 target_link_libraries(ProviderCatalogTest PRIVATE
     PrismComposition PrismFoundation PrismAccount PrismIoContracts PrismIngressModel
     PrismIngressContract PrismStreamContract PrismTransport PrismProtocolShadowsocks2022)
-AddPrismTest(StandardProviderTest.cpp)
-target_sources(StandardProviderTest PRIVATE CatalogFixture.hpp)
+AddPrismTest(StdProv.cpp StandardProviderTest)
+target_sources(StandardProviderTest PRIVATE CatFix.hpp)
 target_link_libraries(StandardProviderTest PRIVATE
     PrismComposition PrismFoundation PrismAccount PrismNet PrismProtocolSocks5
     PrismProtocolShadowsocks2022)
@@ -124,7 +126,6 @@ add_dependencies(PrismProviderValidation
     CarrierSelectionTest
     CarrierProtocolTest
     RecognitionProtocolTest
-    RecognitionProbeRouteTest
     RecognitionTlsTest
     RestlsStartupTest
     SecretResolutionStageTest
@@ -133,7 +134,6 @@ add_dependencies(PrismProviderValidation
     Shadowsocks2022BeastTest
     Socks5IngressTest
     Socks5CancelIngressTest
-    Socks5BeastTest
     Socks5CodecOwnerTest
     Socks5ConnErrorMatrix
     Socks5ConnSession
@@ -145,10 +145,8 @@ add_dependencies(PrismProviderValidation
     Socks5UdpE2ETest
     Ss2022CodecDeep
     Ss2022ConnErrorMatrix
-    Ss2022DgramSession
     SS2022E2ETest
     Ss2022GatewayTest
-    SS2022UdpE2ETest
     Ss2022UdpWireOrder
     StandardProviderTest
     TlsRecordReassemblyTest

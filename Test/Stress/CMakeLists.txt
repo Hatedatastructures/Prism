@@ -1,0 +1,17 @@
+# 压力测试子模块。
+if(PRISM_ENABLE_STRESS)
+    add_subdirectory(Integration)
+    add_subdirectory(Network)
+    add_subdirectory(Recognition)
+
+    AddPrismStressTest(Hysteria2/StressTest.cpp Hysteria2StressTest)
+    target_link_libraries(Hysteria2StressTest PRIVATE PrismTransport PrismProtocolHysteria2 PrismTestSupport)
+    AddPrismStressTest(Socks5/StressTest.cpp Socks5StressTest)
+    target_link_libraries(Socks5StressTest PRIVATE PrismFoundation PrismTransport PrismProtocolSocks5)
+    AddPrismStressTest(Trojan/StressTest.cpp TrojanStressTest)
+    target_link_libraries(TrojanStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolTrojan)
+    AddPrismStressTest(Vless/StressTest.cpp VlessStressTest)
+    target_link_libraries(VlessStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolVless)
+    AddPrismStressTest(Vmess/StressTest.cpp VmessStressTest)
+    target_link_libraries(VmessStressTest PRIVATE PrismFoundation PrismTransport PrismProtocolVmess)
+endif()

@@ -3,7 +3,7 @@
  * @brief 标准 gRPC/HTTP2 Gun endpoint 与 Go h2c reference 的双向业务端点。
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -12,8 +12,9 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Gun/Grpc.hpp>
-#include <Prism/Protocols/Gun/Detail/GrpcSession.hpp>
+#include <Prism/Net/Host.hpp>
+#include <Prism/Protocols/Gun/GrpcStream.hpp>
+#include <Prism/Protocols/Gun/Detail/GrpcSess.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
 #include <charconv>
@@ -37,13 +38,24 @@ namespace
     namespace Net = boost::asio;
     using Tcp = Net::ip::tcp;
 
+    /** @brief 保存 Gun gRPC 互操作程序的命令行选项。 */
     struct Options final
     {
+        /** @brief 选择服务端或客户端的模式名。 */
         std::string Mode{"client"};
+        /** @brief 监听或连接地址文本。 */
         std::string Address{"127.0.0.1:19098"};
     };
 
-    [[nodiscard]] auto ParseOptions(const int Argc, char **Argv) -> std::optional<Options>
+    /**
+     * @brief 从参数对读取互操作选项。
+     * @param Argc 参数总数。
+     * @param Argv 进程参数数组，仅在解析期间借用。
+     * @return 解析后的选项；遇到未知参数对时返回空。
+     * @details 末尾单个参数会被忽略。
+     */
+    [[nodiscard]] auto ParseOptions(const int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -66,7 +78,13 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto SplitAddress(std::string_view Value) -> std::optional<Tcp::endpoint>
+    /**
+     * @brief 将地址文本解析为 IP 端点。
+     * @param Value 待解析的 IP 地址和端口文本。
+     * @return 解析成功时返回端点，地址或端口无效时返回空。
+     */
+    [[nodiscard]] auto SplitAddress(std::string_view Value)
+        -> std::optional<Tcp::endpoint>
     {
         const auto Colon = Value.rfind(':');
         if (Colon == std::string_view::npos || Colon == 0U)
@@ -89,18 +107,37 @@ namespace
         return Tcp::endpoint(Address, static_cast<std::uint16_t>(Port));
     }
 
-    /** @brief 输出 gRPC interop 的领域失败和原生错误身份。 */
-    auto LogFailure(const std::string_view Phase, const Prism::Fault::Failure &Failure) -> void
+    /**
+     * @brief 输出 gRPC 互操作的领域失败和原生错误。
+     * @param Phase 标识操作阶段的文本。
+     * @param Failure 待输出的失败值。
+     */
+    auto LogFailure(const std::string_view Phase, const Prism::Fault::Failure &Failure)
+        -> void
     {
         const auto Description = Prism::Fault::Describe(Failure.Code);
-        const auto Native = Failure.Native ? Failure.Native : Prism::Fault::ToNative(Failure);
+        std::error_code Native;
+        if (Failure.Native)
+        {
+            Native = Failure.Native;
+        }
+        else
+        {
+            Native = Prism::Fault::ToNative(Failure);
+        }
         std::fprintf(stderr, "FAIL: Gun gRPC %.*s code=%.*s native=%s:%d\n",
                      static_cast<int>(Phase.size()), Phase.data(),
                      static_cast<int>(Description.size()), Description.data(),
                      Native.category().name(), Native.value());
     }
 
-    [[nodiscard]] auto RunServer(const Options &OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 接受一条连接并运行 Gun gRPC 服务端会话。
+     * @param OptionsValue 服务端选项的引用，须保持有效直至协程完成。
+     * @return 等待会话结束；成功返回 0，运行失败返回 1，地址无效返回 2。
+     */
+    [[nodiscard]] auto RunServer(const Options &OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Endpoint = SplitAddress(OptionsValue.Address);
         if (!Endpoint)
@@ -126,7 +163,7 @@ namespace
         std::fflush(stdout);
         auto Socket = co_await Acceptor.async_accept(Net::use_awaitable);
         auto Transport = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
-        auto Session = std::make_shared<Prism::Gun::Grpc::Detail::ServerSession>(
+        auto Session = std::make_shared<Prism::Gun::Grpc::Detail::ServerSess>(
             Transport, Prism::Gun::Grpc::Config{},
             [](std::span<const std::byte> Payload)
             { return std::vector<std::byte>(Payload.begin(), Payload.end()); });
@@ -143,7 +180,13 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunClient(const Options &OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 连接服务端并校验 Gun gRPC 回显。
+     * @param OptionsValue 客户端选项的引用，须保持有效直至协程完成。
+     * @return 等待场景结束；成功返回 0，运行失败返回 1，地址无效返回 2。
+     */
+    [[nodiscard]] auto RunClient(const Options &OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Endpoint = SplitAddress(OptionsValue.Address);
         if (!Endpoint)
@@ -151,9 +194,9 @@ namespace
             std::fprintf(stderr, "FAIL: malformed Gun gRPC server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({
-            Prism::Network::FromIpAddress(Endpoint->address()).value_or(Prism::Network::Host{}),
+            Prism::Network::ParseHost(Endpoint->address().to_string()).value_or(Prism::Network::Host{}),
             Endpoint->port()});
         if (!DialResult)
         {
@@ -161,7 +204,7 @@ namespace
             co_return 1;
         }
         auto Raw = std::move(*DialResult);
-        auto Session = std::make_shared<Prism::Gun::Grpc::Detail::ClientSession>(std::move(Raw));
+        auto Session = std::make_shared<Prism::Gun::Grpc::Detail::ClientSess>(std::move(Raw));
         constexpr std::string_view Payload{"prism-standard-grpc-gun-payload"};
         const auto Result = co_await Session->Run(std::span<const std::byte>(
             reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
@@ -207,7 +250,14 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunSelectedMode(const Options &OptionsValue) -> Net::awaitable<int>
+    /**
+     * @brief 按模式运行服务端或客户端。
+     * @param OptionsValue 选项的引用，须保持有效直至协程完成。
+     * @return 等待所选场景结束并返回其退出码。
+     * @details server 以外的模式均运行客户端。
+     */
+    [[nodiscard]] auto RunSelectedMode(const Options &OptionsValue)
+        -> Net::awaitable<int>
     {
         if (OptionsValue.Mode == "server")
             co_return co_await RunServer(OptionsValue);
@@ -216,7 +266,14 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+/**
+ * @brief 启动 Gun gRPC 互操作场景。
+ * @param Argc 参数总数。
+ * @param Argv 进程参数数组。
+ * @return 成功返回 0，运行失败返回 1，参数或地址无效返回 2。
+ */
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

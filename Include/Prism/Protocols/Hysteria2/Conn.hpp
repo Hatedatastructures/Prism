@@ -1,15 +1,7 @@
 /**
  * @file Conn.hpp
- * @brief Hysteria2 会话连接对象（Transmission 装饰器）
- * @details 将底层传输包装为 Hysteria2 连接：
- * 1. WriteHandshake / ReadHandshake：客户端发认证帧（HTTP/3
- *    HEADERS 风格）与 TCP 目标帧；服务端解析校验（简化：不严格
- *    校验认证内容）
- * 2. 隧道：ReadSome / WriteSome 正式前门透传 TCP 帧载荷
- * 3. UDP 数据面：AsyncSendDatagram / AsyncReceiveDatagram
- *    逐帧编解码（Codec.hpp 纯函数），目标地址随帧携带
- * @note 与 hysteria2.hpp 工厂配对使用（服务端/客户端分离设计）
- * @note 实例非线程安全，应在同一协程或线程内使用
+ * @brief Hysteria2 认证和 TCP 流连接。
+ * @note 实例非线程安全，应在同一协程或线程内使用。
  */
 
 #pragma once
@@ -31,13 +23,13 @@
 #include <vector>
 
 #include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Account/Authenticator.hpp>
+#include <Prism/Account/AuthPort.hpp>
 #include <Prism/Foundation/Error.hpp>
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Memory/Pointer.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/IoBridge.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Protocols/Hysteria2/Codec.hpp>
 #include <Prism/Protocols/Hysteria2/Http3Auth.hpp>
 #include <Prism/Protocols/Hysteria2/Io.hpp>
@@ -48,52 +40,44 @@ namespace Prism::Hysteria2
 {
 
     /**
-     * @class Conn
-     * @brief Hysteria2 会话连接（Transmission 装饰器）
-     * @details 持有底层传输的独占所有权。握手成功后通过
-     * Transmission 接口透传 TCP 帧载荷，或通过 AsyncSendDatagram
-     * / AsyncReceiveDatagram 收发 UDP 数据报。
+     * @brief 持有底层传输并提供 Hysteria2 握手和流数据收发。
+     * @tparam Memory 会话内存策略。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class Conn : public Prism::Transmission
+    class Conn : public Prism::IoCarrier
     {
     public:
         /**
-         * @brief 构造函数
-         * @param Upstream 底层传输（所有权移交）
-         * @param Password 认证密码
-         * @param AuthOwner 认证器共享所有权
+         * @brief 创建 Hysteria2 连接。
+         * @param Upstream 按值持有的底层传输共享句柄。
+         * @param Password 认证密码。
+         * @param AuthOwner 可选认证器的共享句柄。
          */
         explicit Conn(
-            SharedTransmission Upstream,
+            SharedIoCarrier Upstream,
             std::string Password,
             Prism::SharedAuthenticator AuthOwner = {})
-            : Prism::Transmission(Upstream ? Upstream->Executor() : Net::any_io_executor{}),
+            : Prism::IoCarrier(Detail::InitialExecutor(Upstream)),
               NextLayer_(std::move(Upstream)), Password_(std::move(Password)),
               AuthOwner_(std::move(AuthOwner))
         {
         }
 
         /**
-         * @brief 获取执行器（委托底层传输）
+         * @brief 获取当前执行器。
+         * @return 底层存在时返回其执行器，否则返回构造时保存的基类执行器。
          */
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
-        {
-            if (!NextLayer_)
-            {
-                return Prism::Transmission::Executor();
-            }
-            return NextLayer_->Executor();
-        }
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override;
 
         /**
-         * @brief 客户端握手：发认证帧 + TCP 目标帧
-         * @param Target 目标地址
-         * @return 错误码
-         * @details 认证帧（MakeAuthRequest）后紧跟 TCP 帧
-         * （目标 + 空载荷），对齐 sing-hysteria2 客户端行为。
+         * @brief 客户端依次发送认证帧和 TCP 目标帧。
+         * @param Target 目标地址，须保持有效且不变至协程完成。
+         * @return 等待握手写入结束；成功返回 None，失败返回协议错误。
+         * @note 调用方须持有本对象至协程完成。
          */
-        [[nodiscard]] auto WriteHandshake(const Address &Target) -> Net::awaitable<Error>
+        [[nodiscard]] auto WriteHandshake(const Address &Target)
+            -> Net::awaitable<Error>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
@@ -111,7 +95,7 @@ namespace Prism::Hysteria2
             {
                 co_return Error::BadAddress;
             }
-            if (co_await SendBytes(AsU8Span(Auth)))
+            if (co_await SendBytes(AsU8(Auth)))
             {
                 co_return Error::IoError;
             }
@@ -125,12 +109,13 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 服务端握手：读认证帧（校验） + TCP 目标帧
-         * @return 错误码与解析的消息
-         * @details 读取认证帧（简化：仅校验 HEADERS 首字节 0x01），
-         * 再读 TCP 目标帧解析地址与初始载荷。
+         * @brief 服务端验证认证请求并读取 TCP 目标帧。
+         * @return 等待握手结束；成功返回 None 和解析消息，失败返回错误及空消息。
+         * @details 使用认证器或配置密码验证凭据。
+         * @note 调用方须持有本对象至协程完成。
          */
-        [[nodiscard]] auto ReadHandshake() -> Net::awaitable<std::pair<Error, Message>>
+        [[nodiscard]] auto ReadHandshake()
+            -> Net::awaitable<std::pair<Error, Message>>
         {
             co_await DispatchToExecutor();
             if (!NextLayer_)
@@ -219,10 +204,6 @@ namespace Prism::Hysteria2
             {
                 co_return std::pair{FrameError, Message{}};
             }
-            if (MessageValue.Type != Message::Kind::Tcp)
-            {
-                co_return std::pair{Error::Unsupported, Message{}};
-            }
             Target_ = MessageValue.dst;
             Parsed_ = MessageValue;
             Handshaken_ = true;
@@ -230,142 +211,49 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 获取服务端握手解析的消息
+         * @brief 借用服务端握手解析的消息。
+         * @return 内部消息引用；连接销毁时失效，后续成功握手可能更新其内容。
          */
-        [[nodiscard]] auto Parsed() const -> const Message &
-        {
-            return Parsed_;
-        }
+        [[nodiscard]] auto Parsed() const
+            -> const Message&;
 
-        /** @brief 获取认证后的账户租约。 */
-        [[nodiscard]] auto TakeAuthLease() -> Prism::Account::AccountLease
+        /**
+         * @brief 移出账户租约。
+         * @return 当前保存的租约；再次调用得到已移出状态。
+         */
+        [[nodiscard]] auto TakeAuthLease()
+            -> Prism::Account::AccountLease
         {
             return std::move(AuthLease_);
         }
 
-        /** @brief 获取认证后的 typed 账户身份。 */
-        [[nodiscard]] auto AccountId() const noexcept -> Prism::AccountId
+        /**
+         * @brief 获取当前保存的账户标识。
+         * @return 认证器成功时保存的标识；未更新时为默认值或先前值。
+         */
+        [[nodiscard]] auto AccountId() const noexcept
+            -> Prism::AccountId
         {
             return AccountId_;
         }
 
-        /** @brief 获取认证后的非敏感身份文本。 */
-        [[nodiscard]] auto Identity() const noexcept -> std::string_view
+        /**
+         * @brief 借用当前保存的身份文本。
+         * @return 身份视图；连接销毁或身份文本更新时失效。
+         */
+        [[nodiscard]] auto Identity() const noexcept
+            -> std::string_view
         {
             return Identity_;
         }
 
         /**
-         * @brief 发送一个 UDP 数据报（UDP 数据面）
-         * @param Target 目标地址（帧内携带）
-         * @param Payload 载荷
-         * @return 错误码
-         * @details 逐帧编解码（BuildUdp），Session/packet Id 递增。
+         * @brief 握手后向底层发起部分读取。
+         * @param[out] Buffer 接收数据的缓冲，须保持有效至完成处理返回。
+         * @param Handler 接收字节数和错误；未握手或底层缺失时报告 NotOpen。
          */
-        [[nodiscard]] auto AsyncSendDatagram(
-            const Address &Target,
-            std::span<const std::uint8_t> Payload) -> Net::awaitable<Error>
-        {
-            co_await DispatchToExecutor();
-            if (!Handshaken_)
-            {
-                co_return Error::NotOpen;
-            }
-            if (!NextLayer_ || NextLayer_->TransportType() != Prism::Transmission::Type::Udp)
-            {
-                co_return Error::Unsupported;
-            }
-            const auto NextPacketId = static_cast<std::uint32_t>(PacketId_ + 1);
-            const auto Wire = BuildUdp(UdpFrameInput{SessionId_, NextPacketId, &Target, Payload});
-            if (Wire.empty())
-            {
-                co_return Error::BadAddress;
-            }
-            PacketId_ = NextPacketId;
-            if (co_await SendBytes(Wire))
-            {
-                co_return Error::IoError;
-            }
-            co_return Error::None;
-        }
-
-        /**
-         * @brief 接收一个 UDP 数据报（UDP 数据面）
-         * @param Target 输出目标地址
-         * @param Payload 输出载荷
-         * @return 错误码；完整有效帧先成功交付，同次底层终态留给后续读取。
-         */
-        [[nodiscard]] auto AsyncReceiveDatagram(
-            Address &Target,
-            std::vector<std::uint8_t> &Payload) -> Net::awaitable<Error>
-        {
-            co_await DispatchToExecutor();
-            if (!Handshaken_)
-            {
-                co_return Error::NotOpen;
-            }
-            if (!NextLayer_ || NextLayer_->TransportType() != Prism::Transmission::Type::Udp)
-            {
-                co_return Error::Unsupported;
-            }
-            if (ReadTerminal_)
-            {
-                co_return Detail::ReadFailureToError(*ReadTerminal_);
-            }
-            // ReadSome 返回的字节均已写入，未使用的容量无需逐包清零。
-            std::array<std::uint8_t, 64 * 1024> Datagram;
-            const auto Part = co_await NextLayer_->ReadSome(
-                AsBytes(std::span<std::uint8_t>(Datagram)));
-            const auto N = Part.Bytes;
-            const auto HasTerminal = Part.Failure.Failed();
-            if (HasTerminal)
-            {
-                ReadTerminal_ = Part.Failure;
-            }
-            if (N == 0)
-            {
-                co_return HasTerminal
-                    ? Detail::ReadFailureToError(Part.Failure)
-                    : Error::UnexpectedEof;
-            }
-            if (N > Datagram.size())
-            {
-                co_return HasTerminal
-                    ? Detail::ReadFailureToError(Part.Failure)
-                    : Error::BadLength;
-            }
-            Message MessageValue;
-            std::size_t Consumed = 0;
-            auto ParseError = Parse(
-                std::span<const std::uint8_t>(Datagram.data(), N),
-                MessageValue,
-                Consumed);
-            if (ParseError == Error::None && Consumed != N)
-            {
-                ParseError = Error::BadMessage;
-            }
-            if (ParseError != Error::None)
-            {
-                if (HasTerminal && ParseError == Error::NeedMore)
-                {
-                    co_return Detail::ReadFailureToError(Part.Failure);
-                }
-                co_return ParseError;
-            }
-            if (MessageValue.Type != Message::Kind::Udp)
-            {
-                co_return Error::BadMessage;
-            }
-            Target = MessageValue.dst;
-            Payload.assign(MessageValue.payload.begin(), MessageValue.payload.end());
-            co_return Error::None;
-        }
-
-        /**
-         * @brief 透传读取（握手后数据面为裸流）
-         * @details executor 已在原域；未握手或底层缺失时交付一次 NotOpen。
-         */
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Prism::Protocols::StartPartialRead(
                 Prism::Protocols::PartialReadInput<Conn>{Owner(), Buffer, Executor()},
@@ -373,9 +261,12 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 透传写入（握手后数据面为裸流）
+         * @brief 握手后向底层发起部分写入。
+         * @param Buffer 待写数据，须保持有效且不变至完成处理返回。
+         * @param Handler 接收底层写入的字节数和错误。
          */
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override
         {
             Prism::Protocols::StartPartialWrite(
                 Prism::Protocols::PartialWriteInput<Conn>{Owner(), Buffer, Executor()},
@@ -383,13 +274,15 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 真实写半关闭转交底层载体；反向读取仍然可用。
+         * @brief 将写半关闭请求交给底层载体。
+         * @param Handler 接收底层结果；载体缺失时接收 NotOpen。
          */
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
             if (!NextLayer_)
             {
-                Prism::Transmission::PostResult(
+                Prism::IoCarrier::PostResult(
                     Executor(),
                     std::move(Handler),
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
@@ -399,36 +292,25 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 清除握手状态并交付底层关闭
-         * @return 命令接管成功；实际退出由 Activity()->Drain() 另行等待。
+         * @brief 清除握手状态并交付底层关闭。
+         * @return 底层缺失或关闭请求成功时返回空结果，否则返回底层错误。
+         * @note 实际排空须另行等待相关活动。
          */
-        [[nodiscard]] auto OnClose() -> ControlResult override
-        {
-            Handshaken_ = false;
-            if (!NextLayer_)
-            {
-                return {};
-            }
-            return NextLayer_->Close();
-        }
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override;
 
         /**
-         * @brief 可重复取消底层挂起操作
-         * @return 命令接管成功只表示取消请求已排入原 executor，不宣称已经关闭。
+         * @brief 可重复取消底层挂起操作。
+         * @return 底层缺失或取消请求成功时返回空结果，否则返回底层错误。
          */
-        [[nodiscard]] auto OnCancel() -> ControlResult override
-        {
-            if (!NextLayer_)
-            {
-                return {};
-            }
-            return NextLayer_->Cancel();
-        }
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override;
 
         /**
-         * @brief 数据面部分读取实现，由正式前门复用
-         * @param Buffer 目标缓冲区；借用期限到本次 completion 返回，不复制。
-         * @return 本次字节数和 typed failure；借用缓冲仅在 completion 返回前有效。
+         * @brief 数据面部分读取实现，由正式前门复用。
+         * @param[out] Buffer 目标缓冲区，须保持有效至协程完成。
+         * @return 等待读取结束，交付字节数及失败结果。
+         * @note 调用方须持有本对象至协程完成。
          */
         [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
@@ -445,7 +327,12 @@ namespace Prism::Hysteria2
             co_return co_await NextLayer_->ReadSome(Buffer);
         }
 
-        /** @brief 数据面部分写入实现，由正式前门复用；保留底层短写事实。 */
+        /**
+         * @brief 数据面部分写入实现，由正式前门复用。
+         * @param Buffer 借用的待写缓冲，须保持有效且不变至协程完成。
+         * @return 等待写入结束，交付底层实际字节数及失败结果。
+         * @note 调用方须持有本对象至协程完成。
+         */
         [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
@@ -458,64 +345,64 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 获取底层传输（装饰器链导航）
+         * @brief 借用底层传输。
+         * @return 底层指针；为空时返回空指针，Release 或销毁可能使其失效。
          */
-        [[nodiscard]] auto NextLayer() noexcept -> Prism::Transmission * override
-        {
-            return NextLayer_.get();
-        }
+        [[nodiscard]] auto NextLayer() noexcept
+            -> Prism::IoCarrier* override;
 
         /**
-         * @brief 获取底层传输（const 版本）
+         * @brief 借用只读的底层传输。
+         * @return 底层指针；为空时返回空指针，Release 或销毁可能使其失效。
          */
-        [[nodiscard]] auto NextLayer() const noexcept -> const Prism::Transmission * override
-        {
-            return NextLayer_.get();
-        }
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const Prism::IoCarrier* override;
 
         /**
-         * @brief 释放底层传输所有权
+         * @brief 移出本对象持有的底层传输共享句柄并清除握手状态。
+         * @return 原底层传输；其他共享持有者仍可保留它。
          */
-        [[nodiscard]] auto Release() -> SharedTransmission override
-        {
-            Handshaken_ = false;
-            return std::move(NextLayer_);
-        }
-        /**
-         * @brief 会话是否有效（已握手且底层存在）
-         * @return 有效返回 true
-         */
-        [[nodiscard]] auto IsValid() const noexcept -> bool
-        {
-            return NextLayer_ != nullptr && Handshaken_;
-        }
+        [[nodiscard]] auto Release()
+            -> SharedIoCarrier override;
 
         /**
-         * @brief 获取底层传输共享引用
-         * @return 底层传输共享指针
+         * @brief 查询是否已握手且仍持有底层传输。
+         * @return 两个条件均满足时为 true，否则为 false。
          */
-        [[nodiscard]] auto Underlying() noexcept -> SharedTransmission
-        {
-            return NextLayer_;
-        }
+        [[nodiscard]] auto IsValid() const noexcept
+            -> bool;
 
         /**
-         * @brief 获取会话级内存竞技场
-         * @return 非拥有资源指针（供握手/解析的临时分配）
-         * @note 分配的对象随 Conn 存活，Conn 析构时一次性回收
+         * @brief 获取底层传输的共享句柄。
+         * @return 底层句柄；没有底层传输时为空。
          */
-        [[nodiscard]] auto Arena() noexcept -> Prism::Memory::ResourcePointer
-        {
-            return Mem_.Arena();
-        }
+        [[nodiscard]] auto Underlying() noexcept
+            -> SharedIoCarrier;
+
+        /**
+         * @brief 借用会话内存资源。
+         * @return 内存策略提供的资源指针；不保证超过本连接的存续期。
+         * @note 调用方负责使用该资源分配的对象的生命周期。
+         */
+        [[nodiscard]] auto Arena() noexcept
+            -> Prism::Memory::ResourcePointer;
 
     private:
-        /** @brief 完成交付前的 owner 借用；存活由本次传输预约与调用者共同保证。 */
-        [[nodiscard]] auto Owner() -> std::shared_ptr<Conn>
+        /**
+         * @brief 获取本连接的共享指针，供异步操作保活。
+         * @return 共享句柄；未受共享所有权管理时抛出 bad_weak_ptr。
+         */
+        [[nodiscard]] auto Owner()
+            -> std::shared_ptr<Conn>
         {
-            return std::static_pointer_cast<Conn>(Transmission::shared_from_this());
+            return std::static_pointer_cast<Conn>(IoCarrier::shared_from_this());
         }
-        [[nodiscard]] auto DispatchToExecutor() -> Net::awaitable<void>
+
+        /** @brief 在底层存在时切换到其执行器。
+         * @return 等待调度完成；底层缺失时直接结束。
+         */
+        [[nodiscard]] auto DispatchToExecutor()
+            -> Net::awaitable<void>
         {
             if (NextLayer_)
             {
@@ -524,56 +411,68 @@ namespace Prism::Hysteria2
         }
 
         /**
-         * @brief 读取一帧（Kind + [Id] + 地址 + 载荷）
-         * @param MessageValue 输出消息
-         * @return 错误码
-         * @details 帧无长度字段：精确分段读取头部（Kind/Id/地址），
-         * 剩余一次读为载荷。
+         * @brief 读取简化流请求的类型和地址。
+         * @param[out] MessageValue 接收解析结果，须保持有效至等待结束。
+         * @return 等待读取结束；成功返回 None，失败返回相应错误。
          */
-        [[nodiscard]] auto ReadFrame(Message &MessageValue) -> Net::awaitable<Error>
+        [[nodiscard]] auto ReadFrame(Message &MessageValue)
+            -> Net::awaitable<Error>
         {
             return Detail::ReadFrame(NextLayer_, MessageValue, ReadTerminal_);
         }
 
         /**
-         * @brief 精确读取指定字节数
-         * @param Dst 目标缓冲区
-         * @return true = 失败（EOF / 底层错误）
+         * @brief 精确读取指定字节数。
+         * @param[out] Dst 接收缓冲，须保持有效至协程结束；失败时可能部分写入。
+         * @return 等待读取；完整时为 false，未完成或传输缺失时为 true，同次终态保留。
          */
-        [[nodiscard]] auto ReadExact(std::span<std::uint8_t> Dst) -> Net::awaitable<bool>
+        [[nodiscard]] auto ReadExact(std::span<std::uint8_t> Dst)
+            -> Net::awaitable<bool>
         {
             return Detail::ReadExact(NextLayer_, Dst, ReadTerminal_);
         }
 
         /**
-         * @brief 发送全部字节
-         * @param Data 数据
-         * @return true = 失败
+         * @brief 发送全部字节。
+         * @param Data 待写缓冲，须保持有效且不变至协程结束。
+         * @return 等待写入；完成时为 false，传输缺失或写入失败时为 true；失败前可能已部分写入。
          */
-        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const -> Net::awaitable<bool>
+        [[nodiscard]] auto SendBytes(std::span<const std::uint8_t> Data) const
+            -> Net::awaitable<bool>
         {
             return Detail::SendBytes(NextLayer_, Data);
         }
 
-        SharedTransmission NextLayer_; ///< 底层传输（独占所有权）
-        std::string Password_;           ///< 认证密码
-        Prism::SharedAuthenticator AuthOwner_{}; ///< 认证器共享所有权
-        Prism::Account::AccountLease AuthLease_{}; ///< 协议认证租约
-        Prism::AccountId AccountId_{};             ///< typed 账户身份
-        std::string Identity_{};                     ///< 非敏感身份文本
-        Address Target_;                 ///< TCP 目标地址（握手后）
-        Message Parsed_{};               ///< 服务端握手解析结果
-        std::uint32_t SessionId_{0};    ///< UDP 会话 ID（测试简化：固定 0）
-        std::uint32_t PacketId_{0};     ///< UDP 包 ID（逐包自增）
-        std::optional<Prism::Fault::Failure> ReadTerminal_; ///< 精确字段后的 sticky 读取终态。
-        bool Handshaken_{false};         ///< 握手完成标志
-        Memory Mem_; ///< 会话级内存竞技场（热路径零释放分配）
+        /** @brief 共享持有的底层传输。 */
+        SharedIoCarrier NextLayer_;
+        /** @brief 协议认证使用的密码。 */
+        std::string Password_;
+        /** @brief 共享持有的认证器。 */
+        Prism::SharedAuthenticator AuthOwner_{};
+        /** @brief 协议认证取得的账户租约。 */
+        Prism::Account::AccountLease AuthLease_{};
+        /** @brief 认证后的账户标识。 */
+        Prism::AccountId AccountId_{};
+        /** @brief 保存的非敏感身份文本。 */
+        std::string Identity_{};
+        /** @brief 握手后的 TCP 目标地址。 */
+        Address Target_;
+        /** @brief 服务端握手解析出的消息。 */
+        Message Parsed_{};
+        /** @brief 精确字段之后持续保留的读取终态。 */
+        std::optional<Prism::Fault::Failure> ReadTerminal_;
+        /** @brief 是否已经完成协议握手。 */
+        bool Handshaken_{false};
+        /** @brief 会话使用的内存策略。 */
+        Memory Mem_;
     };
 
 
     /// 流连接共享指针
     using SharedConn = std::shared_ptr<Conn<>>;
 
-    static_assert(Prism::TransmissionLike<Conn<>>);
+    static_assert(Prism::IoCarrierLike<Conn<>>);
 
 } // namespace Prism::Hysteria2
+
+#include <Prism/Protocols/Hysteria2/ConnImpl.hpp>

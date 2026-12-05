@@ -9,30 +9,29 @@
 namespace Prism::Application::Assembly
 {
 
-    auto BuildProviderCatalog(
-        Prism::Composition::Provider::ConfigurationInput Input,
-        Prism::Composition::Provider::BindingServices Services)
-        -> std::expected<Prism::Composition::Provider::BoundCatalog, StartupError>
+    auto BuildProviderCatalog(Prism::Composition::Provider::ConfigurationInput Input,
+                              Prism::Composition::Provider::BindingServices Services)
+        -> std::expected<Prism::Composition::Provider::BoundCat, StartupError>
     {
-        auto Prepared = Prism::Composition::Provider::Compile(
-            std::move(Input), std::move(Services));
+        auto Prepared = Prism::Composition::Provider::Compile(std::move(Input), std::move(Services));
         if (!Prepared)
         {
             return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Builtin,
-                "Protocols." + Prepared.error().Instance + "." + Prepared.error().Path,
-                "protocol provider preparation failed"));
+                                                             "Protocols." + Prepared.error().Instance + "." +
+                                                                 Prepared.error().Path,
+                                                             "protocol provider preparation failed"));
         }
         auto Frozen = Prepared->Freeze();
         if (!Frozen)
         {
-            return std::unexpected(Startup::MakeStartupError(
-                StartupErrorCode::Builtin, "Protocols", "provider freeze failed"));
+            return std::unexpected(
+                Startup::MakeStartupError(StartupErrorCode::Builtin, "Protocols", "provider freeze failed"));
         }
         auto Bound = Frozen->Bind({});
         if (!Bound)
         {
-            return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Builtin,
-                "Protocols." + Bound.error().Instance + "." + Bound.error().Path,
+            return std::unexpected(Startup::MakeStartupError(
+                StartupErrorCode::Builtin, "Protocols." + Bound.error().Instance + "." + Bound.error().Path,
                 "protocol provider binding failed"));
         }
         return std::move(*Bound);

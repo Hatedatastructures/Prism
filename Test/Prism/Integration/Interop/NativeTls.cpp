@@ -1,9 +1,10 @@
 /**
  * @file NativeTls.cpp
- * @brief Prism native TLS carrier 与标准 Go TLS 的双向互操作端点
+ * @brief Prism native TLS carrier 与标准 Go TLS 的双向互操作端点。
+ * @note 测试服务端使用自签名证书，客户端关闭证书校验。
  */
 
-#include <Prism/Net/Services/StreamEgress.hpp>
+#include <Prism/Net/Services/DialEgress.hpp>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -33,7 +34,6 @@
 #include <system_error>
 
 #include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
 #include <Prism/Protocols/Native/Native.hpp>
 #include <Prism/Transport/Reliable.hpp>
 
@@ -46,25 +46,22 @@ namespace
 
     constexpr std::string_view Payload{"prism-native-tls-external-interop-payload"};
 
-    [[nodiscard]] auto MakeTransportBytes() -> std::shared_ptr<Prism::Memory::BytePool>
-    {
-        return std::make_shared<Prism::Memory::BytePool>(
-            Prism::Memory::BytePoolOptions{64U * 1024U, 64});
-    }
-
+    /** @brief 保存该互操作入口的运行模式和连接参数。 */
     struct Options
     {
         std::string Mode{"client"};
         std::string Address{"127.0.0.1:19092"};
     };
 
+    /** @brief 保存解析出的主机和端口。 */
     struct HostPort
     {
         std::string Host;
         std::uint16_t Port{0};
     };
 
-    [[nodiscard]] auto ParsePort(std::string_view Value) -> std::optional<std::uint16_t>
+    [[nodiscard]] auto ParsePort(std::string_view Value)
+        -> std::optional<std::uint16_t>
     {
         if (Value.empty())
         {
@@ -79,7 +76,8 @@ namespace
         return static_cast<std::uint16_t>(Port);
     }
 
-    [[nodiscard]] auto SplitHostPort(std::string_view Value) -> std::optional<HostPort>
+    [[nodiscard]] auto SplitHostPort(std::string_view Value)
+        -> std::optional<HostPort>
     {
         if (Value.starts_with('['))
         {
@@ -108,7 +106,8 @@ namespace
         return HostPort{std::string(Value.substr(0, Colon)), *Port};
     }
 
-    [[nodiscard]] auto ParseOptions(int Argc, char **Argv) -> std::optional<Options>
+    [[nodiscard]] auto ParseOptions(int Argc, char **Argv)
+        -> std::optional<Options>
     {
         Options Result;
         for (int Index = 1; Index + 1 < Argc; Index += 2)
@@ -131,7 +130,8 @@ namespace
         return Result;
     }
 
-    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context) -> bool
+    [[nodiscard]] auto LoadSelfSigned(Ssl::context &Context)
+        -> bool
     {
         auto *KeyContext = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
         EVP_PKEY *Key = nullptr;
@@ -164,8 +164,16 @@ namespace
         return Ready;
     }
 
-    [[nodiscard]] auto WriteAll(const Prism::SharedTransmission &Transport,
-                                std::span<const std::byte> Data) -> Net::awaitable<bool>
+    /**
+     * @brief 分次写入完整载荷。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Data 借用的输入缓冲区，须在操作期间保持有效。
+     * @return 全部写入返回 true；失败、零进度或超额写入返回 false。
+     * @note 返回失败时，之前的部分写入不会回滚。
+     */
+    [[nodiscard]] auto WriteAll(const Prism::SharedIoCarrier &Transport,
+                                std::span<const std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -180,8 +188,16 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto ReadExact(const Prism::SharedTransmission &Transport,
-                                 std::span<std::byte> Data) -> Net::awaitable<bool>
+    /**
+     * @brief 分次读取并填满缓冲区。
+     * @param Transport 借用的载体句柄，须在操作期间保持有效。
+     * @param Data 借用的输出缓冲区，须在操作期间保持有效。
+     * @return 填满缓冲区返回 true；失败、零进度或超额读取返回 false。
+     * @note 返回失败时，缓冲区可能已写入部分数据。
+     */
+    [[nodiscard]] auto ReadExact(const Prism::SharedIoCarrier &Transport,
+                                 std::span<std::byte> Data)
+        -> Net::awaitable<bool>
     {
         std::size_t Offset = 0;
         while (Offset < Data.size())
@@ -196,7 +212,8 @@ namespace
         co_return true;
     }
 
-    [[nodiscard]] auto RunClient(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunClient(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Server = SplitHostPort(OptionsValue.Address);
         if (!Server)
@@ -204,7 +221,7 @@ namespace
             std::fprintf(stderr, "FAIL: malformed native TLS server address\n");
             co_return 2;
         }
-        Prism::Network::StreamEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
+        Prism::Network::DialEgress Dialer({co_await Net::this_coro::executor, {}, std::chrono::seconds(10)});
         auto DialResult = co_await Dialer.Connect({Prism::Network::ParseHost(Server->Host).value_or(Prism::Network::Host{}), Server->Port});
         if (!DialResult)
         {
@@ -216,9 +233,8 @@ namespace
         auto Raw = std::move(*DialResult);
         Ssl::context Tls(Ssl::context::tlsv13_client);
         Tls.set_verify_mode(Ssl::verify_none);
-        auto Pool = MakeTransportBytes();
         auto Connected = co_await Prism::Native::Connect(Prism::Native::ConnectRequest{
-            std::move(Raw), Tls, "native", std::move(Pool)});
+            std::move(Raw), Tls, "native"});
         if (!Connected)
         {
             std::fprintf(stderr, "FAIL: native TLS client handshake\n");
@@ -246,7 +262,8 @@ namespace
         co_return 0;
     }
 
-    [[nodiscard]] auto RunServer(Options OptionsValue) -> Net::awaitable<int>
+    [[nodiscard]] auto RunServer(Options OptionsValue)
+        -> Net::awaitable<int>
     {
         const auto Listen = SplitHostPort(OptionsValue.Address);
         if (!Listen)
@@ -294,9 +311,8 @@ namespace
             co_return 1;
         }
         auto Raw = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
-        auto Pool = MakeTransportBytes();
         auto Accepted = co_await Prism::Native::Accept(Prism::Native::AcceptRequest{
-            Raw, Tls, std::move(Pool)});
+            Raw, Tls});
         if (!Accepted)
         {
             std::fprintf(stderr, "FAIL: native TLS server handshake\n");
@@ -314,7 +330,8 @@ namespace
         co_return 0;
     }
 
-    auto RunInterop(Options OptionsValue, int &ExitCode) -> Net::awaitable<void>
+    auto RunInterop(Options OptionsValue, int &ExitCode)
+        -> Net::awaitable<void>
     {
         if (OptionsValue.Mode == "server")
         {
@@ -328,7 +345,8 @@ namespace
 
 } // namespace
 
-auto main(const int Argc, char **Argv) -> int
+auto main(const int Argc, char **Argv)
+    -> int
 {
     const auto Options = ParseOptions(Argc, Argv);
     if (!Options)

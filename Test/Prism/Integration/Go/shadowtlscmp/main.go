@@ -3,6 +3,7 @@
 //   - generateSessionID：HMAC-SHA1(password, clientHello[:sidStart] + sessionID + clientHello[sidEnd:])[:4]
 //   - verifyClientHello：sessionID 最后 4 字节 HMAC 校验
 //   - hmacVerify/hmacAdd：HMAC-SHA1(password, serverRandom + "C"/"S" + payload)[:4]
+//
 // 用固定测试向量输出参考字节，供 C++ Shadowtls 测试比对。
 package main
 
@@ -14,11 +15,11 @@ import (
 )
 
 const (
-	tlsHdrsize       = 5
+	tlsHdrsize        = 5
 	hsTypeClientHello = 1
-	tlsRndSize       = 32
-	tlsSessionIDSize = 32
-	hmacSize         = 4
+	tlsRndSize        = 32
+	tlsSessionIDSize  = 32
+	hmacSize          = 4
 )
 
 // sessionIDStart = 1(handshake type) + 3(len) + 2(version) + 32(random) + 1(sid len)
@@ -66,7 +67,7 @@ func verifyClientHello(password string, clientHello []byte) bool {
 	return hmac.Equal(expected, clientTag)
 }
 
-// hmacVerify / hmacAdd：HMAC-SHA1(password, serverRandom + tag + payload)[:4]
+// frameHMAC 返回 serverRandom、方向标志和载荷对应的前 4 字节 HMAC-SHA1。
 func frameHMAC(password string, serverRandom []byte, tag byte, payload []byte) []byte {
 	h := hmac.New(sha1.New, []byte(password))
 	h.Write(serverRandom)
@@ -75,6 +76,7 @@ func frameHMAC(password string, serverRandom []byte, tag byte, payload []byte) [
 	return h.Sum(nil)[:hmacSize]
 }
 
+// main 生成并校验固定 ShadowTLS ClientHello 和数据帧认证向量。
 func main() {
 	password := "shadowtls_password"
 

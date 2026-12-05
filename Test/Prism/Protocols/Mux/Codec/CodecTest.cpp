@@ -1,8 +1,6 @@
 /**
  * @file CodecTest.cpp
- * @brief 三套多路复用帧编解码单测（新接口：纯函数 Build/ParseHeader）
- * @details 覆盖：Build→ParseHeader 往返、半包 need_more、坏版本、
- *          非法命令、超长帧、多字节字段字节序。
+ * @brief Smux 和 Yamux 帧编解码测试。
  */
 
 #include <array>
@@ -12,7 +10,6 @@
 #include <vector>
 
 #include <Prism/Protocols/Mux/Codec.hpp>
-#include <Prism/Protocols/Mux/H2Mux/Codec.hpp>
 #include <Prism/Protocols/Mux/Smux/Wire/Codec.hpp>
 #include <Prism/Protocols/Mux/Smux/Types.hpp>
 #include <Prism/Protocols/Mux/Yamux/Wire/Codec.hpp>
@@ -25,15 +22,17 @@ namespace
     namespace SmuxWire = Prism::Mux::Smux::Detail;
     namespace Yamux = Prism::Mux::Yamux;
     namespace YamuxWire = Prism::Mux::Yamux::Detail;
-    namespace H2Mux = Prism::Mux::H2Mux;
     using Error = Prism::Error;
 
-    /// @brief 便捷转换：字符串 → 只读字节 span
-    /// @param s 输入字符串
-    /// @return 指向字符串缓冲的字节 span
-    [[nodiscard]] inline auto Bytes(std::string_view s) -> std::span<const std::uint8_t>
+    /**
+     * @brief 将字符串视图转换为只读字节视图。
+     * @param Text 借用的字符串视图。
+     * @return 指向原字符串缓冲的字节视图；使用期间原缓冲须保持有效。
+     */
+    [[nodiscard]] inline auto Bytes(std::string_view Text)
+        -> std::span<const std::uint8_t>
     {
-        return {reinterpret_cast<const std::uint8_t *>(s.data()), s.size()};
+        return {reinterpret_cast<const std::uint8_t*>(Text.data()), Text.size()};
     }
 
     TEST(MuxCodec, SmuxRoundtrip)
@@ -137,7 +136,7 @@ namespace
         EXPECT_EQ(out.StreamId, 1u);
         EXPECT_EQ(out.length, 0u);
         EXPECT_EQ(YamuxWire::Codec::FrameEvent(out), Prism::Mux::StreamEvent::Open);
-        EXPECT_FALSE(YamuxWire::Codec::IsControl(out));
+        EXPECT_EQ(YamuxWire::Codec::Control(out).Kind, Prism::Mux::ControlKind::Stream);
     }
 
     TEST(MuxCodec, YamuxOpeningWindowUpdateIsAnIncrement)
@@ -157,47 +156,6 @@ namespace
         ASSERT_EQ(YamuxWire::Codec::ParseHeader(LargeWire, Frame), Error::None);
         EXPECT_EQ(YamuxWire::Codec::OpenSendWindow(Frame),
                   static_cast<std::uint64_t>(Yamux::DefaultWindow) + 0xffffffffu);
-    }
-
-    TEST(MuxCodec, H2muxRoundtrip)
-    {
-        const std::string payload = "h2 payload";
-        const auto wire = H2Mux::BuildData(5, Bytes(payload));
-        H2Mux::FrameHeader out{};
-        EXPECT_EQ(H2Mux::ParseHeader(wire, out), Error::None);
-        EXPECT_EQ(out.Type, H2Mux::FrameType::Data);
-        EXPECT_EQ(out.length, payload.size());
-        EXPECT_EQ(out.StreamId, 5u);
-        // 大端字节序：length = 00 00 00 0B，StreamId = 00 00 00 05
-        EXPECT_EQ(wire[1], 0x00);
-        EXPECT_EQ(wire[4], static_cast<std::uint8_t>(payload.size()));
-        EXPECT_EQ(wire[5], 0x00);
-        EXPECT_EQ(wire[8], 0x05);
-    }
-
-    TEST(MuxCodec, H2muxStreamIdMask)
-    {
-        const auto wire = H2Mux::Build(H2Mux::FrameType::Data, 0x80000001u);
-        H2Mux::FrameHeader out{};
-        EXPECT_EQ(H2Mux::ParseHeader(wire, out), Error::None);
-        // 大端字节序：StreamId = 80 00 00 01 原样往返
-        EXPECT_EQ(out.StreamId, 0x80000001u);
-        EXPECT_EQ(wire[5], 0x80);
-        EXPECT_EQ(wire[6], 0x00);
-        EXPECT_EQ(wire[7], 0x00);
-        EXPECT_EQ(wire[8], 0x01);
-    }
-
-    TEST(MuxCodec, OversizedRejected)
-    {
-        // 帧头 length 超过 h2mux 上限（16MB）→ bad_length
-        const std::array<std::uint8_t, 9> wire{
-            0x00,                   // Type = Data
-            0x01, 0x00, 0x00, 0x01, // length = 0x01000001 > 16MB
-            0x00, 0x00, 0x00, 0x01, // StreamId = 1
-        };
-        H2Mux::FrameHeader out{};
-        EXPECT_EQ(H2Mux::ParseHeader(wire, out), Error::BadLength);
     }
 
 } // namespace

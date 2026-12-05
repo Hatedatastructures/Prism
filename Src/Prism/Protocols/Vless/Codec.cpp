@@ -3,47 +3,33 @@
  * @brief VLESS 地址、请求和 UDP 编解码实现。
  */
 
-#include <Prism/Protocols/Vless/AddressCodec.hpp>
-#include <Prism/Protocols/Vless/BeastCodec.hpp>
-#include <Prism/Protocols/Vless/RequestCodec.hpp>
+#include <Prism/Protocols/Vless/AddrCodec.hpp>
+#include <Prism/Protocols/Vless/Parser.hpp>
+#include <Prism/Protocols/Vless/ReqCodec.hpp>
 #include <Prism/Protocols/Vless/UdpCodec.hpp>
+#include <Prism/Account/AuthPort.hpp>
+#include <Prism/Foundation/Error.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
-#include <cstring>
+#include <expected>
+#include <span>
+#include <string_view>
+#include <system_error>
+#include <vector>
 
 namespace Prism::Vless
 {
-    Serializer::Serializer(const std::array<std::uint8_t, UuidLen>& Uuid) : Uuid_(Uuid)
-    {
-    }
-
-    auto Serializer::Reset(const Message& MessageValue) -> void
-    {
-        RequestHeader RequestValue;
-        RequestValue.Version = ProtocolVersion;
-        RequestValue.Uuid = Uuid_;
-        RequestValue.Cmd = static_cast<Command>(MessageValue.cmd);
-        RequestValue.Target = MessageValue.dst;
-        Wire_ = BuildRequest(RequestValue);
-        Offset_ = 0;
-    }
-
-    auto Serializer::Get(Net::mutable_buffer Buffer, std::error_code& ErrorCode) -> std::size_t
-    {
-        ErrorCode.clear();
-        const auto Count = std::min(Buffer.size(), Wire_.size() - Offset_);
-        std::memcpy(Buffer.data(), Wire_.data() + Offset_, Count);
-        Offset_ += Count;
-        return Count;
-    }
-
     Parser::Parser(const std::array<std::uint8_t, UuidLen>& Uuid, const bool ValidateUuid)
         : Uuid_(Uuid), ValidateUuid_(ValidateUuid)
     {
     }
 
-    auto Parser::Put(Net::const_buffer Buffer, std::error_code& ErrorCode) -> std::size_t
+    auto Parser::Put(Net::const_buffer Buffer, std::error_code& ErrorCode)
+        -> std::size_t
     {
         ErrorCode.clear();
         if (Done_)
@@ -84,7 +70,8 @@ namespace Prism::Vless
         return std::min(Consumed, Buf_.size()) - PreviousBufferSize;
     }
 
-    auto Parser::Reset() -> void
+    auto Parser::Reset()
+        -> void
     {
         Buf_.clear();
         Msg_ = Message{};
@@ -94,7 +81,8 @@ namespace Prism::Vless
     namespace Detail
     {
         [[nodiscard]] auto ParseAddressBody(std::span<const std::uint8_t> Data, Address& Output,
-            std::size_t& Offset) -> Error
+            std::size_t& Offset)
+            -> Error
         {
             if (Offset >= Data.size())
             {
@@ -146,61 +134,68 @@ namespace Prism::Vless
 
     } // namespace Detail
 
-    [[nodiscard]] auto EncodeAddress(const Address& AddressValue) -> std::vector<std::uint8_t>
-    {
-        std::vector<std::uint8_t> Output;
-        EncodeAddress(AddressValue, Output);
-        return Output;
-    }
-
-    [[nodiscard]] auto ParseAddress(std::span<const std::uint8_t> Data, Address& Output, std::size_t& Offset)
-        -> Error
-    {
-        const auto AddressError = Detail::ParseAddressBody(Data, Output, Offset);
-        if (AddressError != Error::None)
-        {
-            return AddressError;
-        }
-        if (Data.size() - Offset < 2)
-        {
-            return Error::NeedMore;
-        }
-        Output.Port = static_cast<std::uint16_t>(Data[Offset]) << 8 | Data[Offset + 1];
-        Offset += 2;
-        return Error::None;
-    }
-
-    [[nodiscard]] auto BuildRequest(const RequestHeader& RequestValue) -> std::vector<std::uint8_t>
+    [[nodiscard]] auto BuildRequest(const RequestHeader& RequestValue)
+        -> std::vector<std::uint8_t>
     {
         std::vector<std::uint8_t> Output;
         BuildRequest(RequestValue, Output);
         return Output;
     }
 
-    [[nodiscard]] auto NextRequestBoundary(const std::span<const std::uint8_t> Data) noexcept -> std::size_t
+    [[nodiscard]] auto NextRequestBoundary(const std::span<const std::uint8_t> Data) noexcept
+        -> std::size_t
     {
-        if (Data.size() < 18U) return 18U;
-        if (Data[0] != ProtocolVersion) return 0U;
+        if (Data.size() < 18U)
+        {
+            return 18U;
+        }
+        if (Data[0] != ProtocolVersion)
+        {
+            return 0U;
+        }
         const auto CommandOffset = 18U + static_cast<std::size_t>(Data[17]);
-        if (Data.size() <= CommandOffset) return CommandOffset + 1U;
+        if (Data.size() <= CommandOffset)
+        {
+            return CommandOffset + 1U;
+        }
         const auto Cmd = static_cast<Command>(Data[CommandOffset]);
-        if (Cmd == Command::Mux || (Cmd != Command::Tcp && Cmd != Command::Udp)) return 0U;
+        if (Cmd == Command::Mux || (Cmd != Command::Tcp && Cmd != Command::Udp))
+        {
+            return 0U;
+        }
         const auto AddressOffset = CommandOffset + 4U;
-        if (Data.size() < AddressOffset) return AddressOffset;
+        if (Data.size() < AddressOffset)
+        {
+            return AddressOffset;
+        }
         const auto Type = static_cast<AddressType>(Data[CommandOffset + 3U]);
         std::size_t Required = 0U;
-        if (Type == AddressType::Ipv4) Required = AddressOffset + 4U;
-        else if (Type == AddressType::Ipv6) Required = AddressOffset + 16U;
+        if (Type == AddressType::Ipv4)
+        {
+            Required = AddressOffset + 4U;
+        }
+        else if (Type == AddressType::Ipv6)
+        {
+            Required = AddressOffset + 16U;
+        }
         else if (Type == AddressType::Domain)
         {
-            if (Data.size() <= AddressOffset) return AddressOffset + 1U;
+            if (Data.size() <= AddressOffset)
+            {
+                return AddressOffset + 1U;
+            }
             Required = AddressOffset + 1U + static_cast<std::size_t>(Data[AddressOffset]);
         }
-        return Required > Data.size() ? Required : 0U;
+        if (Required > Data.size())
+        {
+            return Required;
+        }
+        return 0U;
     }
 
     [[nodiscard]] auto ParseRequest(std::span<const std::uint8_t> Data, RequestHeader& Output,
-        std::size_t& Consumed) -> Error
+        std::size_t& Consumed)
+        -> Error
     {
         if (Data.size() < 18)
         {
@@ -253,7 +248,8 @@ namespace Prism::Vless
     }
 
     [[nodiscard]] auto ParseUdpPkt(const std::span<const std::uint8_t> Frame,
-        std::span<const std::uint8_t>& Payload) -> UdpResult
+        std::span<const std::uint8_t>& Payload)
+        -> UdpResult
     {
         if (Frame.size() < 2U)
         {

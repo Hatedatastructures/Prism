@@ -1,13 +1,13 @@
 /**
  * @file Client.cpp
- * @brief SplitClient.hpp 非模板 owner 实现。
+ * @brief XHTTP Split 客户端连接、上下行流和驱动实现。
  */
-#include <Prism/Protocols/Xhttp/Detail/Http2/ReadCompletion.hpp>
+#include <Prism/Protocols/Xhttp/Detail/Http2/H2Read.hpp>
 #include <Prism/Protocols/Xhttp/Detail/Split/Client.hpp>
 
 namespace Prism::Xhttp::Detail
 {
-    auto CloseSplitClientOwner(const std::weak_ptr<SplitClientState>& WeakState) noexcept
+    auto CloseSplitClientOwner(const std::weak_ptr<SplitCli>& WeakState) noexcept
         -> Prism::Fault::Failure
     {
         const auto State = WeakState.lock();
@@ -32,7 +32,7 @@ namespace Prism::Xhttp::Detail
             }
             catch (...)
             {
-                FirstFailure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+                FirstFailure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
             }
         }
         if (State->Wire)
@@ -49,7 +49,7 @@ namespace Prism::Xhttp::Detail
             {
                 if (FirstFailure.Succeeded())
                     FirstFailure =
-                        Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+                        Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
             }
         }
         if (Detail::IsLocalCloseCancellation(State->Closing.load(std::memory_order_acquire), FirstFailure))
@@ -59,7 +59,7 @@ namespace Prism::Xhttp::Detail
         return State->CloseFailure;
     }
 
-    [[nodiscard]] auto FlushSplitClient(const std::shared_ptr<SplitClientState>& State)
+    [[nodiscard]] auto FlushSplitClient(const std::shared_ptr<SplitCli>& State)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         std::vector<std::byte> Output;
@@ -70,13 +70,14 @@ namespace Prism::Xhttp::Detail
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto CloseSplitClient(const std::shared_ptr<SplitClientState>& State) -> void
+    auto CloseSplitClient(const std::shared_ptr<SplitCli>& State)
+        -> void
     {
         if (State->Transport)
         {
             if (State->Transport->DrainTerminalPending())
             {
-                const auto OwnerClosed = CloseSplitClientOwner(std::weak_ptr<SplitClientState>(State));
+                const auto OwnerClosed = CloseSplitClientOwner(std::weak_ptr<SplitCli>(State));
                 Detail::RecordRetirementFailure(State->CloseFailure, OwnerClosed);
                 return;
             }
@@ -84,50 +85,52 @@ namespace Prism::Xhttp::Detail
             if (!Closed)
             {
                 Detail::RecordRetirementFailure(State->CloseFailure, Closed.error());
-                const auto OwnerClosed = CloseSplitClientOwner(std::weak_ptr<SplitClientState>(State));
+                const auto OwnerClosed = CloseSplitClientOwner(std::weak_ptr<SplitCli>(State));
                 Detail::RecordRetirementFailure(State->CloseFailure, OwnerClosed);
             }
         }
         else
         {
-            (void)CloseSplitClientOwner(std::weak_ptr<SplitClientState>(State));
+            (void)CloseSplitClientOwner(std::weak_ptr<SplitCli>(State));
         }
     }
 
     [[nodiscard]] auto MakeSplitClientState(SplitClientStateRequest Request)
-        -> std::shared_ptr<SplitClientState>
+        -> std::shared_ptr<SplitCli>
     {
-        auto State = std::make_shared<SplitClientState>();
+        auto State = std::make_shared<SplitCli>();
         State->Cfg = std::move(Request.Configuration);
         State->Host = std::move(Request.Host);
         State->SessionId = NextSplitSessionId();
-        State->Encrypted = std::make_shared<Prism::Transport::Encrypted>(std::move(Request.Stream),
-            std::move(Request.Bytes));
+        State->Encrypted = std::make_shared<Prism::Transport::Encrypted>(std::move(Request.Stream));
         State->Session = std::make_shared<h2::Session>(State->Encrypted->Executor(), false);
         State->Wire = std::make_shared<WireWriter>(State->Encrypted->Executor(),
-            SplitClientWireWriter{State->Encrypted});
+                                                   SplitClientWireWriter{State->Encrypted});
         State->Response = std::make_shared<ResponseChannel>(State->Encrypted->Executor(), 1);
         State->DriverDone = std::make_shared<DriverCompletionChannel>(State->Encrypted->Executor(), 1);
-        const auto WeakState = std::weak_ptr<SplitClientState>(State);
+        const auto WeakState = std::weak_ptr<SplitCli>(State);
         State->Session->OnHeaders = SplitClientHeadersObserver{WeakState};
         State->Session->OnData = SplitClientDataObserver{WeakState};
         State->Session->OnStreamClose = SplitClientStreamCloseObserver{WeakState};
-        State->Transport = std::make_shared<SplitTransport>(State->Encrypted->Executor(),
-            SplitClientUploadWriter{WeakState}, SplitClientCloseHandler{WeakState});
+        State->Transport =
+            std::make_shared<SplitIo>(State->Encrypted->Executor(), SplitClientUploadWriter{WeakState},
+                                             SplitClientCloseHandler{WeakState});
         return State;
     }
 
-    [[nodiscard]] auto OpenSplitClientStreams(const std::shared_ptr<SplitClientState>& State)
+    [[nodiscard]] auto OpenSplitClientStreams(const std::shared_ptr<SplitCli>& State)
         -> std::expected<void, Prism::Fault::Failure>
     {
         State->Session->SendSettings();
         const auto DownPath = MakeSplitPath(State->Cfg.Path, State->SessionId);
         if (State->Cfg.Mode == "StreamUp")
         {
-            const auto Opened = State->Session->OpenStream(
-                {{":method", "POST"}, {":path", DownPath}, {":scheme", "https"}, {":authority", State->Host},
-                    {"content-type", "application/octet-stream"}},
-                false);
+            const auto Opened = State->Session->OpenStream({{":method", "POST"},
+                                                            {":path", DownPath},
+                                                            {":scheme", "https"},
+                                                            {":authority", State->Host},
+                                                            {"content-type", "application/octet-stream"}},
+                                                           false);
             if (!Opened)
             {
                 return std::unexpected(Opened.error());
@@ -145,7 +148,8 @@ namespace Prism::Xhttp::Detail
         return {};
     }
 
-    [[nodiscard]] auto RunSplitClientDriver(std::shared_ptr<SplitClientState> State) -> Net::awaitable<void>
+    [[nodiscard]] auto RunSplitClientDriver(std::shared_ptr<SplitCli> State)
+        -> Net::awaitable<void>
     {
         std::array<std::byte, 16384> Buffer{};
         bool CleanEof = false;
@@ -160,8 +164,7 @@ namespace Prism::Xhttp::Detail
             const bool LocalClose =
                 Detail::IsLocalCloseCancellation(State->Closing.load(std::memory_order_acquire), ReadFailure);
             const auto CleanTlsEof = Step.ReadTerminal &&
-                (!ReadFailure.Failed() ||
-                    ErrorCode == Prism::Fault::make_error_code(Prism::Fault::Code::Eof));
+                (!ReadFailure.Failed() || ErrorCode == Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof));
             if (Read > Buffer.size())
             {
                 Failure = {Prism::Fault::Code::InvalidArgument};
@@ -248,8 +251,9 @@ namespace Prism::Xhttp::Detail
         co_return;
     }
 
-    auto CompleteSplitClientDriver(const std::shared_ptr<SplitClientState>& State,
-        std::exception_ptr Exception) -> void
+    auto CompleteSplitClientDriver(const std::shared_ptr<SplitCli>& State,
+                                   std::exception_ptr Exception)
+        -> void
     {
         Prism::Fault::Failure Failure;
         if (Exception)
@@ -265,22 +269,25 @@ namespace Prism::Xhttp::Detail
         (void)State->DriverDone->try_send(boost::system::error_code{}, Failure);
     }
 
-    auto StartSplitClientDriver(const std::shared_ptr<SplitClientState>& State) -> void
+    auto StartSplitClientDriver(const std::shared_ptr<SplitCli>& State)
+        -> void
     {
         Net::co_spawn(State->Encrypted->Executor(), RunSplitClientDriver(State),
-            [State](std::exception_ptr Exception)
-            { CompleteSplitClientDriver(State, std::move(Exception)); });
+                      [State](std::exception_ptr Exception)
+                      { CompleteSplitClientDriver(State, std::move(Exception)); });
         State->DriverStarted = true;
     }
 
-    [[nodiscard]] auto RetireSplitClientState(FactoryRetirement<SplitClientState>& Retirement,
-        Prism::Fault::Failure Cause) -> Net::awaitable<Prism::Fault::Failure>
+    [[nodiscard]] auto RetireSplitClientState(RetireCtrl<SplitCli>& Retirement,
+                                              Prism::Fault::Failure Cause)
+        -> Net::awaitable<Prism::Fault::Failure>
     {
         co_return co_await Retirement.Retire(Cause);
     }
 
-    [[nodiscard]] auto WaitSplitClientResponse(const std::shared_ptr<SplitClientState>& State,
-        FactoryRetirement<SplitClientState>& Retirement) -> Net::awaitable<FactoryResult>
+    [[nodiscard]] auto WaitSplitClientResponse(const std::shared_ptr<SplitCli>& State,
+                                               RetireCtrl<SplitCli>& Retirement)
+        -> Net::awaitable<FactoryResult>
     {
         boost::system::error_code ResponseError;
         Net::steady_timer Deadline(State->Encrypted->Executor());
@@ -289,12 +296,12 @@ namespace Prism::Xhttp::Detail
         const auto Result = co_await (std::move(Receive) || Deadline.async_wait(Net::use_awaitable));
         if (Result.index() == 1)
         {
-            co_return std::unexpected(co_await RetireSplitClientState(Retirement,
-                Prism::Fault::Failure{Prism::Fault::Code::Timeout}));
+            co_return std::unexpected(co_await RetireSplitClientState(
+                Retirement, Prism::Fault::Failure{Prism::Fault::Code::Timeout}));
         }
         if (ResponseError)
-            co_return std::unexpected(co_await RetireSplitClientState(Retirement,
-                Prism::Fault::FromNative(static_cast<std::error_code>(ResponseError))));
+            co_return std::unexpected(co_await RetireSplitClientState(
+                Retirement, Prism::Fault::FromNative(static_cast<std::error_code>(ResponseError))));
         const auto [Failure, ResponseAccepted] = std::get<0>(Result);
         if (!ResponseAccepted)
         {
@@ -303,23 +310,24 @@ namespace Prism::Xhttp::Detail
                 Rejection = {Prism::Fault::Code::ProtocolError};
             co_return std::unexpected(co_await RetireSplitClientState(Retirement, Rejection));
         }
-        auto AcceptedTransportOwner = std::make_shared<AcceptedTransport<SplitClientState>>(
+        auto AcceptedTransportOwner = std::make_shared<AcceptLink<SplitCli>>(
             Retirement.shared_from_this(), State->Transport);
-        co_return Prism::SharedTransmission{std::move(AcceptedTransportOwner)};
+        co_return Prism::SharedIoCarrier{std::move(AcceptedTransportOwner)};
     }
 
-    [[nodiscard]] auto ConnectSplit(SplitClientConnectRequest Request) -> Net::awaitable<FactoryResult>
+    [[nodiscard]] auto ConnectSplit(SplitClientConnectRequest Request)
+        -> Net::awaitable<FactoryResult>
     {
-        auto Prepared = co_await Prism::Contract::InboundAdmission::Prepare(Request.Raw);
+        auto Prepared = co_await Prism::Contract::InboundAdm::Prepare(Request.Raw);
         if (!Prepared)
             co_return std::unexpected(Prepared.error());
         auto Admission = std::move(*Prepared);
-        std::shared_ptr<FactoryRetirement<SplitClientState>> Retirement;
+        std::shared_ptr<RetireCtrl<SplitCli>> Retirement;
         std::optional<FactoryResult> Outcome;
         std::exception_ptr Fatal;
         try
         {
-            Retirement = FactoryRetirement<SplitClientState>::Prepare(Request.Raw->Executor());
+            Retirement = RetireCtrl<SplitCli>::Prepare(Request.Raw->Executor());
             Outcome = co_await ConnectSplitCore(std::move(Request), Admission, *Retirement);
         }
         catch (...)
@@ -344,11 +352,12 @@ namespace Prism::Xhttp::Detail
     }
 
     [[nodiscard]] auto ConnectSplitCore(SplitClientConnectRequest Request,
-        Prism::Contract::InboundAdmission& Admission, FactoryRetirement<SplitClientState>& Retirement)
+                                        Prism::Contract::InboundAdm& Admission,
+                                        RetireCtrl<SplitCli>& Retirement)
         -> Net::awaitable<FactoryResult>
     {
         auto Tls = co_await ConnectTls(
-            ClientTlsRequest{std::move(Request.Raw), Request.SslContext, Request.Host, Request.Bytes},
+            ClientTlsRequest{std::move(Request.Raw), Request.SslContext, Request.Host},
             Admission);
         if (!Tls)
         {
@@ -356,10 +365,10 @@ namespace Prism::Xhttp::Detail
         }
         auto Stream = std::move(*Tls);
         if (!Request.Cfg.Enabled() || !Request.Cfg.IsSplit())
-            co_return std::unexpected(co_await RetireClientTlsFailure(Admission, std::move(Stream),
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument}));
-        auto State = MakeSplitClientState(SplitClientStateRequest{std::move(Stream), std::move(Request.Cfg),
-            std::move(Request.Host), std::move(Request.Bytes)});
+            co_return std::unexpected(co_await RetireClientTlsFailure(
+                Admission, std::move(Stream), Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument}));
+        auto State = MakeSplitClientState(SplitClientStateRequest{
+            std::move(Stream), std::move(Request.Cfg), std::move(Request.Host)});
         Retirement.Attach(State);
         Admission.Release();
         const auto Opened = OpenSplitClientStreams(State);
@@ -375,7 +384,8 @@ namespace Prism::Xhttp::Detail
     }
 
     [[nodiscard]] auto SplitClientWireWriter::Run(std::weak_ptr<Prism::Transport::Encrypted> Encrypted,
-        std::span<const std::byte> Data) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+                                                  std::span<const std::byte> Data)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Owner = Encrypted.lock();
         if (!Owner)
@@ -393,8 +403,9 @@ namespace Prism::Xhttp::Detail
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    [[nodiscard]] auto SplitClientUploadWriter::Run(std::weak_ptr<SplitClientState> State,
-        std::span<const std::byte> Data) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    [[nodiscard]] auto SplitClientUploadWriter::Run(std::weak_ptr<SplitCli> State,
+                                                    std::span<const std::byte> Data)
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         const auto Owner = State.lock();
         if (!Owner)
@@ -406,10 +417,12 @@ namespace Prism::Xhttp::Detail
         if (Owner->Cfg.Mode == "PacketUp")
         {
             const auto Path = MakeSplitPath(Owner->Cfg.Path, Owner->SessionId, Owner->NextSequence++);
-            const auto Opened = Owner->Session->OpenStream(
-                {{":method", "POST"}, {":path", Path}, {":scheme", "https"}, {":authority", Owner->Host},
-                    {"content-type", "application/octet-stream"}},
-                false);
+            const auto Opened = Owner->Session->OpenStream({{":method", "POST"},
+                                                            {":path", Path},
+                                                            {":scheme", "https"},
+                                                            {":authority", Owner->Host},
+                                                            {"content-type", "application/octet-stream"}},
+                                                           false);
             if (!Opened)
             {
                 co_return std::unexpected(Opened.error());
@@ -457,7 +470,8 @@ namespace Prism::Xhttp::Detail
     }
 
     auto SplitClientHeadersObserver::operator()(const std::int32_t StreamId, const h2::HeaderList& Headers,
-        const bool) const -> void
+                                                const bool) const
+        -> void
     {
         const auto Owner = State.lock();
         if (!Owner || StreamId != Owner->DownloadStream)
@@ -480,7 +494,8 @@ namespace Prism::Xhttp::Detail
         (void)Owner->Response->try_send(boost::system::error_code{}, Failure, StatusOk);
     }
 
-    auto SplitClientStreamCloseObserver::operator()(const h2::StreamReceiveClosure& Closure) const -> void
+    auto SplitClientStreamCloseObserver::operator()(const h2::StreamReceiveClosure& Closure) const
+        -> void
     {
         const auto Owner = State.lock();
         if (!Owner || Closure.StreamId != Owner->DownloadStream || !Owner->Transport)
@@ -492,7 +507,8 @@ namespace Prism::Xhttp::Detail
     }
 
     auto SplitClientDataObserver::operator()(const std::int32_t StreamId,
-        const std::span<const std::byte> Data) const -> void
+                                             const std::span<const std::byte> Data) const
+        -> void
     {
         const auto Owner = State.lock();
         if (Owner && StreamId == Owner->DownloadStream && Owner->Transport)

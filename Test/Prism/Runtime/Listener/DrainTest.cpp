@@ -22,20 +22,38 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Contract/Ingress/Datagram/Session.hpp>
+#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
 #include <Prism/Contract/Ingress/DataPlane.hpp>
-#include <Prism/Contract/Ingress/InboundAdmission.hpp>
-#include <Prism/Foundation/Executor/ClosingStorage.hpp>
-#include <Prism/Foundation/Executor/ContextOwner.hpp>
-#include <Prism/Protocols/Common/ProtocolActivity.hpp>
-#include <Prism/Runtime/ActiveTransports.hpp>
-#include <Prism/Runtime/CarrierDomain.hpp>
-#include <Prism/Runtime/ListenerConnectionDrain.hpp>
-#include <Prism/Transport/MemoryStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include <TestSupport/Prism/MockTransport.hpp>
-#include <TestSupport/Prism/ProviderBindings.hpp>
-#include <TestSupport/Fixtures/RuntimeTestHelpers.hpp>
+#include <Prism/Contract/Ingress/InboundAdm.hpp>
+#include <Prism/Foundation/Executor/CloseStore.hpp>
+#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
+#include <Prism/Protocols/Common/ProtoAct.hpp>
+#include <Prism/Runtime/ActTrans.hpp>
+#include <Prism/Runtime/CarrDomain.hpp>
+#include <Prism/Runtime/ConnDrain.hpp>
+#include <Prism/Runtime/Session.hpp>
+#include <Prism/Runtime/Session/SessCtrl.hpp>
+#include <TestSupport/Fixtures/MemStream.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include <TestSupport/Prism/MockTrans.hpp>
+#include <TestSupport/Prism/ProvBind.hpp>
+#include <TestSupport/Fixtures/RunHelp.hpp>
+
+namespace Prism::Runtime
+{
+    /** @brief 为测试准备会话可重试排空状态。 */
+    class SessionDrainTestAccess final
+    {
+    public:
+        static auto PrepareRetryableDrain(Session& Owner, Prism::Fault::Failure Failure) noexcept
+            -> void
+        {
+            Owner.RunFailure_ = Failure;
+            Owner.DrainReady_.store(true, std::memory_order_release);
+            Owner.RetryableDrain_.store(true, std::memory_order_release);
+        }
+    };
+}
 
 namespace
 {
@@ -43,6 +61,7 @@ namespace
     namespace Net = boost::asio;
     using Failure = Prism::Fault::Failure;
 
+    /** @brief 记录取消结果与底层资源退休事实。 */
     struct CanceledRetirementReceipt final
     {
         std::atomic<bool> AllowRetirement{true};
@@ -52,126 +71,135 @@ namespace
     };
 
     /** @brief 底层真实退休后返回取消结果，供 listener owner 核对物理回执。 */
-    class RetiredCanceledActivity final : public Prism::Contract::CarrierActivity
+    class RetiredCanceledActivity final : public Prism::Contract::CarrAct
     {
     public:
-        RetiredCanceledActivity(
-            std::shared_ptr<Prism::Contract::CarrierActivity> Underlying,
-            std::shared_ptr<CanceledRetirementReceipt> Receipt)
+        RetiredCanceledActivity(std::shared_ptr<Prism::Contract::CarrAct> Underlying,
+                                std::shared_ptr<CanceledRetirementReceipt> Receipt)
             : Underlying_(std::move(Underlying)), Receipt_(std::move(Receipt))
         {
         }
 
-        auto Seal() noexcept -> void override { Underlying_->Seal(); }
+        auto Seal() noexcept
+            -> void override
+        {
+            Underlying_->Seal();
+        }
 
-        [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+        [[nodiscard]] auto Executor() const
+            -> Net::any_io_executor override
         {
             return Underlying_->Executor();
         }
 
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool override
         {
             return Receipt_->ReturnedCanceled.load(std::memory_order_acquire) &&
-                   Receipt_->UnderlyingRetired.load(std::memory_order_acquire) &&
-                   Underlying_->IsRetired();
+                Receipt_->UnderlyingRetired.load(std::memory_order_acquire) && Underlying_->IsRetired();
         }
 
         [[nodiscard]] auto Drain()
             -> Net::awaitable<std::expected<void, Failure>> override
         {
             const auto Drained = co_await Underlying_->Drain();
-            if (!Drained) co_return std::unexpected(Drained.error());
-            Receipt_->UnderlyingRetired.store(
-                Underlying_->IsRetired() &&
-                    Receipt_->AllowRetirement.load(std::memory_order_acquire),
-                std::memory_order_release);
+            if (!Drained)
+                co_return std::unexpected(Drained.error());
+            Receipt_->UnderlyingRetired.store(Underlying_->IsRetired() &&
+                                                  Receipt_->AllowRetirement.load(std::memory_order_acquire),
+                                              std::memory_order_release);
             Receipt_->ReturnedCanceled.store(true, std::memory_order_release);
             co_return std::unexpected(Receipt_->DrainFailure);
         }
 
     private:
-        std::shared_ptr<Prism::Contract::CarrierActivity> Underlying_;
+        std::shared_ptr<Prism::Contract::CarrAct> Underlying_;
         std::shared_ptr<CanceledRetirementReceipt> Receipt_;
     };
 
     /** @brief listener cleanup 使用的无 I/O transport；关闭时回报已退休的取消结果。 */
-    class RetiredCanceledTransmission final : public Prism::Transmission
+    class RetiredCanceledTransmission final : public Prism::IoCarrier
     {
     public:
-        RetiredCanceledTransmission(
-            Net::any_io_executor Executor,
-            std::shared_ptr<CanceledRetirementReceipt> Receipt)
-            : Prism::Transmission(std::move(Executor)),
-              Activity_(std::make_shared<RetiredCanceledActivity>(
-                  Prism::Transmission::Activity(), std::move(Receipt)))
+        RetiredCanceledTransmission(Net::any_io_executor Executor,
+                                    std::shared_ptr<CanceledRetirementReceipt> Receipt)
+            : Prism::IoCarrier(std::move(Executor)), Activity_(std::make_shared<RetiredCanceledActivity>(
+                                                         Prism::IoCarrier::Activity(), std::move(Receipt)))
         {
         }
 
         [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+            -> std::shared_ptr<Prism::Contract::CarrAct> override
         {
             return Activity_;
         }
 
-        [[nodiscard]] auto IsOpen() const -> bool override
+        [[nodiscard]] auto IsOpen() const
+            -> bool override
         {
             return !Closed_.load(std::memory_order_acquire);
         }
 
-        [[nodiscard]] auto TransportType() const noexcept -> Type override
+        [[nodiscard]] auto TransportType() const noexcept
+            -> Type override
         {
             return Type::Tcp;
         }
 
     protected:
-        auto StartRead(std::span<std::byte>, Completion Handler) -> void override
+        auto StartRead(std::span<std::byte>, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(
-                Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
         }
 
-        auto StartWrite(std::span<const std::byte>, Completion Handler) -> void override
+        auto StartWrite(std::span<const std::byte>, Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        auto StartWriteShutdown(Completion Handler) -> void override
+        auto StartWriteShutdown(Completion Handler)
+            -> void override
         {
-            Prism::Transmission::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
         }
 
-        [[nodiscard]] auto OnClose() -> ControlResult override
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override
         {
             Closed_.store(true, std::memory_order_release);
             return {};
         }
 
-        [[nodiscard]] auto OnCancel() -> ControlResult override { return {}; }
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override
+        {
+            return {};
+        }
 
     private:
-        std::shared_ptr<Prism::Contract::CarrierActivity> Activity_;
+        std::shared_ptr<Prism::Contract::CarrAct> Activity_;
         std::atomic<bool> Closed_{false};
     };
 
-
     TEST(ListenerConnectionDrain, AcceptsCanceledDrainAfterPhysicalRetirement)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto Receipt = std::make_shared<CanceledRetirementReceipt>();
         auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
         std::weak_ptr<RetiredCanceledTransmission> WeakTransport = Transport;
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
-            1, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
-            Quota, Storage);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
         auto Session = std::make_shared<Prism::Runtime::Detail::SessionAdmissionState>();
         Session->Started.store(true, std::memory_order_release);
         Session->Drained.store(true, std::memory_order_release);
-        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
-            {Transport, Reservation, {}, Session});
+        auto Drain =
+            Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, Session});
         Transport.reset();
 
         Drain->Start();
@@ -190,22 +218,59 @@ namespace
         EXPECT_TRUE(WeakTransport.expired());
     }
 
-    TEST(ListenerConnectionDrain, TerminalSessionFailureKeepsSharedAdmissionOpen)
+    TEST(ListenerConnectionDrain, RetryableSessionContinuesBeforeReturningQuota)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto Receipt = std::make_shared<CanceledRetirementReceipt>();
         auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
-            0, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
-            Quota, Storage);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
+        auto State = std::make_shared<Prism::Runtime::Detail::SessionAdmissionState>();
+        auto Control = std::make_shared<Prism::Runtime::SessCtrl>(Executor);
+        ASSERT_TRUE(Control->SetCloseAction([]() -> std::expected<void, Failure> { return {}; }));
+        ASSERT_TRUE(Control->CloseOnce());
+        Prism::Runtime::SessionOptions Options;
+        Options.Control = Control;
+        auto Session = std::make_shared<Prism::Runtime::Session>(std::move(Options));
+        const Failure Original{Prism::Fault::Code::Timeout};
+        Prism::Runtime::SessionDrainTestAccess::PrepareRetryableDrain(*Session, Original);
+        auto Drain =
+            Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, State});
+        Drain->RetainSession(Session);
+        Drain->MarkSessionStarted();
+        Drain->MarkSessionRetryableFailure(Original);
+        EXPECT_FALSE(Drain->IsRetired());
+        EXPECT_EQ(Quota->Active.load(), 1U);
+        Storage->Retry();
+        Context->Io.run();
+        Storage->Collect();
+        EXPECT_TRUE(Session->IsDrained());
+        EXPECT_FALSE(Session->HasRetryableDrain());
+        EXPECT_TRUE(Drain->IsRetired());
+        EXPECT_EQ(Quota->Active.load(), 0U);
+        EXPECT_EQ(Quota->Drain.Active(), 0U);
+        EXPECT_EQ(Storage->Pending(), 0U);
+    }
+
+    TEST(ListenerConnectionDrain, TerminalSessionFailureKeepsSharedAdmissionOpen)
+    {
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        const auto Executor = Context->Io.get_executor();
+        auto Receipt = std::make_shared<CanceledRetirementReceipt>();
+        auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(0, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
         auto Session = std::make_shared<Prism::Runtime::Detail::SessionAdmissionState>();
         Session->Started.store(true, std::memory_order_release);
-        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
-            {Transport, Reservation, {}, Session});
+        auto Drain =
+            Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, Session});
 
         Drain->MarkSessionTerminalFailure(Failure{Prism::Fault::Code::Timeout});
         Context->Io.run();
@@ -215,8 +280,8 @@ namespace
         EXPECT_TRUE(Receipt->UnderlyingRetired.load(std::memory_order_acquire));
         EXPECT_FALSE(Quota->Drain.IsBlocked());
         EXPECT_EQ(Quota->Drain.Active(), 1U);
-        EXPECT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        Prism::Runtime::Detail::ListenerConnectionGate::ReturnQuota(Quota);
+        EXPECT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        Prism::Runtime::Detail::ConnGate::ReturnQuota(Quota);
 
         Session->Terminal.store(false, std::memory_order_release);
         Session->Drained.store(true, std::memory_order_release);
@@ -233,19 +298,17 @@ namespace
 
     TEST(ListenerConnectionDrain, ReleasesAfterConnectionFailureWithPhysicalRetirement)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto Receipt = std::make_shared<CanceledRetirementReceipt>();
         Receipt->DrainFailure = Failure{Prism::Fault::Code::ConnectionAborted};
         auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
-            1, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
-            Quota, Storage);
-        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
-            {Transport, Reservation, {}, {}});
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
+        auto Drain = Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, {}});
 
         Drain->Start();
         Context->Io.run();
@@ -261,23 +324,26 @@ namespace
 
     TEST(ListenerConnectionDrain, RetainsCanceledDrainUntilPhysicalRetirement)
     {
-        auto Storage = std::make_shared<Prism::Executor::ClosingStorage>();
-        auto Context = Prism::Executor::ContextOwner::Create(Storage);
+        auto Storage = std::make_shared<Prism::Executor::CloseStore>();
+        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         auto Receipt = std::make_shared<CanceledRetirementReceipt>();
         Receipt->AllowRetirement.store(false, std::memory_order_release);
         auto Transport = std::make_shared<RetiredCanceledTransmission>(Executor, Receipt);
         std::weak_ptr<RetiredCanceledTransmission> WeakTransport = Transport;
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Quota>(
-            1, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ListenerConnectionGate::TryAcquire(Quota));
-        auto Reservation = std::make_shared<Prism::Runtime::Detail::ListenerConnectionGate::Reservation>(
-            Quota, Storage);
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Reservation =
+            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
+        auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
+        auto Lease = UseState->Acquire();
+        ASSERT_TRUE(Lease);
+        Reservation->AdoptGenerationUse(std::move(*Lease));
         auto Session = std::make_shared<Prism::Runtime::Detail::SessionAdmissionState>();
         Session->Started.store(true, std::memory_order_release);
         Session->Drained.store(true, std::memory_order_release);
-        auto Drain = Prism::Runtime::Detail::ListenerConnectionDrain::Make(
-            {Transport, Reservation, {}, Session});
+        auto Drain =
+            Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, Session});
         Transport.reset();
 
         Drain->Start();
@@ -286,6 +352,7 @@ namespace
         EXPECT_FALSE(Drain->IsRetired());
         EXPECT_FALSE(Receipt->UnderlyingRetired.load(std::memory_order_acquire));
         EXPECT_EQ(Quota->Active.load(std::memory_order_acquire), 1U);
+        EXPECT_EQ(UseState->Outstanding(), 1U);
         EXPECT_GT(Storage->Pending(), 0U);
 
         Receipt->AllowRetirement.store(true, std::memory_order_release);
@@ -298,11 +365,12 @@ namespace
         EXPECT_TRUE(Receipt->UnderlyingRetired.load(std::memory_order_acquire));
         EXPECT_TRUE(Drain->IsRetired());
         EXPECT_EQ(Quota->Active.load(std::memory_order_acquire), 0U);
+        EXPECT_EQ(UseState->Outstanding(), 0U);
         EXPECT_EQ(Storage->Pending(), 0U);
 
         Reservation.reset();
         Drain.reset();
-        EXPECT_TRUE(Quota->Drain.IsBlocked());
+        EXPECT_FALSE(Quota->Drain.IsBlocked());
         EXPECT_TRUE(WeakTransport.expired());
     }
 

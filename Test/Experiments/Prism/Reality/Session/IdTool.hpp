@@ -1,7 +1,7 @@
 /**
  * @file IdTool.hpp
  * @brief 实验专用 Reality SessionId/record 工厂。
- * @details Connect / Accept 仅驱动 SessionId 认证工具，不是完整 TLS carrier。
+ * @details 只驱动 SessionId 认证工具。
  */
 
 #pragma once
@@ -19,15 +19,17 @@
 #include <vector>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Transport/Transmission.hpp>
-#include "../Channel/SessionIdChannel.hpp"
-#include <Prism/Protocols/Reality/Detail/KeyMaterial.hpp>
-#include <Prism/Protocols/Reality/CarrierTypes.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
+#include "../Channel/IdChannel.hpp"
+#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
+#include <Prism/Protocols/Reality/CarrTypes.hpp>
 
 namespace Prism::Reality::Detail::Experiments
 {
     namespace Net = boost::asio;
-    using SharedConn = std::shared_ptr<Prism::Reality::Detail::SessionIdChannel<>>;
+    /** @brief 持有实验 SessionId 通道的共享指针。 */
+    using SharedConn = std::shared_ptr<Prism::Reality::Detail::IdChannel<>>;
+    /** @brief SessionId 握手需要的随机数、Hello 和短 ID。 */
     using HandshakeParams = Prism::Reality::Detail::HandshakeParams;
 
     // =========================================================================
@@ -35,82 +37,103 @@ namespace Prism::Reality::Detail::Experiments
     // =========================================================================
 
     /**
-     * @struct ClientConfig
-     * @brief Reality 客户端配置
-     * @details 控制客户端的行为：X25519 密钥与短 ID。构造后只读。
+     * @brief SessionId 客户端握手配置。
      */
     struct ClientConfig
     {
-        /// 客户端 X25519 私钥（32 字节，字段名称保持配置兼容）
+        /** @brief 客户端 X25519 私钥，字段名称保持配置兼容。 */
         std::array<std::uint8_t, KeyLen> private_key{};
-        /// 短 ID（8 字节，内嵌 SessionId）
+        /** @brief 内嵌于 SessionId 的短 ID。 */
         std::array<std::uint8_t, MaxShortIdLen> ShortId{};
     };
 
     /**
-     * @struct ServerConfig
-     * @brief Reality 服务端配置
-     * @details 控制服务端的行为：X25519 私钥与短 ID 校验。构造后只读。
+     * @brief SessionId 服务端握手配置。
      */
     struct ServerConfig
     {
-        /// 服务端 X25519 私钥（32 字节，字段名称保持配置兼容）
+        /** @brief 服务端 X25519 私钥，字段名称保持配置兼容。 */
         std::array<std::uint8_t, KeyLen> private_key{};
-        /// 服务端允许的短 ID（空列表拒绝所有连接）
+        /** @brief 服务端允许的短 ID，空列表拒绝所有连接。 */
         std::vector<std::array<std::uint8_t, MaxShortIdLen>> ShortIds;
     };
 
     /**
-     * @struct ConnectParameters
-     * @brief Reality 客户端连接装配参数
-     * @details Upstream 的所有权转移；其余字段在函数调用期间借用并立即复制。
+     * @brief SessionId 客户端连接装配输入。
+     * @details 借用字段在调用期间复制。
      */
     struct ConnectParameters
     {
-        SharedTransmission Upstream;
-        const ClientConfig &Config;
+        /** @brief 持有底层传输的共享所有权。 */
+        SharedIoCarrier Upstream;
+        /** @brief 借用的客户端配置。 */
+        const ClientConfig& Config;
+        /** @brief 借用的服务端公钥字节。 */
         std::span<const std::uint8_t> PeerPublicKey;
-        const HandshakeParams &Params;
+        /** @brief 借用的握手参数及其中的字节视图。 */
+        const HandshakeParams& Params;
     };
 
     /**
-     * @struct AcceptParameters
-     * @brief Reality 服务端连接装配参数
-     * @details Upstream 的所有权转移；其余字段在函数调用期间借用并立即复制。
+     * @brief SessionId 服务端连接装配输入。
+     * @details 借用字段在调用期间复制。
      */
     struct AcceptParameters
     {
-        SharedTransmission Upstream;
-        const ServerConfig &Config;
+        /** @brief 持有底层传输的共享所有权。 */
+        SharedIoCarrier Upstream;
+        /** @brief 借用的服务端配置。 */
+        const ServerConfig& Config;
+        /** @brief 借用的客户端公钥字节。 */
         std::span<const std::uint8_t> PeerPublicKey;
-        const HandshakeParams &Params;
+        /** @brief 借用的握手参数及其中的字节视图。 */
+        const HandshakeParams& Params;
     };
 
     namespace Detail
     {
+        /** @brief 持有等待异步握手期间使用的参数副本。 */
         struct OwnedHandshakeData
         {
+            /** @brief ClientRandom 字节副本。 */
             std::vector<std::uint8_t> ClientRandom;
+            /** @brief ClientHello 字节副本。 */
             std::vector<std::uint8_t> Hello;
+            /** @brief 客户端使用的短 ID。 */
             std::array<std::uint8_t, MaxShortIdLen> ShortId{};
         };
 
+        /** @brief 持有客户端异步连接需要的所有输入。 */
         struct OwnedConnectRequest
         {
-            SharedTransmission Upstream;
+            /** @brief 拥有的底层传输。 */
+            SharedIoCarrier Upstream;
+            /** @brief 客户端配置副本。 */
             ClientConfig Config;
+            /** @brief 服务端公钥副本。 */
             std::vector<std::uint8_t> PeerPublicKey;
+            /** @brief 拥有的握手参数。 */
             OwnedHandshakeData Handshake;
         };
 
+        /** @brief 持有服务端异步接收需要的所有输入。 */
         struct OwnedAcceptRequest
         {
-            SharedTransmission Upstream;
+            /** @brief 拥有的底层传输。 */
+            SharedIoCarrier Upstream;
+            /** @brief 服务端配置副本。 */
             ServerConfig Config;
+            /** @brief 客户端公钥副本。 */
             std::vector<std::uint8_t> PeerPublicKey;
+            /** @brief 拥有的握手参数。 */
             OwnedHandshakeData Handshake;
         };
 
+        /**
+         * @brief 复制借用的字节范围。
+         * @param Bytes 调用期间保持有效的字节。
+         * @return 拥有相同字节的数组。
+         */
         [[nodiscard]] inline auto CopyBytes(std::span<const std::uint8_t> Bytes)
             -> std::vector<std::uint8_t>
         {
@@ -123,12 +146,23 @@ namespace Prism::Reality::Detail::Experiments
             return Result;
         }
 
-        [[nodiscard]] inline auto SnapshotHandshake(const HandshakeParams &Params)
+        /**
+         * @brief 复制握手参数及其中借用的字节。
+         * @param Params 调用期间保持有效的握手参数。
+         * @return 不再借用输入的握手数据。
+         */
+        [[nodiscard]] inline auto SnapshotHandshake(const HandshakeParams& Params)
             -> OwnedHandshakeData
         {
-            return {CopyBytes(Params.ClientRandom), CopyBytes(Params.hello), Params.ShortId};
+            return {CopyBytes(Params.ClientRandom), CopyBytes(Params.Hello), Params.ShortId};
         }
 
+        /**
+         * @brief 使用拥有的输入创建客户端通道并发送握手。
+         * @param Params 移交给协程的连接请求。
+         * @return 等待发送结束后返回错误和通道；失败时通道为空。
+         * @note 已创建通道时，失败会请求关闭；关闭结果不改变握手错误。
+         */
         [[nodiscard]] inline auto ConnectOwned(OwnedConnectRequest Params)
             -> Net::awaitable<std::pair<Error, SharedConn>>
         {
@@ -136,12 +170,11 @@ namespace Prism::Reality::Detail::Experiments
             {
                 co_return std::pair{Error::NotOpen, SharedConn{}};
             }
-            auto Connection = std::make_shared<Prism::Reality::Detail::SessionIdChannel<>>(
+            auto Connection = std::make_shared<Prism::Reality::Detail::IdChannel<>>(
                 std::move(Params.Upstream), Params.Config.private_key);
-            const HandshakeParams Handshake{
-                Params.Handshake.ClientRandom, Params.Handshake.Hello, Params.Handshake.ShortId};
-            const auto ErrorCode = co_await Connection->WriteHandshake(
-                Params.PeerPublicKey, Handshake);
+            const HandshakeParams Handshake{Params.Handshake.ClientRandom, Params.Handshake.Hello,
+                                            Params.Handshake.ShortId};
+            const auto ErrorCode = co_await Connection->WriteHandshake(Params.PeerPublicKey, Handshake);
             SharedConn Result;
             if (ErrorCode == Error::None)
             {
@@ -154,16 +187,20 @@ namespace Prism::Reality::Detail::Experiments
             co_return std::pair{ErrorCode, std::move(Result)};
         }
 
+        /**
+         * @brief 使用拥有的输入创建服务端通道并校验握手。
+         * @param Params 移交给协程的接收请求。
+         * @return 等待校验结束后返回错误、短 ID 和通道；失败时通道为空。
+         * @note 已创建通道时，失败会请求关闭；关闭结果不改变认证错误。
+         */
         [[nodiscard]] inline auto AcceptOwned(OwnedAcceptRequest Params)
-            -> Net::awaitable<
-                std::tuple<Error, std::array<std::uint8_t, MaxShortIdLen>, SharedConn>>
+            -> Net::awaitable<std::tuple<Error, std::array<std::uint8_t, MaxShortIdLen>, SharedConn>>
         {
             if (!Params.Upstream)
             {
-                co_return std::tuple{Error::NotOpen,
-                                     std::array<std::uint8_t, MaxShortIdLen>{}, SharedConn{}};
+                co_return std::tuple{Error::NotOpen, std::array<std::uint8_t, MaxShortIdLen>{}, SharedConn{}};
             }
-            auto Connection = std::make_shared<Prism::Reality::Detail::SessionIdChannel<>>(
+            auto Connection = std::make_shared<Prism::Reality::Detail::IdChannel<>>(
                 std::move(Params.Upstream), Params.Config.private_key);
             std::array<std::uint8_t, MaxShortIdLen> ShortId{};
             if (Params.Config.ShortIds.empty())
@@ -172,10 +209,9 @@ namespace Prism::Reality::Detail::Experiments
                 co_return std::tuple{Error::BadAuth, ShortId, SharedConn{}};
             }
 
-            const HandshakeParams Handshake{
-                Params.Handshake.ClientRandom, Params.Handshake.Hello, Params.Handshake.ShortId};
-            auto ErrorCode = co_await Connection->ReadHandshake(
-                Params.PeerPublicKey, Handshake, ShortId);
+            const HandshakeParams Handshake{Params.Handshake.ClientRandom, Params.Handshake.Hello,
+                                            Params.Handshake.ShortId};
+            auto ErrorCode = co_await Connection->ReadHandshake(Params.PeerPublicKey, Handshake, ShortId);
             SharedConn Result;
             if (ErrorCode == Error::None &&
                 std::find(Params.Config.ShortIds.begin(), Params.Config.ShortIds.end(), ShortId) !=
@@ -200,35 +236,30 @@ namespace Prism::Reality::Detail::Experiments
     // =========================================================================
 
     /**
-     * @brief 创建客户端流连接并完成认证握手
-     * @param Params 客户端连接装配参数
-     * @return 错误码与协议连接（失败时连接为空）
+     * @brief 创建客户端通道并发送 SessionId 握手。
+     * @param Params 连接装配输入；借用的配置和字节在本函数返回前复制。
+     * @return 等待发送结束后返回错误码和通道；失败时通道为空。
      */
     [[nodiscard]] inline auto Connect(ConnectParameters Params)
         -> Net::awaitable<std::pair<Error, SharedConn>>
     {
-        Detail::OwnedConnectRequest Request{
-            std::move(Params.Upstream),
-            Params.Config,
-            Detail::CopyBytes(Params.PeerPublicKey),
-            Detail::SnapshotHandshake(Params.Params)};
+        Detail::OwnedConnectRequest Request{std::move(Params.Upstream), Params.Config,
+                                            Detail::CopyBytes(Params.PeerPublicKey),
+                                            Detail::SnapshotHandshake(Params.Params)};
         return Detail::ConnectOwned(std::move(Request));
     }
 
     /**
-     * @brief 接收服务端流连接并完成认证校验
-     * @param Params 服务端连接装配参数
-     * @return 错误码、解析的短 ID 与协议连接（失败时连接为空）
+     * @brief 创建服务端通道并校验 SessionId 和短 ID。
+     * @param Params 连接装配输入；借用的配置和字节在本函数返回前复制。
+     * @return 等待校验结束后返回错误码、短 ID 和通道；失败时通道为空。
      */
     [[nodiscard]] inline auto Accept(AcceptParameters Params)
-        -> Net::awaitable<
-            std::tuple<Error, std::array<std::uint8_t, MaxShortIdLen>, SharedConn>>
+        -> Net::awaitable<std::tuple<Error, std::array<std::uint8_t, MaxShortIdLen>, SharedConn>>
     {
-        Detail::OwnedAcceptRequest Request{
-            std::move(Params.Upstream),
-            Params.Config,
-            Detail::CopyBytes(Params.PeerPublicKey),
-            Detail::SnapshotHandshake(Params.Params)};
+        Detail::OwnedAcceptRequest Request{std::move(Params.Upstream), Params.Config,
+                                           Detail::CopyBytes(Params.PeerPublicKey),
+                                           Detail::SnapshotHandshake(Params.Params)};
         return Detail::AcceptOwned(std::move(Request));
     }
 

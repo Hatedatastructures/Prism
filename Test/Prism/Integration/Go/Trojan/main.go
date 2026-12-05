@@ -1,10 +1,13 @@
 // trojan 互操作测试工具（对齐 mihomo transport/trojan wire 格式）
 //
 // 服务端模式：-mode server -listen 127.0.0.1:port -pass pw
-//   TCP：握手后隧道回显（io.Copy 双向）
-//   UDP：ReadPacket/WritePacket 回显
+//
+//	TCP：握手后隧道回显（io.Copy 双向）
+//	UDP：ReadPacket/WritePacket 回显
+//
 // 客户端模式：-mode client -server 127.0.0.1:port -pass pw -target host:port [-udp]
-//   握手后与 stdin/stdout 转发（由外部驱动数据流）
+//
+//	握手后与 stdin/stdout 转发（由外部驱动数据流）
 package main
 
 import (
@@ -406,6 +409,7 @@ func selftest(server, pass, target string, udp bool, total, block int) error {
 	return nil
 }
 
+// main 根据命令行启动 Trojan 参考服务、客户端或流量测试。
 func main() {
 	mode := flag.String("mode", "server", "server | client | selftest | flow-server | flow-client")
 	listen := flag.String("listen", "127.0.0.1:18443", "server listen addr")

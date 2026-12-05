@@ -1,59 +1,61 @@
 set(PrismApplicationPublicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Account/IdentityRegistry.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/AccountCatalog.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Application.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Account/AcctIdReg.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/AcctCat.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/App.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Dns.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Network.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Protocol.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Account.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Capability.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Provider.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Assembly/Worker/Session.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Definition.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Operations/Configuration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Reload/RestartPolicy.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/RuntimeGenerationSnapshot.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/CommandJournal.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/HistoryStore.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/StorageRuntime.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/UsageLedger.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Operations/Config.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Reload/RestartPol.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/RunGenSnap.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/HistStore.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/StoreRun.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/UseLedger.hpp"
 )
 set(PrismApplicationPrivateHeaders
-    "${CMAKE_CURRENT_SOURCE_DIR}/Account/Detail/PublishedPolicySource.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/BoundaryServices.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/ClosingFailure.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Detail/CommandOwner.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Account/Detail/PubPolicy.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/BoundSvc.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/BoundPrep.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/CloseFault.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Detail/CmdOwner.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Configuration/Command/Detail/Outcome.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Configuration.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Diagnose.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/StartCfg.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/DiagRun.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Configuration/Detail/Query.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Events/Detail/Producer.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Drain/Detail/Drain.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Drain/Detail/AcctDrain.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Snapshot/Detail/Queries.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Metrics/Detail/Metrics.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Configuration/Detail/Persistence.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Configuration/Detail/FileTxn.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Management/Detail/Queries.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Management/Detail/QuerySupport.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Management/Detail/QueryHelp.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Reload/Detail/Reload.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Stream/Detail/Query.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Startup/Detail/Startup.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Operations/Task/Detail/Task.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Acceptors.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/ThreadAffinity.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Affinity.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Detail/Profile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Transaction/Detail/Generation.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Transaction/Detail/Publication.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Candidate/Detail/Preparation.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/RuntimeState.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Transaction/Detail/Publish.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Reload/Candidate/Detail/Prepare.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/AppState.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Detail/Lifecycle.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/Shutdown.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/BoundedOperation.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/Coordinator.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/DrainStages.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/StopRun.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/BoundOp.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/Coord.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/DrainGate.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/DrainStage.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/Failure.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/GenerationRetirement.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/GenRetire.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/AdminDrain.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/ProcessDns.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/RuntimeResources.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/RunRes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Shutdown/Detail/Types.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Boundary.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Datagram.hpp"
@@ -64,9 +66,9 @@ set(PrismApplicationPrivateHeaders
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Quic.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Errors.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Runtime.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/WorkerFailure.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/Transaction.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Detail/DirectoryLock.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/WorkFail.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Startup/Detail/StartTxn.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Detail/DirLock.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Storage/Sqlite/Detail/Usage.hpp"
 )
 
@@ -74,19 +76,19 @@ add_subdirectory(Configuration)
 
 PrismAddStaticTarget(PrismApplication
     SOURCES
-        Application.cpp
-        Startup/Detail/Diagnose.cpp
-        Account/IdentityRegistry.cpp
-        Account/PublishedPolicySource.cpp
+        App.cpp
+        Startup/Detail/DiagRun.cpp
+        Startup/Detail/AppState.cpp
+        Account/AcctIdReg.cpp
+        Account/PubPolicy.cpp
         Assembly/Account.cpp
         Assembly/Dns.cpp
         Assembly/Network.cpp
-        Assembly/Protocol.cpp
         Assembly/Capability.cpp
         Assembly/Provider.cpp
-        Shutdown/ClosingFailure.cpp
-        Operations/Configuration.cpp
-        Operations/Configuration/Detail/Persistence.cpp
+        Shutdown/CloseFault.cpp
+        Operations/Config.cpp
+        Operations/Configuration/Detail/FileTxn.cpp
         Operations/Reload/Detail/Reload.cpp
         Configuration/Command/Outcome.cpp
         Operations/Events/Detail/Producer.cpp
@@ -94,18 +96,17 @@ PrismAddStaticTarget(PrismApplication
         Operations/Metrics/Detail/Metrics.cpp
         Operations/Snapshot/Detail/Queries.cpp
         Operations/Stream/Detail/Query.cpp
-        Reload/RestartPolicy.cpp
-        RuntimeGenerationSnapshot.cpp
+        Reload/RestartPol.cpp
+        RunGenSnap.cpp
         Startup/Detail/Operations.cpp
         Startup/Start.cpp
         Startup/Detail/Errors.cpp
-        Startup/Detail/Transaction.cpp
-        Storage/Detail/DirectoryLock.cpp
-        Storage/CommandJournal.cpp
-        Storage/HistoryStore.cpp
+        Startup/Detail/StartTxn.cpp
+        Storage/Detail/DirLock.cpp
+        Storage/HistStore.cpp
         Storage/Sqlite/Usage.cpp
-        Storage/StorageRuntime.cpp
-        Storage/UsageLedger.cpp
+        Storage/StoreRun.cpp
+        Storage/UseLedger.cpp
         Assembly/Worker/Session.cpp
     HEADERS ${PrismApplicationPublicHeaders}
     PRIVATE_HEADERS ${PrismApplicationPrivateHeaders})

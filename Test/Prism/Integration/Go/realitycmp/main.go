@@ -1,7 +1,9 @@
 // Package main 是 Reality 认证流程的 Go 参考实现（对齐 mihomo component/tls/reality.go 与
 // Prism Reality authentication）：
-//   X25519 ECDH → HKDF-Extract(salt=client_random[:20], ikm=shared_secret)
-//   → HKDF-Expand(PRK, info="REALITY", 32) → AES-256-GCM seal session_id
+//
+//	X25519 ECDH → HKDF-Extract(salt=client_random[:20], ikm=shared_secret)
+//	→ HKDF-Expand(PRK, info="REALITY", 32) → AES-256-GCM seal session_id
+//
 // 用固定测试向量输出参考字节，供 C++ RealityAuth 测试比对。
 package main
 
@@ -14,25 +16,27 @@ import (
 	"fmt"
 
 	"golang.org/x/crypto/hkdf"
-)// 固定客户端 X25519 私钥（与 C++ 测试约定一致）
+)
+
+// clientPriv 返回与 C++ 测试约定一致的固定客户端 X25519 私钥。
 func clientPriv() []byte {
 	priv, _ := hex.DecodeString("2222222222222222222222222222222222222222222222222222222222222222")
 	return priv
 }
 
-// 固定服务端 X25519 私钥
+// serverPriv 返回固定服务端 X25519 私钥。
 func serverPriv() []byte {
 	priv, _ := hex.DecodeString("1111111111111111111111111111111111111111111111111111111111111111")
 	return priv
 }
 
-// 固定 ClientHello.random（40 字节：前 20 = HKDF salt，后 12 = AEAD nonce）
+// clientRandom 返回固定的 32 字节 ClientHello.random，前 20 字节作 salt，后 12 字节作 nonce。
 func clientRandom() []byte {
 	random, _ := hex.DecodeString("303132333435363738396162636465666768696a6b6c6d6e6f70717273747576")
 	return random
 }
 
-// 固定 ClientHello 原始消息（AAD，session_id 区域偏移 39 清零）
+// rawHello 返回固定 ClientHello 原始消息；调用方构造 AAD 时再清零 session_id 区域。
 func rawHello() []byte {
 	msg := make([]byte, 128)
 	for i := range msg {
@@ -41,8 +45,7 @@ func rawHello() []byte {
 	return msg
 }
 
-// 明文 session_id：version(1) + random(7) + short_id(8) + padding(16) = 32 字节
-// （与 C++ AuthenticateFullSuccess 一致：authenticate 解密出 16 字节）
+// plaintextSid 返回 16 字节测试明文：1 字节版本、7 字节零值和 8 字节 short_id。
 func plaintextSid() []byte {
 	plain := make([]byte, 16)
 	plain[0] = 0x01 // version marker
@@ -52,6 +55,7 @@ func plaintextSid() []byte {
 	return plain
 }
 
+// main 生成固定 Reality 密钥派生和 session_id 加密测试向量。
 func main() {
 	privBytes := serverPriv()
 	clientPrivBytes := clientPriv()

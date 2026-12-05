@@ -3,11 +3,11 @@ AddPrismTest(Connection/Session.cpp WsConnSession)
 target_include_directories(WsConnSession PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_sources(WsConnSession PRIVATE
     Codec/ConnFrame.cpp
-    Connection/HandshakeTerminal.cpp
+    Connection/HsTerm.cpp
     Connection/Handshake.cpp
     Connection/Close.cpp
-    Connection/SessionSupport.hpp
-    Admission/FactorySupport.hpp)
+    Connection/SessHelp.hpp
+    Admission/FactHelp.hpp)
 target_link_libraries(WsConnSession PRIVATE PrismFoundation PrismIoContracts PrismTransport PrismProtocolWs)
 AddPrismTest(Codec/DeepTest.cpp WsCodecDeepTest)
 target_include_directories(WsCodecDeepTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
@@ -20,16 +20,18 @@ target_sources(WsConnSession PRIVATE
     Connection/Resource.cpp
 )
 
-AddPrismTest(Codec/AcceptFrameTest.cpp WsAcceptFrameTest)
+AddPrismTest(Codec/Accept.cpp WsAcceptFrameTest)
 target_include_directories(WsAcceptFrameTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(WsAcceptFrameTest PRIVATE PrismFoundation PrismProtocolWs)
 
 if(PRISM_ENABLE_BENCHMARK)
-    AddPrismPerfTest(Performance/BulkPerf.cpp WsStreamBulkPerf)
+    AddPrismPerfTest(../../../Performance/Protocol/Ws/BulkPerf.cpp WsStreamBulkPerf)
     target_include_directories(WsStreamBulkPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_sources(WsStreamBulkPerf PRIVATE
-        Performance/BulkPerfAlloc.cpp
-        Performance/BulkPerfAlloc.hpp)
+        ../../../Performance/Protocol/Ws/BulkAlloc.cpp
+        ../../../Performance/Protocol/Ws/BulkAlloc.hpp
+        ../../../Performance/Protocol/Ws/BulkCtrl.hpp
+        ../../../Performance/Protocol/Ws/BulkResult.hpp)
     target_link_libraries(WsStreamBulkPerf PRIVATE
         PrismFoundation
         PrismIoContracts

@@ -9,7 +9,8 @@ namespace Prism::Protocol::Common
 {
     [[nodiscard]] auto ParseIpv4Text(
         const std::string_view Text,
-        std::array<std::uint8_t, 4> &Output) -> bool
+        std::array<std::uint8_t, 4> &Output)
+        -> bool
     {
         Output.fill(0);
         std::size_t Segment = 0;

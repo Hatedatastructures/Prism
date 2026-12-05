@@ -6,13 +6,13 @@
 namespace Prism::Operations
 {
     /**
-     * @brief 本回执只在 Router 已存储唯一终态后返回。
-     * @details WaiterSignalFailure 保存唤醒其它操作等待者时的原始失败；它不撤销已提交终态。
-     *          调用者据此记录观察失败，仍可发布对应终态事件，禁止重新执行业务或重复提交。
-     *          回执按值复制，不拥有业务、HTTP 或 executor；取消、半关闭及最终关闭仍归业务 owner。
+     * @brief 表示 Router 已存储操作终态的回执。
+     * @details 等待者通知失败不撤销已提交终态。
+     * @note 通知失败后仍可发布终态事件，不应重新执行业务或重复提交。
      */
     struct OperationPublicationReceipt final
     {
+        /** @brief 唤醒其他操作等待者时的失败；未失败时为成功值。 */
         Prism::Fault::Failure WaiterSignalFailure{};
     };
 }

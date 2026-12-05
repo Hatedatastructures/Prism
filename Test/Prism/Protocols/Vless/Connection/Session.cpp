@@ -1,4 +1,5 @@
-#include "SessionSupport.hpp"
+/** @file Session.cpp @brief VLESS 连接、准入和会话行为测试。 */
+#include "SessHelp.hpp"
 
 #include <expected>
 #include <optional>
@@ -9,23 +10,28 @@
 namespace
 {
     auto ExpectVlessAcceptFailure(
-        Prism::SharedTransmission ServerStream,
+        Prism::SharedIoCarrier ServerStream,
         const std::array<std::uint8_t, Vless::UuidLen> Uuid,
-        const Prism::Fault::Code ExpectedCode) -> Net::awaitable<void>
+        const Prism::Fault::Code ExpectedCode)
+        -> Net::awaitable<void>
     {
         Vless::ServerConfig Config;
         Config.uuid = Uuid;
         auto Result = co_await Vless::Accept(std::move(ServerStream), Config);
         EXPECT_FALSE(Result);
-        if (Result) co_return;
+        if (Result)
+        {
+            co_return;
+        }
         EXPECT_EQ(Result.error().Code, ExpectedCode);
         EXPECT_FALSE(Result.error().Native);
     }
 
     auto VerifyRejectedWire(
-        Net::io_context &IoContext,
+        Net::io_context&IoContext,
         std::vector<std::uint8_t> Wire,
-        const Prism::Fault::Code ExpectedCode) -> Net::awaitable<void>
+        const Prism::Fault::Code ExpectedCode)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -44,16 +50,23 @@ namespace
     }
 
     auto VlessEchoServer(
-        Prism::SharedTransmission ServerStream,
+        Prism::SharedIoCarrier ServerStream,
         const std::array<std::uint8_t, Vless::UuidLen> Uuid,
-        const std::string Payload) -> Net::awaitable<void>
+        const std::string Payload)
+        -> Net::awaitable<void>
     {
         Vless::ServerConfig Config;
         Config.uuid = Uuid;
         auto AcceptResult = co_await Vless::Accept(std::move(ServerStream), Config);
         EXPECT_TRUE(AcceptResult);
-        if (AcceptResult) EXPECT_TRUE(AcceptResult->Connection);
-        if (!AcceptResult || !AcceptResult->Connection) co_return;
+        if (AcceptResult)
+        {
+            EXPECT_TRUE(AcceptResult->Connection);
+        }
+        if (!AcceptResult || !AcceptResult->Connection)
+        {
+            co_return;
+        }
         auto Request = std::move(AcceptResult->Request);
         auto Connection = std::move(AcceptResult->Connection);
         EXPECT_EQ(Request.Cmd, Vless::Command::Tcp);
@@ -64,14 +77,15 @@ namespace
         const auto Read = co_await Connection->ReadSome(Buffer);
         const auto ErrorCode = Prism::Fault::ToNative(Read.Failure);
         EXPECT_FALSE(ErrorCode);
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes), Payload);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes), Payload);
         const std::span<const std::byte> EchoBuffer(Buffer.data(), Read.Bytes);
         const auto Write = co_await Connection->WriteSome(EchoBuffer);
         EXPECT_FALSE(Prism::Fault::ToNative(Write.Failure));
         (void)Connection->Close();
     }
 
-    auto RunConnectAcceptEcho(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunConnectAcceptEcho(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const std::string Payload = "vless echo payload";
@@ -92,7 +106,10 @@ namespace
             const auto Read = co_await ClientMemory->ReadSome(
                 AsBytes(std::span<std::uint8_t>(Response).subspan(Received)));
             ErrorCode = Prism::Fault::ToNative(Read.Failure);
-            if (ErrorCode || Read.Bytes == 0) break;
+            if (ErrorCode || Read.Bytes == 0)
+            {
+                break;
+            }
             Received += Read.Bytes;
         }
         EXPECT_EQ(Received, 2u);
@@ -103,17 +120,21 @@ namespace
         {
             const auto EchoSpan = std::span<std::byte>(Echo).subspan(Received);
             const auto EchoRead = co_await ClientMemory->ReadSome(EchoSpan);
-            if (EchoRead.Failure.Failed() || EchoRead.Bytes == 0) break;
+            if (EchoRead.Failure.Failed() || EchoRead.Bytes == 0)
+            {
+                break;
+            }
             Received += EchoRead.Bytes;
         }
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Echo.data()), Received), Payload);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Echo.data()), Received), Payload);
         (void)ClientMemory->Close();
         EXPECT_TRUE(co_await ServerDone->async_receive(Net::use_awaitable));
     }
 
     auto VlessIpv4Accept(
-        Prism::SharedTransmission ServerStream,
-        const std::array<std::uint8_t, Vless::UuidLen> Uuid) -> Net::awaitable<void>
+        Prism::SharedIoCarrier ServerStream,
+        const std::array<std::uint8_t, Vless::UuidLen> Uuid)
+        -> Net::awaitable<void>
     {
         Vless::ServerConfig Config;
         Config.uuid = Uuid;
@@ -129,7 +150,8 @@ namespace
         (void)Result->Connection->Close();
     }
 
-    auto RunFactoryConnectAcceptIpv4(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunFactoryConnectAcceptIpv4(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -156,9 +178,10 @@ namespace
     }
 
     auto VlessPacketEchoServer(
-        Prism::SharedTransmission ServerStream,
+        Prism::SharedIoCarrier ServerStream,
         const std::array<std::uint8_t, Vless::UuidLen> Uuid,
-        const std::vector<std::uint8_t> Payload) -> Net::awaitable<void>
+        const std::vector<std::uint8_t> Payload)
+        -> Net::awaitable<void>
     {
         Vless::ServerConfig Config;
         Config.uuid = Uuid;
@@ -180,7 +203,8 @@ namespace
         (void)Datagram->Close();
     }
 
-    auto RunFactoryConnectAcceptPacket(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunFactoryConnectAcceptPacket(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -225,7 +249,8 @@ namespace
         EXPECT_TRUE(co_await ServerDone->async_receive(Net::use_awaitable));
     }
 
-    auto RunDirectStreamDgramRejection(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunDirectStreamDgramRejection(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         auto Datagram = std::make_shared<Vless::Dgram<>>(
@@ -239,31 +264,33 @@ namespace
         (void)ServerMemory->Close();
     }
 
-    [[nodiscard]] auto MakeIngressBytePool() -> std::shared_ptr<Prism::Memory::BytePool>
+    [[nodiscard]] auto MakeIngressBytePool()
+        -> std::shared_ptr<Prism::Memory::BytePool>
     {
         return std::make_shared<Prism::Memory::BytePool>(
             Prism::Memory::BytePoolOptions{64U * 1024U, 64U});
     }
 
     auto AcceptVlessMux(
-        std::shared_ptr<Prism::Vless::IngressFactory> Handler,
-        Prism::SharedTransmission ServerStream)
+        std::shared_ptr<Prism::Vless::Ingress> Handler,
+        Prism::SharedIoCarrier ServerStream)
         -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
         co_return co_await Handler->Accept(Prism::Contract::StreamAcceptInput{
             std::move(ServerStream), {}, MakeIngressBytePool()});
     }
 
-    auto DrainVlessIngress(std::shared_ptr<Prism::Vless::IngressFactory> Handler)
+    auto DrainVlessIngress(std::shared_ptr<Prism::Vless::Ingress> Handler)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         Handler->Close();
         co_return co_await Handler->Drain();
     }
 
+    /** @brief 保存握手测试使用的载体、凭据和协议开关。 */
     struct VlessHandshakeInput final
     {
-        Prism::SharedTransmission Upstream;
+        Prism::SharedIoCarrier Upstream;
         std::array<std::uint8_t, Vless::UuidLen> Uuid{};
         bool EnableTcp{true};
         bool EnableUdp{true};
@@ -279,6 +306,7 @@ namespace
             Input.EnableTcp, Input.EnableUdp, Input.EnableMux);
     }
 
+    /** @brief 保存 Mux 准入结果和完成通知通道。 */
     struct VlessMuxAdmissionCompletion final
     {
         std::shared_ptr<std::optional<Prism::Contract::AcceptOutcome>> Outcome;
@@ -286,14 +314,15 @@ namespace
     };
 
     auto CompleteVlessMuxAdmission(
-        const VlessMuxAdmissionCompletion &Completion,
+        const VlessMuxAdmissionCompletion&Completion,
         std::exception_ptr Exception,
-        Prism::Contract::AcceptOutcome Outcome) -> void
+        Prism::Contract::AcceptOutcome Outcome)
+        -> void
     {
         if (Exception)
         {
             *Completion.Outcome = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(Exception));
+                Prism::Contract::InboundAdm::ExceptionFailure(Exception));
         }
         else
         {
@@ -302,6 +331,7 @@ namespace
         (void)Completion.Done->try_send(boost::system::error_code{}, true);
     }
 
+    /** @brief 保存 Mux 根会话结果和完成通知通道。 */
     struct VlessMuxRootCompletion final
     {
         std::shared_ptr<
@@ -310,14 +340,15 @@ namespace
     };
 
     auto CompleteVlessMuxRoot(
-        const VlessMuxRootCompletion &Completion,
+        const VlessMuxRootCompletion&Completion,
         std::exception_ptr Exception,
-        std::expected<void, Prism::Fault::Failure> Outcome) -> void
+        std::expected<void, Prism::Fault::Failure> Outcome)
+        -> void
     {
         if (Exception)
         {
             *Completion.Outcome = std::unexpected(
-                Prism::Contract::InboundAdmission::ExceptionFailure(Exception));
+                Prism::Contract::InboundAdm::ExceptionFailure(Exception));
         }
         else
         {
@@ -326,7 +357,8 @@ namespace
         (void)Completion.Done->try_send(boost::system::error_code{}, true);
     }
 
-    auto RunMuxAcceptedByHandler(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunMuxAcceptedByHandler(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -386,7 +418,7 @@ namespace
         EXPECT_TRUE(Result->ProtocolAuthenticated);
         auto Plane = std::move(*Result);
         EXPECT_TRUE(Plane.IsMux());
-        auto *Mux = Plane.Mux();
+        auto* Mux = Plane.Mux();
         EXPECT_NE(Mux, nullptr);
         if (Mux == nullptr)
         {
@@ -440,7 +472,8 @@ namespace
         EXPECT_TRUE(Handler->IsRetired());
     }
 
-    auto RunMuxWrongCredential(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunMuxWrongCredential(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -480,7 +513,8 @@ namespace
         EXPECT_TRUE(Handler->IsRetired());
     }
 
-    auto RunMuxDisabled(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunMuxDisabled(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -504,8 +538,9 @@ namespace
     }
 
     auto ExpectTcpDisabled(
-        Prism::SharedTransmission ServerStream,
-        const std::array<std::uint8_t, Vless::UuidLen> Uuid) -> Net::awaitable<void>
+        Prism::SharedIoCarrier ServerStream,
+        const std::array<std::uint8_t, Vless::UuidLen> Uuid)
+        -> Net::awaitable<void>
     {
         auto Result = co_await ReadVlessHandshake(
             {std::move(ServerStream), Uuid, false, true, true});
@@ -514,7 +549,8 @@ namespace
         EXPECT_EQ(Result.error().Code, Prism::Fault::Code::NotSupported);
     }
 
-    auto RunTcpDisabled(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunTcpDisabled(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         const auto Uuid = TestUuid();
@@ -536,9 +572,10 @@ namespace
         (void)ErrorCode;
     }
 
-    auto RunOverreportedRead(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunOverreportedRead(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
-        auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+        auto Raw = std::make_shared<MockTrans>(IoContext.get_executor());
         Raw->OverreportRead = true;
         auto Connection = std::make_shared<Vless::Conn<>>(Raw, TestUuid());
         auto Result = co_await Connection->ReadHandshake();
@@ -548,9 +585,10 @@ namespace
         EXPECT_EQ(Raw->ReadsDone, 1u);
     }
 
-    auto RunOverreportedWrite(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunOverreportedWrite(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
-        auto Raw = std::make_shared<PrismMockTransport>(IoContext.get_executor());
+        auto Raw = std::make_shared<MockTrans>(IoContext.get_executor());
         Raw->OverreportWrite = true;
         Raw->EofOnDrain = true;
         auto Connection = std::make_shared<Vless::Conn<>>(Raw, TestUuid());
@@ -562,7 +600,8 @@ namespace
         EXPECT_EQ(Raw->ReadsDone, 0u);
     }
 
-    auto RunWriteToClosedPeer(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunWriteToClosedPeer(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         (void)ServerMemory->Close();
@@ -575,25 +614,26 @@ namespace
         if (!Result) EXPECT_EQ(Result.error().Code, Prism::Fault::Code::ConnectionAborted);
     }
 
-    auto RunDecoratorChain(Net::io_context &IoContext) -> Net::awaitable<void>
+    auto RunDecoratorChain(Net::io_context&IoContext)
+        -> Net::awaitable<void>
     {
         auto [ClientMemory, ServerMemory] = MakeSharedMemoryPair(IoContext.get_executor());
         auto Connection = std::make_shared<Vless::Conn<>>(
             ClientMemory, TestUuid());
         EXPECT_TRUE(Connection->Executor());
         EXPECT_NE(Connection->NextLayer(), nullptr);
-        EXPECT_NE(Connection->lowest_layer<MemoryStream>(), nullptr);
-        const Vless::Conn<> *ConstConnection = Connection.get();
+        EXPECT_NE(Connection->lowest_layer<MemStream>(), nullptr);
+        const Vless::Conn<>* ConstConnection = Connection.get();
         EXPECT_NE(ConstConnection->NextLayer(), nullptr);
         const std::string Payload = "passthrough";
         const auto PayloadSpan = std::span<const std::byte>(
-            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size());
+            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size());
         const auto PayloadWrite = co_await Connection->WriteExact(PayloadSpan);
         EXPECT_FALSE(PayloadWrite.Failure.Failed());
         std::array<std::byte, 64> Buffer{};
         const auto PayloadRead = co_await ServerMemory->ReadSome(Buffer);
         EXPECT_FALSE(PayloadRead.Failure.Failed());
-        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), PayloadRead.Bytes), Payload);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), PayloadRead.Bytes), Payload);
         const auto EchoWrite = co_await ServerMemory->WriteExact(
             std::span<const std::byte>(Buffer.data(), 4));
         EXPECT_FALSE(EchoWrite.Failure.Failed());
@@ -608,147 +648,147 @@ namespace
     }
 } // namespace
 
-    TEST(VlessConnSession, ConnectAcceptEcho)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunConnectAcceptEcho(IoContext));
+TEST(VlessConnSession, ConnectAcceptEcho)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunConnectAcceptEcho(IoContext));
 }
-    TEST(VlessConnSession, FactoryConnectAcceptIpv4)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunFactoryConnectAcceptIpv4(IoContext));
-    }
-    TEST(VlessConnSession, FactoryConnectAcceptPacketUsesLengthFraming)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunFactoryConnectAcceptPacket(IoContext));
-    }
+TEST(VlessConnSession, FactoryConnectAcceptIpv4)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunFactoryConnectAcceptIpv4(IoContext));
+}
+TEST(VlessConnSession, FactoryConnectAcceptPacketUsesLengthFraming)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunFactoryConnectAcceptPacket(IoContext));
+}
 
-    TEST(VlessConnSession, DirectStreamBackedDgramWithoutStandardTargetIsRejected)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunDirectStreamDgramRejection(IoContext));
-    }
+TEST(VlessConnSession, DirectStreamBackedDgramWithoutStandardTargetIsRejected)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunDirectStreamDgramRejection(IoContext));
+}
 
-    TEST(VlessConnSession, BadVersionRejected)
-    {
-        Net::io_context IoContext;
-        const auto Uuid = TestUuid();
-        auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
-                                    MakeAddress(Vless::AddressType::Domain, "example.com", 443));
-        Wire[0] = 0x01; // 版本错误
-        RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
-                                               Prism::Fault::Code::BadMessage));
-    }
+TEST(VlessConnSession, BadVersionRejected)
+{
+    Net::io_context IoContext;
+    const auto Uuid = TestUuid();
+    auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
+                                MakeAddress(Vless::AddressType::Domain, "example.com", 443));
+    Wire[0] = 0x01; // 版本错误
+    RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
+                                           Prism::Fault::Code::BadMessage));
+}
 
-    TEST(VlessConnSession, BadAddonsRejected)
-    {
-        Net::io_context IoContext;
-        const auto Uuid = TestUuid();
-        auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
-                                    MakeAddress(Vless::AddressType::Domain, "example.com", 443));
-        Wire[17] = 0x02; // addnl len = 2
-        RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
-                                               Prism::Fault::Code::BadMessage));
-    }
+TEST(VlessConnSession, BadAddonsRejected)
+{
+    Net::io_context IoContext;
+    const auto Uuid = TestUuid();
+    auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
+                                MakeAddress(Vless::AddressType::Domain, "example.com", 443));
+    Wire[17] = 0x02; // addnl len = 2
+    RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
+                                           Prism::Fault::Code::BadMessage));
+}
 
-    TEST(VlessConnSession, BadCommandRejected)
-    {
-        Net::io_context IoContext;
-        const auto Uuid = TestUuid();
-        auto Wire = BuildRawRequest(Uuid, static_cast<Vless::Command>(0x09),
-                                    MakeAddress(Vless::AddressType::Domain, "example.com", 443));
-        RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
-                                               Prism::Fault::Code::BadMessage));
-    }
+TEST(VlessConnSession, BadCommandRejected)
+{
+    Net::io_context IoContext;
+    const auto Uuid = TestUuid();
+    auto Wire = BuildRawRequest(Uuid, static_cast<Vless::Command>(0x09),
+                                MakeAddress(Vless::AddressType::Domain, "example.com", 443));
+    RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
+                                           Prism::Fault::Code::BadMessage));
+}
 
-    TEST(VlessConnSession, MuxWireOmitsDestinationAndUsesStandardCommand)
-    {
-        Vless::RequestHeader Request{};
-        Request.Uuid = TestUuid();
-        Request.Cmd = Vless::Command::Mux;
-        Request.Target = MakeAddress(Vless::AddressType::Domain, "ignored.example", 443);
+TEST(VlessConnSession, MuxWireOmitsDestinationAndUsesStandardCommand)
+{
+    Vless::RequestHeader Request{};
+    Request.Uuid = TestUuid();
+    Request.Cmd = Vless::Command::Mux;
+    Request.Target = MakeAddress(Vless::AddressType::Domain, "ignored.example", 443);
 
-        const std::vector<std::uint8_t> Expected{
-            0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
-            0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
-            0x1f, 0x00, 0x03};
-        EXPECT_EQ(Vless::BuildRequest(Request), Expected);
+    const std::vector<std::uint8_t> Expected{
+        0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
+        0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
+        0x1f, 0x00, 0x03};
+    EXPECT_EQ(Vless::BuildRequest(Request), Expected);
 
-        Vless::RequestHeader Parsed{};
-        std::size_t Consumed = 0;
-        EXPECT_EQ(Vless::ParseRequest(Expected, Parsed, Consumed), Error::None);
-        EXPECT_EQ(Consumed, Expected.size());
-        EXPECT_EQ(Parsed.Cmd, Vless::Command::Mux);
-        EXPECT_EQ(Parsed.Target.Host, "v1.mux.cool");
-        EXPECT_EQ(Parsed.Target.Port, 0U);
-    }
+    Vless::RequestHeader Parsed{};
+    std::size_t Consumed = 0;
+    EXPECT_EQ(Vless::ParseRequest(Expected, Parsed, Consumed), Error::None);
+    EXPECT_EQ(Consumed, Expected.size());
+    EXPECT_EQ(Parsed.Cmd, Vless::Command::Mux);
+    EXPECT_EQ(Parsed.Target.Host, "v1.mux.cool");
+    EXPECT_EQ(Parsed.Target.Port, 0U);
+}
 
-    TEST(VlessConnSession, MuxCommandAcceptedByHandler)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunMuxAcceptedByHandler(IoContext));
-    }
+TEST(VlessConnSession, MuxCommandAcceptedByHandler)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunMuxAcceptedByHandler(IoContext));
+}
 
-    TEST(VlessConnSession, MuxCommandWrongCredentialRejected)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunMuxWrongCredential(IoContext));
-    }
+TEST(VlessConnSession, MuxCommandWrongCredentialRejected)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunMuxWrongCredential(IoContext));
+}
 
-    TEST(VlessConnSession, MuxCommandDisabledRejected)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunMuxDisabled(IoContext));
-    }
+TEST(VlessConnSession, MuxCommandDisabledRejected)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunMuxDisabled(IoContext));
+}
 
-    TEST(VlessConnSession, TcpDisabledRejected)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunTcpDisabled(IoContext));
-    }
+TEST(VlessConnSession, TcpDisabledRejected)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunTcpDisabled(IoContext));
+}
 
-    TEST(VlessConnSession, BadAtypRejected)
-    {
-        Net::io_context IoContext;
-        const auto Uuid = TestUuid();
-        auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
-                                    MakeAddress(Vless::AddressType::Domain, "example.com", 443));
-        Wire[21] = 0x99; // atyp 非法（offset: ver+uuid+addnl+cmd+port = 21）
-        RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
-                                               Prism::Fault::Code::BadMessage));
-    }
+TEST(VlessConnSession, BadAtypRejected)
+{
+    Net::io_context IoContext;
+    const auto Uuid = TestUuid();
+    auto Wire = BuildRawRequest(Uuid, Vless::Command::Tcp,
+                                MakeAddress(Vless::AddressType::Domain, "example.com", 443));
+    Wire[21] = 0x99; // atyp 非法（offset: ver+uuid+addnl+cmd+port = 21）
+    RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
+                                           Prism::Fault::Code::BadMessage));
+}
 
-    TEST(VlessConnSession, BadUuidRejected)
-    {
-        Net::io_context IoContext;
-        std::array<std::uint8_t, Vless::UuidLen> BadUuid{};
-        BadUuid.fill(0xAA);
-        auto Wire = BuildRawRequest(BadUuid, Vless::Command::Tcp,
-                                    MakeAddress(Vless::AddressType::Domain, "example.com", 443));
-        RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
-                                               Prism::Fault::Code::AuthFailed));
-    }
+TEST(VlessConnSession, BadUuidRejected)
+{
+    Net::io_context IoContext;
+    std::array<std::uint8_t, Vless::UuidLen> BadUuid{};
+    BadUuid.fill(0xAA);
+    auto Wire = BuildRawRequest(BadUuid, Vless::Command::Tcp,
+                                MakeAddress(Vless::AddressType::Domain, "example.com", 443));
+    RunCoro(IoContext, VerifyRejectedWire(IoContext, std::move(Wire),
+                                           Prism::Fault::Code::AuthFailed));
+}
 
-    TEST(VlessConnSession, RejectsOverreportedRead)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunOverreportedRead(IoContext));
-    }
-    TEST(VlessConnSession, RejectsOverreportedWrite)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunOverreportedWrite(IoContext));
-    }
+TEST(VlessConnSession, RejectsOverreportedRead)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunOverreportedRead(IoContext));
+}
+TEST(VlessConnSession, RejectsOverreportedWrite)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunOverreportedWrite(IoContext));
+}
 
-    TEST(VlessConnSession, WriteToClosedPeer)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunWriteToClosedPeer(IoContext));
-    }
+TEST(VlessConnSession, WriteToClosedPeer)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunWriteToClosedPeer(IoContext));
+}
 
-    TEST(VlessConnSession, DecoratorChain)
-    {
-        Net::io_context IoContext;
-        RunCoro(IoContext, RunDecoratorChain(IoContext));
-    }
+TEST(VlessConnSession, DecoratorChain)
+{
+    Net::io_context IoContext;
+    RunCoro(IoContext, RunDecoratorChain(IoContext));
+}

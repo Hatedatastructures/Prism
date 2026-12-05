@@ -9,7 +9,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'InvokeInterop.ps1') -LibraryOnly
+. (Join-Path $PSScriptRoot 'Interop.ps1') -LibraryOnly
 
 if (-not $Commit) {
     $Commit = (& git -C $RepoRoot rev-parse HEAD).Trim()
@@ -1528,7 +1528,7 @@ function Invoke-Hysteria2Interop {
         }
         else {
             $UdpResult = Invoke-InteropCase -Executable $Hysteria2Go -Arguments @(
-                '-server', $ServerAddress, '-password', 'hysteria2_password', '-udp') `
+                '-server', $ServerAddress, '-password', 'hysteria2_password', '-mode', 'udp') `
                 -Protocol 'hysteria2' -Direction 'reference-client-to-prism-server' -Scenario 'authenticated-udp-echo' `
                 -Implementation 'sing-quic-hysteria2-reference-udp' -Commit $Commit -Platform $Platform `
                 -OutputDirectory $OutputDirectory

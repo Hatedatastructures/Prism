@@ -6,7 +6,8 @@
 
 namespace Prism::Http2::Detail
 {
-    auto CodecState::EncodeHeaders(const HeaderList &Headers) -> std::vector<std::byte>
+    auto CodecState::EncodeHeaders(const HeaderList &Headers)
+        -> std::vector<std::byte>
     {
         return Encoder_.Encode(Headers);
     }

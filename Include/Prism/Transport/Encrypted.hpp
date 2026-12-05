@@ -1,7 +1,7 @@
 /** @file Encrypted.hpp @brief TLS读和有界完整writer，共享唯一engine与真实完成源。 */
 #pragma once
 #include <Prism/Transport/TlsStream.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 #include <Prism/Transport/Writer.hpp>
 
 #include <boost/asio/ssl/context.hpp>
@@ -19,111 +19,244 @@
 namespace Prism::Transport
 {
     /**
-     * @brief 拥有 TLS engine 视图与有界完整 writer 的传输装饰层，读直连 engine、写经唯一 writer 串行。
-     * @details 输入所有权：构造移交 SharedStream 的共享所有权并把 BytePool 移交给内部 Writer；
-     *          读 span 借用到 completion 由 engine 直接消费，写 span 借用到 Writer 的 completion，Writer
-     *          不再复制小写入或取得数据池块。ReleaseStream() 成功后本层不再拥有任何实物。
-     *          HandshakeRequest 中 Inbound 与 Bytes 为移交所有权，Context 只是引用包装——调用方必须
-     *          保活 ssl::context 到握手返回，engine 不拥有 SSL_CTX；Deadline 是绝对期限而非新的完整超时。
-     *          输出与错误：SslHandshake 返回 HandshakeResult，成功只填 Stream 与 Bytes，失败填 Failure 并
-     *          按情况交回 Recovered 或 Stream；TLS 类别折叠为 TlsHsfail、证书校验失败为 Verifyfail、
-     *          deadline 到期为 Timeout（保留 native）、其余底层错误由 FromNative 保留 Native，取消仍由
-     *          前门以 Canceled 交付，EOF 与底层错误四类互不折叠。
-     *          取消：OnCancel 转交 Writer 的取消，封止整个写序列并只取消当前 active 原生写，pending 请求
-     *          各自完成一次；重复 Cancel 由 Writer/Transmission 的命令预约保证不产生第二份完成。
-     *          半关闭：StartWriteShutdown 经 Writer 排在所有先前 ticket 之后，只发送本端 close_notify 并
-     *          保留反向读取能力，不下发裸 TCP FIN，也不等待对端 shutdown。
-     *          最终关闭者：OnClose 返回 Writer::Close()，Writer 在全部 native 写回调真正退出后才向 driver
-     *          下发 Close，driver 再转交底层 Transmission；裸描述符的最终关闭者始终是 leaf 载体，本层 Close
-     *          成功只证明命令已被接管，实际退出须等待 Activity()->Drain()（先本层，再 Writer 与 engine）。
-     *          executor：冷构造固定 Stream->get_executor() 为原域；engine（stream_core）状态只在 TlsStream
-     *          自身 strand 上变更，Writer 的 ticket 序列在其上另建的 strand 上执行，两者同属一个 io_context
-     *          但为不同 strand 对象，要求单一执行域装配；握手协程在调用方 executor 上恢复。
-     * @note 未定义：超时并不证明原生操作已消失，Blocked 时 HandshakeResult 仍保留实物；严格墙钟关闭上限
-     *       与跨 strand 并发排他性均无可指出的证明，留待 M13 之后的构建与运行验收决定。
+     * @brief 持有 TLS 流和有界写入器的传输装饰层。
+     * @details 读取直达 TLS 流，写入由唯一写入器排序。
+     * @note 写半关闭发送本端 close_notify，保留读取方向。
+     *       关闭受理不等于活动退休；调用方须等待相关活动排空并核验退休状态。
+     *       握手超时后，调用方须完成排空再复用或销毁关联对象。
      */
-    class Encrypted final : public Transmission
+    class Encrypted final : public IoCarrier
     {
     public:
+        /** @brief TLS 流类型。 */
         using StreamType = Prism::Transport::TlsStream;
+        /** @brief 共享持有的 TLS 流。 */
         using SharedStream = std::shared_ptr<StreamType>;
+        /** @brief 默认握手期限。 */
         static constexpr auto DefaultHandshakeTimeout = std::chrono::seconds(30);
+
+        /** @brief 成功握手后的协商信息。 */
         struct NegotiatedTlsInfo final
         {
+            /** @brief 服务端名称；未取得时为空。 */
             std::string ServerName;
+            /** @brief 协商的 ALPN；未取得时为空。 */
             std::string Alpn;
+            /** @brief TLS 版本文本；未取得时为空。 */
             std::string Version;
+            /** @brief 对端是否接受 ECH。 */
             bool EchAccepted{false};
         };
+
+        /** @brief TLS 握手的本端角色。 */
         enum class HandshakeRole : std::uint8_t
         {
+            /** @brief 服务端握手。 */
             Server,
+            /** @brief 客户端握手。 */
             Client,
         };
+
+        /** @brief 握手结果及尚由调用方处理的资源。 */
         struct HandshakeResult final
         {
+            /** @brief 握手或失败后排空的错误；未失败时为成功值。 */
             Fault::Failure Failure;
+            /** @brief 成功的 TLS 流；失败排空未完成时也可能保留该流。 */
             SharedStream Stream;
-            SharedTransmission Recovered;
-            std::shared_ptr<Memory::BytePool> Bytes;
+            /** @brief 失败且可移出时交回的底层载体。 */
+            SharedIoCarrier Recovered;
+            /** @brief 成功握手取得的协商信息。 */
             NegotiatedTlsInfo Negotiated;
         };
+
+        /** @brief 一次 TLS 握手的输入。 */
         struct HandshakeRequest final
         {
-            SharedTransmission Inbound;
+            /** @brief 按值移交的底层载体。 */
+            SharedIoCarrier Inbound;
+            /** @brief 借用的 TLS 上下文；调用方须保活至返回的 TLS 流销毁。 */
             std::reference_wrapper<Net::ssl::context> Context;
-            std::chrono::steady_clock::time_point Deadline{
-                std::chrono::steady_clock::now() + DefaultHandshakeTimeout};
-            std::shared_ptr<Memory::BytePool> Bytes;
+            /** @brief 握手使用的绝对期限。 */
+            std::chrono::steady_clock::time_point Deadline{std::chrono::steady_clock::now() +
+                                                           DefaultHandshakeTimeout};
+            /** @brief 本端握手角色。 */
             HandshakeRole Role{HandshakeRole::Server};
+            /** @brief 客户端可发送的服务端名称；服务端须留空。 */
             std::string ServerName;
         };
-        /** @brief 冷构造显式使用worker真实池；不建每连接4MiB池或隐式全局回退。 */
-        Encrypted(SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes);
-        ~Encrypted() override;
-        [[nodiscard]] auto Activity() const noexcept -> std::shared_ptr<Contract::CarrierActivity> override;
-        [[nodiscard]] auto NextLayer() noexcept -> Transmission* override;
-        [[nodiscard]] auto NextLayer() const noexcept -> const Transmission* override;
-        [[nodiscard]] auto Stream() noexcept -> StreamType&;
-        [[nodiscard]] auto Stream() const noexcept -> const StreamType&;
-        /** @brief 借用当前 TLS facade owner；调用者不得跨原执行域保留底层状态。 */
-        [[nodiscard]] auto StreamOwner() const noexcept -> SharedStream;
-        /** @brief 原域停止全部发起者后的排他冷移交；任何真实预约未退出时拒绝且保留实物。 */
-        [[nodiscard]] auto ReleaseStream() -> std::expected<SharedStream, Fault::Failure>;
+
         /**
-         * @brief 消费本连接的握手凭证，按外层、writer、engine 次序封止并等待真实退栈后激活。
-         * @details Leaf 和凭证按值移交；返回的流拥有 TLS engine 引用，调用方须先等待双向 I/O
-         *          退栈再销毁流并关闭本载体。失败保留首因并请求关闭，不恢复旧驱动。写半关闭
-         *          不关闭读方向；本接口跨各自 executor 等待，不假定 writer strand 与 engine strand 相同。
+         * @brief 使用现有 TLS 流构造载体。
+         * @param Stream 按值持有的 TLS 流，不能为空。
          */
-        [[nodiscard]] auto ActivateDataPlane(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf)
-            -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
-        /** @brief 显式 TLS 装配入口：在 engine strand 消费握手凭证并返回唯一已激活端点。 */
+        explicit Encrypted(SharedStream Stream);
+        /** @brief 释放本层持有的句柄；析构本身不等待活动排空。 */
+        ~Encrypted() override;
+
+        /**
+         * @brief 获取本层及其依赖的组合活动。
+         * @return 共享的活动句柄；流已移交后返回基类活动。
+         */
+        [[nodiscard]] auto Activity() const noexcept
+            -> std::shared_ptr<Contract::CarrAct> override;
+
+        /**
+         * @brief 借用当前 TLS 流的下层载体。
+         * @return 下层载体指针；流已移交或下层不可用时为空。
+         * @note 调用方须保活该下层载体；指针可能因移交而失效。
+         */
+        [[nodiscard]] auto NextLayer() noexcept
+            -> IoCarrier* override;
+
+        /**
+         * @brief 借用当前 TLS 流的只读下层载体。
+         * @return 下层载体指针；流已移交或下层不可用时为空。
+         * @note 调用方须保活该下层载体；指针可能因移交而失效。
+         */
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> const IoCarrier* override;
+
+        /**
+         * @brief 借用当前 TLS 流。
+         * @return 所持流的引用；调用方须确保流未移交并在使用期间有效。
+         */
+        [[nodiscard]] auto Stream() noexcept
+            -> StreamType&;
+
+        /**
+         * @brief 借用当前 TLS 流的只读引用。
+         * @return 所持流的引用；调用方须确保流未移交并在使用期间有效。
+         */
+        [[nodiscard]] auto Stream() const noexcept
+            -> const StreamType&;
+
+        /**
+         * @brief 共享持有当前 TLS 流。
+         * @return 流的共享指针；流已移交时为空。
+         * @details 流状态须在原执行域访问。
+         */
+        [[nodiscard]] auto StreamOwner() const noexcept
+            -> SharedStream;
+
+        /**
+         * @brief 原域停止全部发起者后排他移交 TLS 流。
+         * @return 成功返回流；封止、流为空或活动未退出时返回错误并保留现有资源。
+         */
+        [[nodiscard]] auto ReleaseStream()
+            -> std::expected<SharedStream, Fault::Failure>;
+
+        /**
+         * @brief 在 TLS 串行域预检实际载体是否提供原生叶。
+         * @return 可取得原生叶时为 true，否则为 false。
+         */
+        [[nodiscard]] auto HasNativeDataPlane() noexcept
+            -> bool;
+        /**
+         * @brief 在 TLS 串行域封止旧驱动并接入 TCP 叶。
+         * @param Owner 按值持有载体直至激活或失败处理结束。
+         * @return 等待激活完成；成功返回数据流，失败返回首因。
+         * @note 失败时请求关闭并尝试排空，仍须核验真实退休。
+         *       调用方等待两向退栈后释放端点，最终关闭仍由载体负责。
+         */
         [[nodiscard]] static auto Activate(std::shared_ptr<Encrypted> Owner)
-            -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>;
-        [[nodiscard]] auto AcquireRelayStream() -> std::unique_ptr<IByteStream> override;
-        [[nodiscard]] static auto SslHandshake(HandshakeRequest Request) -> Net::awaitable<HandshakeResult>;
+            -> Net::awaitable<std::expected<std::shared_ptr<ByteStream>, Fault::Failure>>;
+        /**
+         * @brief 借用当前 TLS 流作为中继数据面。
+         * @return 成功返回借用流；TLS 流已移出时为空。
+         * @details 调用方须保活本载体至借用流退出。
+         */
+        [[nodiscard]] auto AcquireRelayStream()
+            -> std::unique_ptr<ByteStream> override;
+
+        /**
+         * @brief 按指定角色和绝对期限执行 TLS 握手。
+         * @param Request 按值接收载体及参数，Context 须保活至返回的 TLS 流销毁。
+         * @return 等待握手及必要的失败排空，返回结果与尚需处理的资源。
+         * @note 排空失败时结果仍持有 TLS 流，不代表资源已退休。
+         */
+        [[nodiscard]] static auto SslHandshake(HandshakeRequest Request)
+            -> Net::awaitable<HandshakeResult>;
 
     protected:
-        auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override;
-        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override;
-        auto StartWriteShutdown(Completion Handler) -> void override;
-        [[nodiscard]] auto OnClose() -> ControlResult override;
-        [[nodiscard]] auto OnCancel() -> ControlResult override;
+        /**
+         * @brief 将部分读取交给 TLS 流；流已移交时投递参数错误。
+         * @param Buffer 借用的可写缓冲，须保持有效至完成处理返回。
+         * @param Handler 接收读取字节数和失败原因的完成处理器。
+         */
+        auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+            -> void override;
+        /**
+         * @brief 将借用写入交给有序写入器；流已移交时投递参数错误。
+         * @param Buffer 借用的输入，须保持有效且不变至 Handler 开始。
+         * @param Handler 接收累计写入字节数和失败原因的完成处理器。
+         */
+        auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+            -> void override;
+        /**
+         * @brief 将 TLS 写半关闭排入写入器；流已移交时投递参数错误。
+         * @param Handler 接收半关闭结果的完成处理器。
+         */
+        auto StartWriteShutdown(Completion Handler)
+            -> void override;
+        /**
+         * @brief 请求写入器关闭底层；流已移交时不再关闭。
+         * @return 请求受理或流已移交时成功，否则返回关闭请求的失败原因。
+         * @note 成功不代表底层活动已退休。
+         */
+        [[nodiscard]] auto OnClose()
+            -> ControlResult override;
+        /**
+         * @brief 请求写入器取消在途操作；流已移交时不再取消。
+         * @return 请求受理或流已移交时成功，否则返回取消请求的失败原因。
+         * @note 取消请求不等于排空或最终关闭。
+         */
+        [[nodiscard]] auto OnCancel()
+            -> ControlResult override;
 
     private:
-        enum class DataPlaneKind { Native, Byte };
-        [[nodiscard]] auto ActivateSelected(HandshakenTls Ticket, std::shared_ptr<Reliable> Leaf,
-            DataPlaneKind Kind) -> Net::awaitable<std::expected<std::unique_ptr<IByteStream>, Fault::Failure>>;
+        /**
+         * @brief 从当前实际下层取得可直通的 TCP 叶。
+         * @return 可用时返回共享句柄；流或下层不可用、没有原生叶时为空。
+         */
+        [[nodiscard]] auto NativeDataPlaneLeaf() noexcept
+            -> std::shared_ptr<Reliable>;
+        /**
+         * @brief 在载体执行域封止并排空旧 I/O 后激活原生数据面。
+         * @param Owner 按值持有的载体；须在其执行域内调用。
+         * @return 激活成功返回数据流；原生叶、封止、排空或激活失败时返回原因。
+         */
         [[nodiscard]] static auto ActivateOnExecutor(std::shared_ptr<Encrypted> Owner)
-            -> Net::awaitable<std::expected<std::shared_ptr<IByteStream>, Fault::Failure>>;
+            -> Net::awaitable<std::expected<std::shared_ptr<ByteStream>, Fault::Failure>>;
+        /**
+         * @brief 将握手错误映射为领域失败，并区分证书验证失败。
+         * @param Stream 同步借用的非空 TLS 流，用于读取证书验证状态。
+         * @param Error 按值接收的原生握手错误。
+         * @return 保留原生错误的领域失败值。
+         */
         [[nodiscard]] static auto HandshakeFailure(const SharedStream& Stream,
-            boost::system::error_code Error) -> Fault::Failure;
-        [[nodiscard]] static auto ReadNegotiatedTlsInfo(const SharedStream& Stream) -> NegotiatedTlsInfo;
+                                                   boost::system::error_code Error)
+            -> Fault::Failure;
+        /**
+         * @brief 复制成功握手后的 TLS 协商信息。
+         * @param Stream 同步借用的非空 TLS 流。
+         * @return 服务端名称、ALPN、版本和 ECH 接受状态的值副本。
+         */
+        [[nodiscard]] static auto ReadNegotiatedTlsInfo(const SharedStream& Stream)
+            -> NegotiatedTlsInfo;
+        /** @brief 共享持有的 TLS 流；成功移交后为空。 */
         SharedStream Stream_;
+        /** @brief 按序提交 TLS 写入和半关闭的写入器；流移交后为空。 */
         std::shared_ptr<Writer> Writer_;
-        std::shared_ptr<Contract::CarrierActivity> Activity_;
+        /** @brief 汇集本层、写入器和 TLS 相关活动的共享句柄。 */
+        std::shared_ptr<Contract::CarrAct> Activity_;
     };
-    [[nodiscard]] auto MakeEncrypted(Encrypted::SharedStream Stream, std::shared_ptr<Memory::BytePool> Bytes)
-        -> SharedTransmission;
+
+    /**
+     * @brief 构造持有 TLS 流的加密载体。
+     * @param Stream 按值持有的 TLS 流，不能为空。
+     * @return 新载体的共享指针；分配失败时抛出异常。
+     */
+    [[nodiscard]] auto MakeEncrypted(Encrypted::SharedStream Stream)
+        -> SharedIoCarrier;
 } // namespace Prism::Transport

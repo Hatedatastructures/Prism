@@ -1,4 +1,4 @@
-// Package main 提供独立 VLESS TCP client/server 与 XUDP reference server。
+// Package main 提供 VLESS TCP 客户端、回显服务端和 XUDP 参考服务端。
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 
 const defaultUUID = "123e4567-e89b-12d3-a456-426614174000"
 
+// parseUUID 检查长度和固定连字符位置，再解码去除连字符的十六进制内容。
 func parseUUID(value string) ([16]byte, error) {
 	var result [16]byte
 	if len(value) != 36 || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' {
@@ -38,15 +39,18 @@ func parseUUID(value string) ([16]byte, error) {
 	return result, nil
 }
 
+// xudpEchoHandler 回写数据报，并拒绝普通流连接。
 type xudpEchoHandler struct{}
 
 var _ vless.Handler = xudpEchoHandler{}
 
+// NewConnection 关闭传入流并返回不支持该连接类型的错误。
 func (xudpEchoHandler) NewConnection(_ context.Context, connection net.Conn, _ M.Metadata) error {
 	defer connection.Close()
 	return fmt.Errorf("TCP is unsupported by the VLESS XUDP reference server")
 }
 
+// NewPacketConnection 持续回写数据报，结束时关闭连接。
 func (xudpEchoHandler) NewPacketConnection(_ context.Context, connection N.PacketConn, _ M.Metadata) error {
 	defer connection.Close()
 	packetConn, ok := connection.(N.NetPacketConn)
@@ -69,10 +73,12 @@ func (xudpEchoHandler) NewPacketConnection(_ context.Context, connection N.Packe
 	}
 }
 
+// NewError 交由统一函数记录非预期错误。
 func (xudpEchoHandler) NewError(_ context.Context, err error) {
 	logXudpError("packet handler", err)
 }
 
+// logXudpError 忽略 EOF、连接关闭和取消，记录其余错误。
 func logXudpError(stage string, err error) {
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) &&
 		!errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
@@ -80,6 +86,8 @@ func logXudpError(stage string, err error) {
 	}
 }
 
+// runXudpConnection 校验 VLESS 请求，随后处理 XUDP 多路复用连接。
+// 结束时关闭输入连接。
 func runXudpConnection(connection net.Conn, expected [16]byte) error {
 	defer connection.Close()
 	request, err := vless.ReadRequest(connection)
@@ -112,6 +120,8 @@ func runXudpConnection(connection net.Conn, expected [16]byte) error {
 		M.Metadata{Destination: request.Destination}, xudpEchoHandler{})
 }
 
+// runServer 认证 VLESS 请求并回显 TCP 或 UDP 载荷。
+// 无效请求会关闭连接并继续接收。
 func runServer(listen, uuid string) error {
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
@@ -173,6 +183,7 @@ func runServer(listen, uuid string) error {
 	}
 }
 
+// runXudpServer 并发处理 VLESS XUDP 连接并回显数据报。
 func runXudpServer(listen, uuid string) error {
 	expected, err := parseUUID(uuid)
 	if err != nil {
@@ -198,6 +209,7 @@ func runXudpServer(listen, uuid string) error {
 	}
 }
 
+// runClient 以 TCP 或 UDP 模式连接，并验证测试载荷回显。
 func runClient(server, uuid, target string, udp bool) error {
 	raw, err := net.DialTimeout("tcp", server, 5*time.Second)
 	if err != nil {
@@ -250,6 +262,7 @@ func runClient(server, uuid, target string, udp bool) error {
 	return nil
 }
 
+// main 按模式运行 VLESS 客户端、回显服务端或 XUDP 服务端。
 func main() {
 	mode := flag.String("mode", "client", "client | server | xudp-server")
 	listen := flag.String("listen", "127.0.0.1:19084", "server listen address")

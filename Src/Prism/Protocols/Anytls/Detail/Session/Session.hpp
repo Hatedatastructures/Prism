@@ -4,7 +4,7 @@
 #include <Prism/Protocols/Anytls/Detail/Session/Relay.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/Retirement.hpp>
 #include <Prism/Protocols/Anytls/Detail/Session/State.hpp>
-#include <Prism/Lifecycle/DrainBarrier.hpp>
+#include <Prism/Lifecycle/DrainFence.hpp>
 #include <charconv>
 #include <system_error>
 #include <boost/asio/redirect_error.hpp>
@@ -13,14 +13,27 @@
 
 namespace Prism::Anytls::Detail
 {
-    /** @brief 完成 server carrier 握手，并在构造或握手失败时退休传输。 */
+    /**
+     * @brief 完成服务端握手，并在构造或握手失败时尝试退休传输。
+     * @param Upstream 按值持有的上游传输。
+     * @param Config 服务端认证配置，须保持有效至等待结束。
+     * @param Retirement 借用的退休 owner 句柄，须保持有效至等待结束。
+     * @return 等待握手及所需退休尝试；成功返回连接，失败返回首因及可用原生错误。
+     * @note 失败不保证资源已退休。
+     */
     [[nodiscard]] auto AcceptWithRetirement(
-        SharedTransmission Upstream,
+        SharedIoCarrier Upstream,
         const ServerConfig& Config,
-        const std::shared_ptr<TransportRetirement>& Retirement)
+        const std::shared_ptr<TransRet>& Retirement)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>;
 
-    inline auto PeerVersion(const Frame& Value) noexcept -> std::uint32_t
+    /**
+     * @brief 从设置帧载荷读取对端版本。
+     * @param Value 含设置文本的帧。
+     * @return 首个有效的正版本号；未找到时返回 1。
+     */
+    inline auto PeerVersion(const Frame& Value) noexcept
+        -> std::uint32_t
     {
         const auto Text = std::string_view(reinterpret_cast<const char*>(Value.Payload.data()), Value.Payload.size());
         std::size_t Offset = 0;
@@ -41,7 +54,14 @@ namespace Prism::Anytls::Detail
         }
         return 1;
     }
-    inline auto Alert(std::shared_ptr<State> Root, std::string_view Reason) -> Net::awaitable<void>
+    /**
+     * @brief 记录协议错误、尝试发送告警并请求根会话停止。
+     * @param Root 按值持有的非空根状态。
+     * @param Reason 告警文本；须保持有效且不变至协程结束。
+     * @return 等待告警发送尝试及停止请求；发送异常可能传播，不表示资源已退休。
+     */
+    inline auto Alert(std::shared_ptr<State> Root, std::string_view Reason)
+        -> Net::awaitable<void>
     {
         Root->RecordTerminalFailure(
             Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
@@ -51,14 +71,28 @@ namespace Prism::Anytls::Detail
         if (Sent.Failure.Failed()) Root->RecordTerminalFailure(Sent.Failure);
         Root->Stop();
     }
-    /** @brief 活跃流的发送错误必须传播；已关闭的流和根停机可正常退出。 */
+    /**
+     * @brief 判断子流队列发送错误是否需要作为终态记录。
+     * @param Error 待检查的发送错误。
+     * @param Stream 非空子流状态。
+     * @param Root 非空根状态。
+     * @return 有错误、子流仍打开且根尚未停止时返回 true，否则返回 false。
+     */
     [[nodiscard]] inline auto IsUnexpectedPushFailure(const boost::system::error_code Error,
-        const std::shared_ptr<StreamState>& Stream, const std::shared_ptr<State>& Root) noexcept -> bool
+        const std::shared_ptr<StreamSt>& Stream, const std::shared_ptr<State>& Root) noexcept
+        -> bool
     {
         return Error && Stream->Data->is_open() && !Root->Stopping.load(std::memory_order_acquire);
     }
 
-    inline auto Dispatch(std::shared_ptr<State> Root, Frame Value) -> Net::awaitable<void>
+    /**
+     * @brief 根据帧类型推进根会话、子流或控制响应。
+     * @param Root 按值持有的非空根状态。
+     * @param Value 按值移交的帧及载荷。
+     * @return 等待本帧处理和所需的队列或响应发送结束。
+     */
+    inline auto Dispatch(std::shared_ptr<State> Root, Frame Value)
+        -> Net::awaitable<void>
     {
         switch (Value.Kind)
         {
@@ -111,7 +145,7 @@ namespace Prism::Anytls::Detail
         case Command::Fin:
             if (const auto Found = Root->Streams.find(Value.StreamId); Found != Root->Streams.end())
             {
-                Found->second->MarkInputTermination(StreamState::InputTermination::PeerFin);
+                Found->second->MarkInputTermination(StreamSt::InputTermination::PeerFin);
                 // FIN 排在已接收的 PUSH 之后；关闭发送端让消费者先排空，再观察 EOF。
                 Found->second->Data->close();
             }
@@ -132,9 +166,14 @@ namespace Prism::Anytls::Detail
         }
     }
 
-    /** @brief root 已请求停机时，帧任务自身被取消属于正常收尾。 */
+    /**
+     * @brief 记录帧任务失败；根已请求停机时忽略取消结果。
+     * @param Root 非空根状态。
+     * @param Failure 待记录的帧任务结果。
+     */
     inline auto RecordFrameFailure(const std::shared_ptr<State> &Root,
-                                   const Prism::Fault::Failure Failure) -> void
+                                   const Prism::Fault::Failure Failure)
+        -> void
     {
         if (Root->Stopping.load(std::memory_order_acquire) &&
             Failure.Code == Prism::Fault::Code::Canceled)
@@ -144,11 +183,26 @@ namespace Prism::Anytls::Detail
         Root->RecordTerminalFailure(Failure);
     }
 
-    inline auto RunFrames(std::shared_ptr<State> Root) -> Net::awaitable<void>
+    /**
+     * @brief 读取并分发根会话帧，循环退出后请求停机。
+     * @param Root 按值持有的非空根状态。
+     * @return 等待帧循环和停止请求结束；循环内异常记录到根状态。
+     * @note 循环启动前的异常可能传播。
+     */
+    inline auto RunFrames(std::shared_ptr<State> Root)
+        -> Net::awaitable<void>
     {
         // 数据面接管激活时读路径必须经 plane 同步读：旧 ReadRelay 在接管后已封止。
-        auto* Plane = Root->Writer ? Root->Writer->Plane() : nullptr;
-        auto Fast = Plane ? nullptr : Root->Connection->AcquireRelayStream();
+        Prism::Transport::ByteStream* Plane = nullptr;
+        if (Root->Writer)
+        {
+            Plane = Root->Writer->Plane();
+        }
+        std::unique_ptr<Prism::Transport::ByteStream> Fast;
+        if (!Plane)
+        {
+            Fast = Root->Connection->AcquireRelayStream();
+        }
         FrameReader Reader(Root->Connection, std::move(Fast), Plane);
         try
         {
@@ -179,9 +233,17 @@ namespace Prism::Anytls::Detail
         }
         Root->Stop();
     }
+    /**
+     * @brief 排空任务域并将排空失败记录到根状态。
+     * @param Scope 借用的非空任务域句柄，须保持有效至协程结束。
+     * @param Root 借用的非空根状态句柄，须保持有效至协程结束。
+     * @return 等待排空尝试；无活动任务且未阻塞时为 true，否则为 false。
+     * @note 即使已物理退休，本轮排空失败也会记录。
+     */
     inline auto DrainTaskScope(
-        const std::shared_ptr<Prism::Lifecycle::TaskRegistry> &Scope,
-        const std::shared_ptr<State> &Root) -> Net::awaitable<bool>
+        const std::shared_ptr<Prism::Lifecycle::TaskReg> &Scope,
+        const std::shared_ptr<State> &Root)
+        -> Net::awaitable<bool>
     {
         std::expected<void, Prism::Fault::Failure> Result;
         try { Result = co_await Scope->Drain(); }
@@ -190,6 +252,12 @@ namespace Prism::Anytls::Detail
         const auto Stats = Scope->Stats();
         co_return Stats.Active == 0U && !Stats.DrainBlocked;
     }
+    /**
+     * @brief 在会话执行域尝试排空任务、子流及底层载体。
+     * @param Root 按值持有的非空根状态。
+     * @return 等待本轮退休尝试；资源已退休且无首因时成功，否则返回首因或 Blocked。
+     * @note 排空期间禁用协程取消；失败不代表资源已退休。
+     */
     inline auto DrainRootResources(std::shared_ptr<State> Root)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
@@ -266,6 +334,13 @@ namespace Prism::Anytls::Detail
         if (Failure.Failed()) co_return std::unexpected(Failure);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
+    /**
+     * @brief 接管租约并运行根会话帧任务。
+     * @param Root 按值持有的非空根状态。
+     * @param Request 按值移交的认证租约、代次和请求元数据。
+     * @return 等待运行尝试；入场失败返回 Canceled，其他失败返回首因或 Blocked。
+     * @note 根资源的物理退休由调用方另行排空。
+     */
     inline auto RunActive(std::shared_ptr<State> Root, Prism::Contract::MuxRootRequest Request)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
@@ -325,15 +400,22 @@ namespace Prism::Anytls::Detail
         if (Failure.Failed()) co_return std::unexpected(Failure);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
+    /** @brief 持有 AnyTLS 根会话及其活动回执。 */
     class Session final : public Prism::Contract::MuxSession
     {
-        class SessionActivity final : public Prism::Contract::CarrierActivity
+        /** @brief 协调 AnyTLS 根会话活动的封止与排空。 */
+        class SessionActivity final : public Prism::Contract::CarrAct
         {
         public:
+            /**
+             * @brief 接管活动回执所需的根状态。
+             * @param Value 按值持有的根状态。
+             */
             explicit SessionActivity(std::shared_ptr<State> Value) : State_(std::move(Value)) {}
 
             /** @brief 封止 AnyTLS 的 frame、child 与 writer 三个真实 task scope。 */
-            auto Seal() noexcept -> void override
+            auto Seal() noexcept
+                -> void override
             {
                 State_->Lifetime.Seal();
                 State_->Loops->Seal();
@@ -341,13 +423,26 @@ namespace Prism::Anytls::Detail
                 State_->Writes->Seal();
             }
 
-            [[nodiscard]] auto Executor() const -> Net::any_io_executor override
+            /**
+             * @brief 获取会话执行器。
+             * @return 根状态保存的执行器副本。
+             */
+            [[nodiscard]] auto Executor() const
+                -> Net::any_io_executor override
             { return State_->Executor; }
 
-            [[nodiscard]] auto IsRetired() const noexcept -> bool override
+            /**
+             * @brief 查询根会话资源是否已退休。
+             * @return 已退休时返回 true，否则返回 false。
+             */
+            [[nodiscard]] auto IsRetired() const noexcept
+                -> bool override
             { return State_->ResourcesRetired.load(std::memory_order_acquire); }
 
-            /** @brief 依次排空现有 task tree，首个失败保留，其余 scope 仍继续排空。 */
+            /**
+             * @brief 封止并尝试排空根会话活动。
+             * @return 资源已退休时成功；尚未退休时返回本轮失败或 Blocked。
+             */
             [[nodiscard]] auto Drain()
                 -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
             {
@@ -361,13 +456,19 @@ namespace Prism::Anytls::Detail
             }
 
         private:
+            /** @brief 活动回执共享持有的根状态。 */
             std::shared_ptr<State> State_;
         };
 
     public:
-        /** @brief 只消费预预约 mux create request；分配前 ticket 持 carrier 与账户资源。 */
+        /**
+         * @brief 从预预约请求创建根会话并附加租约。
+         * @param[in,out] Request 持有载体和租约的创建请求。
+         * @param Services 按值持有的流服务。
+         * @return 创建成功时返回会话，请求无效时返回错误；分配异常可能传播。
+         */
         [[nodiscard]] static auto Create(
-            Prism::Contract::MuxRootCreateRequest &Request,
+            Prism::Contract::MuxRootReq &Request,
             Prism::Contract::StreamServices Services)
             -> std::expected<std::shared_ptr<Session>, Prism::Fault::Failure>
         {
@@ -392,7 +493,15 @@ namespace Prism::Anytls::Detail
             return Owner;
         }
 
+        /** @brief 请求关闭会话；析构不等待活动排空。 */
         ~Session() override { Close(); }
+
+        /**
+         * @brief 运行根会话并尝试排空关联资源。
+         * @param Request 按值移交的认证租约和请求元数据。
+         * @return 等待运行和排空尝试；重复运行返回 InvalidArgument，否则返回首因或成功。
+         * @note 失败与物理退休是独立事实，可用 IsRetired 查询。
+         */
         auto Run(Prism::Contract::MuxRootRequest Request)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
         {
@@ -414,19 +523,40 @@ namespace Prism::Anytls::Detail
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
-        /** @brief 暴露 AnyTLS 已有 task tree 的唯一协议活动 owner。 */
+        /**
+         * @brief 暴露 AnyTLS 已有 task tree 的唯一协议活动 owner。
+         * @return 共享持有的活动回执。
+         */
         [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrierActivity> override
+            -> std::shared_ptr<Prism::Contract::CarrAct> override
         { return Activity_; }
-        [[nodiscard]] auto IsRetired() const noexcept -> bool override
+
+        /**
+         * @brief 查询根会话资源是否退休。
+         * @return 资源已退休时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsRetired() const noexcept
+            -> bool override
         { return State_->ResourcesRetired.load(std::memory_order_acquire); }
-        auto Cancel() noexcept -> void override { Activity_->Seal(); State_->Stop(); }
-        auto Close() noexcept -> void override { Activity_->Seal(); State_->Stop(); }
+
+        /** @brief 封止活动并请求会话停止，不等待资源退休。 */
+        auto Cancel() noexcept
+            -> void override { Activity_->Seal(); State_->Stop(); }
+
+        /** @brief 封止活动并请求会话停止，不等待资源退休。 */
+        auto Close() noexcept
+            -> void override { Activity_->Seal(); State_->Stop(); }
     private:
+        /**
+         * @brief 接管根状态并创建活动回执。
+         * @param Value 按值持有的根状态。
+         */
         explicit Session(std::shared_ptr<State> Value)
             : State_(std::move(Value)), Activity_(std::make_shared<SessionActivity>(State_)) {}
 
+        /** @brief 会话共享持有的根状态。 */
         std::shared_ptr<State> State_;
+        /** @brief 与根状态关联的活动回执。 */
         std::shared_ptr<SessionActivity> Activity_;
     };
 }

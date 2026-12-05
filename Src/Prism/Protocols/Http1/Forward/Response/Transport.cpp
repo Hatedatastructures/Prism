@@ -9,7 +9,7 @@
 #include <Prism/Foundation/Fault/Failure.hpp>
 #include <Prism/Foundation/Fault/Handling.hpp>
 #include <Prism/Protocols/Common/IoBridge.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
@@ -29,32 +29,37 @@ namespace Prism::Http11
             return Prism::Fault::FromNative(Prism::make_error_code(ErrorValue));
         }
 
-        class ForwardResponseTransport final : public Transmission
+        /** @brief 按 HTTP 响应分帧规则包装出站载体。 */
+        class ForwardResponseTransport final : public IoCarrier
         {
         public:
             explicit ForwardResponseTransport(ForwardResponseTransportOptions Options)
-                : Transmission(Options.Inner->Executor()),
+                : IoCarrier(Options.Inner->Executor()),
                   Inner_(std::move(Options.Inner)), Framing_(Options.Framing)
             {
             }
 
-            [[nodiscard]] auto Executor() const -> ExecutorType override
+            [[nodiscard]] auto Executor() const
+                -> ExecutorType override
             {
                 return Inner_->Executor();
             }
 
-            [[nodiscard]] auto NextLayer() noexcept -> Transmission * override
+            [[nodiscard]] auto NextLayer() noexcept
+                -> IoCarrier * override
             {
                 return Inner_.get();
             }
 
-            [[nodiscard]] auto NextLayer() const noexcept -> const Transmission * override
+            [[nodiscard]] auto NextLayer() const noexcept
+                -> const IoCarrier * override
             {
                 return Inner_.get();
             }
 
             /** @brief 部分读取；结果与借用沿正式前门交付一次。 */
-            auto StartRead(std::span<std::byte> Buffer, Completion Handler) -> void override
+            auto StartRead(std::span<std::byte> Buffer, Completion Handler)
+                -> void override
             {
                 Prism::Protocols::StartPartialRead(
                     Prism::Protocols::PartialReadInput<ForwardResponseTransport>{
@@ -63,7 +68,8 @@ namespace Prism::Http11
             }
 
             /** @brief 部分写入；保留底层短写语义。 */
-            auto StartWrite(std::span<const std::byte> Buffer, Completion Handler) -> void override
+            auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
+                -> void override
             {
                 Prism::Protocols::StartPartialWrite(
                     Prism::Protocols::PartialWriteInput<ForwardResponseTransport>{
@@ -71,12 +77,13 @@ namespace Prism::Http11
                     std::move(Handler));
             }
 
-            /** @brief 真实写半关闭转交底层载体；反向读取仍然可用。 */
-            auto StartWriteShutdown(Completion Handler) -> void override
+            /** @brief 将写半关闭请求转交底层载体，由底层报告结果。 */
+            auto StartWriteShutdown(Completion Handler)
+                -> void override
             {
                 if (!Inner_)
                 {
-                    Prism::Transmission::PostResult(
+                    Prism::IoCarrier::PostResult(
                         Executor(),
                         std::move(Handler),
                         Prism::IoResult{0, ProtocolFailure(Prism::Error::NotOpen)});
@@ -86,7 +93,8 @@ namespace Prism::Http11
             }
 
             /** @brief 封止响应解析状态并交付底层关闭。 */
-            [[nodiscard]] auto OnClose() -> ControlResult override
+            [[nodiscard]] auto OnClose()
+                -> ControlResult override
             {
                 Closed_ = true;
                 if (!Inner_)
@@ -97,7 +105,8 @@ namespace Prism::Http11
             }
 
             /** @brief 记录取消事实并取消底层挂起操作；不宣称已经关闭。 */
-            [[nodiscard]] auto OnCancel() -> ControlResult override
+            [[nodiscard]] auto OnCancel()
+                -> ControlResult override
             {
                 if (Failure_.Succeeded())
                 {
@@ -209,7 +218,8 @@ namespace Prism::Http11
                 co_return Part;
             }
 
-            auto SetTimeout(std::chrono::milliseconds Timeout) -> void override
+            auto SetTimeout(std::chrono::milliseconds Timeout)
+                -> void override
             {
                 if (Inner_)
                 {
@@ -217,20 +227,23 @@ namespace Prism::Http11
                 }
             }
 
-            [[nodiscard]] auto IsOpen() const -> bool override
+            [[nodiscard]] auto IsOpen() const
+                -> bool override
             {
                 return !Closed_ && Inner_ && Inner_->IsOpen();
             }
 
         private:
-            /** @brief 完成交付前的 owner 借用；存活由本次传输预约与调用者共同保证。 */
-            [[nodiscard]] auto Owner() -> std::shared_ptr<ForwardResponseTransport>
+            /** @brief 返回本传输的共享指针，供异步操作保活。 */
+            [[nodiscard]] auto Owner()
+                -> std::shared_ptr<ForwardResponseTransport>
             {
                 return std::static_pointer_cast<ForwardResponseTransport>(
-                    Transmission::shared_from_this());
+                    IoCarrier::shared_from_this());
             }
 
-            auto SetFailure(Prism::Fault::Failure Failure) -> void
+            auto SetFailure(Prism::Fault::Failure Failure)
+                -> void
             {
                 if (Failure.Succeeded())
                 {
@@ -239,8 +252,8 @@ namespace Prism::Http11
                 Failure_ = std::move(Failure);
             }
 
-            SharedTransmission Inner_;
-            ForwardResponseFraming Framing_;
+            SharedIoCarrier Inner_;
+            RspFraming Framing_;
             Prism::Fault::Failure Failure_;
             bool Closed_{false};
             bool Complete_{false};
@@ -248,7 +261,7 @@ namespace Prism::Http11
     } // namespace
 
     auto MakeForwardResponseTransport(ForwardResponseTransportOptions Options)
-        -> SharedTransmission
+        -> SharedIoCarrier
     {
         if (!Options.Inner)
         {

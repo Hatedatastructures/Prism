@@ -1,9 +1,7 @@
 /**
  * @file Codec.hpp
- * @brief smux 帧编解码（纯函数，零状态）
- * @details 提供帧构造（Build）与增量解析（Parse），全部为无状态
- *          纯函数，通过 Parser<Config> 组合成状态机。
- *          帧格式：[Version 1B][Cmd 1B][Length 2B LE][StreamID 4B LE][Payload]
+ * @brief smux 小端帧编码与解析。
+ * @details 帧头含版本、命令、长度和流标识。
  */
 
 #pragma once
@@ -15,7 +13,6 @@
 #include <vector>
 
 #include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Parser.hpp>
 #include <Prism/Protocols/Mux/Codec.hpp>
 #include <Prism/Protocols/Mux/Smux/Types.hpp>
 
@@ -23,14 +20,15 @@ namespace Prism::Mux::Smux::Detail
 {
 
     /**
-     * @brief 构造 smux 帧字节序列
-     * @param Header 帧头
-     * @param Payload 负载数据
-     * @return 完整帧（帧头 + 负载）
+     * @brief 拼接 smux 帧头和负载。
+     * @param Header 原样编码的帧头；长度字段不会按负载重新计算。
+     * @param Payload 调用期间借用的负载数据。
+     * @return 拥有的帧头和负载字节；不校验两者长度是否一致。
      */
     [[nodiscard]] auto Build(
         const FrameHeader &Header,
-        std::span<const std::uint8_t> Payload = {}) -> std::vector<std::uint8_t>;
+        std::span<const std::uint8_t> Payload = {})
+        -> std::vector<std::uint8_t>;
 
     /**
      * @brief 构造 SYN 帧
@@ -52,21 +50,23 @@ namespace Prism::Mux::Smux::Detail
      * @brief 构造 PSH（数据）帧
      * @param StreamId 流标识符
      * @param Payload 负载
-     * @return 完整帧
+     * @return 完整帧；负载超限时为空。
      */
     [[nodiscard]] auto BuildPush(
         std::uint32_t StreamId,
-        std::span<const std::uint8_t> Payload) -> std::vector<std::uint8_t>;
+        std::span<const std::uint8_t> Payload)
+        -> std::vector<std::uint8_t>;
 
     /**
-     * @brief 解析 8 字节帧头
-     * @param Data 至少 8 字节
-     * @param Output 输出帧头
-     * @return 错误码（版本非法返回 BadMagic，命令非法返回 BadMessage）
+     * @brief 解析输入开头的 8 字节帧头。
+     * @param Data 待解析的字节；不足帧头长度时返回 NeedMore。
+     * @param[out] Output 接收帧头；失败时可能已部分更新。
+     * @return 帧头不足返回 NeedMore，字段非法返回相应错误，成功返回 None。
      */
     [[nodiscard]] auto ParseHeader(
         std::span<const std::uint8_t> Data,
-        FrameHeader &Output) -> Error;
+        FrameHeader &Output)
+        -> Error;
 
     /**
      * @brief 校验负载长度（smux 无额外负载内容校验）
@@ -76,26 +76,25 @@ namespace Prism::Mux::Smux::Detail
      */
     [[nodiscard]] auto ParsePayload(
         FrameHeader &Frame,
-        std::span<const std::uint8_t> Data) -> Error;
+        std::span<const std::uint8_t> Data)
+        -> Error;
 
     /**
-     * @struct Codec
-     * @brief smux 帧编解码策略（供共享会话框架模板传参）
-     * @details 实现 FrameCodec concept：帧构造与帧事件判定。
-     *          协议无独立 RST 帧，BuildRst 以 FIN 帧近似（见下）。
+     * @brief 供共享会话使用的 smux 帧策略。
+     * @details 无独立 RST，重置使用 FIN 帧。
      */
     struct Codec
     {
-        /// 帧类型
+        /** @brief smux 帧头类型。 */
         using FrameType = FrameHeader;
 
-        /// 帧头长度
+        /** @brief 帧头长度，单位为字节。 */
         static inline constexpr std::size_t HeaderLen = FrameHdrsize;
 
-        /// 最大负载长度
+        /** @brief 单帧负载长度上限，单位为字节。 */
         static inline constexpr std::size_t MaxPayloadLen = MaxFrameLength;
 
-        /// smux 必须先收到 SYN 才能建立流
+        /** @brief 是否允许在未收到 SYN 时隐式建立流；smux 不允许。 */
         static inline constexpr bool AllowsImplicitOpen = false;
 
         /**
@@ -103,31 +102,34 @@ namespace Prism::Mux::Smux::Detail
          * @param Frame 帧头
          * @return 负载长度
          */
-        [[nodiscard]] static auto PayloadLen(const FrameType &Frame) noexcept -> std::size_t
+        [[nodiscard]] static auto PayloadLen(const FrameType &Frame) noexcept
+            -> std::size_t
         {
             return Frame.length;
         }
 
         /**
-         * @brief 解析帧头
-         * @param Data 帧头字节
-         * @param Output 输出帧头
-         * @return 错误码
+         * @brief 解析输入开头的 smux 帧头。
+         * @param Data 待解析字节。
+         * @param[out] Output 接收帧头；失败时可能已部分更新。
+         * @return 不足帧头长度返回 NeedMore，版本或命令非法返回相应错误，成功返回 None。
          */
         static auto ParseHeader(
             std::span<const std::uint8_t> Data,
-            FrameType &Output) -> Error
+            FrameType &Output)
+            -> Error
         {
             return Prism::Mux::Smux::Detail::ParseHeader(Data, Output);
         }
 
         /**
-         * @brief 解析负载
-         * @param Frame 帧头
-         * @param Data 负载字节
-         * @return 长度不足返回 NeedMore，超报返回 BadLength，否则返回 None
+         * @brief 校验负载长度是否与帧头一致。
+         * @param Frame 提供负载长度的帧头。
+         * @param Data 待校验的负载字节。
+         * @return 长度不足返回 NeedMore，超出返回 BadLength，相等返回 None。
          */
-        static auto ParsePayload(FrameType &Frame, std::span<const std::uint8_t> Data) -> Error
+        static auto ParsePayload(FrameType &Frame, std::span<const std::uint8_t> Data)
+            -> Error
         {
             return Prism::Mux::Smux::Detail::ParsePayload(Frame, Data);
         }
@@ -137,7 +139,8 @@ namespace Prism::Mux::Smux::Detail
          * @param Frame 帧头
          * @return 流事件（syn=开流 / fin=半关 / Push=数据 / 其余=rst）
          */
-        [[nodiscard]] static auto FrameEvent(const FrameType &Frame) noexcept -> Mux::StreamEvent
+        [[nodiscard]] static auto FrameEvent(const FrameType &Frame) noexcept
+            -> Mux::StreamEvent
         {
             switch (Frame.cmd)
             {
@@ -153,13 +156,18 @@ namespace Prism::Mux::Smux::Detail
         }
 
         /**
-         * @brief 会话级控制帧判定
-         * @param Frame 帧头
-         * @return true = 会话级（nop 心跳，忽略）
+         * @brief 将 NOP 映射为会话控制动作。
+         * @param Frame 帧头。
+         * @return NOP 返回忽略动作，其他帧交给流状态机。
          */
-        [[nodiscard]] static auto IsControl(const FrameType &Frame) noexcept -> bool
+        [[nodiscard]] static auto Control(const FrameType &Frame)
+            -> Mux::ControlAction
         {
-            return Frame.cmd == Command::Nop;
+            if (Frame.cmd == Command::Nop)
+            {
+                return {Mux::ControlKind::Ignore, {}};
+            }
+            return {};
         }
 
         /**
@@ -167,7 +175,8 @@ namespace Prism::Mux::Smux::Detail
          * @param Frame 帧头
          * @return 流标识符
          */
-        [[nodiscard]] static auto FrameStreamId(const FrameType &Frame) noexcept -> std::uint32_t
+        [[nodiscard]] static auto FrameStreamId(const FrameType &Frame) noexcept
+            -> std::uint32_t
         {
             return Frame.StreamId;
         }
@@ -177,17 +186,18 @@ namespace Prism::Mux::Smux::Detail
          * @param Id 流标识符
          * @return 完整帧
          */
-        [[nodiscard]] static auto BuildOpen(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildOpen(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             const auto Frame = Prism::Mux::Smux::Detail::BuildSyn(Id);
             return {Frame.begin(), Frame.end()};
         }
 
         /**
-         * @brief 构造数据帧（PSH）
-         * @param Id 流标识符
-         * @param Data 负载
-         * @return 完整帧
+         * @brief 构造数据帧（PSH）。
+         * @param Id 流标识符。
+         * @param Data 调用期间借用的负载。
+         * @return 拥有的完整帧；负载超限时返回空缓冲。
          */
         [[nodiscard]] static auto BuildData(std::uint32_t Id, std::span<const std::uint8_t> Data)
             -> std::vector<std::uint8_t>
@@ -200,22 +210,24 @@ namespace Prism::Mux::Smux::Detail
          * @param Id 流标识符
          * @return 完整帧
          */
-        [[nodiscard]] static auto BuildFin(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildFin(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             const auto Frame = Prism::Mux::Smux::Detail::BuildFin(Id);
             return {Frame.begin(), Frame.end()};
         }
 
         /**
-         * @brief 构造 RST 帧
-         * @param Id 流标识符
-         * @return 完整帧
+         * @brief 构造用于近似重置的 FIN 帧。
+         * @param Id 流标识符。
+         * @return 拥有的完整 FIN 帧。
          * @warning smux 协议无 RST 帧，以 FIN 帧近似。语义差异：
          *          本端 Reset() 后丢弃流，但对端收到的是 FIN（半关），
          *          仍可继续向本端数据帧——上层必须按"半关"而非"重置"
          *          处理对端行为，测试断言需留意。
          */
-        [[nodiscard]] static auto BuildRst(std::uint32_t Id) -> std::vector<std::uint8_t>
+        [[nodiscard]] static auto BuildRst(std::uint32_t Id)
+            -> std::vector<std::uint8_t>
         {
             return BuildFin(Id);
         }
