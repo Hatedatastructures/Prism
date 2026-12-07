@@ -1,4 +1,4 @@
-# Prism 正式源码结构与模块方向门禁；不构建、不改写仓库。
+﻿# Prism 正式源码结构与模块方向门禁；不构建、不改写仓库。
 param([string]$RepoRoot = (Split-Path -Parent $PSScriptRoot))
 
 $ErrorActionPreference = 'Stop'
@@ -116,21 +116,21 @@ foreach ($Header in $Consumers) {
             $Problems.Add("$Position 仍引用已要求退役的接口 $Include")
         }
         if ($LogicalRelative -match '^Prism/Protocols/' -and
-            $Include -match '^Prism/(Composition|Application|Runtime)/') {
+            $Include -match '^Prism/(Application|Runtime)/') {
             $Problems.Add("$Position 协议反向依赖 $Include")
         }
-        if ($LogicalRelative -match '^Prism/Contract/' -and
-            $Include -match '^Prism/(Composition|Application|Runtime|Boundary|Protocols)/') {
+        if ($LogicalRelative -match '^Prism/Contracts/' -and
+            $Include -match '^Prism/(Application|Runtime|Network/Boundary|Protocols)/') {
             $Problems.Add("$Position 中立合同依赖实现 $Include")
         }
         if ($LogicalRelative -match '^Prism/Runtime/' -and
-            ($Include -match '^Prism/(Composition|Application)/' -or
-             $Include -match '^Prism/Protocols/(?!Common/|Quic/)')) {
+            ($Include -match '^Prism/Application/' -or
+             $Include -match '^Prism/Protocols/(?!Common/|Transport/Quic/)')) {
             $Problems.Add("$Position Runtime 依赖协议/装配实现 $Include")
         }
-        if ($LogicalRelative -match '^Prism/Boundary/' -and
-            ($Include -match '^Prism/(Composition|Application)/' -or
-             $Include -match '^Prism/Protocols/(?!Common/|Quic/)')) {
+        if ($LogicalRelative -match '^Prism/Network/Boundary/' -and
+            ($Include -match '^Prism/Application/' -or
+             $Include -match '^Prism/Protocols/(?!Common/|Transport/Quic/)')) {
             $Problems.Add("$Position Boundary 依赖协议/装配实现 $Include")
         }
     }

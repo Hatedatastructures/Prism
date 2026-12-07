@@ -6,9 +6,9 @@
 
 #include "IdTool.hpp"
 
-#include <Test/Prism/Integration/Carrier/BenchRes.hpp>
+#include <Test/Prism/Integration/Transport/Errors/BenchRes.hpp>
 
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
 
 #include <array>
 #include <cstddef>
@@ -74,7 +74,7 @@ namespace Prism::Tests::Experiments::Reality
          * @return 等待服务端校验结束；成功返回通道，失败返回转换后的错误。
          * @note 工厂须存活至协程结束。
          */
-        [[nodiscard]] auto ServerAccept(Prism::SharedIoCarrier Upstream)
+        [[nodiscard]] auto ServerAccept(Prism::SharedIoTransport Upstream)
             -> Net::awaitable<TransportResult>
         {
             SessionId::ServerConfig Config;
@@ -93,7 +93,7 @@ namespace Prism::Tests::Experiments::Reality
          * @return 等待客户端握手发送结束；成功返回通道，失败返回转换后的错误。
          * @note 工厂须存活至协程结束。
          */
-        [[nodiscard]] auto ClientConnect(Prism::SharedIoCarrier Upstream)
+        [[nodiscard]] auto ClientConnect(Prism::SharedIoTransport Upstream)
             -> Net::awaitable<TransportResult>
         {
             SessionId::ClientConfig Config;

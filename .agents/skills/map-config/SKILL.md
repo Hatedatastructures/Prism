@@ -9,12 +9,12 @@ description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校
 
 当前配置类型、JSON 映射、解析与校验由 `Include/Prism/Application/Configuration/` 提供；实现、私有辅助头和 owner CMake 位于 `Src/Prism/Application/Configuration/`。默认配置文件是 `Include/Prism/Application/Configuration/Prism.json`。
 
-配置字段若影响类型化协议或承载绑定，还要检查 `Include/Prism/Composition/` 与其 `Src/Prism/Composition/` owner。修改前读取实际被改文件及所属 CMake，以当前结构和调用者确认字段名、嵌套关系、默认值与资源所有者。
+配置字段若影响类型化协议或承载绑定，还要检查 `Include/Prism/Application/Composition/` 与其 `Src/Prism/Application/Composition/` owner。修改前读取实际被改文件及所属 CMake，以当前结构和调用者确认字段名、嵌套关系、默认值与资源所有者。
 
 <!-- prism-anchor:configuration-chain
 type=path-set
 -->
-Include/Prism/Application/Configuration/, Src/Prism/Application/Configuration/, Include/Prism/Application/Configuration/Prism.json, Include/Prism/Composition/, Src/Prism/Composition/, Test/Prism/Application/Configuration/
+Include/Prism/Application/Configuration/, Src/Prism/Application/Configuration/, Include/Prism/Application/Configuration/Prism.json, Include/Prism/Application/Composition/, Src/Prism/Application/Composition/, Test/Prism/Application/Configuration/
 <!-- /prism-anchor -->
 
 ## 接入步骤

@@ -1,6 +1,6 @@
 /** @file Process.cpp @brief 进程所有者构造与工作线程生命周期实现。 */
+#include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Runtime/Process.hpp>
-#include <Prism/Foundation/Memory/Container.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -15,11 +15,11 @@ namespace Prism::Runtime
     }
 
     Process::Process(Options Value)
-        : Resources_(Prism::Resource::ProcRes::Options{
-              Value.Id, Value.Generation, Prism::Memory::CurrentResource(), Value.Bytes}),
-          WorkerGroup_(std::make_unique<WorkGroup>(WorkGroup::Options{
-              Value.Id, Value.Generation, Value.WorkerCount, Value.MailboxCapacity, Value.Dns,
-              Value.Publication, Value.Bytes, Resources_.Bytes, std::move(Value.Storage)}))
+        : Resources_(Prism::Resource::ProcessResource::Options{Value.Id, Value.Generation,
+              Prism::Memory::CurrentResource(), Value.Bytes}),
+          WorkerGroup_(std::make_unique<WorkGroup>(
+              WorkGroup::Options{Value.Id, Value.Generation, Value.WorkerCount, Value.MailboxCapacity,
+                  Value.Dns, Value.Publication, Value.Bytes, Resources_.Bytes, std::move(Value.Storage)}))
     {
     }
 

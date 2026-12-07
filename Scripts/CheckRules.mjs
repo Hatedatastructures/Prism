@@ -35,17 +35,19 @@ function strip(text) {
 
 // 与 Src/Prism/CMake/Boundary.cmake 的模块所有权表对应的源码侧规则。
 const RULES = [
-  { owner: "^Prism/Foundation/", forbidden: /^Prism\/(?!Foundation\/)/, why: "Foundation 必须处于最底层" },
-  { owner: "^Prism/Lifecycle/", forbidden: /^Prism\/(?!Foundation\/|Lifecycle\/)/, why: "Lifecycle 只依赖 Foundation" },
-  { owner: "^Prism/Transport/", forbidden: /^Prism\/(?!Foundation\/|Lifecycle\/|Contract\/Io\/|Transport\/)/, why: "Transport 只允许 Foundation/Lifecycle/Io 契约" },
-  { owner: "^Prism/Protocols/", forbidden: /^Prism\/(Composition|Application|Runtime|Boundary)\//, why: "协议不得反向依赖装配/应用/调度/入口" },
-  { owner: "^Prism/Boundary/", forbidden: /^Prism\/(Composition|Application)\//, why: "Boundary 不得消费装配与应用" },
-  { owner: "^Prism/Boundary/", forbidden: /^Prism\/Protocols\/(?!Common\/)/, why: "Boundary 不得引用具体协议实现（Common 除外）" },
-  { owner: "^Prism/Runtime/", forbidden: /^Prism\/(Composition|Application)\//, why: "Runtime 不得消费装配与应用" },
+  { owner: "^Prism/Infra/", forbidden: /^Prism\/(?!Infra\/)/, why: "Infra 必须处于最底层" },
+  { owner: "^Prism/Telemetry/Diagnostic/", forbidden: /^Prism\/(?!Infra\/|Telemetry\/Diagnostic\/)/, why: "Diagnostic 只依赖 Infra" },
+  { owner: "^Prism/Telemetry/Statistics/", forbidden: /^Prism\/(?!Infra\/|Telemetry\/Statistics\/)/, why: "Statistics 只依赖 Infra" },
+  { owner: "^Prism/Account/", forbidden: /^Prism\/(?!Infra\/|Contracts\/Services\/(?:AdmissionAuth|PayloadBudget)\.hpp$|Account\/)/, why: "Account 只依赖 Infra 与 Account 契约" },
+  { owner: "^Prism/Network/Transport/", forbidden: /^Prism\/(?!Infra\/|Contracts\/Io\/|Network\/Transport\/)/, why: "Transport 只允许 Infra/Io 契约" },
+  { owner: "^Prism/Protocols/", forbidden: /^Prism\/(Application|Runtime|Network\/Boundary)\//, why: "协议不得反向依赖装配/应用/调度/入口" },
+  { owner: "^Prism/Network/Boundary/", forbidden: /^Prism\/Application\//, why: "Boundary 不得消费装配与应用" },
+  { owner: "^Prism/Network/Boundary/", forbidden: /^Prism\/Protocols\/(?!Common\/)/, why: "Boundary 不得引用具体协议实现（Common 除外）" },
+  { owner: "^Prism/Runtime/", forbidden: /^Prism\/Application\//, why: "Runtime 不得消费装配与应用" },
   { owner: "^Prism/Runtime/", forbidden: /^Prism\/Protocols\/(?!Common\/)/, why: "Runtime 不得引用具体协议实现（Common 除外）" },
-  { owner: "^Prism/Net/", forbidden: /^Prism\/(Composition|Application|Protocols)\//, why: "Net 不得消费装配/应用/协议" },
+  { owner: "^Prism/Network/", forbidden: /^Prism\/(Application|Protocols)\//, why: "Network 不得消费装配/应用/协议" },
   // 中立契约不得泄漏具体协议类型或反向消费装配层；此前缺规则，属门禁覆盖盲点。
-  { owner: "^Prism/Contract/", forbidden: /^Prism\/(Protocols|Composition|Application|Runtime)\//, why: "Contract 是中立契约，不得引用具体协议/装配/应用/调度" },
+  { owner: "^Prism/Contracts/", forbidden: /^Prism\/(Protocols|Application|Runtime)\//, why: "Contracts 是中立契约，不得引用具体协议/装配/应用/调度" },
 ];
 
 const files = PROD.flatMap((directory) => walk(directory));
@@ -61,72 +63,72 @@ const fnRe = /^\s*(?:template\s*<[^>]*>\s*)?(?:(?:inline|constexpr|consteval|sta
 // 标准库/第三方规定的**小写函数名**：按 file + name 精确登记，不做全局放过（全局放过会让任何同名函数免检）。
 // 每项必须写清它对应哪条上游签名，评审时核对精确范围。
 const MandatedFnAbi = new Map([
-  ["Prism/Foundation/Error.hpp", new Map([
+  ["Prism/Infra/Error.hpp", new Map([
     ["name", "boost::system::error_category::name() 的覆写"],
     ["message", "boost::system::error_category::message(int) 的覆写"],
     ["make_error_code", "Boost.System error enum 的 ADL 定制点"]])],
-  ["Prism/Foundation/Fault/Category.hpp", new Map([
+  ["Prism/Infra/Fault/Category.hpp", new Map([
     ["name", "std::error_category::name() 的覆写"],
     ["message", "std/Boost error_category::message(int) 的覆写"]])],
-  ["Prism/Foundation/Executor/IoCtxOwner.hpp", new Map([
+  ["Prism/Infra/Executor/IoContextOwner.hpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
-  ["Prism/Foundation/Executor/FatalState.hpp", new Map([
+  ["Prism/Infra/Executor/FatalState.hpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
-  ["Prism/Foundation/Executor/PrepAction.hpp", new Map([
+  ["Prism/Infra/Executor/PrepareAction.hpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
-  ["Prism/Foundation/Storage/Sqlite.hpp", new Map([
+  ["Prism/Infra/Sqlite.hpp", new Map([
     ["name", "std::error_category::name() 的覆写"],
     ["message", "std::error_category::message(int) 的覆写"]])],
-  ["Prism/Foundation/Utility/Crypto/Operation.hpp", new Map([
+  ["Prism/Infra/Crypto/Operation.hpp", new Map([
     ["name", "std::error_category::name() 的覆写"],
     ["message", "std::error_category::message(int) 的覆写"]])],
-  ["Prism/Foundation/Utility/Diagnose/Detail/BackState.hpp", new Map([
+  ["Prism/Telemetry/Diagnostic/Backend/State.hpp", new Map([
     ["lock", "std::lock_guard<Diagnose::Detail::EpochGate> 的 BasicLockable 规定成员名"],
     ["unlock", "std::lock_guard<Diagnose::Detail::EpochGate> 的 BasicLockable 规定成员名"]])],
   ["Prism/Account/Failure.hpp", new Map([
     ["name", "std::error_category::name() 的覆写（返回 const char*）"],
     ["message", "std::error_category::message(int) 的覆写"]])],
-  ["Prism/Foundation/Utility/Text/FixedText.hpp", new Map([
+  ["Prism/Infra/Text/FixedText.hpp", new Map([
     ["format", "std::formatter<...>::format(const T&, FormatContext&) 的规定签名"]])],
-  ["Prism/Transport/Detail/TlsOps.hpp", new Map([
+  ["Prism/Network/Transport/Detail/Tls/EngineIo.hpp", new Map([
     ["call_handler", "Asio completion handler invoker 要求的 call_handler() 名字"],
     ["tracking_name", "boost/asio/ssl/detail/io.hpp 规定的 Operation::tracking_name() 钩子"]])],
-  ["Prism/Net/Dns/AddrList.hpp", new Map([
+  ["Prism/Network/Dns/Message/AddrList.hpp", new Map([
     ["begin", "std::ranges::range 要求的 begin() 范围入口"],
     ["end", "std::ranges::range 要求的 end() 范围入口"]])],
-  ["Prism/Transport/Activity/TrackedIo.hpp", new Map([
+  ["Prism/Network/Transport/Activity/TrackedIo.hpp", new Map([
     ["get_executor", "Asio associated executor completion token 定制点"],
     ["get_allocator", "Asio associated allocator completion token 定制点"],
     ["get_cancellation_slot", "Asio associated cancellation slot completion token 定制点"]])],
-  ["Prism/Transport/Connector.hpp", new Map([
+  ["Prism/Network/Transport/Stream/Connector.hpp", new Map([
     ["async_read_some", "Boost.Asio AsyncReadStream facade 的规定操作名"],
     ["async_write_some", "Boost.Asio AsyncWriteStream facade 的规定操作名"],
     ["get_executor", "Asio execution object 的 get_executor() 定制点"],
     ["lowest_layer", "Asio 分层 transport 的 lowest_layer() 访问器"]])],
-  ["Prism/Protocols/Quic/Native/Stream/Admission.cpp", new Map([
+  ["Prism/Protocols/Transport/Quic/Transfer/Admission.cpp", new Map([
     ["name", "boost::system::error_category::name() 的覆写"],
     ["message", "boost::system::error_category::message(int) 的覆写"]])],
-  ["Prism/Lifecycle/Detail/DrainNote.hpp", new Map([
+  ["Prism/Infra/Lifecycle/DrainNotifier.cpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
-  ["Prism/Resource/WorkerMemory/Detail/WorkMem.hpp", new Map([
+  ["Prism/Infra/Resource/WorkerMemory.hpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
   ["Prism/Runtime/Session/Delivery.cpp", new Map([
     ["shutdown", "Boost.Asio execution_context::service 的生命周期覆写"]])],
-  ["Prism/Transport/IoCarrier.hpp", new Map([
+  ["Prism/Network/Transport/IoTransport.hpp", new Map([
     ["get_executor", "Asio execution object 的 get_executor() 定制点"],
     ["lowest_layer", "Asio 分层 transport 的 lowest_layer() 访问器"]])],
-  ["Prism/Transport/Writer.hpp", new Map([
+  ["Prism/Network/Transport/Relay/Writer.hpp", new Map([
     ["get_executor", "Asio associated executor completion token 定制点"],
     ["get_allocator", "Asio associated allocator completion token 定制点"],
     ["get_cancellation_slot", "Asio associated cancellation slot completion token 定制点"]])],
-  ["Prism/Transport/Detail/TlsEngine.hpp", new Map([
+  ["Prism/Network/Transport/Detail/Tls/Engine.hpp", new Map([
     ["get_executor", "Asio execution object 的 get_executor() 定制点"],
     ["next_layer", "Asio SSL stream-compatible next_layer() 访问器"],
     ["lowest_layer", "Asio 分层 transport 的 lowest_layer() 访问器"],
     ["native_handle", "Boost.Asio SSL stream 的 native_handle() 访问器"]])],
-  ["Prism/Transport/ReplayIo.cpp", new Map([
+  ["Prism/Network/Transport/Stream/ReplayIo.cpp", new Map([
     ["get_executor", "Asio associated executor completion token 定制点"]])],
-  ["Prism/Transport/TlsStream.hpp", new Map([
+  ["Prism/Network/Transport/TlsStream.hpp", new Map([
     ["async_read_some", "Boost.Asio AsyncReadStream facade 的规定操作名"],
     ["async_write_some", "Boost.Asio AsyncWriteStream facade 的规定操作名"],
     ["async_handshake", "Boost.Asio SSL stream-compatible 握手操作名"],
@@ -137,35 +139,35 @@ const MandatedFnAbi = new Map([
     ["native_handle", "Boost.Asio SSL stream 的 native_handle() 访问器"],
     ["get_allocator", "Asio associated allocator completion token 定制点"],
     ["get_cancellation_slot", "Asio associated cancellation slot completion token 定制点"]])],
-  ["Prism/Transport/Io/IoCallback.hpp", new Map([
+  ["Prism/Network/Transport/Io/Callback.hpp", new Map([
     ["get_executor", "Asio associated executor completion token 定制点"],
     ["get_allocator", "Asio associated allocator completion token 定制点"],
     ["get_cancellation_slot", "Asio associated cancellation slot completion token 定制点"],
     ["allocate", "std::allocator_traits<CompletionAllocator>::allocate 的规定成员名"],
     ["deallocate", "std::allocator_traits<CompletionAllocator>::deallocate 的规定成员名"]])],
-  ["Prism/Foundation/Memory/TrackRes.hpp", new Map([
+  ["Prism/Infra/Memory/Pool/TrackedResource.hpp", new Map([
     ["do_allocate", "std::pmr::memory_resource::do_allocate 虚覆写"],
     ["do_deallocate", "std::pmr::memory_resource::do_deallocate 虚覆写"],
     ["do_is_equal", "std::pmr::memory_resource::do_is_equal 虚覆写"]])],
-  ["Prism/Foundation/Memory/IdlePool.hpp", new Map([
+  ["Prism/Infra/Memory/Pool/Idle.hpp", new Map([
     ["do_allocate", "std::pmr::memory_resource::do_allocate 虚覆写"],
     ["do_deallocate", "std::pmr::memory_resource::do_deallocate 虚覆写"],
     ["do_is_equal", "std::pmr::memory_resource::do_is_equal 虚覆写"]])],
 ]);
 const MandatedTypeAbi = new Map([
-  ["Prism/Operations/Web/Loader.hpp", new Map([
+  ["Prism/Application/Admin/Web/Loader.hpp", new Map([
     ["meta", "glz::meta<ResourceDescriptor/ResourceManifest> 的规定类型特化名"]])],
-  ["Prism/Transport/Io/IoCallback.hpp", new Map([
+  ["Prism/Network/Transport/Io/Callback.hpp", new Map([
     ["is_always_equal", "std::allocator_traits 的规定类型名"],
     ["rebind", "std::allocator_traits 的 allocator::rebind<U> 类型定制点"],
     ["other", "allocator::rebind<U>::other 的规定类型名"]])],
-  ["Prism/Transport/TlsStream.hpp", new Map([
+  ["Prism/Network/Transport/TlsStream.hpp", new Map([
     ["context", "Boost.Asio SSL context 的外部类型前置声明"]])],
 ]);
 const AbiExemptedTypes = [];
 // 「兼容层命名」的显式例外：由外部协议/线格式规定的名字，不是项目自建的旧接口通道。
 const CompatNamingExceptions = new Map([
-  ["Prism/Protocols/Vmess/Types.hpp", new Map([
+  ["Prism/Protocols/Proxy/Vmess/Types.hpp", new Map([
     ["Legacy", "VMess 安全类型字节 0x01 的协议既定名称（wire 值由协议规定）；改名属命名优化，不是兼容层违规"]])],
 ]);
 const abiExemptedFns = [];
@@ -174,7 +176,17 @@ const compatExempted = [];
 // 前向声明耦合：include 图与 CMake target 都看不见 `namespace Prism::Quic { class Server; }` 这类名字级依赖。
 // 把命名空间解析回模块目录（优先 Prism/Protocols/<Ns>，再 Prism/<Ns>），再套用同一方向规则。
 function moduleOfNamespace(ns) {
-  const cand = [`Prism/Protocols/${ns}`, `Prism/${ns}`];
+  const cand = [
+    `Prism/Protocols/Proxy/${ns}`,
+    `Prism/Protocols/Transport/${ns}`,
+    `Prism/Protocols/Http/${ns}`,
+    `Prism/Network/${ns}`,
+    `Prism/Infra/${ns}`,
+    `Prism/Telemetry/${ns}`,
+    `Prism/${ns}`,
+    `Prism/Application/${ns}`,
+    `Prism/Protocols/${ns}`,
+  ];
   for (const c of cand) {
     if (fs.existsSync(path.join(root, "Include", c)) || fs.existsSync(path.join(root, "Src", c))) return c + "/";
   }
@@ -356,7 +368,7 @@ nodiscardRows.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 // 公共接口契约文档覆盖率（人工审查辅助指标，不是合规证明）：
 // 对入口/传输/网络/契约模块里的 class/struct，统计其前置文档块是否提到
 // 所有权、取消、半关闭、关闭者、executor 这五类语义中的若干类。
-const CONTRACT_DIRS = ["Prism/Boundary/", "Prism/Transport/", "Prism/Net/", "Prism/Contract/", "Prism/Runtime/Session/"];
+const CONTRACT_DIRS = ["Prism/Boundary/", "Prism/Network/Transport/", "Prism/Net/", "Prism/Contracts/", "Prism/Runtime/Session/"];
 const SEMANTIC_MARKS = [
   ["所有权", /所有权|owning|owner|拥有|持有|保活/],
   ["取消", /取消|cancel/i],
@@ -411,12 +423,12 @@ const manifest = crypto.createHash("sha256").update(entries.join("\n")).digest("
 // 每项必须写明对应的上游签名，命中即豁免「超过 3 个参数」判定，但仍在 findings 里逐条输出以便审计。
 // 未鉴权变更型管理路由（计划 §M34 与 issues.md E-1 的机检化：修复后必须归 0，防止回归）。
 // 判定：管理请求路径文件中不存在任何鉴权检查点时，MakePostRoute 的每一条路由臂都算未鉴权变更端点。
-const OPS_PATH = "Include/Prism/Operations/Routes/Dispatch.hpp";
+const OPS_PATH = "Include/Prism/Application/Admin/Routes/Dispatch.hpp";
 const OPS_REQUEST_PATH_FILES = [
   OPS_PATH,
-  "Include/Prism/Operations/Http/Detail/Connection.hpp",
-  "Include/Prism/Operations/Router.hpp",
-  "Src/Prism/Application/Operations/Startup/Detail/Startup.hpp",
+  "Src/Prism/Application/Admin/Http/Detail/Connection.hpp",
+  "Include/Prism/Application/Admin/RequestAuth.hpp",
+  "Src/Prism/Application/Admin/Detail/HttpRoute.hpp",
 ];
 // 必须是**真实检查构造**，不能是散文里的词：`origin-form`、`{"vary", "origin"}` 这类命中曾让本规则出现假阴性（安全判据最坏的一类 bug）。
 // 因此 Origin 必须与同行校验谓词共现；`authoriz` 要求后接非字母（排除 authorizer 之外的歧义拼法无风险）。

@@ -3,11 +3,14 @@
  * @brief 验证中继流量按传入的账户标识聚合。
  */
 
-#include <gtest/gtest.h>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Network/Relay.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/io_context.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -16,16 +19,12 @@
 #include <string>
 #include <unordered_map>
 
-#include <Prism/Net/Relay/Relay.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-
 namespace
 {
     namespace Net = boost::asio;
 
     /** @brief 为中继测试提供固定长度的零字节输入并吸收写入。 */
-    class MemTx final : public Prism::IoCarrier
+    class MemTx final : public Prism::IoTransport
     {
     public:
         /**
@@ -34,7 +33,7 @@ namespace
          * @param Remaining 可读取的零字节数量。
          */
         explicit MemTx(Net::any_io_executor Executor, const std::size_t Remaining)
-            : Prism::IoCarrier(Executor), Ex_(std::move(Executor)), Remaining_(Remaining)
+            : Prism::IoTransport(Executor), Ex_(std::move(Executor)), Remaining_(Remaining)
         {
         }
 
@@ -58,7 +57,7 @@ namespace
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
                 Net::co_composed<void(Prism::IoResult)>(ReadWork{}, Ex_), Handler,
-                ReadInput{std::static_pointer_cast<MemTx>(Prism::IoCarrier::shared_from_this()), Buffer});
+                ReadInput{std::static_pointer_cast<MemTx>(Prism::IoTransport::shared_from_this()), Buffer});
         }
 
         /**
@@ -71,7 +70,7 @@ namespace
         {
             Net::async_initiate<Completion, void(Prism::IoResult)>(
                 Net::co_composed<void(Prism::IoResult)>(WriteWork{}, Ex_), Handler,
-                WriteInput{std::static_pointer_cast<MemTx>(Prism::IoCarrier::shared_from_this()), Buffer});
+                WriteInput{std::static_pointer_cast<MemTx>(Prism::IoTransport::shared_from_this()), Buffer});
         }
 
         /**
@@ -86,7 +85,7 @@ namespace
                 Inner->WriteShutdown(std::move(Handler));
                 return;
             }
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {});
         }
 
         /**
@@ -113,18 +112,18 @@ namespace
         /** @brief 持有内存载体并借用可写缓冲，缓冲须保持有效直至读取完成。 */
         struct ReadInput final
         {
-        /** @brief 读取期间保活的内存测试载体。 */
+            /** @brief 读取期间保活的内存测试载体。 */
             std::shared_ptr<MemTx> Owner;
-        /** @brief 借用的读取缓冲，须保持至完成处理返回。 */
+            /** @brief 借用的读取缓冲，须保持至完成处理返回。 */
             std::span<std::byte> Buffer;
         };
 
         /** @brief 持有内存载体并借用只读缓冲，缓冲须保持有效直至写入完成。 */
         struct WriteInput final
         {
-        /** @brief 写入期间保活的内存测试载体。 */
+            /** @brief 写入期间保活的内存测试载体。 */
             std::shared_ptr<MemTx> Owner;
-        /** @brief 借用的写入缓冲，须保持有效且不变至完成处理返回。 */
+            /** @brief 借用的写入缓冲，须保持有效且不变至完成处理返回。 */
             std::span<const std::byte> Buffer;
         };
 
@@ -141,9 +140,9 @@ namespace
             auto operator()(State Operation, ReadInput Input) const
                 -> void
             {
-                Prism::IoCarrier::ConfigureIo(Operation);
-                co_return std::tuple{co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->ReadSome(Input.Buffer), Net::deferred)};
+                Prism::IoTransport::ConfigureIo(Operation);
+                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->ReadSome(Input.Buffer), Net::deferred)};
             }
         };
 
@@ -160,9 +159,9 @@ namespace
             auto operator()(State Operation, WriteInput Input) const
                 -> void
             {
-                Prism::IoCarrier::ConfigureIo(Operation);
-                co_return std::tuple{co_await Net::co_spawn(
-                    Input.Owner->Executor(), Input.Owner->WriteSome(Input.Buffer), Net::deferred)};
+                Prism::IoTransport::ConfigureIo(Operation);
+                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
+                    Input.Owner->WriteSome(Input.Buffer), Net::deferred)};
             }
         };
 
@@ -277,10 +276,10 @@ namespace
         auto Sink = std::make_shared<AggregatingSink>();
         Prism::Foundation::TrafficObservation Observation{Sink, {.Account = Request.Account}};
         const auto Result = co_await Prism::Network::Relay::Run({.Inbound = std::move(Inbound),
-                                                                 .Outbound = std::move(Outbound),
-                                                                 .BufferSize = 4096U,
-                                                                 .Observation = Observation,
-                                                                 .Bytes = std::move(Bytes)});
+            .Outbound = std::move(Outbound),
+            .BufferSize = 4096U,
+            .Observation = Observation,
+            .Bytes = std::move(Bytes)});
         Observation.Complete(Result.Failure);
         if (Request.CheckAbsent)
         {
@@ -311,7 +310,7 @@ namespace
     {
         std::exception_ptr Failure;
         Net::co_spawn(IoContext, std::move(Operation),
-                      [&Failure](std::exception_ptr ErrorValue) { Failure = std::move(ErrorValue); });
+            [&Failure](std::exception_ptr ErrorValue) { Failure = std::move(ErrorValue); });
         IoContext.run();
         if (Failure)
         {
@@ -323,16 +322,16 @@ namespace
     {
         Net::io_context IoContext;
         RunTrafficIdentityCoro(IoContext,
-                               RunTrafficIdentityScenario(
-                                   TrafficIdentityRequest{IoContext, Prism::AccountId{7}, 16384, 0, false}));
+            RunTrafficIdentityScenario(
+                TrafficIdentityRequest{IoContext, Prism::AccountId{7}, 16384, 0, false}));
     }
 
     TEST(TrafficIdentity, DistinctIdentities)
     {
         Net::io_context IoContext;
         RunTrafficIdentityCoro(IoContext,
-                               RunTrafficIdentityScenario(
-                                   TrafficIdentityRequest{IoContext, Prism::AccountId{8}, 8192, 7, true}));
+            RunTrafficIdentityScenario(
+                TrafficIdentityRequest{IoContext, Prism::AccountId{8}, 8192, 7, true}));
     }
 
 } // namespace

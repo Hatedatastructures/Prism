@@ -4,18 +4,18 @@
  */
 #pragma once
 
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Foundation/Memory/PoolModels.hpp>
-#include <Prism/Foundation/Utility/WorkCount.hpp>
-#include <Prism/Net/Dns/Config.hpp>
-#include <Prism/Runtime/GenPublish.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Memory/Pool/Models.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Infra/Support/WorkCount.hpp>
+#include <Prism/Network/Dns/Config.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
+#include <Prism/Runtime/PostCode.hpp>
 #include <Prism/Runtime/Session/Trace/Model.hpp>
 #include <Prism/Runtime/Worker.hpp>
-#include <Prism/Runtime/PostCode.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
@@ -60,7 +60,7 @@ namespace Prism::Runtime
             Prism::Memory::BytePoolOptions Bytes{};
             /** @brief Process 的共享运行时池；独立构造时由本组创建单一池供所有 Worker 共用。 */
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
-            /** @brief Worker 的进程终态 storage；空时各 IoCtxOwner 使用唯一进程存储。 */
+            /** @brief Worker 的进程终态 storage；空时各 IoContextOwner 使用唯一进程存储。 */
             std::shared_ptr<Prism::Executor::CloseStore> Storage;
         };
 
@@ -87,8 +87,7 @@ namespace Prism::Runtime
          * @param 1 被禁止复制的线程组。
          * @return 此操作已禁用。
          */
-        auto operator=(const WorkGroup&)
-            -> WorkGroup& = delete;
+        auto operator=(const WorkGroup&) -> WorkGroup& = delete;
 
         /**
          * @brief 禁止移动工作线程组。
@@ -101,8 +100,7 @@ namespace Prism::Runtime
          * @param 1 被禁止移动的线程组。
          * @return 此操作已禁用。
          */
-        auto operator=(WorkGroup&&)
-            -> WorkGroup& = delete;
+        auto operator=(WorkGroup&&) -> WorkGroup& = delete;
 
         /**
          * @brief 按值返回固定进程身份；不借出 worker 或资源 owner。
@@ -127,7 +125,7 @@ namespace Prism::Runtime
          * @note 本操作不发布候选代次；调用方须保活本组至等待结束。
          */
         [[nodiscard]] auto PrepareGeneration(Prism::GenerationId Base,
-                                             Prism::Foundation::GenerationPin Candidate)
+            Prism::Foundation::GenerationPin Candidate)
             -> Net::awaitable<std::expected<std::vector<GenerationPrepareAck>, Prism::Fault::Failure>>;
 
         /**
@@ -166,7 +164,7 @@ namespace Prism::Runtime
          * @note Stop 可丢弃尚未执行的闭包；被捕获资源的真实 owner 负责归还预约。
          */
         [[nodiscard]] auto Dispatch(Prism::WorkerId Id, Prism::GenerationId Generation,
-                                    WorkerDispatchCommand CommandValue)
+            WorkerDispatchCommand CommandValue)
             -> WorkerDispatchResult;
 
         /**
@@ -247,7 +245,7 @@ namespace Prism::Runtime
          * @return 左侧记录应排在右侧之前时为 true，否则为 false。
          */
         [[nodiscard]] static auto SessionTraceRecordLess(const SessionTraceRecord& Left,
-                                                         const SessionTraceRecord& Right)
+            const SessionTraceRecord& Right)
             -> bool;
 
         /**
@@ -257,7 +255,7 @@ namespace Prism::Runtime
          * @return 等待本轮收口尝试结束，错误通过 FirstFailure 交付。
          */
         [[nodiscard]] static auto RetireClosingStorage(ClosingSettlement Settlement,
-                                                       std::optional<Prism::Fault::Failure>& FirstFailure)
+            std::optional<Prism::Fault::Failure>& FirstFailure)
             -> Net::awaitable<void>;
 
         /** @brief 工作线程组所属进程。 */

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
+	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 )
 
@@ -17,52 +20,63 @@ func frame(kind byte, flags byte, stream uint32, payload []byte) []byte {
 	return append(wire, payload...)
 }
 
-// buildHeaders 将固定 POST 请求头编码为 HPACK 字节。
-func buildHeaders() ([]byte, error) {
+// checkVector 用独立的 HTTP/2 帧读取器核对手工编码的帧和 HPACK 字段。
+func checkVector(stream uint32, path string) error {
+	fields := []hpack.HeaderField{
+		{Name: ":method", Value: "POST"},
+		{Name: ":path", Value: path},
+		{Name: "content-type", Value: "text/event-stream"},
+	}
 	var block bytes.Buffer
 	encoder := hpack.NewEncoder(&block)
-	for _, field := range []hpack.HeaderField{
-		{Name: ":method", Value: "POST"},
-		{Name: ":path", Value: "/"},
-		{Name: "content-type", Value: "text/event-stream"},
-	} {
+	for _, field := range fields {
 		if err := encoder.WriteField(field); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return block.Bytes(), nil
+	wire := append([]byte(preface), frame(0x04, 0x00, 0, nil)...)
+	wire = append(wire, frame(0x01, 0x04, stream, block.Bytes())...)
+	body, ok := bytes.CutPrefix(wire, []byte(http2.ClientPreface))
+	if !ok {
+		return fmt.Errorf("connection preface")
+	}
+	reader := bytes.NewReader(body)
+	framer := http2.NewFramer(nil, reader)
+	first, err := framer.ReadFrame()
+	if err != nil {
+		return err
+	}
+	settings, ok := first.(*http2.SettingsFrame)
+	if !ok || settings.Flags != 0 || settings.StreamID != 0 || settings.NumSettings() != 0 {
+		return fmt.Errorf("expected initial empty SETTINGS")
+	}
+	second, err := framer.ReadFrame()
+	if err != nil {
+		return err
+	}
+	headers, ok := second.(*http2.HeadersFrame)
+	if !ok || headers.Flags != http2.FlagHeadersEndHeaders || headers.StreamID != stream ||
+		int(headers.Length) != block.Len() || reader.Len() != 0 {
+		return fmt.Errorf("unexpected HEADERS frame or trailing bytes")
+	}
+	decoded, err := hpack.NewDecoder(4096, nil).DecodeFull(headers.HeaderBlockFragment())
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(decoded, fields) {
+		return fmt.Errorf("HPACK fields did not round-trip")
+	}
+	return nil
 }
 
-// main 校验 XHTTP 测试向量中的 HTTP/2 前言、帧头和 HPACK 字段。
 func main() {
-	block, err := buildHeaders()
-	if err != nil {
-		fmt.Println("FAIL: XHTTP HPACK encode")
-		os.Exit(1)
+	for _, stream := range []uint32{1, 255, 257, 65537, 0x01020305, 0x7fffffff} {
+		for _, size := range []int{0, 1, 127, 255, 512, 4096} {
+			if err := checkVector(stream, "/"+strings.Repeat("p", size)); err != nil {
+				fmt.Fprintf(os.Stderr, "FAIL: XHTTP stream %d path length %d: %v\n", stream, size+1, err)
+				os.Exit(1)
+			}
+		}
 	}
-	wire := append([]byte(preface), frame(0x04, 0x00, 0, nil)...)
-	wire = append(wire, frame(0x01, 0x04, 1, block)...)
-	if len(wire) <= len(preface)+18 || !bytes.Equal(wire[:len(preface)], []byte(preface)) {
-		fmt.Println("FAIL: XHTTP connection preface")
-		os.Exit(1)
-	}
-	// preface 后先跳过 9 字节 SETTINGS 帧头，HEADERS 帧头随即开始。
-	frameOffset := len(preface) + 9
-	if wire[frameOffset] != 0x01 || wire[frameOffset+1] != 0x04 || wire[frameOffset+5] != 0x00 ||
-		wire[frameOffset+6] != 0x00 || wire[frameOffset+7] != 0x00 || wire[frameOffset+8] != 0x01 {
-		fmt.Println("FAIL: XHTTP HEADERS frame")
-		os.Exit(1)
-	}
-	var fields []hpack.HeaderField
-	decoder := hpack.NewDecoder(4096, func(field hpack.HeaderField) {
-		fields = append(fields, field)
-	})
-	if _, err := decoder.Write(wire[len(preface)+27:]); err != nil || len(fields) != 3 ||
-		fields[0].Name != ":method" || fields[0].Value != "POST" ||
-		fields[1].Name != ":path" || fields[1].Value != "/" ||
-		fields[2].Name != "content-type" || fields[2].Value != "text/event-stream" {
-		fmt.Println("FAIL: XHTTP HPACK fields")
-		os.Exit(1)
-	}
-	fmt.Println("PASS: XHTTP HTTP/2 reference vector ok")
+	fmt.Println("PASS: XHTTP HTTP/2 reference vectors ok")
 }

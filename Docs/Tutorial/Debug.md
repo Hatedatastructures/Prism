@@ -89,7 +89,7 @@ SecretRef 到环境变量名的规则见[配置说明](Config.md)。在另一个
 npm ci --prefix Web
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 # 上海时间 08:00–22:00：
-cmake --build build --config Release --target PrismWeb -j 16
+cmake --build build --config Release --target PrismWeb -j 32
 # 上海时间 22:00–08:00：使用 -j 1。
 ```
 

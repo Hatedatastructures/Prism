@@ -1,12 +1,12 @@
 /** @file App.cpp @brief Prism 应用控制线程的启动、运行与停机实现。 */
 
 #include <Prism/Application/App.hpp>
-#include <Prism/Application/Startup/Detail/AppState.hpp>
-#include <Prism/Application/Startup/Detail/WorkFail.hpp>
-#include <Prism/Application/Shutdown/Detail/Shutdown.hpp>
-#include <Prism/Foundation/Executor/FatalState.hpp>
-#include <Prism/Foundation/Executor/RunContext.hpp>
-#include <Prism/Foundation/Memory/Container.hpp>
+#include <Prism/Application/Shutdown/Shutdown.hpp>
+#include <Prism/Application/Startup/Plan/WorkerFail.hpp>
+#include <Prism/Application/Startup/State.hpp>
+#include <Prism/Infra/Executor/FatalState.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
 
 #include <boost/system/system_error.hpp>
 
@@ -130,14 +130,13 @@ namespace Prism::Application
             {
             }
         }
-    }
+    } // namespace Startup::Detail
 
     App::App(Options OptionsValue) : Options_(std::move(OptionsValue))
     {
     }
 
-    App::App(std::filesystem::path ConfigurationPath)
-        : App(Options{std::move(ConfigurationPath), nullptr})
+    App::App(std::filesystem::path ConfigurationPath) : App(Options{std::move(ConfigurationPath), nullptr})
     {
     }
 

@@ -1,13 +1,15 @@
 /** @file Reload.cpp
  * @brief 原并发策略发布场景，读取一个完整Binding且使用其冻结quota。
  */
+#include <Prism/Account/Policy/Policy.hpp>
+#include <Prism/Account/Usage/Port.hpp>
+#include <Prism/Application/AccountIds.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
+
+#include <TestSupport/Prism/Ingress/AccountAdmission.hpp>
+
 #include "AcctHelp.hpp"
-#include <Prism/Account/Policy.hpp>
-#include <Prism/Account/UsagePort.hpp>
-#include <Prism/Application/Account/AcctIdReg.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Runtime/GenPublish.hpp>
-#include <TestSupport/Prism/Account/Admission.hpp>
 
 namespace
 {
@@ -37,11 +39,10 @@ namespace
         State.Gate->arrive_and_wait();
         for (std::size_t Index = 0; Index < Reloads; ++Index)
         {
-            const auto Replacement = MakeDefinition(
-                AccountInput{.AccountId = Prism::AccountId{116},
-                             .CredentialValue = Credential::Password("concurrent-policy-account"),
-                             .Quota = {.MaxBytes = (Index % 2U) + 1U},
-                             .Rate = Prism::Account::UnlimitedRatePolicy{}});
+            const auto Replacement = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{116},
+                .CredentialValue = Credential::Password("concurrent-policy-account"),
+                .Quota = {.MaxBytes = (Index % 2U) + 1U},
+                .Rate = Prism::Account::UnlimitedRatePolicy{}});
             if (!Publish(*State.Directory, Replacement))
             {
                 State.UpsertFailures->fetch_add(1, std::memory_order_relaxed);
@@ -56,8 +57,8 @@ namespace
         for (std::size_t Index = 0; Index < ReadsPerReader; ++Index)
         {
             auto Result = Acquire(State.View,
-                                  {.Credential = CredentialView::Password("concurrent-policy-account"),
-                                   .Rate = RateRequest{0, 1, 1}});
+                {.Credential = CredentialView::Password("concurrent-policy-account"),
+                    .Rate = RateRequest{0, 1, 1}});
             if (!Result)
             {
                 continue;
@@ -104,17 +105,16 @@ namespace
     }
 
     [[nodiscard]] auto PublishAccountGeneration(Prism::Runtime::GenPublish& Publisher,
-                                                const std::uint64_t Generation,
-                                                std::vector<Prism::AccountId> Accounts)
+        const std::uint64_t Generation, std::vector<Prism::AccountId> Accounts)
         -> bool
     {
         auto Prepared = Publisher.Prepare(Publisher.Current(), MakeAccountReloadGeneration(Generation),
-                                          std::move(Accounts));
+            std::move(Accounts));
         return Prepared && static_cast<bool>(Publisher.Publish(*Prepared));
     }
 
-    [[nodiscard]] auto
-    MakeAccountRuntimeRegistry(const std::shared_ptr<Prism::Runtime::GenPublish>& Publisher)
+    [[nodiscard]] auto MakeAccountRuntimeRegistry(
+        const std::shared_ptr<Prism::Runtime::GenPublish>& Publisher)
         -> std::shared_ptr<Prism::Account::RuntimeReg>
     {
         auto Registry = std::make_shared<Prism::Account::RuntimeReg>();
@@ -125,13 +125,13 @@ namespace
         return Registry;
     }
 
-    [[nodiscard]] auto
-    MakePublicationBoundStore(const std::shared_ptr<Prism::Account::RuntimeReg>& RuntimeRegistry)
+    [[nodiscard]] auto MakePublicationBoundStore(
+        const std::shared_ptr<Prism::Account::RuntimeReg>& RuntimeRegistry)
         -> std::unique_ptr<AccountStore>
     {
         return std::make_unique<AccountStore>(Prism::Account::StoreOptions{.WorkerCount = 1U,
-                                                                           .RuntimeRegistry = RuntimeRegistry,
-                                                                           .RevokeRuntimesOnSeal = false});
+            .RuntimeRegistry = RuntimeRegistry,
+            .RevokeRuntimesOnSeal = false});
     }
 
     [[nodiscard]] auto InstallAccount(AccountStore& Store, const AccountDefinition& Definition)
@@ -147,11 +147,8 @@ namespace
     public:
         ReloadPolicySource()
             : Policy_(std::make_shared<const Prism::Account::PolicySnapshot>(
-                  Prism::Account::PolicySnapshot::CreateRequest{
-                      Prism::Account::PolicyVer{1U},
-                      Prism::Account::PolicySettings{
-                          {},
-                          {},
+                  Prism::Account::PolicySnapshot::CreateRequest{Prism::Account::PolicyVersion{1U},
+                      Prism::Account::PolicySettings{{}, {},
                           Prism::Account::TransferPolicy{std::optional<std::uint64_t>{1024U}, {}, {}, {}}},
                       {}}))
         {
@@ -203,30 +200,29 @@ namespace
     };
 
     [[nodiscard]] auto MakeReloadDefinition(const Prism::AccountId Id,
-                                            const std::string_view CredentialIdentity)
+        const std::string_view CredentialIdentity)
         -> AccountDefinition
     {
         std::vector<Prism::Account::CredentialMaterial> Credentials;
-        Credentials.push_back({Prism::Account::CredScope{1U}, std::string(CredentialIdentity),
-                               Credential::Password(std::string(CredentialIdentity))});
-        auto Materials = std::make_shared<const AcctMat>(
-            AcctMat::CreateRequest{Id, "reload-stable-account", std::move(Credentials)});
+        Credentials.push_back({Prism::Account::CredentialScope{1U}, std::string(CredentialIdentity),
+            Credential::Password(std::string(CredentialIdentity))});
+        auto Materials = std::make_shared<const AccountMaterial>(
+            AccountMaterial::CreateRequest{Id, "reload-stable-account", std::move(Credentials)});
         return {std::move(Materials), {}};
     }
-}
+} // namespace
 
 TEST(PrismAccountDirectory, InitialUpsertKeepsPolicyGenerationFloorAndAuthenticates)
 {
-    VerifyInitialPolicyGeneration(PolicyVer{2}, Prism::AccountId{202});
-    VerifyInitialPolicyGeneration(PolicyVer{7}, Prism::AccountId{207});
+    VerifyInitialPolicyGeneration(PolicyVersion{2}, Prism::AccountId{202});
+    VerifyInitialPolicyGeneration(PolicyVersion{7}, Prism::AccountId{207});
 }
 
 TEST(PrismAccountAuthenticator, CallbackReturnsMoveOnlyLease)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{110},
-                                    .CredentialValue = Credential::Password("callback-password"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{110},
+        .CredentialValue = Credential::Password("callback-password"),
+        .Quota = {.MaxConnections = 1}});
     auto Directory = std::make_shared<AccountStore>();
     ASSERT_TRUE(Publish(*Directory, Record));
     Prism::DirectoryAuthenticator AuthenticatorObject(CompileView(*Directory));
@@ -240,11 +236,10 @@ TEST(PrismAccountAuthenticator, CallbackReturnsMoveOnlyLease)
 
 TEST(PrismAccountDirectory, ConcurrentReloadPublishesMatchingPolicyGenerations)
 {
-    const auto Initial =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{116},
-                                    .CredentialValue = Credential::Password("concurrent-policy-account"),
-                                    .Quota = {.MaxBytes = 1},
-                                    .Rate = Prism::Account::UnlimitedRatePolicy{}});
+    const auto Initial = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{116},
+        .CredentialValue = Credential::Password("concurrent-policy-account"),
+        .Quota = {.MaxBytes = 1},
+        .Rate = Prism::Account::UnlimitedRatePolicy{}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Initial));
     const auto View = CompileView(Directory);
@@ -256,7 +251,7 @@ TEST(PrismAccountDirectory, ConcurrentReloadPublishesMatchingPolicyGenerations)
     for (std::size_t Reader = 0; Reader < Readers; ++Reader)
     {
         Threads.emplace_back(RunReloadReader,
-                             ReloadReaderState{View, &Gate, &GenerationMismatches, &MaxByteMismatches});
+            ReloadReaderState{View, &Gate, &GenerationMismatches, &MaxByteMismatches});
     }
     Gate.arrive_and_wait();
     for (auto& Thread : Threads)
@@ -272,17 +267,15 @@ TEST(PrismAccountDirectory, RuntimeIdentityCountersAndPolicyVersionContinueAcros
 {
     const auto RuntimeRegistry = std::make_shared<Prism::Account::RuntimeReg>();
     const auto StoreOptions = Prism::Account::StoreOptions{.WorkerCount = 1U,
-                                                           .RuntimeRegistry = RuntimeRegistry,
-                                                           .RevokeRuntimesOnSeal = false};
+        .RuntimeRegistry = RuntimeRegistry,
+        .RevokeRuntimesOnSeal = false};
     const auto Id = Prism::AccountId{311U};
-    const auto Initial =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("runtime-continuity-old"),
-                                    .Quota = {.MaxConnections = 2U}});
-    const auto Replacement =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("runtime-continuity-new"),
-                                    .Quota = {.MaxConnections = 1U}});
+    const auto Initial = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("runtime-continuity-old"),
+        .Quota = {.MaxConnections = 2U}});
+    const auto Replacement = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("runtime-continuity-new"),
+        .Quota = {.MaxConnections = 1U}});
 
     Prism::Account::AccountStore OldStore(StoreOptions);
     ASSERT_TRUE(Publish(OldStore, Initial));
@@ -310,7 +303,7 @@ TEST(PrismAccountDirectory, RuntimeIdentityCountersAndPolicyVersionContinueAcros
     EXPECT_FALSE(RejectedWhileOldLeaseActive);
     ASSERT_FALSE(RejectedWhileOldLeaseActive);
     EXPECT_EQ(RejectedWhileOldLeaseActive.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
     EXPECT_EQ(NewBinding->Runtime()->ActiveConnections(), 1U);
     OldAdmission->Release();
     EXPECT_EQ(NewBinding->Runtime()->ActiveConnections(), 0U);
@@ -326,13 +319,12 @@ TEST(PrismAccountDirectory, ExplicitRevocationSurvivesStoreReplacementAfterRunti
 {
     const auto RuntimeRegistry = std::make_shared<Prism::Account::RuntimeReg>();
     const auto StoreOptions = Prism::Account::StoreOptions{.WorkerCount = 1U,
-                                                           .RuntimeRegistry = RuntimeRegistry,
-                                                           .RevokeRuntimesOnSeal = false};
+        .RuntimeRegistry = RuntimeRegistry,
+        .RevokeRuntimesOnSeal = false};
     const auto Id = Prism::AccountId{312U};
-    const auto Definition =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("runtime-revocation"),
-                                    .Quota = {.MaxConnections = 1U}});
+    const auto Definition = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("runtime-revocation"),
+        .Quota = {.MaxConnections = 1U}});
     std::weak_ptr<Prism::Account::AccountRuntime> RetiredRuntime;
     {
         Prism::Account::AccountStore OldStore(StoreOptions);
@@ -354,17 +346,17 @@ TEST(PrismAccountDirectory, ExplicitRevocationSurvivesStoreReplacementAfterRunti
     ASSERT_TRUE(NewBinding);
     EXPECT_TRUE(NewBinding->Runtime()->IsRevoked());
 
-    const auto Authentication = Acquire(
-        CompileView(NewStore), {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
+    const auto Authentication = Acquire(CompileView(NewStore),
+        {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
     EXPECT_FALSE(Authentication);
     ASSERT_FALSE(Authentication);
     EXPECT_EQ(Authentication.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
 }
 
 TEST(PrismAccountIdentityRegistry, AbandonedStagedNamesDoNotConsumeCommittedCapacity)
 {
-    const auto Registry = std::make_shared<Prism::Application::AcctIdReg>();
+    const auto Registry = std::make_shared<Prism::Application::AccountIdRegistry>();
     Prism::AccountId AbandonedId;
     {
         auto Preparation = Registry->BeginPreparation();
@@ -396,7 +388,7 @@ TEST(PrismAccountIdentityRegistry, AbandonedStagedNamesDoNotConsumeCommittedCapa
 
 TEST(PrismAccountIdentityRegistry, StagedIdentityRollbackDoesNotRevokeLiveRuntime)
 {
-    const auto Registry = std::make_shared<Prism::Application::AcctIdReg>();
+    const auto Registry = std::make_shared<Prism::Application::AccountIdRegistry>();
     const auto RuntimeRegistry = Registry->RuntimeRegistry();
     const auto Authority = Prism::Testing::AccountAdmissionAuthorityForCurrentCase();
     ASSERT_TRUE(RuntimeRegistry->AttachAdmissionAuthority(Authority));
@@ -421,7 +413,7 @@ TEST(PrismAccountIdentityRegistry, StagedIdentityRollbackDoesNotRevokeLiveRuntim
 
 TEST(PrismAccountIdentityRegistry, CommittedIdentityPreservesManualRuntimeTombstone)
 {
-    const auto Registry = std::make_shared<Prism::Application::AcctIdReg>();
+    const auto Registry = std::make_shared<Prism::Application::AccountIdRegistry>();
     const auto RuntimeRegistry = Registry->RuntimeRegistry();
     const auto Authority = Prism::Testing::AccountAdmissionAuthorityForCurrentCase();
     ASSERT_TRUE(RuntimeRegistry->AttachAdmissionAuthority(Authority));
@@ -451,10 +443,9 @@ TEST(PrismAccountDirectory, StagedGenerationRemovalKeepsOldRootAndChildAdmission
     const auto RuntimeRegistry = MakeAccountRuntimeRegistry(Publisher);
     ASSERT_TRUE(RuntimeRegistry);
     auto Store = MakePublicationBoundStore(RuntimeRegistry);
-    const auto Definition =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("staged-removal-root-child"),
-                                    .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
+    const auto Definition = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("staged-removal-root-child"),
+        .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
     ASSERT_TRUE(InstallAccount(*Store, Definition));
     const auto View = CompileView(*Store);
     auto Root = Acquire(View, {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
@@ -495,10 +486,9 @@ TEST(PrismAccountDirectory, PublishedRemovalRevokesNewRootAndChildAdmissionButKe
     const auto RuntimeRegistry = MakeAccountRuntimeRegistry(Publisher);
     ASSERT_TRUE(RuntimeRegistry);
     auto Store = MakePublicationBoundStore(RuntimeRegistry);
-    const auto Definition =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("published-removal-root-child"),
-                                    .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
+    const auto Definition = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("published-removal-root-child"),
+        .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
     ASSERT_TRUE(InstallAccount(*Store, Definition));
     const auto View = CompileView(*Store);
     auto Root = Acquire(View, {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
@@ -519,11 +509,11 @@ TEST(PrismAccountDirectory, PublishedRemovalRevokesNewRootAndChildAdmissionButKe
     auto RejectedRoot = Acquire(View, {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
     ASSERT_FALSE(RejectedRoot);
     EXPECT_EQ(RejectedRoot.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
     auto RejectedChild = Root->TryAcquireStream();
     ASSERT_FALSE(RejectedChild);
     EXPECT_EQ(RejectedChild.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
     EXPECT_EQ(OldBinding->Runtime()->ActiveConnections(), 1U);
     EXPECT_EQ(OldBinding->Runtime()->ActiveStreams(), 1U);
 
@@ -542,10 +532,9 @@ TEST(PrismAccountDirectory, ManualRevokeTombstoneSurvivesGenerationAndStoreRepla
     const auto RuntimeRegistry = MakeAccountRuntimeRegistry(Publisher);
     ASSERT_TRUE(RuntimeRegistry);
     auto OldStore = MakePublicationBoundStore(RuntimeRegistry);
-    const auto Definition =
-        MakeDefinition(AccountInput{.AccountId = Id,
-                                    .CredentialValue = Credential::Password("manual-revoke-reload"),
-                                    .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
+    const auto Definition = MakeDefinition(AccountInput{.AccountId = Id,
+        .CredentialValue = Credential::Password("manual-revoke-reload"),
+        .Quota = {.MaxConnections = 2U, .MaxStreams = 2U}});
     ASSERT_TRUE(InstallAccount(*OldStore, Definition));
     const auto OldView = CompileView(*OldStore);
     auto Root = Acquire(OldView, {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
@@ -571,11 +560,11 @@ TEST(PrismAccountDirectory, ManualRevokeTombstoneSurvivesGenerationAndStoreRepla
         Acquire(ReplacementView, {.Credential = CredentialOf(Definition), .Rate = RateRequest{0, 1, 1}});
     ASSERT_FALSE(RejectedRoot);
     EXPECT_EQ(RejectedRoot.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
     auto RejectedChild = Root->TryAcquireStream();
     ASSERT_FALSE(RejectedChild);
     EXPECT_EQ(RejectedChild.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
     EXPECT_EQ(Root->Binding(), OldBinding);
     EXPECT_EQ(Child->Binding(), OldBinding);
     EXPECT_EQ(OldBinding->Runtime()->ActiveConnections(), 1U);
@@ -596,7 +585,7 @@ TEST(PrismAccountDirectory, ReloadRollbackRestoresRuntimeAndIdentityRetrySucceed
     ASSERT_TRUE(RuntimeRegistry);
     ASSERT_TRUE(RuntimeRegistry->AttachPolicySource(std::make_shared<ReloadPolicySource>()));
     ASSERT_TRUE(RuntimeRegistry->AttachUsagePersistence(std::make_shared<ReloadUsagePersistence>(),
-                                                        "reload-transaction"));
+        "reload-transaction"));
     auto OldStore = MakePublicationBoundStore(RuntimeRegistry);
     const auto OldDefinition = MakeReloadDefinition(Id, "reload-old-identity");
     ASSERT_TRUE(InstallAccount(*OldStore, OldDefinition));

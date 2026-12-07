@@ -4,8 +4,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/Traffic.cmake")
 
 get_filename_component(_repository_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 set(_fixtures "${CMAKE_CURRENT_LIST_DIR}/Fixtures/TrafficBoundary")
-set(_real_header "${_repository_root}/Include/Prism/Runtime/TrafficCnt.hpp")
-set(_real_implementation "${_repository_root}/Src/Prism/Runtime/TrafficCnt.cpp")
+set(_real_header "${_repository_root}/Include/Prism/Runtime/Network/TrafficCounter.hpp")
+set(_real_implementation "${_repository_root}/Src/Prism/Runtime/TrafficCounter.cpp")
 
 function(PrismExpectTrafficResult CaseName ExpectedStatus HeaderPath ImplementationPath)
     PrismEvaluateTrafficBoundary("${HeaderPath}" "${ImplementationPath}" _actual_status _actual_reasons)

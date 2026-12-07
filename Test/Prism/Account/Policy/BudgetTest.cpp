@@ -1,25 +1,24 @@
 /** @file BudgetTest.cpp @brief 内存账本下的账户信用发放与结算。 */
-#include <Prism/Account/AcctBind.hpp>
-#include <Prism/Account/Credential.hpp>
-#include <Prism/Account/CredScope.hpp>
+#include <Prism/Account/Auth/Credential.hpp>
+#include <Prism/Account/Auth/CredentialScope.hpp>
+#include <Prism/Account/Binding.hpp>
 #include <Prism/Account/Detail/BudgetKey.hpp>
-#include <Prism/Account/Detail/ReqSeq.hpp>
-#include <Prism/Account/AcctMat.hpp>
-#include <Prism/Account/Policy.hpp>
-#include <Prism/Account/PolicyVer.hpp>
+#include <Prism/Account/Detail/RequestSequence.hpp>
+#include <Prism/Account/Material.hpp>
+#include <Prism/Account/Policy/Policy.hpp>
+#include <Prism/Account/Policy/TransferBudget.hpp>
+#include <Prism/Account/Policy/Version.hpp>
 #include <Prism/Account/Runtime.hpp>
-#include <Prism/Account/RuntimeReg.hpp>
-#include <Prism/Account/Store.hpp>
-#include <Prism/Account/XferBudget.hpp>
-#include <Prism/Account/UsagePort.hpp>
-#include <Prism/Contract/Account/PayBudget.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Account/RuntimeRegistry.hpp>
+#include <Prism/Account/Usage/Port.hpp>
+#include <Prism/Account/Usage/Store.hpp>
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
-
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -125,8 +124,8 @@ namespace
             }
             ReservationId_ = "memory-reservation";
             ReservedBytes_ += Granted;
-            co_return UsageReservation{ReservationId_, Request.RequestKey, AccountKey_, Cycle_,
-                                       Granted,        Revision_};
+            co_return UsageReservation{ReservationId_, Request.RequestKey, AccountKey_, Cycle_, Granted,
+                Revision_};
         }
 
         auto Settle(UsageSettlementRequest Request)
@@ -261,7 +260,7 @@ namespace
         Settings.Transfer.TrafficBytes = 100U;
         Settings.Transfer.UploadBytesPerSecond = 65535U;
         auto Policy = std::make_shared<PolicySnapshot>(
-            PolicySnapshot::CreateRequest{Prism::Account::PolicyVer{1U}, std::move(Settings), {}});
+            PolicySnapshot::CreateRequest{Prism::Account::PolicyVersion{1U}, std::move(Settings), {}});
         return std::make_shared<FixedPolicySource>(std::move(Policy));
     }
 
@@ -269,13 +268,13 @@ namespace
         -> std::shared_ptr<FixedPolicySource>
     {
         auto Policy = std::make_shared<PolicySnapshot>(
-            PolicySnapshot::CreateRequest{Prism::Account::PolicyVer{1U}, std::move(Settings), {}});
+            PolicySnapshot::CreateRequest{Prism::Account::PolicyVersion{1U}, std::move(Settings), {}});
         return std::make_shared<FixedPolicySource>(std::move(Policy));
     }
 
     /** @brief 连接测试账本并创建真实AccountStore owner。 */
     auto MakeTransferAccountOwner(const std::shared_ptr<FixedPolicySource>& Policies,
-                                  const std::shared_ptr<InMemoryUsageLedger>& Ledger, std::string Incarnation)
+        const std::shared_ptr<InMemoryUsageLedger>& Ledger, std::string Incarnation)
         -> std::optional<AccountTransferOwner>
     {
         auto Registry = std::make_shared<Prism::Account::RuntimeReg>();
@@ -294,19 +293,18 @@ namespace
         -> Prism::Account::AccountDefinition
     {
         std::vector<Prism::Account::CredentialMaterial> Credentials;
-        Credentials.push_back({Prism::Account::CredScope{1U},
-                               {},
-                               Prism::Account::Credential::Password("transfer-budget-account")});
-        auto Materials = std::make_shared<const Prism::Account::AcctMat>(
-            Prism::Account::AcctMat::CreateRequest{Id, "stable-transfer-account",
-                                                            std::move(Credentials)});
+        Credentials.push_back({Prism::Account::CredentialScope{1U}, {},
+            Prism::Account::Credential::Password("transfer-budget-account")});
+        auto Materials = std::make_shared<const Prism::Account::AccountMaterial>(
+            Prism::Account::AccountMaterial::CreateRequest{Id, "stable-transfer-account",
+                std::move(Credentials)});
         return {std::move(Materials), Prism::Account::PolicySettings{}};
     }
 
     /** @brief 通过真实prepare/commit路径发布账户binding。 */
     auto BindTransferAccount(Prism::Account::AccountStore& Store,
-                             const Prism::Account::AccountDefinition& Definition)
-        -> std::shared_ptr<const Prism::Account::AcctBind>
+        const Prism::Account::AccountDefinition& Definition)
+        -> std::shared_ptr<const Prism::Account::AccountBinding>
     {
         auto Prepared = Store.PrepareUpsert(Definition);
         if (!Prepared || !Store.Commit(*Prepared))
@@ -323,7 +321,7 @@ namespace
         Net::io_context Io;
         std::exception_ptr Exception;
         Net::co_spawn(Io, RunTransferScenario(Scenario),
-                      [&Exception](std::exception_ptr Error) { Exception = Error; });
+            [&Exception](std::exception_ptr Error) { Exception = Error; });
         Io.run();
         return Exception;
     }
@@ -361,7 +359,7 @@ namespace
         Net::io_context Io;
         std::exception_ptr Exception;
         Net::co_spawn(Io, RunBudgetAcquireScenario(Scenario),
-                      [&Exception](std::exception_ptr Error) { Exception = Error; });
+            [&Exception](std::exception_ptr Error) { Exception = Error; });
         Io.run();
         return Exception;
     }
@@ -391,7 +389,7 @@ TEST(PrismTransferBudget, AcquiresPersistsAndRefundsExactClampedPayloadUsage)
     Settings.Transfer.TrafficBytes = 100U;
     Settings.Transfer.UploadBytesPerSecond = 65535U;
     const auto Policy = std::make_shared<PolicySnapshot>(
-        PolicySnapshot::CreateRequest{Prism::Account::PolicyVer{1U}, std::move(Settings), {}});
+        PolicySnapshot::CreateRequest{Prism::Account::PolicyVersion{1U}, std::move(Settings), {}});
     auto Policies = std::make_shared<FixedPolicySource>(Policy);
     auto Ledger = std::make_shared<InMemoryUsageLedger>();
     XferBudgetOptions Options;
@@ -405,7 +403,7 @@ TEST(PrismTransferBudget, AcquiresPersistsAndRefundsExactClampedPayloadUsage)
     Net::io_context Io;
     std::exception_ptr Exception;
     Net::co_spawn(Io, RunTransferScenario(Scenario),
-                  [&Exception](std::exception_ptr Error) { Exception = Error; });
+        [&Exception](std::exception_ptr Error) { Exception = Error; });
     Io.run();
 
     ASSERT_FALSE(Exception);
@@ -475,7 +473,7 @@ TEST(PrismTransferBudget, RecreatedBudgetUsesDistinctReservationRequestKey)
     EXPECT_EQ(Ledger->LastRequest->Usage.AccountKey, "stable-transfer-account");
     EXPECT_TRUE(Ledger->LastRequest->RequestKey.starts_with("budget:"));
     EXPECT_TRUE(HasRequestKeyIdentity(Ledger->LastRequest->RequestKey,
-                                      RequestKeyIdentity{Incarnation, "stable-transfer-account"}));
+        RequestKeyIdentity{Incarnation, "stable-transfer-account"}));
     EXPECT_TRUE(Ledger->LastRequest->RequestKey.ends_with(":1"));
     EXPECT_NE(Ledger->LastRequest->RequestKey, FirstRequestKey);
 }
@@ -496,12 +494,11 @@ TEST(PrismAccountIdentityContract, RejectedCommitPreservesPublishedRuntime)
     const auto OriginalTransfer = Runtime->Transfer();
 
     std::vector<Prism::Account::CredentialMaterial> Credentials;
-    Credentials.push_back({Prism::Account::CredScope{1U},
-                           {},
-                           Prism::Account::Credential::Password("failed-prepare-credential")});
-    auto Materials = std::make_shared<const Prism::Account::AcctMat>(
-        Prism::Account::AcctMat::CreateRequest{Prism::AccountId{7106U}, "different-stable-key",
-                                                        std::move(Credentials)});
+    Credentials.push_back({Prism::Account::CredentialScope{1U}, {},
+        Prism::Account::Credential::Password("failed-prepare-credential")});
+    auto Materials = std::make_shared<const Prism::Account::AccountMaterial>(
+        Prism::Account::AccountMaterial::CreateRequest{Prism::AccountId{7106U}, "different-stable-key",
+            std::move(Credentials)});
     auto Prepared = Store.PrepareUpsert(Prism::Account::AccountDefinition{std::move(Materials), {}});
     ASSERT_TRUE(Prepared);
     const auto Rejected = Store.Commit(*Prepared);
@@ -550,7 +547,7 @@ TEST(PrismTransferBudget, IndependentRuntimeRegistriesUseDistinctRequestNamespac
     EXPECT_NE(Ledger->LastRequest->RequestKey, FirstRequestKey);
     EXPECT_TRUE(Ledger->LastRequest->RequestKey.starts_with("budget:"));
     EXPECT_TRUE(HasRequestKeyIdentity(Ledger->LastRequest->RequestKey,
-                                      RequestKeyIdentity{Incarnation, "stable-transfer-account"}));
+        RequestKeyIdentity{Incarnation, "stable-transfer-account"}));
     EXPECT_TRUE(Ledger->LastRequest->RequestKey.ends_with(":1"));
 }
 
@@ -572,12 +569,11 @@ TEST(PrismAccountIdentityContract, PersistenceCannotAdoptRuntimeWithoutStableKey
     Prism::Account::AccountStore Store(
         Prism::Account::StoreOptions{.RuntimeRegistry = Registry, .RevokeRuntimesOnSeal = false});
     std::vector<Prism::Account::CredentialMaterial> Credentials;
-    Credentials.push_back({Prism::Account::CredScope{1U},
-                           {},
-                           Prism::Account::Credential::Password("identity-contract-retry")});
-    auto Materials = std::make_shared<const Prism::Account::AcctMat>(
-        Prism::Account::AcctMat::CreateRequest{Prism::AccountId{7104U}, "identity-contract",
-                                                        std::move(Credentials)});
+    Credentials.push_back({Prism::Account::CredentialScope{1U}, {},
+        Prism::Account::Credential::Password("identity-contract-retry")});
+    auto Materials = std::make_shared<const Prism::Account::AccountMaterial>(
+        Prism::Account::AccountMaterial::CreateRequest{Prism::AccountId{7104U}, "identity-contract",
+            std::move(Credentials)});
     auto Prepared = Store.PrepareUpsert(Prism::Account::AccountDefinition{std::move(Materials), {}});
     ASSERT_TRUE(Prepared);
     ASSERT_TRUE(Store.Commit(*Prepared));
@@ -595,11 +591,10 @@ TEST(PrismAccountIdentityContract, PersistenceRejectsBindingWithoutStableKey)
     Prism::Account::AccountStore Store(
         Prism::Account::StoreOptions{.RuntimeRegistry = Registry, .RevokeRuntimesOnSeal = false});
     std::vector<Prism::Account::CredentialMaterial> Credentials;
-    Credentials.push_back({Prism::Account::CredScope{1U},
-                           {},
-                           Prism::Account::Credential::Password("empty-display-identity")});
-    auto Materials = std::make_shared<const Prism::Account::AcctMat>(
-        Prism::Account::AcctMat::CreateRequest{Prism::AccountId{7105U}, {}, std::move(Credentials)});
+    Credentials.push_back({Prism::Account::CredentialScope{1U}, {},
+        Prism::Account::Credential::Password("empty-display-identity")});
+    auto Materials = std::make_shared<const Prism::Account::AccountMaterial>(
+        Prism::Account::AccountMaterial::CreateRequest{Prism::AccountId{7105U}, {}, std::move(Credentials)});
 
     const auto Prepared = Store.PrepareUpsert(Prism::Account::AccountDefinition{std::move(Materials), {}});
     ASSERT_FALSE(Prepared);
@@ -645,7 +640,7 @@ TEST(PrismTransferBudget, NullTrafficQuotaBypassesPersistenceWhileFiniteQuotaCla
     FiniteOptions.Persistence = FiniteLedger;
     FiniteOptions.Incarnation = "finite-quota-test";
     BudgetAcquireScenario Finite{std::make_shared<XferBudget>(std::move(FiniteOptions)),
-                                 PayloadRequest{9U, PayloadDirection::Upload, false}};
+        PayloadRequest{9U, PayloadDirection::Upload, false}};
 
     ASSERT_FALSE(RunBudgetAcquireScenarioNow(Finite));
     ASSERT_FALSE(Finite.Failure.has_value());
@@ -668,7 +663,7 @@ TEST(PrismTransferBudget, NullTrafficQuotaBypassesPersistenceWhileFiniteQuotaCla
     UnlimitedOptions.Persistence = UnlimitedLedger;
     UnlimitedOptions.Incarnation = "unlimited-quota-test";
     BudgetAcquireScenario Unlimited{std::make_shared<XferBudget>(std::move(UnlimitedOptions)),
-                                    PayloadRequest{9U, PayloadDirection::Upload, false}};
+        PayloadRequest{9U, PayloadDirection::Upload, false}};
 
     ASSERT_FALSE(RunBudgetAcquireScenarioNow(Unlimited));
     ASSERT_FALSE(Unlimited.Failure.has_value());
@@ -695,7 +690,7 @@ TEST(PrismTransferBudget, NullUploadRateReturnsWholeRequestWhileFiniteRateReturn
     FiniteOptions.Persistence = FiniteLedger;
     FiniteOptions.Incarnation = "finite-rate-test";
     BudgetAcquireScenario Finite{std::make_shared<XferBudget>(std::move(FiniteOptions)),
-                                 PayloadRequest{RequestBytes, PayloadDirection::Upload, false}};
+        PayloadRequest{RequestBytes, PayloadDirection::Upload, false}};
 
     ASSERT_FALSE(RunBudgetAcquireScenarioNow(Finite));
     ASSERT_FALSE(Finite.Failure.has_value());
@@ -718,7 +713,7 @@ TEST(PrismTransferBudget, NullUploadRateReturnsWholeRequestWhileFiniteRateReturn
     UnlimitedOptions.Persistence = UnlimitedLedger;
     UnlimitedOptions.Incarnation = "unlimited-rate-test";
     BudgetAcquireScenario Unlimited{std::make_shared<XferBudget>(std::move(UnlimitedOptions)),
-                                    PayloadRequest{RequestBytes, PayloadDirection::Upload, false}};
+        PayloadRequest{RequestBytes, PayloadDirection::Upload, false}};
 
     ASSERT_FALSE(RunBudgetAcquireScenarioNow(Unlimited));
     ASSERT_FALSE(Unlimited.Failure.has_value());

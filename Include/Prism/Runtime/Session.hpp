@@ -4,14 +4,14 @@
  */
 #pragma once
 
-#include <Prism/Account/Lease.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Utility/FlowSink.hpp>
-#include <Prism/Runtime/Session/SessReg.hpp>
+#include <Prism/Account/Auth/Lease.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/FlowSink.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 #include <Prism/Runtime/Session/Services.hpp>
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
@@ -41,7 +41,7 @@ namespace Prism::Runtime
 {
     namespace Net = boost::asio;
     class ActTrans;
-    class SessCtrl;
+    class SessionControl;
 
     /** @struct SessionOptions @brief 会话构造所需的拥有型依赖。 */
     struct SessionOptions
@@ -49,7 +49,7 @@ namespace Prism::Runtime
         /** @brief 会话运行所需的共享服务。 */
         SharedSessionServices Services{std::make_shared<SessionServices>()};
         /** @brief 可选的共享会话控制器；未提供时由会话创建。 */
-        std::shared_ptr<SessCtrl> Control{};
+        std::shared_ptr<SessionControl> Control{};
         /** @brief 入站连接来源地址文本。 */
         std::string SourceIp;
     };
@@ -77,7 +77,7 @@ namespace Prism::Runtime
              * @param Sample 记录代次及会话身份的初始样本。
              */
             RecognitionLatencyScope(std::shared_ptr<Prism::Foundation::RecognitionLatencySink> Sink,
-                                    Prism::Foundation::RecognitionLatencySample Sample) noexcept;
+                Prism::Foundation::RecognitionLatencySample Sample) noexcept;
 
             /**
              * @brief 禁止复制测量作用域。
@@ -90,8 +90,7 @@ namespace Prism::Runtime
              * @param 1 被禁止复制的作用域。
              * @return 此操作已禁用。
              */
-            auto operator=(const RecognitionLatencyScope&)
-                -> RecognitionLatencyScope& = delete;
+            auto operator=(const RecognitionLatencyScope&) -> RecognitionLatencyScope& = delete;
 
             /** @brief 向非空入口报告本次作用域的测量时长。 */
             ~RecognitionLatencyScope() noexcept;
@@ -104,7 +103,7 @@ namespace Prism::Runtime
             /** @brief 非空入口启用测量时的单调时钟起点。 */
             Clock::time_point Started_{};
         };
-    }
+    } // namespace Detail
 
     /**
      * @class Session
@@ -131,8 +130,7 @@ namespace Prism::Runtime
          * @param 1 被禁止复制的会话。
          * @return 此操作已禁用。
          */
-        auto operator=(const Session&)
-            -> Session& = delete;
+        auto operator=(const Session&) -> Session& = delete;
 
         /** @brief 尚未排空时请求延迟清理 owner 退休。 */
         ~Session();
@@ -142,7 +140,7 @@ namespace Prism::Runtime
          * @return 会话持有的控制器。
          */
         [[nodiscard]] auto Control() const noexcept
-            -> std::shared_ptr<SessCtrl>;
+            -> std::shared_ptr<SessionControl>;
 
         /**
          * @brief 获取会话服务的共享句柄。
@@ -170,7 +168,7 @@ namespace Prism::Runtime
          * @brief 移交会话注册凭据。
          * @param Value 按值移交的注册凭据。
          */
-        auto SetRegistration(SessReg::Registration Value)
+        auto SetRegistration(SessionRegistry::Registration Value)
             -> void;
 
         /**
@@ -200,7 +198,7 @@ namespace Prism::Runtime
          * @return 等待本轮运行和排空尝试结束后返回结果；物理退休状态通过 IsDrained 查询。
          * @note 调用方须保活会话直至协程结束；创建日志状态的分配异常可能传播。
          */
-        [[nodiscard]] auto Run(Prism::SharedIoCarrier Inbound)
+        [[nodiscard]] auto Run(Prism::SharedIoTransport Inbound)
             -> Net::awaitable<Prism::Fault::Failure>;
 
         /**
@@ -244,8 +242,8 @@ namespace Prism::Runtime
          * @param LogState 调用方持有的日志状态句柄，须保持至协程结束。
          * @return 等待数据面结束，返回运行失败或成功状态。
          */
-        [[nodiscard]] auto RunCore(Prism::SharedIoCarrier Inbound,
-                                   const std::shared_ptr<SessionSupport::LogState>& LogState)
+        [[nodiscard]] auto RunCore(Prism::SharedIoTransport Inbound,
+            const std::shared_ptr<SessionSupport::LogState>& LogState)
             -> Net::awaitable<Prism::Fault::Failure>;
 
         /**
@@ -274,13 +272,13 @@ namespace Prism::Runtime
         /** @brief 会话运行所需的共享服务。 */
         SharedSessionServices Services_;
         /** @brief 会话注册表中的注册凭据。 */
-        SessReg::Registration Registration_;
+        SessionRegistry::Registration Registration_;
         /** @brief 会话持有的配置代次使用租约。 */
         Prism::Foundation::GenerationUseLease GenerationUse_;
         /** @brief 流数据面移交的账户租约。 */
         Prism::Account::AccountLease AccountLease_;
         /** @brief 会话控制与取消入口。 */
-        std::shared_ptr<SessCtrl> Control_;
+        std::shared_ptr<SessionControl> Control_;
         /** @brief 可选的会话轨迹写入器。 */
         std::shared_ptr<SessionTraceWriter> TraceWriter_;
         /** @brief 活动传输的关闭与退休 owner。 */
@@ -310,4 +308,4 @@ namespace Prism::Runtime
         /** @brief 会话未排空析构时请求退休的清理 owner。 */
         std::shared_ptr<Prism::Executor::ClosingResource> DeferredCleanup_;
     };
-}
+} // namespace Prism::Runtime

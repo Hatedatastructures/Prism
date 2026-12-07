@@ -29,7 +29,6 @@
 - [架构与模块职责](Design.md)：当前实现的启动、请求和关闭路径。
 - [源码导读与常见类](Prism/Guide.md) 沿实际调用链定位类的职责、创建者和实现。
 - [Prism 开发入口](Prism/Readme.md)：代码入口与模块路径。
-- [全协议优化 Plan](Plan/README.md)：Goal Pack v3.0、当前状态、协作规则和验证方法。
 
 ## 项目规范
 

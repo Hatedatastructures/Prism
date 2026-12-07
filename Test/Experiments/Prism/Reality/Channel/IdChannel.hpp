@@ -7,15 +7,15 @@
 
 #pragma once
 
-#include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Memory/Container.hpp>
-#include <Prism/Foundation/Memory/Pointer.hpp>
-#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
-#include <Prism/Protocols/Reality/Detail/SessionId.hpp>
-#include <Prism/Protocols/Reality/CarrTypes.hpp>
+#include <Prism/Infra/ByteSpan.hpp>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
+#include <Prism/Infra/Memory/Pointer.hpp>
+#include <Prism/Telemetry/Diagnostic/Logger.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/SessionId.hpp>
+#include <Prism/Protocols/Transport/Reality.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -48,7 +48,7 @@ namespace Prism::Reality::Detail
      * @details 共享持有底层，握手后透传字节。
      */
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<>>
-    class IdChannel : public Prism::IoCarrier
+    class IdChannel : public Prism::IoTransport
     {
     public:
         /** @brief 供嵌套层和测试使用的会话内存策略。 */
@@ -59,8 +59,8 @@ namespace Prism::Reality::Detail
          * @param Upstream 底层传输的共享所有权。
          * @param PrivateKey 服务端或客户端的 32 字节 X25519 私钥。
          */
-        explicit IdChannel(SharedIoCarrier Upstream, std::array<std::uint8_t, KeyLen> PrivateKey)
-            : Prism::IoCarrier(
+        explicit IdChannel(SharedIoTransport Upstream, std::array<std::uint8_t, KeyLen> PrivateKey)
+            : Prism::IoTransport(
                   [&Upstream]() -> Net::any_io_executor
                   {
                       if (Upstream)
@@ -82,7 +82,7 @@ namespace Prism::Reality::Detail
         {
             if (!NextLayer_)
             {
-                return Prism::IoCarrier::Executor();
+                return Prism::IoTransport::Executor();
             }
             return NextLayer_->Executor();
         }
@@ -209,7 +209,7 @@ namespace Prism::Reality::Detail
         {
             if (!NextLayer_ || !Handshaken_)
             {
-                Prism::IoCarrier::PostResult(
+                Prism::IoTransport::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                 return;
@@ -227,7 +227,7 @@ namespace Prism::Reality::Detail
         {
             if (!NextLayer_ || !Handshaken_)
             {
-                Prism::IoCarrier::PostResult(
+                Prism::IoTransport::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                 return;
@@ -244,7 +244,7 @@ namespace Prism::Reality::Detail
         {
             if (!NextLayer_)
             {
-                Prism::IoCarrier::PostResult(
+                Prism::IoTransport::PostResult(
                     Executor(), std::move(Handler),
                     Prism::IoResult{0, Prism::Fault::FromNative(make_error_code(Error::NotOpen))});
                 return;
@@ -286,7 +286,7 @@ namespace Prism::Reality::Detail
          * @return 底层存在时返回其指针，否则返回空指针；底层销毁后指针失效。
          */
         [[nodiscard]] auto NextLayer() noexcept
-            -> Prism::IoCarrier* override
+            -> Prism::IoTransport* override
         {
             return NextLayer_.get();
         }
@@ -296,7 +296,7 @@ namespace Prism::Reality::Detail
          * @return 底层存在时返回其指针，否则返回空指针；底层销毁后指针失效。
          */
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::IoCarrier* override
+            -> const Prism::IoTransport* override
         {
             return NextLayer_.get();
         }
@@ -306,7 +306,7 @@ namespace Prism::Reality::Detail
          * @return 原底层传输；没有底层传输时为空。
          */
         [[nodiscard]] auto Release()
-            -> SharedIoCarrier override
+            -> SharedIoTransport override
         {
             Handshaken_ = false;
             return std::move(NextLayer_);
@@ -404,7 +404,7 @@ namespace Prism::Reality::Detail
         }
 
         /** @brief 底层传输的共享所有权。 */
-        SharedIoCarrier NextLayer_;
+        SharedIoTransport NextLayer_;
         /** @brief 本端的 X25519 私钥。 */
         std::array<std::uint8_t, KeyLen> PrivateKey_{};
         /** @brief 最近派生的共享密钥。 */
@@ -420,6 +420,6 @@ namespace Prism::Reality::Detail
     /** @brief 使用默认内存策略的实验通道共享指针。 */
     using SharedConn = std::shared_ptr<IdChannel<>>;
 
-    static_assert(Prism::IoCarrierLike<IdChannel<>>);
+    static_assert(Prism::IoTransportLike<IdChannel<>>);
 
 } // namespace Prism::Reality::Detail

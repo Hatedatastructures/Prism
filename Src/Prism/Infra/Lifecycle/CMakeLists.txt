@@ -1,0 +1,19 @@
+PrismAddStaticTarget(PrismLifecycle
+    SOURCES
+        CancelTree.cpp
+        DrainFence.cpp
+        DrainNotifier.cpp
+        Task/RegistryState.cpp
+        Task/RetirementAck.cpp
+        Task/Registry.cpp
+        Task/State.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/CancelTree.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/DrainFence.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/RetirementAck.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/TaskRegistry.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/Task/RegistryState.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/Task/SubmitTypes.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/Task/SubmitMethods.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Lifecycle/Task/State.hpp"
+)

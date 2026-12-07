@@ -1,8 +1,11 @@
 /** @file StorageFix.hpp @brief 存储用例共享真实临时目录与完整协程驱动，不运行网络服务。 */
 #pragma once
 #include <Prism/Application/Storage/StoreRun.hpp>
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <gtest/gtest.h>
+
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -13,7 +16,6 @@
 #include <string>
 #include <system_error>
 #include <utility>
-#include <gtest/gtest.h>
 
 namespace Prism::StorageTests
 {
@@ -31,7 +33,7 @@ namespace Prism::StorageTests
             {
                 Directory = Root /
                     ("PrismStorageTest-" + std::to_string(Random()) + "-" + std::to_string(Random()) + "-" +
-                     std::to_string(Attempt++));
+                        std::to_string(Attempt++));
                 std::error_code CreateError;
                 if (std::filesystem::create_directory(Directory, CreateError))
                     return;
@@ -39,15 +41,15 @@ namespace Prism::StorageTests
                     continue;
                 if (CreateError)
                     throw std::filesystem::filesystem_error("create Prism storage test directory", Directory,
-                                                            CreateError);
+                        CreateError);
                 std::error_code ExistsError;
                 if (std::filesystem::exists(Directory, ExistsError) && !ExistsError)
                     continue;
                 if (ExistsError)
                     throw std::filesystem::filesystem_error("check Prism storage test directory", Directory,
-                                                            ExistsError);
+                        ExistsError);
                 throw std::filesystem::filesystem_error("create Prism storage test directory", Directory,
-                                                        std::make_error_code(std::errc::io_error));
+                    std::make_error_code(std::errc::io_error));
             }
         }
 
@@ -133,11 +135,11 @@ namespace Prism::StorageTests
             std::optional<Result> Value;
             std::exception_ptr Error;
             boost::asio::co_spawn(Context, std::move(Work),
-                                  [&](std::exception_ptr Failure, Result Output)
-                                  {
-                                      Error = Failure;
-                                      Value.emplace(std::move(Output));
-                                  });
+                [&](std::exception_ptr Failure, Result Output)
+                {
+                    Error = Failure;
+                    Value.emplace(std::move(Output));
+                });
             Context.run();
             if (Error)
                 std::rethrow_exception(Error);
@@ -181,4 +183,4 @@ namespace Prism::StorageTests
         /** @brief 当前打开的存储运行时。 */
         std::shared_ptr<Application::Storage::StoreRun> Owner;
     };
-}
+} // namespace Prism::StorageTests

@@ -3,16 +3,15 @@
  * @brief TUIC stream lease 与 connection lease 的组合层生命周期合同。
  */
 
-#include <TestSupport/Prism/TuicFix.hpp>
-
-#include <gtest/gtest.h>
-#include <boost/asio/this_coro.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <TestSupport/Prism/Provider/TuicFix.hpp>
 #include <vector>
 
 namespace
@@ -43,13 +42,12 @@ TEST(TuicConnectionLease, CloseRetainsConnectionQuotaUntilPendingRelayCompletes)
         co_return std::expected<void, Prism::Fault::Failure>{};
     };
     auto Options = Harness.Configure();
-    Options.OnUnidirectional(std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.ValidAuthWire()));
+    Options.OnUnidirectional(
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.ValidAuthWire()));
     Options.OnExporter(TestExporter);
     Harness.Io.run();
     Harness.Io.restart();
-    Options.OnStream(std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), MakeConnectWire()));
+    Options.OnStream(std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), MakeConnectWire()));
     auto Check = [&]() -> Net::awaitable<void>
     {
         co_await Entered->async_receive(Net::use_awaitable);
@@ -83,22 +81,22 @@ TEST(TuicConnectionLease, BidiHandlerCompletionRetainsLeaseUntilQuicClose)
         Request.Inbound->Close();
         co_return std::expected<void, Prism::Fault::Failure>{};
     };
-    Harness.Binding().Admission.CloseOwner = [&CloseOwnerCalls]()
-        -> std::expected<void, Prism::Fault::Failure>
+    Harness.Binding().Admission.CloseOwner =
+        [&CloseOwnerCalls]() -> std::expected<void, Prism::Fault::Failure>
     {
         ++CloseOwnerCalls;
         return {};
     };
 
     auto Options = Harness.Configure();
-    Options.OnUnidirectional(std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.ValidAuthWire()));
+    Options.OnUnidirectional(
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.ValidAuthWire()));
     Options.OnExporter(TestExporter);
     Harness.Io.run();
 
     Harness.Io.restart();
-    auto BidiProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), MakeConnectWire());
+    auto BidiProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), MakeConnectWire());
     Options.OnStream(BidiProvider);
     Harness.Io.run();
 
@@ -133,16 +131,16 @@ TEST(TuicConnectionLease, UdpOnlyCompletionRetainsConnectionLeaseUntilQuicClose)
     };
     Harness.Binding().Services.Associations =
         std::make_shared<Prism::Testing::TuicAssociation::Factory>(AssociationProbe);
-    Harness.Binding().Admission.CloseOwner = [&CloseOwnerCalls]()
-        -> std::expected<void, Prism::Fault::Failure>
+    Harness.Binding().Admission.CloseOwner =
+        [&CloseOwnerCalls]() -> std::expected<void, Prism::Fault::Failure>
     {
         ++CloseOwnerCalls;
         return {};
     };
 
     auto Options = Harness.Configure();
-    Options.OnUnidirectional(std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.ValidAuthWire()));
+    Options.OnUnidirectional(
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.ValidAuthWire()));
     Options.OnExporter(TestExporter);
     Harness.Io.run();
 
@@ -151,8 +149,7 @@ TEST(TuicConnectionLease, UdpOnlyCompletionRetainsConnectionLeaseUntilQuicClose)
     EXPECT_EQ(Harness.AccountActiveConnections(), 1U);
 
     Harness.Io.restart();
-    auto DatagramProvider = std::make_shared<RecordingDatagramProvider>(
-        Harness.Io.get_executor());
+    auto DatagramProvider = std::make_shared<RecordingDatagramProvider>(Harness.Io.get_executor());
     DatagramProvider->Inject(MakePacketWire());
     Options.OnDatagram(DatagramProvider);
     Harness.Io.run();

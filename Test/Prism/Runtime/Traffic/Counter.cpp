@@ -3,12 +3,19 @@
  * @brief 流量统计聚合、容量及会话回执。
  */
 
-#include <gtest/gtest.h>
-#include <TestSupport/Prism/ProvBind.hpp>
-#include <TestSupport/Fixtures/StreamFact.hpp>
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Memory/Pool/Models.hpp>
+#include <Prism/Network/Dialer/Stream.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Runtime/Network/TrafficCounter.hpp>
+#include <Prism/Runtime/Session.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/io_context.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -17,20 +24,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Fixtures/Wire/StreamFact.hpp>
+#include <TestSupport/Prism/Provider/ProvBind.hpp>
 #include <thread>
 #include <utility>
-
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Foundation/Memory/PoolModels.hpp>
-#include <Prism/Net/Dialer/Stream.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Runtime/Session/SessCtrl.hpp>
-#include <Prism/Runtime/TrafficCnt.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -38,7 +37,7 @@ namespace
     namespace Net = boost::asio;
     using Prism::MakeMemoryPair;
     using Prism::MemStream;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
 
     using Prism::Testing::RunCoro; // 公共样板（见 <TestSupport/Fixtures/RunHelp.hpp>）
 
@@ -46,7 +45,7 @@ namespace
     constexpr std::string_view Greeting{"\x05\x01\x00", 3};
 
     /** @brief 回显完整数据，接到 EOF 后关闭本端写向。 */
-    auto EchoUpstream(SharedIoCarrier Peer)
+    auto EchoUpstream(SharedIoTransport Peer)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 4096> Buffer{};
@@ -79,18 +78,18 @@ namespace
 
     /** @brief 建立会话两端各自成对的内存载体。 */
     auto MakePair(Net::io_context& Io)
-        -> std::pair<SharedIoCarrier, SharedIoCarrier>
+        -> std::pair<SharedIoTransport, SharedIoTransport>
     {
         auto [First, Second] = MakeMemoryPair(Io.get_executor());
         return {std::make_shared<MemStream>(std::move(First)),
-                std::make_shared<MemStream>(std::move(Second))};
+            std::make_shared<MemStream>(std::move(Second))};
     }
 
     /**
      * @brief 完成集成测试的认证和 typed stream data-plane 装配。
      */
     auto RunSessionAcceptOutcome(Prism::SharedAuthenticator Authenticator,
-                                 Prism::Contract::StreamAcceptInput Input)
+        Prism::Contract::StreamAcceptInput Input)
         -> Net::awaitable<Prism::Contract::AcceptOutcome>
     {
         Prism::Contract::ProtocolDataPlane Plane;
@@ -113,7 +112,7 @@ namespace
     }
 
     /** @brief 通过半关闭完成一次往返，验证首包和 EOF。 */
-    auto ExchangeTraffic(SharedIoCarrier Client)
+    auto ExchangeTraffic(SharedIoTransport Client)
         -> Net::awaitable<void>
     {
         const auto Payload = std::as_bytes(std::span(Greeting));
@@ -134,12 +133,12 @@ namespace
 
     /** @brief 等待真实会话和回显两向退出，再关闭测试持有的对端。 */
     auto RunTrafficSession(Prism::Runtime::Session& Session,
-                           std::pair<SharedIoCarrier, SharedIoCarrier> Client,
-                           std::pair<SharedIoCarrier, SharedIoCarrier> Upstream)
+        std::pair<SharedIoTransport, SharedIoTransport> Client,
+        std::pair<SharedIoTransport, SharedIoTransport> Upstream)
         -> Net::awaitable<void>
     {
-        const auto Result = co_await (Session.Run(Client.second) && EchoUpstream(Upstream.second) &&
-                                      ExchangeTraffic(Client.first));
+        const auto Result = co_await (
+            Session.Run(Client.second) && EchoUpstream(Upstream.second) && ExchangeTraffic(Client.first));
         EXPECT_TRUE(Result.Succeeded());
         EXPECT_TRUE(Session.IsDrained());
         EXPECT_FALSE(Client.second->IsOpen());
@@ -155,25 +154,25 @@ namespace
     {
         Net::io_context ControlIo;
         Prism::Runtime::TrafficCnt counter({.Process = Prism::ProcessId{1},
-                                                .Generation = Prism::GenerationId{1},
-                                                .Workers = 1,
-                                                .MaxCounterEntries = 256},
-                                               ControlIo.get_executor());
+                                               .Generation = Prism::GenerationId{1},
+                                               .Workers = 1,
+                                               .MaxCounterEntries = 256},
+            ControlIo.get_executor());
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{1},
-                        .Up = 10,
-                        .Down = 20});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{1},
+            .Up = 10,
+            .Down = 20});
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{1},
-                        .Up = 5,
-                        .Down = 7});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{1},
+            .Up = 5,
+            .Down = 7});
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{2},
-                        .Up = 100,
-                        .Down = 1});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{2},
+            .Up = 100,
+            .Down = 1});
         counter.Flush();
 
         const auto a = counter.Value(Prism::Statistics::Scope::Account, 1);
@@ -190,25 +189,25 @@ namespace
     {
         Net::io_context ControlIo;
         Prism::Runtime::TrafficCnt counter({.Process = Prism::ProcessId{1},
-                                                .Generation = Prism::GenerationId{1},
-                                                .Workers = 1,
-                                                .MaxCounterEntries = 32},
-                                               ControlIo.get_executor());
+                                               .Generation = Prism::GenerationId{1},
+                                               .Workers = 1,
+                                               .MaxCounterEntries = 32},
+            ControlIo.get_executor());
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{1},
-                        .Up = 10,
-                        .Down = 20});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{1},
+            .Up = 10,
+            .Down = 20});
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{2},
-                        .Up = 30,
-                        .Down = 40});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{2},
+            .Up = 30,
+            .Down = 40});
         counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{0},
-                        .Account = Prism::AccountId{1},
-                        .Up = 1,
-                        .Down = 2});
+            .Worker = Prism::WorkerId{0},
+            .Account = Prism::AccountId{1},
+            .Up = 1,
+            .Down = 2});
         counter.Flush();
 
         EXPECT_EQ(counter.Value(Prism::Statistics::Scope::Account, 1).UpBytes, 11u);
@@ -220,10 +219,10 @@ namespace
     {
         Net::io_context ControlIo;
         Prism::Runtime::TrafficCnt counter({.Process = Prism::ProcessId{1},
-                                                .Generation = Prism::GenerationId{1},
-                                                .Workers = 1,
-                                                .MaxCounterEntries = 256},
-                                               ControlIo.get_executor());
+                                               .Generation = Prism::GenerationId{1},
+                                               .Workers = 1,
+                                               .MaxCounterEntries = 256},
+            ControlIo.get_executor());
         const auto e = counter.Value(Prism::Statistics::Scope::Account, 99);
         EXPECT_EQ(e.UpBytes, 0);
         EXPECT_EQ(e.DownBytes, 0);
@@ -238,25 +237,22 @@ namespace
 
         auto CounterOwner = std::make_shared<Prism::Runtime::TrafficCnt>(
             Prism::Runtime::TrafficCnt::Options{.Process = Prism::ProcessId{1},
-                                                    .Generation = Prism::GenerationId{1},
-                                                    .Workers = 1,
-                                                    .MaxCounterEntries = 256},
+                .Generation = Prism::GenerationId{1},
+                .Workers = 1,
+                .MaxCounterEntries = 256},
             ioc.get_executor());
         auto& counter = *CounterOwner;
         Prism::Runtime::SessionOptions opts;
-        auto Control = std::make_shared<Prism::Runtime::SessCtrl>();
+        auto Control = std::make_shared<Prism::Runtime::SessionControl>();
         Control->SetIdentity(Prism::Lifecycle::TaskIdentity{.TaskId = Prism::TaskId{1},
-                                                            .SessionId = Prism::SessionId{1},
-                                                            .WorkerId = Prism::WorkerId{1},
-                                                            .Generation = Prism::GenerationId{1}});
+            .SessionId = Prism::SessionId{1},
+            .WorkerId = Prism::WorkerId{1},
+            .Generation = Prism::GenerationId{1}});
         opts.Control = Control;
-        auto Authenticator = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{
-                                                                 Prism::AccountId{1U},
-                                                                 Prism::Account::Credential::Password("pw"),
-                                                                 "alice",
-                                                                 "alice",
-                                                                 {}})
-                                 ->Authenticator;
+        auto Authenticator = Prism::Testing::ProviderAccount(
+            Prism::Testing::ProviderAccountInput{Prism::AccountId{1U},
+                Prism::Account::Credential::Password("pw"), "alice", "alice",
+                {}})->Authenticator;
         opts.Services->Traffic = CounterOwner;
         opts.Services->Bytes =
             std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8U});
@@ -286,20 +282,20 @@ namespace
             {.Process = Prism::ProcessId{9}, .Generation = Prism::GenerationId{3}, .Workers = 2},
             ControlIo.get_executor());
         Counter.Report({.Generation = Prism::GenerationId{3},
-                        .Worker = Prism::WorkerId{2},
-                        .Session = Prism::SessionId{23},
-                        .Stream = Prism::StreamId{31},
-                        .Task = Prism::TaskId{47},
-                        .Account = Prism::AccountId{11},
-                        .Up = 37,
-                        .Down = 41});
+            .Worker = Prism::WorkerId{2},
+            .Session = Prism::SessionId{23},
+            .Stream = Prism::StreamId{31},
+            .Task = Prism::TaskId{47},
+            .Account = Prism::AccountId{11},
+            .Up = 37,
+            .Down = 41});
         EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 0U);
         Counter.Flush();
         const std::array Owners{std::pair{Prism::Statistics::Scope::Process, 9U},
-                                std::pair{Prism::Statistics::Scope::Worker, 2U},
-                                std::pair{Prism::Statistics::Scope::Account, 11U},
-                                std::pair{Prism::Statistics::Scope::Session, 23U},
-                                std::pair{Prism::Statistics::Scope::Task, 47U}};
+            std::pair{Prism::Statistics::Scope::Worker, 2U},
+            std::pair{Prism::Statistics::Scope::Account, 11U},
+            std::pair{Prism::Statistics::Scope::Session, 23U},
+            std::pair{Prism::Statistics::Scope::Task, 47U}};
         for (const auto& [Scope, Id] : Owners)
         {
             const auto Value = Counter.Value(Scope, Id);
@@ -325,17 +321,17 @@ namespace
             ControlIo.get_executor());
         for (std::size_t Index = 0; Index < 769U; ++Index)
             Counter.Report({.Generation = Prism::GenerationId{1},
-                            .Worker = Prism::WorkerId{1},
-                            .Account = Prism::AccountId{11},
-                            .Up = 3,
-                            .Down = 5,
-                            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+                .Worker = Prism::WorkerId{1},
+                .Account = Prism::AccountId{11},
+                .Up = 3,
+                .Down = 5,
+                .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{2},
-                        .Account = Prism::AccountId{12},
-                        .Up = 7,
-                        .Down = 11,
-                        .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+            .Worker = Prism::WorkerId{2},
+            .Account = Prism::AccountId{12},
+            .Up = 7,
+            .Down = 11,
+            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         EXPECT_EQ(Counter.Accepted(), 769U);
         EXPECT_EQ(Counter.Dropped(), 1U);
         EXPECT_EQ(Counter.Dropped(Prism::WorkerId{1}), 1U);
@@ -347,10 +343,10 @@ namespace
         Counter.Flush();
         EXPECT_EQ(Counter.ConsumedObservations(), 769U);
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 13,
-                        .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+            .Worker = Prism::WorkerId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 13,
+            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         Counter.Flush();
         EXPECT_EQ(Counter.Value(Prism::Statistics::Scope::Account, 11).UpBytes, 2317U);
     }
@@ -363,17 +359,17 @@ namespace
             ControlIo.get_executor());
         for (std::size_t Index = 0; Index < 768U; ++Index)
             Counter.Report({.Generation = Prism::GenerationId{1},
-                            .Worker = Prism::WorkerId{1},
-                            .Account = Prism::AccountId{11},
-                            .Up = 1,
-                            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+                .Worker = Prism::WorkerId{1},
+                .Account = Prism::AccountId{11},
+                .Up = 1,
+                .Kind = Prism::Foundation::TrafficEventKind::Bytes});
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Session = Prism::SessionId{31},
-                        .Account = Prism::AccountId{12},
-                        .Up = 7,
-                        .Down = 11,
-                        .Kind = Prism::Foundation::TrafficEventKind::Completed});
+            .Worker = Prism::WorkerId{1},
+            .Session = Prism::SessionId{31},
+            .Account = Prism::AccountId{12},
+            .Up = 7,
+            .Down = 11,
+            .Kind = Prism::Foundation::TrafficEventKind::Completed});
 
         EXPECT_EQ(Counter.Accepted(), 769U);
         EXPECT_EQ(Counter.TerminalDropped(), 0U);
@@ -392,9 +388,9 @@ namespace
             ControlIo.get_executor());
         for (std::size_t Index = 0; Index < 257U; ++Index)
             Counter.Report({.Generation = Prism::GenerationId{1},
-                            .Worker = Prism::WorkerId{1},
-                            .Account = Prism::AccountId{11},
-                            .Kind = Prism::Foundation::TrafficEventKind::Completed});
+                .Worker = Prism::WorkerId{1},
+                .Account = Prism::AccountId{11},
+                .Kind = Prism::Foundation::TrafficEventKind::Completed});
 
         EXPECT_EQ(Counter.Accepted(), 256U);
         EXPECT_EQ(Counter.Dropped(), 1U);
@@ -411,19 +407,19 @@ namespace
             {.Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 1},
             ControlIo.get_executor());
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Session = Prism::SessionId{23},
-                        .Stream = Prism::StreamId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 37,
-                        .Down = 41});
+            .Worker = Prism::WorkerId{1},
+            .Session = Prism::SessionId{23},
+            .Stream = Prism::StreamId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 37,
+            .Down = 41});
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Session = Prism::SessionId{24},
-                        .Stream = Prism::StreamId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 13,
-                        .Down = 17});
+            .Worker = Prism::WorkerId{1},
+            .Session = Prism::SessionId{24},
+            .Stream = Prism::StreamId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 13,
+            .Down = 17});
         Counter.Flush();
         EXPECT_EQ(Counter.StreamValue(Prism::SessionId{23}, Prism::StreamId{1}).UpBytes, 37U);
         EXPECT_EQ(Counter.StreamValue(Prism::SessionId{24}, Prism::StreamId{1}).DownBytes, 17U);
@@ -445,11 +441,11 @@ namespace
                 {
                     for (std::size_t Index = 0; Index < 150U; ++Index)
                         Counter.Report({.Generation = Prism::GenerationId{1},
-                                        .Worker = Prism::WorkerId{1},
-                                        .Account = Prism::AccountId{Producer + 1U},
-                                        .Up = 3,
-                                        .Down = 5,
-                                        .Kind = Prism::Foundation::TrafficEventKind::Bytes});
+                            .Worker = Prism::WorkerId{1},
+                            .Account = Prism::AccountId{Producer + 1U},
+                            .Up = 3,
+                            .Down = 5,
+                            .Kind = Prism::Foundation::TrafficEventKind::Bytes});
                 });
         }
         for (auto& Producer : Producers)
@@ -471,15 +467,15 @@ namespace
     {
         Net::io_context ControlIo;
         Prism::Runtime::TrafficCnt Counter({.Process = Prism::ProcessId{1},
-                                                .Generation = Prism::GenerationId{1},
-                                                .Workers = 1,
-                                                .MaxCounterEntries = 8},
-                                               ControlIo.get_executor());
+                                               .Generation = Prism::GenerationId{1},
+                                               .Workers = 1,
+                                               .MaxCounterEntries = 8},
+            ControlIo.get_executor());
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 37,
-                        .Down = 41});
+            .Worker = Prism::WorkerId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 37,
+            .Down = 41});
         Counter.Flush();
         EXPECT_EQ(Counter.Accepted(), 1U);
         EXPECT_EQ(Counter.ConsumedObservations(), 1U);
@@ -504,13 +500,13 @@ namespace
             {.Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{3}, .Workers = 1},
             ControlIo.get_executor());
         Counter.Report({.Generation = Prism::GenerationId{2},
-                        .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 37});
+            .Worker = Prism::WorkerId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 37});
         Counter.Report({.Generation = Prism::GenerationId{3},
-                        .Worker = Prism::WorkerId{2},
-                        .Account = Prism::AccountId{11},
-                        .Up = 41});
+            .Worker = Prism::WorkerId{2},
+            .Account = Prism::AccountId{11},
+            .Up = 41});
         Counter.Flush();
         EXPECT_EQ(Counter.Accepted(), 0U);
         EXPECT_EQ(Counter.ConsumedObservations(), 0U);
@@ -526,17 +522,17 @@ namespace
             {.Process = Prism::ProcessId{1}, .Generation = Prism::GenerationId{1}, .Workers = 1},
             ControlIo.get_executor());
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 37,
-                        .Down = 41});
+            .Worker = Prism::WorkerId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 37,
+            .Down = 41});
         Counter.Finish();
         Counter.Finish();
         Counter.Report({.Generation = Prism::GenerationId{1},
-                        .Worker = Prism::WorkerId{1},
-                        .Account = Prism::AccountId{11},
-                        .Up = 13,
-                        .Down = 17});
+            .Worker = Prism::WorkerId{1},
+            .Account = Prism::AccountId{11},
+            .Up = 13,
+            .Down = 17});
         Counter.Finish();
         EXPECT_TRUE(Counter.IsSealed());
         EXPECT_EQ(Counter.Accepted(), 1U);

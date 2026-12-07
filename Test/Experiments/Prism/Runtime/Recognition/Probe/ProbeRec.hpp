@@ -15,12 +15,12 @@
 #include <span>
 #include <utility>
 #include <Experiments/Prism/Runtime/Recognition/Probe/Prefix.hpp>
-#include <Prism/Runtime/Recognition/ProbeBuf.hpp>
-#include <Prism/Runtime/Recognition/Detail/RecConfig.hpp>
+#include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
+#include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Experiments/Prism/Runtime/Recognition/Route/Route.hpp>
 #include <Experiments/Prism/Runtime/Recognition/Scheme/Executor.hpp>
 #include <Prism/Runtime/Recognition/Tls.hpp>
-#include <Prism/Transport/ReplayIo.hpp>
+#include <Prism/Network/Transport/Stream/ReplayIo.hpp>
 
 namespace Prism::Recognition::Experiment
 {
@@ -47,7 +47,7 @@ namespace Prism::Recognition::Experiment
          * @return 等待识别结束，返回状态及可能的回放传输。
          * @details 识别期间本对象须保持有效。
          */
-        [[nodiscard]] auto Recognize(SharedIoCarrier Transport)
+        [[nodiscard]] auto Recognize(SharedIoTransport Transport)
             -> Net::awaitable<RecognizeResult>
         {
             auto Bytes = std::make_shared<Prism::Memory::BytePool>(
@@ -64,7 +64,7 @@ namespace Prism::Recognition::Experiment
          * @return 等待识别结束，返回状态及可能的回放传输。
          * @details 识别期间本对象须保持有效。
          */
-        [[nodiscard]] auto Recognize(SharedIoCarrier Transport, ProbeBuf& Buffer,
+        [[nodiscard]] auto Recognize(SharedIoTransport Transport, ProbeBuf& Buffer,
                                      RecognitionControl Control = {})
             -> Net::awaitable<RecognizeResult>
         {
@@ -82,7 +82,7 @@ namespace Prism::Recognition::Experiment
             /** @brief 从 TLS ClientHello 提取的特征。 */
             ClientHelloFeatures Features{};
             /** @brief 当前阶段持有的传输载体。 */
-            SharedIoCarrier Transport;
+            SharedIoTransport Transport;
             /** @brief 借用至识别协程结束的探测缓冲。 */
             ProbeBuf* Buffer{nullptr};
             /** @brief 本次识别的取消和期限控制副本。 */
@@ -161,7 +161,7 @@ namespace Prism::Recognition::Experiment
          * @param Control 按值接收的取消和期限控制。
          * @return 等待完整识别流程结束后的结果。
          */
-        [[nodiscard]] auto Execute(SharedIoCarrier Transport, ProbeBuf& Buffer, RecognitionControl Control)
+        [[nodiscard]] auto Execute(SharedIoTransport Transport, ProbeBuf& Buffer, RecognitionControl Control)
             -> Net::awaitable<RecognizeResult>
         {
             RecognitionState State;
@@ -345,7 +345,7 @@ namespace Prism::Recognition::Experiment
                                         std::shared_ptr<Prism::Transport::ReplayIo> Owner)
             -> Net::awaitable<RecognizeResult>
         {
-            detail::ControlRaceResult<SharedIoCarrier> Race;
+            detail::ControlRaceResult<SharedIoTransport> Race;
             try
             {
                 Race = co_await detail::AwaitWithControl(Executor_->Execute(State.Result.scheme, Owner),
@@ -409,7 +409,7 @@ namespace Prism::Recognition::Experiment
             /** @brief 仅在 UseBuffer 为 true 时借用的探测缓冲。 */
             ProbeBuf* Buffer;
             /** @brief 待回放或等待包装的传输载体。 */
-            SharedIoCarrier Transport;
+            SharedIoTransport Transport;
             /** @brief 是否通过探测缓冲回放。 */
             bool UseBuffer{false};
             /** @brief 仅在调用期间借用的预读前缀。 */
@@ -509,7 +509,7 @@ namespace Prism::Recognition::Experiment
          * @param Buffer 借用至协程结束的探测缓冲。
          * @return 等待探测结束后的协议类型、预读副本和成功标记。
          */
-        [[nodiscard]] static auto ProbeBuffered(SharedIoCarrier Transport, ProbeBuf& Buffer)
+        [[nodiscard]] static auto ProbeBuffered(SharedIoTransport Transport, ProbeBuf& Buffer)
             -> Net::awaitable<ProbeResult>
         {
             ProbeResult Result;

@@ -1,7 +1,7 @@
 /** @file DirLock.cpp @brief 验证重复打开失败后仍保留原目录锁。 */
-#include <gtest/gtest.h>
+#include <Prism/Application/Storage/Store/DirectoryLock.hpp>
 
-#include <Prism/Application/Storage/Detail/DirLock.hpp>
+#include <gtest/gtest.h>
 
 #include <chrono>
 #include <filesystem>
@@ -17,7 +17,7 @@ namespace
      * @return 捕获到的系统错误码；正常返回时为空错误码。
      */
     [[nodiscard]] auto CaptureOpenFailure(Prism::Application::Storage::Detail::DirLock& Lock,
-                                          const std::filesystem::path& Directory)
+        const std::filesystem::path& Directory)
         -> std::error_code
     {
         try
@@ -76,7 +76,7 @@ namespace
         /** @brief 本用例使用的临时目录路径。 */
         std::filesystem::path Path_;
     };
-}
+} // namespace
 
 TEST(ResourceDirectoryLock, ReopenFailurePreservesOriginalHandleUntilClose)
 {
@@ -105,7 +105,7 @@ TEST(ResourceDirectoryLock, DifferentDirectoryReopenIsRejectedAndBothLocksRemain
     Owner.Open(FirstDirectory);
 
     EXPECT_EQ(CaptureOpenFailure(Owner, SecondDirectory),
-              std::make_error_code(std::errc::device_or_resource_busy));
+        std::make_error_code(std::errc::device_or_resource_busy));
 
     Prism::Application::Storage::Detail::DirLock FirstContender;
     Prism::Application::Storage::Detail::DirLock SecondContender;

@@ -18,15 +18,15 @@ description: 修改 Prism 协程、异步 I/O、定时器、detached 任务、�
 
 | 级别 | 典型持有者 | 当前代码锚点 | 越界信号 |
 | --- | --- | --- | --- |
-| 进程 | 进程级服务 | `Include/Prism/Foundation/Memory/` 的全局内存池 | 资源开始销毁后，仍有任务访问它 |
-| worker | worker owner | `Include/Prism/Resource/WorkRes.hpp` 的 `WorkMem`、`Include/Prism/Runtime/WorkGroup.hpp` | worker 退出后，任务仍使用它的 allocator 或 executor |
-| session | 会话 owner | `Src/Prism/Runtime/Session/DataPlane/` 的会话资源、`Include/Prism/Runtime/Session/Trace/Ring.hpp` 的会话跟踪 | 引用跨 `co_await` 保存，缺少存活依据 |
-| detached 任务 | 协程帧或 completion | `Include/Prism/Foundation/Executor/` 的任务辅助设施 | 任务最后一次访问时，借用的对象可能已释放 |
+| 进程 | 进程级服务 | `Include/Prism/Infra/Memory/` 的全局内存池 | 资源开始销毁后，仍有任务访问它 |
+| worker | worker owner | `Include/Prism/Infra/Resource/Worker.hpp` 的 `WorkerMemory`、`Include/Prism/Runtime/WorkGroup.hpp` | worker 退出后，任务仍使用它的 allocator 或 executor |
+| session | 会话 owner | `Src/Prism/Runtime/Session/DataRelay.cpp` 的会话资源、`Include/Prism/Runtime/Session/Trace/Ring.hpp` 的会话跟踪 | 引用跨 `co_await` 保存，缺少存活依据 |
+| detached 任务 | 协程帧或 completion | `Include/Prism/Infra/Executor/` 的任务辅助设施 | 任务最后一次访问时，借用的对象可能已释放 |
 
 <!-- prism-anchor:resource-level-owners
 type=path-set
 -->
-Include/Prism/Foundation/Memory/, Include/Prism/Resource/WorkRes.hpp, Include/Prism/Runtime/WorkGroup.hpp, Src/Prism/Runtime/Session/DataPlane/, Include/Prism/Runtime/Session/Trace/Ring.hpp, Include/Prism/Foundation/Executor/
+Include/Prism/Infra/Memory/, Include/Prism/Infra/Resource/Worker.hpp, Include/Prism/Runtime/WorkGroup.hpp, Src/Prism/Runtime/Session/DataRelay.cpp, Include/Prism/Runtime/Session/Trace/Ring.hpp, Include/Prism/Infra/Executor/
 <!-- /prism-anchor -->
 
 检查 detached 捕获时，先定位任务在正常完成、取消和异常路径上的最后一次访问。持有 session 的 `shared_ptr` 时，继续追它借用的 worker、executor 和 memory resource，确认这些依赖都活到任务结束。如果改动后无法证明存活期，就让现有 owner 在释放前等待任务退出，或把任务所需的数据改为有所有权的值。

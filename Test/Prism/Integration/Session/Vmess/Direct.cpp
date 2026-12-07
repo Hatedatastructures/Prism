@@ -4,13 +4,13 @@
  * @details 覆盖多记录收发、半关闭与取消。
  */
 
-#include <Prism/Contract/Io/CarrAct.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Protocols/Vmess/Connection/Conn.hpp>
-#include <Prism/Protocols/Vmess/Vmess.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Transport/ByteStream.hpp>
+#include <Prism/Contracts/Io/TransportAction.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/Stream/ByteStream.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Session/Session.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -26,8 +26,8 @@
 #include <exception>
 #include <memory>
 #include <span>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
 #include <utility>
 #include <vector>
 
@@ -56,7 +56,7 @@ namespace
 
     inline constexpr std::size_t PayloadSize = 65537U;
 
-    [[nodiscard]] auto SelectTerminalFailure(const Fault::Failure &Terminal)
+    [[nodiscard]] auto SelectTerminalFailure(const Fault::Failure& Terminal)
         -> Fault::Failure
     {
         if (Terminal.Failed())
@@ -524,10 +524,9 @@ namespace
         const Prism::GenerationId Generation)
         -> std::unique_ptr<Runtime::TcpListen>
     {
-        return std::make_unique<Runtime::TcpListen>(
-            Runtime::TcpListen::Options{.Executor = Io.get_executor(),
-                .Factory = VmessSessionFactory{Chain, Vmess::ServerConfig{TestUuid()}},
-                .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Generation)});
+        return std::make_unique<Runtime::TcpListen>(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VmessSessionFactory{Chain, Vmess::ServerConfig{TestUuid()}},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Generation)});
     }
 
 } // namespace
@@ -536,8 +535,8 @@ TEST(VmessDirectRelay, AcquiredStreamTransfersMultipleRecordsAndHalfCloses)
 {
     Net::io_context Io;
     auto Echo = StartVmessTcpEcho(Io);
-    auto Chain = std::make_shared<VmessChain>(
-        VmessChain{Io.get_executor(), Echo.Acceptor->local_endpoint().port()});
+    auto Chain =
+        std::make_shared<VmessChain>(VmessChain{Io.get_executor(), Echo.Acceptor->local_endpoint().port()});
     auto Listener = MakeListener(Io, Chain, Prism::GenerationId{5});
 
     DataScenarioResult Result;
@@ -567,8 +566,8 @@ TEST(VmessDirectRelay, PendingReadCancelRetractsBeforeCloseAndDrain)
 {
     Net::io_context Io;
     auto Echo = StartVmessTcpEcho(Io);
-    auto Chain = std::make_shared<VmessChain>(
-        VmessChain{Io.get_executor(), Echo.Acceptor->local_endpoint().port()});
+    auto Chain =
+        std::make_shared<VmessChain>(VmessChain{Io.get_executor(), Echo.Acceptor->local_endpoint().port()});
     auto Listener = MakeListener(Io, Chain, Prism::GenerationId{6});
 
     CancelScenarioResult Result;

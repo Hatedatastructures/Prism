@@ -6,8 +6,15 @@
 
 #pragma once
 
-#include <gtest/gtest.h>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Dialer/Dialer.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Reliable.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vless/Vless.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
+#include <Prism/Runtime/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -15,6 +22,7 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -23,19 +31,10 @@
 #include <memory>
 #include <string_view>
 #include <system_error>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <utility>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Vless/Vless.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
 
 namespace Prism::Testing::VlessE2E
 {
@@ -47,7 +46,7 @@ namespace Prism::Testing::VlessE2E
     namespace Fault = Prism::Fault;
 
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     /** @brief VLESS 纵向测试的链路状态类型。 */
     using VlessChainState = Prism::Testing::ChainState;
     /** @brief VLESS 纵向测试使用的流量记录器类型。 */
@@ -74,24 +73,21 @@ namespace Prism::Testing::VlessE2E
      * @param Io 拨号和接受协程共用的事件循环，借用至协程结束。
      * @return 持有监听器、完成通道和异常状态的所有者。
      */
-    inline auto StartVlessTcpEcho(Net::io_context &Io)
+    inline auto StartVlessTcpEcho(Net::io_context& Io)
         -> VlessTcpEchoOwner
     {
         VlessTcpEchoOwner Owner;
-        Owner.Acceptor = std::make_shared<Tcp::acceptor>(
-            Io, Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        Owner.Acceptor = std::make_shared<Tcp::acceptor>(Io, Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         Owner.Done = std::make_shared<TcpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), Prism::Testing::AcceptEchoLoop(*Owner.Acceptor),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), Prism::Testing::AcceptEchoLoop(*Owner.Acceptor),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                 {
                     *Owner.Failure = ErrorValue;
                 }
-                (void)Owner.Done->try_send(
-                    boost::system::error_code{}, true);
+                (void)Owner.Done->try_send(boost::system::error_code{}, true);
             });
         return Owner;
     }
@@ -102,7 +98,7 @@ namespace Prism::Testing::VlessE2E
      * @return 等待完成信号；接受协程发生异常时重新抛出。
      * @note 接受器关闭错误码未检查。
      */
-    inline auto StopVlessTcpEcho(VlessTcpEchoOwner &Owner)
+    inline auto StopVlessTcpEcho(VlessTcpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
@@ -122,9 +118,8 @@ namespace Prism::Testing::VlessE2E
      * @return 等待两项操作结束；有异常时重新抛出首个异常。
      * @note 监听器 Shutdown 的错误返回值未检查。
      */
-    inline auto FinishVlessTcpFlow(
-        VlessTcpEchoOwner &Echo, Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    inline auto FinishVlessTcpFlow(VlessTcpEchoOwner& Echo, Runtime::TcpListen& Listener,
+        std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -162,9 +157,7 @@ namespace Prism::Testing::VlessE2E
      * @return 等待关闭操作结束；有异常时重新抛出首个异常。
      * @note 监听器 Shutdown 的错误返回值未检查。
      */
-    inline auto FinishVlessListener(
-        Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    inline auto FinishVlessListener(Runtime::TcpListen& Listener, std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -189,11 +182,10 @@ namespace Prism::Testing::VlessE2E
      * @param Listener 借用的监听器，须保持有效直至协程结束。
      * @return 启动结果为 Success 时返回 true，否则返回 false。
      */
-    inline auto StartVlessListener(Runtime::TcpListen &Listener)
+    inline auto StartVlessListener(Runtime::TcpListen& Listener)
         -> Net::awaitable<bool>
     {
-        const auto Result = co_await Listener.Start(
-            Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        const auto Result = co_await Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(Result, Fault::Code::Success);
         co_return Result == Fault::Code::Success;
     }
@@ -204,9 +196,8 @@ namespace Prism::Testing::VlessE2E
      * @param Listener 用于读取端口的监听器，借用至协程结束。
      * @return 等待拨号；成功返回共享传输，失败返回拨号错误。
      */
-    inline auto DialVlessListener(
-        Net::io_context &Ioc, Runtime::TcpListen &Listener)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
+    inline auto DialVlessListener(Net::io_context& Ioc, Runtime::TcpListen& Listener)
+        -> Net::awaitable<std::expected<SharedIoTransport, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -215,8 +206,7 @@ namespace Prism::Testing::VlessE2E
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedIoCarrier Connection =
-            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        SharedIoTransport Connection = std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
 
@@ -226,8 +216,7 @@ namespace Prism::Testing::VlessE2E
      * @param[in,out] FirstFailure 保存首个异常。
      * @note 关闭返回值未检查，本函数不等待排空。
      */
-    inline auto CloseVlessTransmission(
-        SharedIoCarrier &Proxy, std::exception_ptr &FirstFailure)
+    inline auto CloseVlessTransmission(SharedIoTransport& Proxy, std::exception_ptr& FirstFailure)
         -> void
     {
         try
@@ -262,14 +251,12 @@ namespace Prism::Testing::VlessE2E
      * @param Target 目标地址，借用至协程结束。
      * @return 等待连接；成功返回连接，失败或空连接返回错误。
      */
-    inline auto ConnectVlessWithTestUuid(
-        SharedIoCarrier Upstream, const Vless::Address &Target)
+    inline auto ConnectVlessWithTestUuid(SharedIoTransport Upstream, const Vless::Address& Target)
         -> Net::awaitable<std::expected<Vless::SharedConn, Fault::Failure>>
     {
         Vless::ClientConfig Config;
         Config.uuid = TestUuid();
-        auto Result = co_await Vless::Connect(
-            Vless::ConnectParameters{std::move(Upstream), Config, Target});
+        auto Result = co_await Vless::Connect(Vless::ConnectParameters{std::move(Upstream), Config, Target});
         if (!Result)
         {
             co_return std::unexpected(Result.error());
@@ -287,10 +274,9 @@ namespace Prism::Testing::VlessE2E
      * @param Target 借用的目标，须保持有效直至协程结束。
      * @return 等待并返回底层拨号结果。
      */
-    inline auto DialVlessUpstream(
-        const std::shared_ptr<VlessChainState> &State,
-        const Network::Target &Target)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
+    inline auto DialVlessUpstream(const std::shared_ptr<VlessChainState>& State,
+        const Network::Target& Target)
+        -> Net::awaitable<std::expected<SharedIoTransport, Fault::Failure>>
     {
         co_return co_await Prism::Testing::DialUpstream(State, Target);
     }
@@ -318,29 +304,28 @@ namespace Prism::Testing::VlessE2E
             -> std::shared_ptr<Runtime::Session>
         {
             Runtime::SessionOptions Options;
-            Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Options.Services->Bytes =
+                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
             auto UseState = Prism::Testing::MakeProtocolIngressUseState();
             Options.Services->GenerationUseState = UseState;
-            Options.Services->AcceptProtocol = Prism::Testing::MakeVlessIngress(
-                Configuration, Prism::Testing::ProtocolIngressResources{
-                    {}, UseState, Admission.Inbound->Executor()}, Prism::Vless::IngressRoute{});
+            Options.Services->AcceptProtocol = Prism::Testing::MakeVlessIngress(Configuration,
+                Prism::Testing::ProtocolIngressResources{{}, UseState, Admission.Inbound->Executor()},
+                Prism::Vless::IngressRoute{});
             if (RejectDial)
             {
-                Options.Services->Dial = [](const Network::Target &)
-                    -> Net::awaitable<std::expected<Prism::Network::DialStream,
-                        Fault::Failure>>
+                Options.Services->Dial = [](const Network::Target&)
+                    -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
                 { co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused}); };
             }
             else
             {
                 const auto ChainValue = Chain;
-                Options.Services->Dial = [ChainValue](const Network::Target &Target)
-                    -> Net::awaitable<std::expected<Prism::Network::DialStream,
-                        Fault::Failure>>
+                Options.Services->Dial = [ChainValue](const Network::Target& Target)
+                    -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
                 {
                     auto Dialed = co_await DialVlessUpstream(ChainValue, Target);
-                    if (!Dialed) co_return std::unexpected(Dialed.error());
+                    if (!Dialed)
+                        co_return std::unexpected(Dialed.error());
                     co_return Prism::Network::DialStream{std::move(*Dialed)};
                 };
             }

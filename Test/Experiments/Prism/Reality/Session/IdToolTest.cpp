@@ -17,9 +17,9 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
 #include "IdTool.hpp"
-#include <TestSupport/Fixtures/MemStream.hpp>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
 #include <gtest/gtest.h>
 
 namespace
@@ -30,7 +30,7 @@ namespace
     using Prism::Error;
     using Prism::MakeMemoryPair;
     using Prism::MemStream;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
 
     using ShortId = std::array<std::uint8_t, Reality::MaxShortIdLen>;
 
@@ -140,8 +140,8 @@ namespace
         std::array<std::uint8_t, Reality::KeyLen> ClientPublic_{};
         std::array<std::uint8_t, 32> ClientRandom_{};
         std::array<std::uint8_t, 128> Hello_{};
-        SharedIoCarrier ClientEndpoint_;
-        SharedIoCarrier ServerEndpoint_;
+        SharedIoTransport ClientEndpoint_;
+        SharedIoTransport ServerEndpoint_;
         HandshakeResult Result_;
         std::exception_ptr Exception_;
     };
@@ -297,8 +297,8 @@ namespace
         inline static constexpr ShortId ExpectedShortId_{0x42};
         Net::io_context IoContext_;
         Net::steady_timer Watchdog_;
-        SharedIoCarrier ClientEndpoint_;
-        SharedIoCarrier ServerEndpoint_;
+        SharedIoTransport ClientEndpoint_;
+        SharedIoTransport ServerEndpoint_;
         SessionIdTool::ServerConfig ServerConfig_;
         SessionIdTool::ClientConfig ClientConfig_;
         std::array<std::uint8_t, Reality::KeyLen> ServerPrivate_{};

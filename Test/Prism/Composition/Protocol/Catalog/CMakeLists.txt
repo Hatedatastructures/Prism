@@ -1,3 +1,0 @@
-# Composition 静态协议/carrier 目录测试。
-AddPrismTest(Catalog.cpp ProtocolCatalogTest)
-target_link_libraries(ProtocolCatalogTest PRIVATE PrismComposition)

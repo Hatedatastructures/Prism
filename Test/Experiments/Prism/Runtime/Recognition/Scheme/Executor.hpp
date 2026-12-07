@@ -10,7 +10,7 @@
 #include <string_view>
 #include <unordered_map>
 
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 namespace Prism::Recognition::Experiment
 {
@@ -25,7 +25,7 @@ namespace Prism::Recognition::Experiment
     {
     public:
         /** @brief 接收传输并异步返回包装结果的函数。 */
-        using SchemeFn = std::function<Net::awaitable<SharedIoCarrier>(SharedIoCarrier)>;
+        using SchemeFn = std::function<Net::awaitable<SharedIoTransport>(SharedIoTransport)>;
 
         /**
          * @brief 注册方案包装函数。
@@ -51,8 +51,8 @@ namespace Prism::Recognition::Experiment
          * @return 等待包装完成后返回函数结果；方案名为空返回原传输，未注册返回空指针。
          * @details 执行期间须保持执行器有效。
          */
-        [[nodiscard]] auto Execute(std::string_view Scheme, SharedIoCarrier Inbound)
-            -> Net::awaitable<SharedIoCarrier>
+        [[nodiscard]] auto Execute(std::string_view Scheme, SharedIoTransport Inbound)
+            -> Net::awaitable<SharedIoTransport>
         {
             if (Scheme.empty() || !Inbound)
             {
@@ -61,7 +61,7 @@ namespace Prism::Recognition::Experiment
             const auto It = Registry_.find(Normalize(Scheme));
             if (It == Registry_.end())
             {
-                co_return SharedIoCarrier{};
+                co_return SharedIoTransport{};
             }
             co_return co_await It->second(std::move(Inbound));
         }

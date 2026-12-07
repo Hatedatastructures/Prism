@@ -4,8 +4,8 @@
  * @details 同时检查 QUIC 端点的单向流接口。
  */
 
-#include <Prism/Protocols/Http3/Server.hpp>
-#include <Prism/Protocols/Quic/Native.hpp>
+#include <Prism/Protocols/Http/V3/Server.hpp>
+#include <Prism/Protocols/Transport/Quic/Quic.hpp>
 
 #include <cstdint>
 #include <cstdio>
@@ -13,11 +13,8 @@
 namespace
 {
     template <typename Type>
-    concept HasOpenUnidirectionalStream = requires(Type &Value)
-    {
-        Value.OpenUnidirectionalStream();
-    };
-}
+    concept HasOpenUnidirectionalStream = requires(Type& Value) { Value.OpenUnidirectionalStream(); };
+} // namespace
 
 static_assert(HasOpenUnidirectionalStream<Prism::Quic::Server>);
 static_assert(HasOpenUnidirectionalStream<Prism::Quic::Gateway>);
@@ -32,11 +29,12 @@ int main()
         return 1;
     }
 
-    const auto Initialized = Http3Server->Init([&OpenUniCallbackCalled]() -> std::int64_t
-    {
-        OpenUniCallbackCalled = true;
-        return -1;
-    });
+    const auto Initialized = Http3Server->Init(
+        [&OpenUniCallbackCalled]() -> std::int64_t
+        {
+            OpenUniCallbackCalled = true;
+            return -1;
+        });
     Http3Server->Close();
     if (Initialized || !OpenUniCallbackCalled)
     {

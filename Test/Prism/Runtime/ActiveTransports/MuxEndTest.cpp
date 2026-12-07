@@ -1,9 +1,14 @@
 /** @file MuxEndTest.cpp @brief 验证 Mux 正常退休与拒绝取消的分流。 */
-#include <gtest/gtest.h>
+#include <Prism/Contracts/Transport/MuxSession.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <cstddef>
@@ -11,12 +16,6 @@
 #include <expected>
 #include <memory>
 #include <utility>
-
-#include <Prism/Contract/Ingress/MuxSession.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
 
 namespace
 {
@@ -37,7 +36,7 @@ namespace
     };
 
     /** @brief 为多路复用关闭测试提供可观察的载体活动状态。 */
-    class MuxCloseActivity final : public Prism::Contract::CarrAct
+    class MuxCloseActivity final : public Prism::Contract::TransportAction
     {
     public:
         /**
@@ -120,7 +119,7 @@ namespace
          * @return 共享持有的活动对象。
          */
         [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrAct> override
+            -> std::shared_ptr<Prism::Contract::TransportAction> override
         {
             return Activity_;
         }
@@ -171,11 +170,11 @@ namespace
     TEST(ActiveTransportsMuxClose, FinalizeClosesWithoutRequestingCancellation)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto State = std::make_shared<MuxCloseState>();
         auto Mux = std::make_shared<MuxCloseProbe>(Context->Io.get_executor(), State);
         const auto Activity = Mux->Activity();
-        const auto Domain = Prism::Runtime::CarrDomain::Create(Activity->Executor(), Activity);
+        const auto Domain = Prism::Runtime::TransportDomain::Create(Activity->Executor(), Activity);
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;
@@ -185,11 +184,11 @@ namespace
         auto Outcome = std::expected<void, Failure>{std::unexpected(Failure{Prism::Fault::Code::Blocked})};
         std::exception_ptr Exception;
         Net::co_spawn(Context->Io, Active.Finalize(),
-                      [&Outcome, &Exception](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Exception = std::move(Error);
-                          Outcome = std::move(Result);
-                      });
+            [&Outcome, &Exception](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Exception = std::move(Error);
+                Outcome = std::move(Result);
+            });
         Context->Io.run();
 
         EXPECT_FALSE(Exception);
@@ -202,13 +201,14 @@ namespace
     TEST(ActiveTransportsMuxClose, RejectedMuxStillReceivesCancellation)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto RejectedState = std::make_shared<MuxCloseState>();
         auto DomainState = std::make_shared<MuxCloseState>();
         auto Rejected = std::make_shared<MuxCloseProbe>(Context->Io.get_executor(), RejectedState);
         auto DomainMux = std::make_shared<MuxCloseProbe>(Context->Io.get_executor(), DomainState);
         const auto DomainActivity = DomainMux->Activity();
-        const auto Domain = Prism::Runtime::CarrDomain::Create(DomainActivity->Executor(), DomainActivity);
+        const auto Domain =
+            Prism::Runtime::TransportDomain::Create(DomainActivity->Executor(), DomainActivity);
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;
@@ -223,4 +223,4 @@ namespace
         EXPECT_EQ(DomainState->CancelCalls.load(std::memory_order_acquire), 0U);
         EXPECT_EQ(DomainState->CloseCalls.load(std::memory_order_acquire), 0U);
     }
-}
+} // namespace

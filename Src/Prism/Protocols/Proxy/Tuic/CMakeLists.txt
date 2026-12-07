@@ -1,0 +1,43 @@
+set(PrismProtocolTuicHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Admission.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/AdmissionService.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Binding.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Wire.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/Auth.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/Packet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Session/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Packet/Fragment.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Packet/Packet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Packet/Receive.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Tuic.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Tuic/Types.hpp"
+)
+
+PrismAddStaticTarget(PrismProtocolTuic
+    SOURCES
+        Admission/Retirement.cpp
+        Admission/Runner.cpp
+        Admission/Ingress.cpp
+        Packet/Association.cpp
+        Packet/Receive.cpp
+        Packet/Session.cpp
+        Packet/State.cpp
+        Admission/Delivery.cpp
+        Binding.cpp
+        Wire.cpp
+        Control.cpp
+        Packet/Fragment.cpp
+        Tuic.cpp
+        Admission/ServiceBind.cpp
+    HEADERS
+        ${PrismProtocolTuicHeaders}
+    PRIVATE_HEADERS
+        Detail/Types.hpp
+        Detail/Delivery.hpp
+        Detail/QuicSession.hpp
+        Detail/PacketSession.hpp
+        Detail/PacketState.hpp
+)

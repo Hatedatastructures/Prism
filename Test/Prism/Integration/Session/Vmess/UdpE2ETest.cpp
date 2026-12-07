@@ -4,9 +4,20 @@
  * @details 覆盖往返、空闲与控制连接关闭。
  */
 
-#include <gtest/gtest.h>
-#include <Prism/Contract/Services/Datagram.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <Prism/Contracts/Packet/Service.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Dialer/Dialer.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Reliable.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Packet.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
+#include <Prism/Runtime/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -15,6 +26,7 @@
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <atomic>
@@ -26,23 +38,10 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <vector>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Trojan/IngressFac.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Protocols/Vmess/Dgram.hpp>
-#include <Prism/Protocols/Vmess/Vmess.hpp>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -53,7 +52,7 @@ namespace
     namespace Vmess = Prism::Vmess;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using Udp = Net::ip::udp;
     using udp = Udp;
     using Tcp = Net::ip::tcp;
@@ -74,7 +73,7 @@ namespace
      * @param Owner 借用的上游状态，须存活至协程结束。
      * @return 等待上游协程结束。
      */
-    auto RunVmessUdpEchoServer(const VmessUdpEchoOwner &Owner)
+    auto RunVmessUdpEchoServer(const VmessUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 65535> Buffer{};
@@ -82,15 +81,13 @@ namespace
         {
             Udp::endpoint Source;
             boost::system::error_code ErrorCode;
-            const auto Size = co_await Owner.Socket->async_receive_from(
-                Net::buffer(Buffer), Source,
+            const auto Size = co_await Owner.Socket->async_receive_from(Net::buffer(Buffer), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
                 co_return;
             }
-            co_await Owner.Socket->async_send_to(
-                Net::buffer(Buffer.data(), Size), Source,
+            co_await Owner.Socket->async_send_to(Net::buffer(Buffer.data(), Size), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
@@ -99,32 +96,28 @@ namespace
         }
     }
 
-    auto StartVmessUdpEcho(Net::io_context &Io)
+    auto StartVmessUdpEcho(Net::io_context& Io)
         -> VmessUdpEchoOwner
     {
         VmessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
         Owner.Socket->open(Udp::v4(), Owner.OpenError);
-        Owner.Socket->bind(
-            Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0),
-            Owner.OpenError);
+        Owner.Socket->bind(Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0), Owner.OpenError);
         Owner.Done = std::make_shared<UdpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), RunVmessUdpEchoServer(Owner),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), RunVmessUdpEchoServer(Owner),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                 {
                     *Owner.Failure = ErrorValue;
                 }
-                (void)Owner.Done->try_send(
-                    boost::system::error_code{}, true);
+                (void)Owner.Done->try_send(boost::system::error_code{}, true);
             });
         return Owner;
     }
 
-    auto StopVmessUdpEcho(VmessUdpEchoOwner &Owner)
+    auto StopVmessUdpEcho(VmessUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
@@ -143,9 +136,8 @@ namespace
      * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
      * @return 等待两项清理尝试；存在已记录异常时重新抛出。
      */
-    auto FinishVmessUdpFlow(
-        VmessUdpEchoOwner &Echo, Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    auto FinishVmessUdpFlow(VmessUdpEchoOwner& Echo, Runtime::TcpListen& Listener,
+        std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -177,11 +169,10 @@ namespace
     }
 
     /** @brief 启动 VMess UDP 测试 listener，并统一处理启动结果。 */
-    auto StartVmessUdpListener(Runtime::TcpListen &Listener)
+    auto StartVmessUdpListener(Runtime::TcpListen& Listener)
         -> Net::awaitable<bool>
     {
-        const auto Result = co_await Listener.Start(
-            Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        const auto Result = co_await Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(Result, Fault::Code::Success);
         co_return Result == Fault::Code::Success;
     }
@@ -192,9 +183,8 @@ namespace
      * @param Listener 借用的 listener，须存活至拨号结束。
      * @return 等待拨号完成；成功交付共享连接，失败交付原始错误。
      */
-    auto DialVmessUdpListener(
-        Net::io_context &Ioc, Runtime::TcpListen &Listener)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
+    auto DialVmessUdpListener(Net::io_context& Ioc, Runtime::TcpListen& Listener)
+        -> Net::awaitable<std::expected<SharedIoTransport, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -203,14 +193,12 @@ namespace
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedIoCarrier Connection =
-            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        SharedIoTransport Connection = std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
 
     /** @brief 关闭 VMess UDP datagram，并保存首个关闭异常。 */
-    auto CloseVmessDatagram(
-        Vmess::SharedDgram &Dgram, std::exception_ptr &FirstFailure)
+    auto CloseVmessDatagram(Vmess::SharedDgram& Dgram, std::exception_ptr& FirstFailure)
         -> void
     {
         try
@@ -255,27 +243,37 @@ namespace
     class ExitObserver final : public Prism::Foundation::FlowSink
     {
     public:
-        explicit ExitObserver(std::shared_ptr<std::atomic<int>> Exits) : Exits_(std::move(Exits)) {}
+        explicit ExitObserver(std::shared_ptr<std::atomic<int>> Exits) : Exits_(std::move(Exits))
+        {
+        }
 
         auto Report(Prism::Foundation::TrafficEvent) noexcept
-            -> void override { ++*Exits_; }
+            -> void override
+        {
+            ++*Exits_;
+        }
 
         auto Retire(Prism::Foundation::TrafficRetirement Owner)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>> override
-        { (void)Owner; co_return std::expected<void, Prism::Fault::Failure>{}; }
+        {
+            (void)Owner;
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+
     private:
         std::shared_ptr<std::atomic<int>> Exits_;
     };
 
     auto MakeDatagramServices(const std::shared_ptr<vmess_udp_state>& State,
-                              std::chrono::milliseconds IdleTimeout)
+        std::chrono::milliseconds IdleTimeout)
         -> Prism::Contract::DatagramServices
     {
         Prism::Contract::DatagramServices Services;
         Services.IdleTimeout = IdleTimeout;
         Services.Traffic = std::make_shared<ExitObserver>(State->relay_exits);
-        Services.Resolve = [Port = State->echo_port](Prism::Network::Target)
-            -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
+        Services.Resolve =
+            [Port = State->echo_port](
+                Prism::Network::Target) -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
         { co_return Udp::endpoint(Net::ip::address_v4::loopback(), Port); };
         return Services;
     }
@@ -290,28 +288,28 @@ namespace
             -> Runtime::SessionAdmissionResult
         {
             Runtime::SessionOptions Options;
-            Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Options.Services->Bytes =
+                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
             auto Datagrams = MakeDatagramServices(State, IdleTimeout);
             auto UseState = Prism::Testing::MakeProtocolIngressUseState();
             Options.Services->GenerationUseState = UseState;
-            Options.Services->AcceptProtocol = Prism::Testing::MakeVmessIngress(
-                Vmess::ServerConfig{State->Uuid}, Prism::Testing::VmessIngressResources{
-                    {}, {}, std::move(Datagrams), UseState, Admission.Inbound->Executor()},
-                Prism::Vmess::IngressRoute{});
-            return Runtime::SessionAdmissionResult{
-                std::make_shared<Runtime::Session>(std::move(Options))};
+            Options.Services->AcceptProtocol =
+                Prism::Testing::MakeVmessIngress(Vmess::ServerConfig{State->Uuid},
+                    Prism::Testing::VmessIngressResources{{}, {}, std::move(Datagrams), UseState,
+                        Admission.Inbound->Executor()},
+                    Prism::Vmess::IngressRoute{});
+            return Runtime::SessionAdmissionResult{std::make_shared<Runtime::Session>(std::move(Options))};
         }
     };
 
     /** @brief 组织 UDP 回显场景；借用对象须保持至协程结束。 */
     struct VmessUdpEchoFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VmessUdpEchoOwner &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VmessUdpEchoOwner& Echo;
         std::array<std::uint8_t, 16> Uuid;
-        bool &Ok;
+        bool& Ok;
     };
 
     /** @brief 驱动 VMess UDP 包往返并等待真实数据面收口。 */
@@ -327,10 +325,11 @@ namespace
                 auto Raw = co_await DialVmessUdpListener(Flow.Ioc, Flow.Listener);
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Vmess::ConnectPacket(
-                        std::move(*Raw), Vmess::ClientConfig{Flow.Uuid},
-                        Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult =
+                        co_await Vmess::ConnectPacket(std::move(*Raw), Vmess::ClientConfig{Flow.Uuid},
+                            Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -344,33 +343,31 @@ namespace
                     }
                     else
                     {
-                        ADD_FAILURE() << "VMess UDP handshake failed: "
-                                      << static_cast<int>(ConnectResult.error().Code);
+                        ADD_FAILURE()
+                            << "VMess UDP handshake failed: " << static_cast<int>(ConnectResult.error().Code);
                     }
                     if (Dgram)
                     {
                         const std::string Payload = "vmess udp payload";
-                        const auto SendResult = co_await Dgram->AsyncSendDatagram(
-                            std::span<const std::uint8_t>(
-                            reinterpret_cast<const std::uint8_t *>(Payload.data()),
-                            Payload.size()));
+                        const auto SendResult =
+                            co_await Dgram->AsyncSendDatagram(std::span<const std::uint8_t>(
+                                reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size()));
                         EXPECT_TRUE(SendResult.Failure.Succeeded());
                         std::vector<std::uint8_t> Received;
                         Net::steady_timer Watchdog(Dgram->Executor());
                         Watchdog.expires_after(std::chrono::seconds(2));
                         using Net::experimental::awaitable_operators::operator||;
-                        auto Result = co_await (Dgram->AsyncReceiveDatagram(Received) ||
-                                                Watchdog.async_wait(Net::use_awaitable));
+                        auto Result = co_await (
+                            Dgram->AsyncReceiveDatagram(Received) || Watchdog.async_wait(Net::use_awaitable));
                         bool ReceiveSucceeded = false;
                         if (Result.index() != 1)
                         {
-                            ReceiveSucceeded =
-                                std::get<0>(std::move(Result)).Failure.Succeeded();
+                            ReceiveSucceeded = std::get<0>(std::move(Result)).Failure.Succeeded();
                         }
                         if (ReceiveSucceeded)
                         {
-                            const std::string Echo(
-                                reinterpret_cast<const char *>(Received.data()), Received.size());
+                            const std::string Echo(reinterpret_cast<const char*>(Received.data()),
+                                Received.size());
                             Flow.Ok = Echo == Payload;
                         }
                     }
@@ -388,11 +385,11 @@ namespace
     /** @brief 组织 UDP 空闲关闭场景；借用对象须保持至协程结束。 */
     struct VmessUdpIdleFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VmessUdpEchoOwner &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VmessUdpEchoOwner& Echo;
         std::array<std::uint8_t, 16> Uuid;
-        bool &Closed;
+        bool& Closed;
     };
 
     /** @brief 驱动 VMess UDP 空闲超时并验证错误收口。 */
@@ -408,10 +405,11 @@ namespace
                 auto Raw = co_await DialVmessUdpListener(Flow.Ioc, Flow.Listener);
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Vmess::ConnectPacket(
-                        std::move(*Raw), Vmess::ClientConfig{Flow.Uuid},
-                        Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult =
+                        co_await Vmess::ConnectPacket(std::move(*Raw), Vmess::ClientConfig{Flow.Uuid},
+                            Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -425,13 +423,12 @@ namespace
                     }
                     else
                     {
-                        ADD_FAILURE() << "VMess UDP handshake failed: "
-                                      << static_cast<int>(ConnectResult.error().Code);
+                        ADD_FAILURE()
+                            << "VMess UDP handshake failed: " << static_cast<int>(ConnectResult.error().Code);
                     }
                     if (Dgram)
                     {
-                        Net::steady_timer Timer(
-                            Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
+                        Net::steady_timer Timer(Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
                         co_await Timer.async_wait(Net::use_awaitable);
                         std::vector<std::uint8_t> Received;
                         const auto ReceiveError = co_await Dgram->AsyncReceiveDatagram(Received);
@@ -451,11 +448,11 @@ namespace
     /** @brief 组织 TCP 控制连接关闭场景；借用对象须保持至协程结束。 */
     struct VmessUdpTcpCloseFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VmessUdpEchoOwner &Echo;
-        const std::shared_ptr<vmess_udp_state> &State;
-        bool &Closed;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VmessUdpEchoOwner& Echo;
+        const std::shared_ptr<vmess_udp_state>& State;
+        bool& Closed;
     };
 
     /**
@@ -476,10 +473,11 @@ namespace
                 auto Raw = co_await DialVmessUdpListener(Flow.Ioc, Flow.Listener);
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Vmess::ConnectPacket(
-                        std::move(*Raw), Vmess::ClientConfig{Flow.State->Uuid},
-                        Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult =
+                        co_await Vmess::ConnectPacket(std::move(*Raw), Vmess::ClientConfig{Flow.State->Uuid},
+                            Vmess::Address{Vmess::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -493,35 +491,33 @@ namespace
                     }
                     else
                     {
-                        ADD_FAILURE() << "VMess UDP handshake failed: "
-                                      << static_cast<int>(ConnectResult.error().Code);
+                        ADD_FAILURE()
+                            << "VMess UDP handshake failed: " << static_cast<int>(ConnectResult.error().Code);
                     }
                     if (Dgram)
                     {
                         const std::string Probe = "Tcp-Close Probe";
                         const auto SendResult = co_await Dgram->AsyncSendDatagram(
-                            std::span<const std::uint8_t>(
-                            reinterpret_cast<const std::uint8_t *>(Probe.data()), Probe.size()));
+                            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Probe.data()),
+                                Probe.size()));
                         EXPECT_TRUE(SendResult.Failure.Succeeded());
                         std::vector<std::uint8_t> Received;
                         const auto ProbeError = co_await Dgram->AsyncReceiveDatagram(Received);
                         if (ProbeError.Failure.Failed())
                         {
-                            ADD_FAILURE() << "Probe roundtrip Failed: "
-                                          << static_cast<int>(ProbeError.Failure.Code);
+                            ADD_FAILURE()
+                                << "Probe roundtrip Failed: " << static_cast<int>(ProbeError.Failure.Code);
                         }
                         else
                         {
                             Dgram->Close();
                             Net::steady_timer Watchdog(Flow.Ioc.get_executor());
-                            const auto Deadline = std::chrono::steady_clock::now() +
-                                                  std::chrono::seconds(2);
+                            const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                             while (Flow.State->relay_exits->load(std::memory_order_acquire) == 0)
                             {
                                 if (std::chrono::steady_clock::now() > Deadline)
                                 {
-                                    throw std::runtime_error(
-                                        "udp Data plane not terminated after Tcp Close");
+                                    throw std::runtime_error("udp Data plane not terminated after Tcp Close");
                                 }
                                 Watchdog.expires_after(std::chrono::milliseconds(5));
                                 co_await Watchdog.async_wait(Net::use_awaitable);
@@ -549,19 +545,14 @@ namespace
         auto echo_ep_ptr = Echo.Failure;
         const auto Uuid = test_uuid();
 
-        auto State = std::make_shared<vmess_udp_state>(
-            vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
+        auto State = std::make_shared<vmess_udp_state>(vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListen listener(
-            Runtime::TcpListen::Options{
-            .Executor = ioc.get_executor(),
+        Runtime::TcpListen listener(Runtime::TcpListen::Options{.Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::seconds(5)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{11})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{11})});
 
         bool Ok = false;
-        RunCoro(ioc, RunVmessUdpEchoFlow(
-            VmessUdpEchoFlow{ioc, listener, Echo, Uuid, Ok}));
+        RunCoro(ioc, RunVmessUdpEchoFlow(VmessUdpEchoFlow{ioc, listener, Echo, Uuid, Ok}));
         EXPECT_TRUE(Ok);
         EXPECT_FALSE(*echo_ep_ptr);
     }
@@ -574,19 +565,14 @@ namespace
         const auto echo_port = Echo.Socket->local_endpoint().port();
         const auto Uuid = test_uuid();
 
-        auto State = std::make_shared<vmess_udp_state>(
-            vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
+        auto State = std::make_shared<vmess_udp_state>(vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListen listener(
-            Runtime::TcpListen::Options{
-            .Executor = ioc.get_executor(),
+        Runtime::TcpListen listener(Runtime::TcpListen::Options{.Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::milliseconds(150)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{12})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{12})});
 
         bool closed = false;
-        RunCoro(ioc, RunVmessUdpIdleFlow(
-            VmessUdpIdleFlow{ioc, listener, Echo, Uuid, closed}));
+        RunCoro(ioc, RunVmessUdpIdleFlow(VmessUdpIdleFlow{ioc, listener, Echo, Uuid, closed}));
         EXPECT_TRUE(closed);
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -599,19 +585,14 @@ namespace
         const auto echo_port = Echo.Socket->local_endpoint().port();
         const auto Uuid = test_uuid();
 
-        auto State = std::make_shared<vmess_udp_state>(
-            vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
+        auto State = std::make_shared<vmess_udp_state>(vmess_udp_state{ioc.get_executor(), echo_port, Uuid});
 
-        Runtime::TcpListen listener(
-            Runtime::TcpListen::Options{
-            .Executor = ioc.get_executor(),
+        Runtime::TcpListen listener(Runtime::TcpListen::Options{.Executor = ioc.get_executor(),
             .Factory = VmessUdpSessionFactory{State, std::chrono::seconds(30)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{13})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{13})});
 
         bool closed = false;
-        RunCoro(ioc, RunVmessUdpTcpCloseFlow(
-            VmessUdpTcpCloseFlow{ioc, listener, Echo, State, closed}));
+        RunCoro(ioc, RunVmessUdpTcpCloseFlow(VmessUdpTcpCloseFlow{ioc, listener, Echo, State, closed}));
         EXPECT_TRUE(closed);
         EXPECT_FALSE(*Echo.Failure);
     }

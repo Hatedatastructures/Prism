@@ -1,16 +1,17 @@
 /** @file QuicInput.hpp @brief 共享的实际 QUIC listener 与 owning token 材料校验。 */
 #pragma once
-#include <Prism/Contract/Ingress/ProtConfig.hpp>
-#include <Prism/Contract/Ingress/ProvFail.hpp>
-#include <Prism/Contract/Services/AuthSvcs.hpp>
-#include <Prism/Contract/Services/Quic.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Protocols/Common/Authentication/CredPin.hpp>
+#include <Prism/Contracts/Ingress/ProtocolConfig.hpp>
+#include <Prism/Contracts/Ingress/ProviderFailure.hpp>
+#include <Prism/Contracts/Services/Auth.hpp>
+#include <Prism/Contracts/Services/Quic.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
 
 #include <cstddef>
 #include <expected>
 #include <optional>
 #include <string>
+
 namespace Prism::Protocols
 {
     /** @brief QUIC provider 准备阶段使用的配置和代际材料。 */
@@ -21,8 +22,9 @@ namespace Prism::Protocols
         /** @brief 供认证服务核对的代际引用。 */
         Prism::Foundation::GenerationPin Generation;
         /** @brief QUIC 协议配置。 */
-        Prism::Contract::ProtConfig::QuicOptions Config;
+        Prism::Contract::ProtocolConfig::QuicOptions Config;
     };
+
     /** @brief 一个连接的选择结果；Offset 同时用于首个 association 的轮转起点。 */
     struct QuicExecutorPlacement final
     {
@@ -73,7 +75,7 @@ namespace Prism::Protocols
      */
     [[nodiscard]] auto ValidateQuic(const QuicInput& Input,
         const Prism::Contract::QuicBindingServices& Services)
-        -> std::expected<void, Prism::Contract::ProvFail>;
+        -> std::expected<void, Prism::Contract::ProviderFailure>;
 
     /**
      * @brief 校验认证服务代际并固定唯一的 token 凭据。
@@ -82,6 +84,6 @@ namespace Prism::Protocols
      * @return 成功返回凭据持有句柄；代际、服务或凭据无效时返回 provider 错误。
      */
     [[nodiscard]] auto ValidateQuicAuthentication(const QuicInput& Input,
-        const Prism::Contract::AuthSvcs& Authentication)
-        -> std::expected<CredPin, Prism::Contract::ProvFail>;
+        const Prism::Contract::AuthServices& Authentication)
+        -> std::expected<CredentialPin, Prism::Contract::ProviderFailure>;
 } // namespace Prism::Protocols

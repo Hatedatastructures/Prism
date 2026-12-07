@@ -4,6 +4,8 @@
  * @details 解析结果拥有待写字节。
  */
 #pragma once
+#include <Prism/Infra/Fault/Failure.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -11,9 +13,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <TestSupport/Fixtures/Stream/Hash.hpp>
 #include <vector>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <TestSupport/Fixtures/Hash.hpp>
 
 namespace Prism::Testing::Integration::Hysteria2
 {
@@ -59,8 +60,8 @@ namespace Prism::Testing::Integration::Hysteria2
      * @param[out] Value 成功时接收解码值；数据不足时保持不变。
      * @return 读取完整整数时返回 true，否则返回 false。
      */
-    [[nodiscard]] inline auto ReadVarint(const std::vector<std::byte> &Data, std::size_t &Offset,
-                                  std::uint64_t &Value)
+    [[nodiscard]] inline auto ReadVarint(const std::vector<std::byte>& Data, std::size_t& Offset,
+        std::uint64_t& Value)
         -> bool
     {
         if (Offset >= Data.size())
@@ -87,7 +88,7 @@ namespace Prism::Testing::Integration::Hysteria2
      * @param[in,out] Output 接收编码的字节数组。
      * @param Value 待编码值；调用方须保证不超过 QUIC 的 62 位上限。
      */
-    inline auto AppendVarint(std::vector<std::byte> &Output, const std::uint64_t Value)
+    inline auto AppendVarint(std::vector<std::byte>& Output, const std::uint64_t Value)
         -> void
     {
         if (Value <= 63)
@@ -142,13 +143,13 @@ namespace Prism::Testing::Integration::Hysteria2
     struct TcpDataInput
     {
         /** @brief 借用的流解析状态。 */
-        StreamState &State;
+        StreamState& State;
         /** @brief 本次输入字节。 */
         std::span<const std::byte> Data;
         /** @brief 本次输入是否结束。 */
         bool Fin;
         /** @brief 借用的解析与写入证据。 */
-        TcpEchoEvidence &Evidence;
+        TcpEchoEvidence& Evidence;
     };
 
     /** @brief 解析后交由调用方处理的输出和结束标记。 */
@@ -172,8 +173,8 @@ namespace Prism::Testing::Integration::Hysteria2
     [[nodiscard]] inline auto HashPayload(std::span<const std::byte> Data)
         -> std::array<std::uint8_t, 32>
     {
-        return Prism::Testing::Blake3Hash(std::span<const std::uint8_t>(
-            reinterpret_cast<const std::uint8_t *>(Data.data()), Data.size()));
+        return Prism::Testing::Blake3Hash(
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size()));
     }
 
     /**
@@ -222,12 +223,11 @@ namespace Prism::Testing::Integration::Hysteria2
         Offset += static_cast<std::size_t>(PaddingLength);
         Input.State.RequestDone = true;
         Input.Evidence.RequestParsed = true;
-        Input.State.Target.assign(
-            reinterpret_cast<const char *>(Input.State.Pending.data() + AddressOffset),
+        Input.State.Target.assign(reinterpret_cast<const char*>(Input.State.Pending.data() + AddressOffset),
             static_cast<std::size_t>(AddressLength));
-        Input.State.InitialPayload = std::vector<std::byte>(
-            std::span<const std::byte>(Input.State.Pending).subspan(Offset).begin(),
-            std::span<const std::byte>(Input.State.Pending).subspan(Offset).end());
+        Input.State.InitialPayload =
+            std::vector<std::byte>(std::span<const std::byte>(Input.State.Pending).subspan(Offset).begin(),
+                std::span<const std::byte>(Input.State.Pending).subspan(Offset).end());
         Input.State.Pending.clear();
         Action.Fin = Input.Fin;
         Action.Stop = Input.Fin;
@@ -241,13 +241,15 @@ namespace Prism::Testing::Integration::Hysteria2
      * @return 头部和累计载荷长度有效时返回 true，否则返回 false。
      * @details 完成标志按长度判断，不比较内容。
      */
-    [[nodiscard]] inline auto RecordWritten(TcpEchoEvidence &Evidence, const RawAction &Action)
+    [[nodiscard]] inline auto RecordWritten(TcpEchoEvidence& Evidence, const RawAction& Action)
         -> bool
     {
-        if (Action.ResponseHeaderBytes > Action.Data.size()) return false;
+        if (Action.ResponseHeaderBytes > Action.Data.size())
+            return false;
         const auto Payload = std::span<const std::byte>(Action.Data).subspan(Action.ResponseHeaderBytes);
         if (Evidence.WrittenPayload.size() > ExpectedTcpPayload.size() ||
-            Payload.size() > ExpectedTcpPayload.size() - Evidence.WrittenPayload.size()) return false;
+            Payload.size() > ExpectedTcpPayload.size() - Evidence.WrittenPayload.size())
+            return false;
         Evidence.WrittenPayload.insert(Evidence.WrittenPayload.end(), Payload.begin(), Payload.end());
         Evidence.PayloadBytes = Evidence.WrittenPayload.size();
         Evidence.PayloadHash = HashPayload(Evidence.WrittenPayload);
@@ -255,4 +257,4 @@ namespace Prism::Testing::Integration::Hysteria2
         return true;
     }
 
-}
+} // namespace Prism::Testing::Integration::Hysteria2

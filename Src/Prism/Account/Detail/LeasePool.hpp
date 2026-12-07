@@ -2,14 +2,15 @@
  * @brief process 共享根账户 lease 槽，准入和归还无分配。
  */
 #pragma once
+#include <Prism/Account/Binding.hpp>
 #include <Prism/Account/Failure.hpp>
-#include <Prism/Account/AcctBind.hpp>
-#include <Prism/Contract/Account/AdmitAuth.hpp>
+#include <Prism/Contracts/Services/AdmissionAuth.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <expected>
+#include <memory>
 
 namespace Prism::Account::Detail
 {
@@ -19,7 +20,7 @@ namespace Prism::Account::Detail
         /** @brief Children 中标记根租约已封止的最高位。 */
         static constexpr std::uint64_t ClosedBit = std::uint64_t{1U} << 63U;
         /** @brief 根槽关联的账户绑定；持有至最后元数据引用归还。 */
-        std::shared_ptr<const AcctBind> Binding;
+        std::shared_ptr<const AccountBinding> Binding;
         /** @brief 与根槽关联的账户准入许可。 */
         Prism::Contract::AccountAdmissionPermit Admission;
         /** @brief 所用身份材料的索引，不另存身份字符串。 */
@@ -110,4 +111,4 @@ namespace Prism::Account::Detail
         /** @brief 下次槽扫描的起始位置提示。 */
         std::atomic<std::size_t> Hint_{0U};
     };
-}
+} // namespace Prism::Account::Detail

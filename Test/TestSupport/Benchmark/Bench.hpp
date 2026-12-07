@@ -6,12 +6,17 @@
 
 #pragma once
 
+#include <Prism/Contracts/Io/Result.hpp>
+#include <Prism/Infra/ByteSpan.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
-#include <concepts>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
@@ -19,11 +24,6 @@
 #include <system_error>
 #include <utility>
 #include <vector>
-
-#include <Prism/Contract/Io/IoResult.hpp>
-#include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism
 {
@@ -93,7 +93,7 @@ namespace Prism
 
     /**
      * @brief Prism 正式传输能力：只接受唯一 ReadSome/WriteSome 与 IoResult 契约。
-     * @tparam T 由 IoCarrier 或遵循相同正式接口的测试传输实现。
+     * @tparam T 由 IoTransport 或遵循相同正式接口的测试传输实现。
      */
     template <typename T>
     concept PrismBenchTransport =

@@ -1,11 +1,11 @@
 # Shadowsocks2022 经真实 Runtime Session 的 TCP 场景
-AddPrismTest(SS2022E2ETest.cpp)
+AddPrismTest(Session/SS2022E2ETest.cpp)
 target_link_libraries(SS2022E2ETest PRIVATE
     PrismFoundation PrismTransport PrismNet PrismRuntime PrismComposition
     PrismProtocolAnytls PrismProtocolShadowsocks2022 PrismProtocolTrojan PrismProtocolVless
     PrismProtocolVmess PrismTestSupport)
 
-AddPrismTest(Direct.cpp SS2022DirectRelayTest)
+AddPrismTest(Gateway/Direct.cpp SS2022DirectRelayTest)
 target_link_libraries(SS2022DirectRelayTest PRIVATE
     PrismFoundation
     PrismTransport
@@ -15,9 +15,9 @@ target_link_libraries(SS2022DirectRelayTest PRIVATE
     PrismProtocolShadowsocks2022
     PrismTestSupport)
 
-AddPrismTest(GateTest.cpp Ss2022GatewayTest)
+AddPrismTest(Session/GateTest.cpp Ss2022GatewayTest)
 target_sources(Ss2022GatewayTest PRIVATE
-    GateFix.hpp GateNet.cpp BatchTest.cpp ReuseTest.cpp)
+    Gateway/GateFix.hpp Gateway/GateNet.cpp Gateway/BatchTest.cpp Session/ReuseTest.cpp)
 target_include_directories(Ss2022GatewayTest PRIVATE "${CMAKE_SOURCE_DIR}/Src")
 target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismFoundation
@@ -31,10 +31,10 @@ target_link_libraries(Ss2022GatewayTest PRIVATE
     PrismRuntime
     PrismProtocolShadowsocks2022)
 
-AddPrismTest(AssocIso.cpp DatagramAssociationIsolationTest)
+AddPrismTest(Gateway/AssocIso.cpp DatagramAssociationIsolationTest)
 target_link_libraries(DatagramAssociationIsolationTest PRIVATE
     PrismFoundation
     PrismNet
     PrismDatagramContract)
 
-target_sources(Ss2022GatewayTest PRIVATE TrafficSig.hpp)
+target_sources(Ss2022GatewayTest PRIVATE Session/TrafficSig.hpp)

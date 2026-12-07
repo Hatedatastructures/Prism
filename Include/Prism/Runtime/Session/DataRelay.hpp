@@ -6,9 +6,9 @@
 
 #pragma once
 
-#include <boost/asio/awaitable.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
 
-#include <Prism/Foundation/Fault/Failure.hpp>
+#include <boost/asio/awaitable.hpp>
 
 namespace Prism::Runtime
 {
@@ -41,10 +41,10 @@ namespace Prism::Runtime
         [[nodiscard]] static auto RunMux(RunContext& Run)
             -> Net::awaitable<Prism::Fault::Failure>;
 
-        /** @brief 执行已接纳的数据报会话并请求关闭。
-         * @param Run 借用的会话上下文，须保持至协程结束；持有数据报 owner。
-         * @return 数据报运行的失败或缺少会话时的错误；运行结束后已请求关闭。
-         * @note 此处不等待数据报 owner 的物理排空。
+        /** @brief 执行已接纳的包会话并请求关闭。
+         * @param Run 借用的会话上下文，须保持至协程结束；持有包 owner。
+         * @return 包运行的失败或缺少会话时的错误；运行结束后已请求关闭。
+         * @note 此处不等待包 owner 的物理排空。
          */
         [[nodiscard]] static auto RunDatagram(RunContext& Run)
             -> Net::awaitable<Prism::Fault::Failure>;

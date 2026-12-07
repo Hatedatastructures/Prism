@@ -2,9 +2,10 @@
  * @brief 账户失败的唯一Fault原因，保留额度种类而不从文字猜错误。
  */
 #pragma once
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <system_error>
+#include <Prism/Infra/Fault/Failure.hpp>
+
 #include <string>
+#include <system_error>
 
 namespace Prism::Account
 {

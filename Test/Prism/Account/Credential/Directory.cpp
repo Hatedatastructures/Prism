@@ -3,15 +3,16 @@
  * @brief 账户目录的认证匹配、租约和配额失败测试。
  */
 
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Account/Usage/Store.hpp>
+#include <Prism/Contracts/Services/Auth.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+
 #include <gtest/gtest.h>
 
 #include <memory>
 
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Account/Store.hpp>
 #include "../Runtime/AcctHelp.hpp"
-#include <Prism/Contract/Services/AuthSvcs.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
 
 namespace
 {
@@ -22,8 +23,8 @@ namespace
     {
         auto Directory = std::make_shared<AccountStore>();
         const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7101},
-                                                        .CredentialValue = Credential::Password("cred-a"),
-                                                        .Quota = {.MaxConnections = 1}});
+            .CredentialValue = Credential::Password("cred-a"),
+            .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(*Directory, Record));
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
 
@@ -31,10 +32,9 @@ namespace
         EXPECT_FALSE(InspectMatch(Auth, CredentialView::Password("wrong")));
         EXPECT_EQ(Directory->FindById(Record.Materials->AccountId())->Runtime()->ActiveConnections(), 0U);
 
-        auto Result =
-            Auth.Authenticate(Prism::AuthenticationRequest{.Identity = "user",
-                                                           .Credential = CredentialView::Password("cred-a"),
-                                                           .Rate = RateRequest{0, 1, 1}});
+        auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.Identity = "user",
+            .Credential = CredentialView::Password("cred-a"),
+            .Rate = RateRequest{0, 1, 1}});
         ASSERT_TRUE(Result.has_value());
         EXPECT_EQ(Result->AccountId(), Prism::AccountId{7101});
         ASSERT_TRUE(*Result);
@@ -47,9 +47,9 @@ namespace
     {
         auto Directory = std::make_shared<AccountStore>();
         ASSERT_TRUE(Publish(*Directory,
-                            MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7102},
-                                                        .CredentialValue = Credential::Token("token"),
-                                                        .Quota = {.MaxConnections = 1}})));
+            MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7102},
+                .CredentialValue = Credential::Token("token"),
+                .Quota = {.MaxConnections = 1}})));
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
 
         const auto Missing =
@@ -57,21 +57,21 @@ namespace
         EXPECT_FALSE(Missing.has_value());
         ASSERT_FALSE(Missing);
         EXPECT_EQ(Missing.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::NotFound).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::NotFound).Native);
 
         const auto Invalid = Auth.Authenticate(Prism::AuthenticationRequest{.Credential = CredentialView{}});
         EXPECT_FALSE(Invalid.has_value());
         ASSERT_FALSE(Invalid);
         EXPECT_EQ(Invalid.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
     }
 
     TEST(DirectoryAuthenticator, QuotaAndRevocationAreTypedAuthenticateFailures)
     {
         auto Directory = std::make_shared<AccountStore>();
         const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7103},
-                                                        .CredentialValue = Credential::Psk("psk"),
-                                                        .Quota = {.MaxConnections = 1}});
+            .CredentialValue = Credential::Psk("psk"),
+            .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(*Directory, Record));
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
 
@@ -82,7 +82,7 @@ namespace
         EXPECT_FALSE(Busy.has_value());
         ASSERT_FALSE(Busy);
         EXPECT_EQ(Busy.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
         Held->Release();
 
         EXPECT_TRUE(Directory->Revoke(Prism::AccountId{7103}));
@@ -91,7 +91,7 @@ namespace
         EXPECT_FALSE(Revoked.has_value());
         ASSERT_FALSE(Revoked);
         EXPECT_EQ(Revoked.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::Revoked).Native);
     }
 
 } // namespace

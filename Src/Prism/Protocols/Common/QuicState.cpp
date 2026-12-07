@@ -1,6 +1,6 @@
 /** @file QuicState.cpp @brief QUIC owner 集合关闭与退休状态实现。 */
 
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Protocols/Common/QuicState.hpp>
 
 #include <boost/asio/dispatch.hpp>
@@ -25,9 +25,9 @@ namespace Prism::Protocols
     } // namespace
 
     QuicState::QuicState(boost::asio::any_io_executor Executor)
-        : Context_(Prism::Executor::IoCtxOwner::Find(Executor)),
-          Storage_(Prism::Executor::IoCtxOwner::Storage(Executor)),
-          Reclaimer_(Prism::Executor::ExecReaper::Create(std::move(Executor))), Barrier_(Reclaimer_)
+        : Context_(Prism::Executor::IoContextOwner::Find(Executor)),
+          Storage_(Prism::Executor::IoContextOwner::Storage(Executor)),
+          Reclaimer_(Prism::Executor::ExecutorReaper::Create(std::move(Executor))), Barrier_(Reclaimer_)
     {
     }
 

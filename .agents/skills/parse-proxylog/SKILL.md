@@ -9,24 +9,24 @@ description: 用户要求分析 Prism 运行日志、连接故障、DNS 延迟�
 
 日志文件位置由配置项 `Logging.Directory` 和 `Logging.FileName` 决定，当前默认落在 `logs/prism.log`；先从当前配置和实际运行环境确认，不假设路径固定。
 
-关闭审计由 `LogState`（`Include/Prism/Runtime/Session/LogState.hpp`）提交。按实际日志调用点和字段定义确认消息格式。
+关闭审计由 `LogState`（`Include/Prism/Runtime/Session/Trace/State.hpp`）提交。按实际日志调用点和字段定义确认消息格式。
 
 ## 日志模型
 
 `LogClose()` 为每个会话最多提交一次关闭审计，消息格式为 `SessionClosed Status={Status} ElapsedMs={N}`。
 
-- `Status` 是 `Prism::Fault::Describe(FinalCode)`（`Include/Prism/Foundation/Fault/Code.hpp`）的 PascalCase 值。
+- `Status` 是 `Prism::Fault::Describe(FinalCode)`（`Include/Prism/Infra/Fault/Code.hpp`）的 PascalCase 值。
 - `ElapsedMs` 是从会话开始到关闭的毫秒数。
 - 审计提交未被接收时，会话累加 `AuditFailures`。
 
-结构化诊断字段以 `Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp` 为准。按 `Worker`、`Session` 或 `Correlation` 串起同一请求，结合 `Stage`、`FaultCode`、`NativeError` 和 `ElapsedMs` 定位失败点。
+结构化诊断字段以 `Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp` 为准。按 `Worker`、`Session` 或 `Correlation` 串起同一请求，结合 `Stage`、`FaultCode`、`NativeError` 和 `ElapsedMs` 定位失败点。
 
-**注意**：`Src/Prism/Application/Operations/Management/Detail/Queries.cpp` 里的 `relay.started`、`outbound.resolve_dial.started` 等是**管理 API 查询快照**的阶段标签，不是日志文件里的内容；分析日志时不要混用两套标签。
+**注意**：`Src/Prism/Application/Commands/Query/Admin.cpp` 里的 `relay.started`、`outbound.resolve_dial.started` 等是**管理 API 查询快照**的阶段标签，不是日志文件里的内容；分析日志时不要混用两套标签。
 
 <!-- prism-anchor:log-model-sources
 type=path-set
 -->
-Include/Prism/Runtime/Session/LogState.hpp, Src/Prism/Runtime/Session/Trace/LogState.cpp, Src/Prism/Runtime/Session/Recognition/RecAdmit.cpp, Src/Prism/Runtime/Session/Recognition/LogWriter.cpp, Src/Prism/Runtime/Session/DataPlane/DataRelay.cpp, Include/Prism/Foundation/Fault/Code.hpp, Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp, Src/Prism/Application/Operations/Management/Detail/Queries.cpp
+Include/Prism/Runtime/Session/Trace/State.hpp, Src/Prism/Runtime/Session/Trace/State.cpp, Src/Prism/Runtime/Session/Lifecycle/Admission.cpp, Src/Prism/Runtime/Session/Trace/Writer.cpp, Src/Prism/Runtime/Session/DataRelay.cpp, Include/Prism/Infra/Fault/Code.hpp, Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp, Src/Prism/Application/Commands/Query/Admin.cpp
 <!-- /prism-anchor -->
 
 ## 分析流程

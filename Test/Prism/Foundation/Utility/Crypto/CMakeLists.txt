@@ -1,5 +1,0 @@
-# 密码学基础设施测试。
-AddPrismTest(CoreAead.cpp)
-target_link_libraries(CoreAead PRIVATE PrismFoundation PrismTestSupport)
-AddPrismTest(CryptoTest.cpp CryptoPrimitiveCoverage)
-target_link_libraries(CryptoPrimitiveCoverage PRIVATE PrismFoundation PrismTestSupport)

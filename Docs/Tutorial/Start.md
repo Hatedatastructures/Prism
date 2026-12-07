@@ -17,7 +17,7 @@
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 # 上海时间 08:00–22:00：
-cmake --build build --config Release --target Prism -j 16
+cmake --build build --config Release --target Prism -j 32
 # 上海时间 22:00–08:00：将上一条命令的线程数改成 -j 1。
 ```
 

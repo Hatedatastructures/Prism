@@ -3,7 +3,31 @@ cmake_minimum_required(VERSION 3.23)
 include(GoogleTest)
 include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/Traffic.cmake")
 
-set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Runner/GtestMain.cpp)
+set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Support/GtestMain.cpp)
+
+function(PrismTestEnvironment output)
+    if(MINGW)
+        get_filename_component(_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        set(${output} ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_bin}" PARENT_SCOPE)
+    else()
+        set(${output} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(DiscoverPrismTest target mode)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -g1 -Os)
+    endif()
+    if(MINGW)
+        target_compile_options(${target} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
+        set_target_properties(${target} PROPERTIES
+            ENABLE_EXPORTS OFF
+            CROSSCOMPILING_EMULATOR ""
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    endif()
+    PrismTestEnvironment(_environment)
+    gtest_discover_tests(${target} DISCOVERY_MODE ${mode} PROPERTIES ${_environment} ${ARGN})
+endfunction()
 
 function(AddPrismTest source_file)
     if(ARGC GREATER 1)
@@ -27,10 +51,6 @@ function(AddPrismTest source_file)
         ${CMAKE_SOURCE_DIR}/Include)
     target_link_libraries(${test_name} PRIVATE GTest::gtest PrismTestSupport)
 
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${test_name} PRIVATE -g1 -Os)
-    endif()
-
     if(_PRISM_TEST_KIND STREQUAL "benchmark")
         set(_test_labels LABELS benchmark)
         set(_test_timeout 600)
@@ -42,7 +62,7 @@ function(AddPrismTest source_file)
     elseif(_PRISM_TEST_KIND STREQUAL "stress")
         set(_test_labels LABELS stress)
         set(_test_timeout 300)
-        set(_test_serial RUN_SERIAL TRUE)
+        set(_test_serial)
     else()
         set(_test_labels)
         set(_test_timeout 60)
@@ -66,28 +86,8 @@ function(AddPrismTest source_file)
         set(_test_prefix)
     endif()
 
-    if(MINGW)
-        target_compile_options(${test_name} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
-        set_target_properties(${test_name} PROPERTIES
-            ENABLE_EXPORTS OFF
-            CROSSCOMPILING_EMULATOR ""
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-        get_filename_component(_test_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        gtest_discover_tests(${test_name}
-            ${_test_prefix}
-            PROPERTIES TIMEOUT ${_test_timeout}
-                       ${_test_labels}
-                       ${_test_serial}
-                       ENVIRONMENT "PATH=${_test_runtime_bin};C:/Windows/System32;C:/Windows"
-            DISCOVERY_MODE POST_BUILD)
-    else()
-        gtest_discover_tests(${test_name}
-            ${_test_prefix}
-            PROPERTIES TIMEOUT ${_test_timeout}
-                       ${_test_labels}
-                       ${_test_serial}
-            DISCOVERY_MODE POST_BUILD)
-    endif()
+    DiscoverPrismTest(${test_name} POST_BUILD TIMEOUT ${_test_timeout}
+        ${_test_labels} ${_test_serial} ${_test_prefix})
     set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${test_name})
 endfunction()
 
@@ -128,28 +128,7 @@ function(AddExperimentTest source_file)
         ${CMAKE_SOURCE_DIR}/Include)
     target_link_libraries(${experiment_target} PRIVATE GTest::gtest PrismTestSupport)
 
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${experiment_target} PRIVATE -g1 -Os)
-    endif()
-
-    if(MINGW)
-        target_compile_options(${experiment_target} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
-        set_target_properties(${experiment_target} PROPERTIES
-            ENABLE_EXPORTS OFF
-            CROSSCOMPILING_EMULATOR ""
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-        get_filename_component(_experiment_test_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        gtest_discover_tests(${experiment_target}
-            PROPERTIES TIMEOUT 60
-                       LABELS experiment
-                       ENVIRONMENT "PATH=${_experiment_test_runtime_bin};C:/Windows/System32;C:/Windows"
-            DISCOVERY_MODE PRE_TEST)
-    else()
-        gtest_discover_tests(${experiment_target}
-            PROPERTIES TIMEOUT 60
-                       LABELS experiment
-            DISCOVERY_MODE PRE_TEST)
-    endif()
+    DiscoverPrismTest(${experiment_target} PRE_TEST TIMEOUT 60 LABELS experiment)
     set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${experiment_target})
 endfunction()
 
@@ -222,7 +201,7 @@ function(AssertPrismProductionBoundaries)
 endfunction()
 
 function(AssertPrismDnsResolverBoundaries)
-    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Net/Dns/Resolver.hpp" _resolver_source)
+    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Network/Dns/Resolver.hpp" _resolver_source)
     if(_resolver_source MATCHES "\\[this, *&name")
         message(FATAL_ERROR "Prism DNS resolver must not capture Resolver or borrowed name")
     endif()
@@ -231,8 +210,8 @@ endfunction()
 
 function(AssertPrismTrafficBoundaries)
     PrismAssertTrafficBoundary(
-        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/TrafficCnt.hpp"
-        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/TrafficCnt.cpp")
+        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Network/TrafficCounter.hpp"
+        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/TrafficCounter.cpp")
 endfunction()
 
 add_subdirectory(Prism)
@@ -252,6 +231,9 @@ AssertPrismTrafficBoundaries()
 add_test(NAME PrismTrafficBoundarySelfTest
     COMMAND "${CMAKE_COMMAND}" -P
         "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/TrafficT.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PathProp.cmake")
+add_test(NAME PrismNgtcpPatch
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PatchProp.cmake")
 
 if(PRISM_ENABLE_INTEROP)
     find_program(PRISM_POWERSHELL_EXECUTABLE NAMES pwsh powershell)

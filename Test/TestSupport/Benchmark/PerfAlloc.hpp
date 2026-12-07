@@ -7,8 +7,8 @@
 
 #pragma once
 
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -20,8 +20,8 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
 #include <malloc.h>
+#include <windows.h>
 #endif
 
 namespace PrismMuxPerfAllocation
@@ -89,7 +89,7 @@ namespace PrismMuxPerfAllocation
         }
 #ifdef _WIN32
         const auto Depth = CaptureStackBackTrace(2U, static_cast<DWORD>(StackFrameCapacity),
-                                                 StackFrames[Index].data(), nullptr);
+            StackFrames[Index].data(), nullptr);
         StackSizes[Index] = Size;
         StackDepths[Index] = static_cast<std::uint16_t>(Depth);
 #endif
@@ -160,7 +160,7 @@ namespace PrismMuxPerfAllocation
             AlignedCalls.store(0U, std::memory_order_relaxed);
             AlignedBytes.store(0U, std::memory_order_relaxed);
             StackSampling.store(std::getenv("PRISM_MUX_ALLOCATION_STACKS") != nullptr,
-                                std::memory_order_relaxed);
+                std::memory_order_relaxed);
             Active.store(true, std::memory_order_release);
         }
 
@@ -196,11 +196,11 @@ namespace PrismMuxPerfAllocation
             return;
         }
         std::fprintf(Output, "mux-alloc-stack module=0x%llx samples=%zu stride=%zu capacity=%zu\n",
-                     static_cast<unsigned long long>(Module), Count, StackSampleStride, StackSampleCapacity);
+            static_cast<unsigned long long>(Module), Count, StackSampleStride, StackSampleCapacity);
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
             std::fprintf(Output, "mux-alloc-stack sample=%zu size=%zu depth=%u frames=", Index,
-                         StackSizes[Index], static_cast<unsigned int>(StackDepths[Index]));
+                StackSizes[Index], static_cast<unsigned int>(StackDepths[Index]));
             for (std::size_t Frame = 0; Frame < StackDepths[Index]; ++Frame)
             {
                 const char* Separator = "";
@@ -209,8 +209,8 @@ namespace PrismMuxPerfAllocation
                     Separator = ";";
                 }
                 std::fprintf(Output, "%s0x%llx", Separator,
-                             static_cast<unsigned long long>(
-                                 reinterpret_cast<std::uintptr_t>(StackFrames[Index][Frame])));
+                    static_cast<unsigned long long>(
+                        reinterpret_cast<std::uintptr_t>(StackFrames[Index][Frame])));
             }
             std::fprintf(Output, "\n");
         }
@@ -221,4 +221,4 @@ namespace PrismMuxPerfAllocation
         }
 #endif
     }
-}
+} // namespace PrismMuxPerfAllocation

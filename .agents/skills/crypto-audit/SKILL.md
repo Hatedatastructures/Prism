@@ -22,35 +22,35 @@ description: 修改 Prism AEAD、X25519、HKDF、BLAKE3、密钥派生、随机�
 
 <!-- prism-anchor:shadowsocks2022-salt
 type=symbol-set
-source=Include/Prism/Protocols/Shadowsocks2022/Connection/ConnHs.hpp, Include/Prism/Protocols/Shadowsocks2022/KeyDerive.hpp
+source=Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/Handshake.hpp, Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/KeyDerive.hpp
 -->
 Salt
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:shadowsocks2022-nonce
 type=symbol-set
-source=Include/Prism/Protocols/Shadowsocks2022/ChunkCodec.hpp
+source=Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp
 -->
 Nonce
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:vmess-auth-material
 type=symbol-set
-source=Include/Prism/Protocols/Vmess/ChunkCodec.hpp
+source=Include/Prism/Protocols/Proxy/Vmess/Wire/Chunk.hpp
 -->
 Nonce
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:trojan-auth-material
 type=symbol-set
-source=Include/Prism/Protocols/Trojan/CredCodec.hpp
+source=Include/Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp
 -->
 Password
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:vless-auth-material
 type=symbol-set
-source=Include/Prism/Protocols/Vless/Types.hpp
+source=Include/Prism/Protocols/Proxy/Vless/Types.hpp
 -->
 Uuid
 <!-- /prism-anchor -->

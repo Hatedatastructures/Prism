@@ -1,21 +1,22 @@
 /** @file QuicState.hpp @brief 实际 QUIC 连接集合、原 executor 回收与 typed 排空失败。 */
 #pragma once
-#include <Prism/Contract/Ingress/QuicConn.hpp>
-#include <Prism/Foundation/Executor/ExecReaper.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Fault/FailState.hpp>
-#include <Prism/Lifecycle/DrainFence.hpp>
+#include <Prism/Contracts/Transport/QuicConnection.hpp>
+#include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Lifecycle/DrainFence.hpp>
+
 #include <atomic>
+#include <cstddef>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <vector>
-#include <cstddef>
-#include <expected>
+
 namespace Prism::Protocols
 {
     /** @brief 管理 QUIC 连接集合、关闭请求和退休屏障。 */
     class QuicState final : public Prism::Executor::ClosingResource,
-        public std::enable_shared_from_this<QuicState>
+                            public std::enable_shared_from_this<QuicState>
     {
     public:
         /**
@@ -29,8 +30,7 @@ namespace Prism::Protocols
          * @param Owner 非空的连接所有者。
          * @return 登记成功返回 true；已封止或不能接纳时返回 false。
          */
-        [[nodiscard]] auto Track(
-            std::shared_ptr<Prism::Contract::QuicConnectionOwner> Owner)
+        [[nodiscard]] auto Track(std::shared_ptr<Prism::Contract::QuicConnectionOwner> Owner)
             -> bool;
 
         /**
@@ -104,8 +104,8 @@ namespace Prism::Protocols
         [[nodiscard]] auto IsRetired() const noexcept
             -> bool override
         {
-            return Closed_.load(std::memory_order_acquire) &&
-                Active_.load(std::memory_order_acquire) == 0 && Barrier_.Active() == 0;
+            return Closed_.load(std::memory_order_acquire) && Active_.load(std::memory_order_acquire) == 0 &&
+                Barrier_.Active() == 0;
         }
 
         /**
@@ -125,6 +125,7 @@ namespace Prism::Protocols
          */
         [[nodiscard]] auto Drain()
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>;
+
     private:
         /**
          * @brief 在回收执行器上向已登记连接提交关闭请求。
@@ -152,11 +153,11 @@ namespace Prism::Protocols
             -> void;
 
         /** @brief 与执行器关联的上下文所有者。 */
-        std::shared_ptr<Prism::Executor::IoCtxOwner> Context_;
+        std::shared_ptr<Prism::Executor::IoContextOwner> Context_;
         /** @brief 用于保留未退休状态的关闭存储弱引用。 */
         std::weak_ptr<Prism::Executor::CloseStore> Storage_;
         /** @brief 向原执行器提交关闭工作的回收器。 */
-        std::shared_ptr<Prism::Executor::ExecReaper> Reclaimer_;
+        std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer_;
         /** @brief 跟踪已登记连接的退休屏障。 */
         Prism::Lifecycle::DrainFence Barrier_;
         /** @brief 持有尚未报告结束的连接。 */
@@ -172,4 +173,4 @@ namespace Prism::Protocols
         /** @brief 尚未清除的关闭请求失败。 */
         std::atomic<std::shared_ptr<const Prism::Fault::Failure>> CloseFailure_{};
     };
-}
+} // namespace Prism::Protocols

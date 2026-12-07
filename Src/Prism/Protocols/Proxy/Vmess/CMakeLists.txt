@@ -1,0 +1,35 @@
+PrismAddStaticTarget(PrismProtocolVmess
+    SOURCES
+        Wire/Auth.cpp
+        Wire/Chunk.cpp
+        Wire/Request.cpp
+        Wire/Response.cpp
+        Binding.cpp
+        Vmess.cpp
+        Admission.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Auth/Crypto.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Auth/Header.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Auth/Id.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Auth/Kdf.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Wire/Chunk.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Auth/ShakeXof.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Chunk/Action.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Chunk/Read.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/Run.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/RelayStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Chunk/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/Handshake.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/Io.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Session/State.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Wire/Credentials.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/PacketSession.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Packet.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Admission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Wire/Request.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Wire/Response.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Types.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vmess/Vmess.hpp
+)

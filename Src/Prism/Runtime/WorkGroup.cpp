@@ -1,7 +1,7 @@
 /** @file WorkGroup.cpp @brief worker 集合调度与统一排空实现。 */
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Foundation/Executor/ExecReaper.hpp>
-#include <Prism/Foundation/Fault/FailState.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Runtime/WorkGroup.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -81,7 +81,7 @@ namespace Prism::Runtime
             std::atomic<std::size_t> Completed{0};
             std::atomic<std::shared_ptr<ShutdownSignalRelay>> Notification;
         };
-    }
+    } // namespace Detail
 
     namespace
     {
@@ -110,7 +110,7 @@ namespace Prism::Runtime
         struct ShutdownNotification final
         {
             ShutdownNotification(std::shared_ptr<Detail::WorkerShutdownJoin> Value,
-                                 std::shared_ptr<Detail::ShutdownSignalRelay> RelayValue) noexcept
+                std::shared_ptr<Detail::ShutdownSignalRelay> RelayValue) noexcept
                 : Join(std::move(Value)), Relay(std::move(RelayValue))
             {
                 Join->Notification.store(Relay, std::memory_order_release);
@@ -142,23 +142,12 @@ namespace Prism::Runtime
         [[nodiscard]] auto ClosingFailureFromException(std::exception_ptr Error) noexcept
             -> Prism::Fault::Failure
         {
-            try
-            {
-                if (Error)
-                    std::rethrow_exception(Error);
-            }
-            catch (const std::system_error& System)
-            {
-                return Prism::Fault::FromNative(System.code());
-            }
-            catch (...)
-            {
-            }
-            return {Prism::Fault::Code::Blocked};
+            return Prism::Fault::FromException(std::move(Error), Prism::Fault::Code::Blocked,
+                Prism::Fault::Code::Blocked);
         }
 
         auto RecordFirst(std::optional<Prism::Fault::Failure>& First,
-                         const Prism::Fault::Failure Failure) noexcept
+            const Prism::Fault::Failure Failure) noexcept
             -> void
         {
             if (Failure.Failed() && !First)
@@ -171,7 +160,7 @@ namespace Prism::Runtime
             std::shared_ptr<Detail::WorkerShutdownJoin> Join;
 
             auto operator()(std::exception_ptr Exception,
-                            std::expected<void, Prism::Fault::Failure> Result) noexcept
+                std::expected<void, Prism::Fault::Failure> Result) noexcept
                 -> void
             {
                 if (Exception)
@@ -184,7 +173,7 @@ namespace Prism::Runtime
         };
 
         [[nodiscard]] auto FirstWorkerFailureOr(const Detail::WorkerShutdownJoin& Join,
-                                                const Prism::Fault::Failure Fallback) noexcept
+            const Prism::Fault::Failure Fallback) noexcept
             -> Prism::Fault::Failure
         {
             const auto First = Join.FirstFailure.Load();
@@ -219,8 +208,8 @@ namespace Prism::Runtime
         Workers_.reserve(Count);
         for (std::size_t Index = 0; Index < Count; ++Index)
         {
-            Workers_.push_back(std::make_shared<Worker>(Worker::Options{
-                Value.Process, Prism::WorkerId{static_cast<std::uint64_t>(Index + 1)}, Value.Generation,
+            Workers_.push_back(std::make_shared<Worker>(Worker::Options{Value.Process,
+                Prism::WorkerId{static_cast<std::uint64_t>(Index + 1)}, Value.Generation,
                 Value.MailboxCapacity, Value.Dns, Publication_, Value.Bytes, SharedBytes, Value.Storage}));
         }
     }
@@ -249,7 +238,7 @@ namespace Prism::Runtime
     }
 
     auto WorkGroup::PrepareGeneration(const Prism::GenerationId Base,
-                                        Prism::Foundation::GenerationPin Candidate)
+        Prism::Foundation::GenerationPin Candidate)
         -> Net::awaitable<std::expected<std::vector<GenerationPrepareAck>, Prism::Fault::Failure>>
     {
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
@@ -302,7 +291,7 @@ namespace Prism::Runtime
     }
 
     auto WorkGroup::Dispatch(const Prism::WorkerId Id, const Prism::GenerationId Generation,
-                               WorkerDispatchCommand CommandValue)
+        WorkerDispatchCommand CommandValue)
         -> WorkerDispatchResult
     {
         auto* WorkerValue = Find(Id);
@@ -372,7 +361,7 @@ namespace Prism::Runtime
                 for (const auto& WorkerValue : Workers_)
                 {
                     if (!WorkerValue ||
-                        !Prism::Executor::ExecReaper::CanDispatch(WorkerValue->Executor()))
+                        !Prism::Executor::ExecutorReaper::CanDispatch(WorkerValue->Executor()))
                     {
                         Join->FirstFailure.Record({Prism::Fault::Code::Blocked});
                         Join->Completed.fetch_add(1U, std::memory_order_release);
@@ -381,7 +370,7 @@ namespace Prism::Runtime
                     try
                     {
                         Net::co_spawn(WorkerValue->Executor(), RunWorkerShutdown(WorkerValue),
-                                      WorkerShutdownCompletion{Join});
+                            WorkerShutdownCompletion{Join});
                     }
                     catch (...)
                     {
@@ -403,18 +392,18 @@ namespace Prism::Runtime
                 using Net::experimental::awaitable_operators::operator||;
                 const auto Waited =
                     co_await (Arrived.async_receive(Net::redirect_error(Net::use_awaitable, ArrivalError)) ||
-                              Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError)));
+                        Timer.async_wait(Net::redirect_error(Net::use_awaitable, TimerError)));
                 if (Waited.index() == 1U && Join->Completed.load(std::memory_order_acquire) < Join->Expected)
                 {
                     if (TimerError)
-                        co_return std::unexpected(FirstWorkerFailureOr(
-                            *Join, Prism::Fault::FromNative(static_cast<std::error_code>(TimerError))));
+                        co_return std::unexpected(FirstWorkerFailureOr(*Join,
+                            Prism::Fault::FromNative(static_cast<std::error_code>(TimerError))));
                     co_return std::unexpected(
                         FirstWorkerFailureOr(*Join, Prism::Fault::Failure{Prism::Fault::Code::Timeout}));
                 }
                 if (ArrivalError && ArrivalError != Net::error::operation_aborted)
-                    co_return std::unexpected(FirstWorkerFailureOr(
-                        *Join, Prism::Fault::FromNative(static_cast<std::error_code>(ArrivalError))));
+                    co_return std::unexpected(FirstWorkerFailureOr(*Join,
+                        Prism::Fault::FromNative(static_cast<std::error_code>(ArrivalError))));
             }
             RecordFirst(FirstFailure, Join->FirstFailure.Load());
             ShutdownJoin_.reset();
@@ -425,8 +414,8 @@ namespace Prism::Runtime
             {
                 const auto Executor = Workers_.front()->Executor();
                 co_await RetireClosingStorage(
-                    ClosingSettlement{Prism::Executor::IoCtxOwner::Storage(Executor), CallerExecutor,
-                                      Deadline},
+                    ClosingSettlement{Prism::Executor::IoContextOwner::Storage(Executor), CallerExecutor,
+                        Deadline},
                     FirstFailure);
             }
             catch (...)
@@ -441,7 +430,7 @@ namespace Prism::Runtime
     }
 
     auto WorkGroup::RetireClosingStorage(ClosingSettlement Settlement,
-                                           std::optional<Prism::Fault::Failure>& FirstFailure)
+        std::optional<Prism::Fault::Failure>& FirstFailure)
         -> Net::awaitable<void>
     {
         if (!Settlement.Storage)
@@ -493,7 +482,7 @@ namespace Prism::Runtime
             using Net::experimental::awaitable_operators::operator||;
             const auto Waited =
                 co_await (Signal.async_receive(Net::redirect_error(Net::use_awaitable, SignalError)) ||
-                          Slice.async_wait(Net::redirect_error(Net::use_awaitable, TimerError)));
+                    Slice.async_wait(Net::redirect_error(Net::use_awaitable, TimerError)));
             if (Waited.index() == 0U)
                 Slice.cancel();
             if (TimerError && TimerError != Net::error::operation_aborted)
@@ -504,7 +493,7 @@ namespace Prism::Runtime
             if (SignalError && SignalError != Net::error::operation_aborted)
             {
                 RecordFirst(FirstFailure,
-                            Prism::Fault::FromNative(static_cast<std::error_code>(SignalError)));
+                    Prism::Fault::FromNative(static_cast<std::error_code>(SignalError)));
                 break;
             }
         }
@@ -550,7 +539,7 @@ namespace Prism::Runtime
             auto Local = WorkerValue->TraceRing()->Query(QueryValue);
             Result.HasMore = Result.HasMore || Local.HasMore;
             Result.Records.insert(Result.Records.end(), std::make_move_iterator(Local.Records.begin()),
-                                  std::make_move_iterator(Local.Records.end()));
+                std::make_move_iterator(Local.Records.end()));
             Result.Cursors.insert(Result.Cursors.end(), Local.Cursors.begin(), Local.Cursors.end());
             Result.Loss.insert(Result.Loss.end(), Local.Loss.begin(), Local.Loss.end());
         }

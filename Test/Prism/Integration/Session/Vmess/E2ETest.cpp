@@ -10,10 +10,8 @@ namespace
 {
     TEST(TcpListener, VmessTcpConnectFullChain)
     {
-        const auto Result = RunVmessConnect(
-            Vmess::Address{Vmess::AddressType::Domain, "example.com", 443},
-            Vmess::ClientConfig{TestUuid()},
-            Vmess::ServerConfig{TestUuid()});
+        const auto Result = RunVmessConnect(Vmess::Address{Vmess::AddressType::Domain, "example.com", 443},
+            Vmess::ClientConfig{TestUuid()}, Vmess::ServerConfig{TestUuid()});
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::Success);
         EXPECT_EQ(Result.Echo, "vmess runtime payload");
@@ -23,10 +21,8 @@ namespace
 
     TEST(TcpListener, VmessTcpConnectIpv4)
     {
-        const auto Result = RunVmessConnect(
-            Vmess::Address{Vmess::AddressType::Ipv4, "1.2.3.4", 80},
-            Vmess::ClientConfig{TestUuid()},
-            Vmess::ServerConfig{TestUuid()});
+        const auto Result = RunVmessConnect(Vmess::Address{Vmess::AddressType::Ipv4, "1.2.3.4", 80},
+            Vmess::ClientConfig{TestUuid()}, Vmess::ServerConfig{TestUuid()});
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::Success);
         EXPECT_EQ(Result.Echo, "vmess runtime payload");
@@ -38,10 +34,8 @@ namespace
     {
         std::string WireHost(16, '\0');
         WireHost.back() = '\x01';
-        const auto Result = RunVmessConnect(
-            Vmess::Address{Vmess::AddressType::Ipv6, std::move(WireHost), 80},
-            Vmess::ClientConfig{TestUuid()},
-            Vmess::ServerConfig{TestUuid()});
+        const auto Result = RunVmessConnect(Vmess::Address{Vmess::AddressType::Ipv6, std::move(WireHost), 80},
+            Vmess::ClientConfig{TestUuid()}, Vmess::ServerConfig{TestUuid()});
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::Success);
         EXPECT_EQ(Result.Echo, "vmess runtime payload");
@@ -51,18 +45,15 @@ namespace
         const auto Address = Network::IpAddress(*Host);
         ASSERT_TRUE(Address);
         ASSERT_TRUE(Address->is_v6());
-        EXPECT_EQ(Address->to_v6().to_bytes(),
-            Net::ip::address_v6::loopback().to_bytes());
+        EXPECT_EQ(Address->to_v6().to_bytes(), Net::ip::address_v6::loopback().to_bytes());
         EXPECT_EQ(Result.Port, "80");
     }
 
     TEST(TcpListener, VmessTcpConnectBadUuid)
     {
         // 服务端期望 TestUuid，客户端使用全零；检查连接失败且无回显。
-        const auto Result = RunVmessConnect(
-            Vmess::Address{Vmess::AddressType::Domain, "example.net", 22},
-            Vmess::ClientConfig{},
-            Vmess::ServerConfig{TestUuid()});
+        const auto Result = RunVmessConnect(Vmess::Address{Vmess::AddressType::Domain, "example.net", 22},
+            Vmess::ClientConfig{}, Vmess::ServerConfig{TestUuid()});
         EXPECT_TRUE(Result.Failure.Failed());
         EXPECT_TRUE(Result.Echo.empty());
     }
@@ -70,17 +61,12 @@ namespace
     TEST(TcpListener, VmessTcpConnectDialRefused)
     {
         Net::io_context Io;
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VmessSessionFactory{
-                {}, Vmess::ServerConfig{TestUuid()}, {}, {}, true},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{2})});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VmessSessionFactory{{}, Vmess::ServerConfig{TestUuid()}, {}, {}, true},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{2})});
 
         bool SawClose = false;
-        RunCoro(Io, RunVmessDialRefusedFlow(
-            VmessDialRefusedFlow{Io, Listener, SawClose}));
+        RunCoro(Io, RunVmessDialRefusedFlow(VmessDialRefusedFlow{Io, Listener, SawClose}));
         EXPECT_TRUE(SawClose);
     }
 
@@ -89,19 +75,13 @@ namespace
         Net::io_context Io;
         auto Echo = StartVmessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<VmessChain>(
-            VmessChain{Io.get_executor(), EchoPort});
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VmessSessionFactory{
-                StateObj, Vmess::ServerConfig{TestUuid()}},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{3})});
+        auto StateObj = std::make_shared<VmessChain>(VmessChain{Io.get_executor(), EchoPort});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VmessSessionFactory{StateObj, Vmess::ServerConfig{TestUuid()}},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{3})});
 
         bool CleanEof = false;
-        RunCoro(Io, RunVmessHalfCloseFlow(
-            VmessHalfCloseFlow{Io, Listener, Echo, CleanEof}));
+        RunCoro(Io, RunVmessHalfCloseFlow(VmessHalfCloseFlow{Io, Listener, Echo, CleanEof}));
         EXPECT_TRUE(CleanEof);
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -111,25 +91,18 @@ namespace
         Net::io_context Io;
         auto Echo = StartVmessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<VmessChain>(
-            VmessChain{Io.get_executor(), EchoPort});
+        auto StateObj = std::make_shared<VmessChain>(VmessChain{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListen Listen(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VmessSessionFactory{
-                StateObj, Vmess::ServerConfig{TestUuid()}},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{5})});
+        Runtime::TcpListen Listen(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VmessSessionFactory{StateObj, Vmess::ServerConfig{TestUuid()}},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{5})});
 
         VmessLargePayloadResult Result;
         const auto Expected = MakeVmessLargePayload();
         Result.Sent = Expected;
-        RunCoro(Io, RunVmessLargePayloadFlow(
-            VmessLargePayloadFlow{Io, Listen, Echo, Result}));
+        RunCoro(Io, RunVmessLargePayloadFlow(VmessLargePayloadFlow{Io, Listen, Echo, Result}));
 
-        EXPECT_TRUE(Result.Failure.Succeeded())
-            << Prism::Fault::Describe(Result.Failure.Code);
+        EXPECT_TRUE(Result.Failure.Succeeded()) << Prism::Fault::Describe(Result.Failure.Code);
         EXPECT_TRUE(Result.SameExecutor);
         EXPECT_TRUE(Result.ShutdownDelivered);
         EXPECT_TRUE(Result.CleanEof);
@@ -146,20 +119,15 @@ namespace
         Net::io_context Io;
         auto Echo = StartVmessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<VmessChain>(
-            VmessChain{Io.get_executor(), EchoPort});
+        auto StateObj = std::make_shared<VmessChain>(VmessChain{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VmessSessionFactory{
-                StateObj, Vmess::ServerConfig{TestUuid()}, std::chrono::milliseconds(150)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{4})});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VmessSessionFactory{StateObj, Vmess::ServerConfig{TestUuid()},
+                std::chrono::milliseconds(150)},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{4})});
 
         bool Closed = false;
-        RunCoro(Io, RunVmessIdleFlow(
-            VmessIdleFlow{Io, Listener, Echo, Closed}));
+        RunCoro(Io, RunVmessIdleFlow(VmessIdleFlow{Io, Listener, Echo, Closed}));
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*Echo.Failure);
     }

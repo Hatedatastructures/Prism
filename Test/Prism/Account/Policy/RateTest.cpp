@@ -9,12 +9,12 @@ namespace
     struct StaleGenerationWorkerState final
     {
         std::shared_ptr<const PolicySnapshot> InitialPolicy;
-        std::shared_ptr<const AcctBind> Current;
+        std::shared_ptr<const AccountBinding> Current;
         Prism::Account::CredentialIndexView View;
         std::barrier<>* Gate;
         std::atomic<std::uint32_t>* StaleAccepted;
         std::atomic<std::uint32_t>* StalePolicyAccepted;
-        PolicyVer InitialVersion;
+        PolicyVersion InitialVersion;
     };
 
     auto RunStaleGenerationWorker(StaleGenerationWorkerState State)
@@ -22,9 +22,9 @@ namespace
     {
         State.Gate->arrive_and_wait();
         auto Admission = Acquire(State.View,
-                                 {.Credential = CredentialOf(State.Current),
-                                  .Rate = RateRequest{0, 200, 1},
-                                  .RequiredPolicyVersion = State.InitialVersion});
+            {.Credential = CredentialOf(State.Current),
+                .Rate = RateRequest{0, 200, 1},
+                .RequiredPolicyVersion = State.InitialVersion});
         if (Admission)
         {
             State.StaleAccepted->fetch_add(1, std::memory_order_relaxed);
@@ -77,7 +77,7 @@ namespace
             }
         }
     }
-}
+} // namespace
 
 TEST(PrismAccountRate, StrictGlobalPolicyIsSharedAcrossWorkers)
 {
@@ -116,10 +116,9 @@ TEST(PrismAccountRate, RejectsZeroWorkerShardCount)
 
 TEST(PrismAccountRecord, DirectConstructionKeepsPolicyGenerationConsistent)
 {
-    const auto Generation = PolicyVer{77};
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{117},
-                                    .CredentialValue = Credential::Password("direct-generation-account")});
+    const auto Generation = PolicyVersion{77};
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{117},
+        .CredentialValue = Credential::Password("direct-generation-account")});
     AccountStore Directory(Prism::Account::StoreOptions{.InitialPolicyVersion = Generation});
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{117});
@@ -132,10 +131,9 @@ TEST(PrismAccountRecord, DirectConstructionKeepsPolicyGenerationConsistent)
 TEST(PrismAccountRate, ReconfigurationRebasesWindowAndRejectsConcurrentStaleGeneration)
 {
     constexpr std::size_t StaleWorkers = 8;
-    const auto Initial =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
-                                    .CredentialValue = Credential::Password("window-reconfiguration-account"),
-                                    .Rate = StrictGlobalRatePolicy{1, 100}});
+    const auto Initial = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
+        .CredentialValue = Credential::Password("window-reconfiguration-account"),
+        .Rate = StrictGlobalRatePolicy{1, 100}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Initial));
     const auto PublishedInitial = Directory.FindById(Prism::AccountId{118});
@@ -148,10 +146,9 @@ TEST(PrismAccountRate, ReconfigurationRebasesWindowAndRejectsConcurrentStaleGene
         Acquire(View, {.Credential = CredentialOf(PublishedInitial), .Rate = RateRequest{0, 100, 1}});
     ASSERT_TRUE(Consumed);
     Consumed->Release();
-    const auto Replacement =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
-                                    .CredentialValue = Credential::Password("window-reconfiguration-account"),
-                                    .Rate = StrictGlobalRatePolicy{2, 1000}});
+    const auto Replacement = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
+        .CredentialValue = Credential::Password("window-reconfiguration-account"),
+        .Rate = StrictGlobalRatePolicy{2, 1000}});
     ASSERT_TRUE(Publish(Directory, Replacement));
     const auto PublishedReplacement = Directory.FindById(Prism::AccountId{118});
     ASSERT_TRUE(PublishedReplacement);
@@ -166,9 +163,8 @@ TEST(PrismAccountRate, ReconfigurationRebasesWindowAndRejectsConcurrentStaleGene
     for (std::size_t Index = 0; Index < StaleWorkers; ++Index)
     {
         Threads.emplace_back(RunStaleGenerationWorker,
-                             StaleGenerationWorkerState{InitialPolicy, PublishedReplacement, View, &Gate,
-                                                        &StaleAccepted, &StalePolicyAccepted,
-                                                        InitialGeneration});
+            StaleGenerationWorkerState{InitialPolicy, PublishedReplacement, View, &Gate, &StaleAccepted,
+                &StalePolicyAccepted, InitialGeneration});
     }
     Gate.arrive_and_wait();
     Gate.arrive_and_wait();
@@ -249,8 +245,8 @@ TEST(PrismAccountQuota, ConcurrentReservationUsesSingleBoundedCASLedger)
 {
     AccountStore Directory;
     const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{1U},
-                                                    .CredentialValue = Credential::Password("quota-ledger"),
-                                                    .Quota = {.MaxBytes = 100}});
+        .CredentialValue = Credential::Password("quota-ledger"),
+        .Quota = {.MaxBytes = 100}});
     ASSERT_TRUE(Publish(Directory, Record));
     auto Lease = Acquire(CompileView(Directory), {.Credential = CredentialOf(Record)});
     ASSERT_TRUE(Lease);

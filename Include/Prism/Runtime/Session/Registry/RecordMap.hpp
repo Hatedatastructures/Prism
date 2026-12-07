@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include <Prism/Runtime/Session/Registry/SessInfo.hpp>
+#include <Prism/Runtime/Session/Registry/Info.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>
 
 #include <array>
@@ -19,7 +19,7 @@ namespace Prism::Runtime::Detail
     struct SessionRegistryRecord final
     {
         /** @brief 快照中的会话信息值。 */
-        SessInfo Info;
+        SessionInfo Info;
         /** @brief 与其他快照共享的注册及退休状态。 */
         std::shared_ptr<SessionRegistryEntry> Entry;
     };
@@ -75,8 +75,7 @@ namespace Prism::Runtime::Detail
              * @param Other 待比较的迭代器。
              * @return 属于同一映射且位置相同时返回 true，否则返回 false。
              */
-            [[nodiscard]] auto operator==(const Iterator& Other) const
-                -> bool;
+            [[nodiscard]] auto operator==(const Iterator& Other) const -> bool;
 
         private:
             friend class RecordMap;
@@ -87,8 +86,7 @@ namespace Prism::Runtime::Detail
              * @param Index 当前分片下标；分片数表示结束位置。
              * @param Position 当前分片内的位置；结束位置不使用该值。
              */
-            Iterator(const RecordMap* Owner, std::size_t Index,
-                     Shard::const_iterator Position = {})
+            Iterator(const RecordMap* Owner, std::size_t Index, Shard::const_iterator Position = {})
                 : Owner_(Owner), Index_(Index), Position_(Position)
             {
             }

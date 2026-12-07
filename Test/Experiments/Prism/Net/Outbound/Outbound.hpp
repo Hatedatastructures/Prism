@@ -12,10 +12,10 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Net/Services/DialEgress.hpp>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Network/Dialer/Egress.hpp>
 #include "../Route/Route.hpp"
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 namespace Prism::Experiments::Outbound
 {
@@ -56,7 +56,7 @@ namespace Prism::Experiments::Outbound
          * @details 未强制正向时查询路由表。
          */
         [[nodiscard]] auto Dial(const Target& TargetValue, std::error_code& ErrorCode)
-            -> Net::awaitable<SharedIoCarrier>
+            -> Net::awaitable<SharedIoTransport>
         {
             std::string_view DialHost = TargetValue.Host;
             std::uint16_t DialPort = TargetValue.Port;

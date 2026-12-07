@@ -1,13 +1,13 @@
 /**
  * @file Storage.hpp
- * @brief 管理 SessReg 的快照、逻辑删除和 hook 投递。
+ * @brief 管理 SessionRegistry 的快照、逻辑删除和 hook 投递。
  */
 
 #pragma once
 
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Runtime/Session/SessCtrl.hpp>
-#include <Prism/Runtime/Session/Registry/SessInfo.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
+#include <Prism/Runtime/Session/Registry/Info.hpp>
 #include <Prism/Runtime/Session/Registry/RecordMap.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>
 
@@ -55,8 +55,7 @@ namespace Prism::Runtime::Detail
     struct SessionRegistryState final
     {
         /** @brief 原子发布的记录映射快照；条目退休状态由共享条目单独维护。 */
-        std::atomic<std::shared_ptr<const RecordMap>> Records{
-            std::make_shared<const RecordMap>()};
+        std::atomic<std::shared_ptr<const RecordMap>> Records{std::make_shared<const RecordMap>()};
         /** @brief 原子发布的账户运行实例拒绝集合快照。 */
         std::atomic<std::shared_ptr<const DeniedAccountRuntimeSet>> DeniedAccountRuntimes{
             std::make_shared<const DeniedAccountRuntimeSet>()};
@@ -95,7 +94,7 @@ namespace Prism::Runtime::Detail
             /** @brief 待更新记录的会话标识。 */
             std::uint64_t Id{0};
             /** @brief 携带身份校验信息和待发布字段的会话信息。 */
-            SessInfo Info;
+            SessionInfo Info;
         };
 
         /**
@@ -129,7 +128,7 @@ namespace Prism::Runtime::Detail
          * @note 返回后条目仍可能并发退休。
          */
         [[nodiscard]] static auto GetActiveControl(const std::shared_ptr<SessionRegistryEntry>& Entry)
-            -> std::shared_ptr<SessCtrl>;
+            -> std::shared_ptr<SessionControl>;
 
         /**
          * @brief 查询账户运行实例是否处于拒绝集合中。
@@ -138,10 +137,9 @@ namespace Prism::Runtime::Detail
          * @param Runtime 账户运行实例身份。
          * @return 集合包含该键时返回 true，否则返回 false。
          */
-        [[nodiscard]] static auto
-        IsAccountRuntimeDenied(const std::shared_ptr<SessionRegistryState>& StateValue,
-                               const std::uint64_t Account,
-                               const Prism::Account::AccountRuntimeIdentity& Runtime)
+        [[nodiscard]] static auto IsAccountRuntimeDenied(
+            const std::shared_ptr<SessionRegistryState>& StateValue, const std::uint64_t Account,
+            const Prism::Account::AccountRuntimeIdentity& Runtime)
             -> bool;
 
         /**
@@ -152,8 +150,7 @@ namespace Prism::Runtime::Detail
          * @return 已加入或原本已存在时成功；身份无效或复制、发布失败时返回错误。
          */
         [[nodiscard]] static auto DenyAccountRuntime(const std::shared_ptr<SessionRegistryState>& StateValue,
-                                                     const std::uint64_t Account,
-                                                     const Prism::Account::AccountRuntimeIdentity& Runtime)
+            const std::uint64_t Account, const Prism::Account::AccountRuntimeIdentity& Runtime)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
@@ -163,10 +160,9 @@ namespace Prism::Runtime::Detail
          * @param Runtime 有效的账户运行实例身份。
          * @return 已移除或原本不存在时成功；身份无效或复制、发布失败时返回错误。
          */
-        [[nodiscard]] static auto
-        RemoveAccountRuntimeDenial(const std::shared_ptr<SessionRegistryState>& StateValue,
-                                   const std::uint64_t Account,
-                                   const Prism::Account::AccountRuntimeIdentity& Runtime)
+        [[nodiscard]] static auto RemoveAccountRuntimeDenial(
+            const std::shared_ptr<SessionRegistryState>& StateValue, const std::uint64_t Account,
+            const Prism::Account::AccountRuntimeIdentity& Runtime)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
@@ -185,7 +181,7 @@ namespace Prism::Runtime::Detail
          * @note 注入失败或异常时保留逻辑删除状态，可由后续压实处理。
          */
         static auto EraseRetired(const std::shared_ptr<SessionRegistryState>& StateValue, std::uint64_t Id,
-                                 const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+            const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
             -> void;
 
         /**
@@ -194,9 +190,8 @@ namespace Prism::Runtime::Detail
          * @param Info 同步借用的会话信息。
          * @return 停机、账户与运行时身份不配对或命中拒绝门时返回 true，否则返回 false。
          */
-        [[nodiscard]] static auto
-        AccountRegistrationDenied(const std::shared_ptr<SessionRegistryState>& StateValue,
-                                  const SessInfo& Info)
+        [[nodiscard]] static auto AccountRegistrationDenied(
+            const std::shared_ptr<SessionRegistryState>& StateValue, const SessionInfo& Info)
             -> bool;
 
         /**
@@ -223,7 +218,7 @@ namespace Prism::Runtime::Detail
          *       分配异常可能传播。
          */
         [[nodiscard]] static auto Update(const std::shared_ptr<SessionRegistryState>& StateValue,
-                                         UpdateRequest Request)
+            UpdateRequest Request)
             -> bool;
 
         /**
@@ -235,7 +230,7 @@ namespace Prism::Runtime::Detail
          * @note 安装异常可能传播；指标回调安装失败时错误回调可能已安装。
          */
         static auto InstallHooks(const std::shared_ptr<SessionRegistryState>& StateValue, std::uint64_t Id,
-                                 const std::shared_ptr<SessionRegistryEntry>& Entry)
+            const std::shared_ptr<SessionRegistryEntry>& Entry)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**

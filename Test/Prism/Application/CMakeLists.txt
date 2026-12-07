@@ -1,33 +1,33 @@
-AddPrismTest(Startup/AsmLife.cpp AppAssemblyLifecycleTest)
-target_sources(AppAssemblyLifecycleTest PRIVATE Startup/LeaseTest.cpp)
-AddPrismTest(Startup/WorkFail.cpp ApplicationWorkerFailureTest)
+AddPrismTest(Startup/Lifecycle/AsmLife.cpp AppAssemblyLifecycleTest)
+target_sources(AppAssemblyLifecycleTest PRIVATE Startup/Lifecycle/LeaseTest.cpp)
+AddPrismTest(Startup/Shutdown/WorkFail.cpp ApplicationWorkerFailureTest)
 target_include_directories(ApplicationWorkerFailureTest PRIVATE "${PROJECT_SOURCE_DIR}/Src")
 target_link_libraries(ApplicationWorkerFailureTest PRIVATE PrismApplication)
 add_subdirectory(Storage)
 AddPrismTest(Storage/UsageTest.cpp UsagePersistenceTest)
 AddPrismTest(Storage/History.cpp HistoryStoreTest)
-AddPrismTest(Startup/StopRetire.cpp ShutdownRetirementTest)
+AddPrismTest(Startup/Shutdown/StopRetire.cpp ShutdownRetirementTest)
 target_sources(ShutdownRetirementTest PRIVATE
-    Startup/StopFlight.cpp Startup/TcpRetry.cpp
-    Startup/StopDriver.cpp Startup/ReapNoStat.cpp)
-AddPrismTest(Ingress/StartLife.cpp AppStartupLifecycleTest)
-AddPrismTest(Ingress/AcctStore.cpp AccountPersistenceTest)
-AddPrismTest(Startup/ProtoCfg.cpp AppProtocolConfigTest)
-AddPrismTest(Startup/NativeTls.cpp ApplicationNativeTlsTest)
-AddPrismTest(Startup/ReqPath.cpp ApplicationRequestPathTest)
-AddPrismTest(Ingress/Socks5Test.cpp Socks5IngressTest)
-AddPrismTest(Ingress/SockCancel.cpp Socks5CancelIngressTest)
-AddPrismTest(Ingress/FwdBasic.cpp HttpForwardBasicTest)
-AddPrismTest(Ingress/FwdOps.cpp HttpForwardOperationsTest)
-AddPrismTest(Ingress/RealStart.cpp RealityCarrierStartupTest)
-AddPrismTest(Ingress/TrustStart.cpp TrustTunnelStartupTest)
-AddPrismTest(Ingress/TuicStart.cpp TuicStartupTest)
-AddPrismTest(Ingress/RestStart.cpp RestlsStartupTest)
+    Startup/Shutdown/StopFlight.cpp Startup/Shutdown/TcpRetry.cpp
+    Startup/Shutdown/StopDriver.cpp Startup/Options/ReapNoStat.cpp)
+AddPrismTest(Ingress/Tunnels/StartLife.cpp AppStartupLifecycleTest)
+AddPrismTest(Ingress/Http/AcctStore.cpp AccountPersistenceTest)
+AddPrismTest(Startup/Options/ProtoCfg.cpp AppProtocolConfigTest)
+AddPrismTest(Startup/Lifecycle/NativeTls.cpp ApplicationNativeTlsTest)
+AddPrismTest(Startup/Options/ReqPath.cpp ApplicationRequestPathTest)
+AddPrismTest(Ingress/Socks/Socks5Test.cpp Socks5IngressTest)
+AddPrismTest(Ingress/Tls/SockCancel.cpp Socks5CancelIngressTest)
+AddPrismTest(Ingress/Http/FwdBasic.cpp HttpForwardBasicTest)
+AddPrismTest(Ingress/Http/FwdOps.cpp HttpForwardOperationsTest)
+AddPrismTest(Ingress/Tls/RealStart.cpp RealityCarrierStartupTest)
+AddPrismTest(Ingress/Tunnels/TrustStart.cpp TrustTunnelStartupTest)
+AddPrismTest(Ingress/Tunnels/TuicStart.cpp TuicStartupTest)
+AddPrismTest(Ingress/Tls/RestStart.cpp RestlsStartupTest)
 target_link_libraries(AppAssemblyLifecycleTest PRIVATE
     PrismApplication PrismComposition PrismFoundation PrismRuntime PrismNet PrismTransport
     PrismProtocolMux PrismProtocolAnytls PrismProtocolVless PrismProtocolTrojan PrismProtocolVmess
     PrismProtocolSocks5)
-target_sources(AppAssemblyLifecycleTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp Startup/CloseProbe.hpp)
+target_sources(AppAssemblyLifecycleTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp Startup/Lifecycle/CloseProbe.hpp)
 target_link_libraries(UsagePersistenceTest PRIVATE PrismApplication)
 target_sources(UsagePersistenceTest PRIVATE Storage/StorageFix.hpp)
 target_link_libraries(HistoryStoreTest PRIVATE PrismApplication PrismStatistics)
@@ -36,54 +36,54 @@ target_link_libraries(ShutdownRetirementTest PRIVATE
     PrismApplication PrismComposition PrismFoundation PrismRuntime PrismNet PrismTransport PrismAccount
     PrismIngressContract PrismProtocolMux PrismProtocolAnytls PrismProtocolVless PrismProtocolTrojan
     PrismProtocolVmess PrismProtocolSocks5)
-target_sources(ShutdownRetirementTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp Startup/RetireOwn.hpp)
+target_sources(ShutdownRetirementTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp Startup/Options/RetireOwn.hpp)
 target_link_libraries(AppStartupLifecycleTest PRIVATE
     PrismApplication PrismComposition PrismNet PrismProtocolMux PrismProtocolAnytls PrismProtocolVless
     PrismProtocolTrojan PrismProtocolVmess PrismProtocolSocks5)
-target_sources(AppStartupLifecycleTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp Storage/StorageFix.hpp)
+target_sources(AppStartupLifecycleTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp Storage/StorageFix.hpp)
 target_link_libraries(AccountPersistenceTest PRIVATE
     PrismApplication PrismComposition PrismNet PrismProtocolMux PrismProtocolAnytls PrismProtocolVless
     PrismProtocolTrojan PrismProtocolVmess PrismProtocolSocks5)
-target_sources(AccountPersistenceTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp)
+target_sources(AccountPersistenceTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp)
 target_link_libraries(AppProtocolConfigTest PRIVATE
     PrismApplication PrismComposition PrismAccount PrismNet PrismRuntime PrismProtocolMux
     PrismProtocolAnytls PrismProtocolSocks5 PrismProtocolHttp PrismProtocolVless PrismProtocolTrojan
     PrismProtocolVmess PrismProtocolShadowsocks2022)
-target_sources(AppProtocolConfigTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp)
+target_sources(AppProtocolConfigTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp)
 target_link_libraries(ApplicationNativeTlsTest PRIVATE
     PrismApplication PrismConfiguration PrismComposition PrismNet PrismProtocolEch PrismProtocolMux
     PrismProtocolAnytls PrismProtocolVless PrismProtocolTrojan PrismProtocolVmess PrismProtocolSocks5)
-target_sources(ApplicationNativeTlsTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp)
+target_sources(ApplicationNativeTlsTest PRIVATE Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp)
 target_link_libraries(ApplicationRequestPathTest PRIVATE
     PrismApplication PrismComposition PrismNet PrismProtocolMux PrismProtocolAnytls PrismProtocolVless
     PrismProtocolTrojan PrismProtocolVmess PrismProtocolSocks5)
-target_sources(ApplicationRequestPathTest PRIVATE Startup/StartHelp.hpp Startup/StartData.hpp Startup/EchoSrv.hpp)
+target_sources(ApplicationRequestPathTest PRIVATE Startup/Lifecycle/EventPage.cpp Startup/Options/OpProp.cpp Startup/Shutdown/StartHelp.hpp Startup/Options/StartData.hpp Startup/Lifecycle/EchoSrv.hpp)
 target_link_libraries(Socks5IngressTest PRIVATE PrismApplication PrismProtocolSocks5)
 target_sources(Socks5IngressTest PRIVATE
-    Ingress/SockEnv.hpp
-    Ingress/SocksCore.hpp
-    Ingress/SocksCli.hpp
-    Ingress/SocksOps.hpp
-    Ingress/SocksHelp.hpp)
+    Ingress/Socks/SockEnv.hpp
+    Ingress/Socks/SocksCore.hpp
+    Ingress/Socks/SocksCli.hpp
+    Ingress/Tunnels/SocksOps.hpp
+    Ingress/Socks/SocksHelp.hpp)
 target_link_libraries(Socks5CancelIngressTest PRIVATE PrismApplication PrismProtocolSocks5)
 target_sources(Socks5CancelIngressTest PRIVATE
-    Ingress/SockEnv.hpp
-    Ingress/SocksCore.hpp
-    Ingress/SocksCli.hpp
-    Ingress/SocksOps.hpp
-    Ingress/SocksHelp.hpp)
+    Ingress/Socks/SockEnv.hpp
+    Ingress/Socks/SocksCore.hpp
+    Ingress/Socks/SocksCli.hpp
+    Ingress/Tunnels/SocksOps.hpp
+    Ingress/Socks/SocksHelp.hpp)
 target_link_libraries(HttpForwardBasicTest PRIVATE PrismApplication)
 target_sources(HttpForwardBasicTest PRIVATE
-    Ingress/HttpApp.hpp
-    Ingress/OriginSrv.hpp
-    Ingress/HttpClient.hpp
-    Ingress/FwdHelp.hpp)
+    Ingress/Http/HttpApp.hpp
+    Ingress/Tls/OriginSrv.hpp
+    Ingress/Tls/HttpClient.hpp
+    Ingress/Http/FwdHelp.hpp)
 target_link_libraries(HttpForwardOperationsTest PRIVATE PrismApplication PrismDiagnoseBackend PrismFoundation)
 target_sources(HttpForwardOperationsTest PRIVATE
-    Ingress/HttpApp.hpp
-    Ingress/OriginSrv.hpp
-    Ingress/HttpClient.hpp
-    Ingress/FwdHelp.hpp)
+    Ingress/Http/HttpApp.hpp
+    Ingress/Tls/OriginSrv.hpp
+    Ingress/Tls/HttpClient.hpp
+    Ingress/Http/FwdHelp.hpp)
 target_link_libraries(RealityCarrierStartupTest PRIVATE PrismApplication)
 target_link_libraries(TrustTunnelStartupTest PRIVATE PrismApplication)
 target_link_libraries(TuicStartupTest PRIVATE PrismApplication)

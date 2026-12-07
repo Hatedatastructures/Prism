@@ -1,9 +1,11 @@
 /** @file StoreRun.hpp @brief 两库、实例身份、单写目录与异步关闭的进程级所有者。 */
 #pragma once
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Storage/Sqlite.hpp>
-#include <Prism/Resource/Storage/Executor.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Resource/Executor.hpp>
+#include <Prism/Infra/Sqlite.hpp>
+
 #include <boost/asio/awaitable.hpp>
+
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -181,4 +183,4 @@ namespace Prism::Application::Storage
         /** @brief 本次运行标识。 */
         std::string Incarnation_;
     };
-}
+} // namespace Prism::Application::Storage

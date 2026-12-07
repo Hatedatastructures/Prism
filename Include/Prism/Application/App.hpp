@@ -5,17 +5,17 @@
 
 #pragma once
 
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
 
 #include <boost/asio/io_context.hpp>
 
 #include <cstdint>
-#include <filesystem>
 #include <expected>
+#include <filesystem>
 #include <functional>
-#include <iostream>
 #include <iosfwd>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -137,8 +137,7 @@ namespace Prism::Application
          * @param 1 被禁止复制的应用。
          * @return 此操作已禁用。
          */
-        auto operator=(const App&)
-            -> App& = delete;
+        auto operator=(const App&) -> App& = delete;
 
         /**
          * @brief 禁止移动应用。
@@ -151,8 +150,7 @@ namespace Prism::Application
          * @param 1 被禁止移动的应用。
          * @return 此操作已禁用。
          */
-        auto operator=(App&&)
-            -> App& = delete;
+        auto operator=(App&&) -> App& = delete;
 
         /**
          * @brief 启动应用并发布就绪状态。

@@ -18,7 +18,7 @@ Operations 是给管理员查询和操作正在运行的 Prism 的独立 HTTP �
    npm ci --prefix Web
    Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
    # 上海时间 08:00–22:00：
-   cmake --build build --config Release --target PrismWeb -j 16
+   cmake --build build --config Release --target PrismWeb -j 32
    # 上海时间 22:00–08:00：使用 -j 1。
    ```
 

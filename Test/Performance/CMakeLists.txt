@@ -24,15 +24,15 @@ foreach(_protocol_report_target IN ITEMS
     YamuxMultiStreamPerf WsStreamBulkPerf)
     if(TARGET ${_protocol_report_target})
         target_sources(${_protocol_report_target} PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/Protocol/PerfReport.hpp)
+            ${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Proxy/Baseline/PerfReport.hpp)
     endif()
 endforeach()
 if(TARGET MuxEgressTopologyPerf)
     target_sources(MuxEgressTopologyPerf PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Mux/TopoCheck.hpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/Protocol/Mux/Smux/TopoCheck.hpp)
 endif()
 
-add_executable(AllProtoTransfer Transfer/AllProto.cpp)
+add_executable(AllProtoTransfer Transfer/Chunk/AllProto.cpp)
 target_compile_options(AllProtoTransfer PRIVATE ${_perf_compile_options})
 target_link_libraries(AllProtoTransfer PRIVATE
     PrismTransport PrismProtocolShadowsocks2022 PrismProtocolSocks5 PrismProtocolTrojan
@@ -40,16 +40,16 @@ target_link_libraries(AllProtoTransfer PRIVATE
 add_test(NAME Perf_AllProtoTransfer COMMAND AllProtoTransfer)
 set_tests_properties(Perf_AllProtoTransfer PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-AddPrismPerfTest(Net/DialPerf.cpp DialerLatencyPerf 60 RUN_SERIAL)
-target_sources(DialerLatencyPerf PRIVATE Net/DialTypes.hpp)
+AddPrismPerfTest(Misc/NetDialPerf.cpp DialerLatencyPerf 60 RUN_SERIAL)
+target_sources(DialerLatencyPerf PRIVATE Misc/NetDialTypes.hpp)
 target_link_libraries(DialerLatencyPerf PRIVATE
     PrismFoundation PrismTransport PrismNet PrismNetworkModel)
 
-AddPrismPerfTest(Transport/BulkTest.cpp MemoryPerf)
+AddPrismPerfTest(Misc/TransBulkTest.cpp MemoryPerf)
 target_link_libraries(MemoryPerf PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 
-AddPrismPerfTest(Protocol/Trusttunnel/T414Block.cpp TrusttunnelSubmitBlockPerf)
-target_sources(TrusttunnelSubmitBlockPerf PRIVATE Protocol/Trusttunnel/T414Util.hpp)
+AddPrismPerfTest(Protocol/Proxy/Tunnel/TrustT414Block.cpp TrusttunnelSubmitBlockPerf)
+target_sources(TrusttunnelSubmitBlockPerf PRIVATE Protocol/Proxy/Tunnel/TrustT414Util.hpp)
 target_include_directories(TrusttunnelSubmitBlockPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TrusttunnelSubmitBlockPerf PRIVATE
     PrismFoundation PrismAccount PrismIngressContract PrismIoContracts PrismTransport
@@ -61,48 +61,50 @@ if(WIN32)
     target_link_libraries(TrusttunnelSubmitBlockPerf PRIVATE psapi)
 endif()
 
-AddPrismPerfTest(Protocol/Xhttp/StreamOne.cpp XhttpStreamOnePerf)
-target_sources(XhttpStreamOnePerf PRIVATE Protocol/Xhttp/WireTrace.hpp)
+AddPrismPerfTest(Protocol/Transport/Stream/XhttpStreamOne.cpp XhttpStreamOnePerf)
+target_sources(XhttpStreamOnePerf PRIVATE Protocol/Transport/Stream/XhttpWireTrace.hpp)
 target_include_directories(XhttpStreamOnePerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(XhttpStreamOnePerf PRIVATE
     PrismFoundation PrismIoContracts PrismProtocolHttp2 PrismProtocolXhttp
     PrismTestSupport PrismTransport OpenSSL::SSL OpenSSL::Crypto)
 
-add_executable(ConcurrentBench Core/Workers.cpp)
+add_executable(ConcurrentBench Misc/Workers.cpp)
 target_compile_options(ConcurrentBench PRIVATE ${_perf_compile_options})
 target_link_libraries(ConcurrentBench PRIVATE PrismFoundation PrismProtocolSocks5 PrismTestSupport)
 add_test(NAME Perf_ConcurrentBench COMMAND ConcurrentBench)
 set_tests_properties(Perf_ConcurrentBench PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-add_executable(TlsBurstCost Transfer/TlsBurst.cpp)
+add_executable(TlsBurstCost Transfer/Tls/TlsBurst.cpp)
 target_include_directories(TlsBurstCost PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TlsBurstCost PRIVATE PrismFoundation PrismTransport PrismTestSupport GTest::gtest)
 
 if(WIN32)
     add_executable(TlsRelayBreakdown EXCLUDE_FROM_ALL
-        Transfer/TlsRelay.cpp Transfer/RelayStats.hpp Transfer/Affinity.hpp)
+        Transfer/Tls/TlsRelay.cpp Transfer/Stats/RelayStats.hpp Transfer/Chunk/Affinity.hpp)
     target_include_directories(TlsRelayBreakdown PRIVATE ${PROJECT_SOURCE_DIR}/Src)
     target_link_libraries(TlsRelayBreakdown PRIVATE
         PrismFoundation PrismTransport PrismTestSupport GTest::gtest)
 endif()
 
-add_executable(MultiConnLinear Transfer/ConnLinear.cpp)
+add_executable(MultiConnLinear Transfer/Chunk/ConnLinear.cpp)
 target_compile_options(MultiConnLinear PRIVATE ${_perf_compile_options})
 target_link_libraries(MultiConnLinear PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
 add_test(NAME Perf_MultiConnLinear COMMAND MultiConnLinear)
 set_tests_properties(Perf_MultiConnLinear PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
+add_test(NAME MultiConnLinear.Delivery COMMAND MultiConnLinear --check-delivery)
+set_tests_properties(MultiConnLinear.Delivery PROPERTIES LABELS regression TIMEOUT 30)
 
 add_executable(ProtocolTransferBench
-        Transfer/ProtoBench.cpp
-        Transfer/ProtoAlloc.cpp
-        Transfer/ChunkBench.cpp
-        Transfer/Preflight.cpp
-        Transfer/ProtoRpt.cpp
-        Transfer/RoundBench.cpp
-        Transfer/SocksBench.cpp
-        Transfer/ProtoUtil.cpp
-        Transfer/VmessBench.cpp
-        Transfer/ProtoBench.hpp)
+        Transfer/Proto/ProtoBench.cpp
+        Transfer/Proto/ProtoAlloc.cpp
+        Transfer/Chunk/ChunkBench.cpp
+        Transfer/Proto/Preflight.cpp
+        Transfer/Stats/ProtoRpt.cpp
+        Transfer/Stats/RoundBench.cpp
+        Transfer/Stats/SocksBench.cpp
+        Transfer/Stats/ProtoUtil.cpp
+        Transfer/Tls/VmessBench.cpp
+        Transfer/Proto/ProtoBench.hpp)
 target_compile_options(ProtocolTransferBench PRIVATE ${_perf_compile_options})
 target_link_libraries(ProtocolTransferBench PRIVATE
     PrismTransport PrismProtocolSocks5 PrismProtocolVmess PrismTestSupport)
@@ -110,15 +112,15 @@ add_test(NAME Perf_ProtocolTransferBench COMMAND ProtocolTransferBench)
 set_tests_properties(Perf_ProtocolTransferBench PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
 add_executable(TransferPerf
-        Transfer/XferPerf.cpp
-        Transfer/PerfAlloc.cpp
-        Transfer/TcpBase.cpp
-        Transfer/PerfReport.cpp
-        Transfer/PerfRound.cpp
-        Transfer/PerfUtil.cpp
-        Transfer/IoPerf.cpp
-        Transfer/XferPerf.hpp)
-target_sources(TransferPerf PRIVATE Transfer/AllocWin.hpp)
+        Transfer/Tls/XferPerf.cpp
+        Transfer/Mux/PerfAlloc.cpp
+        Transfer/Stats/TcpBase.cpp
+        Transfer/Mux/PerfReport.cpp
+        Transfer/Proto/PerfRound.cpp
+        Transfer/Proto/PerfUtil.cpp
+        Transfer/Mux/IoPerf.cpp
+        Transfer/Tls/XferPerf.hpp)
+target_sources(TransferPerf PRIVATE Transfer/Chunk/AllocWin.hpp)
 target_compile_options(TransferPerf PRIVATE ${_perf_compile_options})
 target_link_libraries(TransferPerf PRIVATE PrismTransport PrismProtocolSocks5 PrismTestSupport)
 add_test(NAME Perf_TransferPerf COMMAND TransferPerf --io-compare)
@@ -126,20 +128,22 @@ set_tests_properties(Perf_TransferPerf PROPERTIES LABELS perf TIMEOUT ${_PERF_TI
 
 # 独立真实 Mux child lane：保留 TCP transport 对照的类型边界，单独验证
 # Mux::Client/Server、StreamTx、确定性碎片和 FIN/EOF/drain。
-add_executable(TransferPerfMux Transfer/PerfMux.cpp Transfer/MuxMain.cpp Transfer/PerfMux.hpp)
-target_sources(TransferPerfMux PRIVATE Transfer/FragIo.hpp)
+add_executable(TransferPerfMux Transfer/Mux/PerfMux.cpp Transfer/Mux/MuxMain.cpp Transfer/Mux/PerfMux.hpp)
+target_sources(TransferPerfMux PRIVATE Transfer/Chunk/FragIo.hpp)
 target_compile_options(TransferPerfMux PRIVATE ${_perf_compile_options})
 target_link_libraries(TransferPerfMux PRIVATE PrismTransport PrismProtocolMux PrismTestMemoryStream)
 add_test(NAME Perf_TransferPerfMux COMMAND TransferPerfMux)
 set_tests_properties(Perf_TransferPerfMux PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
+add_test(NAME TransferMux.LaneCompletions COMMAND TransferPerfMux --check-completions)
+set_tests_properties(TransferMux.LaneCompletions PROPERTIES LABELS regression TIMEOUT 90)
 
-add_executable(VmessDepth Protocol/VmessDepth.cpp)
+add_executable(VmessDepth Protocol/Proxy/Vmess/VmessDepth.cpp)
 target_compile_options(VmessDepth PRIVATE ${_perf_compile_options})
 target_link_libraries(VmessDepth PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
 add_test(NAME Perf_VmessDepth COMMAND VmessDepth)
 set_tests_properties(Perf_VmessDepth PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-add_executable(VmessMultiThread Protocol/VmessMt.cpp)
+add_executable(VmessMultiThread Protocol/Proxy/Vmess/VmessMt.cpp)
 target_compile_options(VmessMultiThread PRIVATE ${_perf_compile_options})
 target_link_libraries(VmessMultiThread PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
 add_test(NAME Perf_VmessMultiThread COMMAND VmessMultiThread)
@@ -147,15 +151,15 @@ set_tests_properties(Perf_VmessMultiThread PROPERTIES LABELS perf TIMEOUT ${_PER
 
 # DNS 解析子系统对标基准（对标 benchmarks/ DnsCacheBench/DnsMessageBench/ResolveBench）
 add_executable(DnsPerf
-        Dns/DnsPerf.cpp
-        Dns/PerfAlloc.cpp
-        Dns/CoalMetric.cpp
-        Dns/CoalOwner.cpp
-        Dns/CoalRun.cpp
-        Dns/DnsRuntime.cpp
-        Dns/Coalesce.hpp
-        Dns/DnsPerf.hpp
-        Dns/DnsRuntime.hpp)
+        Dns/Coalesce/DnsPerf.cpp
+        Dns/Runtime/PerfAlloc.cpp
+        Dns/Coalesce/CoalMetric.cpp
+        Dns/Coalesce/CoalOwner.cpp
+        Dns/Coalesce/CoalRun.cpp
+        Dns/Runtime/DnsRuntime.cpp
+        Dns/Coalesce/Coalesce.hpp
+        Dns/Runtime/DnsPerf.hpp
+        Dns/Runtime/DnsRuntime.hpp)
 target_compile_options(DnsPerf PRIVATE ${_perf_compile_options})
 target_link_libraries(DnsPerf PRIVATE PrismNet PrismTestSupport)
 add_test(NAME Perf_Dns COMMAND DnsPerf)
@@ -163,15 +167,15 @@ set_tests_properties(Perf_Dns PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
 # 配置解析与校验基线；可执行程序输出固定输入的 A/B 记录。
 add_executable(ValidationCompare
-        Configuration/ValCompare.cpp
-        Configuration/ValCompare.hpp
-        Configuration/ValAlloc.cpp
-        Configuration/ValAlloc.hpp
-        Configuration/ValCase.cpp
-        Configuration/ValCase.hpp
-        Configuration/ValMeasure.cpp
-        Configuration/ValMeasure.hpp
-        Configuration/ValReport.cpp)
+        Configuration/Cases/ValCompare.cpp
+        Configuration/Metrics/ValCompare.hpp
+        Configuration/Cases/ValAlloc.cpp
+        Configuration/Cases/ValAlloc.hpp
+        Configuration/Cases/ValCase.cpp
+        Configuration/Cases/ValCase.hpp
+        Configuration/Metrics/ValMeasure.cpp
+        Configuration/Metrics/ValMeasure.hpp
+        Configuration/Metrics/ValReport.cpp)
 target_compile_options(ValidationCompare PRIVATE ${_perf_compile_options})
 target_link_libraries(ValidationCompare PRIVATE PrismConfiguration PrismComposition)
 if(WIN32)
@@ -183,17 +187,17 @@ set_tests_properties(Perf_ValidationCompareValidation
         PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
 add_executable(RecognitionPerf
-        Recognition/RecogPerf.cpp
-        Recognition/PerfAlloc.cpp
-        Recognition/OwnMeasure.cpp
-        Recognition/OwnMeasure.hpp
-        Recognition/OwnerTrace.cpp
-        Recognition/OwnWorkers.cpp
-        Recognition/OwnQuic.hpp
-        Recognition/OwnerOps.hpp
-        Recognition/OwnTypes.hpp
-        Recognition/PipePerf.cpp
-        Recognition/RecogPerf.hpp)
+        Recognition/Pipeline/RecogPerf.cpp
+        Recognition/Pipeline/PerfAlloc.cpp
+        Recognition/Owner/OwnMeasure.cpp
+        Recognition/Owner/OwnMeasure.hpp
+        Recognition/Owner/OwnerTrace.cpp
+        Recognition/Pipeline/OwnWorkers.cpp
+        Recognition/Owner/OwnQuic.hpp
+        Recognition/Owner/OwnerOps.hpp
+        Recognition/Owner/OwnTypes.hpp
+        Recognition/Pipeline/PipePerf.cpp
+        Recognition/Pipeline/RecogPerf.hpp)
 target_compile_options(RecognitionPerf PRIVATE ${_perf_compile_options})
 target_link_libraries(RecognitionPerf PRIVATE
     PrismFoundation PrismTransport PrismRuntime PrismComposition PrismBoundary
@@ -203,7 +207,7 @@ add_test(NAME Perf_Recognition COMMAND RecognitionPerf)
 # 不放宽其他性能测试的限制。
 set_tests_properties(Perf_Recognition PROPERTIES LABELS perf TIMEOUT ${_RECOGNITION_PERF_TIMEOUT})
 
-add_executable(CompactPathBenchmark Diagnose/PathBench.cpp)
+add_executable(CompactPathBenchmark Misc/PathBench.cpp)
 target_compile_definitions(CompactPathBenchmark PRIVATE PRISM_DIAGNOSE_COMPACT_BENCHMARK=1)
 target_compile_options(CompactPathBenchmark PRIVATE ${_perf_compile_options})
 target_link_libraries(CompactPathBenchmark PRIVATE
@@ -213,7 +217,7 @@ add_test(NAME Perf_CompactPathBenchmark
         COMMAND CompactPathBenchmark "${CMAKE_BINARY_DIR}/preview-diagnose-compact.json")
 set_tests_properties(Perf_CompactPathBenchmark PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-add_executable(ExtendedPathBenchmark Diagnose/PathBench.cpp)
+add_executable(ExtendedPathBenchmark Misc/PathBench.cpp)
 target_compile_definitions(ExtendedPathBenchmark PRIVATE PRISM_DIAGNOSE_EXTENDED_BENCHMARK=1)
 target_compile_options(ExtendedPathBenchmark PRIVATE ${_perf_compile_options})
 target_link_libraries(ExtendedPathBenchmark PRIVATE

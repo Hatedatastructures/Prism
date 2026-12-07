@@ -23,12 +23,12 @@ Runtime TCP listener / Boundary UDP-QUIC ingress -> Runtime admission/session
 
 协议的 wire、认证、连接/stream/datagram 状态机和关闭行为由 `Include/Prism/Protocols/<Name>/` 与 `Src/Prism/Protocols/<Name>/` 的对应 owner 负责。`Composition` 负责配置到类型化协议/承载绑定的装配和能力校验；`Runtime` 负责 worker、listener、session 调度与通用数据面生命周期；`Boundary` 负责 UDP/QUIC socket、包分类、QUIC CID 及入口 drain/close。
 
-不要假设存在旧版统一字符串协议工厂。配置/启动冷路径可以按名称查询 `ProtoCat`；热路径使用已编译的 typed binding。不要让协议实现反向依赖 `Composition`、`Application` 或 `Runtime`。涉及识别、装配或入口时，沿当前真实调用点和 typed binding 检查职责归属。
+不要假设存在旧版统一字符串协议工厂。配置/启动冷路径可以按名称查询 `ProtocolCatalog`；热路径使用已编译的 typed binding。不要让协议实现反向依赖 `Composition`、`Application` 或 `Runtime`。涉及识别、装配或入口时，沿当前真实调用点和 typed binding 检查职责归属。
 
 <!-- prism-anchor:protocol-module-owners
 type=path-set
 -->
-Include/Prism/Protocols/, Src/Prism/Protocols/, Include/Prism/Composition/Protocol/ProtoCat.hpp, Include/Prism/Runtime/, Src/Prism/Runtime/, Include/Prism/Boundary/, Src/Prism/Boundary/, Include/Prism/Application/Configuration/Prism.json
+Include/Prism/Protocols/, Src/Prism/Protocols/, Include/Prism/Application/Composition/ProtocolCatalog.hpp, Include/Prism/Runtime/, Src/Prism/Runtime/, Include/Prism/Network/Boundary/, Src/Prism/Network/Boundary/, Include/Prism/Application/Configuration/Prism.json
 <!-- /prism-anchor -->
 
 ## 接入步骤

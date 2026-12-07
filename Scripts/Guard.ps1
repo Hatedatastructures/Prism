@@ -1,10 +1,10 @@
-<#
+﻿<#
 .SYNOPSIS
 运行受本机资源保护的 Prism 构建或诊断命令。
 .DESCRIPTION
 所有命令及其子进程进入同一个 Windows Job。控制器先确认 Job 限制和端口余量，
 再允许子进程执行；限制无法建立、系统资源不足或超时均只终止该 Job。
-CMake 构建与 CTest 分别使用 BuildParallelism 和 TestParallelism，默认均为 16；
+CMake 构建与 CTest 分别使用 BuildParallelism 和 TestParallelism，默认均为 32；
 非性能模式按选定并行数设置逻辑核配额，不根据时间改变并发。
 此工具不更改网络配置，也不使调用者的既有进程进入 Job。
 编译并发和完整进程链仍未验证，不应将其作为构建或压测放行依据。
@@ -20,10 +20,10 @@ param(
     [double]$CpuCores = 1,
 
     [ValidateRange(1, 64)]
-    [int]$BuildParallelism = 16,
+    [int]$BuildParallelism = 32,
 
     [ValidateRange(1, 64)]
-    [int]$TestParallelism = 16,
+    [int]$TestParallelism = 32,
 
     [switch]$PerformanceMode,
 

@@ -1,5 +1,5 @@
 /** @file BudgetKey.hpp
- * @brief 为持久流量预约无歧义编码预算owner与进程账本身份。
+ * @brief 为持久流量预约无歧义构建预算owner与进程账本身份。
  */
 #pragma once
 
@@ -46,7 +46,7 @@ namespace Prism::Account::Detail
     }
 
     /**
-     * @brief 以长度前缀编码身份和序号，区分不同字符串组合。
+     * @brief 以长度前缀构建身份和序号，区分不同字符串组合。
      * @param Identity 调用期间借用的预算身份及其字符串视图。
      * @return 成功返回自有请求键；数字格式转换失败时返回空值。
      * @note 字符串分配异常沿调用路径传播。
@@ -74,4 +74,4 @@ namespace Prism::Account::Detail
             return std::nullopt;
         return Result;
     }
-}
+} // namespace Prism::Account::Detail

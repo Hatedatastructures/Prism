@@ -6,8 +6,8 @@
 #include "../Session/IdSupport.hpp"
 #include "IdChannel.hpp"
 
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
-#include <Prism/Protocols/Reality/CarrTypes.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
+#include <Prism/Protocols/Transport/Reality.hpp>
 
 #include <array>
 #include <cstddef>
@@ -24,7 +24,7 @@ namespace
     namespace Reality = Prism::Reality;
     namespace Experiment = Prism::Reality::Detail::Experiments;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using IdChannel = Reality::Detail::IdChannel<>;
 
     auto MakeKeyPair(std::array<std::uint8_t, Reality::KeyLen>& PrivateKey,
@@ -50,7 +50,7 @@ namespace
      * @param Transport 非空共享指针，借用至协程结束。
      * @return 等待排空结果并完成断言。
      */
-    auto ExpectCloseTransmission(const SharedIoCarrier& Transport)
+    auto ExpectCloseTransmission(const SharedIoTransport& Transport)
         -> Net::awaitable<void>
     {
         const auto Close = Transport->Close();
@@ -103,7 +103,7 @@ namespace
             Request.Sealed);
     }
 
-    auto RunReadEof(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunReadEof(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         std::array<std::uint8_t, Reality::KeyLen> PrivateKey{};
@@ -122,7 +122,7 @@ namespace
         co_await ExpectCloseTransmission(Channel);
     }
 
-    auto RunBadAuth(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunBadAuth(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         std::array<std::uint8_t, Reality::KeyLen> ClientPrivate{};
@@ -149,7 +149,7 @@ namespace
         co_await ExpectCloseTransmission(Channel);
     }
 
-    auto RunReadKdfError(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunReadKdfError(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         std::array<std::uint8_t, Reality::KeyLen> PrivateKey{};
@@ -171,7 +171,7 @@ namespace
         co_await ExpectCloseTransmission(Channel);
     }
 
-    auto RunWriteIoError(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunWriteIoError(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         std::array<std::uint8_t, Reality::KeyLen> ClientPrivateKey{};
@@ -191,7 +191,7 @@ namespace
         co_await ExpectCloseTransmission(Channel);
     }
 
-    auto RunWriteKdfError(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunWriteKdfError(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         std::array<std::uint8_t, Reality::KeyLen> PrivateKey{};
@@ -209,7 +209,7 @@ namespace
         (void)Server;
     }
 
-    auto RunNotOpenReadWrite(SharedIoCarrier Client, SharedIoCarrier Server)
+    auto RunNotOpenReadWrite(SharedIoTransport Client, SharedIoTransport Server)
         -> Net::awaitable<void>
     {
         auto Channel =

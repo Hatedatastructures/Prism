@@ -2,7 +2,7 @@
 #pragma once
 
 #include <Prism/Application/App.hpp>
-#include <Prism/Composition/Provider/ProvCat.hpp>
+#include <Prism/Application/Composition/Provider/Catalog.hpp>
 
 #include <expected>
 
@@ -16,7 +16,7 @@ namespace Prism::Application::Assembly
      * @return 成功返回已绑定目录；准备、冻结或绑定失败时返回启动错误。
      */
     [[nodiscard]] auto BuildProviderCatalog(Prism::Composition::Provider::ConfigurationInput Input,
-                                            Prism::Composition::Provider::BindingServices Services)
-        -> std::expected<Prism::Composition::Provider::BoundCat, StartupError>;
+        Prism::Composition::Provider::BindingServices Services)
+        -> std::expected<Prism::Composition::Provider::BoundCatalog, StartupError>;
 
 } // namespace Prism::Application::Assembly

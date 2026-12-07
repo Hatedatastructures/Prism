@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include <TestSupport/Fixtures/Transport.hpp>
+#include <TestSupport/Fixtures/Wire/Transport.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>

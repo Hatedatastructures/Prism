@@ -6,22 +6,22 @@
 
 #pragma once
 
-#include <Prism/Foundation/Executor/ExecReaper.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Foundation/Memory/PoolModels.hpp>
-#include <Prism/Lifecycle/DrainFence.hpp>
-#include <Prism/Lifecycle/Task/TaskReg.hpp>
-#include <Prism/Net/Dns/Config.hpp>
-#include <Prism/Resource/WorkRes.hpp>
-#include <Prism/Runtime/GenPublish.hpp>
-#include <Prism/Runtime/Session/Trace/Ring.hpp>
-#include <Prism/Runtime/AdmReceipt.hpp>
+#include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Lifecycle/DrainFence.hpp>
+#include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Memory/Pool/Models.hpp>
+#include <Prism/Infra/Resource/Worker.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Dns/Config.hpp>
+#include <Prism/Network/Transport/Relay/BufferPool.hpp>
+#include <Prism/Runtime/AdmissionReceipt.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
+#include <Prism/Runtime/Control/SnapshotGate.hpp>
 #include <Prism/Runtime/PostCode.hpp>
-#include <Prism/Runtime/SnapGate.hpp>
-#include <Prism/Transport/BufferPool.hpp>
+#include <Prism/Runtime/Session/Trace/Ring.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -41,11 +41,11 @@ namespace Prism::Network::Services
 {
     /** @brief Worker 维护的 DNS 与 TCP 拨号服务。 */
     class WorkerDial;
-}
+} // namespace Prism::Network::Services
 
 namespace Prism::Executor
 {
-    class IoCtxOwner;
+    class IoContextOwner;
 }
 
 namespace Prism::Runtime
@@ -226,7 +226,8 @@ namespace Prism::Runtime
     {
     public:
         /** @brief 工作线程准入期间持有的回执。 */
-        using AdmissionReceipt = AdmReceipt;
+        using AdmissionReceipt = Prism::Runtime::AdmissionReceipt;
+
         /** @brief 提醒投递方重新检查队列容量的信号。 */
         using DispatchSignal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
 
@@ -276,8 +277,7 @@ namespace Prism::Runtime
          * @param 1 被禁止复制的工作线程。
          * @return 此操作已禁用。
          */
-        auto operator=(const Worker&)
-            -> Worker& = delete;
+        auto operator=(const Worker&) -> Worker& = delete;
 
         /**
          * @brief 禁止移动工作线程。
@@ -290,8 +290,7 @@ namespace Prism::Runtime
          * @param 1 被禁止移动的工作线程。
          * @return 此操作已禁用。
          */
-        auto operator=(Worker&&)
-            -> Worker& = delete;
+        auto operator=(Worker&&) -> Worker& = delete;
 
         /**
          * @brief 查询工作线程标识。
@@ -321,7 +320,7 @@ namespace Prism::Runtime
          * @note I/O 关闭由所属 Session 或 Carrier 负责。
          */
         [[nodiscard]] auto TaskRegistry() noexcept
-            -> Prism::Lifecycle::TaskReg&;
+            -> Prism::Lifecycle::TaskRegistry&;
 
         /**
          * @brief 获取工作线程的串行执行器。
@@ -356,9 +355,9 @@ namespace Prism::Runtime
         auto RequestReclaimIdle() const
             -> void;
 
-        /** @brief 按 generation 预约 listener carrier；不匹配或 admission 已封止返回空。
+        /** @brief 按 generation 预约 listener 传输；不匹配或 admission 已封止返回空。
          * @param Generation 当前 worker group generation。
-         * @return 固定 WorkerId/Generation 的票据，由 Reservation 接管至真实 carrier 退役。
+         * @return 固定 WorkerId/Generation 的票据，由 Reservation 接管至真实 传输 退役。
          * @note 票据分配异常向调用方传播。 */
         [[nodiscard]] auto TryReserveAdmission(const Prism::GenerationId Generation)
             -> std::shared_ptr<AdmissionReceipt>;
@@ -371,7 +370,7 @@ namespace Prism::Runtime
          * @note 调用方须保活本对象至操作结束。
          */
         [[nodiscard]] auto PrepareGeneration(const Prism::GenerationId Base,
-                                             Prism::Foundation::GenerationPin Candidate)
+            Prism::Foundation::GenerationPin Candidate)
             -> Net::awaitable<GenerationPrepareAck>;
 
         /** @brief 将命令交给本 worker 的固定容量 executor 队列。
@@ -415,7 +414,7 @@ namespace Prism::Runtime
         /**
          * @brief 异步退休 root tasks、admission receipts 与 DNS owner。
          * @return 等待各资源和 fence 排空后返回成功；并发退休返回 WouldBlock，其他失败返回 Failure。
-         * @note 等待期间屏蔽调用方取消，须保活 Worker 和 IoCtxOwner；失败时继续保留。
+         * @note 等待期间屏蔽调用方取消，须保活 Worker 和 IoContextOwner；失败时继续保留。
          *       停止 io_context 仍归 Process。
          */
         [[nodiscard]] auto Shutdown()
@@ -434,7 +433,7 @@ namespace Prism::Runtime
          * @note Stop 和 Shutdown 会改变资源状态。
          */
         [[nodiscard]] auto Resources() noexcept
-            -> Prism::Resource::WorkRes&;
+            -> Prism::Resource::WorkerResource&;
 
         /**
          * @brief 只读借用工作线程资源。
@@ -442,7 +441,7 @@ namespace Prism::Runtime
          * @note Stop 和 Shutdown 会改变资源状态。
          */
         [[nodiscard]] auto Resources() const noexcept
-            -> const Prism::Resource::WorkRes&;
+            -> const Prism::Resource::WorkerResource&;
 
         /** @brief 返回初始会话快照使用的拨号 owner 句柄。
          * @return 共享的拨号服务句柄，不保活 Worker executor。
@@ -477,9 +476,9 @@ namespace Prism::Runtime
          * @param Storage 执行上下文持有的关闭资源存储。
          * @return 条件全部满足时返回 true，否则返回 false。
          */
-        [[nodiscard]] auto
-        IsShutdownFenceClear(const std::shared_ptr<Prism::Executor::ExecReaper>& Reclaimer,
-                             const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
+        [[nodiscard]] auto IsShutdownFenceClear(
+            const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
+            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
             -> bool;
 
         /**
@@ -488,9 +487,9 @@ namespace Prism::Runtime
          * @param Storage 执行上下文持有的关闭资源存储。
          * @return 条件全部满足时返回 true，否则返回 false。
          */
-        [[nodiscard]] auto
-        IsRetirementFenceClear(const std::shared_ptr<Prism::Executor::ExecReaper>& Reclaimer,
-                               const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
+        [[nodiscard]] auto IsRetirementFenceClear(
+            const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
+            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
             -> bool;
 
         /**
@@ -506,9 +505,8 @@ namespace Prism::Runtime
          * @param DialService 按值持有的拨号服务。
          * @return 等待排空和关闭；确认退休时返回 true，否则返回 false。
          */
-        [[nodiscard]] static auto
-        RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskReg> Registry,
-                         std::shared_ptr<Prism::Network::Services::WorkerDial> DialService)
+        [[nodiscard]] static auto RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
+            std::shared_ptr<Prism::Network::Services::WorkerDial> DialService)
             -> Net::awaitable<bool>;
 
         /**
@@ -547,11 +545,11 @@ namespace Prism::Runtime
             -> void;
 
         /** @brief 让 context 在 Resource task registry 与 worker 拨号服务依次析构后再释放。 */
-        std::shared_ptr<Prism::Executor::IoCtxOwner> ContextOwner_;
+        std::shared_ptr<Prism::Executor::IoContextOwner> ContextOwner_;
         /** @brief 该工作线程使用的拨号服务。 */
         std::shared_ptr<Prism::Network::Services::WorkerDial> DialService_;
         /** @brief 工作线程的本地资源。 */
-        Prism::Resource::WorkRes Resources_;
+        Prism::Resource::WorkerResource Resources_;
         /** @brief 中继使用的共享缓冲池。 */
         std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers_;
         /** @brief 串行执行邮箱命令的执行器。 */

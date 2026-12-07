@@ -1,0 +1,31 @@
+PrismAddStaticTarget(PrismProtocolAnytls
+    SOURCES
+        Binding.cpp
+        AnyTls.cpp
+        Wire.cpp
+        Relay.cpp
+        Admission.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/AnyTls.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/Wire.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/Frame.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/AnyTls/Admission.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/Relay.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Retire/Api.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Retire/Callback.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Retire/Runner.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Retire/Executor.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/Session.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/State.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/StateDispatch.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Write/StreamState.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Write/Transfer.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Write/Framing.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Write/FramingMethods.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Write/Types.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/RelayIo.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Session/StreamIo.hpp
+)

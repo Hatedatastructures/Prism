@@ -6,8 +6,13 @@
 
 #pragma once
 
-#include <array>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
+
 #include <boost/asio/awaitable.hpp>
+
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -16,10 +21,17 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Runtime/Recognition/ProbeBuf.hpp>
-#include <Prism/Runtime/Recognition/TlsLimits.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+namespace Prism::Recognition
+{
+    /** @brief TLS 记录头长度，单位为字节。 */
+    inline constexpr std::size_t TlsRecordHeaderSize = 5;
+    /** @brief 单条 TLS 记录载荷的字节上限。 */
+    inline constexpr std::size_t MaxTlsRecordPayload = 16 * 1024;
+    /** @brief ClientHello 的字节上限。 */
+    inline constexpr std::size_t MaxTlsClientHelloBytes = 64 * 1024;
+    /** @brief TLS 会话标识的字节上限。 */
+    inline constexpr std::size_t MaxTlsSessionIdBytes = 32;
+} // namespace Prism::Recognition
 
 namespace Prism::Recognition
 {
@@ -74,7 +86,7 @@ namespace Prism::Recognition
          * @return 位置有效且有足够字节时为 true，否则为 false。
          */
         [[nodiscard]] auto ReadU16(std::span<const std::uint8_t> Data, std::size_t Offset,
-                                   std::uint16_t& Value) noexcept
+            std::uint16_t& Value) noexcept
             -> bool;
 
         /**
@@ -85,7 +97,7 @@ namespace Prism::Recognition
          * @return 位置有效且有足够字节时为 true，否则为 false。
          */
         [[nodiscard]] auto ReadU24(std::span<const std::uint8_t> Data, std::size_t Offset,
-                                   std::size_t& Value) noexcept
+            std::size_t& Value) noexcept
             -> bool;
 
         /**
@@ -113,7 +125,7 @@ namespace Prism::Recognition
          * @return 长度和版本列表符合解析条件时为 true，否则为 false。
          */
         [[nodiscard]] auto ParseVersions(std::span<const std::uint8_t> Data,
-                                         std::vector<std::uint16_t>& Versions)
+            std::vector<std::uint16_t>& Versions)
             -> bool;
 
         /**
@@ -169,7 +181,7 @@ namespace Prism::Recognition
          * @return 按解析器检查完成时为 true，否则为 false。
          */
         [[nodiscard]] auto ParseExtensions(std::span<const std::uint8_t> Message, std::size_t& Offset,
-                                           ClientHelloFeatures& Features)
+            ClientHelloFeatures& Features)
             -> bool;
 
         /**
@@ -179,7 +191,7 @@ namespace Prism::Recognition
          * @return 解析成功时为 None，失败时为 BadMessage。
          */
         [[nodiscard]] auto ParseClientHelloMessage(std::span<const std::uint8_t> Message,
-                                                   ClientHelloFeatures& Features)
+            ClientHelloFeatures& Features)
             -> Error;
 
     } // namespace detail
@@ -208,7 +220,7 @@ namespace Prism::Recognition
      * @note 按解析所需边界增量读取；首个 ClientHello 完成后停止，已有预读保留在 Buffer。
      *       同次读取若已补全 ClientHello，即使伴随终态也优先返回解析结果；本方法不负责最终关闭和排空。
      */
-    [[nodiscard]] auto ReadClientHello(Prism::IoCarrier& Transport, ProbeBuf& Buffer)
+    [[nodiscard]] auto ReadClientHello(Prism::IoTransport& Transport, ProbeBuf& Buffer)
         -> Net::awaitable<std::pair<Error, ClientHelloFeatures>>;
 
 } // namespace Prism::Recognition

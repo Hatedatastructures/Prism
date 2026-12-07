@@ -1,14 +1,14 @@
 /**
  * @file IdWrapTest.cpp
- * @brief Reality SessionId 实验通道的 IoCarrier decorator 行为。
+ * @brief Reality SessionId 实验通道的 IoTransport decorator 行为。
  */
 
 #include "../Session/IdSupport.hpp"
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
-#include <Prism/Protocols/Reality/CarrTypes.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
+#include <Prism/Protocols/Transport/Reality.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 #include "IdChannel.hpp"
-#include <TestSupport/Prism/MockTrans.hpp>
+#include <TestSupport/Prism/Ingress/MockTrans.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -27,11 +27,11 @@ namespace
     using IdChannel = Reality::Detail::IdChannel<>;
 
     /** @brief 为会话标识通道测试模拟没有进展的传输。 */
-    class ZeroProgressTransport final : public Prism::IoCarrier
+    class ZeroProgressTransport final : public Prism::IoTransport
     {
     public:
         explicit ZeroProgressTransport(Net::any_io_executor Executor)
-            : Prism::IoCarrier(Executor), Executor_(std::move(Executor))
+            : Prism::IoTransport(Executor), Executor_(std::move(Executor))
         {
         }
 
@@ -94,7 +94,7 @@ namespace
                 Inner->WriteShutdown(std::move(Handler));
                 return;
             }
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {});
         }
     };
 

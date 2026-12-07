@@ -1,7 +1,9 @@
 /** @file ConfigTest.cpp @brief 继承、不限、零额度及自然周期领域测试。 */
-#include <Prism/Account/PolicyCfg.hpp>
-#include <Prism/Account/Calendar.hpp>
+#include <Prism/Account/Policy/Calendar.hpp>
+#include <Prism/Account/Policy/Config.hpp>
+
 #include <gtest/gtest.h>
+
 #include <chrono>
 
 namespace
@@ -11,10 +13,10 @@ namespace
     /** @brief 验证继承组策略时保留账户有限零额度并覆盖连接限制。 */
     TEST(AccountPolicyCfg, InheritsGroupAndRetainsFiniteZero)
     {
-        PolicyCfg Group;
+        PolicyConfig Group;
         Group.TrafficBytes = {LimitMode::Finite, 4096};
         Group.Connections = {LimitMode::Finite, 3};
-        PolicyCfg Account;
+        PolicyConfig Account;
         Account.TrafficBytes = {LimitMode::Finite, 0};
         Account.Connections.Mode = LimitMode::Unlimited;
         const auto Policy = CompilePolicy(Account, Group);
@@ -28,9 +30,9 @@ namespace
     /** @brief 验证无效组额度和不合法继承输入都被拒绝。 */
     TEST(AccountPolicyCfg, RejectsInvalidLimitsWithoutDiscardingGroupError)
     {
-        PolicyCfg Group;
+        PolicyConfig Group;
         Group.Connections = {LimitMode::Finite, UINT64_MAX};
-        PolicyCfg Account;
+        PolicyConfig Account;
         Account.Connections.Mode = LimitMode::Unlimited;
         EXPECT_FALSE(CompilePolicy(Account, Group));
         Group.Connections = {};
@@ -47,13 +49,11 @@ namespace
                 .count();
         const auto Cycle = ResolveUsageCycle({}, Now);
         ASSERT_TRUE(Cycle);
-        EXPECT_EQ(
-            Cycle->Start,
+        EXPECT_EQ(Cycle->Start,
             duration_cast<milliseconds>((sys_days{year{2024} / March / 1} - hours{8}).time_since_epoch())
                 .count());
         ASSERT_TRUE(Cycle->End);
-        EXPECT_EQ(
-            *Cycle->End,
+        EXPECT_EQ(*Cycle->End,
             duration_cast<milliseconds>((sys_days{year{2024} / April / 1} - hours{8}).time_since_epoch())
                 .count());
     }
@@ -66,12 +66,11 @@ namespace
             duration_cast<milliseconds>(sys_days{year{2026} / October / 18}.time_since_epoch()).count();
         const auto Week = ResolveUsageCycle({CycleKind::Week, 0}, Now);
         ASSERT_TRUE(Week);
-        EXPECT_EQ(
-            Week->Start,
+        EXPECT_EQ(Week->Start,
             duration_cast<milliseconds>(sys_days{year{2026} / October / 12}.time_since_epoch()).count());
         const auto Forever = ResolveUsageCycle({CycleKind::None, 0}, Now);
         ASSERT_TRUE(Forever);
         EXPECT_EQ(Forever->Start, 0);
         EXPECT_FALSE(Forever->End);
     }
-}
+} // namespace

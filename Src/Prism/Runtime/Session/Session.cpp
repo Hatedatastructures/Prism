@@ -2,30 +2,29 @@
  * @file Session.cpp
  * @brief 会话编排与 admission/relay 生命周期。
  */
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Fault/Handling.hpp>
+#include <Prism/Infra/Lifecycle/Task/State.hpp>
+#include <Prism/Infra/Support/FlowSink.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/NativeTls.hpp>
+#include <Prism/Network/Transport/Relay/Session.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
+#include <Prism/Runtime/Recognition/Candidate/Pipeline.hpp>
 #include <Prism/Runtime/Session.hpp>
-
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Contract/Ingress/InboundAdm.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
-#include <Prism/Foundation/Utility/Diagnose/FieldKey.hpp>
-#include <Prism/Foundation/Utility/FlowSink.hpp>
-#include <Prism/Lifecycle/Task/State.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/Recognition/Pipeline.hpp>
-#include <Prism/Runtime/Session/SessCtrl.hpp>
+#include <Prism/Runtime/Session/DataRelay.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Admission.hpp>
+#include <Prism/Runtime/Session/Lifecycle/CloseRule.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
+#include <Prism/Runtime/Session/RunContext.hpp>
 #include <Prism/Runtime/Session/Services.hpp>
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Runtime/Session/CloseRule.hpp>
-#include <Prism/Runtime/Session/DataRelay.hpp>
-#include <Prism/Runtime/Session/RecAdmit.hpp>
-#include <Prism/Runtime/Session/LogWriter.hpp>
-#include <Prism/Runtime/Session/RunContext.hpp>
-#include <Prism/Transport/NativeTls.hpp>
-#include <Prism/Transport/RelaySess.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Runtime/Session/Trace/Writer.hpp>
+#include <Prism/Telemetry/Diagnostic/Format/FieldKey.hpp>
+#include <Prism/Telemetry/Diagnostic/Logger.hpp>
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -69,7 +68,7 @@ namespace Prism::Runtime::Detail
         }
         Sink_->ReportRecognitionLatency(Sample_);
     }
-}
+} // namespace Prism::Runtime::Detail
 
 namespace Prism::Runtime
 {
@@ -91,7 +90,7 @@ namespace Prism::Runtime
           Active_(std::make_shared<ActTrans>())
     {
         if (!Control_)
-            Control_ = std::make_shared<SessCtrl>();
+            Control_ = std::make_shared<SessionControl>();
     }
 
     Session::~Session()
@@ -101,7 +100,7 @@ namespace Prism::Runtime
     }
 
     auto Session::Control() const noexcept
-        -> std::shared_ptr<SessCtrl>
+        -> std::shared_ptr<SessionControl>
     {
         return Control_;
     }
@@ -127,7 +126,7 @@ namespace Prism::Runtime
         DeferredCleanup_ = std::move(Value);
     }
 
-    auto Session::SetRegistration(SessReg::Registration Value)
+    auto Session::SetRegistration(SessionRegistry::Registration Value)
         -> void
     {
         Registration_ = std::move(Value);
@@ -151,7 +150,7 @@ namespace Prism::Runtime
         return Control_->CloseOnce();
     }
 
-    auto Session::Run(Prism::SharedIoCarrier Inbound)
+    auto Session::Run(Prism::SharedIoTransport Inbound)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         Drained_.store(false, std::memory_order_release);
@@ -182,7 +181,7 @@ namespace Prism::Runtime
         catch (const std::bad_alloc&)
         {
             Result = Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable,
-                                           std::make_error_code(std::errc::not_enough_memory)};
+                std::make_error_code(std::errc::not_enough_memory)};
             CancellationReasonAtRunCompletion = Control_->CancellationReason();
         }
         catch (...)
@@ -344,7 +343,7 @@ namespace Prism::Runtime
         }
         catch (...)
         {
-            Failure = Prism::Contract::InboundAdm::ExceptionFailure(std::current_exception());
+            Failure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
         }
         const bool Retired = Owner->IsRetired();
         if (Retired)
@@ -364,8 +363,8 @@ namespace Prism::Runtime
         return RetryableDrain_.load(std::memory_order_acquire);
     }
 
-    auto Session::RunCore(Prism::SharedIoCarrier Inbound,
-                          const std::shared_ptr<SessionSupport::LogState>& LogState)
+    auto Session::RunCore(Prism::SharedIoTransport Inbound,
+        const std::shared_ptr<SessionSupport::LogState>& LogState)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         Net::any_io_executor SessionExecutor;
@@ -378,7 +377,7 @@ namespace Prism::Runtime
         }
         if (!Inbound)
             co_return Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
-        const auto Domain = CarrDomain::Create(Inbound->Executor(), Inbound->Activity());
+        const auto Domain = TransportDomain::Create(Inbound->Executor(), Inbound->Activity());
         if (!Domain)
             co_return Domain.error();
         auto Stored = Active_->StoreInbound(std::move(Inbound), *Domain);
@@ -425,12 +424,11 @@ namespace Prism::Runtime
 
         Prism::Fault::Failure AdmissionError;
         {
-            Detail::RecognitionLatencyScope Measure(
-                Services_->RecognitionLatency,
+            Detail::RecognitionLatencyScope Measure(Services_->RecognitionLatency,
                 Prism::Foundation::RecognitionLatencySample{.Generation = Identity.Generation,
-                                                            .Worker = Identity.WorkerId,
-                                                            .Session = Identity.SessionId});
-            AdmissionError = co_await RecAdmit::Run(Run);
+                    .Worker = Identity.WorkerId,
+                    .Session = Identity.SessionId});
+            AdmissionError = co_await RecognitionAdmit::Run(Run);
         }
         AdmissionOwner_ = std::move(Run.DataPlane.AdmissionOwner);
         if (AdmissionError.Failed())
@@ -451,4 +449,4 @@ namespace Prism::Runtime
         if (TraceWriter_)
             TraceWriter_->Record(SessionTraceStage::SessionClosed, Failure.Code);
     }
-}
+} // namespace Prism::Runtime

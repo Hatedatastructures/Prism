@@ -19,7 +19,7 @@ target_link_libraries(AccountDirectoryReloadTest PRIVATE
     PrismFoundation PrismAccount PrismApplication PrismRuntime PrismTestSupport)
 target_sources(AccountDirectoryReloadTest PRIVATE Runtime/AcctHelp.hpp)
 target_link_libraries(AccountPolicyConfigTest PRIVATE PrismFoundation PrismAccount PrismTestSupport)
-AddPrismTest(Usage/Schedule.cpp AccountUsageScheduleTest)
+AddPrismTest(Runtime/UsageSchedule.cpp AccountUsageScheduleTest)
 target_link_libraries(AccountUsageScheduleTest PRIVATE PrismFoundation PrismAccount PrismTestSupport)
 AddPrismTest(Credential/Directory.cpp AuthDirectoryTest)
 target_link_libraries(AuthDirectoryTest PRIVATE

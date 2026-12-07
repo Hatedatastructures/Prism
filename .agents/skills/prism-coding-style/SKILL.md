@@ -12,7 +12,7 @@ description: 在新增、修改或评审 Prism C++ 代码时，检查大驼峰�
 | 项目 | 合规写法和检查动作 |
 | --- | --- |
 | 大驼峰命名 | 自有文件、类型、别名、函数、参数和变量使用大驼峰，例如 `ReadWindow.hpp`、`WriteFailure`、`HasBytes()`、`ErrorCode`。数据成员如 `Pending_`，宏如 `PRISM_ENABLE_ASAN`。第三方接口沿用其规定名称。 |
-| 文件名长度 | 新增或改名时，只数文件名主体中的英文字母，扩展名不计。最多 10 个，例如 `ReadWindow.hpp` 的主体正好是 10 个。 |
+| 文件名长度 | 新增或改名时，只数文件名主体中的英文字母，扩展名不计。最多 16 个，例如 `CandidateFactory.hpp`（16 字母）或 `ReadWindow.hpp`。 |
 | 主类与文件 | 有明确主类的头文件及其主要实现文件使用同名主体。需要缩写时同步迁移类、文件和调用者。并列类型的集合按共同职责命名。 |
 | 别名 | 命名空间用 `namespace Fault = Prism::Fault;` 或 `namespace Net = boost::asio;`。长类型用有用途的别名，例如 `using WriteFailure = Prism::Fault::Failure;`。先找已有别名，再选择最小作用域。禁止 `using namespace`。 |
 | 类型与成员 | 公开构造、操作和查询集中在私有实现之前。数据成员一项一声明，同一职责放一组，组间空一行。先查初始化和析构次序再调整。 |
@@ -42,7 +42,7 @@ description: 在新增、修改或评审 Prism C++ 代码时，检查大驼峰�
 
 1. 先在当前模块查类型的定义、已有别名和使用者。已有的项目别名通过其声明头取得，保持类型归属清楚。
 2. 新别名只服务一个类或 `.cpp` 时，写在类内或该文件的匿名命名空间。多个文件共享同一用途时，由表达该用途的模块放入一个共用头，使用者包含它。
-3. 一组枚举、值类型或别名为多个文件所用时，检查本模块现有的 `Types.hpp` 是否合适。公开用法可以参考 `Include/Prism/Protocols/Socks5/Types.hpp`，实现内部可以参考 `Src/Prism/Application/Shutdown/Detail/Types.hpp`。有独立职责的类型保留自己的头。按[模块类型文件](../../../Docs/Standards/Coding.md#模块类型文件)核对。
+3. 一组枚举、值类型或别名为多个文件所用时，检查本模块现有的 `Types.hpp` 是否合适。公开用法可以参考 `Include/Prism/Protocols/Proxy/Socks5/Types.hpp`，实现内部可以参考 `Src/Prism/Application/Shutdown/Types.hpp`。有独立职责的类型保留自己的头。按[模块类型文件](../../../Docs/Standards/Coding.md#模块类型文件)核对。
 4. 移动前查看谁依赖完整类型，移动后核对 include 方向、相应 CMake 登记和使用者的入口。C++ 头文件用 `#pragma once`。
 5. 新增或整理头文件时，用所属目标现有的 C++ 标准、宏和 include 路径，做一次只包含该头文件的语法检查。对于有接口头的 `.cpp`，再核对它是否首先包含接口头。
 
@@ -66,12 +66,12 @@ description: 在新增、修改或评审 Prism C++ 代码时，检查大驼峰�
 
 ## 示例
 
-以下根据 `Test/Prism/Net/Datagram/Assoc.cpp` 的测试协程简化声明，演示文件内别名、尾随返回和函数间空行。别名、参数和函数名用大驼峰，`Net::io_context` 保留 Asio 的类型名。
+以下根据 `Test/Prism/Network/Net/Socket/DatagramAssoc.cpp` 的测试协程简化声明，演示文件内别名、尾随返回和函数间空行。别名、参数和函数名用大驼峰，`Net::io_context` 保留 Asio 的类型名。
 
 ```cpp
 namespace
 {
-    using DatagramAssociation = Prism::Contract::DgramAssoc;
+    using DatagramAssociation = Prism::Contract::DatagramAssoc;
     using TestAwaitable = Net::awaitable<void>;
 
     /**
@@ -92,7 +92,7 @@ namespace
 } // namespace
 ```
 
-审查 `Include/Prism/Transport/Writer.hpp` 时，从 `Write()`、`Close()` 和 `Drain()` 进入实现。沿 `Src/Prism/Transport/Writer.cpp` 查槽位预约、写入推进和关闭回执的读写路径。
+审查 `Include/Prism/Network/Transport/Relay/Writer.hpp` 时，从 `Write()`、`Close()` 和 `Drain()` 进入实现。沿 `Src/Prism/Network/Transport/Relay/Writer.cpp` 查槽位预约、写入推进和关闭回执的读写路径。
 
 槽位预约可以从 `SlotUsed`、`Slots` 和 `NextTicket` 追到提交和回收。关闭状态按写入位置和推进条件核对。
 
@@ -214,5 +214,5 @@ Docs/Standards/Coding.md, .clang-format, Scripts/CheckStyle.mjs, Scripts/CheckRu
 <!-- prism-anchor:signature-and-declaration-examples
 type=path-set
 -->
-Test/Prism/Net/Datagram/Assoc.cpp, Include/Prism/Transport/Writer.hpp, Src/Prism/Transport/Writer.cpp
+Test/Prism/Network/Net/Socket/DatagramAssoc.cpp, Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
 <!-- /prism-anchor -->

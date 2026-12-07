@@ -11,11 +11,11 @@ description: 修改 Prism 错误映射、错误响应、日志或部署输出，
 - 启动配置、依赖初始化和不可恢复故障可以通过 `Prism::Exception::Deviant` 派生层次传播。
 - detached 任务必须有明确的 completion/error 处理和最终 owner，不能静默丢异常。
 
-结构化诊断是错误的主要载体：`Prism::Diagnose::Fields` 提供 Worker、Session、Correlation、Protocol、Route、Stream、Carrier、Sni、Alpn、TlsVersion、Stage、Status、FaultCode、NativeError 等字段（词表见 `Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp`），审计行由 `Prism::Diagnose::Audit` 写出。凭据进入这些字段就等同于进入日志。
+结构化诊断是错误的主要载体：`Prism::Diagnose::Fields` 提供 Worker、Session、Correlation、Protocol、Route、Stream、Carrier、Sni、Alpn、TlsVersion、Stage、Status、FaultCode、NativeError 等字段（词表见 `Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp`），审计行由 `Prism::Diagnose::Audit` 写出。凭据进入这些字段就等同于进入日志。
 
 <!-- prism-anchor:diagnose-field-vocabulary
 type=literal-list
-source=Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp
+source=Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp
 extract=field-key-names
 -->
 Worker, Session, Correlation, Process, Generation, Task, Operation, Protocol, Route, Stream, Carrier, Sni, Alpn, TlsVersion, Stage, Status, FaultCode, NativeError, ElapsedMs

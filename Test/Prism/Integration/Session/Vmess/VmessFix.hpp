@@ -6,8 +6,17 @@
 
 #pragma once
 
-#include <gtest/gtest.h>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Dialer/Dialer.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
+#include <Prism/Runtime/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -18,6 +27,7 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -29,22 +39,12 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <tuple>
 #include <vector>
 
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Trojan/IngressFac.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Protocols/Vmess/Vmess.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
 #include "TcpHelp.hpp"
 
 namespace
@@ -60,7 +60,7 @@ namespace
     /** @brief 测试使用的故障类型命名空间。 */
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     /** @brief 测试使用的 TCP 协议类型。 */
     using Tcp = Net::ip::tcp;
 
@@ -74,9 +74,9 @@ namespace
     using VmessSupport::StartVmessListener;
     using VmessSupport::StartVmessTcpEcho;
     using VmessSupport::TestUuid;
+    using VmessSupport::VmessChain;
     using VmessSupport::VmessSessionFactory;
     using VmessSupport::VmessTcpEchoOwner;
-    using VmessSupport::VmessChain;
 
     // 公共样板（RunCoro/echo 上游/尾部读取见 <TestSupport/Fixtures/RunHelp.hpp>）
     using Prism::Testing::RunCoro;
@@ -108,15 +108,14 @@ namespace
     auto RunVmessConnectFlow(VmessConnectFlow Flow)
         -> Net::awaitable<void>
     {
-        auto &Result = Flow.Result;
+        auto& Result = Flow.Result;
         std::exception_ptr FirstFailure;
         std::shared_ptr<Vmess::Conn<>> Proxy;
         try
         {
             if (!co_await StartVmessListener(Flow.Listener))
             {
-                Result.Failure = Prism::Testing::FailureFromProtocolError(
-                    Prism::Error::IoError);
+                Result.Failure = Prism::Testing::FailureFromProtocolError(Prism::Error::IoError);
             }
             else
             {
@@ -127,10 +126,8 @@ namespace
                 }
                 else
                 {
-                    auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), Flow.ClientConfig, Flow.Target,
-                            Vmess::Command::Tcp});
+                    auto ProtocolConnect = co_await Vmess::Connect(Vmess::ConnectParameters{std::move(*Raw),
+                        Flow.ClientConfig, Flow.Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         Result.Failure = ProtocolConnect.error();
@@ -147,7 +144,7 @@ namespace
                     {
                         const std::string Payload = "vmess runtime payload";
                         const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -157,8 +154,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -181,7 +178,7 @@ namespace
                         {
                             Result.Failure = IoFailure;
                         }
-                        Result.Echo.assign(reinterpret_cast<const char *>(Buffer.data()), Received);
+                        Result.Echo.assign(reinterpret_cast<const char*>(Buffer.data()), Received);
                         Result.Host = Flow.Chain->RequestedHost;
                         Result.Port = Flow.Chain->RequestedPort;
                     }
@@ -225,17 +222,15 @@ namespace
                 if (Raw)
                 {
                     const auto ClientConfig = Vmess::ClientConfig{TestUuid()};
-                    const auto Target = Vmess::Address{
-                        Vmess::AddressType::Domain, "example.com", 80};
+                    const auto Target = Vmess::Address{Vmess::AddressType::Domain, "example.com", 80};
                     auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
+                        Vmess::ConnectParameters{std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -293,17 +288,15 @@ namespace
                 if (Raw)
                 {
                     const auto ClientConfig = Vmess::ClientConfig{TestUuid()};
-                    const auto Target = Vmess::Address{
-                        Vmess::AddressType::Domain, "example.com", 80};
+                    const auto Target = Vmess::Address{Vmess::AddressType::Domain, "example.com", 80};
                     auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
+                        Vmess::ConnectParameters{std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -317,7 +310,7 @@ namespace
                     {
                         const std::string Payload = "half-Close Probe";
                         const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -327,8 +320,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -369,6 +362,7 @@ namespace
 
     /** @brief 大载荷场景发送的数据字节数。 */
     inline constexpr std::size_t VmessLargePayloadSize{65537};
+
     /**
      * @brief 生成大载荷场景使用的测试字节。
      * @return 指定长度的非零循环字节序列。
@@ -383,6 +377,7 @@ namespace
         }
         return Payload;
     }
+
     /** @brief 记录大载荷读写的错误、字节数和半关闭状态。 */
     struct VmessLargeIoOutcome final
     {
@@ -400,8 +395,7 @@ namespace
      * @param Payload 借用的载荷，须保持有效且不变至协程结束。
      * @return 等待写入及半关闭尝试，返回字节数、失败和半关闭结果。
      */
-    auto WriteVmessLargePayload(
-        const std::shared_ptr<Vmess::Conn<>> &Proxy,
+    auto WriteVmessLargePayload(const std::shared_ptr<Vmess::Conn<>>& Proxy,
         const std::span<const std::byte> Payload)
         -> Net::awaitable<VmessLargeIoOutcome>
     {
@@ -438,9 +432,7 @@ namespace
      * @return 等待接收结束，返回已接收字节数及失败原因。
      * @note 最后一次读取同时填满缓冲区并报告 EOF 时按成功处理。
      */
-    auto ReadVmessLargePayload(
-        const std::shared_ptr<Vmess::Conn<>> &Proxy,
-        const std::span<std::byte> Output)
+    auto ReadVmessLargePayload(const std::shared_ptr<Vmess::Conn<>>& Proxy, const std::span<std::byte> Output)
         -> Net::awaitable<VmessLargeIoOutcome>
     {
         std::size_t Received = 0;
@@ -451,8 +443,8 @@ namespace
             if (Read.Bytes > Remaining)
             {
                 (void)Proxy->Close();
-                co_return VmessLargeIoOutcome{Fault::Failure{Fault::Code::InvalidArgument, Read.Failure.Native},
-                    Received, false};
+                co_return VmessLargeIoOutcome{
+                    Fault::Failure{Fault::Code::InvalidArgument, Read.Failure.Native}, Received, false};
             }
             Received += Read.Bytes;
             if (Read.Failure.Failed())
@@ -514,8 +506,8 @@ namespace
      * @param[in,out] FirstFailure 尚无异常时接收本次异常。
      * @return 等待关闭和排空尝试结束，结果写入传入的状态。
      */
-    auto CloseAndDrainVmessLargePayload(const std::shared_ptr<Vmess::Conn<>> &Proxy,
-        VmessLargePayloadResult &Result, std::exception_ptr &FirstFailure)
+    auto CloseAndDrainVmessLargePayload(const std::shared_ptr<Vmess::Conn<>>& Proxy,
+        VmessLargePayloadResult& Result, std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -574,12 +566,9 @@ namespace
                 auto Raw = co_await DialVmessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    const auto Target = Vmess::Address{
-                        Vmess::AddressType::Domain, "example.com", 80};
-                    auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), Vmess::ClientConfig{TestUuid()}, Target,
-                            Vmess::Command::Tcp});
+                    const auto Target = Vmess::Address{Vmess::AddressType::Domain, "example.com", 80};
+                    auto ProtocolConnect = co_await Vmess::Connect(Vmess::ConnectParameters{std::move(*Raw),
+                        Vmess::ClientConfig{TestUuid()}, Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         Flow.Result.Failure = ProtocolConnect.error();
@@ -596,11 +585,9 @@ namespace
                     {
                         Flow.Result.Received.resize(Flow.Result.Sent.size());
                         const auto CurrentExecutor = co_await Net::this_coro::executor;
-                        Flow.Result.SameExecutor =
-                            CurrentExecutor == Proxy->Executor();
+                        Flow.Result.SameExecutor = CurrentExecutor == Proxy->Executor();
                         using Net::experimental::awaitable_operators::operator&&;
-                        auto [Write, Read] = co_await (
-                            WriteVmessLargePayload(Proxy, Flow.Result.Sent) &&
+                        auto [Write, Read] = co_await (WriteVmessLargePayload(Proxy, Flow.Result.Sent) &&
                             ReadVmessLargePayload(Proxy, Flow.Result.Received));
                         Flow.Result.ShutdownDelivered = Write.ShutdownDelivered;
                         if (Write.Failure.Failed())
@@ -618,7 +605,8 @@ namespace
                         else
                         {
                             std::array<std::byte, 8> Tail{};
-                            const auto TailResult = co_await Prism::Testing::TailReadOutcomeGuarded(Proxy, Tail);
+                            const auto TailResult =
+                                co_await Prism::Testing::TailReadOutcomeGuarded(Proxy, Tail);
                             Flow.Result.CleanEof = TailResult.Result.Bytes == 0 &&
                                 TailResult.Result.Failure.Code == Fault::Code::Eof;
                         }
@@ -669,17 +657,15 @@ namespace
                 if (Raw)
                 {
                     const auto ClientConfig = Vmess::ClientConfig{TestUuid()};
-                    const auto Target = Vmess::Address{
-                        Vmess::AddressType::Domain, "example.com", 80};
+                    const auto Target = Vmess::Address{Vmess::AddressType::Domain, "example.com", 80};
                     auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
+                        Vmess::ConnectParameters{std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -691,8 +677,7 @@ namespace
                     }
                     if (Proxy)
                     {
-                        Net::steady_timer Timer(
-                            Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
+                        Net::steady_timer Timer(Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
                         co_await Timer.async_wait(Net::use_awaitable);
                         std::array<std::byte, 8> Buffer{};
                         const auto Read = co_await Proxy->ReadSome(Buffer);
@@ -724,20 +709,16 @@ namespace
         Net::io_context Io;
         auto Echo = StartVmessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<VmessChain>(
-            VmessChain{Io.get_executor(), EchoPort});
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        auto StateObj = std::make_shared<VmessChain>(VmessChain{Io.get_executor(), EchoPort});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VmessSessionFactory{StateObj, ServerConfig},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{1})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{1})});
 
-        RunCoro(Io, RunVmessConnectFlow(VmessConnectFlow{
-            Io, Listener, Echo, Target, ClientConfig, StateObj, Result}));
+        RunCoro(Io,
+            RunVmessConnectFlow(
+                VmessConnectFlow{Io, Listener, Echo, Target, ClientConfig, StateObj, Result}));
         EXPECT_FALSE(*Echo.Failure);
         return Result;
     }
-
 
 } // namespace

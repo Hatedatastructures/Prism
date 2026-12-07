@@ -1,9 +1,9 @@
 /** @file Account.hpp @brief Prism 账户凭据和协议账户目录装配契约。 */
 #pragma once
 
-#include <Prism/Application/AcctCat.hpp>
-#include <Prism/Application/Configuration/Config.hpp>
+#include <Prism/Application/AccountCatalog.hpp>
 #include <Prism/Application/App.hpp>
+#include <Prism/Application/Configuration/Model/Config.hpp>
 
 #include <expected>
 #include <memory>
@@ -28,7 +28,7 @@ namespace Prism::Application::Assembly
     struct PreparedAccountCatalog final
     {
         /** @brief 包含存储、身份和各协议认证服务的目录。 */
-        AcctCat Catalog;
+        AccountCatalog Catalog;
         /** @brief 已准备但尚未提交的账户更新。 */
         Prism::Account::PreparedAccountUpdate Update;
     };

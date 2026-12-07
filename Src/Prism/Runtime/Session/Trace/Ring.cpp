@@ -9,7 +9,7 @@
 namespace Prism::Runtime
 {
     WorkerSessionTraceOwner::WorkerSessionTraceOwner(const Prism::ProcessId Process,
-                                                     const Prism::WorkerId Worker)
+        const Prism::WorkerId Worker)
         : Ring_(std::make_shared<SessionTraceRing>(Process, Worker))
     {
     }
@@ -125,12 +125,12 @@ namespace Prism::Runtime
         SlotValue.ParentTask.store(Value.Identity.ParentTask.Value(), std::memory_order_relaxed);
         SlotValue.Stream.store(Value.Identity.Stream.Value(), std::memory_order_relaxed);
         SlotValue.UtcUnixNanoseconds.store(static_cast<std::uint64_t>(Value.UtcUnixNanoseconds),
-                                           std::memory_order_relaxed);
+            std::memory_order_relaxed);
         SlotValue.ElapsedNanoseconds.store(Value.ElapsedNanoseconds, std::memory_order_relaxed);
         SlotValue.Stage.store(static_cast<std::uint64_t>(Value.Stage), std::memory_order_relaxed);
         SlotValue.Outcome.store(static_cast<std::uint64_t>(Value.Outcome), std::memory_order_relaxed);
         SlotValue.Failure.store(static_cast<std::uint64_t>(static_cast<std::int32_t>(Value.Failure)),
-                                std::memory_order_relaxed);
+            std::memory_order_relaxed);
     }
 
     auto SessionTraceRing::Load(const Slot& SlotValue) noexcept
@@ -157,7 +157,7 @@ namespace Prism::Runtime
     }
 
     auto SessionTraceRing::ReadCursor(const SessionTraceQuery& QueryValue,
-                                      const Prism::WorkerId Worker) noexcept
+        const Prism::WorkerId Worker) noexcept
         -> std::uint64_t
     {
         for (const auto& Cursor : QueryValue.Cursors)
@@ -171,7 +171,7 @@ namespace Prism::Runtime
     }
 
     auto SessionTraceRing::Matches(const SessionTraceQuery& QueryValue,
-                                   const SessionTraceIdentity& Identity) noexcept
+        const SessionTraceIdentity& Identity) noexcept
         -> bool
     {
         return (!QueryValue.Generation || QueryValue.Generation == Identity.Generation) &&
@@ -199,8 +199,7 @@ namespace Prism::Runtime
                     .count();
         }
         Ring_->Record(SessionTraceRecord{0U, static_cast<std::int64_t>(Utc),
-                                         static_cast<std::uint64_t>(Elapsed), Identity_, Request.Stage,
-                                         Request.Outcome, Request.Failure});
+            static_cast<std::uint64_t>(Elapsed), Identity_, Request.Stage, Request.Outcome, Request.Failure});
     }
 
     auto SessionTraceWriter::SetTaskIdentity(const Prism::Lifecycle::TaskIdentity& Value) noexcept
@@ -218,7 +217,7 @@ namespace Prism::Runtime
     }
 
     auto SessionTraceWriter::Record(const SessionTraceStage Stage, const SessionTraceOutcome Outcome,
-                                    const Prism::Fault::Code Failure) noexcept
+        const Prism::Fault::Code Failure) noexcept
         -> void
     {
         const auto Wall = WallClock::now();
@@ -238,4 +237,4 @@ namespace Prism::Runtime
             Record(SessionTraceStage::RelayFirstDownloadByte);
         }
     }
-}
+} // namespace Prism::Runtime

@@ -288,4 +288,4 @@ namespace Prism::Account::Detail
         Owner_->Release();
         Owner_.reset();
     }
-}
+} // namespace Prism::Account::Detail

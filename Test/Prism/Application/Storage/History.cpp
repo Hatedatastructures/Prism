@@ -1,8 +1,6 @@
 /** @file History.cpp @brief SQLite 历史追加、查询缺口、预算与保留边界。 */
-#include "StorageFix.hpp"
-
-#include <Prism/Application/Storage/HistStore.hpp>
-#include <Prism/Statistics/Analysis/HistModels.hpp>
+#include <Prism/Application/Storage/HistoryStore.hpp>
+#include <Prism/Telemetry/Statistics/Analysis/HistogramModels.hpp>
 
 #include <gtest/gtest.h>
 
@@ -12,6 +10,8 @@
 #include <expected>
 #include <string>
 #include <utility>
+
+#include "StorageFix.hpp"
 
 namespace Prism::StorageTests
 {
@@ -25,8 +25,8 @@ namespace Prism::StorageTests
         -> std::uint64_t
     {
         return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                              std::chrono::system_clock::now().time_since_epoch())
-                                              .count());
+            std::chrono::system_clock::now().time_since_epoch())
+                .count());
     }
 
     /**
@@ -112,7 +112,7 @@ namespace Prism::StorageTests
         {
             Application::Storage::HistStore Store(Owner);
             auto Request = MakeHistoryQuery(Record.Key, Record.Timestamp,
-                                            Record.Timestamp + Record.ResolutionMilliseconds);
+                Record.Timestamp + Record.ResolutionMilliseconds);
             return Run(Store.Query(std::move(Request)));
         }
     };
@@ -199,7 +199,7 @@ namespace Prism::StorageTests
         EXPECT_EQ(BudgetResult->ResolutionMilliseconds, 20'000U);
         ASSERT_EQ(BudgetResult->Items.size(), 1U);
         const auto BudgetGap = std::find_if(BudgetResult->Gaps.begin(), BudgetResult->Gaps.end(),
-                                            [](const auto& Gap) { return Gap.Reason == "point_budget"; });
+            [](const auto& Gap) { return Gap.Reason == "point_budget"; });
         ASSERT_NE(BudgetGap, BudgetResult->Gaps.end());
         EXPECT_EQ(BudgetResult->Coverage, "partial");
 
@@ -250,10 +250,10 @@ namespace Prism::StorageTests
         const auto Now = CurrentTimeMilliseconds();
         const auto TenSecond =
             MakeHistoryRecord("prune-ten-second", AlignDown(Now - 60'000U, 10'000U), 10'000U);
-        const auto Minute = MakeHistoryRecord(
-            "prune-minute", AlignDown(Now - 2U * 24U * 60U * 60U * 1'000U, 60'000U), 60'000U);
-        const auto QuarterHour = MakeHistoryRecord(
-            "prune-quarter-hour", AlignDown(Now - 8U * 24U * 60U * 60U * 1'000U, 900'000U), 900'000U);
+        const auto Minute = MakeHistoryRecord("prune-minute",
+            AlignDown(Now - 2U * 24U * 60U * 60U * 1'000U, 60'000U), 60'000U);
+        const auto QuarterHour = MakeHistoryRecord("prune-quarter-hour",
+            AlignDown(Now - 8U * 24U * 60U * 60U * 1'000U, 900'000U), 900'000U);
         ASSERT_TRUE(Run(Store.Append({TenSecond, Minute, QuarterHour})));
         const auto BeforeTenSecond = QueryRecord(TenSecond);
         const auto BeforeMinute = QueryRecord(Minute);
@@ -306,4 +306,4 @@ namespace Prism::StorageTests
         ASSERT_EQ(Retained->Items.size(), 1U);
         EXPECT_EQ(Retained->Items.front().Timestamp, Cutoff);
     }
-}
+} // namespace Prism::StorageTests

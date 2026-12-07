@@ -3,11 +3,6 @@
  * @brief 验证 VMess TCP 真实链路完成后的流量身份事件。
  */
 
-#include "TcpHelp.hpp"
-
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-
 #include <boost/asio/io_context.hpp>
 
 #include <array>
@@ -16,7 +11,11 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
 #include <utility>
+
+#include "TcpHelp.hpp"
 
 namespace
 {
@@ -30,9 +29,9 @@ namespace
     using VmessSupport::FinishVmessTcpFlow;
     using VmessSupport::StartVmessListener;
     using VmessSupport::TestUuid;
+    using VmessSupport::VmessChain;
     using VmessSupport::VmessSessionFactory;
     using VmessSupport::VmessTcpEchoOwner;
-    using VmessSupport::VmessChain;
 
     /** @brief 流量身份测试借用的事件循环、监听器和上游状态。 */
     struct VmessTrafficFlow final
@@ -63,17 +62,15 @@ namespace
                 if (Raw)
                 {
                     const auto ClientConfig = Vmess::ClientConfig{TestUuid()};
-                    const auto Target = Vmess::Address{
-                        Vmess::AddressType::Domain, "example.com", 80};
+                    const auto Target = Vmess::Address{Vmess::AddressType::Domain, "example.com", 80};
                     auto ProtocolConnect = co_await Vmess::Connect(
-                        Vmess::ConnectParameters{
-                            std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
+                        Vmess::ConnectParameters{std::move(*Raw), ClientConfig, Target, Vmess::Command::Tcp});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -87,7 +84,7 @@ namespace
                     {
                         const std::string Payload = "traffic identity Probe";
                         const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -97,8 +94,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -119,9 +116,8 @@ namespace
                         }
                         EXPECT_FALSE(IoFailure.Failed());
                         EXPECT_EQ(Received, Payload.size());
-                        EXPECT_EQ(std::string(
-                                      reinterpret_cast<const char *>(Buffer.data()), Received),
-                                  Payload);
+                        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Received),
+                            Payload);
                     }
                 }
             }
@@ -139,22 +135,15 @@ namespace
         Net::io_context ioc;
         auto Echo = VmessSupport::StartVmessTcpEcho(ioc);
         const auto echo_port = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<VmessChain>(
-            VmessChain{ioc.get_executor(), echo_port});
+        auto StateObj = std::make_shared<VmessChain>(VmessChain{ioc.get_executor(), echo_port});
 
         auto recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
 
+        Runtime::TcpListen listen(Runtime::TcpListen::Options{.Executor = ioc.get_executor(),
+            .Factory = VmessSessionFactory{StateObj, Vmess::ServerConfig{TestUuid()}, {}, recorder},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{5})});
 
-        Runtime::TcpListen listen(
-            Runtime::TcpListen::Options{
-            .Executor = ioc.get_executor(),
-            .Factory = VmessSessionFactory{
-                StateObj, Vmess::ServerConfig{TestUuid()}, {}, recorder},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{5})});
-
-        Prism::Testing::RunCoro(ioc, RunVmessTrafficFlow(
-            VmessTrafficFlow{ioc, listen, Echo}));
+        Prism::Testing::RunCoro(ioc, RunVmessTrafficFlow(VmessTrafficFlow{ioc, listen, Echo}));
         EXPECT_EQ(recorder->LastEvent.Kind, Prism::Foundation::TrafficEventKind::Completed);
         EXPECT_EQ(recorder->LastEvent.Account, Prism::AccountId{1});
         EXPECT_EQ(recorder->Calls, 1);

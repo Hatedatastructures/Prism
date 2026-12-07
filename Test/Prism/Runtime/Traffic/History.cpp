@@ -1,5 +1,5 @@
 /** @file History.cpp @brief 验证流量历史的归属与延迟观察。 */
-#include <Prism/Runtime/Statistics/HistGather.hpp>
+#include <Prism/Runtime/Session/HistoryGather.hpp>
 
 #include <gtest/gtest.h>
 
@@ -18,7 +18,7 @@ namespace
     TEST(TrafficHistory, UsesCatalogAndFallbackIdentities)
     {
         HistGather Collector;
-        Statistics::HistCat Catalog;
+        Statistics::HistogramCatalog Catalog;
         Catalog.InstanceKey = "instance";
         Catalog.Incarnation = "run";
         Catalog.Generation = 7U;
@@ -86,7 +86,7 @@ namespace
         Event.DurationMicroseconds = 125U;
         EXPECT_FALSE(Collector.Record(Event));
 
-        Statistics::HistCat Catalog;
+        Statistics::HistogramCatalog Catalog;
         Catalog.InstanceKey = "older";
         Catalog.Incarnation = "run";
         Catalog.Generation = 7U;
@@ -103,7 +103,7 @@ namespace
         Collector.Sample(10'000U, {});
 
         const std::array Expected{std::pair{Statistics::HistoryMetric::DnsResolution, std::uint64_t{125U}},
-                                  std::pair{Statistics::HistoryMetric::TcpConnect, std::uint64_t{250U}}};
+            std::pair{Statistics::HistoryMetric::TcpConnect, std::uint64_t{250U}}};
         for (const auto& [Metric, Duration] : Expected)
         {
             Statistics::HistoryQuery Query;

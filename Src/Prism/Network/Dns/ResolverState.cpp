@@ -1,0 +1,723 @@
+/**
+ * @file ResolverState.cpp
+ * @brief DNS 查询状态 owner、解析流程与 A/AAAA 合并实现。
+ * @note 正负缓存命中均递增 HitCount；IP 字面量也写入缓存。
+ */
+
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Fault/Category.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Network/Dns/Cache.hpp>
+#include <Prism/Network/Dns/Coalescer.hpp>
+#include <Prism/Network/Dns/Config.hpp>
+#include <Prism/Network/Dns/Detail/CacheResult.hpp>
+#include <Prism/Network/Dns/Detail/MaintOwner.hpp>
+#include <Prism/Network/Dns/Detail/ResolveFault.hpp>
+#include <Prism/Network/Dns/Detail/ResolveOptions.hpp>
+#include <Prism/Network/Dns/Detail/ResolveOwner.hpp>
+#include <Prism/Network/Dns/Resolver.hpp>
+#include <Prism/Network/Dns/Rules.hpp>
+#include <Prism/Network/Dns/Upstream/Upstream.hpp>
+
+#include <boost/asio.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace Prism::Network::Dns::Detail
+{
+    /** @brief A/AAAA 合并的拥有型输入；内存池只为新增地址预约真实块。 */
+    struct FamilyMergeRequest final
+    {
+        QueryResult Primary;
+        QueryResult Secondary;
+        Memory::BytePool& Pool;
+    };
+
+    /** @brief Resolver 查询和维护协程共享的缓存、上游与计时器状态。 */
+    struct ResolverSharedState final
+    {
+        ResolverSharedState(Net::any_io_executor Executor, const ResolveOptions& Options);
+
+        Cache Cache_;
+        Coalescer<QueryResult> Coalescer_;
+        std::shared_ptr<Upstream> Upstream_;
+        Net::steady_timer MaintenanceTimer_;
+        std::shared_ptr<std::atomic<bool>> Alive_;
+    };
+
+    namespace
+    {
+        /**
+         * @brief 保留发布失败，缺少失败原因时返回 DNS 失败。
+         * @param Failure 发布操作记录的失败。
+         * @return 原失败，或默认的 DNS 失败。
+         */
+        [[nodiscard]] auto PublishedFailureOrDnsFailed(Prism::Fault::Failure Failure) noexcept
+            -> Prism::Fault::Failure
+        {
+            if (Failure.Failed())
+            {
+                return Failure;
+            }
+            return {Prism::Fault::Code::DnsFailed};
+        }
+
+        [[nodiscard]] auto ContainsAddress(const AddrList& Addresses,
+            const Net::ip::address& Address) noexcept
+            -> bool
+        {
+            for (const auto& Entry : Addresses)
+            {
+                if (Entry == Address)
+                    return true;
+            }
+            return false;
+        }
+    } // namespace
+
+    [[nodiscard]] auto MergeFamilies(FamilyMergeRequest Request)
+        -> QueryResult
+    {
+        QueryResult Merged;
+        Merged.Response = std::move(Request.Primary.Response);
+        Merged.ServerAddr = Request.Primary.ServerAddr;
+        if (Merged.ServerAddr.empty())
+            Merged.ServerAddr = Request.Secondary.ServerAddr;
+        Merged.RttMs = std::max(Request.Primary.RttMs, Request.Secondary.RttMs);
+        for (const auto& Address : Request.Secondary.Response.Ips)
+        {
+            if (ContainsAddress(Merged.Response.Ips, Address))
+                continue;
+            const auto Appended = Merged.Response.Ips.TryAppend(Address, Request.Pool);
+            if (!Appended)
+            {
+                Merged.Error = Appended.error();
+                return Merged;
+            }
+        }
+        MergeTtl(Merged.Response, Request.Secondary.Response);
+        if (Merged.Response.Ips.Empty() && Request.Primary.Error.Failed())
+            Merged.Error = Request.Primary.Error;
+        else if (Merged.Response.Ips.Empty() && Request.Secondary.Error.Failed())
+            Merged.Error = Request.Secondary.Error;
+        return Merged;
+    }
+
+    ResolverSharedState::ResolverSharedState(Net::any_io_executor Executor, const ResolveOptions& Options)
+        : Cache_(Options.Cache), Coalescer_(Executor, Options.Flight),
+          Upstream_(std::make_shared<Upstream>(Executor, Options.Upstream)), MaintenanceTimer_(Executor),
+          Alive_(std::make_shared<std::atomic<bool>>(true))
+    {
+    }
+
+    /**
+     * @class ResolverState
+     * @brief 拥有 DNS 查询状态、规则快照和后台维护资源。
+     * @details 在途查询共享持有状态。
+     * @note ContextPin_ 只固定已注册的 IoContextOwner；外部 context 由调用方保活至 Shutdown 完成。
+     */
+    class ResolverState final
+    {
+        using FlightPtr = Coalescer<QueryResult>::FlightPtr;
+
+    public:
+        /**
+         * @brief 构造（默认配置）
+         * @param Executor 执行器
+         */
+        explicit ResolverState(Net::any_io_executor Executor) : ResolverState(std::move(Executor), Config{})
+        {
+        }
+
+        /**
+         * @brief 构造（完整配置）
+         * @param Executor 执行器
+         * @param ConfigValue 配置（上游列表 / 策略 / 规则 / 缓存参数）
+         */
+        explicit ResolverState(Net::any_io_executor Executor, const Config& ConfigValue)
+            : ContextPin_(Prism::Executor::IoContextOwner::Find(Executor)), Ex_(std::move(Executor)),
+              Config_(ConfigValue), Rules_(Detail::MakeRulesOptions(ConfigValue)),
+              Serial_(Net::make_strand(Ex_)), State_(std::make_shared<ResolverSharedState>(Serial_,
+                                                  Detail::MakeResolverOptions(ConfigValue))),
+              CacheResults_(ResolverCacheView{State_->Cache_, Pool_, Config_.CacheEnabled,
+                  Config_.NegativeOnTimeout, Hits_}),
+              Maintenance_(Serial_, State_)
+        {
+        }
+
+        /**
+         * @brief 由强状态 owner 等待维护协程真实完成并保留 typed 失败。
+         * @param Owner 在整个等待期间共享持有的解析状态。
+         * @return 维护停止结果；未完成或调度失败不伪造成功。
+         */
+        [[nodiscard]] static auto ShutdownOwned(std::shared_ptr<ResolverState> Owner)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+        {
+            co_return co_await Owner->Maintenance_.Shutdown();
+        }
+
+        ResolverState(const ResolverState&) = delete;
+
+        auto operator=(const ResolverState&) -> ResolverState& = delete;
+
+        /**
+         * @brief 在强状态 owner 内执行完整解析管道。
+         * @param Owner 共享解析状态与维护 owner；保活到本次查询完成。
+         * @param Host 调用前复制的自有输入域名。
+         * @return 调用方拥有的 typed 地址列表；规则 Negative 为成功空表。
+         * @details 查询在串行 executor 执行。
+         * @note 失败保留可用的 Native 原因。
+         */
+        [[nodiscard]] static auto ResolveOwned(std::shared_ptr<ResolverState> Owner, std::string Host)
+            -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            const auto Caller = co_await Net::this_coro::executor;
+            auto Addresses = std::expected<AddrList, Prism::Fault::Failure>{
+                std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::GenericError, {}})};
+            try
+            {
+                Addresses = co_await Net::co_spawn(Owner->Serial_, Owner->ResolveOnSerial(std::move(Host)),
+                    Net::use_awaitable);
+            }
+            catch (const boost::system::system_error& Error)
+            {
+                Addresses = std::unexpected(Detail::ResolverFailureFromBoost(Error.code()));
+            }
+            catch (const std::system_error& Error)
+            {
+                Addresses = std::unexpected(Detail::ResolverFailureFromNative(Error.code()));
+            }
+            catch (...)
+            {
+                Addresses = std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError, {}});
+            }
+            co_await Net::dispatch(Caller, Net::use_awaitable);
+            co_return std::move(Addresses);
+        }
+
+    private:
+        /** @brief 数值地址直接过滤并写入正缓存；非字面量继续域名解析。 */
+        [[nodiscard]] auto ResolveLiteral(const std::string& Name)
+            -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            boost::system::error_code Error;
+            const auto Literal = Net::ip::make_address(Name, Error);
+            if (Error)
+                return std::nullopt;
+            if (Config_.DisableIpv6 && Literal.is_v6())
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Ipv6Disabled, {}})};
+            if (Rules_.IsBlacklisted(Literal))
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked, {}})};
+            CacheResults_.StorePositive(Name, std::vector<Net::ip::address>{Literal}, DefaultTtl());
+            return CacheResults_.MakeAddressList(std::vector<Net::ip::address>{Literal});
+        }
+
+        /** @brief 应用一条已规范化名称规则；nullopt 表示继续缓存/flight 查询。 */
+        [[nodiscard]] auto ResolveRule(std::string& Name, Prism::Network::DomainName& Domain)
+            -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            const auto Rule = Rules_.Match(Domain);
+            if (!Rule)
+            {
+                return std::nullopt;
+            }
+            switch (Rule->Action)
+            {
+            case RuleAction::Block:
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked, {}})};
+            case RuleAction::Negative:
+                return std::expected<AddrList, Prism::Fault::Failure>{AddrList{}};
+            case RuleAction::Rewrite: {
+                auto Addresses = FilterIps(Rule->Addresses);
+                if (Addresses.empty())
+                {
+                    const bool HasBlockedAddress = std::any_of(Rule->Addresses.begin(), Rule->Addresses.end(),
+                        [this](const auto& Address) { return Rules_.IsBlacklisted(Address); });
+                    const bool DisabledIpv6Only = Config_.DisableIpv6 && !Rule->Addresses.empty() &&
+                        std::all_of(Rule->Addresses.begin(), Rule->Addresses.end(),
+                            [](const auto& Address) { return Address.is_v6(); });
+                    auto Code = Prism::Fault::Code::UnsupportedAddress;
+                    if (HasBlockedAddress)
+                    {
+                        Code = Prism::Fault::Code::Blocked;
+                    }
+                    else if (DisabledIpv6Only)
+                    {
+                        Code = Prism::Fault::Code::Ipv6Disabled;
+                    }
+                    return std::expected<AddrList, Prism::Fault::Failure>{
+                        std::unexpected(Prism::Fault::Failure{Code, {}})};
+                }
+                CacheResults_.StorePositive(Name, Addresses, DefaultTtl());
+                return CacheResults_.MakeAddressList(Addresses);
+            }
+            case RuleAction::Pass:
+                break;
+            }
+            if (Rule->CnameTarget && Rule->CnameTarget->View() != Name)
+            {
+                Domain = *Rule->CnameTarget;
+                Name.assign(Domain.View());
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] auto ResolveOnSerial(std::string Host)
+            -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            if (!State_->Alive_->load(std::memory_order_acquire))
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled,
+                    std::make_error_code(std::errc::operation_canceled)});
+            }
+            State_->Coalescer_.FlushCleanup();
+
+            auto Name = std::move(Host);
+
+            if (auto Literal = ResolveLiteral(Name))
+                co_return std::move(*Literal);
+
+            auto Domain = Prism::Network::DomainName::Parse(Name);
+            if (!Domain)
+            {
+                if (Domain.error().Native)
+                {
+                    co_return std::unexpected(Detail::ResolverFailureFromNative(Domain.error().Native));
+                }
+                co_return std::unexpected(Prism::Fault::Failure{Domain.error().Code, {}});
+            }
+            Name.assign(Domain->View());
+
+            // 冻结规则只借用当前查询拥有的规范化名称；CNAME 规则只转移一次。
+            if (auto RuleResult = ResolveRule(Name, *Domain))
+            {
+                co_return std::move(*RuleResult);
+            }
+
+            if (auto Cached = CacheResults_.Read(Name))
+            {
+                co_return std::move(*Cached);
+            }
+
+            const auto Lookup = State_->Coalescer_.FindCreate(Name, QTypeNum(QType::A));
+            if (!Lookup)
+            {
+                co_return std::unexpected(Lookup.error());
+            }
+            const auto& Flight = Lookup->Flight;
+            std::shared_ptr<const QueryResult> Result;
+            if (!Lookup->IsNew)
+            {
+                const auto Waited = co_await WaitForFlight(Flight);
+                if (!Waited)
+                {
+                    co_return std::unexpected(Waited.error());
+                }
+
+                if (auto Cached = CacheResults_.Read(Name))
+                {
+                    co_return std::move(*Cached);
+                }
+                if (auto Shared = State_->Coalescer_.GetResult(*Flight))
+                {
+                    Result = std::move(Shared);
+                }
+                else
+                {
+                    const auto Failure = Flight->PublicationFailure();
+                    co_return std::unexpected(PublishedFailureOrDnsFailed(Failure));
+                }
+            }
+            else
+            {
+                /** @brief 在领头查询退出时发布未完成的失败并清理合并项。 */
+                struct LeaderPublication final
+                {
+                    FlightPtr Value;
+                    Coalescer<QueryResult>& Owner;
+                    Prism::Fault::Failure Failure{Prism::Fault::Code::IoError};
+
+                    ~LeaderPublication()
+                    {
+                        if (!Value->Ready())
+                            Owner.SetFailure(Value, Failure);
+                        Owner.CleanupFlight(Value);
+                    }
+                } Publication{Flight, State_->Coalescer_};
+
+                try
+                {
+                    Result = co_await RunLeader(Flight, Name);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    Publication.Failure = {Prism::Fault::Code::ResourceUnavailable};
+                }
+                catch (const boost::system::system_error& Error)
+                {
+                    Publication.Failure = Detail::ResolverFailureFromBoost(Error.code());
+                }
+                catch (const std::system_error& Error)
+                {
+                    Publication.Failure = Detail::ResolverFailureFromNative(Error.code());
+                }
+                catch (...)
+                {
+                    Publication.Failure = {Prism::Fault::Code::IoError};
+                }
+            }
+
+            if (!Result)
+            {
+                const auto Failure = Flight->PublicationFailure();
+                co_return std::unexpected(PublishedFailureOrDnsFailed(Failure));
+            }
+            co_return FinalizeResult(Name, *Result);
+        }
+
+    public:
+        /**
+         * @brief IP 黑名单检查
+         * @param Address 已解析的数值地址，同步借用至返回。
+         * @return 命中返回 true
+         */
+        [[nodiscard]] auto IsBlacklisted(const Net::ip::address& Address) const
+            -> bool
+        {
+            return Rules_.IsBlacklisted(Address);
+        }
+
+        /**
+         * @brief 缓存命中数（含负缓存命中）
+         * @return 命中次数
+         */
+        [[nodiscard]] auto HitCount() const noexcept
+            -> std::uint64_t
+        {
+            return Hits_;
+        }
+
+        /**
+         * @brief 当前缓存条目数
+         * @return 条目数
+         */
+        [[nodiscard]] auto Size() const noexcept
+            -> std::size_t
+        {
+            return State_->Cache_.Size();
+        }
+
+        /**
+         * @brief 清空缓存
+         */
+        void Clear()
+        {
+            State_->Cache_.Clear();
+        }
+
+    private:
+        /// A 记录类型数值
+        [[nodiscard]] static constexpr auto QTypeNum(const QType QueryTypeValue)
+            -> std::uint16_t
+        {
+            return static_cast<std::uint16_t>(QueryTypeValue);
+        }
+
+        /// 默认正缓存 TTL（响应无 TTL 时兜底）
+        [[nodiscard]] auto DefaultTtl() const
+            -> std::chrono::seconds
+        {
+            return std::chrono::seconds(Config_.CacheTtl);
+        }
+
+        /// 从查询结果计算缓存 TTL（报文无 TTL 时回退配置默认值）
+        [[nodiscard]] auto ResultTtl(const QueryResult& Result) const
+            -> std::chrono::seconds
+        {
+            if (Result.Response.HasTtl)
+            {
+                return std::chrono::seconds(Result.Response.MinTtl);
+            }
+            return DefaultTtl();
+        }
+
+        /**
+         * @brief 等待 single-flight leader 完成
+         * @param Flight 共享查询记录
+         * @return 等待结束后，成功表示 leader 已发布结果；额度不足、取消或等待失败返回对应错误。
+         */
+        [[nodiscard]] auto WaitForFlight(FlightPtr Flight)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+        {
+            co_await Net::this_coro::throw_if_cancelled(false);
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            if (!Flight->TryAcquireWaiter())
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+            }
+
+            /** @brief 在等待结束时释放预约并尝试清理合并查询。 */
+            struct Waiter final
+            {
+                FlightPtr Value;
+                Coalescer<QueryResult>& Owner;
+
+                ~Waiter()
+                {
+                    Value->ReleaseWaiter();
+                    Owner.CleanupFlight(Value);
+                }
+            } Reservation{Flight, State_->Coalescer_};
+
+            if (!Flight->Ready())
+            {
+                boost::system::error_code WaitError;
+                co_await Flight->Timer().async_wait(Net::redirect_error(Net::use_awaitable, WaitError));
+                if (!!Cancellation.cancelled())
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+                if (!Flight->Ready())
+                {
+                    if (WaitError)
+                    {
+                        co_return std::unexpected(Detail::ResolverFailureFromBoost(WaitError));
+                    }
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                }
+            }
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+
+        /**
+         * @brief 执行 single-flight leader 查询并发布结果
+         * @param Flight 共享查询记录
+         * @param Name 已规范化域名
+         * @return 上游或操作系统解析结果
+         */
+        auto RunLeader(FlightPtr Flight, const std::string& Name)
+            -> Net::awaitable<std::shared_ptr<const QueryResult>>
+        {
+            QueryResult Result;
+            try
+            {
+                Result = co_await QueryBothFamilies(Name);
+            }
+            catch (const std::bad_alloc&)
+            {
+                Result.Error = Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable};
+            }
+            catch (const boost::system::system_error& Error)
+            {
+                Result.Error = Detail::ResolverFailureFromBoost(Error.code());
+            }
+            catch (const std::system_error& Error)
+            {
+                Result.Error = Detail::ResolverFailureFromNative(Error.code());
+            }
+            catch (...)
+            {
+                Result.Error = Prism::Fault::Failure{Prism::Fault::Code::IoError, {}};
+            }
+            State_->Coalescer_.SetResult(Flight, std::move(Result));
+            State_->Coalescer_.CleanupFlight(Flight);
+            co_return State_->Coalescer_.GetResult(*Flight);
+        }
+
+        /**
+         * @brief 过滤、缓存并转换最终解析结果
+         * @param Name 已规范化域名
+         * @param Result 上游查询结果
+         * @return 成功返回有界、独占地址列表；失败保留唯一领域类别与原生 cause。
+         */
+        [[nodiscard]] auto FinalizeResult(const std::string& Name, const QueryResult& Result)
+            -> std::expected<AddrList, Prism::Fault::Failure>
+        {
+            auto Addresses = FilterIps(Result.Response.Ips);
+            if (Result.Error.Succeeded() && !Addresses.empty())
+            {
+                CacheResults_.StorePositive(Name, Addresses, ResultTtl(Result));
+                return CacheResults_.MakeAddressList(Addresses);
+            }
+            if (Detail::IsResolverCancellation(Result.Error))
+            {
+                return std::unexpected(Result.Error);
+            }
+            CacheResults_.StoreNegative(Name, Result.Error);
+            if (Result.Error.Failed())
+            {
+                return std::unexpected(Result.Error);
+            }
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed, {}});
+        }
+
+        /**
+         * @brief 并发查询 A 与 AAAA 并合并；DisableIpv6 时仅查询 A。
+         * @param Name 已规范化域名。
+         * @return 等待查询完成后返回合并结果；无地址时保留首个失败，追加地址失败时返回追加错误。
+         * @note 两个地址族共享外层 single-flight；合并时去重并保留顺序。
+         */
+        [[nodiscard]] auto QueryBothFamilies(const std::string& Name)
+            -> Net::awaitable<QueryResult>
+        {
+            using Net::experimental::awaitable_operators::operator&&;
+
+            if (Config_.DisableIpv6)
+            {
+                co_return co_await QueryOne(Name, QType::A);
+            }
+            auto [Primary, Secondary] = co_await (QueryOne(Name, QType::A) && QueryOne(Name, QType::Aaaa));
+            co_return Detail::MergeFamilies(
+                Detail::FamilyMergeRequest{std::move(Primary), std::move(Secondary), Pool_});
+        }
+
+        /**
+         * @brief 单类型查询：有上游走 Upstream，否则回退 OS resolver
+         * @param Name 已规范化域名
+         * @param QueryType 查询类型
+         * @return 查询结果
+         */
+        [[nodiscard]] auto QueryOne(const std::string& Name, const QType QueryType)
+            -> Net::awaitable<QueryResult>
+        {
+            if (!Config_.Servers.empty())
+            {
+                co_return co_await State_->Upstream_->Resolve(Name, QueryType);
+            }
+            co_return co_await OsResolve(Name, QueryType);
+        }
+
+        /**
+         * @brief 使用系统 resolver 解析上游未配置的域名。
+         * @param Name 已规范化域名。
+         * @param QueryType 待查询的地址族类型。
+         * @return 等待解析或超时后返回结果；TimeoutMs 为零时直接返回超时。
+         */
+        [[nodiscard]] auto OsResolve(const std::string& Name, const QType QueryType)
+            -> Net::awaitable<QueryResult>
+        {
+            using Net::experimental::awaitable_operators::operator||;
+
+            const auto Start = std::chrono::steady_clock::now();
+            const auto Executor = Ex_;
+            const auto Timeout = std::chrono::milliseconds(Config_.TimeoutMs);
+            if (Timeout.count() == 0)
+            {
+                QueryResult TimedOut;
+                TimedOut.Error = Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}};
+                co_return TimedOut;
+            }
+            Net::steady_timer Timer(Executor);
+            Timer.expires_after(Timeout);
+            auto Outcome =
+                co_await (Detail::ResolveOsHost(Detail::OsResolveRequest{Executor, Name, QueryType, Pool_}) ||
+                    Timer.async_wait(Net::use_awaitable));
+            if (Outcome.index() == 1)
+            {
+                QueryResult TimedOut;
+                TimedOut.Error = Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}};
+                co_return TimedOut;
+            }
+            auto Result = std::move(std::get<0>(Outcome));
+            Result.RttMs = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - Start)
+                    .count());
+            co_return Result;
+        }
+
+        /**
+         * @brief 过滤结果地址（黑名单剔除，纯地址比较）
+         * @tparam AddressRange 只读地址范围；规则地址与唯一应答地址列表共用
+         * @param Addresses 原始地址列表
+         * @return 过滤后列表
+         */
+        template <class AddressRange>
+        [[nodiscard]] auto FilterIps(const AddressRange& Addresses) const
+            -> std::vector<Net::ip::address>
+        {
+            std::vector<Net::ip::address> Result;
+            for (const auto& Address : Addresses)
+            {
+                if (!Rules_.IsBlacklisted(Address) && !(Config_.DisableIpv6 && Address.is_v6()))
+                {
+                    Result.push_back(Address);
+                }
+            }
+            return Result;
+        }
+
+        std::shared_ptr<Prism::Executor::IoContextOwner> ContextPin_;
+        Net::any_io_executor Ex_;
+        Config Config_;
+        RulesEngine Rules_;                                               ///< 规则引擎（地址/CNAME/黑名单）
+        Net::strand<Net::any_io_executor> Serial_;                        ///< 查询、缓存与维护的单一执行序列
+        std::shared_ptr<ResolverSharedState> State_;                      ///< 查询资源与维护协程共享状态
+        Memory::BytePool Pool_{Memory::BytePoolOptions{.BlockCount = 4}}; ///< 合并与OS回退地址列表的冷池
+        std::uint64_t Hits_{0};                                           ///< 缓存命中计数
+        CacheResult CacheResults_; ///< 缓存与独占 typed 返回值转换 owner。
+        MaintOwner<ResolverSharedState> Maintenance_;
+    };
+
+    auto MakeResolverState(Net::any_io_executor Executor, const Config& ConfigValue)
+        -> std::shared_ptr<ResolverState>
+    {
+        return std::make_shared<ResolverState>(std::move(Executor), ConfigValue);
+    }
+
+    auto IsResolverBlacklisted(const ResolverState& Owner, const Net::ip::address& Address)
+        -> bool
+    {
+        return Owner.IsBlacklisted(Address);
+    }
+
+    auto ResolverHitCount(const ResolverState& Owner) noexcept
+        -> std::uint64_t
+    {
+        return Owner.HitCount();
+    }
+
+    auto ResolverSize(const ResolverState& Owner) noexcept
+        -> std::size_t
+    {
+        return Owner.Size();
+    }
+
+    auto ClearResolverCache(ResolverState& Owner)
+        -> void
+    {
+        Owner.Clear();
+    }
+} // namespace Prism::Network::Dns::Detail
+
+namespace Prism::Network::Dns
+{
+    auto Resolver::Shutdown()
+        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        return Detail::ResolverState::ShutdownOwned(State_);
+    }
+
+    auto Resolver::AsyncResolve(const std::string_view Host)
+        -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>
+    {
+        return Detail::ResolverState::ResolveOwned(State_, std::string(Host));
+    }
+} // namespace Prism::Network::Dns

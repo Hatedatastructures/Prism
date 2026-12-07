@@ -1,41 +1,41 @@
 set(PrismConfigurationPublicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Config.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/CfgError.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigGen.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/CfgParser.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/CfgValid.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/GenBuilder.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PrepConfig.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PrismCfg.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigJson.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PubCfgChk.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/RefGraph.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReloadCtrl.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/SecretSet.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/SecretFind.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Validation/ValTypes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Config.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Error.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Generation.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Parser.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Valid.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/GenerationBuilder.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Prepare.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Document.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Json.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Publish.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReferenceGraph.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReloadControl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/SecretSet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/SecretFind.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/ValidationTypes.hpp"
 )
 set(PrismConfigurationPrivateHeaders
-    "${CMAKE_CURRENT_SOURCE_DIR}/Detail/Secrets.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Capability.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Carrier.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Common.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/RefValOwn.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Protocol.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/ProtoText.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Reference.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Schema.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Secret.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Check/Secrets.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Capability.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Transport.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Rule.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Orchestrator.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Protocol.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/ProtocolText.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Reference.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Schema.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Secret.hpp"
 )
 
 PrismAddStaticTarget(PrismConfiguration
     SOURCES
-        CfgParser.cpp
-        CfgValid.cpp
-        GenBuilder.cpp
-        PrepConfig.cpp
-        PubCfgChk.cpp
-        RefGraph.cpp
-        ReloadCtrl.cpp
+        Parser.cpp
+        Check/Valid.cpp
+        GenerationBuilder.cpp
+        Prepare.cpp
+        Check/Publish.cpp
+        Check/ReferenceGraph.cpp
+        ReloadControl.cpp
     HEADERS ${PrismConfigurationPublicHeaders}
     PRIVATE_HEADERS ${PrismConfigurationPrivateHeaders})

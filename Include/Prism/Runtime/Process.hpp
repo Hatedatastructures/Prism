@@ -6,11 +6,11 @@
 
 #pragma once
 
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Memory/PoolModels.hpp>
-#include <Prism/Net/Dns/Config.hpp>
-#include <Prism/Resource/ProcRes.hpp>
-#include <Prism/Runtime/GenPublish.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Memory/Pool/Models.hpp>
+#include <Prism/Infra/Resource/Process.hpp>
+#include <Prism/Network/Dns/Config.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
 #include <Prism/Runtime/Session/Trace/Model.hpp>
 #include <Prism/Runtime/Worker.hpp>
 
@@ -77,8 +77,7 @@ namespace Prism::Runtime
          * @param 1 被禁止复制的进程。
          * @return 此操作已禁用。
          */
-        auto operator=(const Process&)
-            -> Process& = delete;
+        auto operator=(const Process&) -> Process& = delete;
 
         /**
          * @brief 禁止移动进程 owner。
@@ -91,8 +90,7 @@ namespace Prism::Runtime
          * @param 1 被禁止移动的进程。
          * @return 此操作已禁用。
          */
-        auto operator=(Process&&)
-            -> Process& = delete;
+        auto operator=(Process&&) -> Process& = delete;
 
         /**
          * @brief 查询固定进程标识。
@@ -140,7 +138,7 @@ namespace Prism::Runtime
          * @return 资源引用，有效期不超过本进程。
          */
         [[nodiscard]] auto Resources() noexcept
-            -> Prism::Resource::ProcRes&
+            -> Prism::Resource::ProcessResource&
         {
             return Resources_;
         }
@@ -150,7 +148,7 @@ namespace Prism::Runtime
          * @return 资源引用，有效期不超过本进程。
          */
         [[nodiscard]] auto Resources() const noexcept
-            -> const Prism::Resource::ProcRes&
+            -> const Prism::Resource::ProcessResource&
         {
             return Resources_;
         }
@@ -188,7 +186,7 @@ namespace Prism::Runtime
 
     private:
         /** @brief 进程身份、停止状态和共享资源。 */
-        Prism::Resource::ProcRes Resources_;
+        Prism::Resource::ProcessResource Resources_;
         /** @brief 进程独占持有的工作线程组。 */
         std::unique_ptr<WorkGroup> WorkerGroup_;
     };

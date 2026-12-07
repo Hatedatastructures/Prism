@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include <boost/asio/awaitable.hpp>
 #include <boost/asio/any_io_executor.hpp>
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -97,8 +97,7 @@ namespace Prism::Runtime::Detail
          * @param 1 被禁止复制的守卫。
          * @return 此操作已禁用。
          */
-        auto operator=(const ListenerCompletionGuard&)
-            -> ListenerCompletionGuard& = delete;
+        auto operator=(const ListenerCompletionGuard&) -> ListenerCompletionGuard& = delete;
 
     private:
         /** @brief 作用域退出时通知的完成状态。 */

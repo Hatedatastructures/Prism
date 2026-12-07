@@ -3,7 +3,14 @@
  * @brief 验证已物理退休的 Activity 取消结果与未退休失败的边界。
  */
 
-#include <gtest/gtest.h>
+#include <Prism/Contracts/Packet/Session.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Network/Transport/Activity/IoActivity.hpp>
+#include <Prism/Network/Transport/Detail/Delivery.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -13,6 +20,7 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <barrier>
@@ -22,30 +30,22 @@
 #include <memory>
 #include <span>
 #include <system_error>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/MockTrans.hpp>
 #include <thread>
 #include <utility>
 
-#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Transport/Activity/IoActivity.hpp>
-#include <Prism/Transport/Detail/Delivery.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-#include <TestSupport/Prism/MockTrans.hpp>
 #include "RetireHelp.hpp"
 
 namespace
 {
 
     /** @brief 注入已记录的取消失败，并单独观察最终 Close 是否仍被交付。 */
-    class CancelRejectedTransmission final : public Prism::IoCarrier
+    class CancelRejectedTransmission final : public Prism::IoTransport
     {
     public:
         explicit CancelRejectedTransmission(Net::any_io_executor Executor)
-            : IoCarrier(Executor), Executor_(std::move(Executor)),
+            : IoTransport(Executor), Executor_(std::move(Executor)),
               CancelReturned_(std::make_shared<CloseSignal>(Executor_, 1))
         {
         }
@@ -78,19 +78,22 @@ namespace
         auto StartRead(std::span<std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {0, {Prism::Fault::Code::Canceled}});
+            Prism::IoTransport::PostResult(Executor_, std::move(Handler),
+                {0, {Prism::Fault::Code::Canceled}});
         }
 
         auto StartWrite(std::span<const std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {0, {Prism::Fault::Code::Canceled}});
+            Prism::IoTransport::PostResult(Executor_, std::move(Handler),
+                {0, {Prism::Fault::Code::Canceled}});
         }
 
         auto StartWriteShutdown(Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor_, std::move(Handler), {0, {Prism::Fault::Code::Canceled}});
+            Prism::IoTransport::PostResult(Executor_, std::move(Handler),
+                {0, {Prism::Fault::Code::Canceled}});
         }
 
         [[nodiscard]] auto OnClose()
@@ -127,7 +130,7 @@ namespace
     }
 
     auto AwaitFirstCancel(Net::io_context& Context,
-                          const std::shared_ptr<CancelRejectedTransmission>& Transport)
+        const std::shared_ptr<CancelRejectedTransmission>& Transport)
         -> Net::awaitable<void>
     {
         using Net::experimental::awaitable_operators::operator||;
@@ -143,10 +146,10 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, NormalStreamCloseDoesNotCancelCarrier)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Transport = std::make_shared<Prism::MockTrans>(Context->Io.get_executor());
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Transport->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Transport->Activity());
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;
@@ -164,10 +167,10 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, ExplicitCancelStillCancelsStreamCarrier)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Transport = std::make_shared<Prism::MockTrans>(Context->Io.get_executor());
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Transport->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Transport->Activity());
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;
@@ -195,11 +198,11 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, AttemptsStreamCloseAfterPriorCancelFailure)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Transport = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
         std::weak_ptr<CancelRejectedTransmission> WeakTransport = Transport;
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Transport->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Transport->Activity());
         ASSERT_TRUE(Domain);
         ASSERT_TRUE(Transport->Cancel());
 
@@ -239,7 +242,7 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, SuccessfulCloseSettlesAlreadyQueuedCancelRetry)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Transport = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
         ASSERT_TRUE(Transport->Cancel());
 
@@ -263,7 +266,7 @@ namespace
     {
         using ControlOwner = Prism::Transport::Detail::IoControl;
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Activity = std::make_shared<Prism::Transport::Detail::IoActivity>(Context->Io.get_executor());
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
@@ -283,7 +286,7 @@ namespace
 
         EXPECT_EQ(Command.Retry.load(std::memory_order_acquire), ControlOwner::RetryState::ClosePending);
         EXPECT_EQ(Command.KnownControlFailure.load(std::memory_order_acquire),
-                  ControlOwner::KnownFailurePhase::Recorded);
+            ControlOwner::KnownFailurePhase::Recorded);
         EXPECT_TRUE(Command.Retryable.load(std::memory_order_acquire));
         EXPECT_TRUE(Command.Used.load(std::memory_order_acquire));
 
@@ -301,11 +304,11 @@ namespace
         std::expected<void, Failure> DrainResult;
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Activity->Drain(),
-                      [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Fatal = std::move(Error);
-                          DrainResult = std::move(Result);
-                      });
+            [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Fatal = std::move(Error);
+                DrainResult = std::move(Result);
+            });
         Context->Io.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -316,7 +319,7 @@ namespace
     {
         using ControlOwner = Prism::Transport::Detail::IoControl;
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Activity = std::make_shared<Prism::Transport::Detail::IoActivity>(Context->Io.get_executor());
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
@@ -350,7 +353,7 @@ namespace
         EXPECT_TRUE(Command.Used.load(std::memory_order_acquire));
         EXPECT_EQ(Command.Retry.load(std::memory_order_acquire), ControlOwner::RetryState::ClosePending);
         EXPECT_EQ(CancelCommand.Retry.load(std::memory_order_acquire),
-                  ControlOwner::RetryState::ClosePending);
+            ControlOwner::RetryState::ClosePending);
 
         Owner->CompleteRetryWithoutOperation(CloseIndex);
         ControlOwner::Delivery CancelRetry(Owner, {CancelIndex, ControlOwner::NoCloseGeneration, true});
@@ -368,11 +371,11 @@ namespace
         std::expected<void, Failure> DrainResult;
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Activity->Drain(),
-                      [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Fatal = std::move(Error);
-                          DrainResult = std::move(Result);
-                      });
+            [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Fatal = std::move(Error);
+                DrainResult = std::move(Result);
+            });
         Context->Io.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -383,7 +386,7 @@ namespace
     {
         using ControlOwner = Prism::Transport::Detail::IoControl;
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Activity = std::make_shared<Prism::Transport::Detail::IoActivity>(Context->Io.get_executor());
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
         auto Carrier = std::make_shared<CancelRejectedTransmission>(Context->Io.get_executor());
@@ -429,11 +432,11 @@ namespace
         std::expected<void, Failure> DrainResult;
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Activity->Drain(),
-                      [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Fatal = std::move(Error);
-                          DrainResult = std::move(Result);
-                      });
+            [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Fatal = std::move(Error);
+                DrainResult = std::move(Result);
+            });
         Context->Io.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -443,7 +446,7 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, ConcurrentDuplicateFailureRecordDrainsAfterSingleResolution)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto Activity = std::make_shared<Prism::Transport::Detail::IoActivity>(Context->Io.get_executor());
         using ControlOwner = Prism::Transport::Detail::IoControl;
         auto Owner = std::make_shared<ControlOwner>(Context->Io.get_executor(), Activity);
@@ -475,11 +478,11 @@ namespace
         std::expected<void, Failure> DrainResult;
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Activity->Drain(),
-                      [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Fatal = std::move(Error);
-                          DrainResult = std::move(Result);
-                      });
+            [&DrainResult, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Fatal = std::move(Error);
+                DrainResult = std::move(Result);
+            });
         Context->Io.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -491,12 +494,12 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, AcceptsCanceledDrainOnlyAfterPhysicalRetirement)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto State = std::make_shared<CanceledRetirementState>();
         auto Datagram = std::make_shared<CanceledDrainDatagram>(Context->Io.get_executor(), State);
         std::weak_ptr<CanceledDrainDatagram> WeakDatagram = Datagram;
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Datagram->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Datagram->Activity());
         ASSERT_TRUE(Domain);
 
         auto Active = std::make_unique<Prism::Runtime::ActTrans>();
@@ -520,13 +523,13 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, RetainsCanceledDrainOwnerUntilPhysicalRetirement)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto State = std::make_shared<CanceledRetirementState>();
         State->RetireOnClose.store(false, std::memory_order_release);
         auto Datagram = std::make_shared<CanceledDrainDatagram>(Context->Io.get_executor(), State);
         std::weak_ptr<CanceledDrainDatagram> WeakDatagram = Datagram;
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Datagram->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Datagram->Activity());
         ASSERT_TRUE(Domain);
 
         auto Active = std::make_unique<Prism::Runtime::ActTrans>();
@@ -564,12 +567,12 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, UpgradesInFlightCloseWhenExplicitCancellationArrives)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto State = std::make_shared<CanceledRetirementState>();
         State->CloseEvents = std::make_shared<CloseSignal>(Context->Io.get_executor(), 3);
         auto Datagram = std::make_shared<CanceledDrainDatagram>(Context->Io.get_executor(), State);
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Datagram->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Datagram->Activity());
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;
@@ -590,7 +593,7 @@ namespace
         };
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Scenario(),
-                      [&Fatal](std::exception_ptr Error) { Fatal = std::move(Error); });
+            [&Fatal](std::exception_ptr Error) { Fatal = std::move(Error); });
         Context->Io.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -604,13 +607,13 @@ namespace
     TEST(ActiveTransportsCanceledRetirement, ReportsOtherErrorsButReleasesPhysicallyRetiredOwner)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         auto State = std::make_shared<CanceledRetirementState>();
         State->DrainResultCode.store(Prism::Fault::Code::IoError, std::memory_order_release);
         auto Datagram = std::make_shared<CanceledDrainDatagram>(Context->Io.get_executor(), State);
         std::weak_ptr<CanceledDrainDatagram> WeakDatagram = Datagram;
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Datagram->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Datagram->Activity());
         ASSERT_TRUE(Domain);
 
         auto Active = std::make_unique<Prism::Runtime::ActTrans>();
@@ -622,7 +625,7 @@ namespace
         auto Stream = std::make_shared<Prism::MockTrans>(Context->Io.get_executor());
         std::weak_ptr<Prism::MockTrans> WeakStream = Stream;
         const auto StreamDomain =
-            Prism::Runtime::CarrDomain::Create(Context->Io.get_executor(), Stream->Activity());
+            Prism::Runtime::TransportDomain::Create(Context->Io.get_executor(), Stream->Activity());
         ASSERT_TRUE(StreamDomain);
         auto StoredStream = Active->StoreInbound(Stream, *StreamDomain);
         ASSERT_TRUE(StoredStream);

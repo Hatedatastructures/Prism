@@ -2,15 +2,15 @@
  * @file Traffic.cpp
  * @brief 验证 Trojan runtime traffic identity 与数据面生命周期。
  */
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Net/Services/DialEgress.hpp>
-#include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Dialer/Egress.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/io_context.hpp>
 #include <gtest/gtest.h>
@@ -34,7 +34,7 @@ namespace
     namespace Network = Prism::Network;
     namespace Trojan = Prism::Trojan;
     namespace Fault = Prism::Fault;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using Tcp = Net::ip::tcp;
     namespace TrojanE2E = Prism::Testing::TrojanE2E;
     using TrojanE2E::CloseAndDrain;
@@ -67,7 +67,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             const auto StartResult =
@@ -159,8 +159,8 @@ namespace
         Net::io_context IoContext;
         auto Echo = StartTrojanTcpEcho(IoContext);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<TrojanChainState>(
-            TrojanChainState{IoContext.get_executor(), EchoPort});
+        auto StateObj =
+            std::make_shared<TrojanChainState>(TrojanChainState{IoContext.get_executor(), EchoPort});
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = TrojanE2E::MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{5});
 
@@ -173,8 +173,7 @@ namespace
                 .Traffic = Recorder},
             .Publication = Accounts->Publication});
 
-        RunCoro(IoContext,
-            RunTrojanTrafficFlow(TrojanTrafficFlow{IoContext, Listener, Echo, *Recorder}));
+        RunCoro(IoContext, RunTrojanTrafficFlow(TrojanTrafficFlow{IoContext, Listener, Echo, *Recorder}));
         EXPECT_EQ(Recorder->LastEvent.Account, Prism::AccountId{1});
         ASSERT_TRUE(Accounts->Generation);
         EXPECT_EQ(Accounts->Generation->Id(), Prism::GenerationId{5});

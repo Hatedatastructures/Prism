@@ -1,8 +1,8 @@
 /** @file Runtime.cpp
  * @brief 账户运行时准入、额度和 drain 实现。
  */
-#include <Prism/Account/Runtime.hpp>
 #include <Prism/Account/Detail/RateLedger.hpp>
+#include <Prism/Account/Runtime.hpp>
 
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -14,8 +14,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <expected>
 #include <exception>
+#include <expected>
 #include <memory>
 #include <new>
 #include <optional>
@@ -45,8 +45,7 @@ namespace Prism::Account
         return IsValid();
     }
 
-    auto operator==(const AccountRuntimeIdentity& Left, const AccountRuntimeIdentity& Right) noexcept
-        -> bool
+    auto operator==(const AccountRuntimeIdentity& Left, const AccountRuntimeIdentity& Right) noexcept -> bool
     {
         return !Left.Token_.owner_before(Right.Token_) && !Right.Token_.owner_before(Left.Token_);
     }
@@ -101,8 +100,8 @@ namespace Prism::Account
     auto AccountRuntime::ActiveStreams() const noexcept
         -> std::uint32_t
     {
-        return static_cast<std::uint32_t>((Admission_.load(std::memory_order_relaxed) >> StreamShift) &
-                                          CountMask);
+        return static_cast<std::uint32_t>(
+            (Admission_.load(std::memory_order_relaxed) >> StreamShift) & CountMask);
     }
 
     auto AccountRuntime::UsedBytes() const noexcept
@@ -138,7 +137,7 @@ namespace Prism::Account
     }
 
     auto AccountRuntime::AttachAuthority(
-        const std::weak_ptr<Prism::Contract::AdmitAuth>& Authority) noexcept
+        const std::weak_ptr<Prism::Contract::AdmissionAuth>& Authority) noexcept
         -> void
     {
         Authority_ = Authority;
@@ -158,7 +157,7 @@ namespace Prism::Account
     }
 
     auto AccountRuntime::ApplyStableKeyAndTransfer(std::string StableKey,
-                                                   std::shared_ptr<XferBudget> Transfer) noexcept
+        std::shared_ptr<XferBudget> Transfer) noexcept
         -> void
     {
         const std::scoped_lock Guard(MutableStateGate_);
@@ -167,7 +166,7 @@ namespace Prism::Account
     }
 
     auto AccountRuntime::WaitForNoActiveConnectionsOwned(std::shared_ptr<const AccountRuntime> Runtime,
-                                                         const LeaseDrainDeadline Limit)
+        const LeaseDrainDeadline Limit)
         -> Net::awaitable<LeaseDrainOutcome>
     {
         if (!Runtime || !Runtime->IsRevoked())
@@ -204,7 +203,7 @@ namespace Prism::Account
                 boost::system::error_code SignalError;
                 const auto Wake =
                     co_await (Signal->async_receive(Net::redirect_error(Net::use_awaitable, SignalError)) ||
-                              WaitUntil(Limit));
+                        WaitUntil(Limit));
                 if (Wake.index() == 1U)
                 {
                     if (Runtime->ActiveConnections() == 0U)
@@ -308,7 +307,7 @@ namespace Prism::Account
             Next->push_back(Signal);
             std::shared_ptr<const DrainSignalList> Desired = std::move(Next);
             if (DrainSignals_.compare_exchange_weak(Current, Desired, std::memory_order_acq_rel,
-                                                    std::memory_order_acquire))
+                    std::memory_order_acquire))
             {
                 return;
             }
@@ -380,7 +379,7 @@ namespace Prism::Account
                 return std::unexpected(MakeFailure(FailureReason::ByteQuota));
             }
             if (Bytes_.compare_exchange_weak(Used, Used + Amount, std::memory_order_acq_rel,
-                                             std::memory_order_relaxed))
+                    std::memory_order_relaxed))
             {
                 return {};
             }
@@ -424,10 +423,10 @@ namespace Prism::Account
                 return std::unexpected(MakeFailure(Reason));
             }
             if (Admission_.compare_exchange_weak(State, State + (std::uint64_t{1U} << Shift),
-                                                 std::memory_order_acq_rel, std::memory_order_acquire))
+                    std::memory_order_acq_rel, std::memory_order_acquire))
             {
                 return std::move(*Permit);
             }
         }
     }
-}
+} // namespace Prism::Account

@@ -14,13 +14,13 @@ namespace Prism::Application::Storage
     {
         Prism::Storage::Transaction Transaction(Database_);
         auto Row = Database_.Prepare(
-            "SELECT current_start,current_end,active_kind,active_offset,pending_kind,pending_offset FROM usage_schedule WHERE account_key=?");
+            "SELECT current_start,current_end,active_kind,active_offset,pending_kind,pending_offset FROM "
+            "usage_schedule WHERE account_key=?");
         Row.Text(1, Request.AccountKey);
         std::optional<Account::UsageSchedule> Previous;
         if (Row.Step())
         {
-            Previous = Account::UsageSchedule{
-                Cycle(Row, 0),
+            Previous = Account::UsageSchedule{Cycle(Row, 0),
                 {static_cast<Account::CycleKind>(Row.Signed(2)), static_cast<int>(Row.Signed(3))},
                 {static_cast<Account::CycleKind>(Row.Signed(4)), static_cast<int>(Row.Signed(5))}};
         }
@@ -74,9 +74,8 @@ namespace Prism::Application::Storage
         auto Identity = Database_.Prepare("SELECT lower(hex(randomblob(16)))");
         if (!Identity.Step())
             throw Prism::Storage::SqliteError(SQLITE_IOERR);
-        Account::UsageReservation Result{
-            Identity.String(0), Request.RequestKey, Request.Usage.AccountKey, Request.Usage.Cycle, Granted,
-            Snapshot.Revision};
+        Account::UsageReservation Result{Identity.String(0), Request.RequestKey, Request.Usage.AccountKey,
+            Request.Usage.Cycle, Granted, Snapshot.Revision};
         InsertReservation(Request, Result);
         Transaction.Commit();
         return Result;
@@ -87,7 +86,8 @@ namespace Prism::Application::Storage
     {
         Prism::Storage::Transaction Transaction(Database_);
         auto Row = Database_.Prepare(
-            "SELECT account_key,cycle_start,cycle_end,original_bytes,consumed,state,limit_bytes FROM usage_reservation WHERE id=?");
+            "SELECT account_key,cycle_start,cycle_end,original_bytes,consumed,state,limit_bytes FROM "
+            "usage_reservation WHERE id=?");
         Row.Text(1, Request.ReservationId);
         if (!Row.Step())
             return Invalid();
@@ -229,7 +229,7 @@ active_kind=excluded.active_kind,active_offset=excluded.active_offset,pending_ki
     }
 
     auto UseLedger::BindOptional(Prism::Storage::Statement& Row, int Column,
-                                   std::optional<std::uint64_t> Value)
+        std::optional<std::uint64_t> Value)
         -> void
     {
         if (Value)
@@ -285,8 +285,8 @@ active_kind=excluded.active_kind,active_offset=excluded.active_offset,pending_ki
         Result.AccountKey = Request.AccountKey;
         Result.Cycle = Request.Cycle;
         Result.LimitBytes = Request.LimitBytes;
-        auto Query = Database_.Prepare(
-            "SELECT cycle_end,revision,settled,reserved,uncertain,additional FROM usage_cycle WHERE account_key=? AND cycle_start=?");
+        auto Query = Database_.Prepare("SELECT cycle_end,revision,settled,reserved,uncertain,additional FROM "
+                                       "usage_cycle WHERE account_key=? AND cycle_start=?");
         Query.Text(1, Request.AccountKey);
         Query.Integer(2, Request.Cycle.Start);
         if (Query.Step())
@@ -342,7 +342,9 @@ settled=excluded.settled,reserved=excluded.reserved,uncertain=excluded.uncertain
         -> std::expected<Account::UsageReservation, Fault::Failure>
     {
         auto Row = Database_.Prepare(
-            "SELECT id,account_key,cycle_start,cycle_end,original_bytes,revision,requested_bytes,outstanding_limit,limit_bytes,state FROM usage_reservation WHERE request_key=?");
+            "SELECT "
+            "id,account_key,cycle_start,cycle_end,original_bytes,revision,requested_bytes,outstanding_limit,"
+            "limit_bytes,state FROM usage_reservation WHERE request_key=?");
         Row.Text(1, Request.RequestKey);
         if (!Row.Step())
             return std::unexpected(Fault::Failure{Fault::Code::Eof});
@@ -352,12 +354,12 @@ settled=excluded.settled,reserved=excluded.reserved,uncertain=excluded.uncertain
             return std::unexpected(Fault::Failure{Fault::Code::ReplayDetected});
         if (Row.Signed(9) != 0)
             return std::unexpected(Fault::Failure{Fault::Code::ReplayDetected});
-        return Account::UsageReservation{Row.String(0), Request.RequestKey, Row.String(1),
-                                         Cycle(Row, 2), Row.Uint(4),        Row.Uint(5)};
+        return Account::UsageReservation{Row.String(0), Request.RequestKey, Row.String(1), Cycle(Row, 2),
+            Row.Uint(4), Row.Uint(5)};
     }
 
     auto UseLedger::InsertReservation(const Account::UsageReservationRequest& Request,
-                                        const Account::UsageReservation& Value)
+        const Account::UsageReservation& Value)
         -> void
     {
         auto Insert = Database_.Prepare("INSERT INTO usage_reservation VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
@@ -379,8 +381,10 @@ settled=excluded.settled,reserved=excluded.reserved,uncertain=excluded.uncertain
     auto UseLedger::ExistingAdjustment(const Account::UsageAdjustmentRequest& Request)
         -> std::expected<Account::UsageSnapshot, Fault::Failure>
     {
-        auto Row = Database_.Prepare(
-            "SELECT account_key,cycle_start,cycle_end,kind,bytes,expected_revision,reason,limit_bytes,result_revision,result_settled,result_reserved,result_uncertain,result_additional FROM usage_adjustment WHERE request_key=?");
+        auto Row = Database_.Prepare("SELECT "
+                                     "account_key,cycle_start,cycle_end,kind,bytes,expected_revision,reason,"
+                                     "limit_bytes,result_revision,result_settled,result_reserved,result_"
+                                     "uncertain,result_additional FROM usage_adjustment WHERE request_key=?");
         Row.Text(1, Request.RequestKey);
         if (!Row.Step())
             return std::unexpected(Fault::Failure{Fault::Code::Eof});
@@ -403,7 +407,7 @@ settled=excluded.settled,reserved=excluded.reserved,uncertain=excluded.uncertain
     }
 
     auto UseLedger::InsertAdjustment(const Account::UsageAdjustmentRequest& Request,
-                                       const Account::UsageSnapshot& Value)
+        const Account::UsageSnapshot& Value)
         -> void
     {
         auto Insert = Database_.Prepare("INSERT INTO usage_adjustment VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");

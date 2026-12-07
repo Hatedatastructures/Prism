@@ -39,7 +39,7 @@ namespace Prism::Account::Detail
                 return std::unexpected(MakeFailure(FailureReason::RootSlots));
             }
             if (Children.compare_exchange_weak(State, State + 1U, std::memory_order_acq_rel,
-                                               std::memory_order_acquire))
+                    std::memory_order_acquire))
             {
                 return {};
             }
@@ -95,8 +95,7 @@ namespace Prism::Account::Detail
                     break;
                 }
                 if (Words_[Word].compare_exchange_strong(Used, Used | (std::uint64_t{1U} << Bit),
-                                                         std::memory_order_acquire,
-                                                         std::memory_order_relaxed))
+                        std::memory_order_acquire, std::memory_order_relaxed))
                 {
                     auto* Result = &Slots_[Index];
                     Result->References.store(1U, std::memory_order_relaxed);
@@ -139,4 +138,4 @@ namespace Prism::Account::Detail
         }
         return Capacity;
     }
-}
+} // namespace Prism::Account::Detail

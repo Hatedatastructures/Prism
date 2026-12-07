@@ -20,7 +20,7 @@
 namespace
 {
     namespace Net = boost::asio;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
 
     template <typename A>
     auto RunCoro(Net::io_context& Ioc, A Coro)
@@ -63,7 +63,7 @@ namespace
         routes->AddReverse("internal.example", Prism::Experiments::Routing::Endpoint{"127.0.0.1", real_port});
 
         std::error_code ec;
-        SharedIoCarrier Conn;
+        SharedIoTransport Conn;
         RunCoro(ioc,
                 [&]() -> Net::awaitable<void>
                 {
@@ -84,7 +84,7 @@ namespace
 
         auto routes = std::make_shared<Prism::Experiments::Routing::RouteTable>();
         std::error_code ec;
-        SharedIoCarrier Conn;
+        SharedIoTransport Conn;
         RunCoro(ioc,
                 [&]() -> Net::awaitable<void>
                 {
@@ -101,7 +101,7 @@ namespace
         Net::io_context ioc;
         auto routes = std::make_shared<Prism::Experiments::Routing::RouteTable>();
         std::error_code ec;
-        SharedIoCarrier Conn;
+        SharedIoTransport Conn;
         RunCoro(ioc,
                 [&]() -> Net::awaitable<void>
                 {

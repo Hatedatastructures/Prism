@@ -4,6 +4,11 @@
  */
 #pragma once
 
+#include <Prism/Contracts/Packet/Session.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
@@ -16,11 +21,6 @@
 #include <memory>
 #include <system_error>
 #include <utility>
-
-#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
 
 namespace
 {
@@ -50,7 +50,7 @@ namespace
     };
 
     /** @brief 按封止状态及配置的错误码返回排空错误；退休状态独立记录。 */
-    class CanceledDrainActivity final : public Prism::Contract::CarrAct
+    class CanceledDrainActivity final : public Prism::Contract::TransportAction
     {
     public:
         /**
@@ -116,8 +116,8 @@ namespace
         std::atomic<bool> Sealed_{false};
     };
 
-    /** @brief 提供可重试 close 的 DgramSess 测试 owner。 */
-    class CanceledDrainDatagram final : public Prism::Contract::DgramSess
+    /** @brief 提供可重试 close 的 DatagramSession 测试 owner。 */
+    class CanceledDrainDatagram final : public Prism::Contract::DatagramSession
     {
     public:
         /**
@@ -136,7 +136,7 @@ namespace
          * @return 共享持有的测试活动。
          */
         [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrAct> override
+            -> std::shared_ptr<Prism::Contract::TransportAction> override
         {
             return Activity_;
         }
@@ -191,11 +191,11 @@ namespace
         std::expected<void, Failure> Result;
         std::exception_ptr Fatal;
         Net::co_spawn(Context, Active.Finalize(),
-                      [&Result, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Value)
-                      {
-                          Fatal = std::move(Error);
-                          Result = std::move(Value);
-                      });
+            [&Result, &Fatal](std::exception_ptr Error, std::expected<void, Failure> Value)
+            {
+                Fatal = std::move(Error);
+                Result = std::move(Value);
+            });
         Context.run();
         if (Fatal)
             std::rethrow_exception(Fatal);
@@ -209,14 +209,12 @@ namespace
      * @return 回调保存的结果；协程抛出异常时重新抛出。
      * @note 事件循环未执行完成回调时，结果保持默认值。
      */
-    [[nodiscard]] auto FinalizeAndStopAtResult(Net::io_context& Context,
-                                               Prism::Runtime::ActTrans& Active)
+    [[nodiscard]] auto FinalizeAndStopAtResult(Net::io_context& Context, Prism::Runtime::ActTrans& Active)
         -> std::expected<void, Failure>
     {
         std::expected<void, Failure> Result;
         std::exception_ptr Fatal;
-        Net::co_spawn(
-            Context, Active.Finalize(),
+        Net::co_spawn(Context, Active.Finalize(),
             [&Result, &Fatal, &Context](std::exception_ptr Error, std::expected<void, Failure> Value)
             {
                 Fatal = std::move(Error);
@@ -228,4 +226,4 @@ namespace
             std::rethrow_exception(Fatal);
         return Result;
     }
-}
+} // namespace

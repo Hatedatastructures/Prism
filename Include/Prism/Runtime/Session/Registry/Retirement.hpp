@@ -4,18 +4,19 @@
  */
 #pragma once
 
-#include <atomic>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
+
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/system/error_code.hpp>
+
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/FailState.hpp>
-#include <Prism/Runtime/Session/SessCtrl.hpp>
 
 namespace Prism::Runtime::Detail
 {
@@ -47,8 +48,8 @@ namespace Prism::Runtime::Detail
          * @param ControlValue 按值接收并持有的会话控制器。
          * @param ExecutorValue 按值接收并保存的退休通知执行器。
          */
-        SessionRegistryEntry(std::shared_ptr<SessCtrl> ControlValue,
-                             boost::asio::any_io_executor ExecutorValue);
+        SessionRegistryEntry(std::shared_ptr<SessionControl> ControlValue,
+            boost::asio::any_io_executor ExecutorValue);
 
         /** @brief 记录是否已逻辑删除；此标志本身不代表收到退休回执。 */
         std::atomic<bool> Removed{false};
@@ -57,7 +58,7 @@ namespace Prism::Runtime::Detail
         /** @brief 退休回执是否已发布；等待者通知可能仍在进行。 */
         std::atomic<bool> RetirementAcknowledged{false};
         /** @brief 注册表持有的控制器句柄，逻辑删除路径会将其清空。 */
-        std::atomic<std::shared_ptr<SessCtrl>> Control;
+        std::atomic<std::shared_ptr<SessionControl>> Control;
         /** @brief 创建退休等待通道所用的会话控制器执行器。 */
         boost::asio::any_io_executor RetirementExecutor;
         /** @brief 通过原子链表登记、等待退休回执的节点。 */
@@ -81,8 +82,8 @@ namespace Prism::Runtime::Detail
          * @brief 为未发布注册的回滚确认退休并通知等待者；空条目或已发布注册不操作。
          * @param Entry 同步借用的注册条目；调用方先完成逻辑删除。
          */
-        static auto
-        AcknowledgeRejectedRegistration(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        static auto AcknowledgeRejectedRegistration(
+            const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
             -> void;
 
         /**
@@ -117,7 +118,7 @@ namespace Prism::Runtime::Detail
          * @param Failure 要记录的失败值。
          */
         static auto RecordFailure(const std::shared_ptr<SessionRegistryEntry>& Entry,
-                                  Prism::Fault::Failure Failure) noexcept
+            Prism::Fault::Failure Failure) noexcept
             -> void;
 
         /**
@@ -125,9 +126,8 @@ namespace Prism::Runtime::Detail
          * @param Entry 同步借用的非空注册条目，接收通知失败状态。
          * @param Waiter 同步借用的非空等待者。
          */
-        static auto
-        NotifyWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
-                     const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
+        static auto NotifyWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
+            const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
             -> void;
 
         /**
@@ -135,9 +135,8 @@ namespace Prism::Runtime::Detail
          * @param Entry 同步借用的非空注册条目，接收关闭失败状态。
          * @param Waiter 同步借用的非空等待者。
          */
-        static auto
-        CloseWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
-                    const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
+        static auto CloseWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
+            const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
             -> void;
     };
 

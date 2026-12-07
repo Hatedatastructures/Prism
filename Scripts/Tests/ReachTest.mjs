@@ -294,6 +294,43 @@ test("rejects case-mismatched private includes on case-sensitive and insensitive
   assert.ok(result.summary.counts.caseMismatch > 0 || result.summary.counts.danglingIncludes > 0);
 });
 
+test("quoted C++ source includes resolve only with exact path component spelling", (t) => {
+  const root = createFixture(t, [
+    "AddPrismTest(FirstTest.cpp)",
+    "AddPrismTest(SecondTest.cpp)",
+    'target_include_directories(FirstTest PRIVATE ${PROJECT_SOURCE_DIR}/Cases)',
+  ].join("\n"));
+  const valid = [], wrongCase = [], missing = [];
+  for (const ext of ["cpp", "cc", "cxx"]) {
+    writeFile(root, `Cases/Source/preview.${ext}`, "// white-box source\n");
+    for (const prefix of ["../../Cases/", ""]) {
+      for (const dir of ["Source", "source"]) {
+        for (const stem of ["preview", "Preview"]) {
+          for (const suffix of [ext, ext.toUpperCase()]) {
+            const spec = `${prefix}${dir}/${stem}.${suffix}`;
+            if (spec === `${prefix}Source/preview.${ext}`) valid.push(spec);
+            else wrongCase.push(spec);
+          }
+        }
+      }
+      missing.push(`${prefix}Source/missing.${ext}`);
+    }
+  }
+  const consumer = "Test/Prism/FirstTest.cpp";
+  const scan = (specs) => {
+    writeFile(root, consumer, specs.map((spec) => `#include "${spec}"`).join("\n") + "\n");
+    return runScanner(root);
+  };
+  const good = scan(valid);
+  assert.equal(good.exitCode, 0, JSON.stringify(good.problems));
+  const bad = scan([...valid, ...wrongCase, ...missing]);
+  assert.equal(bad.exitCode, 1);
+  assert.deepEqual(bad.problems.caseMismatch.sort(),
+    wrongCase.map((spec) => `include case mismatch: ${consumer} -> ${spec}`).sort());
+  assert.deepEqual(bad.problems.danglingIncludes.registeredTest.sort(),
+    [...wrongCase, ...missing].map((spec) => `${consumer} -> ${spec}`).sort());
+});
+
 test("rejects declared subdirectories that have no CMakeLists file", (t) => {
   const root = createFixture(t, "AddPrismTest(FirstTest.cpp)\nadd_subdirectory(Empty)\n");
   fs.mkdirSync(path.join(root, "Test", "Prism", "Empty"));

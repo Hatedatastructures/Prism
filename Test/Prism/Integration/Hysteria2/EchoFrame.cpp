@@ -2,8 +2,9 @@
  * @file EchoFrame.cpp
  * @brief 互操作端点必须支持请求头与 TCP payload 分批交付。
  */
-#include "TcpEcho.hpp"
 #include <gtest/gtest.h>
+
+#include "TcpEcho.hpp"
 
 namespace
 {
@@ -20,7 +21,8 @@ namespace
         std::vector<std::byte> Header;
         Echo::AppendVarint(Header, 0x401);
         Echo::AppendVarint(Header, Target.size());
-        for (const auto Value : Target) Header.push_back(static_cast<std::byte>(Value));
+        for (const auto Value : Target)
+            Header.push_back(static_cast<std::byte>(Value));
         Echo::AppendVarint(Header, 0);
         return Header;
     }
@@ -47,13 +49,13 @@ namespace
         Echo::StreamState State;
         Echo::TcpEchoEvidence Evidence;
         const auto Header = MakeRequestHeader();
-        const auto Prefix = Echo::HandleTcpData(Echo::TcpDataInput{
-            State, std::span<const std::byte>(Header).first(1), false, Evidence});
+        const auto Prefix = Echo::HandleTcpData(
+            Echo::TcpDataInput{State, std::span<const std::byte>(Header).first(1), false, Evidence});
         EXPECT_FALSE(State.RequestDone);
         EXPECT_TRUE(Prefix.Data.empty());
         EXPECT_FALSE(Prefix.Stop);
-        const auto Completed = Echo::HandleTcpData(Echo::TcpDataInput{
-            State, std::span<const std::byte>(Header).subspan(1), false, Evidence});
+        const auto Completed = Echo::HandleTcpData(
+            Echo::TcpDataInput{State, std::span<const std::byte>(Header).subspan(1), false, Evidence});
         ASSERT_TRUE(State.RequestDone);
         EXPECT_EQ(State.Target, "127.0.0.1:443");
         EXPECT_TRUE(State.InitialPayload.empty());
@@ -66,11 +68,9 @@ namespace
         Echo::StreamState State;
         Echo::TcpEchoEvidence Evidence;
         auto Header = MakeRequestHeader();
-        const std::array<std::byte, 3> Payload{
-            std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+        const std::array<std::byte, 3> Payload{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
         Header.insert(Header.end(), Payload.begin(), Payload.end());
-        const auto Action = Echo::HandleTcpData(
-            Echo::TcpDataInput{State, Header, false, Evidence});
+        const auto Action = Echo::HandleTcpData(Echo::TcpDataInput{State, Header, false, Evidence});
         ASSERT_TRUE(State.RequestDone);
         EXPECT_TRUE(Evidence.RequestParsed);
         EXPECT_EQ(State.Target, "127.0.0.1:443");
@@ -106,4 +106,4 @@ namespace
         EXPECT_FALSE(Echo::RecordWritten(Evidence, Extra));
         EXPECT_EQ(Evidence.PayloadBytes, Echo::ExpectedTcpPayload.size());
     }
-}
+} // namespace

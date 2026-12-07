@@ -60,13 +60,12 @@ namespace Prism::Runtime
          * @brief 保存用于投递 fence 的回收器。
          * @param Value 按值持有的回收器句柄。
          */
-        explicit State(std::shared_ptr<Prism::Executor::ExecReaper> Value)
-            : Reclaimer(std::move(Value))
+        explicit State(std::shared_ptr<Prism::Executor::ExecutorReaper> Value) : Reclaimer(std::move(Value))
         {
         }
 
         /** @brief 负责向原执行器投递 fence 的回收器。 */
-        std::shared_ptr<Prism::Executor::ExecReaper> Reclaimer;
+        std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer;
         /** @brief 是否已有一次交付等待在途。 */
         std::atomic<bool> Waiting{false};
     };
@@ -180,7 +179,7 @@ namespace Prism::Runtime
         std::shared_ptr<State> Owner;
     };
 
-    Delivery::Delivery(std::shared_ptr<Prism::Executor::ExecReaper> Value)
+    Delivery::Delivery(std::shared_ptr<Prism::Executor::ExecutorReaper> Value)
         : State_(std::make_shared<State>(std::move(Value)))
     {
     }
@@ -205,4 +204,4 @@ namespace Prism::Runtime
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
-}
+} // namespace Prism::Runtime

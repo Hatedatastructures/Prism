@@ -16,13 +16,13 @@ description: 排查 Prism C++ 崩溃、协程挂死、协议交互错误、连�
 ## Prism 入口
 
 - 排查会话关闭时先看 `SessionClosed` 的 `Status` 和 `ElapsedMs`。用会话标识关联带时间戳的识别、认证和转发日志，定位故障阶段。字段格式见[日志诊断](../parse-proxylog/SKILL.md#日志模型)。
-- 结构化诊断字段词表在 `Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp`；错误码描述见 `Include/Prism/Foundation/Fault/Code.hpp` 的 `Fault::Describe`。
+- 结构化诊断字段词表在 `Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp`；错误码描述见 `Include/Prism/Infra/Fault/Code.hpp` 的 `Fault::Describe`。
 - 协程问题优先检查 executor、co_spawn completion handler、取消和 `co_await` 后引用。
 
 <!-- prism-anchor:runtime-diagnostic-sources
 type=path-set
 -->
-Src/Prism/Runtime/Session/Trace/LogState.cpp, Include/Prism/Foundation/Utility/Diagnose/FieldKey.hpp, Include/Prism/Foundation/Fault/Code.hpp
+Src/Prism/Runtime/Session/Trace/State.cpp, Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp, Include/Prism/Infra/Fault/Code.hpp
 <!-- /prism-anchor -->
 
 ## 禁止做法

@@ -5,10 +5,10 @@
  */
 #pragma once
 
-#include <Prism/Foundation/ByteSpan.hpp>
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Infra/ByteSpan.hpp>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
@@ -52,7 +52,7 @@ namespace Prism::Protocol::Common
      * @note 传输为空返回 IoError；底层成功但没有进展时返回 WouldBlock。
      * @note 底层报告超量字节时返回 IoError，并保留原生错误。
      */
-    [[nodiscard]] auto ReadExactIo(const Prism::SharedIoCarrier& Transport, std::span<std::uint8_t> Buffer)
+    [[nodiscard]] auto ReadExactIo(const Prism::SharedIoTransport& Transport, std::span<std::uint8_t> Buffer)
         -> Net::awaitable<Prism::IoResult>;
 
     /**
@@ -63,7 +63,7 @@ namespace Prism::Protocol::Common
      * @note 传输为空返回 IoError；底层成功但没有进展时返回 WouldBlock。
      * @note 底层报告超量字节时返回 IoError，并保留原生错误。
      */
-    [[nodiscard]] auto WriteAllIo(const Prism::SharedIoCarrier& Transport,
+    [[nodiscard]] auto WriteAllIo(const Prism::SharedIoTransport& Transport,
         std::span<const std::uint8_t> Buffer)
         -> Net::awaitable<Prism::IoResult>;
 } // namespace Prism::Protocol::Common

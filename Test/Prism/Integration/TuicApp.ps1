@@ -495,7 +495,7 @@ try {
 
     $GoSource = Join-Path $RepoRoot 'Test\Prism\Integration\Go\tuic\main.go'
     $GoModule = Join-Path $RepoRoot 'Test\Prism\Integration\Go\go.mod'
-    $StandaloneHarness = Join-Path $RepoRoot 'Test\Prism\Integration\Interop\Tuic.cpp'
+    $StandaloneHarness = Join-Path $RepoRoot 'Test\Prism\Integration\Interop\Trojan\Tuic.cpp'
     $ExeHash = (Get-FileHash -LiteralPath $PrismPath -Algorithm SHA256).Hash
     $ConfigHash = (Get-FileHash -LiteralPath $ConfigurationPath -Algorithm SHA256).Hash
     $GoHash = (Get-FileHash -LiteralPath $GoSource -Algorithm SHA256).Hash

@@ -35,6 +35,19 @@ jobs:
       - name: Install C++ syntax parser
         run: npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-style" @colbymchenry/codegraph@1.5.0
 
+      - name: Mux lane completion schedules
+        run: node Test/Performance/Transfer/LaneJoin.cjs
+
+      - name: Mux concurrent accept schedules
+        run: node Test/Prism/Protocols/Mux/Mux/AcceptModel.cjs
+
+      - name: Event ring and QUIC CID invariants
+        run: |
+          npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-proof" z3-solver@4.15.4
+          export NODE_PATH="$RUNNER_TEMP/prism-proof/node_modules"
+          node Test/Prism/Statistics/Runtime/CheckRing.cjs
+          node Test/Prism/Boundary/Datagram/CidModel.cjs
+
       - name: Doxygen details in changed source
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before != '0000000000000000000000000000000000000000')
         env:
@@ -48,6 +61,7 @@ jobs:
           node Scripts/CheckStyle.mjs --parser-lib "$RUNNER_TEMP/prism-style/node_modules/@colbymchenry/codegraph-linux-x64/lib"
           node Scripts/CheckRules.mjs
           node Scripts/CheckEdges.mjs
+          node --test Scripts/Tests/ReachTest.mjs
           node Scripts/CheckReach.mjs
           node Scripts/CheckDocs.mjs --include-docs
           node Scripts/CheckCites.mjs --include-docs

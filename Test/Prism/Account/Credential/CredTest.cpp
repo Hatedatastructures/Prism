@@ -8,10 +8,10 @@
 TEST(PrismAccountCredential, MapsAllCredentialKinds)
 {
     const auto Password = Credential::Password("password-material-17");
-    const auto Uuid = Credential::Uuid(std::array<std::byte, 16>{
-        std::byte{0x01}, std::byte{0x02}, std::byte{0x03}, std::byte{0x04}, std::byte{0x05}, std::byte{0x06},
-        std::byte{0x07}, std::byte{0x08}, std::byte{0x09}, std::byte{0x0A}, std::byte{0x0B}, std::byte{0x0C},
-        std::byte{0x0D}, std::byte{0x0E}, std::byte{0x0F}, std::byte{0x10}});
+    const auto Uuid = Credential::Uuid(std::array<std::byte, 16>{std::byte{0x01}, std::byte{0x02},
+        std::byte{0x03}, std::byte{0x04}, std::byte{0x05}, std::byte{0x06}, std::byte{0x07}, std::byte{0x08},
+        std::byte{0x09}, std::byte{0x0A}, std::byte{0x0B}, std::byte{0x0C}, std::byte{0x0D}, std::byte{0x0E},
+        std::byte{0x0F}, std::byte{0x10}});
     const auto Psk = Credential::Psk("psk-material-29");
     const auto Token = Credential::Token("token-material-41");
     const auto Extension = Credential::Extension("extension-material-53");
@@ -54,24 +54,20 @@ TEST(PrismAccountCredential, SecretMaterialIsRedacted)
 
 TEST(PrismAccountDirectory, MapsCredentialKindsToRecords)
 {
-    const auto Uuid = std::array<std::byte, 16>{
-        std::byte{0x21}, std::byte{0x22}, std::byte{0x23}, std::byte{0x24}, std::byte{0x25}, std::byte{0x26},
-        std::byte{0x27}, std::byte{0x28}, std::byte{0x29}, std::byte{0x2A}, std::byte{0x2B}, std::byte{0x2C},
-        std::byte{0x2D}, std::byte{0x2E}, std::byte{0x2F}, std::byte{0x30}};
-    const auto PasswordRecord =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{101},
-                                    .CredentialValue = Credential::Password("mapped-password-value")});
+    const auto Uuid = std::array<std::byte, 16>{std::byte{0x21}, std::byte{0x22}, std::byte{0x23},
+        std::byte{0x24}, std::byte{0x25}, std::byte{0x26}, std::byte{0x27}, std::byte{0x28}, std::byte{0x29},
+        std::byte{0x2A}, std::byte{0x2B}, std::byte{0x2C}, std::byte{0x2D}, std::byte{0x2E}, std::byte{0x2F},
+        std::byte{0x30}};
+    const auto PasswordRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{101},
+        .CredentialValue = Credential::Password("mapped-password-value")});
     const auto UuidRecord = MakeDefinition(
         AccountInput{.AccountId = Prism::AccountId{102}, .CredentialValue = Credential::Uuid(Uuid)});
-    const auto PskRecord =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{103},
-                                    .CredentialValue = Credential::Psk("mapped-psk-value")});
-    const auto TokenRecord =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{104},
-                                    .CredentialValue = Credential::Token("mapped-token-value")});
-    const auto ExtensionRecord =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{105},
-                                    .CredentialValue = Credential::Extension("mapped-extension-value")});
+    const auto PskRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{103},
+        .CredentialValue = Credential::Psk("mapped-psk-value")});
+    const auto TokenRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{104},
+        .CredentialValue = Credential::Token("mapped-token-value")});
+    const auto ExtensionRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{105},
+        .CredentialValue = Credential::Extension("mapped-extension-value")});
 
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, PasswordRecord));
@@ -83,31 +79,31 @@ TEST(PrismAccountDirectory, MapsCredentialKindsToRecords)
     EXPECT_EQ(FindCredentialAccount(Directory, CredentialView::Password("mapped-password-value"))
                   ->AccountId()
                   .Value(),
-              101U);
+        101U);
     EXPECT_EQ(FindCredentialAccount(Directory, CredentialView::Uuid(Uuid))->AccountId().Value(), 102U);
     EXPECT_EQ(FindCredentialAccount(Directory, CredentialView::Psk("mapped-psk-value"))->AccountId().Value(),
-              103U);
+        103U);
     EXPECT_EQ(
         FindCredentialAccount(Directory, CredentialView::Token("mapped-token-value"))->AccountId().Value(),
         104U);
     EXPECT_EQ(FindCredentialAccount(Directory, CredentialView::Extension("mapped-extension-value"))
                   ->AccountId()
                   .Value(),
-              105U);
+        105U);
 }
 
 TEST(PrismAccountCredential, RejectsUnknownEmptyAndMalformedAtConstruction)
 {
-    EXPECT_THROW((Credential(CredentialKind::Unknown, Prism::Account::SecretBuf{})), std::invalid_argument);
+    EXPECT_THROW((Credential(CredentialKind::Unknown, Prism::Account::SecretBuffer{})),
+        std::invalid_argument);
     EXPECT_THROW((void)Credential::Password(""), std::invalid_argument);
 
     const std::array<std::byte, 1> MalformedUuid{std::byte{0x01}};
     EXPECT_THROW((Credential(CredentialKind::Uuid,
-                             Prism::Account::SecretBuf(std::span<const std::byte>(MalformedUuid)))),
-                 std::invalid_argument);
-    EXPECT_THROW(
-        (MakeDefinition(AccountInput{.AccountId = Prism::AccountId{},
-                                     .CredentialValue = Credential::Password("valid-account-password")})),
+                     Prism::Account::SecretBuffer(std::span<const std::byte>(MalformedUuid)))),
+        std::invalid_argument);
+    EXPECT_THROW((MakeDefinition(AccountInput{.AccountId = Prism::AccountId{},
+                     .CredentialValue = Credential::Password("valid-account-password")})),
         std::invalid_argument);
 }
 
@@ -122,5 +118,5 @@ TEST(PrismAccountAuthenticator, RejectsMalformedCredentialAtAuthentication)
     ASSERT_FALSE(Result);
     EXPECT_EQ(Result.error().Code, Prism::Fault::Code::InvalidArgument);
     EXPECT_EQ(Result.error().Native,
-              Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
+        Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
 }

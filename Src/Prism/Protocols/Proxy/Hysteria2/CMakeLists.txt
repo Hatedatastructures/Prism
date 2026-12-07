@@ -1,0 +1,42 @@
+set(PrismProtocolHysteria2Headers
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Session/Admission.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Binding.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Wire.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Session/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Session/Methods.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Packet/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Packet/Fragments.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Packet/Packet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Packet/Address.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Http3Auth.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Hysteria2.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Session/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Session/StreamSession.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Hysteria2/Types.hpp"
+)
+
+PrismAddStaticTarget(PrismProtocolHysteria2
+    SOURCES
+        Binding.cpp
+        Admission/Lifetime.cpp
+        Admission/Runner.cpp
+        Wire.cpp
+        Packet/Association.cpp
+        Packet/Session.cpp
+        Packet/Fragments.cpp
+        Packet/PumpState.cpp
+        Hysteria2.cpp
+        Admission/Http3Auth.cpp
+        Io.cpp
+        Admission/ServiceBind.cpp
+        StreamSession.cpp
+    HEADERS
+        ${PrismProtocolHysteria2Headers}
+    PRIVATE_HEADERS
+        Detail/Admission.hpp
+        Detail/StreamWire.hpp
+        Detail/QuicSession.hpp
+        Pump/Action.hpp
+        Pump/Assoc.hpp
+        Pump/State.hpp
+)

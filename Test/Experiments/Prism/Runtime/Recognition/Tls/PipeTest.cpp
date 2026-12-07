@@ -7,7 +7,7 @@
 
 #include <memory>
 
-#include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
 
 namespace
 {
@@ -36,7 +36,7 @@ TEST(TlsReassemblyTest, PipelineReassemblesCrossRecordHelloAndReplaysResidualOnc
     rec::Experiment::Executor Executor;
     auto Called = std::make_shared<bool>(false);
     Executor.RegisterScheme("native",
-                            [Called](Prism::SharedIoCarrier Inbound) -> Net::awaitable<Prism::SharedIoCarrier>
+                            [Called](Prism::SharedIoTransport Inbound) -> Net::awaitable<Prism::SharedIoTransport>
                             {
                                 *Called = true;
                                 co_return Inbound;
@@ -77,7 +77,7 @@ TEST(TlsReassemblyTest, PipelineKeepsSameRecordResidualAfterClientHello)
     Routes.Add("same-record.example", "native", rec::Experiment::RouteOptions{});
     rec::Experiment::Executor Executor;
     Executor.RegisterScheme("native",
-                            [](Prism::SharedIoCarrier Inbound) -> Net::awaitable<Prism::SharedIoCarrier>
+                            [](Prism::SharedIoTransport Inbound) -> Net::awaitable<Prism::SharedIoTransport>
                             { co_return Inbound; });
     Prism::Recognition::Experiment::ProbeRec Pipeline(&Routes, &Executor);
     rec::RecognizeResult Result;
@@ -161,7 +161,7 @@ TEST(TlsReassemblyTest, PipelineUsesCallerOwnedProbeBuffer)
     Routes.Add("caller-buffer.example", "native", rec::Experiment::RouteOptions{});
     rec::Experiment::Executor Executor;
     Executor.RegisterScheme("native",
-                            [](Prism::SharedIoCarrier Inbound) -> Net::awaitable<Prism::SharedIoCarrier>
+                            [](Prism::SharedIoTransport Inbound) -> Net::awaitable<Prism::SharedIoTransport>
                             { co_return Inbound; });
     Prism::Recognition::Experiment::ProbeRec Pipeline(&Routes, &Executor);
     rec::ProbeBuf Buffer(64 * 1024, MakeExperimentProbeBytePool());
@@ -190,7 +190,7 @@ TEST(TlsReassemblyTest, PipelineContinuesFromExistingProbeBufferWithoutDuplicate
     Routes.Add("existing-buffer.example", "native", rec::Experiment::RouteOptions{});
     rec::Experiment::Executor Executor;
     Executor.RegisterScheme("native",
-                            [](Prism::SharedIoCarrier Inbound) -> Net::awaitable<Prism::SharedIoCarrier>
+                            [](Prism::SharedIoTransport Inbound) -> Net::awaitable<Prism::SharedIoTransport>
                             { co_return Inbound; });
     Prism::Recognition::Experiment::ProbeRec Pipeline(&Routes, &Executor);
     rec::RecognizeResult Result;
@@ -220,7 +220,7 @@ TEST(TlsReassemblyTest, PipelineContinuesFromPartialTlsProbeBuffer)
     Routes.Add("partial-buffer.example", "native", rec::Experiment::RouteOptions{});
     rec::Experiment::Executor Executor;
     Executor.RegisterScheme("native",
-                            [](Prism::SharedIoCarrier Inbound) -> Net::awaitable<Prism::SharedIoCarrier>
+                            [](Prism::SharedIoTransport Inbound) -> Net::awaitable<Prism::SharedIoTransport>
                             { co_return Inbound; });
     Prism::Recognition::Experiment::ProbeRec Pipeline(&Routes, &Executor);
     rec::RecognizeResult Result;

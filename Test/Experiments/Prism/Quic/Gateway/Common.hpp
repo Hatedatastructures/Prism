@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include <Prism/Foundation/Error.hpp>
+#include <Prism/Infra/Error.hpp>
 
 namespace Prism::Experiments::Quic
 {

@@ -1,8 +1,10 @@
 /** @file Delivery.hpp @brief 单次前序命令水位确认，不等待共享 executor 静默。 */
 #pragma once
-#include <Prism/Foundation/Executor/ExecReaper.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+
 #include <boost/asio/awaitable.hpp>
+
 #include <expected>
 #include <memory>
 
@@ -13,7 +15,7 @@ namespace Prism::Runtime
     /**
      * @brief 等待原执行器上一次 fence 之前的命令交付。
      * @details 同一 control 的等待须串行进行。
-     * @note 此 fence 只覆盖本次投递前的命令；派生关闭动作由 SessCtrl 逐层确认。
+     * @note 此 fence 只覆盖本次投递前的命令；派生关闭动作由 SessionControl 逐层确认。
      */
     class Delivery final
     {
@@ -35,7 +37,7 @@ namespace Prism::Runtime
          * @brief 接管执行原执行器 fence 的回收器句柄。
          * @param Value 用于投递 fence 的回收器；等待时必须有效。
          */
-        explicit Delivery(std::shared_ptr<Prism::Executor::ExecReaper> Value);
+        explicit Delivery(std::shared_ptr<Prism::Executor::ExecutorReaper> Value);
 
         /**
          * @brief 在调用方执行器上等待原执行器的 fence。

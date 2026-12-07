@@ -1,7 +1,6 @@
 /** @file LeaseTest.cpp
  * @brief 既有根/child/字节额度及撤销场景的正式拥有型接口迁移。
  */
-#include "AcctHelp.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -10,14 +9,17 @@
 #include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
-#include <cstddef>
+
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+
+#include "AcctHelp.hpp"
 
 namespace
 {
@@ -64,7 +66,7 @@ namespace
 
     /** @brief 等待并记录一个实际 AccountRuntime receipt。 */
     auto WaitForLeaseDrain(const std::shared_ptr<AccountRuntime> Runtime, const LeaseDrainDeadline Limit,
-                           DrainWaiterResults& Results)
+        DrainWaiterResults& Results)
         -> Net::awaitable<void>
     {
         ++Results.Started;
@@ -94,21 +96,21 @@ namespace
         const auto Executor = co_await Net::this_coro::executor;
         Scenario.Results.StartedSignal = std::make_shared<DrainWaiterSignal>(Executor, 2U);
         Net::co_spawn(Executor, WaitForLeaseDrain(Scenario.Runtime, Scenario.Limit, Scenario.Results),
-                      [&Scenario](const std::exception_ptr Error)
-                      {
-                          if (Error)
-                          {
-                              Scenario.Results.Exception = Error;
-                          }
-                      });
+            [&Scenario](const std::exception_ptr Error)
+            {
+                if (Error)
+                {
+                    Scenario.Results.Exception = Error;
+                }
+            });
         Net::co_spawn(Executor, WaitForLeaseDrain(Scenario.Runtime, Scenario.Limit, Scenario.Results),
-                      [&Scenario](const std::exception_ptr Error)
-                      {
-                          if (Error)
-                          {
-                              Scenario.Results.Exception = Error;
-                          }
-                      });
+            [&Scenario](const std::exception_ptr Error)
+            {
+                if (Error)
+                {
+                    Scenario.Results.Exception = Error;
+                }
+            });
         co_await Scenario.Results.StartedSignal->async_receive(Net::use_awaitable);
         co_await Scenario.Results.StartedSignal->async_receive(Net::use_awaitable);
         Scenario.StartedBeforeRetirement = Scenario.Results.Started;
@@ -123,13 +125,13 @@ namespace
     {
         Probe.Outcome = co_await Probe.Runtime->WaitForNoActiveConnections(Probe.Limit);
     }
-}
+} // namespace
 
 TEST(PrismAccountLease, MoveAndReleaseExactlyOnce)
 {
     const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{106},
-                                                    .CredentialValue = Credential::Password("lease-password"),
-                                                    .Quota = {.MaxConnections = 1}});
+        .CredentialValue = Credential::Password("lease-password"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{106});
@@ -150,10 +152,9 @@ TEST(PrismAccountLease, MoveAndReleaseExactlyOnce)
 
 TEST(PrismAccountLease, StreamLeaseIsMoveOnlyAndBounded)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{107},
-                                    .CredentialValue = Credential::Password("stream-password"),
-                                    .Quota = {.MaxConnections = 1, .MaxStreams = 1}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{107},
+        .CredentialValue = Credential::Password("stream-password"),
+        .Quota = {.MaxConnections = 1, .MaxStreams = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{107});
@@ -176,10 +177,9 @@ TEST(PrismAccountLease, StreamLeaseIsMoveOnlyAndBounded)
 
 TEST(PrismAccountQuota, EnforcesConnectionStreamAndByteBoundaries)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{108},
-                                    .CredentialValue = Credential::Password("quota-password"),
-                                    .Quota = {.MaxConnections = 1, .MaxStreams = 1, .MaxBytes = 5}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{108},
+        .CredentialValue = Credential::Password("quota-password"),
+        .Quota = {.MaxConnections = 1, .MaxStreams = 1, .MaxBytes = 5}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{108});
@@ -202,8 +202,8 @@ TEST(PrismAccountQuota, EnforcesConnectionStreamAndByteBoundaries)
 TEST(PrismAccountDirectory, RevocationRejectsNewLeaseAndPreservesExistingRelease)
 {
     const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{109},
-                                                    .CredentialValue = Credential::Token("revocable-token"),
-                                                    .Quota = {.MaxConnections = 2}});
+        .CredentialValue = Credential::Token("revocable-token"),
+        .Quota = {.MaxConnections = 2}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{109});
@@ -234,10 +234,9 @@ TEST(PrismAccountDirectory, RejectsInvalidInputsAtInsertionAndAcquire)
 
 TEST(PrismAccountQuota, ReservationCannotOverrideRecordPolicy)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{111},
-                                    .CredentialValue = Credential::Password("bound-quota-password"),
-                                    .Quota = {.MaxBytes = 5}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{111},
+        .CredentialValue = Credential::Password("bound-quota-password"),
+        .Quota = {.MaxBytes = 5}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{111});
@@ -251,20 +250,18 @@ TEST(PrismAccountQuota, ReservationCannotOverrideRecordPolicy)
 
 TEST(PrismAccountDirectory, SameIdUpsertPreservesRuntimeAndRevocation)
 {
-    const auto Original =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{112},
-                                    .CredentialValue = Credential::Password("reload-old-password"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Original = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{112},
+        .CredentialValue = Credential::Password("reload-old-password"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Original));
     const auto PublishedOriginal = Directory.FindById(Prism::AccountId{112});
     const auto View = CompileView(Directory);
     auto Existing = Acquire(View, {.Credential = CredentialOf(Original), .Rate = RateRequest{0, 1, 1}});
     ASSERT_TRUE(Existing);
-    const auto Replacement =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{112},
-                                    .CredentialValue = Credential::Password("reload-new-password"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Replacement = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{112},
+        .CredentialValue = Credential::Password("reload-new-password"),
+        .Quota = {.MaxConnections = 1}});
     ASSERT_TRUE(Publish(Directory, Replacement));
     EXPECT_EQ(Directory.FindById(Prism::AccountId{112})->Runtime(), PublishedOriginal->Runtime());
     auto Busy = Acquire(View, {.Credential = CredentialOf(Replacement), .Rate = RateRequest{0, 1, 1}});
@@ -277,30 +274,28 @@ TEST(PrismAccountDirectory, SameIdUpsertPreservesRuntimeAndRevocation)
 
 TEST(PrismAccountDirectory, SameIdUpsertPublishesPolicyGenerationWithSharedRuntime)
 {
-    const auto Original =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{115},
-                                    .CredentialValue = Credential::Password("policy-generation-old"),
-                                    .Quota = {.MaxBytes = 2},
-                                    .Rate = StrictGlobalRatePolicy{1, 100}});
+    const auto Original = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{115},
+        .CredentialValue = Credential::Password("policy-generation-old"),
+        .Quota = {.MaxBytes = 2},
+        .Rate = StrictGlobalRatePolicy{1, 100}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Original));
     const auto PublishedOriginal = Directory.FindById(Prism::AccountId{115});
     ASSERT_TRUE(PublishedOriginal);
-    EXPECT_EQ(PublishedOriginal->Policy()->Version(), PolicyVer{1});
+    EXPECT_EQ(PublishedOriginal->Policy()->Version(), PolicyVersion{1});
     const auto View = CompileView(Directory);
     auto Existing = Acquire(View, {.Credential = CredentialOf(Original), .Rate = RateRequest{0, 100, 1}});
     ASSERT_TRUE(Existing);
     auto OriginalBytes = Existing->ReserveBytes(2);
     ASSERT_TRUE(OriginalBytes);
-    const auto Replacement =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{115},
-                                    .CredentialValue = Credential::Password("policy-generation-new"),
-                                    .Quota = {.MaxBytes = 3},
-                                    .Rate = StrictGlobalRatePolicy{2, 100}});
+    const auto Replacement = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{115},
+        .CredentialValue = Credential::Password("policy-generation-new"),
+        .Quota = {.MaxBytes = 3},
+        .Rate = StrictGlobalRatePolicy{2, 100}});
     ASSERT_TRUE(Publish(Directory, Replacement));
     const auto PublishedReplacement = Directory.FindById(Prism::AccountId{115});
     ASSERT_TRUE(PublishedReplacement);
-    EXPECT_EQ(PublishedReplacement->Policy()->Version(), PolicyVer{2});
+    EXPECT_EQ(PublishedReplacement->Policy()->Version(), PolicyVersion{2});
     EXPECT_EQ(PublishedReplacement->Runtime(), PublishedOriginal->Runtime());
     EXPECT_FALSE(Existing->ReserveBytes(1));
     auto NewFirst = Acquire(View, {.Credential = CredentialOf(Replacement), .Rate = RateRequest{0, 100, 1}});
@@ -318,14 +313,12 @@ TEST(PrismAccountDirectory, SameIdUpsertPublishesPolicyGenerationWithSharedRunti
 
 TEST(PrismAccountLease, MoveAssignmentReleasesDestinationExactlyOnce)
 {
-    const auto FirstRecord =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{113},
-                                    .CredentialValue = Credential::Password("move-assignment-first-password"),
-                                    .Quota = {.MaxConnections = 1}});
-    const auto SecondRecord = MakeDefinition(
-        AccountInput{.AccountId = Prism::AccountId{114},
-                     .CredentialValue = Credential::Password("move-assignment-second-password"),
-                     .Quota = {.MaxConnections = 1}});
+    const auto FirstRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{113},
+        .CredentialValue = Credential::Password("move-assignment-first-password"),
+        .Quota = {.MaxConnections = 1}});
+    const auto SecondRecord = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{114},
+        .CredentialValue = Credential::Password("move-assignment-second-password"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, FirstRecord));
     ASSERT_TRUE(Publish(Directory, SecondRecord));
@@ -349,10 +342,9 @@ TEST(PrismAccountLease, MoveAssignmentReleasesDestinationExactlyOnce)
 
 TEST(PrismAccountLease, DrainWakesMultipleWaitersAfterFinalChildRelease)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{116},
-                                    .CredentialValue = Credential::Password("lease-drain-multiple-waiters"),
-                                    .Quota = {.MaxConnections = 1, .MaxStreams = 1}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{116},
+        .CredentialValue = Credential::Password("lease-drain-multiple-waiters"),
+        .Quota = {.MaxConnections = 1, .MaxStreams = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{116});
@@ -367,11 +359,11 @@ TEST(PrismAccountLease, DrainWakesMultipleWaitersAfterFinalChildRelease)
     // executor 的真实 io_context 必须比持有 channel 的场景更晚析构。
     Net::io_context Io;
     MultiWaiterDrainScenario Scenario{Binding->Runtime(), std::move(*RootResult), std::move(*ChildResult),
-                                      std::chrono::steady_clock::now() + std::chrono::seconds(5)};
+        std::chrono::steady_clock::now() + std::chrono::seconds(5)};
     const auto Executor = Net::make_strand(Io);
     std::exception_ptr DriverException;
     Net::co_spawn(Executor, RunMultiWaiterDrain(Scenario),
-                  [&DriverException](const std::exception_ptr Error) { DriverException = Error; });
+        [&DriverException](const std::exception_ptr Error) { DriverException = Error; });
     Io.run();
 
     EXPECT_FALSE(DriverException);
@@ -386,10 +378,9 @@ TEST(PrismAccountLease, DrainWakesMultipleWaitersAfterFinalChildRelease)
 
 TEST(PrismAccountLease, DeadlineFailureKeepsRetiredRuntimePinnedByLease)
 {
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{117},
-                                    .CredentialValue = Credential::Password("lease-drain-deadline"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{117},
+        .CredentialValue = Credential::Password("lease-drain-deadline"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     auto Binding = Directory.FindById(Prism::AccountId{117});
@@ -413,7 +404,7 @@ TEST(PrismAccountLease, DeadlineFailureKeepsRetiredRuntimePinnedByLease)
     Net::io_context Io;
     const auto Executor = Net::make_strand(Io);
     Net::co_spawn(Executor, RunDrainProbe(Probe),
-                  [&Probe](const std::exception_ptr Error) { Probe.Exception = Error; });
+        [&Probe](const std::exception_ptr Error) { Probe.Exception = Error; });
     Io.run();
 
     EXPECT_FALSE(Probe.Exception);
@@ -429,11 +420,10 @@ TEST(PrismAccountLease, DeadlineFailureKeepsRetiredRuntimePinnedByLease)
 
 TEST(PrismAccountLease, RuntimeIdentityMatchesPinnedBindingRuntime)
 {
-    static_assert(!std::is_same_v<AccountRuntimeIdentity, PolicyVer>);
-    const auto Record =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
-                                    .CredentialValue = Credential::Password("lease-runtime-identity"),
-                                    .Quota = {.MaxConnections = 1}});
+    static_assert(!std::is_same_v<AccountRuntimeIdentity, PolicyVersion>);
+    const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
+        .CredentialValue = Credential::Password("lease-runtime-identity"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Record));
     const auto Binding = Directory.FindById(Prism::AccountId{118});
@@ -444,10 +434,9 @@ TEST(PrismAccountLease, RuntimeIdentityMatchesPinnedBindingRuntime)
     EXPECT_TRUE(LeaseResult->RuntimeIdentity().IsValid());
     EXPECT_TRUE(LeaseResult->RuntimeIdentity() == Binding->Runtime()->RuntimeIdentity());
 
-    const auto Replacement =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
-                                    .CredentialValue = Credential::Password("lease-runtime-identity-updated"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Replacement = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{118},
+        .CredentialValue = Credential::Password("lease-runtime-identity-updated"),
+        .Quota = {.MaxConnections = 1}});
     ASSERT_TRUE(Publish(Directory, Replacement));
     const auto Updated = Directory.FindById(Prism::AccountId{118});
     ASSERT_TRUE(Updated);
@@ -456,10 +445,9 @@ TEST(PrismAccountLease, RuntimeIdentityMatchesPinnedBindingRuntime)
 
 TEST(PrismAccountDirectory, RemoveReaddGetsNewRuntimeIdentityAfterOldOwnerRetires)
 {
-    const auto Original =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
-                                    .CredentialValue = Credential::Password("lease-runtime-old"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Original = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
+        .CredentialValue = Credential::Password("lease-runtime-old"),
+        .Quota = {.MaxConnections = 1}});
     AccountStore Directory;
     ASSERT_TRUE(Publish(Directory, Original));
     std::weak_ptr<AccountRuntime> OldRuntimeWeak;
@@ -479,10 +467,9 @@ TEST(PrismAccountDirectory, RemoveReaddGetsNewRuntimeIdentityAfterOldOwnerRetire
         auto FirstRemove = Directory.PrepareRemove(Prism::AccountId{119});
         ASSERT_TRUE(FirstRemove);
         ASSERT_TRUE(Directory.Commit(*FirstRemove));
-        const auto SameIdReadd =
-            MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
-                                        .CredentialValue = Credential::Password("lease-runtime-same-owner"),
-                                        .Quota = {.MaxConnections = 1}});
+        const auto SameIdReadd = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
+            .CredentialValue = Credential::Password("lease-runtime-same-owner"),
+            .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(Directory, SameIdReadd));
         const auto ReaddedWhileOldOwnerLives = Directory.FindById(Prism::AccountId{119});
         ASSERT_TRUE(ReaddedWhileOldOwnerLives);
@@ -497,10 +484,9 @@ TEST(PrismAccountDirectory, RemoveReaddGetsNewRuntimeIdentityAfterOldOwnerRetire
     }
     EXPECT_TRUE(OldRuntimeWeak.expired());
 
-    const auto Fresh =
-        MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
-                                    .CredentialValue = Credential::Password("lease-runtime-fresh-owner"),
-                                    .Quota = {.MaxConnections = 1}});
+    const auto Fresh = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{119},
+        .CredentialValue = Credential::Password("lease-runtime-fresh-owner"),
+        .Quota = {.MaxConnections = 1}});
     ASSERT_TRUE(Publish(Directory, Fresh));
     const auto FreshBinding = Directory.FindById(Prism::AccountId{119});
     ASSERT_TRUE(FreshBinding);

@@ -1,9 +1,9 @@
 /** @file Ring.hpp @brief Worker-local 固定容量会话轨迹及 writer。 */
 #pragma once
 
-#include <Prism/Contract/Services/FirstXfer.hpp>
+#include <Prism/Contracts/Services/Stream.hpp>
+#include <Prism/Infra/Lifecycle/Task/State.hpp>
 #include <Prism/Runtime/Session/Trace/Model.hpp>
-#include <Prism/Lifecycle/Task/State.hpp>
 
 #include <array>
 #include <atomic>
@@ -43,8 +43,7 @@ namespace Prism::Runtime
          * @param 1 被禁止复制的轨迹环。
          * @return 此操作已禁用。
          */
-        auto operator=(const SessionTraceRing&)
-            -> SessionTraceRing& = delete;
+        auto operator=(const SessionTraceRing&) -> SessionTraceRing& = delete;
 
         /**
          * @brief 写入一条记录；环满时覆盖最旧槽位。
@@ -119,11 +118,11 @@ namespace Prism::Runtime
             std::atomic<std::uint64_t> UtcUnixNanoseconds{0U};
             /** @brief 自接受连接以来的耗时，单位为纳秒。 */
             std::atomic<std::uint64_t> ElapsedNanoseconds{0U};
-            /** @brief 编码后的阶段。 */
+            /** @brief 构建后的阶段。 */
             std::atomic<std::uint64_t> Stage{0U};
-            /** @brief 编码后的阶段结果。 */
+            /** @brief 构建后的阶段结果。 */
             std::atomic<std::uint64_t> Outcome{0U};
-            /** @brief 编码后的失败代码。 */
+            /** @brief 构建后的失败代码。 */
             std::atomic<std::uint64_t> Failure{0U};
         };
 
@@ -150,7 +149,7 @@ namespace Prism::Runtime
          * @return 首个匹配游标的序号；没有游标时返回零。
          */
         [[nodiscard]] static auto ReadCursor(const SessionTraceQuery& QueryValue,
-                                             const Prism::WorkerId Worker) noexcept
+            const Prism::WorkerId Worker) noexcept
             -> std::uint64_t;
 
         /**
@@ -161,7 +160,7 @@ namespace Prism::Runtime
          * @note 进程和工作线程由查询入口单独检查。
          */
         [[nodiscard]] static auto Matches(const SessionTraceQuery& QueryValue,
-                                          const SessionTraceIdentity& Identity) noexcept
+            const SessionTraceIdentity& Identity) noexcept
             -> bool;
 
         /** @brief 轨迹环所属的进程标识。 */
@@ -178,7 +177,7 @@ namespace Prism::Runtime
         std::atomic<bool> SequenceExhausted_{false};
     };
 
-    /** @brief Worker 持有的轨迹环 owner；与网络资源和 SessReg 分离。 */
+    /** @brief Worker 持有的轨迹环 owner；与网络资源和 SessionRegistry 分离。 */
     class WorkerSessionTraceOwner
     {
     public:
@@ -205,7 +204,7 @@ namespace Prism::Runtime
     };
 
     /** @brief 固定相关身份与接入时钟；调用者在所属 worker executor 写入。 */
-    class SessionTraceWriter final : public Prism::Contract::Services::FirstXfer
+    class SessionTraceWriter final : public Prism::Contract::Services::FirstTransfer
     {
     public:
         /** @brief 用于记录绝对时间的系统时钟。 */
@@ -235,7 +234,7 @@ namespace Prism::Runtime
          * @param AcceptedMonotonic 连接接受时的单调时钟时刻。
          */
         SessionTraceWriter(std::shared_ptr<SessionTraceRing> Ring, SessionTraceIdentity Identity,
-                           const MonotonicClock::time_point AcceptedMonotonic) noexcept
+            const MonotonicClock::time_point AcceptedMonotonic) noexcept
             : Ring_(std::move(Ring)), Identity_(Identity), AcceptedMonotonic_(AcceptedMonotonic)
         {
         }
@@ -290,7 +289,7 @@ namespace Prism::Runtime
          * @param Failure 阶段失败代码。
          */
         auto Record(const SessionTraceStage Stage, const SessionTraceOutcome Outcome,
-                    const Prism::Fault::Code Failure) noexcept
+            const Prism::Fault::Code Failure) noexcept
             -> void;
 
         /**
@@ -315,4 +314,4 @@ namespace Prism::Runtime
         /** @brief 连接接受时的单调时钟时刻。 */
         MonotonicClock::time_point AcceptedMonotonic_;
     };
-}
+} // namespace Prism::Runtime

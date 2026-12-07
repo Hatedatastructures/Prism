@@ -1,58 +1,58 @@
 # Runtime 子模块测试
-AddPrismTest(Listener/AdmitTest.cpp ListenerAdmissionTest)
-AddPrismTest(Listener/StopTest.cpp ListenerShutdownTest)
-AddPrismTest(Listener/LifeTest.cpp ListenerLifecycleTest)
-AddPrismTest(Listener/LimitTest.cpp ListenerCapacityTest)
-AddPrismTest(Listener/SharedTest.cpp ListenerSharedResourcesTest)
-AddPrismTest(Listener/RetryTest.cpp ListenerAcceptRecoveryTest)
-AddPrismTest(Listener/MuxEndTest.cpp ListenerMuxShutdownTest)
+AddPrismTest(Listener/Admission/AdmitTest.cpp ListenerAdmissionTest)
+AddPrismTest(Listener/Lifecycle/StopTest.cpp ListenerShutdownTest)
+AddPrismTest(Listener/Admission/LifeTest.cpp ListenerLifecycleTest)
+AddPrismTest(Listener/Admission/LimitTest.cpp ListenerCapacityTest)
+AddPrismTest(Listener/Lifecycle/SharedTest.cpp ListenerSharedResourcesTest)
+AddPrismTest(Listener/Lifecycle/RetryTest.cpp ListenerAcceptRecoveryTest)
+AddPrismTest(Listener/Lifecycle/MuxEndTest.cpp ListenerMuxShutdownTest)
 target_link_libraries(ListenerAdmissionTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
-target_sources(ListenerAdmissionTest PRIVATE Listener/ListenHelp.hpp Session/AdmitHelp.hpp)
+target_sources(ListenerAdmissionTest PRIVATE Listener/Lifecycle/ListenHelp.hpp Session/Control/AdmitHelp.hpp)
 target_link_libraries(ListenerShutdownTest PRIVATE
     PrismFoundation PrismProtocolMux PrismTransport PrismNet PrismRuntime PrismTestSupport)
-target_sources(ListenerShutdownTest PRIVATE Listener/ListenHelp.hpp)
+target_sources(ListenerShutdownTest PRIVATE Listener/Lifecycle/ListenHelp.hpp)
 target_link_libraries(ListenerLifecycleTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
-target_sources(ListenerLifecycleTest PRIVATE Listener/ListenHelp.hpp)
+target_sources(ListenerLifecycleTest PRIVATE Listener/Lifecycle/ListenHelp.hpp)
 target_link_libraries(ListenerCapacityTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
-target_sources(ListenerCapacityTest PRIVATE Listener/ListenHelp.hpp)
+target_sources(ListenerCapacityTest PRIVATE Listener/Lifecycle/ListenHelp.hpp)
 target_link_libraries(ListenerSharedResourcesTest PRIVATE PrismFoundation PrismTransport PrismNet PrismRuntime PrismTestSupport)
-target_sources(ListenerSharedResourcesTest PRIVATE Listener/ListenHelp.hpp)
+target_sources(ListenerSharedResourcesTest PRIVATE Listener/Lifecycle/ListenHelp.hpp)
 target_link_libraries(ListenerAcceptRecoveryTest PRIVATE PrismFoundation PrismRuntime PrismTestSupport)
 target_include_directories(ListenerAcceptRecoveryTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(ListenerMuxShutdownTest PRIVATE
     PrismFoundation PrismIngressContract PrismIoContracts PrismNet PrismRuntime PrismTestSupport
     PrismTransport)
-target_sources(ListenerMuxShutdownTest PRIVATE Listener/ListenHelp.hpp)
+target_sources(ListenerMuxShutdownTest PRIVATE Listener/Lifecycle/ListenHelp.hpp)
 
-AddPrismTest(Session/OrchTest.cpp SessionOrchestrationTest)
+AddPrismTest(Session/Lifecycle/OrchTest.cpp SessionOrchestrationTest)
 target_link_libraries(SessionOrchestrationTest PRIVATE
     PrismAccount PrismFoundation PrismLifecycle PrismProtocolMux PrismTransport PrismRuntime PrismTestSupport)
-AddPrismTest(Session/RegTest.cpp SessionRegistryTest)
-target_sources(SessionRegistryTest PRIVATE Session/RegOutTest.cpp Session/RegHelp.hpp)
+AddPrismTest(Session/Registry/RegTest.cpp SessionRegistryTest)
+target_sources(SessionRegistryTest PRIVATE Session/Lifecycle/RegOutTest.cpp Session/Lifecycle/RegHelp.hpp)
 target_link_libraries(SessionRegistryTest PRIVATE PrismRuntime PrismTestSupport)
-AddPrismTest(Session/RegPubTest.cpp RegistryPublicationTest)
+AddPrismTest(Session/Registry/RegPubTest.cpp RegistryPublicationTest)
 target_link_libraries(RegistryPublicationTest PRIVATE PrismRuntime)
 
-AddPrismTest(Session/RegEndTest.cpp RegistryLifecycleTest)
-target_sources(RegistryLifecycleTest PRIVATE Session/RegHelp.hpp)
+AddPrismTest(Session/Lifecycle/RegEndTest.cpp RegistryLifecycleTest)
+target_sources(RegistryLifecycleTest PRIVATE Session/Lifecycle/RegHelp.hpp)
 target_link_libraries(RegistryLifecycleTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismRuntime PrismTestSupport)
-AddPrismTest(Session/SvcTest.cpp SessionServicesTest)
-AddPrismTest(Session/CtrlTest.cpp SessionControlTest)
-AddPrismTest(Session/PostTest.cpp SessionDeliveryTest)
+AddPrismTest(Session/Registry/SvcTest.cpp SessionServicesTest)
+AddPrismTest(Session/Control/CtrlTest.cpp SessionControlTest)
+AddPrismTest(Session/Lifecycle/PostTest.cpp SessionDeliveryTest)
 target_link_libraries(SessionServicesTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismNet PrismProtocolsCommon PrismRuntime
     PrismProtocolMux PrismTestSupport PrismTransport)
-target_sources(SessionServicesTest PRIVATE Session/LifeHelp.hpp)
+target_sources(SessionServicesTest PRIVATE Session/Control/LifeHelp.hpp)
 target_link_libraries(SessionControlTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismNet PrismProtocolMux PrismRuntime PrismTestSupport
     PrismTransport)
-target_sources(SessionControlTest PRIVATE Session/LifeHelp.hpp)
+target_sources(SessionControlTest PRIVATE Session/Control/LifeHelp.hpp)
 target_link_libraries(SessionDeliveryTest PRIVATE
     PrismAccount PrismFoundation PrismIngressContract PrismNet PrismProtocolMux PrismRuntime PrismTestSupport
     PrismTransport)
-target_sources(SessionDeliveryTest PRIVATE Session/LifeHelp.hpp Session/DepsTest.cpp)
-target_sources(SessionControlTest PRIVATE Session/ModApiTest.cpp)
+target_sources(SessionDeliveryTest PRIVATE Session/Control/LifeHelp.hpp Session/Control/DepsTest.cpp)
+target_sources(SessionControlTest PRIVATE Session/Control/ModApiTest.cpp)
 
 AddPrismTest(Traffic/Identity.cpp TrafficIdentityTest)
 target_link_libraries(TrafficIdentityTest PRIVATE PrismNet PrismTransport PrismTestSupport)
@@ -60,15 +60,15 @@ AddPrismTest(Traffic/Counter.cpp TrafficCounterTest)
 target_sources(TrafficCounterTest PRIVATE Traffic/History.cpp)
 target_link_libraries(TrafficCounterTest PRIVATE
     PrismAccount PrismFoundation PrismProtocolMux PrismTransport PrismRuntime PrismTestSupport)
-AddPrismTest(Runtime/SnapTest.cpp RuntimeSnapshotTest)
+AddPrismTest(Worker/Timing/SnapTest.cpp RuntimeSnapshotTest)
 target_link_libraries(RuntimeSnapshotTest PRIVATE PrismRuntime PrismTestSupport)
 
-AddPrismTest(Dns/DialTest.cpp DnsSessionDialTest)
+AddPrismTest(Worker/Queue/DialTest.cpp DnsSessionDialTest)
 target_link_libraries(DnsSessionDialTest PRIVATE
     PrismFoundation PrismIngressContract PrismNet PrismNetworkModel
     PrismRuntime PrismTestSupport PrismTransport)
 
-AddPrismTest(Mailbox/QueueTest.cpp MailboxTest)
+AddPrismTest(Worker/Queue/QueueTest.cpp MailboxTest)
 target_link_libraries(MailboxTest PRIVATE PrismRuntime)
 target_include_directories(MailboxTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 AddPrismTest(ActiveTransports/OwnerTest.cpp ActiveTransportsTest)
@@ -79,11 +79,11 @@ AddPrismTest(ActiveTransports/RetryTest.cpp ActiveTransportsRetryTest)
 target_link_libraries(ActiveTransportsRetryTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolMux PrismProtocolsCommon PrismRuntime PrismTestSupport
     PrismTransport)
-AddPrismTest(Listener/DrainTest.cpp ListenerDrainTest)
+AddPrismTest(Listener/Admission/DrainTest.cpp ListenerDrainTest)
 target_link_libraries(ListenerDrainTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolMux PrismProtocolsCommon PrismRuntime PrismTestSupport
     PrismTransport)
-AddPrismTest(Session/RejEndTest.cpp RejectedDatagramDrainTest)
+AddPrismTest(Session/Registry/RejEndTest.cpp RejectedDatagramDrainTest)
 target_link_libraries(RejectedDatagramDrainTest PRIVATE
     PrismFoundation PrismIngressContract PrismProtocolMux PrismProtocolsCommon PrismRuntime PrismTestSupport
     PrismTransport)
@@ -104,38 +104,38 @@ target_include_directories(CancelOnlyTest PRIVATE
 AddPrismTest(ActiveTransports/MuxEndTest.cpp ActiveMuxCloseTest)
 target_link_libraries(ActiveMuxCloseTest PRIVATE
     PrismFoundation PrismIngressContract PrismRuntime PrismTestSupport)
-AddPrismTest(Worker/GroupTest.cpp WorkerGroupTest)
-target_sources(WorkerGroupTest PRIVATE Worker/TimeTest.cpp)
+AddPrismTest(Worker/Queue/GroupTest.cpp WorkerGroupTest)
+target_sources(WorkerGroupTest PRIVATE Worker/Timing/TimeTest.cpp)
 target_link_libraries(WorkerGroupTest PRIVATE PrismFoundation PrismRuntime)
 target_include_directories(WorkerGroupTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 
 # 同一 owner 的正式职责头与行为场景，复用既有 target。
 target_sources(RegistryLifecycleTest PRIVATE
-    Session/GenAccTest.cpp
+    Session/Control/GenAccTest.cpp
 )
 
 # 同一 owner 的正式职责头与行为场景，复用既有 target。
 target_sources(ListenerAdmissionTest PRIVATE
-    Listener/WorkerTest.cpp
-    Listener/CopyTest.cpp
-    Listener/GenBpTest.cpp
+    Listener/Lifecycle/WorkerTest.cpp
+    Listener/Admission/CopyTest.cpp
+    Listener/Admission/GenBpTest.cpp
 )
 
 # 同一实际owner的源文件，复用现有target。
 target_sources(SessionServicesTest PRIVATE
-    Session/SvcErrTest.cpp
+    Session/Registry/SvcErrTest.cpp
 )
 
 # 同一实际owner的源文件，复用现有target。
 target_sources(MailboxTest PRIVATE
-    Worker/WorkHelp.hpp
-    Mailbox/WaitTest.cpp
+    Worker/Timing/WorkHelp.hpp
+    Worker/Timing/WaitTest.cpp
 )
 
 # 同一实际owner的源文件，复用现有target。
 target_sources(WorkerGroupTest PRIVATE
-    Worker/WorkHelp.hpp
-    Worker/MemTest.cpp
+    Worker/Timing/WorkHelp.hpp
+    Worker/Queue/MemTest.cpp
 )
 
-target_sources(WorkerGroupTest PRIVATE Worker/DrainSock.hpp)
+target_sources(WorkerGroupTest PRIVATE Worker/Queue/DrainSock.hpp)

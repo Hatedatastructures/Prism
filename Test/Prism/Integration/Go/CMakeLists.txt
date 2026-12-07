@@ -41,7 +41,9 @@ foreach(_Index RANGE 0 ${_GoCmpLast})
     if(PRISM_ENABLE_INTEROP)
         add_test(NAME ${_CmpTarget} COMMAND
             "${_PRISM_GO_BINARY_DIR}/${_CmpSource}${CMAKE_EXECUTABLE_SUFFIX}")
-        set_tests_properties(${_CmpTarget} PROPERTIES TIMEOUT 30 LABELS interop)
+        # Some reference programs report a mismatch on stdout and still exit zero.
+        set_tests_properties(${_CmpTarget} PROPERTIES TIMEOUT 30 LABELS interop
+            FAIL_REGULAR_EXPRESSION "FAIL:")
     endif()
 endforeach()
 

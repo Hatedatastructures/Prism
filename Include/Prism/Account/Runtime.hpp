@@ -3,23 +3,24 @@
  */
 #pragma once
 #include <Prism/Account/Failure.hpp>
-#include <Prism/Foundation/Fault/FailState.hpp>
-#include <Prism/Account/QuotaCfg.hpp>
-#include <Prism/Account/XferBudget.hpp>
-#include <Prism/Contract/Account/AdmitAuth.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Account/Policy/Config.hpp>
+#include <Prism/Account/Policy/TransferBudget.hpp>
+#include <Prism/Contracts/Services/AdmissionAuth.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <atomic>
-#include <cstdint>
-#include <memory>
-#include <expected>
-#include <optional>
 #include <chrono>
+#include <cstdint>
 #include <exception>
+#include <expected>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,7 +41,7 @@ namespace Prism::Account
     {
         class RateLedger;
         struct RootLeaseSlot;
-    }
+    } // namespace Detail
 
     /** @brief 区分同一 AccountId 的不同 AccountRuntime owner，不持有 runtime 本身。 */
     class AccountRuntimeIdentity final
@@ -81,8 +82,7 @@ namespace Prism::Account
          * @return 标记所有权相同时返回 true，否则返回 false。
          */
         friend auto operator==(const AccountRuntimeIdentity& Left,
-                               const AccountRuntimeIdentity& Right) noexcept
-            -> bool;
+            const AccountRuntimeIdentity& Right) noexcept -> bool;
         /**
          * @brief 按实例标记的所有权顺序比较身份。
          * @param Left 左侧身份。
@@ -90,7 +90,7 @@ namespace Prism::Account
          * @return 左侧所有权排在右侧之前时返回 true。
          */
         friend auto operator<(const AccountRuntimeIdentity& Left,
-                              const AccountRuntimeIdentity& Right) noexcept
+            const AccountRuntimeIdentity& Right) noexcept
             -> bool;
 
     private:
@@ -221,8 +221,7 @@ namespace Prism::Account
          * @brief 绑定账户准入权威的弱引用。
          * @param Authority 用于检查和预约准入的权威对象。
          */
-        auto
-        AttachAuthority(const std::weak_ptr<Prism::Contract::AdmitAuth>& Authority) noexcept
+        auto AttachAuthority(const std::weak_ptr<Prism::Contract::AdmissionAuth>& Authority) noexcept
             -> void;
 
         /**
@@ -244,8 +243,7 @@ namespace Prism::Account
          * @param StableKey 新的持久化键。
          * @param Transfer 按值接收的新预算。
          */
-        auto ApplyStableKeyAndTransfer(std::string StableKey,
-                                       std::shared_ptr<XferBudget> Transfer) noexcept
+        auto ApplyStableKeyAndTransfer(std::string StableKey, std::shared_ptr<XferBudget> Transfer) noexcept
             -> void;
 
         /**
@@ -254,9 +252,8 @@ namespace Prism::Account
          * @param Limit 共享的绝对截止时间。
          * @return 等待结束后返回成功或失败原因。
          */
-        [[nodiscard]] static auto
-        WaitForNoActiveConnectionsOwned(std::shared_ptr<const AccountRuntime> Runtime,
-                                        const LeaseDrainDeadline Limit)
+        [[nodiscard]] static auto WaitForNoActiveConnectionsOwned(
+            std::shared_ptr<const AccountRuntime> Runtime, const LeaseDrainDeadline Limit)
             -> Net::awaitable<LeaseDrainOutcome>;
 
         /**
@@ -351,7 +348,7 @@ namespace Prism::Account
         /** @brief 账户共享的速率账本。 */
         const std::shared_ptr<Detail::RateLedger> Rate_;
         /** @brief 用于账户准入检查的权威对象。 */
-        std::weak_ptr<Prism::Contract::AdmitAuth> Authority_;
+        std::weak_ptr<Prism::Contract::AdmissionAuth> Authority_;
         /** @brief 正式发布的策略源。 */
         std::weak_ptr<PolicySource> PolicySource_;
         /** @brief 保护持久化键和流量预算的互斥锁。 */
@@ -369,4 +366,4 @@ namespace Prism::Account
         /** @brief 通知排空等待方时记录的失败。 */
         mutable Prism::Fault::FailState DrainFailure_;
     };
-}
+} // namespace Prism::Account

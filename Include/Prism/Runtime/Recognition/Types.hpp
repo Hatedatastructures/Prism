@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
 
 #include <array>
 #include <bit>
@@ -15,8 +15,10 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace Prism::Recognition
@@ -222,8 +224,7 @@ namespace Prism::Recognition
          * @param 1 右侧位图。
          * @return 所有位相同时为 true，否则为 false。
          */
-        [[nodiscard]] auto operator==(const CandidateBitmap&) const noexcept
-            -> bool = default;
+        [[nodiscard]] auto operator==(const CandidateBitmap&) const noexcept -> bool = default;
     };
 
     /** @brief 一次识别允许使用的资源预算。 */

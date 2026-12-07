@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Foundation/Memory/BytePool.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
 
 namespace
 {
@@ -316,7 +316,7 @@ TEST(RecognitionPipeline, RoutesTlsClientHelloToScheme)
     rec::Experiment::Executor executor;
     auto called = std::make_shared<bool>(false);
     executor.RegisterScheme("reality",
-                            [called](SharedIoCarrier Inbound) -> Net::awaitable<SharedIoCarrier>
+                            [called](SharedIoTransport Inbound) -> Net::awaitable<SharedIoTransport>
                             {
                                 *called = true;
                                 co_return Inbound;
@@ -338,7 +338,7 @@ TEST(RecognitionPipeline, NormalizesSchemeCaseAcrossRouteAndExecutor)
     Routes.Add("case.example", "NATIVE",
                rec::Experiment::RouteOptions{Prism::Contract::ProtocolType::Tls, false});
     rec::Experiment::Executor Executor;
-    Executor.RegisterScheme("native", [](SharedIoCarrier Inbound) -> Net::awaitable<SharedIoCarrier>
+    Executor.RegisterScheme("native", [](SharedIoTransport Inbound) -> Net::awaitable<SharedIoTransport>
                             { co_return Inbound; });
     experiment::ProbeRec Pipeline(&Routes, &Executor);
     rec::RecognizeResult Result;
@@ -407,7 +407,7 @@ TEST(RecognitionPipeline, RewindsTransportWhenSchemeFails)
                rec::Experiment::RouteOptions{Prism::Contract::ProtocolType::Trojan, false});
     rec::Experiment::Executor executor;
     executor.RegisterScheme("reject",
-                            [](SharedIoCarrier) -> Net::awaitable<SharedIoCarrier> { co_return nullptr; });
+                            [](SharedIoTransport) -> Net::awaitable<SharedIoTransport> { co_return nullptr; });
     experiment::ProbeRec pipe(&routes, &executor);
 
     RunNaturalCoro(ioc, RunUnknownScheme(AcceptedSchemeRequest{sa, sb, Record, &pipe, {}}));
@@ -425,7 +425,7 @@ TEST(RecognitionPipeline, ConvertsSchemeExceptionToReplayableFailure)
                rec::Experiment::RouteOptions{Prism::Contract::ProtocolType::Tls, false});
     rec::Experiment::Executor Executor;
     ASSERT_TRUE(Executor.RegisterScheme("throwing",
-                                        [](SharedIoCarrier) -> Net::awaitable<SharedIoCarrier>
+                                        [](SharedIoTransport) -> Net::awaitable<SharedIoTransport>
                                         {
                                             throw std::runtime_error("scheme failure");
                                             co_return nullptr;
@@ -459,7 +459,7 @@ TEST(RecognitionPipeline, ClosesTransportWhenSchemeExceptionFollowsWrite)
                rec::Experiment::RouteOptions{Prism::Contract::ProtocolType::Tls, false});
     rec::Experiment::Executor Executor;
     ASSERT_TRUE(Executor.RegisterScheme("write-throw",
-                                        [](SharedIoCarrier Inbound) -> Net::awaitable<SharedIoCarrier>
+                                        [](SharedIoTransport Inbound) -> Net::awaitable<SharedIoTransport>
                                         {
                                             std::array<std::byte, 1> Byte{std::byte{0xA5}};
                                             const auto WriteResult = co_await Inbound->WriteSome(Byte);

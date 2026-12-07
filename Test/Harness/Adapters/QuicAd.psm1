@@ -32,7 +32,7 @@ function New-HarnessQuicConfigs {
         $Certificate=[pscustomobject]@{certificate=$CertificatePath;privateKey=$KeyPath;serverName=$SharedCertificate.serverName}
     } else { $Certificate=New-HarnessTestCertificate $Directory }
     $Reference='secret/harness/quic'
-    $Prism=Get-Content -Raw -LiteralPath (Join-Path $Repository 'Include/Prism/Application/Configuration/Prism.json') | ConvertFrom-Json -AsHashtable
+    $Prism=Get-Content -Raw -LiteralPath (Join-Path $Repository 'Include/Prism/Engine/Application/Configuration/Prism.json') | ConvertFrom-Json -AsHashtable
     $Prism.Runtime.WorkerCount=1
     $Prism.Listeners.Tcp=@(@{Id='harness-tcp';Address='127.0.0.1';Port=$IngressPort;Timeout=5000;Recognition=@{Mode='Configured';ConfiguredCandidate=-1}})
     $Prism.Listeners.Udp=@()

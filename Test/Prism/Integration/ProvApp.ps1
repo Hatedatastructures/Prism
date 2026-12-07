@@ -838,7 +838,7 @@ function GetDynamicConfigurationValue($Configuration,$Key){
 }
 try{
     $Prism=Join-Path $RepoRoot 'build/src/Prism.exe'
-    $PrismMain=Join-Path $RepoRoot 'Src/Prism/Application/Main/PrismMain.cpp'
+    $PrismMain=Join-Path $RepoRoot 'Src/Prism/Application/PrismMain.cpp'
     $Startup=Join-Path $RepoRoot 'Src/Prism/Application/Startup/Start.cpp'
     $ConfigTemplate=Join-Path $RepoRoot 'Include/Prism/Application/Configuration/Prism.json'
     $RunnerPath=[IO.Path]::GetFullPath($PSCommandPath)

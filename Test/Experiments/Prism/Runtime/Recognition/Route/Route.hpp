@@ -15,8 +15,8 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Foundation/Memory/Container.hpp>
-#include <Prism/Contract/Ingress/Protocol.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
+#include <Prism/Contracts/Ingress/Protocol.hpp>
 
 namespace Prism::Recognition::Experiment
 {

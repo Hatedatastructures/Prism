@@ -4,8 +4,6 @@
  * @details 覆盖握手、半关闭与流量统计。
  */
 
-#include <gtest/gtest.h>
-
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
@@ -14,6 +12,7 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
@@ -34,19 +33,19 @@ namespace
     namespace Fault = Prism::Fault;
     namespace VlessTest = Prism::Testing::VlessE2E;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
-    using VlessTest::VlessTcpEchoOwner;
-    using VlessTest::VlessSessionFactory;
-    using VlessTest::ConnectVlessWithTestUuid;
+    using Prism::SharedIoTransport;
     using VlessTest::CloseVlessTransmission;
+    using VlessTest::ConnectVlessWithTestUuid;
     using VlessTest::DialVlessListener;
-    using VlessTest::FinishVlessTcpFlow;
     using VlessTest::FinishVlessListener;
+    using VlessTest::FinishVlessTcpFlow;
     using VlessTest::StartVlessListener;
     using VlessTest::StartVlessTcpEcho;
     using VlessTest::TestUuid;
     using VlessTest::TrafficRecorder;
     using VlessTest::VlessChainState;
+    using VlessTest::VlessSessionFactory;
+    using VlessTest::VlessTcpEchoOwner;
 
     using ConnectResult = Prism::Testing::ConnectResult;
     using Prism::Testing::RunCoro;
@@ -54,13 +53,13 @@ namespace
     /** @brief 组织 VLESS 建连场景；借用对象须保持至协程结束。 */
     struct VlessConnectFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessTcpEchoOwner &Echo;
-        const Vless::Address &Target;
-        const Vless::ClientConfig &ClientConfig;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessTcpEchoOwner& Echo;
+        const Vless::Address& Target;
+        const Vless::ClientConfig& ClientConfig;
         std::shared_ptr<VlessChainState> Chain;
-        ConnectResult &Result;
+        ConnectResult& Result;
     };
 
     /**
@@ -71,15 +70,14 @@ namespace
     auto RunVlessConnectFlow(VlessConnectFlow Flow)
         -> Net::awaitable<void>
     {
-        auto &Result = Flow.Result;
+        auto& Result = Flow.Result;
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (!co_await StartVlessListener(Flow.Listener))
             {
-                Result.Failure = Prism::Testing::FailureFromProtocolError(
-                    Prism::Error::IoError);
+                Result.Failure = Prism::Testing::FailureFromProtocolError(Prism::Error::IoError);
             }
             else
             {
@@ -91,8 +89,7 @@ namespace
                 else
                 {
                     auto ProtocolConnect = co_await Vless::Connect(
-                        Vless::ConnectParameters{
-                            std::move(*Raw), Flow.ClientConfig, Flow.Target});
+                        Vless::ConnectParameters{std::move(*Raw), Flow.ClientConfig, Flow.Target});
                     if (!ProtocolConnect)
                     {
                         Result.Failure = ProtocolConnect.error();
@@ -108,10 +105,8 @@ namespace
                     if (Proxy)
                     {
                         const std::string Payload = "chain payload";
-                        const auto Write = co_await Proxy->WriteExact(
-                            std::span<const std::byte>(
-                                reinterpret_cast<const std::byte *>(Payload.data()),
-                                Payload.size()));
+                        const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -121,8 +116,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -141,8 +136,9 @@ namespace
                                 break;
                             }
                         }
-                        if (IoFailure.Failed()) Result.Failure = IoFailure;
-                        Result.Echo.assign(reinterpret_cast<const char *>(Buffer.data()), Received);
+                        if (IoFailure.Failed())
+                            Result.Failure = IoFailure;
+                        Result.Echo.assign(reinterpret_cast<const char*>(Buffer.data()), Received);
                         Result.Host = Flow.Chain->RequestedHost;
                         Result.Port = Flow.Chain->RequestedPort;
                     }
@@ -158,27 +154,23 @@ namespace
     }
 
     /** @brief 运行通用 VLESS TCP 真实链路（自建 IO context）。 */
-    auto RunVlessConnect(const Vless::Address &Target,
-                         Vless::ClientConfig ClientConfiguration = {},
-                         Vless::ServerConfig ServerConfiguration = {})
+    auto RunVlessConnect(const Vless::Address& Target, Vless::ClientConfig ClientConfiguration = {},
+        Vless::ServerConfig ServerConfiguration = {})
         -> ConnectResult
     {
         ConnectResult Result;
         Net::io_context Io;
         auto Echo = StartVlessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto ChainState = std::make_shared<VlessChainState>(
-            VlessChainState{Io.get_executor(), EchoPort});
+        auto ChainState = std::make_shared<VlessChainState>(VlessChainState{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VlessSessionFactory{ChainState, ServerConfiguration},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{1})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{1})});
 
-        RunCoro(Io, RunVlessConnectFlow(VlessConnectFlow{
-            Io, Listener, Echo, Target, ClientConfiguration, ChainState, Result}));
+        RunCoro(Io,
+            RunVlessConnectFlow(
+                VlessConnectFlow{Io, Listener, Echo, Target, ClientConfiguration, ChainState, Result}));
         EXPECT_FALSE(*Echo.Failure);
         return Result;
     }
@@ -186,11 +178,11 @@ namespace
     /** @brief 组织完整握手与回显场景；借用对象须保持至协程结束。 */
     struct VlessFullChainFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessTcpEchoOwner &Echo;
-        bool &HandshakeOk;
-        std::string &EchoBack;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessTcpEchoOwner& Echo;
+        bool& HandshakeOk;
+        std::string& EchoBack;
     };
 
     /** @brief 驱动 VLESS full-chain TCP payload 与 recognition/admission 回环。 */
@@ -198,7 +190,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -206,16 +198,16 @@ namespace
                 auto Raw = co_await DialVlessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(
-                        std::move(*Raw),
+                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(std::move(*Raw),
                         Vless::Address{Vless::AddressType::Domain, "example.com", 443});
-                    Flow.HandshakeOk = static_cast<bool>(ProtocolConnect) && static_cast<bool>(*ProtocolConnect);
+                    Flow.HandshakeOk =
+                        static_cast<bool>(ProtocolConnect) && static_cast<bool>(*ProtocolConnect);
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "VLESS full-chain handshake failed: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -228,10 +220,8 @@ namespace
                     if (Proxy)
                     {
                         const std::string Payload = "vless runtime payload";
-                        const auto Write = co_await Proxy->WriteExact(
-                            std::span<const std::byte>(
-                                reinterpret_cast<const std::byte *>(Payload.data()),
-                                Payload.size()));
+                        const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -241,8 +231,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -263,13 +253,11 @@ namespace
                         }
                         if (IoFailure.Failed())
                         {
-                            ADD_FAILURE() << "VLESS echo transfer failed: "
-                                << Fault::Describe(IoFailure.Code)
-                                << " Native=" << IoFailure.Native.category().name()
-                                << ':' << IoFailure.Native.value();
+                            ADD_FAILURE() << "VLESS echo transfer failed: " << Fault::Describe(IoFailure.Code)
+                                          << " Native=" << IoFailure.Native.category().name() << ':'
+                                          << IoFailure.Native.value();
                         }
-                        Flow.EchoBack.assign(
-                            reinterpret_cast<const char *>(Buffer.data()), Received);
+                        Flow.EchoBack.assign(reinterpret_cast<const char*>(Buffer.data()), Received);
                     }
                 }
             }
@@ -287,21 +275,16 @@ namespace
         Net::io_context Io;
         auto Echo = StartVlessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto ChainState = std::make_shared<VlessChainState>(
-            VlessChainState{Io.get_executor(), EchoPort});
+        auto ChainState = std::make_shared<VlessChainState>(VlessChainState{Io.get_executor(), EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VlessSessionFactory{
-                ChainState, Vless::ServerConfig{TestUuid()}, std::chrono::seconds(2)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{2})});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory =
+                VlessSessionFactory{ChainState, Vless::ServerConfig{TestUuid()}, std::chrono::seconds(2)},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{2})});
 
         bool HandshakeOk = false;
         std::string EchoBack;
-        RunCoro(Io, RunVlessFullChainFlow(
-            VlessFullChainFlow{Io, Listener, Echo, HandshakeOk, EchoBack}));
+        RunCoro(Io, RunVlessFullChainFlow(VlessFullChainFlow{Io, Listener, Echo, HandshakeOk, EchoBack}));
 
         EXPECT_TRUE(HandshakeOk);
         EXPECT_EQ(ChainState->RequestedHost, "example.com");
@@ -315,8 +298,7 @@ namespace
         // 服务端期望 TestUuid，客户端使用全零；检查连接失败且无回显。
         Vless::ServerConfig ServerConfiguration;
         ServerConfiguration.uuid = TestUuid();
-        const auto Result = RunVlessConnect(
-            Vless::Address{Vless::AddressType::Domain, "example.net", 22},
+        const auto Result = RunVlessConnect(Vless::Address{Vless::AddressType::Domain, "example.net", 22},
             Vless::ClientConfig{}, ServerConfiguration);
         EXPECT_TRUE(Result.Failure.Failed());
         EXPECT_TRUE(Result.Echo.empty());
@@ -325,9 +307,9 @@ namespace
     /** @brief 组织拨号拒绝场景；借用对象须保持至协程结束。 */
     struct VlessDialRefusedFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        bool &SawClose;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        bool& SawClose;
     };
 
     /**
@@ -340,7 +322,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -348,15 +330,14 @@ namespace
                 auto Raw = co_await DialVlessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(
-                        std::move(*Raw),
+                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(std::move(*Raw),
                         Vless::Address{Vless::AddressType::Domain, "example.com", 80});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -386,24 +367,18 @@ namespace
     TEST(TcpListener, VlessTcpConnectDialRefused)
     {
         Net::io_context Io;
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VlessSessionFactory{
-                {}, Vless::ServerConfig{TestUuid()}, {}, {}, true},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{3})});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VlessSessionFactory{{}, Vless::ServerConfig{TestUuid()}, {}, {}, true},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{3})});
 
         bool SawClose = false;
-        RunCoro(Io, RunVlessDialRefusedFlow(
-            VlessDialRefusedFlow{Io, Listener, SawClose}));
+        RunCoro(Io, RunVlessDialRefusedFlow(VlessDialRefusedFlow{Io, Listener, SawClose}));
         EXPECT_TRUE(SawClose);
     }
 
     TEST(TcpListener, VlessTcpConnectIpv4)
     {
-        const auto Result = RunVlessConnect(
-            Vless::Address{Vless::AddressType::Ipv4, "93.184.216.34", 80});
+        const auto Result = RunVlessConnect(Vless::Address{Vless::AddressType::Ipv4, "93.184.216.34", 80});
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::Success);
         EXPECT_EQ(Result.Echo, "chain payload");
@@ -414,15 +389,12 @@ namespace
     TEST(TcpListener, VlessTcpConnectIpv6)
     {
         // VLESS wire 与 Network::Host 使用 16 字节；链路结果 Host 是 ToText 的显示文本。
-        const std::array<std::uint8_t, 16> Bytes = {
-            0x26, 0x06, 0x28, 0x00, 0x02, 0x20, 0x00, 0x01,
-            0x02, 0x48, 0x18, 0x93, 0x25, 0xc8, 0x19, 0x46};
-        const std::string V6Host(reinterpret_cast<const char *>(Bytes.data()),
-                                 Bytes.size());
-        const auto ExpectedHost = Prism::Network::ToText(
-            Prism::Network::Host(Prism::Network::Ipv6Bytes{Bytes}));
-        const auto Result = RunVlessConnect(
-            Vless::Address{Vless::AddressType::Ipv6, V6Host, 443});
+        const std::array<std::uint8_t, 16> Bytes = {0x26, 0x06, 0x28, 0x00, 0x02, 0x20, 0x00, 0x01, 0x02,
+            0x48, 0x18, 0x93, 0x25, 0xc8, 0x19, 0x46};
+        const std::string V6Host(reinterpret_cast<const char*>(Bytes.data()), Bytes.size());
+        const auto ExpectedHost =
+            Prism::Network::ToText(Prism::Network::Host(Prism::Network::Ipv6Bytes{Bytes}));
+        const auto Result = RunVlessConnect(Vless::Address{Vless::AddressType::Ipv6, V6Host, 443});
         EXPECT_TRUE(Result.Failure.Succeeded());
         EXPECT_EQ(Result.Failure.Code, Fault::Code::Success);
         EXPECT_EQ(Result.Echo, "chain payload");
@@ -433,10 +405,10 @@ namespace
     /** @brief 组织半关闭场景；借用对象须保持至协程结束。 */
     struct VlessHalfCloseFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessTcpEchoOwner &Echo;
-        std::string &EchoBack;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessTcpEchoOwner& Echo;
+        std::string& EchoBack;
     };
 
     /** @brief 驱动 VLESS 写半关闭后仍读取 echo 的 TCP 场景。 */
@@ -444,7 +416,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -452,15 +424,14 @@ namespace
                 auto Raw = co_await DialVlessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(
-                        std::move(*Raw),
+                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(std::move(*Raw),
                         Vless::Address{Vless::AddressType::Domain, "example.com", 80});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -474,7 +445,7 @@ namespace
                     {
                         const std::string Payload = "half Close payload";
                         const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         auto IoFailure = Write.Failure;
                         if (!IoFailure.Failed() && Write.Bytes != Payload.size())
                         {
@@ -490,8 +461,8 @@ namespace
                         std::size_t Received = 0;
                         while (!IoFailure.Failed() && Received < Payload.size())
                         {
-                            const auto Read = co_await Proxy->ReadSome(
-                                std::span<std::byte>(Buffer).subspan(Received));
+                            const auto Read =
+                                co_await Proxy->ReadSome(std::span<std::byte>(Buffer).subspan(Received));
                             const auto Remaining = Payload.size() - Received;
                             if (Read.Bytes > Remaining)
                             {
@@ -512,13 +483,12 @@ namespace
                         }
                         if (IoFailure.Failed())
                         {
-                            ADD_FAILURE() << "VLESS half-close transfer failed: "
-                                << Fault::Describe(IoFailure.Code)
-                                << " Native=" << IoFailure.Native.category().name()
-                                << ':' << IoFailure.Native.value();
+                            ADD_FAILURE()
+                                << "VLESS half-close transfer failed: " << Fault::Describe(IoFailure.Code)
+                                << " Native=" << IoFailure.Native.category().name() << ':'
+                                << IoFailure.Native.value();
                         }
-                        Flow.EchoBack.assign(
-                            reinterpret_cast<const char *>(Buffer.data()), Received);
+                        Flow.EchoBack.assign(reinterpret_cast<const char*>(Buffer.data()), Received);
                     }
                 }
             }
@@ -536,19 +506,13 @@ namespace
         Net::io_context Io;
         auto Echo = StartVlessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto ChainState = std::make_shared<VlessChainState>(
-            VlessChainState{Io.get_executor(), EchoPort});
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VlessSessionFactory{
-                ChainState, Vless::ServerConfig{TestUuid()}},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{4})});
+        auto ChainState = std::make_shared<VlessChainState>(VlessChainState{Io.get_executor(), EchoPort});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VlessSessionFactory{ChainState, Vless::ServerConfig{TestUuid()}},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{4})});
 
         std::string EchoBack;
-        RunCoro(Io, RunVlessHalfCloseFlow(
-            VlessHalfCloseFlow{Io, Listener, Echo, EchoBack}));
+        RunCoro(Io, RunVlessHalfCloseFlow(VlessHalfCloseFlow{Io, Listener, Echo, EchoBack}));
         EXPECT_EQ(EchoBack, "half Close payload");
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -556,10 +520,10 @@ namespace
     /** @brief 组织空闲关闭场景；借用对象须保持至协程结束。 */
     struct VlessIdleFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessTcpEchoOwner &Echo;
-        bool &Closed;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessTcpEchoOwner& Echo;
+        bool& Closed;
     };
 
     /**
@@ -572,7 +536,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -580,15 +544,14 @@ namespace
                 auto Raw = co_await DialVlessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(
-                        std::move(*Raw),
+                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(std::move(*Raw),
                         Vless::Address{Vless::AddressType::Domain, "example.com", 80});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -620,19 +583,14 @@ namespace
         Net::io_context Io;
         auto Echo = StartVlessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto ChainState = std::make_shared<VlessChainState>(
-            VlessChainState{Io.get_executor(), EchoPort});
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VlessSessionFactory{
-                ChainState, Vless::ServerConfig{TestUuid()}, std::chrono::milliseconds(100)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{5})});
+        auto ChainState = std::make_shared<VlessChainState>(VlessChainState{Io.get_executor(), EchoPort});
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VlessSessionFactory{ChainState, Vless::ServerConfig{TestUuid()},
+                std::chrono::milliseconds(100)},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{5})});
 
         bool Closed = false;
-        RunCoro(Io, RunVlessIdleFlow(
-            VlessIdleFlow{Io, Listener, Echo, Closed}));
+        RunCoro(Io, RunVlessIdleFlow(VlessIdleFlow{Io, Listener, Echo, Closed}));
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -640,10 +598,10 @@ namespace
     /** @brief 组织流量报告场景；借用对象须保持至协程结束。 */
     struct VlessTrafficFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessTcpEchoOwner &Echo;
-        TrafficRecorder &Recorder;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessTcpEchoOwner& Echo;
+        TrafficRecorder& Recorder;
     };
 
     /** @brief 驱动 VLESS payload 与流量观测器收尾。 */
@@ -651,7 +609,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             if (co_await StartVlessListener(Flow.Listener))
@@ -659,15 +617,14 @@ namespace
                 auto Raw = co_await DialVlessListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
-                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(
-                        std::move(*Raw),
+                    auto ProtocolConnect = co_await ConnectVlessWithTestUuid(std::move(*Raw),
                         Vless::Address{Vless::AddressType::Domain, "example.com", 80});
                     if (!ProtocolConnect)
                     {
                         ADD_FAILURE() << "Unexpected protocol handshake failure: "
-                            << Prism::Fault::Describe(ProtocolConnect.error().Code)
-                            << " Native=" << ProtocolConnect.error().Native.category().name()
-                            << ":" << ProtocolConnect.error().Native.value();
+                                      << Prism::Fault::Describe(ProtocolConnect.error().Code)
+                                      << " Native=" << ProtocolConnect.error().Native.category().name() << ":"
+                                      << ProtocolConnect.error().Native.value();
                     }
                     else if (!*ProtocolConnect)
                     {
@@ -681,16 +638,16 @@ namespace
                     {
                         const std::string Payload = "traffic payload";
                         const auto Write = co_await Proxy->WriteExact(std::span<const std::byte>(
-                            reinterpret_cast<const std::byte *>(Payload.data()), Payload.size()));
+                            reinterpret_cast<const std::byte*>(Payload.data()), Payload.size()));
                         EXPECT_FALSE(Write.Failure.Failed());
                         EXPECT_EQ(Write.Bytes, Payload.size());
                         std::array<std::byte, 64> Buffer{};
-                        const auto Read = co_await Proxy->ReadExact(
-                            std::span<std::byte>(Buffer).first(Payload.size()));
+                        const auto Read =
+                            co_await Proxy->ReadExact(std::span<std::byte>(Buffer).first(Payload.size()));
                         EXPECT_FALSE(Read.Failure.Failed());
                         EXPECT_EQ(Read.Bytes, Payload.size());
-                        EXPECT_EQ(std::string(reinterpret_cast<const char *>(Buffer.data()), Read.Bytes),
-                                  Payload);
+                        EXPECT_EQ(std::string(reinterpret_cast<const char*>(Buffer.data()), Read.Bytes),
+                            Payload);
                         Net::steady_timer Timer(Flow.Ioc);
                         for (int Index = 0; Index < 300 && Flow.Recorder.Calls == 0; ++Index)
                         {
@@ -714,20 +671,14 @@ namespace
         Net::io_context Io;
         auto Echo = StartVlessTcpEcho(Io);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto ChainState = std::make_shared<VlessChainState>(
-            VlessChainState{Io.get_executor(), EchoPort});
+        auto ChainState = std::make_shared<VlessChainState>(VlessChainState{Io.get_executor(), EchoPort});
         auto RecorderOwner = std::make_shared<TrafficRecorder>();
-        auto &Traffic = *RecorderOwner;
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
-            .Factory = VlessSessionFactory{
-                ChainState, Vless::ServerConfig{TestUuid()}, {}, RecorderOwner},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{6})});
+        auto& Traffic = *RecorderOwner;
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
+            .Factory = VlessSessionFactory{ChainState, Vless::ServerConfig{TestUuid()}, {}, RecorderOwner},
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{6})});
 
-        RunCoro(Io, RunVlessTrafficFlow(
-            VlessTrafficFlow{Io, Listener, Echo, Traffic}));
+        RunCoro(Io, RunVlessTrafficFlow(VlessTrafficFlow{Io, Listener, Echo, Traffic}));
         EXPECT_EQ(Traffic.Calls, 1);
         EXPECT_GE(Traffic.Up, std::string("traffic payload").size());
         EXPECT_GE(Traffic.Down, std::string("traffic payload").size());

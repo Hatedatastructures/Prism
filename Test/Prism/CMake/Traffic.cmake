@@ -71,8 +71,8 @@ if(DEFINED CMAKE_SCRIPT_MODE_FILE AND
    "${CMAKE_CURRENT_LIST_FILE}" STREQUAL "${CMAKE_SCRIPT_MODE_FILE}")
     if(NOT DEFINED PRISM_TRAFFIC_HEADER AND NOT DEFINED PRISM_TRAFFIC_IMPLEMENTATION)
         get_filename_component(_repository_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-        set(PRISM_TRAFFIC_HEADER "${_repository_root}/Include/Prism/Runtime/TrafficCnt.hpp")
-        set(PRISM_TRAFFIC_IMPLEMENTATION "${_repository_root}/Src/Prism/Runtime/TrafficCnt.cpp")
+        set(PRISM_TRAFFIC_HEADER "${_repository_root}/Include/Prism/Runtime/Network/TrafficCounter.hpp")
+        set(PRISM_TRAFFIC_IMPLEMENTATION "${_repository_root}/Src/Prism/Runtime/TrafficCounter.cpp")
     elseif(NOT DEFINED PRISM_TRAFFIC_HEADER OR NOT DEFINED PRISM_TRAFFIC_IMPLEMENTATION)
         message(FATAL_ERROR
             "Usage: cmake -DPRISM_TRAFFIC_HEADER=<header> "

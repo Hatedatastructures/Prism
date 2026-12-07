@@ -2,7 +2,7 @@
  * @file UdpAdTest.cpp
  * @brief TUIC 类型化 UDP 出口绑定与连接、流租约契约。
  */
-#include <Prism/Net/Datagram/AssocFact.hpp>
+#include <Prism/Network/Packet/AssociationFactory.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/buffer.hpp>
@@ -27,7 +27,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <TestSupport/Prism/TuicFix.hpp>
+#include <TestSupport/Prism/Provider/TuicFix.hpp>
 #include <utility>
 #include <vector>
 
@@ -95,10 +95,10 @@ namespace
     }
 
     /** @brief 装饰真实 association，同时观察原测试的发送次数和载荷。 */
-    class ObservedAssociation final : public Prism::Contract::DgramAssoc
+    class ObservedAssociation final : public Prism::Contract::DatagramAssoc
     {
     public:
-        ObservedAssociation(std::unique_ptr<Prism::Contract::DgramAssoc> Value, std::size_t& Calls,
+        ObservedAssociation(std::unique_ptr<Prism::Contract::DatagramAssoc> Value, std::size_t& Calls,
             std::string& Payload)
             : Inner_(std::move(Value)), Calls_(Calls), Payload_(Payload)
         {
@@ -147,7 +147,7 @@ namespace
         }
 
     private:
-        std::unique_ptr<Prism::Contract::DgramAssoc> Inner_;
+        std::unique_ptr<Prism::Contract::DatagramAssoc> Inner_;
         std::size_t& Calls_;
         std::string& Payload_;
     };
@@ -163,13 +163,12 @@ namespace
 
         [[nodiscard]] auto Open(Net::any_io_executor Executor,
             Prism::Contract::DatagramAssociationLimits Limits)
-            -> std::expected<std::unique_ptr<Prism::Contract::DgramAssoc>,
-                Prism::Fault::Failure> override
+            -> std::expected<std::unique_ptr<Prism::Contract::DatagramAssoc>, Prism::Fault::Failure> override
         {
             auto Value = Inner_.Open(std::move(Executor), Limits);
             if (!Value)
                 return std::unexpected(Value.error());
-            return std::unique_ptr<Prism::Contract::DgramAssoc>(
+            return std::unique_ptr<Prism::Contract::DatagramAssoc>(
                 std::make_unique<ObservedAssociation>(std::move(*Value), Calls_, Payload_));
         }
 
@@ -183,7 +182,7 @@ namespace
         Udp::endpoint Target_;
         std::size_t& Calls_;
         std::string& Payload_;
-        Prism::Network::AssocFact Inner_;
+        Prism::Network::AssocFactory Inner_;
     };
 
     /** @brief 记录 datagram 会话报告并在正式终结报告后关闭回显 socket。 */
@@ -396,7 +395,7 @@ TEST(TuicUdpAdmission, DialFailureReleasesStreamLeaseButRetainsConnectionLease)
         return {};
     };
     Harness.Binding().Services.Dial = [&DialCalls](Prism::Tuic::DialRequest)
-        -> Net::awaitable<std::expected<Prism::SharedIoCarrier, Prism::Fault::Failure>>
+        -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>
     {
         ++DialCalls;
         co_return std::unexpected(Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::IoError)));

@@ -45,8 +45,8 @@
 ### M1. 两个公共生产头在本次改动中越过 600 行上限
 | 文件 | HEAD | 当前 | 证据 |
 |---|---|---|---|
-| `Include/Prism/Protocols/Common/Datagram/Relay/Pump.hpp` | 598 | 622 | `CheckPrismContracts.ps1:73`、reachability `oversize.production` |
-| `Include/Prism/Protocols/Trojan/Conn.hpp` | 597 | 621 | 同上 |
+| `Include/Prism/Protocols/Common/Packet/Relay/Pump.hpp` | 598 | 622 | `CheckPrismContracts.ps1:73`、reachability `oversize.production` |
+| `Include/Prism/Protocols/Trojan/Session/Conn.hpp` | 597 | 621 | 同上 |
 
 （`Include/Prism/Protocols/Mux/Stream/State.hpp` 625 行为 HEAD 基线未变，不计入本次。）
 **建议**：按状态机/契约拆分，或明确记录豁免；不要放宽门禁。
@@ -90,7 +90,7 @@
 
 | # | 位置 | 疑点 | 说明 |
 |---|---|---|---|
-| Q1 | `Src/Prism/Transport/RelayLane.cpp:2138-2143` | 把"无失败但 ReadTotal≠Total"判为 `IoError` | 逐路径核对未发现误报路径；建议短写/半关闭/池耗尽注入测试佐证 |
+| Q1 | `Src/Prism/Transport/Relay/RelayLane.cpp:2138-2143` | 把"无失败但 ReadTotal≠Total"判为 `IoError` | 逐路径核对未发现误报路径；建议短写/半关闭/池耗尽注入测试佐证 |
 | Q2 | `RelayLane.cpp:473/760/1944`、`Lifetime.cpp:100-101/198/206-207` | 用构造时快照的 `std::thread::get_id()` 判定 worker | Asio strand 串行但不绑定 OS 线程；仅出现在 post/dispatch 均抛异常的近似死代码分支。建议改用 `strand.running_in_this_thread()` |
 | Q3 | `RelayLane.cpp:476-479,542-582,1809-1850`、`TcpStream.cpp:34-128,250-258`、`Detail/TlsInput.hpp:59-60,109-255` | 生产数据面 TU 内嵌数百行环境变量门控的文件 I/O 诊断代码 | 默认关闭时每次 I/O 仅一次空指针判断，非热路径阻塞；建议交付前确认是否应以编译开关剔除 |
 | Q4 | `Foundation/Executor/ExecutorReclaimer.hpp:41`、`.cpp:48-57,69-81` | 跨线程解引用外部 `io_context*` 裸指针 | 改动前已存在，本次仅扩展静态重载；依赖"调用方先保活 io_context"的头注释约定，建议审计停机顺序 |

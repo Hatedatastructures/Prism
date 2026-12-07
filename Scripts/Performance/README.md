@@ -1,13 +1,13 @@
 # Proxy loopback transfer comparison
 
-The runners, benchmark workers and measurement helpers described here are task-scoped harness code. They live in the Git-ignored task workspace at `TaskWorkspace/Scripts/`, not in `Scripts/Performance/`, so this directory holds only the formal reports and this index. The two Go source directories `NativeTcpEchoBenchmark/` and `NativeTcpEchoTarget/` are also under `TaskWorkspace/Scripts/`; their built executables remain in `build/`. Every path below points at the task workspace copy; that directory sits two levels below the repository root, so the scripts' own `$PSScriptRoot/../..` repository-root resolution stays correct.
+> Note: Local `TaskWorkspace/` harness copies have been retired; formal C++ benchmarks live under `Test/Performance/` and `Test/Harness/`.
 
 `MeasurementStatistics.psm1` is the shared ABBA and block-statistics layer for new performance runners. It provides single-workload and multi-workload schedule generators plus one block-level analysis path. A canonical run key contains protocol, workload, streams, workers, block, position and implementation. Each block is exactly `Prism,mihomo,mihomo,Prism`; the two measurements for each implementation are reduced inside the block, and the block yields one independent log-ratio contrast. A unique `measurementId` prevents a saved result from being copied into another position. Duplicate keys, duplicate measurement IDs, duplicate positions, missing positions and missing blocks fail validation. Complete-case filtering is forbidden: a missing or JSON `null` required metric makes that metric `INCONCLUSIVE`.
 
 Run the deterministic module tests with:
 
 ```powershell
-& .\TaskWorkspace\Scripts\MeasurementStatistics.Tests.ps1
+# (If harness runner copy is present) MeasurementStatistics.Tests.ps1
 ```
 
 `NativeTlsComparisonM0.ps1` uses this layer for Trojan, VLESS and AnyTLS. `-Blocks` controls ABBA blocks (the legacy `-Rounds` parameter name is an alias), and `-MinimumFinalBlocks` defaults to 6. A throughput result is `PASS` only when the block-adjusted 95% Student-t lower bound is greater than 1.0 and all arm and contrast CVs are at most 5%. `TARGET_MET` additionally requires a point ratio of at least 1.10. Request p95/p99, latency sample count, per-connection memory, 10-second memory recovery, recognition latency and recognition counter fields are emitted explicitly. The current runner leaves unavailable p95/p99, per-connection memory, recovery and recognition values as `null` or `false`, which keeps the result `INCONCLUSIVE`. Frozen-baseline comparison is rejected in this first ABBA implementation because it cannot share the two-arm canonical-key contract without a separate frozen-baseline design.

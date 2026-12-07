@@ -18,11 +18,11 @@
 #include <utility>
 #include <vector>
 
-#include <Prism/Foundation/Error.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 #include "../Channel/IdChannel.hpp"
-#include <Prism/Protocols/Reality/Detail/KeyMat.hpp>
-#include <Prism/Protocols/Reality/CarrTypes.hpp>
+#include <Prism/Protocols/Transport/Reality/Crypto/KeyMaterial.hpp>
+#include <Prism/Protocols/Transport/Reality.hpp>
 
 namespace Prism::Reality::Detail::Experiments
 {
@@ -65,7 +65,7 @@ namespace Prism::Reality::Detail::Experiments
     struct ConnectParameters
     {
         /** @brief 持有底层传输的共享所有权。 */
-        SharedIoCarrier Upstream;
+        SharedIoTransport Upstream;
         /** @brief 借用的客户端配置。 */
         const ClientConfig& Config;
         /** @brief 借用的服务端公钥字节。 */
@@ -81,7 +81,7 @@ namespace Prism::Reality::Detail::Experiments
     struct AcceptParameters
     {
         /** @brief 持有底层传输的共享所有权。 */
-        SharedIoCarrier Upstream;
+        SharedIoTransport Upstream;
         /** @brief 借用的服务端配置。 */
         const ServerConfig& Config;
         /** @brief 借用的客户端公钥字节。 */
@@ -107,7 +107,7 @@ namespace Prism::Reality::Detail::Experiments
         struct OwnedConnectRequest
         {
             /** @brief 拥有的底层传输。 */
-            SharedIoCarrier Upstream;
+            SharedIoTransport Upstream;
             /** @brief 客户端配置副本。 */
             ClientConfig Config;
             /** @brief 服务端公钥副本。 */
@@ -120,7 +120,7 @@ namespace Prism::Reality::Detail::Experiments
         struct OwnedAcceptRequest
         {
             /** @brief 拥有的底层传输。 */
-            SharedIoCarrier Upstream;
+            SharedIoTransport Upstream;
             /** @brief 服务端配置副本。 */
             ServerConfig Config;
             /** @brief 客户端公钥副本。 */

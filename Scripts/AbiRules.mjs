@@ -13,11 +13,11 @@ const http3Callbacks = [
   ['CbStopSending', 5, 'nghttp3_callbacks.stop_sending'],
   ['CbEndStream', 4, 'nghttp3_callbacks.end_stream'],
 ];
-RegisterAbi('Src/Prism/Protocols/Http3/Detail/Session.hpp',
+RegisterAbi('Src/Prism/Protocols/Http/V3/Detail/Session.hpp',
   [...http3Callbacks, ['ReadResponseBody', 7, 'nghttp3_data_reader.read_data']]);
-RegisterAbi('Src/Prism/Protocols/Http3/SessCalls.cpp',
+RegisterAbi('Src/Prism/Protocols/Http/V3/Client/SessionCalls.cpp',
   http3Callbacks.map(([name, count, contract]) => [`Session::${name}`, count, contract]));
-RegisterAbi('Src/Prism/Protocols/Http3/SessOutput.cpp',
+RegisterAbi('Src/Prism/Protocols/Http/V3/Server/SessionOutput.cpp',
   [['Session::ReadResponseBody', 7, 'nghttp3_data_reader.read_data']]);
 const http3ClientCallbacks = [
   ['BeginHeaders', 4, 'nghttp3_callbacks.begin_headers'],
@@ -29,24 +29,24 @@ const http3ClientCallbacks = [
   ['ResetStream', 5, 'nghttp3_callbacks.reset_stream'],
   ['ReadRequestBody', 7, 'nghttp3_data_reader.read_data'],
 ];
-RegisterAbi('Src/Prism/Protocols/Http3/Detail/CliCallApi.hpp', http3ClientCallbacks);
-RegisterAbi('Src/Prism/Protocols/Http3/CliCalls.cpp',
+RegisterAbi('Src/Prism/Protocols/Http/V3/Detail/ClientCallApi.hpp', http3ClientCallbacks);
+RegisterAbi('Src/Prism/Protocols/Http/V3/Client/Calls.cpp',
   http3ClientCallbacks.map(([name, count, contract]) => [`NativeClientCallbacks::${name}`, count, contract]));
-RegisterAbi('Src/Prism/Application/Startup/Detail/BoundPrep.hpp',
+RegisterAbi('Src/Prism/Application/Startup/Prep/BoundPrepare.hpp',
   [['SelectNativeTlsAlpn', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Prism/Integration/Interop/Hy2Support.cpp',
+RegisterAbi('Test/Prism/Integration/Interop/HysteriaCli/Hy2Support.cpp',
   [['SelectH3', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Prism/Integration/Interop/TrustTun.cpp',
+RegisterAbi('Test/Prism/Integration/Interop/Trojan/TrustTun.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Prism/Integration/Interop/Xhttp.cpp',
+RegisterAbi('Test/Prism/Integration/Interop/Vmess/Xhttp.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Performance/Protocol/Xhttp/SocketPkt.cpp',
+RegisterAbi('Test/Performance/Protocol/Transport/Stream/XhttpSocketPkt.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Performance/Protocol/Xhttp/StreamOne.cpp',
+RegisterAbi('Test/Performance/Protocol/Transport/Stream/XhttpStreamOne.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Performance/Protocol/Gun/SockPerf.cpp',
+RegisterAbi('Test/Performance/Protocol/Transport/Socket/GunSockPerf.cpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
-RegisterAbi('Test/Prism/Protocols/Trusttunnel/Datagram/TlsHelp.hpp',
+RegisterAbi('Test/Prism/Protocols/Proxy/TrustTunnel/Session/TlsHelp.hpp',
   [['SelectH2', 6, 'SSL_CTX_set_alpn_select_cb']]);
 
 /** 按当前文件、符号和真实参数数目返回唯一上游 ABI 契约。 */

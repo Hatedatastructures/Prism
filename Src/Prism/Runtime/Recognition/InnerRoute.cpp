@@ -1,10 +1,10 @@
 /** @file InnerRoute.cpp @brief TLS 解包后的内层协议运行期分派。 */
 
-#include <Prism/Runtime/Recognition/InnerRoute.hpp>
-#include <Prism/Contract/Ingress/InboundAdm.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Runtime/Recognition/ProbeBuf.hpp>
+#include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
+#include <Prism/Runtime/Recognition/Profile/Profile.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -21,7 +21,7 @@ namespace Prism::Recognition
     namespace
     {
         /** @brief 检查内层协议候选并将入站流交给选中的工厂。 */
-        class InnerProtocolFactory final : public Prism::Contract::StrmFact
+        class InnerProtocolFactory final : public Prism::Contract::StreamFactory
         {
         private:
             /** @brief 借用通过检查的协议绑定并保存可选准备状态。 */
@@ -43,7 +43,7 @@ namespace Prism::Recognition
             struct WinnerDelivery final
             {
                 Prism::Contract::StreamAcceptInput Input;
-                Prism::Contract::InboundAdm Admission;
+                Prism::Contract::InboundAdmission Admission;
                 ProbeBuf Buffer;
                 const InnerProtocolBinding* Winner;
                 std::shared_ptr<const Prism::Contract::PreparedIngress> PreparedState;
@@ -99,11 +99,11 @@ namespace Prism::Recognition
                 }
                 const auto Best =
                     std::max_element(Accepted.begin(), Accepted.end(), [](const auto& Left, const auto& Right)
-                                     { return Left.Binding->Spec.Priority < Right.Binding->Spec.Priority; });
+                        { return Left.Binding->Spec.Priority < Right.Binding->Spec.Priority; });
                 const auto BestPriority = Best->Binding->Spec.Priority;
                 const auto BestCount = static_cast<std::size_t>(
                     std::count_if(Accepted.begin(), Accepted.end(), [BestPriority](const auto& Candidate)
-                                  { return Candidate.Binding->Spec.Priority == BestPriority; }));
+                        { return Candidate.Binding->Spec.Priority == BestPriority; }));
                 if (BestCount != 1U)
                 {
                     return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
@@ -120,7 +120,7 @@ namespace Prism::Recognition
             auto Accept(Prism::Contract::StreamAcceptInput Input)
                 -> Net::awaitable<Prism::Contract::AcceptOutcome> override
             {
-                auto PreparedAdmission = co_await Prism::Contract::InboundAdm::Prepare(Input.Inbound);
+                auto PreparedAdmission = co_await Prism::Contract::InboundAdmission::Prepare(Input.Inbound);
                 if (!PreparedAdmission)
                 {
                     co_return std::unexpected(PreparedAdmission.error());
@@ -129,7 +129,7 @@ namespace Prism::Recognition
             }
 
             auto AcceptPrepared(Prism::Contract::StreamAcceptInput Input,
-                                Prism::Contract::InboundAdm Admission)
+                Prism::Contract::InboundAdmission Admission)
                 -> Net::awaitable<Prism::Contract::AcceptOutcome>
             {
                 if (!Input.Inbound || !Input.Bytes || Candidates_.empty())
@@ -155,9 +155,8 @@ namespace Prism::Recognition
                     }
                     if (const auto* Winner = *WinnerResult)
                     {
-                        co_return co_await AdmitWinner(
-                            WinnerDelivery{std::move(Input), std::move(Admission), std::move(Buffer),
-                                           Winner->Binding, Winner->PreparedState, PendingReadFailure});
+                        co_return co_await AdmitWinner(WinnerDelivery{std::move(Input), std::move(Admission),
+                            std::move(Buffer), Winner->Binding, Winner->PreparedState, PendingReadFailure});
                     }
                     if (PendingReadFailure.Failed())
                     {
@@ -210,11 +209,10 @@ namespace Prism::Recognition
                     co_return co_await Request.Admission.Reject(
                         Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
                 }
-                auto AcceptedPlane =
-                    co_await Request.Winner->Accept->Accept(Prism::Contract::StreamAcceptInput{
-                        std::move(Request.Input.Inbound), std::move(Request.Input.Metadata),
-                        std::move(Request.Input.Bytes), std::move(Request.Input.GenerationUseState),
-                        std::move(Request.PreparedState)});
+                auto AcceptedPlane = co_await Request.Winner->Accept->Accept(
+                    Prism::Contract::StreamAcceptInput{std::move(Request.Input.Inbound),
+                        std::move(Request.Input.Metadata), std::move(Request.Input.Bytes),
+                        std::move(Request.Input.GenerationUseState), std::move(Request.PreparedState)});
                 if (!AcceptedPlane)
                 {
                     co_return co_await Request.Admission.Reject(AcceptedPlane.error());
@@ -248,10 +246,10 @@ namespace Prism::Recognition
 
             std::vector<std::shared_ptr<const InnerProtocolBinding>> Candidates_;
         };
-    }
+    } // namespace
 
     auto MakeInnerProtocolDispatch(std::vector<std::shared_ptr<const InnerProtocolBinding>> Candidates)
-        -> std::shared_ptr<Prism::Contract::StrmFact>
+        -> std::shared_ptr<Prism::Contract::StreamFactory>
     {
         return std::make_shared<InnerProtocolFactory>(std::move(Candidates));
     }

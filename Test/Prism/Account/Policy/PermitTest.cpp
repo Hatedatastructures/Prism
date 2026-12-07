@@ -1,5 +1,5 @@
 /** @file PermitTest.cpp @brief 授权移动、完成和保守结算契约。 */
-#include <Prism/Contract/Account/PayBudget.hpp>
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <gtest/gtest.h>
 

@@ -1,0 +1,26 @@
+PrismAddStaticTarget(PrismProtocolHttp
+    SOURCES
+        ServerSession.cpp
+        Ingress.cpp
+        Request/Request.cpp
+        Request/Transfer.cpp
+        Request/Source.cpp
+        Request/State.cpp
+        Forward/Framing.cpp
+        Forward/Upgrade.cpp
+        Forward/ResponseTransfer.cpp
+        Parser.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V1/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V1/ServerSession.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V1/Forward.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V1/Ingress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V1/Parser.hpp
+    PRIVATE_HEADERS
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/BasicAuth.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/Forward/Framing.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/Request/Source.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/Request/State.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/Forward/Upgrade.hpp
+        ${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V1/HeaderParse.hpp
+)

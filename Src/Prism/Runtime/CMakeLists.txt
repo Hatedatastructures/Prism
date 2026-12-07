@@ -1,111 +1,109 @@
 PrismAddStaticTarget(PrismRuntime
     SOURCES
-        ActTrans.cpp
-        CarrDomain.cpp
-        GenPublish.cpp
-        AdmitOwner.cpp
-        ConnDrain.cpp
-        ConnGate.cpp
-        TcpListen.cpp
-        TcpRes.cpp
+        Network/ActiveTransport.cpp
+        Network/TransportDomain.cpp
+        Control/GenerationPublish.cpp
+        Control/AdmissionOwner.cpp
+        Control/ConnectionDrain.cpp
+        Control/ConnectionGate.cpp
+        Network/TcpListener.cpp
+        Network/TcpResources.cpp
         Process.cpp
         Session/Session.cpp
-        Session/Carrier/IoInstall.cpp
-        Session/Close/CloseRule.cpp
-        Session/DataPlane/DataRelay.cpp
+        Session/IoInstall.cpp
+        Session/Lifecycle/CloseRule.cpp
+        Session/DataRelay.cpp
         Session/Delivery.cpp
-        Session/Recognition/LogWriter.cpp
-        Session/Trace/LogState.cpp
-        Session/SessCtrl.cpp
-        Session/Recognition/RecAdmit.cpp
-        Session/Registry/SessReg.cpp
+        Session/Trace/Writer.cpp
+        Session/Trace/State.cpp
+        Session/Lifecycle/Controller.cpp
+        Session/Lifecycle/Admission.cpp
+        Session/Registry/Registry.cpp
         Session/Registry/Metadata.cpp
         Session/Trace/Ring.cpp
-        TrafficCnt.cpp
+        TrafficCounter.cpp
         Worker.cpp
         WorkGroup.cpp
         Detail/Mailbox.cpp
         Recognition/ConfigMode.cpp
         Recognition/InnerRoute.cpp
-        Recognition/CandSelect.cpp
-        Recognition/TrialPrep.cpp
-        Recognition/TrialClean.cpp
-        Recognition/TrialMode.cpp
-        Recognition/ProbeBuf.cpp
-        Recognition/RawProbe.cpp
-        Recognition/RecConfig.cpp
+        Recognition/Candidate/Select.cpp
+        Recognition/Trial/Prepare.cpp
+        Recognition/Trial/Clean.cpp
+        Recognition/Trial/Mode.cpp
+        Recognition/ProbeBuffer.cpp
+        Recognition/Candidate/RawProbe.cpp
+        Recognition/Config.cpp
         Recognition/Profile.cpp
-        Recognition/PrepCand.cpp
-        Recognition/Pipeline.cpp
-        Recognition/Tls.cpp
+        Recognition/Candidate/Prepare.cpp
+        Recognition/Candidate/Pipeline.cpp
+        Recognition/Trial/Tls.cpp
     HEADERS
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ActTrans.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/CarrDomain.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/GenPublish.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/TcpListen.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/TcpRes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/AdmitOwner.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ConnDrain.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/ConnGate.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Network/ActiveTransport.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Network/TransportDomain.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Control/GenerationPublish.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Network/TcpListener.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Network/TcpResources.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Control/AdmissionOwner.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Control/ConnectionDrain.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Control/ConnectionGate.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Process.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/CandHandle.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/CandSelect.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ConfigMode.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/InnerRoute.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/DecTable.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialPrep.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialClean.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialPick.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialMode.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialTypes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TrialPlan.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/PrepCand.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ProbeBuf.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ProfRoutes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ProfTypes.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ProfCheck.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/RawProbe.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Pipeline.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/RecConfig.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Tls.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/TlsLimits.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Candidate.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Handle.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Select.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/ConfigMode.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/Types.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Types.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/DecisionTable.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Prepare.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Clean.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Picker.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Mode.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Types.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Trial/Planner.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Prepare.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/ProbeBuffer.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/Profile.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/Routes.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Profile/Check.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/RawProbe.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Pipeline.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Config.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Tls.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/IoInstall.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/CloseRule.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/CloseRule.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/DataRelay.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Delivery.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Logging.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/LogState.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/RecAdmit.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/LogWriter.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/SessCtrl.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/SessReg.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/SessInfo.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Trace/Logging.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Trace/State.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/Admission.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Trace/Writer.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/Controller.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/Registry.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Info.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/RecordMap.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Retirement.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Storage.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Stream/Catalog.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/StreamCatalog.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Services.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Trace/Model.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Trace/Ring.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/TrafficCnt.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Statistics/HistGather.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Statistics/RecLatency.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Network/TrafficCounter.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/HistoryGather.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/RecognitionLatency.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Worker.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/AdmReceipt.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/AdmissionReceipt.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/PostCode.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/WorkGroup.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/SnapGate.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Control/SnapshotGate.hpp"
     PRIVATE_HEADERS
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/RunContext.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/Mailbox.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/AcceptErr.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/AcceptError.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenDone.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ConnTrace.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TcpResData.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/Registry/Detail/AcctRetire.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Recognition/Detail/RecConfig.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TraceTiming.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TcpData.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/Registry/AccountRetire.hpp"
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Recognition/Controller.hpp"
 )

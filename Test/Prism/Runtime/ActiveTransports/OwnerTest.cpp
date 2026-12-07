@@ -1,13 +1,22 @@
-#include <gtest/gtest.h>
+#include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Contracts/Packet/Session.hpp>
+#include <Prism/Contracts/Plane/DataPlane.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Protocols/Common/ProtocolAction.hpp>
+#include <Prism/Runtime/Control/ConnectionDrain.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <cstddef>
@@ -16,25 +25,15 @@
 #include <expected>
 #include <memory>
 #include <optional>
-#include <system_error>
 #include <string>
+#include <system_error>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Prism/Ingress/MockTrans.hpp>
+#include <TestSupport/Prism/Provider/ProvBind.hpp>
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
-#include <Prism/Contract/Ingress/DataPlane.hpp>
-#include <Prism/Contract/Ingress/InboundAdm.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Protocols/Common/ProtoAct.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Runtime/ConnDrain.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <TestSupport/Prism/MockTrans.hpp>
-#include <TestSupport/Prism/ProvBind.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -43,7 +42,7 @@ namespace
     using Failure = Prism::Fault::Failure;
 
     /** @brief 模拟活动执行器与报告执行器不一致的载体。 */
-    class MismatchedExecutorTransport final : public Prism::IoCarrier
+    class MismatchedExecutorTransport final : public Prism::IoTransport
     {
     public:
         /**
@@ -52,8 +51,8 @@ namespace
          * @param ReportedExecutor 按值保存并由 Executor 返回的执行器。
          */
         MismatchedExecutorTransport(Net::any_io_executor ActivityExecutor,
-                                    Net::any_io_executor ReportedExecutor)
-            : Prism::IoCarrier(std::move(ActivityExecutor)), ReportedExecutor_(std::move(ReportedExecutor))
+            Net::any_io_executor ReportedExecutor)
+            : Prism::IoTransport(std::move(ActivityExecutor)), ReportedExecutor_(std::move(ReportedExecutor))
         {
         }
 
@@ -173,7 +172,7 @@ namespace
             Failed.store(true, std::memory_order_release);
             auto Expected = -1;
             (void)FirstFailureCode.compare_exchange_strong(Expected, static_cast<int>(Error.Code),
-                                                           std::memory_order_acq_rel);
+                std::memory_order_acq_rel);
         }
     };
 
@@ -195,7 +194,7 @@ namespace
             {
                 Value = Worker.Second;
             }
-            const auto Domain = Prism::Runtime::CarrDomain::Create(Value->Executor(), Value->Activity());
+            const auto Domain = Prism::Runtime::TransportDomain::Create(Value->Executor(), Value->Activity());
             if (!Domain)
             {
                 Worker.RecordFailure(Domain.error());
@@ -218,7 +217,7 @@ namespace
             const auto Snapshot = Worker.Active.Load();
             if ((Snapshot.Inbound && Snapshot.Inbound != Worker.First && Snapshot.Inbound != Worker.Second) ||
                 (Snapshot.Outbound && Snapshot.Outbound != Worker.First &&
-                 Snapshot.Outbound != Worker.Second))
+                    Snapshot.Outbound != Worker.Second))
             {
                 Worker.RecordFailure(Failure{Prism::Fault::Code::InvalidArgument});
             }
@@ -241,8 +240,7 @@ namespace
 
         for (int Index = 0; Index < 4; ++Index)
         {
-            Threads.emplace_back(
-                RunActiveTransportWorker,
+            Threads.emplace_back(RunActiveTransportWorker,
                 ActiveTransportWorker{Active, First, Second, Failed, FirstFailureCode, Index});
         }
 
@@ -267,8 +265,7 @@ namespace
         std::expected<void, Failure> Finalized;
         std::exception_ptr Fatal;
         IoContext.restart();
-        boost::asio::co_spawn(
-            IoContext, Active.Finalize(),
+        boost::asio::co_spawn(IoContext, Active.Finalize(),
             [&Fatal, &Finalized](std::exception_ptr Error, std::expected<void, Failure> Result)
             {
                 Fatal = std::move(Error);
@@ -295,9 +292,9 @@ namespace
         Net::io_context ActivityContext;
         Net::io_context ReportedContext;
         auto Value = std::make_shared<MismatchedExecutorTransport>(ActivityContext.get_executor(),
-                                                                   ReportedContext.get_executor());
+            ReportedContext.get_executor());
         const auto Domain =
-            Prism::Runtime::CarrDomain::Create(Value->Activity()->Executor(), Value->Activity());
+            Prism::Runtime::TransportDomain::Create(Value->Activity()->Executor(), Value->Activity());
         ASSERT_TRUE(Domain);
 
         Prism::Runtime::ActTrans Active;

@@ -2,11 +2,11 @@
 
 本文件是 Prism 的统一仓库规则，适用于 Codex、Claude Code 和其他编码代理。当前事实以源码、CMake、CTest 注册结果和 `Docs/` 为准；历史迁移记录和实施快照不作为当前实现依据。
 
-每个仓库工作会话开始时，必须阅读 [仓库执行与临时产物规范](Docs/Standards/Execute.md)。继续 Transport 数据面重写时，再阅读 [Plan 入口](Docs/Plan/README.md) 与 [Goal](Docs/Plan/Goal.md)，并按 README 指向的本机任务工作区完成交接，且以当前源码和实测重新核对进度。
+每个仓库工作会话开始时，请先阅读 [仓库执行规范](Docs/Standards/Execute.md)。
 
 ## 当前实现与权威入口
 
-`Include/Prism/`、`Src/Prism/`、`Test/Prism/`、`Test/Performance/`、`Test/Stress/` 和 `Prism` 是当前正式实现及测试入口。公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`；`Src/Prism/Application/Startup/Detail/StartTxn.hpp` 是私有启动回滚实现，`Src/Prism/Application/Main/PrismMain.cpp` 是最终可执行程序入口编译单元。
+`Include/Prism/`、`Src/Prism/`、`Test/Prism/`、`Test/Performance/`、`Test/Stress/` 和 `Prism` 是当前正式实现及测试入口。公开的 `App::Start()` 声明位于 `Include/Prism/Application/App.hpp`，实现位于 `Src/Prism/Application/Startup/Start.cpp`；`Src/Prism/Application/Startup/StartTransaction.hpp` 是私有启动回滚实现，`Src/Prism/Application/PrismMain.cpp` 是最终可执行程序入口编译单元。
 
 当前文档入口：
 
@@ -52,8 +52,8 @@
 - 构建必须有当前任务授权，只使用现有 `build/`；禁止新建其他构建目录，除非先告知用户并取得同意。
 - 保留当前脏工作树、用户进程和未授权修改，不执行 `git reset --hard`、`git checkout --` 或无界清理。
 - 禁止 Python 脚本；仓库自动化使用现有 PowerShell、Node.js 和 CMake/CTest 工具链。
-- 按[验证与证据](Docs/Standards/Execute.md#验证与证据)逐层记录实际验收结果。
-- 按[执行与临时产物](Docs/Standards/Execute.md#执行与临时产物)核对本会话进程的精确 PID 和身份，并通过仓库清理入口处理本任务临时文件。
+- 按[验证与证据](Docs/Standards/Execute.md#验证与证据)记录实际运行与验收结果。
+- 按[执行与临时产物](Docs/Standards/Execute.md#执行与临时产物)清理本任务产生的临时文件和启动的后台进程，不干扰用户已有进程。
 
 ## 构建
 
@@ -61,20 +61,20 @@
 
 `PrismWeb` 是独立的 opt-in target，不属于默认 `all`，也不是 `Prism` 的依赖。需要 Web 资源时显式构建 `PrismWeb`，结果及 `catalog.json` 生成在 `build/Web/`；`Operations.WebDirectory` 可覆盖运行目录。
 
-构建统一使用固定 `-j 16`，不因白天、夜间或其他当前时间条件降低并行度：
+构建统一使用全部逻辑核 `-j 32`，不因白天、夜间或其他当前时间条件降低并行度：
 
 ```powershell
-cmake --build build --config Release --target Prism -j 16
-cmake --build build --config Release --target PrismWeb -j 16
+cmake --build build --config Release --target Prism -j 32
+cmake --build build --config Release --target PrismWeb -j 32
 ```
 
 全量功能验收先构建当前测试 target，再运行：
 
 ```powershell
-ctest --test-dir build --output-on-failure -j 16
+ctest --test-dir build --output-on-failure -j 32
 ```
 
-全量 CTest 默认使用固定 16 路并行。新增联网测试必须优先绑定端口 `0` 后读取
+全量 CTest 默认使用固定 32 路全并行。新增联网测试必须优先绑定端口 `0` 后读取
 实际端口，或使用进程唯一端口分配；禁止依赖固定的本机监听端口。
 
 聚焦验收按当前 CTest 注册名筛选，不引用历史测试数量。报告记录所用源码、配置和可执行文件版本。
@@ -126,4 +126,4 @@ Prism 功能测试和组件微基准位于 `Test/Prism/`。性能和压力源码
 
 Prism 的 owner、executor、取消、关闭和 drain 按[所有权与异步生命周期](Docs/Standards/Ownership.md)。新增 detached 协程或修改 PMR allocator 时，必须审查受影响的资源，并按[异步审计技能的验证步骤](.agents/skills/async-audit/SKILL.md#验证)运行脚本和核对发现。
 
-本机若存在 `logs/issues.md`，其中的未闭合问题和修复建议可作为上下文，但当前代码事实仍须重新校验。`logs/` 下的运行日志不得提交，日志和报告中不得包含凭据、密钥、完整 token 或本机私有路径。
+本机若存在 `logs/issues.md`，仅作历史问题参考，当前事实以源码和实测为准。`logs/` 下的运行日志不得提交，日志和报告中不得包含凭据、密钥、完整 token 或本机私有路径。

@@ -1,27 +1,26 @@
 /** @file Shutdown.cpp @brief AnyTLS 本地关闭取消与根退休回归。 */
-#include <gtest/gtest.h>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Transport/Activity/Owner.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel.hpp>
-
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Transport/ActOwner.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <exception>
+#include <expected>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
 #include <utility>
 #include <vector>
 
@@ -36,20 +35,19 @@ namespace
     {
     public:
         auto Connect(Prism::Network::Target)
-            -> Net::awaitable<std::expected<Prism::SharedIoCarrier, Failure>> override
+            -> Net::awaitable<std::expected<Prism::SharedIoTransport, Failure>> override
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::NotSupported});
         }
     };
 
     /** @brief 观察真实挂起读，并等待下层载体的物理 drain 回执。 */
-    class ReadProbeTransmission final : public Prism::IoCarrier
+    class ReadProbeTransmission final : public Prism::IoTransport
     {
     public:
-        explicit ReadProbeTransmission(Prism::SharedIoCarrier Next)
-            : Prism::IoCarrier(Next->Executor()), Next_(std::move(Next)),
-              Activity_(Prism::IoCarrier::Activity(), Next_->Activity()),
-              ReadChanged_(Executor(), 1U)
+        explicit ReadProbeTransmission(Prism::SharedIoTransport Next)
+            : Prism::IoTransport(Next->Executor()), Next_(std::move(Next)),
+              Activity_(Prism::IoTransport::Activity(), Next_->Activity()), ReadChanged_(Executor(), 1U)
         {
         }
 
@@ -62,13 +60,13 @@ namespace
         }
 
         [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrAct> override
+            -> std::shared_ptr<Prism::Contract::TransportAction> override
         {
             return Activity_.Activity();
         }
 
         [[nodiscard]] auto ChildActivity() const
-            -> std::shared_ptr<Prism::Contract::CarrAct>
+            -> std::shared_ptr<Prism::Contract::TransportAction>
         {
             return Next_->Activity();
         }
@@ -85,7 +83,8 @@ namespace
         {
             TimeoutOnCancellation_.store(true, std::memory_order_release);
             const auto Canceled = Next_->Cancel();
-            if (!Canceled) TimeoutOnCancellation_.store(false, std::memory_order_release);
+            if (!Canceled)
+                TimeoutOnCancellation_.store(false, std::memory_order_release);
             return static_cast<bool>(Canceled);
         }
 
@@ -93,18 +92,18 @@ namespace
         auto StartRead(std::span<std::byte> Buffer, Completion Handler)
             -> void override
         {
-            const auto Self = std::static_pointer_cast<ReadProbeTransmission>(
-                Prism::IoCarrier::shared_from_this());
+            const auto Self =
+                std::static_pointer_cast<ReadProbeTransmission>(Prism::IoTransport::shared_from_this());
             const auto Observation = std::make_shared<ReadObservation>();
-            Next_->ReadSome(Buffer, [Self, Observation, Handler = std::move(Handler)](auto Result) mutable
-            {
-                Self->RecordReadCompletion(*Observation, Result.Failure);
-                Handler(std::move(Result));
-            });
+            Next_->ReadSome(Buffer,
+                [Self, Observation, Handler = std::move(Handler)](auto Result) mutable
+                {
+                    Self->RecordReadCompletion(*Observation, Result.Failure);
+                    Handler(std::move(Result));
+                });
             Self->PendingReads_.fetch_add(1U, std::memory_order_acq_rel);
             std::uint8_t Starting = 0U;
-            if (Observation->Phase.compare_exchange_strong(
-                    Starting, 1U, std::memory_order_acq_rel))
+            if (Observation->Phase.compare_exchange_strong(Starting, 1U, std::memory_order_acq_rel))
             {
                 (void)Self->ReadChanged_.try_send(boost::system::error_code{});
             }
@@ -139,7 +138,10 @@ namespace
         }
 
         [[nodiscard]] auto OnCancel()
-            -> ControlResult override { return Next_->Cancel(); }
+            -> ControlResult override
+        {
+            return Next_->Cancel();
+        }
 
     private:
         /** @brief 用原子阶段协调一次读取的提交与完成。 */
@@ -170,8 +172,8 @@ namespace
             }
         }
 
-        Prism::SharedIoCarrier Next_;
-        Prism::Transport::ActOwner Activity_;
+        Prism::SharedIoTransport Next_;
+        Prism::Transport::ActivityOwner Activity_;
         Net::experimental::channel<void(boost::system::error_code)> ReadChanged_;
         std::atomic<std::size_t> PendingReads_{0U};
         std::atomic<bool> ChildCloseForwarded_{false};
@@ -209,15 +211,14 @@ namespace
     /** @brief 持有关闭测试的双方载体、根会话、活动和完成结果。 */
     struct ShutdownFixture final
     {
-        explicit ShutdownFixture(Net::any_io_executor Executor)
-            : RootCompleted(Executor, 1U)
+        explicit ShutdownFixture(Net::any_io_executor Executor) : RootCompleted(Executor, 1U)
         {
         }
 
-        Prism::SharedIoCarrier Client;
+        Prism::SharedIoTransport Client;
         std::shared_ptr<ReadProbeTransmission> Server;
         std::shared_ptr<Prism::Contract::MuxSession> Owner;
-        std::shared_ptr<Prism::Contract::CarrAct> Activity;
+        std::shared_ptr<Prism::Contract::TransportAction> Activity;
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState;
         Prism::Runtime::ActTrans ActiveTransports;
         Net::experimental::channel<void(boost::system::error_code)> RootCompleted;
@@ -227,8 +228,7 @@ namespace
     };
 
     /** @brief 在发送 frame 时循环处理短写与真实传输错误。 */
-    [[nodiscard]] auto WriteAll(
-        const Prism::SharedIoCarrier &Stream,
+    [[nodiscard]] auto WriteAll(const Prism::SharedIoTransport& Stream,
         const std::span<const std::byte> Bytes)
         -> Net::awaitable<bool>
     {
@@ -236,8 +236,7 @@ namespace
         while (Offset < Bytes.size())
         {
             const auto Result = co_await Stream->WriteSome(Bytes.subspan(Offset));
-            if (Result.Failure.Failed() || Result.Bytes == 0U ||
-                Result.Bytes > Bytes.size() - Offset)
+            if (Result.Failure.Failed() || Result.Bytes == 0U || Result.Bytes > Bytes.size() - Offset)
             {
                 co_return false;
             }
@@ -247,42 +246,39 @@ namespace
     }
 
     /** @brief 读取一条 AnyTLS frame 并返回命令字；畸形或 EOF 返回 0xff。 */
-    [[nodiscard]] auto ReadCommand(const Prism::SharedIoCarrier &Stream)
+    [[nodiscard]] auto ReadCommand(const Prism::SharedIoTransport& Stream)
         -> Net::awaitable<std::uint8_t>
     {
         std::array<std::byte, 7> Header{};
         const auto HeaderRead = co_await Stream->ReadExact(Header);
-        if (HeaderRead.Failure.Failed()) co_return 0xffU;
-        const auto Length = (std::to_integer<std::size_t>(Header[5]) << 8U) |
-                            std::to_integer<std::size_t>(Header[6]);
+        if (HeaderRead.Failure.Failed())
+            co_return 0xffU;
+        const auto Length =
+            (std::to_integer<std::size_t>(Header[5]) << 8U) | std::to_integer<std::size_t>(Header[6]);
         std::vector<std::byte> Payload(Length);
         const auto PayloadRead = co_await Stream->ReadExact(Payload);
-        if (PayloadRead.Failure.Failed()) co_return 0xffU;
+        if (PayloadRead.Failure.Failed())
+            co_return 0xffU;
         co_return std::to_integer<std::uint8_t>(Header[0]);
     }
 
     /** @brief 构造 AnyTLS ingress 输入并为本次根会话固定 GenerationUseState。 */
-    [[nodiscard]] auto MakeAcceptInput(
-        Prism::SharedIoCarrier Inbound,
-        const std::shared_ptr<Prism::Foundation::GenerationUseState> &UseState)
+    [[nodiscard]] auto MakeAcceptInput(Prism::SharedIoTransport Inbound,
+        const std::shared_ptr<Prism::Foundation::GenerationUseState>& UseState)
         -> Prism::Contract::StreamAcceptInput
     {
-        Prism::Contract::StreamAcceptInput Input{
-            std::move(Inbound), {},
-            std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8U})};
+        Prism::Contract::StreamAcceptInput Input{std::move(Inbound), {},
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8U})};
         Input.GenerationUseState = UseState;
         return Input;
     }
 
     /** @brief 完成认证并启动 AnyTLS 根会话，等待服务端下一次 frame 读。 */
-    [[nodiscard]] auto PrepareShutdownScenario(
-        const std::shared_ptr<ShutdownFixture> &State)
+    [[nodiscard]] auto PrepareShutdownScenario(const std::shared_ptr<ShutdownFixture>& State)
         -> Net::awaitable<void>
     {
         State->Result.SetupStage = "MemoryPair";
-        auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(
-            co_await Net::this_coro::executor);
+        auto [ClientRaw, ServerRaw] = Prism::MakeMemoryPair(co_await Net::this_coro::executor);
         State->Client = std::make_shared<Prism::MemStream>(std::move(ClientRaw));
         auto RawServer = std::make_shared<Prism::MemStream>(std::move(ServerRaw));
         State->Server = std::make_shared<ReadProbeTransmission>(std::move(RawServer));
@@ -294,11 +290,12 @@ namespace
             co_return;
         }
         State->Result.SetupStage = "WriteAuthFrame";
-        if (!co_await WriteAll(State->Client, std::as_bytes(std::span(Auth)))) co_return;
+        if (!co_await WriteAll(State->Client, std::as_bytes(std::span(Auth))))
+            co_return;
 
         State->UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
-        Prism::Anytls::Ingress Factory({.Configuration = {"shutdown-secret"},
-            .Streams = {.Egress = std::make_shared<IdleEgress>()}});
+        Prism::Anytls::Ingress Factory(
+            {.Configuration = {"shutdown-secret"}, .Streams = {.Egress = std::make_shared<IdleEgress>()}});
         State->Result.SetupStage = "FactoryAccept";
         auto Accepted = co_await Factory.Accept(MakeAcceptInput(State->Server, State->UseState));
         if (!Accepted)
@@ -308,9 +305,9 @@ namespace
         }
         State->Owner = Accepted->Mux()->Session;
         State->Activity = State->Owner->Activity();
-        State->Result.SetupStage = "CarrierDomain";
-        const auto Domain = Prism::Runtime::CarrDomain::Create(
-            State->Activity->Executor(), State->Activity);
+        State->Result.SetupStage = "TransportDomain";
+        const auto Domain =
+            Prism::Runtime::TransportDomain::Create(State->Activity->Executor(), State->Activity);
         if (!Domain)
         {
             State->Result.SetupFailure = Domain.error();
@@ -350,17 +347,18 @@ namespace
         {
             const auto Finalized = co_await State->ActiveTransports.Finalize();
             State->Result.ActiveTransportsFinalized = static_cast<bool>(Finalized);
-            if (!Finalized) State->Result.ActiveTransportsFailure = Finalized.error();
+            if (!Finalized)
+                State->Result.ActiveTransportsFailure = Finalized.error();
             co_return;
         }
-        State->Result.ServerSettingsReceived =
-            co_await ReadCommand(State->Client) ==
+        State->Result.ServerSettingsReceived = co_await ReadCommand(State->Client) ==
             static_cast<std::uint8_t>(Prism::Anytls::Command::ServerSettings);
         if (!State->Result.ServerSettingsReceived)
         {
             const auto Finalized = co_await State->ActiveTransports.Finalize();
             State->Result.ActiveTransportsFinalized = static_cast<bool>(Finalized);
-            if (!Finalized) State->Result.ActiveTransportsFailure = Finalized.error();
+            if (!Finalized)
+                State->Result.ActiveTransportsFailure = Finalized.error();
             co_return;
         }
         co_await State->Server->WaitForPendingRead();
@@ -369,17 +367,16 @@ namespace
     }
 
     /** @brief 在下一次 frame 读挂起时触发 owner stop 或连接取消并排空资源。 */
-    [[nodiscard]] auto FinishShutdownScenario(
-        const std::shared_ptr<ShutdownFixture> &State,
-        const bool StopOwner,
-        const bool TimeoutPendingRead = false)
+    [[nodiscard]] auto FinishShutdownScenario(const std::shared_ptr<ShutdownFixture>& State,
+        const bool StopOwner, const bool TimeoutPendingRead = false)
         -> Net::awaitable<void>
     {
         if (StopOwner)
         {
             const auto Finalized = co_await State->ActiveTransports.Finalize();
             State->Result.ActiveTransportsFinalized = static_cast<bool>(Finalized);
-            if (!Finalized) State->Result.ActiveTransportsFailure = Finalized.error();
+            if (!Finalized)
+                State->Result.ActiveTransportsFailure = Finalized.error();
         }
         else
         {
@@ -394,12 +391,15 @@ namespace
             co_await State->RootCompleted.async_receive(Net::use_awaitable);
             const auto Finalized = co_await State->ActiveTransports.Finalize();
             State->Result.ActiveTransportsFinalized = static_cast<bool>(Finalized);
-            if (!Finalized) State->Result.ActiveTransportsFailure = Finalized.error();
+            if (!Finalized)
+                State->Result.ActiveTransportsFailure = Finalized.error();
         }
-        if (StopOwner) co_await State->RootCompleted.async_receive(Net::use_awaitable);
+        if (StopOwner)
+            co_await State->RootCompleted.async_receive(Net::use_awaitable);
 
         State->Result.RootSucceeded = static_cast<bool>(State->RootOutcome);
-        if (!State->RootOutcome) State->Result.RootFailure = State->RootOutcome.error();
+        if (!State->RootOutcome)
+            State->Result.RootFailure = State->RootOutcome.error();
         State->Result.RootRetired = State->Owner->IsRetired();
         State->Result.RootException = State->RootException;
         State->Result.ServerCloseForwarded = State->Server->CloseForwarded();
@@ -408,49 +408,45 @@ namespace
         const auto ChildDrain = co_await ChildActivity->Drain();
         State->Result.ChildActivityDrained = static_cast<bool>(ChildDrain);
         State->Result.ChildActivityRetired = ChildActivity->IsRetired();
-        if (!ChildDrain) State->Result.ChildActivityFailure = ChildDrain.error();
+        if (!ChildDrain)
+            State->Result.ChildActivityFailure = ChildDrain.error();
         const auto ServerActivity = State->Server->Activity();
         ServerActivity->Seal();
         const auto ServerDrain = co_await ServerActivity->Drain();
         State->Result.ServerActivityDrained = static_cast<bool>(ServerDrain);
         State->Result.ServerActivityRetired = ServerActivity->IsRetired();
-        if (!ServerDrain) State->Result.ServerActivityFailure = ServerDrain.error();
+        if (!ServerDrain)
+            State->Result.ServerActivityFailure = ServerDrain.error();
         State->Activity->Seal();
         const auto ActivityDrain = co_await State->Activity->Drain();
         State->Result.RootActivityDrained = static_cast<bool>(ActivityDrain);
-        if (!ActivityDrain) State->Result.RootActivityFailure = ActivityDrain.error();
-
+        if (!ActivityDrain)
+            State->Result.RootActivityFailure = ActivityDrain.error();
     }
 
     /** @brief 依次完成 AnyTLS 场景准备与选定的关闭路径。 */
-    [[nodiscard]] auto RunShutdownScenario(
-        const std::shared_ptr<ShutdownFixture> &State,
-        const bool StopOwner,
-        const bool TimeoutPendingRead = false)
+    [[nodiscard]] auto RunShutdownScenario(const std::shared_ptr<ShutdownFixture>& State,
+        const bool StopOwner, const bool TimeoutPendingRead = false)
         -> Net::awaitable<void>
     {
         co_await PrepareShutdownScenario(State);
-        if (!State->Result.NextFrameReadPending) co_return;
+        if (!State->Result.NextFrameReadPending)
+            co_return;
         co_await FinishShutdownScenario(State, StopOwner, TimeoutPendingRead);
     }
 
     /** @brief 运行一次真实 AnyTLS owner 场景并收集根、Activity 与 ActTrans 回执。 */
-    [[nodiscard]] auto ExecuteShutdownScenario(
-        const bool StopOwner,
-        const bool TimeoutPendingRead = false)
+    [[nodiscard]] auto ExecuteShutdownScenario(const bool StopOwner, const bool TimeoutPendingRead = false)
         -> ShutdownResult
     {
         Net::io_context Io;
         auto State = std::make_shared<ShutdownFixture>(Io.get_executor());
         Net::co_spawn(Io, RunShutdownScenario(State, StopOwner, TimeoutPendingRead),
-            [State](std::exception_ptr Error)
-            {
-                State->Result.ScenarioException = std::move(Error);
-            });
+            [State](std::exception_ptr Error) { State->Result.ScenarioException = std::move(Error); });
         Io.run();
         return State->Result;
     }
-}
+} // namespace
 
 TEST(AnytlsSessionShutdown, OwnerCloseDrainsCanceledIdleFrameRead)
 {
@@ -458,8 +454,8 @@ TEST(AnytlsSessionShutdown, OwnerCloseDrainsCanceledIdleFrameRead)
 
     ASSERT_FALSE(Result.RootException);
     ASSERT_FALSE(Result.ScenarioException);
-    ASSERT_TRUE(Result.SetupSucceeded) << "stage=" << Result.SetupStage
-                                       << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
+    ASSERT_TRUE(Result.SetupSucceeded)
+        << "stage=" << Result.SetupStage << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
     ASSERT_TRUE(Result.ServerSettingsReceived);
     ASSERT_TRUE(Result.NextFrameReadPending);
     ASSERT_TRUE(Result.RootCompleted);
@@ -481,8 +477,8 @@ TEST(AnytlsSessionShutdown, ExternalCancelWithoutOwnerStopRemainsFailure)
 
     ASSERT_FALSE(Result.RootException);
     ASSERT_FALSE(Result.ScenarioException);
-    ASSERT_TRUE(Result.SetupSucceeded) << "stage=" << Result.SetupStage
-                                       << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
+    ASSERT_TRUE(Result.SetupSucceeded)
+        << "stage=" << Result.SetupStage << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
     ASSERT_TRUE(Result.ServerSettingsReceived);
     ASSERT_TRUE(Result.NextFrameReadPending);
     ASSERT_TRUE(Result.CancelAccepted);
@@ -505,8 +501,8 @@ TEST(AnytlsSessionShutdown, TimedOutRunStillReleasesPhysicallyRetiredRoot)
 
     ASSERT_FALSE(Result.RootException);
     ASSERT_FALSE(Result.ScenarioException);
-    ASSERT_TRUE(Result.SetupSucceeded) << "stage=" << Result.SetupStage
-                                       << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
+    ASSERT_TRUE(Result.SetupSucceeded)
+        << "stage=" << Result.SetupStage << " code=" << static_cast<unsigned>(Result.SetupFailure.Code);
     ASSERT_TRUE(Result.ServerSettingsReceived);
     ASSERT_TRUE(Result.NextFrameReadPending);
     ASSERT_TRUE(Result.CancelAccepted);

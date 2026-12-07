@@ -1,8 +1,8 @@
 /** @file QuicInput.cpp @brief QUIC provider 准备输入验证实现。 */
 
-#include <Prism/Account/AcctMat.hpp>
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Foundation/Executor/ExecReaper.hpp>
+#include <Prism/Account/Material.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Executor/Reaper.hpp>
 #include <Prism/Protocols/Common/QuicInput.hpp>
 
 #include <string>
@@ -13,11 +13,11 @@ namespace Prism::Protocols
     [[nodiscard]] auto IsUsableQuicExecutor(const boost::asio::any_io_executor& Executor) noexcept
         -> bool
     {
-        if (!Prism::Executor::ExecReaper::CanDispatch(Executor))
+        if (!Prism::Executor::ExecutorReaper::CanDispatch(Executor))
             return false;
-        if (!Prism::Executor::IoCtxOwner::Find(Executor))
+        if (!Prism::Executor::IoContextOwner::Find(Executor))
             return true;
-        return !Prism::Executor::IoCtxOwner::Storage(Executor)->IsSealed();
+        return !Prism::Executor::IoContextOwner::Storage(Executor)->IsSealed();
     }
 
     [[nodiscard]] auto SelectUsableQuicSlot(const Prism::Contract::SharedQuicExecutorPool& Pool,
@@ -56,11 +56,11 @@ namespace Prism::Protocols
 
     [[nodiscard]] auto ValidateQuic(const QuicInput& Input,
         const Prism::Contract::QuicBindingServices& Services)
-        -> std::expected<void, Prism::Contract::ProvFail>
+        -> std::expected<void, Prism::Contract::ProviderFailure>
     {
         using E = Prism::Contract::ProviderError;
         auto Fail = [&Input](const E Code, std::string Path)
-        { return std::unexpected(Prism::Contract::ProvFail{Code, Input.Instance, std::move(Path)}); };
+        { return std::unexpected(Prism::Contract::ProviderFailure{Code, Input.Instance, std::move(Path)}); };
         if (!Services.Listener.Tls)
             return Fail(E::MissingTls, "Quic.Tls");
         if (!Services.Listener.Executor || !Services.Listener.Socket ||
@@ -92,23 +92,23 @@ namespace Prism::Protocols
     }
 
     [[nodiscard]] auto ValidateQuicAuthentication(const QuicInput& Input,
-        const Prism::Contract::AuthSvcs& Authentication)
-        -> std::expected<CredPin, Prism::Contract::ProvFail>
+        const Prism::Contract::AuthServices& Authentication)
+        -> std::expected<CredentialPin, Prism::Contract::ProviderFailure>
     {
         using E = Prism::Contract::ProviderError;
         auto Fail = [&Input](const E Code, std::string Path)
-        { return std::unexpected(Prism::Contract::ProvFail{Code, Input.Instance, std::move(Path)}); };
+        { return std::unexpected(Prism::Contract::ProviderFailure{Code, Input.Instance, std::move(Path)}); };
         if (!Authentication.Matches(Input.Generation))
             return Fail(E::GenerationMismatch, "Generation");
         if (!Authentication.Credentials || !Authentication.Authenticator)
             return Fail(E::MissingAuthentication, "Authentication");
-        CredPin Credential;
+        CredentialPin Credential;
         bool Invalid = false;
         const auto Enumerated =
             Authentication.Credentials.ForEachCredential(Prism::Account::CredentialKind::Token,
                 [&Credential, &Invalid](const auto& Binding, const auto& Material)
                 {
-                    auto Pinned = CredPin::Pin(Binding, Material);
+                    auto Pinned = CredentialPin::Pin(Binding, Material);
                     if (!Pinned || Credential)
                         Invalid = true;
                     else

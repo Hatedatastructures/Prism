@@ -1,13 +1,23 @@
-#include <gtest/gtest.h>
+#include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Contracts/Packet/Session.hpp>
+#include <Prism/Contracts/Plane/DataPlane.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Common/ProtocolAction.hpp>
+#include <Prism/Runtime/Control/ConnectionDrain.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/io_context.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/experimental/channel.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <atomic>
 #include <cstddef>
@@ -16,26 +26,15 @@
 #include <expected>
 #include <memory>
 #include <optional>
-#include <system_error>
 #include <string>
+#include <system_error>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Prism/Ingress/MockTrans.hpp>
+#include <TestSupport/Prism/Provider/ProvBind.hpp>
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include <Prism/Contract/Ingress/Datagram/DgramSess.hpp>
-#include <Prism/Contract/Ingress/DataPlane.hpp>
-#include <Prism/Contract/Ingress/InboundAdm.hpp>
-#include <Prism/Foundation/Executor/CloseStore.hpp>
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Protocols/Common/ProtoAct.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Runtime/ConnDrain.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <TestSupport/Prism/MockTrans.hpp>
-#include <TestSupport/Prism/ProvBind.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -67,7 +66,7 @@ namespace
     };
 
     /** @brief 按关闭 owner 的实际完成状态报告 native cause，而不是仅报告请求已投递。 */
-    class RetryableCloseActivity final : public Prism::Contract::CarrAct
+    class RetryableCloseActivity final : public Prism::Contract::TransportAction
     {
     public:
         /**
@@ -138,7 +137,7 @@ namespace
     };
 
     /** @brief 复现 typed Run 与可重试 Activity close 的真实失败 owner。 */
-    class RetryableCloseDatagram final : public Prism::Contract::DgramSess
+    class RetryableCloseDatagram final : public Prism::Contract::DatagramSession
     {
     public:
         /**
@@ -157,7 +156,7 @@ namespace
          * @return 共享持有的活动对象。
          */
         [[nodiscard]] auto Activity() const
-            -> std::shared_ptr<Prism::Contract::CarrAct> override
+            -> std::shared_ptr<Prism::Contract::TransportAction> override
         {
             return Activity_;
         }
@@ -215,7 +214,7 @@ namespace
     };
 
     /** @brief 内层首次成功排空后注入保留原生错误身份的观测失败。 */
-    class FailOnceNativeActivity final : public Prism::Contract::CarrAct
+    class FailOnceNativeActivity final : public Prism::Contract::TransportAction
     {
     public:
         /**
@@ -223,8 +222,8 @@ namespace
          * @param Inner 按值持有的非空内层活动。
          * @param State 按值持有的非空故障注入状态。
          */
-        FailOnceNativeActivity(std::shared_ptr<Prism::Contract::CarrAct> Inner,
-                               std::shared_ptr<NativeDrainState> State)
+        FailOnceNativeActivity(std::shared_ptr<Prism::Contract::TransportAction> Inner,
+            std::shared_ptr<NativeDrainState> State)
             : Inner_(std::move(Inner)), State_(std::move(State))
         {
         }
@@ -276,13 +275,13 @@ namespace
 
     private:
         /** @brief 共享持有的内层活动。 */
-        std::shared_ptr<Prism::Contract::CarrAct> Inner_;
+        std::shared_ptr<Prism::Contract::TransportAction> Inner_;
         /** @brief 共享的排空故障注入状态。 */
         std::shared_ptr<NativeDrainState> State_;
     };
 
-    /** @brief 通过真实 IoCarrier control/Activity owner 测试 listener drain 的可重试边界。 */
-    class RetryableDrainTransmission final : public Prism::IoCarrier
+    /** @brief 通过真实 IoTransport control/Activity owner 测试 listener drain 的可重试边界。 */
+    class RetryableDrainTransmission final : public Prism::IoTransport
     {
     public:
         /**
@@ -291,8 +290,9 @@ namespace
          * @param State 按值持有的非空故障注入状态。
          */
         RetryableDrainTransmission(Net::any_io_executor Executor, std::shared_ptr<NativeDrainState> State)
-            : Prism::IoCarrier(std::move(Executor)), Activity_(std::make_shared<FailOnceNativeActivity>(
-                                                         Prism::IoCarrier::Activity(), std::move(State)))
+            : Prism::IoTransport(std::move(Executor)),
+              Activity_(
+                  std::make_shared<FailOnceNativeActivity>(Prism::IoTransport::Activity(), std::move(State)))
         {
         }
 
@@ -311,7 +311,7 @@ namespace
          * @return 共享持有的活动对象。
          */
         [[nodiscard]] auto Activity() const noexcept
-            -> std::shared_ptr<Prism::Contract::CarrAct> override
+            -> std::shared_ptr<Prism::Contract::TransportAction> override
         {
             return Activity_;
         }
@@ -348,7 +348,7 @@ namespace
         auto StartRead(std::span<std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::Eof}});
         }
 
         /**
@@ -359,7 +359,7 @@ namespace
         auto StartWrite(std::span<const std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {});
         }
 
         /**
@@ -369,7 +369,7 @@ namespace
         auto StartWriteShutdown(Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {});
         }
 
         /**
@@ -404,13 +404,14 @@ namespace
     TEST(ActiveTransports, ClosingStoreReleasesOutboundAfterPhysicalDrainFailure)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<NativeDrainState>(NativeError);
         auto Outbound = std::make_shared<RetryableDrainTransmission>(Executor, State);
         std::weak_ptr<RetryableDrainTransmission> WeakOutbound = Outbound;
-        const auto Domain = Prism::Runtime::CarrDomain::Create(Outbound->Executor(), Outbound->Activity());
+        const auto Domain =
+            Prism::Runtime::TransportDomain::Create(Outbound->Executor(), Outbound->Activity());
         ASSERT_TRUE(Domain);
 
         auto Active = std::make_unique<Prism::Runtime::ActTrans>();
@@ -433,13 +434,13 @@ namespace
     TEST(ActiveTransports, RetriesNativeCloseBeforeReleasingResource)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<RetryableCloseState>(NativeError);
         auto Datagram = std::make_shared<RetryableCloseDatagram>(Executor, State);
         std::weak_ptr<RetryableCloseDatagram> WeakDatagram = Datagram;
-        auto Domain = Prism::Runtime::CarrDomain::Create(Executor, Datagram->Activity());
+        auto Domain = Prism::Runtime::TransportDomain::Create(Executor, Datagram->Activity());
         ASSERT_TRUE(Domain);
 
         auto Active = std::make_unique<Prism::Runtime::ActTrans>();
@@ -451,11 +452,11 @@ namespace
         std::expected<void, Failure> Finalized;
         std::exception_ptr Fatal;
         Net::co_spawn(Context->Io, Active->Finalize(),
-                      [&Fatal, &Finalized](std::exception_ptr Error, std::expected<void, Failure> Result)
-                      {
-                          Fatal = std::move(Error);
-                          Finalized = std::move(Result);
-                      });
+            [&Fatal, &Finalized](std::exception_ptr Error, std::expected<void, Failure> Result)
+            {
+                Fatal = std::move(Error);
+                Finalized = std::move(Result);
+            });
         Context->Io.run();
 
         ASSERT_FALSE(Fatal);
@@ -485,7 +486,7 @@ namespace
     TEST(ListenerConnectionDrain, ReleasesQuotaAfterPhysicalDrainFailure)
     {
         auto Storage = std::make_shared<Prism::Executor::CloseStore>();
-        auto Context = Prism::Executor::IoCtxOwner::Create(Storage);
+        auto Context = Prism::Executor::IoContextOwner::Create(Storage);
         const auto Executor = Context->Io.get_executor();
         const auto NativeError = std::make_error_code(std::errc::connection_reset);
         auto State = std::make_shared<NativeDrainState>(NativeError);
@@ -493,11 +494,11 @@ namespace
         std::weak_ptr<RetryableDrainTransmission> WeakTransport = Transport;
         auto ObservedTransport = Transport;
         const auto Activity = Transport->Activity();
-        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnGate::Quota>(1, Executor);
-        ASSERT_TRUE(Prism::Runtime::Detail::ConnGate::TryAcquire(Quota));
+        auto Quota = std::make_shared<Prism::Runtime::Detail::ConnectionGate::Quota>(1, Executor);
+        ASSERT_TRUE(Prism::Runtime::Detail::ConnectionGate::TryAcquire(Quota));
         auto Reservation =
-            std::make_shared<Prism::Runtime::Detail::ConnGate::Reservation>(Quota, Storage);
-        auto Drain = Prism::Runtime::Detail::ConnDrain::Make({Transport, Reservation, {}, {}});
+            std::make_shared<Prism::Runtime::Detail::ConnectionGate::Reservation>(Quota, Storage);
+        auto Drain = Prism::Runtime::Detail::ConnectionDrain::Make({Transport, Reservation, {}, {}});
         Transport.reset();
 
         Drain->Start();

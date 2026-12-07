@@ -67,7 +67,7 @@ void* operator new(const std::size_t Size, const std::align_val_t Alignment, con
 }
 
 void* operator new[](const std::size_t Size, const std::align_val_t Alignment,
-                     const std::nothrow_t& Tag) noexcept
+    const std::nothrow_t& Tag) noexcept
 {
     return ::operator new(Size, Alignment, Tag);
 }

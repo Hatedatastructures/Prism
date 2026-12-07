@@ -1,10 +1,12 @@
 /** @file UsageTest.cpp @brief 真实 SQLite 账本的预约、幂等、重启恢复和精确余额测试。 */
-#include "StorageFix.hpp"
-#include <Prism/Application/Storage/Sqlite/Detail/Usage.hpp>
-#include <Prism/Foundation/Storage/Sqlite.hpp>
+#include <Prism/Application/Storage/Store/SqliteUsage.hpp>
+#include <Prism/Infra/Sqlite.hpp>
+
 #include <cstdint>
 #include <expected>
 #include <limits>
+
+#include "StorageFix.hpp"
 
 namespace Prism::StorageTests
 {
@@ -38,13 +40,13 @@ namespace Prism::StorageTests
                              "INSERT INTO command_journal VALUES('retained','accepted','original');");
         }
         Open();
-        const auto Rows = Run(Owner->Domain()->Execute([Storage = Owner]()
-            -> std::expected<std::int64_t, Prism::Fault::Failure>
-        {
-            return Storage->Ledger().Scalar("SELECT COUNT(*) FROM command_journal "
-                                            "WHERE request_key='retained' AND state='accepted' "
-                                            "AND result='original'");
-        }));
+        const auto Rows = Run(Owner->Domain()->Execute(
+            [Storage = Owner]() -> std::expected<std::int64_t, Prism::Fault::Failure>
+            {
+                return Storage->Ledger().Scalar("SELECT COUNT(*) FROM command_journal "
+                                                "WHERE request_key='retained' AND state='accepted' "
+                                                "AND result='original'");
+            }));
         ASSERT_TRUE(Rows);
         EXPECT_EQ(*Rows, 1);
     }
@@ -151,8 +153,8 @@ namespace Prism::StorageTests
     {
         Open();
         Application::Storage::Usage Usage(Owner);
-        Account::UsageAdjustmentRequest Request{
-            Read, Account::UsageAdjustmentKind::AddAllowance, 100, 0, "add-first", "support adjustment"};
+        Account::UsageAdjustmentRequest Request{Read, Account::UsageAdjustmentKind::AddAllowance, 100, 0,
+            "add-first", "support adjustment"};
         auto First = Run(Usage.Adjust(Request));
         ASSERT_TRUE(First);
         EXPECT_EQ(First->AdditionalBytes, 100);
@@ -188,4 +190,4 @@ namespace Prism::StorageTests
         EXPECT_EQ(Owner->InstanceKey(), Identity);
         EXPECT_TRUE(std::filesystem::exists(Directory / "ledger.sqlite3"));
     }
-}
+} // namespace Prism::StorageTests

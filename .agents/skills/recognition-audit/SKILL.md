@@ -7,28 +7,28 @@ description: 修改协议识别、preread、TLS ClientHello/ServerHello、ALPN�
 
 ## 当前入口
 
-识别流程位于 `Include/Prism/Runtime/Recognition/`、`Src/Prism/Runtime/Recognition/` 和 `Src/Prism/Runtime/Session/Recognition/`。入口探测、TLS record/ClientHello 分析、admission、typed protocol/carrier binding 和回落由不同 owner 负责；先读取真实入口和 preread 所有权。
+识别流程位于 `Include/Prism/Runtime/Recognition/`、`Src/Prism/Runtime/Recognition/` 和 `Src/Prism/Runtime/Session/Lifecycle/Admission.cpp`。入口探测、TLS record/ClientHello 分析、admission、typed protocol/carrier binding 和回落由不同 owner 负责；先读取真实入口和 preread 所有权。
 
 ## 混合试探（MixedTrial）
 
 候选协议难以一次判定时，当前实现走 `MixedTrial` 路径，由 `TrialMode` 串行协调结构检查、认证试探、候选决策和提交清理：
 
 - `TrialPlan` / `TrialTypes.hpp` — 计划与中间模型。
-- `TrialPrep` — 单个候选的试探尝试。
+- `TrialPrepare` — 单个候选的试探尝试。
 - `TrialPick` — 只负责候选集合收敛、优先级决策和结果字段归一化。
 - `TrialClean` — 统一处理控制终态、replay 结果和 commit 后的 transport 所有权。
 
 <!-- prism-anchor:mixed-trial-components
 type=symbol-set
-source=Include/Prism/Runtime/Recognition/TrialMode.hpp, Include/Prism/Runtime/Recognition/TrialPlan.hpp, Include/Prism/Runtime/Recognition/TrialTypes.hpp, Include/Prism/Runtime/Recognition/TrialPrep.hpp, Include/Prism/Runtime/Recognition/TrialPick.hpp, Include/Prism/Runtime/Recognition/TrialClean.hpp
+source=Include/Prism/Runtime/Recognition/Trial/Mode.hpp, Include/Prism/Runtime/Recognition/Trial/Planner.hpp, Include/Prism/Runtime/Recognition/Types.hpp, Include/Prism/Runtime/Recognition/Trial/Prepare.hpp, Include/Prism/Runtime/Recognition/Trial/Picker.hpp, Include/Prism/Runtime/Recognition/Trial/Clean.hpp
 -->
-TrialMode, TrialPlan, MixedTrialInspection, TrialPrep, TrialPick, TrialClean
+TrialMode, TrialPlan, MixedTrialInspection, TrialPrepare, TrialPick, TrialClean
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:recognition-owners
 type=path-set
 -->
-Include/Prism/Runtime/Recognition/, Src/Prism/Runtime/Recognition/, Src/Prism/Runtime/Session/Recognition/
+Include/Prism/Runtime/Recognition/, Src/Prism/Runtime/Recognition/, Src/Prism/Runtime/Session/Lifecycle/Admission.cpp
 <!-- /prism-anchor -->
 
 审计要点：

@@ -6,19 +6,19 @@
 
 ## 入口
 
-- 进程入口：`Src/Prism/Application/Main/PrismMain.cpp`
+- 进程入口：`Src/Prism/Application/PrismMain.cpp`
 - 公开启动声明：`Include/Prism/Application/App.hpp` 中的 `App::Start()`
 - 启动实现：`Src/Prism/Application/Startup/Start.cpp`
-- 启动回滚事务私有实现：`Src/Prism/Application/Startup/Detail/StartTxn.hpp`
+- 启动回滚事务私有实现：`Src/Prism/Application/Startup/StartTransaction.hpp`
 - 配置类型与解析：`Include/Prism/Application/Configuration/` 与 `Src/Prism/Application/Configuration/`
 - 应用装配：`Include/Prism/Application/Assembly/` 与 `Src/Prism/Application/Assembly/`
 - TCP session 调度：`Include/Prism/Runtime/` 与 `Src/Prism/Runtime/`
-- UDP/QUIC ingress：`Include/Prism/Boundary/` 与 `Src/Prism/Boundary/`
+- UDP/QUIC ingress：`Include/Prism/Network/Boundary/` 与 `Src/Prism/Network/Boundary/`
 - 协议 wire、认证与会话：`Include/Prism/Protocols/` 与 `Src/Prism/Protocols/`
 
 ## 模块边界
 
-`Protocols/` 拥有协议行为；`Composition/` 拥有配置到类型化 binding 的冷路径装配；`Boundary/` 拥有数据报和 QUIC 入口；`Runtime/` 拥有 worker、listener、session 调度；`Application/` 拥有进程服务与启动停机。
+`Protocols/`（按 `Common/`、`Http/{V1,V2,V3}/`、`Carrier/`、`Proxy/` 四家族组织）拥有协议行为；`Engine/Composition/` 拥有配置到类型化 binding 的冷路径装配；`Network/Boundary/` 拥有数据报和 QUIC 入口；`Engine/Runtime/` 拥有 worker、listener、session 调度；`Engine/Application/` 拥有进程服务与启动停机。
 
 TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如实记录，不能通过文档或 CMake target 名称掩盖。
 
@@ -26,13 +26,13 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 
 | 你要修改的内容 | 建议从哪里开始 | 接着检查 |
 | --- | --- | --- |
-| JSON 字段、配置加载或配置报错 | `Application/Configuration/` | `Test/Prism/Application/Configuration/` 和配置相关 CMake target |
-| 程序启动、失败回滚或正常停机 | `Application/Startup/`、`Application/Shutdown/` | `App::Start()` 调用路径及对应 Application 测试 |
-| SOCKS5、VLESS 等协议报文或认证 | `Protocols/<协议名>/` | 同协议的 codec/session 测试和其对外 binding |
-| TCP listener、worker 或 session 调度 | `Runtime/` | Runtime/Application 的请求路径测试 |
-| UDP 或 QUIC 入口和准入 | `Boundary/` | 对应 Boundary 和协议集成测试 |
-| DNS、上游拨号或通用转发 | `Net/` | Net 契约测试及调用该能力的协议场景 |
-| HTTP 管理 API | `Operations/` | Operations router 和 API 行为测试；Web 界面另看 `Web/` |
+| JSON 字段、配置加载或配置报错 | `Engine/Application/Configuration/` | `Test/Prism/Application/Configuration/` 和配置相关 CMake target |
+| 程序启动、失败回滚或正常停机 | `Engine/Application/Startup/`、`Engine/Application/Shutdown/` | `App::Start()` 调用路径及对应 Application 测试 |
+| SOCKS5、VLESS 等协议报文或认证 | `Protocols/<家族>/<协议名>/` | 同协议的 codec/session 测试和其对外 binding |
+| TCP listener、worker 或 session 调度 | `Engine/Runtime/` | Runtime/Application 的请求路径测试 |
+| UDP 或 QUIC 入口和准入 | `Network/Boundary/` | 对应 Boundary 和协议集成测试 |
+| DNS、上游拨号或通用转发 | `Network/Net/`、`Network/Transport/` | Net/Transport 契约测试及调用该能力的协议场景 |
+| HTTP 管理 API | `Engine/Operations/` | Operations router 和 API 行为测试；Web 界面另看 `Web/` |
 
 第一次改一个模块时，同时查看该模块的 `CMakeLists.txt`：target 清单表达模块的编译边界。只找到头文件并不一定代表它已被目标编译或导出。
 

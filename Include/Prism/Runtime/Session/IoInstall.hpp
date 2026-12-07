@@ -1,11 +1,11 @@
 /** @file IoInstall.hpp @brief 实际传输字段的原域验证和唯一pin-view移交。 */
 #pragma once
 
-#include <Prism/Contract/Ingress/DataPlane.hpp>
-#include <Prism/Contract/Io/CarrAct.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Runtime/CarrDomain.hpp>
-#include <Prism/Runtime/ActTrans.hpp>
+#include <Prism/Contracts/Io/TransportAction.hpp>
+#include <Prism/Contracts/Plane/DataPlane.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Network/TransportDomain.hpp>
 
 #include <expected>
 #include <memory>
@@ -23,7 +23,7 @@ namespace Prism::Runtime
          * @return 安装成功返回空结果；类型不支持、执行域或安装失败返回错误。
          */
         [[nodiscard]] static auto AcceptedDataPlane(ActTrans& Active,
-                                                    Prism::Contract::ProtocolDataPlane& DataPlane)
+            Prism::Contract::ProtocolDataPlane& DataPlane)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
@@ -34,7 +34,7 @@ namespace Prism::Runtime
          * @details Activity 执行器确定载体的物理执行域。
          * @note 取消和最终关闭由载体实际 owner 负责；此操作不执行半关闭。
          */
-        [[nodiscard]] static auto Inbound(ActTrans& Active, Prism::SharedIoCarrier& Carrier)
+        [[nodiscard]] static auto Inbound(ActTrans& Active, Prism::SharedIoTransport& Carrier)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
@@ -43,7 +43,7 @@ namespace Prism::Runtime
          * @param[in,out] Carrier 待移交的载体；成功时替换为操作视图，空载体不操作。
          * @return 安装成功或载体为空时成功；执行域或安装失败时返回错误。
          */
-        [[nodiscard]] static auto Outbound(ActTrans& Active, Prism::SharedIoCarrier& Carrier)
+        [[nodiscard]] static auto Outbound(ActTrans& Active, Prism::SharedIoTransport& Carrier)
             -> std::expected<void, Prism::Fault::Failure>;
 
     private:
@@ -53,10 +53,10 @@ namespace Prism::Runtime
          * @param Carrier 同步借用的可选载体，用于回退保留域。
          * @return 成功返回活动域或载体回退域；均不能建立时返回活动域错误。
          */
-        [[nodiscard]] static auto
-        CreateProtocolDomain(std::shared_ptr<Prism::Contract::CarrAct> Activity,
-                             const Prism::SharedIoCarrier& Carrier)
-            -> std::expected<CarrDomain, Prism::Fault::Failure>;
+        [[nodiscard]] static auto CreateProtocolDomain(
+            std::shared_ptr<Prism::Contract::TransportAction> Activity,
+            const Prism::SharedIoTransport& Carrier)
+            -> std::expected<TransportDomain, Prism::Fault::Failure>;
 
         /**
          * @brief Datagram root session 是唯一关闭 owner，Transport 仅随数据面保活。
@@ -65,7 +65,7 @@ namespace Prism::Runtime
          * @return 安装成功返回空结果；缺少 session、执行域或安装失败返回错误。
          */
         [[nodiscard]] static auto InstallDatagram(ActTrans& Active,
-                                                  Prism::Contract::DatagramDataPlane& Datagram)
+            Prism::Contract::DatagramDataPlane& Datagram)
             -> std::expected<void, Prism::Fault::Failure>;
 
         /**
@@ -82,7 +82,7 @@ namespace Prism::Runtime
          * @param Carrier 同步借用的非空载体。
          * @return 成功返回活动域或载体回退域；均不能建立时返回活动域错误。
          */
-        [[nodiscard]] static auto CreateDomain(const Prism::SharedIoCarrier& Carrier)
-            -> std::expected<CarrDomain, Prism::Fault::Failure>;
+        [[nodiscard]] static auto CreateDomain(const Prism::SharedIoTransport& Carrier)
+            -> std::expected<TransportDomain, Prism::Fault::Failure>;
     };
-}
+} // namespace Prism::Runtime

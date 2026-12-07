@@ -6,7 +6,7 @@
  */
 #pragma once
 
-#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
 
 #include <cstddef>
 #include <cstdint>

@@ -3,8 +3,11 @@
  * @brief 认证器注入后的协议入口握手与关闭行为测试。
  */
 
-#include <gtest/gtest.h>
-#include <TestSupport/Prism/ProvBind.hpp>
+#include <Prism/Account/Account.hpp>
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Protocols/Proxy/Socks5/Socks5.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
+#include <Prism/Protocols/Proxy/Vless/Vless.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -14,6 +17,7 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -21,14 +25,10 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Prism/Provider/ProvBind.hpp>
 
-#include <Prism/Account/Account.hpp>
 #include "../Runtime/AcctHelp.hpp"
-#include <Prism/Account/AuthPort.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <Prism/Protocols/Socks5/Socks5.hpp>
-#include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Protocols/Vless/Vless.hpp>
 
 namespace
 {
@@ -56,8 +56,8 @@ namespace
         Error ErrorCode{Error::IoError};
         std::optional<Prism::Fault::Failure> HandshakeFailure;
         bool HasConnection{false};
-        std::shared_ptr<Prism::IoCarrier> ClientConnection;
-        std::shared_ptr<Prism::IoCarrier> ServerConnection;
+        std::shared_ptr<Prism::IoTransport> ClientConnection;
+        std::shared_ptr<Prism::IoTransport> ServerConnection;
         std::optional<Prism::Fault::Failure> CleanupFailure;
     };
 
@@ -70,7 +70,7 @@ namespace
     };
 
     auto StartServer(Net::any_io_executor Executor, Net::awaitable<void> Server,
-                     const std::shared_ptr<ServerWaitState>& State)
+        const std::shared_ptr<ServerWaitState>& State)
         -> void
     {
         auto Completion = [State](std::exception_ptr Failure) -> void
@@ -86,7 +86,7 @@ namespace
 
     /** @brief 记录一次控制命令或退栈失败的首个真实 typed cause。 */
     auto RecordCleanupFailure(const std::shared_ptr<ServerWaitState>& State,
-                              const Prism::Fault::Failure Failure)
+        const Prism::Fault::Failure Failure)
         -> void
     {
         if (!State->CleanupFailure)
@@ -97,7 +97,7 @@ namespace
 
     /** @brief 保留关闭命令的失败，不把控制交付当作已忽略的成功。 */
     auto RecordCloseResult(const std::shared_ptr<ServerWaitState>& State,
-                           const Prism::IoCarrier::ControlResult& Result)
+        const Prism::IoTransport::ControlResult& Result)
         -> void
     {
         if (!Result)
@@ -108,7 +108,7 @@ namespace
 
     /** @brief 先提交协议连接关闭，再等待它自己的真实 I/O completion 退栈。 */
     auto DrainConnection(const std::shared_ptr<ServerWaitState>& State,
-                         const std::shared_ptr<Prism::IoCarrier>& Connection)
+        const std::shared_ptr<Prism::IoTransport>& Connection)
         -> Net::awaitable<void>
     {
         if (!Connection)
@@ -126,8 +126,7 @@ namespace
 
     /** @brief 关闭一个底层 endpoint 并等待 MemStream 自身的控制与 I/O owner。 */
     auto DrainEndpoint(const std::shared_ptr<ServerWaitState>& State,
-                       const std::shared_ptr<Prism::IoCarrier>& Connection,
-                       const std::shared_ptr<MemStream>& Memory)
+        const std::shared_ptr<Prism::IoTransport>& Connection, const std::shared_ptr<MemStream>& Memory)
         -> Net::awaitable<void>
     {
         if (Connection)
@@ -162,7 +161,7 @@ namespace
         Net::steady_timer Watchdog(Executor);
         Watchdog.expires_after(std::chrono::seconds(5));
         auto Completion = co_await (Request.State->Done->async_receive(Net::use_awaitable) ||
-                                    Watchdog.async_wait(Net::use_awaitable));
+            Watchdog.async_wait(Net::use_awaitable));
         if (Completion.index() == 0U)
         {
             co_await DrainServerWaitRequest(Request);
@@ -176,7 +175,7 @@ namespace
         RecordCloseResult(Request.State, ServerClosed);
         Watchdog.expires_after(std::chrono::seconds(1));
         auto Grace = co_await (Request.State->Done->async_receive(Net::use_awaitable) ||
-                               Watchdog.async_wait(Net::use_awaitable));
+            Watchdog.async_wait(Net::use_awaitable));
         co_await DrainServerWaitRequest(Request);
         EXPECT_FALSE(Request.State->CleanupFailure.has_value());
         co_return Grace.index() == 0U;
@@ -205,16 +204,13 @@ namespace
     }
 
     auto RunSocks5InjectedAuth(std::shared_ptr<MemStream> Client, std::shared_ptr<MemStream> Server,
-                               std::shared_ptr<ServerWaitState> State)
+        std::shared_ptr<ServerWaitState> State)
         -> Net::awaitable<void>
     {
         auto Auth = Prism::Testing::ProviderAccount(
-                        Prism::Testing::ProviderAccountInput{Prism::AccountId{1U},
-                                                             Prism::Account::Credential::Password("s3cret"),
-                                                             "alice",
-                                                             "alice",
-                                                             {}})
-                        ->Authenticator;
+            Prism::Testing::ProviderAccountInput{Prism::AccountId{1U},
+                Prism::Account::Credential::Password("s3cret"), "alice", "alice",
+                {}})->Authenticator;
         auto Config = std::make_shared<Socks5::ServerConfig>();
         Config->EnableAuth = true;
         Config->Authenticator = Auth;
@@ -224,8 +220,8 @@ namespace
         ClientConfigValue.EnableAuth = true;
         ClientConfigValue.Username = "alice";
         ClientConfigValue.Password = "s3cret";
-        const auto Connected = co_await Socks5::Connect(Socks5::ConnectParameters{
-            Client, ClientConfigValue, Socks5::Address{Socks5::AddressType::Domain, "t.internal", 443}});
+        const auto Connected = co_await Socks5::Connect(Socks5::ConnectParameters{Client, ClientConfigValue,
+            Socks5::Address{Socks5::AddressType::Domain, "t.internal", 443}});
         EXPECT_TRUE(Connected);
         if (Connected)
         {
@@ -242,7 +238,7 @@ namespace
     }
 
     auto RunSocks5RejectAuth(std::shared_ptr<MemStream> Client, std::shared_ptr<MemStream> Server,
-                             std::shared_ptr<ServerWaitState> State)
+        std::shared_ptr<ServerWaitState> State)
         -> Net::awaitable<void>
     {
         auto Auth = std::make_shared<RejectAuthenticator>();
@@ -255,8 +251,8 @@ namespace
         ClientConfigValue.EnableAuth = true;
         ClientConfigValue.Username = "alice";
         ClientConfigValue.Password = "s3cret";
-        const auto Connected = co_await Socks5::Connect(Socks5::ConnectParameters{
-            Client, ClientConfigValue, Socks5::Address{Socks5::AddressType::Domain, "t.internal", 443}});
+        const auto Connected = co_await Socks5::Connect(Socks5::ConnectParameters{Client, ClientConfigValue,
+            Socks5::Address{Socks5::AddressType::Domain, "t.internal", 443}});
         EXPECT_FALSE(Connected);
         if (Connected)
         {
@@ -276,7 +272,7 @@ namespace
     }
 
     auto AcceptTrojanAndRecord(std::shared_ptr<MemStream> Server, std::shared_ptr<ServerWaitState> State,
-                               std::shared_ptr<Trojan::ServerConfig> Config)
+        std::shared_ptr<Trojan::ServerConfig> Config)
         -> Net::awaitable<void>
     {
         auto Result = co_await Trojan::Accept(std::move(Server), *Config);
@@ -296,13 +292,12 @@ namespace
     }
 
     auto RunTrojanInjectedAuth(std::shared_ptr<MemStream> Client, std::shared_ptr<MemStream> Server,
-                               std::shared_ptr<ServerWaitState> State)
+        std::shared_ptr<ServerWaitState> State)
         -> Net::awaitable<void>
     {
-        auto Auth =
-            Prism::Testing::ProviderAccount(Prism::Account::Credential::Token(Trojan::Credential("prism")),
-                                            Prism::AccountId{1U}, {})
-                ->Authenticator;
+        auto Auth = Prism::Testing::ProviderAccount(
+            Prism::Account::Credential::Token(Trojan::Credential("prism")), Prism::AccountId{1U}, {})
+                        ->Authenticator;
         auto Config = std::make_shared<Trojan::ServerConfig>();
         Config->Password = "prism";
         Config->AuthenticatorOwner = Auth;
@@ -310,8 +305,8 @@ namespace
 
         Trojan::ClientConfig ClientConfigValue;
         ClientConfigValue.Password = "prism";
-        auto ConnectResult = co_await Trojan::Connect(Trojan::ConnectParameters{
-            Client, ClientConfigValue, Trojan::Address{Trojan::AddressType::Domain, "t.internal", 443}});
+        auto ConnectResult = co_await Trojan::Connect(Trojan::ConnectParameters{Client, ClientConfigValue,
+            Trojan::Address{Trojan::AddressType::Domain, "t.internal", 443}});
         EXPECT_TRUE(ConnectResult);
         if (ConnectResult)
             EXPECT_TRUE(*ConnectResult);
@@ -325,7 +320,7 @@ namespace
     }
 
     auto AcceptVlessAndRecord(std::shared_ptr<MemStream> Server, std::shared_ptr<ServerWaitState> State,
-                              std::shared_ptr<Vless::ServerConfig> Config)
+        std::shared_ptr<Vless::ServerConfig> Config)
         -> Net::awaitable<void>
     {
         auto Result = co_await Vless::Accept(std::move(Server), *Config);
@@ -345,7 +340,7 @@ namespace
     }
 
     auto RunVlessInjectedAuth(std::shared_ptr<MemStream> Client, std::shared_ptr<MemStream> Server,
-                              std::shared_ptr<ServerWaitState> State)
+        std::shared_ptr<ServerWaitState> State)
         -> Net::awaitable<void>
     {
         const auto Uuid = std::array<std::uint8_t, 16>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
@@ -355,7 +350,7 @@ namespace
             CredentialBytes[Index] = static_cast<std::byte>(Uuid[Index]);
         }
         auto Auth = Prism::Testing::ProviderAccount(Prism::Account::Credential::Uuid(CredentialBytes),
-                                                    Prism::AccountId{1U}, {})
+            Prism::AccountId{1U}, {})
                         ->Authenticator;
         auto Config = std::make_shared<Vless::ServerConfig>();
         Config->uuid = Uuid;
@@ -364,8 +359,8 @@ namespace
 
         Vless::ClientConfig ClientConfigValue;
         ClientConfigValue.uuid = Uuid;
-        auto ConnectResult = co_await Vless::Connect(Vless::ConnectParameters{
-            Client, ClientConfigValue, Vless::Address{Vless::AddressType::Domain, "t.internal", 443}});
+        auto ConnectResult = co_await Vless::Connect(Vless::ConnectParameters{Client, ClientConfigValue,
+            Vless::Address{Vless::AddressType::Domain, "t.internal", 443}});
         EXPECT_TRUE(ConnectResult);
         if (ConnectResult)
             EXPECT_TRUE(*ConnectResult);
@@ -388,7 +383,7 @@ namespace
         std::exception_ptr Exception;
 
         Net::co_spawn(IoContext, RunSocks5InjectedAuth(Client, Server, State),
-                      [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
+            [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
         IoContext.run();
         if (Exception)
         {
@@ -406,7 +401,7 @@ namespace
         std::exception_ptr Exception;
 
         Net::co_spawn(IoContext, RunSocks5RejectAuth(Client, Server, State),
-                      [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
+            [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
         IoContext.run();
         if (Exception)
         {
@@ -424,7 +419,7 @@ namespace
         std::exception_ptr Exception;
 
         Net::co_spawn(IoContext, RunTrojanInjectedAuth(Client, Server, State),
-                      [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
+            [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
         IoContext.run();
         if (Exception)
         {
@@ -443,7 +438,7 @@ namespace
         const auto Uuid = std::array<std::uint8_t, 16>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
         Net::co_spawn(IoContext, RunVlessInjectedAuth(Client, Server, State),
-                      [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
+            [&](std::exception_ptr ExceptionValue) { Exception = ExceptionValue; });
         IoContext.run();
         if (Exception)
         {

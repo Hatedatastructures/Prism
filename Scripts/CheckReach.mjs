@@ -23,6 +23,13 @@ function countLines(text) {
   return parts.length;
 }
 
+// One read-only scan reuses the directory listing with its original spelling and order.
+const directoryCache = new Map();
+function directoryNames(directory) {
+  if (!directoryCache.has(directory)) directoryCache.set(directory, fs.readdirSync(directory));
+  return directoryCache.get(directory);
+}
+
 const readIf = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
 function bracketArgumentEnd(text, start) {
   const opener = text.slice(start).match(/^\[(=*)\[/);
@@ -860,7 +867,7 @@ function isWithinSourceRoot(filePath) {
 function isProjectInclude(kind, spec) {
   const normalizedSpec = spec.replace(/\\/g, "/").toLowerCase();
   return /^(?:prism|tests|testsupport)\//.test(normalizedSpec) ||
-    (kind === '"' && /\.(?:h|hpp)$/i.test(spec));
+    (kind === '"' && /\.(?:h|hpp|cpp|cc|cxx)$/i.test(spec));
 }
 
 function includeCandidates(filePath, kind, spec, target, isTest) {
@@ -1046,7 +1053,7 @@ function exactPathStatus(candidate) {
   let exact = true;
   for (const part of relative.split(path.sep).filter(Boolean)) {
     let entries = [];
-    try { entries = fs.readdirSync(current); } catch { return { exists: false, exact }; }
+    try { entries = directoryNames(current); } catch { return { exists: false, exact }; }
     const exactEntry = entries.find((entry) => entry === part);
     const matchedEntry = exactEntry ?? entries.find((entry) => entry.toLowerCase() === part.toLowerCase());
     if (!matchedEntry) return { exists: false, exact };
@@ -1090,7 +1097,7 @@ function exactCasePath(relPath) {
   let cur = root;
   for (const part of relPath.split("/")) {
     if (!fs.existsSync(cur)) return false;
-    const hit = fs.readdirSync(cur).find((n) => n === part);
+    const hit = directoryNames(cur).find((n) => n === part);
     if (!hit) return false;
     cur = path.join(cur, hit);
   }
@@ -1110,7 +1117,7 @@ function checkCase(p, kind) {
   const walked = [];
   for (const part of p.split("/")) {
     walked.push(part);
-    const names = fs.readdirSync(cur);
+    const names = directoryNames(cur);
     if (!names.includes(part)) {
       const ci = names.find((n) => n.toLowerCase() === part.toLowerCase());
       const key = `${cur}/${ci ?? part}`;
@@ -1146,7 +1153,7 @@ function walkDeclared(dir) {
     let dead = false;
     for (const s of sub.split("/")) {
       let names = [];
-      try { names = fs.readdirSync(path.join(root, cur)); } catch { dead = true; break; }
+      try { names = directoryNames(path.join(root, cur)); } catch { dead = true; break; }
       if (names.includes(s)) { cur = `${cur}/${s}`; continue; }
       const hit = names.find((n) => n.toLowerCase() === s.toLowerCase());
       if (!hit) { dead = true; break; }

@@ -1,0 +1,19 @@
+PrismAddStaticTarget(PrismStatistics
+    SOURCES
+        EventRing.cpp
+        FlowDelta.cpp
+        FlowHistogram.cpp
+        HistogramModels.cpp
+        HistogramSeries.cpp
+        SparseCounter.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/EventRing.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/FlowDelta.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/FlowHistogram.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/SparseCounter.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/Types.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/Analysis/HistogramCatalog.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/Analysis/HistogramModels.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/Analysis/HistogramSeries.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Statistics/Analysis/Snapshots.hpp"
+)

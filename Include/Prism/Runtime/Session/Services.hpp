@@ -5,18 +5,17 @@
  */
 
 #pragma once
-#include <Prism/Contract/Ingress/StrmFact.hpp>
-
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Foundation/Utility/Diagnose/LogContext.hpp>
-#include <Prism/Foundation/Utility/FlowSink.hpp>
-#include <Prism/Net/Dialer/Stream.hpp>
-#include <Prism/Runtime/Recognition/Profile.hpp>
-#include <Prism/Transport/BufferPool.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Contracts/Plane/StreamFactory.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Support/FlowSink.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Dialer/Stream.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Relay/BufferPool.hpp>
+#include <Prism/Runtime/Recognition/Profile/Profile.hpp>
+#include <Prism/Telemetry/Diagnostic/LogContext.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ssl/context.hpp>
@@ -55,7 +54,7 @@ namespace Prism::Runtime
     {
         /** @brief 按候选标识取得协议流工厂的回调。 */
         using ResolveCandidateFn =
-            std::function<std::shared_ptr<Prism::Contract::StrmFact>(Prism::Recognition::CandidateId)>;
+            std::function<std::shared_ptr<Prism::Contract::StreamFactory>(Prism::Recognition::CandidateId)>;
 
         /** @brief 流量观察入口的共享所有权。 */
         std::shared_ptr<Prism::Foundation::FlowSink> Traffic{};
@@ -86,7 +85,7 @@ namespace Prism::Runtime
         /** @brief 中继空闲超时。 */
         std::chrono::milliseconds RelayIdleTimeout{std::chrono::seconds(60)};
         /** @brief 协议接入工厂。 */
-        std::shared_ptr<Prism::Contract::StrmFact> AcceptProtocol{};
+        std::shared_ptr<Prism::Contract::StreamFactory> AcceptProtocol{};
         /** @brief 仅为获胜识别候选解析工厂的回调。 */
         ResolveCandidateFn ResolveCandidate{};
 

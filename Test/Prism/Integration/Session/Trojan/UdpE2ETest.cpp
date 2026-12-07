@@ -4,10 +4,19 @@
  * @details 覆盖往返、空闲与控制连接关闭。
  */
 
-#include <Prism/Net/Services/DialEgress.hpp>
-#include <gtest/gtest.h>
-#include <Prism/Contract/Services/Datagram.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <Prism/Contracts/Packet/Service.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Network/Dialer/Egress.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Session/Packet.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
+#include <Prism/Runtime/Session.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -16,6 +25,7 @@
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
@@ -25,21 +35,10 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <vector>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Trojan/IngressFac.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Runtime/Session/SessReg.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Protocols/Trojan/Dgram.hpp>
-#include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
 
 namespace
 {
@@ -49,7 +48,7 @@ namespace
     namespace Network = Prism::Network;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using Udp = Net::ip::udp;
     using udp = Udp;
     using Tcp = Net::ip::tcp;
@@ -70,7 +69,7 @@ namespace
      * @param Owner 借用的上游状态，须存活至协程结束。
      * @return 等待上游协程结束。
      */
-    auto RunTrojanUdpEchoServer(const TrojanUdpEchoOwner &Owner)
+    auto RunTrojanUdpEchoServer(const TrojanUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 65535> Buffer{};
@@ -78,15 +77,13 @@ namespace
         {
             Udp::endpoint Source;
             boost::system::error_code ErrorCode;
-            const auto Size = co_await Owner.Socket->async_receive_from(
-                Net::buffer(Buffer), Source,
+            const auto Size = co_await Owner.Socket->async_receive_from(Net::buffer(Buffer), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
                 co_return;
             }
-            co_await Owner.Socket->async_send_to(
-                Net::buffer(Buffer.data(), Size), Source,
+            co_await Owner.Socket->async_send_to(Net::buffer(Buffer.data(), Size), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
@@ -95,32 +92,28 @@ namespace
         }
     }
 
-    auto StartTrojanUdpEcho(Net::io_context &Io)
+    auto StartTrojanUdpEcho(Net::io_context& Io)
         -> TrojanUdpEchoOwner
     {
         TrojanUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
         Owner.Socket->open(Udp::v4(), Owner.OpenError);
-        Owner.Socket->bind(
-            Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0),
-            Owner.OpenError);
+        Owner.Socket->bind(Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0), Owner.OpenError);
         Owner.Done = std::make_shared<UdpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), RunTrojanUdpEchoServer(Owner),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), RunTrojanUdpEchoServer(Owner),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                 {
                     *Owner.Failure = ErrorValue;
                 }
-                (void)Owner.Done->try_send(
-                    boost::system::error_code{}, true);
+                (void)Owner.Done->try_send(boost::system::error_code{}, true);
             });
         return Owner;
     }
 
-    auto StopTrojanUdpEcho(TrojanUdpEchoOwner &Owner)
+    auto StopTrojanUdpEcho(TrojanUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
@@ -139,9 +132,8 @@ namespace
      * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
      * @return 等待两项清理尝试；存在已记录异常时重新抛出。
      */
-    auto FinishTrojanUdpFlow(
-        TrojanUdpEchoOwner &Echo, Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    auto FinishTrojanUdpFlow(TrojanUdpEchoOwner& Echo, Runtime::TcpListen& Listener,
+        std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -183,13 +175,14 @@ namespace
     };
 
     auto MakeDatagramServices(const std::shared_ptr<trojan_udp_state>& State,
-                              std::chrono::milliseconds IdleTimeout)
+        std::chrono::milliseconds IdleTimeout)
         -> Prism::Contract::DatagramServices
     {
         Prism::Contract::DatagramServices Services;
         Services.IdleTimeout = IdleTimeout;
-        Services.Resolve = [Port = State->EchoPort](Prism::Network::Target)
-            -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
+        Services.Resolve =
+            [Port = State->EchoPort](
+                Prism::Network::Target) -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
         { co_return Udp::endpoint(Net::ip::address_v4::loopback(), Port); };
         return Services;
     }
@@ -197,8 +190,8 @@ namespace
     /** @brief 借用事件循环和监听器，提供会话计数等待条件。 */
     struct SessionCountWait final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
         std::size_t Expected;
     };
 
@@ -230,12 +223,10 @@ namespace
     {
         const auto SendResult = co_await Dgram->AsyncSendTo(
             Prism::Trojan::Address{Prism::Trojan::AddressType::Domain, "example.com", 443},
-            std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t *>(Probe.data()), Probe.size()));
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Probe.data()), Probe.size()));
         if (SendResult.Failure.Failed())
         {
-            ADD_FAILURE() << "Trojan UDP probe send failed: "
-                          << static_cast<int>(SendResult.Failure.Code);
+            ADD_FAILURE() << "Trojan UDP probe send failed: " << static_cast<int>(SendResult.Failure.Code);
             co_return false;
         }
 
@@ -244,8 +235,8 @@ namespace
         Net::steady_timer Watchdog(Dgram->Executor());
         Watchdog.expires_after(std::chrono::seconds(2));
         using Net::experimental::awaitable_operators::operator||;
-        auto Outcome = co_await (Dgram->AsyncReceiveFrom(Source, Received) ||
-                                 Watchdog.async_wait(Net::use_awaitable));
+        auto Outcome =
+            co_await (Dgram->AsyncReceiveFrom(Source, Received) || Watchdog.async_wait(Net::use_awaitable));
         if (Outcome.index() == 1U)
         {
             ADD_FAILURE() << "Trojan UDP probe echo timed out";
@@ -273,8 +264,8 @@ namespace
             -> Runtime::SessionAdmissionResult
         {
             Runtime::SessionOptions Options;
-            Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Options.Services->Bytes =
+                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
             auto Inbound = std::move(Admission.Inbound);
             Options.SourceIp = std::move(Admission.SourceIp);
             Prism::Trojan::ServerConfig Configuration;
@@ -283,22 +274,21 @@ namespace
             auto Datagrams = MakeDatagramServices(State, IdleTimeout);
             auto UseState = Prism::Testing::MakeProtocolIngressUseState();
             Options.Services->GenerationUseState = UseState;
-            Options.Services->AcceptProtocol = Prism::Testing::MakeTrojanIngress(
-                std::move(Configuration), Prism::Testing::ProtocolIngressResources{
-                    std::move(Datagrams), UseState, Inbound->Executor()}, Prism::Trojan::IngressRoute{});
-            return Runtime::SessionAdmissionResult{
-                std::make_shared<Runtime::Session>(std::move(Options))};
+            Options.Services->AcceptProtocol = Prism::Testing::MakeTrojanIngress(std::move(Configuration),
+                Prism::Testing::ProtocolIngressResources{std::move(Datagrams), UseState, Inbound->Executor()},
+                Prism::Trojan::IngressRoute{});
+            return Runtime::SessionAdmissionResult{std::make_shared<Runtime::Session>(std::move(Options))};
         }
     };
 
     /** @brief 组织 UDP 回显场景；借用对象须保持至协程结束。 */
     struct TrojanUdpEchoFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        TrojanUdpEchoOwner &EchoOwner;
-        bool &Ok;
-        std::string &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        TrojanUdpEchoOwner& EchoOwner;
+        bool& Ok;
+        std::string& Echo;
     };
 
     /** @brief 驱动 Trojan UDP 包往返并等待真实数据面收口。 */
@@ -309,22 +299,21 @@ namespace
         Prism::Trojan::SharedDgram Dgram;
         try
         {
-            const auto StartResult = co_await Flow.Listener.Start(
-                Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+            const auto StartResult =
+                co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
             EXPECT_EQ(StartResult, Fault::Code::Success);
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
                 Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
-                auto Raw = co_await Dialer.Connect(
-                    {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
+                auto Raw = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(
-                        std::move(*Raw), Prism::Trojan::ClientConfig{"Secret"},
-                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain,
-                                                 "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(std::move(*Raw),
+                        Prism::Trojan::ClientConfig{"Secret"},
+                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -345,11 +334,9 @@ namespace
                     {
                         const std::string Payload = "trojan udp payload";
                         const auto SendResult = co_await Dgram->AsyncSendTo(
-                            Prism::Trojan::Address{Prism::Trojan::AddressType::Domain,
-                                                     "example.com", 443},
+                            Prism::Trojan::Address{Prism::Trojan::AddressType::Domain, "example.com", 443},
                             std::span<const std::uint8_t>(
-                                reinterpret_cast<const std::uint8_t *>(Payload.data()),
-                                Payload.size()));
+                                reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size()));
                         EXPECT_TRUE(SendResult.Failure.Succeeded());
                         Prism::Trojan::Address Source;
                         std::vector<std::uint8_t> Received;
@@ -357,17 +344,15 @@ namespace
                         Watchdog.expires_after(std::chrono::seconds(2));
                         using Net::experimental::awaitable_operators::operator||;
                         auto Result = co_await (Dgram->AsyncReceiveFrom(Source, Received) ||
-                                                Watchdog.async_wait(Net::use_awaitable));
+                            Watchdog.async_wait(Net::use_awaitable));
                         bool ReceiveSucceeded = false;
                         if (Result.index() != 1)
                         {
-                            ReceiveSucceeded =
-                                std::get<0>(std::move(Result)).Failure.Succeeded();
+                            ReceiveSucceeded = std::get<0>(std::move(Result)).Failure.Succeeded();
                         }
                         if (ReceiveSucceeded)
                         {
-                            Flow.Echo.assign(
-                                reinterpret_cast<const char *>(Received.data()), Received.size());
+                            Flow.Echo.assign(reinterpret_cast<const char*>(Received.data()), Received.size());
                             Flow.Ok = Flow.Echo == Payload;
                         }
                     }
@@ -398,10 +383,10 @@ namespace
     /** @brief 组织 UDP 空闲关闭场景；借用对象须保持至协程结束。 */
     struct TrojanUdpIdleFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        TrojanUdpEchoOwner &Echo;
-        bool &Closed;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        TrojanUdpEchoOwner& Echo;
+        bool& Closed;
     };
 
     /** @brief 完成一次 UDP 往返后观察空闲会话是否从 registry 移除。 */
@@ -412,22 +397,21 @@ namespace
         Prism::Trojan::SharedDgram Dgram;
         try
         {
-            const auto StartResult = co_await Flow.Listener.Start(
-                Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+            const auto StartResult =
+                co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
             EXPECT_EQ(StartResult, Fault::Code::Success);
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
                 Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
-                auto Raw = co_await Dialer.Connect(
-                    {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
+                auto Raw = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(
-                        std::move(*Raw), Prism::Trojan::ClientConfig{"Secret"},
-                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain,
-                                                 "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(std::move(*Raw),
+                        Prism::Trojan::ClientConfig{"Secret"},
+                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -446,8 +430,8 @@ namespace
                     }
                     if (Dgram)
                     {
-                        const auto ProbeSucceeded = co_await ExchangeTrojanUdpProbe(
-                            Dgram, "Trojan idle timeout probe");
+                        const auto ProbeSucceeded =
+                            co_await ExchangeTrojanUdpProbe(Dgram, "Trojan idle timeout probe");
                         if (ProbeSucceeded)
                         {
                             const auto ActiveSessions = Flow.Listener.Registry().Size();
@@ -487,10 +471,10 @@ namespace
     /** @brief 组织 TCP 控制连接关闭场景；借用对象须保持至协程结束。 */
     struct TrojanUdpTcpCloseFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        TrojanUdpEchoOwner &Echo;
-        bool &Closed;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        TrojanUdpEchoOwner& Echo;
+        bool& Closed;
     };
 
     /** @brief 完成一次 UDP 往返后关闭连接，观察会话是否从 registry 移除。 */
@@ -501,22 +485,21 @@ namespace
         Prism::Trojan::SharedDgram Dgram;
         try
         {
-            const auto StartResult = co_await Flow.Listener.Start(
-                Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+            const auto StartResult =
+                co_await Flow.Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
             EXPECT_EQ(StartResult, Fault::Code::Success);
             if (StartResult == Fault::Code::Success)
             {
                 const auto ListenPort = Flow.Listener.LocalEndpoint().port();
                 Network::DialEgress Dialer({Flow.Ioc.get_executor(), {}, std::chrono::seconds(10)});
-                auto Raw = co_await Dialer.Connect(
-                    {*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
+                auto Raw = co_await Dialer.Connect({*Prism::Network::ParseHost("127.0.0.1"), ListenPort});
                 if (Raw && *Raw)
                 {
-                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(
-                        std::move(*Raw), Prism::Trojan::ClientConfig{"Secret"},
-                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain,
-                                                 "example.com", 443});
-                    if (ConnectResult) EXPECT_TRUE(*ConnectResult);
+                    auto ConnectResult = co_await Prism::Trojan::ConnectPacket(std::move(*Raw),
+                        Prism::Trojan::ClientConfig{"Secret"},
+                        Prism::Trojan::Address{Prism::Trojan::AddressType::Domain, "example.com", 443});
+                    if (ConnectResult)
+                        EXPECT_TRUE(*ConnectResult);
                     if (ConnectResult)
                     {
                         if (*ConnectResult)
@@ -535,8 +518,7 @@ namespace
                     }
                     if (Dgram)
                     {
-                        const auto ProbeSucceeded = co_await ExchangeTrojanUdpProbe(
-                            Dgram, "Tcp-Close Probe");
+                        const auto ProbeSucceeded = co_await ExchangeTrojanUdpProbe(Dgram, "Tcp-Close Probe");
                         if (ProbeSucceeded)
                         {
                             const auto ActiveSessions = Flow.Listener.Registry().Size();
@@ -582,20 +564,16 @@ namespace
         const auto EchoPort = EchoOwner.Socket->local_endpoint().port();
         auto EchoEndpointPointer = EchoOwner.Failure;
 
-        auto State = std::make_shared<trojan_udp_state>(
-            trojan_udp_state{EchoPort});
+        auto State = std::make_shared<trojan_udp_state>(trojan_udp_state{EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = TrojanUdpSessionFactory{State, std::chrono::seconds(5)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{1})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{1})});
 
         bool Ok = false;
         std::string EchoPayload;
-        RunCoro(IoContext, RunTrojanUdpEchoFlow(
-            TrojanUdpEchoFlow{IoContext, Listener, EchoOwner, Ok, EchoPayload}));
+        RunCoro(IoContext,
+            RunTrojanUdpEchoFlow(TrojanUdpEchoFlow{IoContext, Listener, EchoOwner, Ok, EchoPayload}));
         EXPECT_TRUE(Ok);
         EXPECT_EQ(EchoPayload, "trojan udp payload");
         EXPECT_FALSE(*EchoEndpointPointer);
@@ -608,19 +586,14 @@ namespace
         ASSERT_FALSE(Echo.OpenError);
         const auto EchoPort = Echo.Socket->local_endpoint().port();
 
-        auto State = std::make_shared<trojan_udp_state>(
-            trojan_udp_state{EchoPort});
+        auto State = std::make_shared<trojan_udp_state>(trojan_udp_state{EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = TrojanUdpSessionFactory{State, std::chrono::milliseconds(150)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{2})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{2})});
 
         bool Closed = false;
-        RunCoro(IoContext, RunTrojanUdpIdleFlow(
-            TrojanUdpIdleFlow{IoContext, Listener, Echo, Closed}));
+        RunCoro(IoContext, RunTrojanUdpIdleFlow(TrojanUdpIdleFlow{IoContext, Listener, Echo, Closed}));
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -632,19 +605,15 @@ namespace
         ASSERT_FALSE(Echo.OpenError);
         const auto EchoPort = Echo.Socket->local_endpoint().port();
 
-        auto State = std::make_shared<trojan_udp_state>(
-            trojan_udp_state{EchoPort});
+        auto State = std::make_shared<trojan_udp_state>(trojan_udp_state{EchoPort});
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = IoContext.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
             .Factory = TrojanUdpSessionFactory{State, std::chrono::seconds(30)},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{3})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{3})});
 
         bool Closed = false;
-        RunCoro(IoContext, RunTrojanUdpTcpCloseFlow(
-            TrojanUdpTcpCloseFlow{IoContext, Listener, Echo, Closed}));
+        RunCoro(IoContext,
+            RunTrojanUdpTcpCloseFlow(TrojanUdpTcpCloseFlow{IoContext, Listener, Echo, Closed}));
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*Echo.Failure);
     }

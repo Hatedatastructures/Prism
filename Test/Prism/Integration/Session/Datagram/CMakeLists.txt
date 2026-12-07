@@ -1,13 +1,13 @@
 # 中立数据报 association/service 场景
-AddPrismTest(AssocTest.cpp CanonicalAssociationTest)
+AddPrismTest(../Anytls/AssocTest.cpp CanonicalAssociationTest)
 target_link_libraries(CanonicalAssociationTest PRIVATE
     PrismFoundation PrismIngressContract PrismComposition PrismNet PrismTransport PrismNetworkModel
     PrismProtocolSocks5 PrismProtocolVless PrismTestSupport)
 
-AddPrismTest(ProtoTest.cpp DatagramProtocolTest)
+AddPrismTest(../Anytls/ProtoTest.cpp DatagramProtocolTest)
 target_link_libraries(DatagramProtocolTest PRIVATE
     PrismFoundation PrismTransport PrismNetworkModel PrismNet PrismRuntime PrismComposition
     PrismProtocolAnytls PrismProtocolQuic PrismProtocolQuicNative PrismProtocolShadowsocks2022
     PrismProtocolSocks5 PrismProtocolTrojan PrismProtocolVless PrismProtocolVmess
     PrismBoundary PrismTestSupport)
-target_sources(DatagramProtocolTest PRIVATE ../../../Boundary/Datagram/SvcHelp.hpp)
+target_sources(DatagramProtocolTest PRIVATE ../../../Network/Boundary/Datagram/SvcHelp.hpp)

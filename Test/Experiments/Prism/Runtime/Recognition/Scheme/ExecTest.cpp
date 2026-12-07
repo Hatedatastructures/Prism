@@ -12,21 +12,21 @@
 #include <memory>
 
 #include <Experiments/Prism/Runtime/Recognition/Scheme/Executor.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 namespace
 {
 
     namespace Net = boost::asio;
     namespace Recognition = Prism::Recognition;
-    using Prism::SharedIoCarrier;
-    using Prism::IoCarrier;
+    using Prism::SharedIoTransport;
+    using Prism::IoTransport;
     using Recognition::Experiment::Executor;
 
     /** @brief 为识别方案执行测试提供可控的载体。 */
-    struct FakeTransmission final : IoCarrier
+    struct FakeTransmission final : IoTransport
     {
-        explicit FakeTransmission(Net::any_io_executor Executor) : Prism::IoCarrier(Executor), Ex_(Executor)
+        explicit FakeTransmission(Net::any_io_executor Executor) : Prism::IoTransport(Executor), Ex_(Executor)
         {
         }
 
@@ -39,19 +39,19 @@ namespace
         auto StartRead(std::span<std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
         }
 
         auto StartWrite(std::span<const std::byte>, Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), Prism::IoResult{0, {}});
         }
 
         auto StartWriteShutdown(Completion Handler)
             -> void override
         {
-            Prism::IoCarrier::PostResult(Executor(), std::move(Handler), {});
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), {});
         }
 
         [[nodiscard]] auto OnClose()
@@ -70,11 +70,11 @@ namespace
     };
 
     /** @brief 包装测试载体并转发其读写操作。 */
-    class Decorator final : public IoCarrier
+    class Decorator final : public IoTransport
     {
     public:
-        explicit Decorator(SharedIoCarrier Inner)
-            : Prism::IoCarrier(Inner->Executor()), Inner_(std::move(Inner))
+        explicit Decorator(SharedIoTransport Inner)
+            : Prism::IoTransport(Inner->Executor()), Inner_(std::move(Inner))
         {
         }
 
@@ -115,7 +115,7 @@ namespace
         }
 
         [[nodiscard]] auto NextLayer() noexcept
-            -> IoCarrier* override
+            -> IoTransport* override
         {
             return Inner_.get();
         }
@@ -123,7 +123,7 @@ namespace
         bool wrapped{true};
 
     private:
-        SharedIoCarrier Inner_;
+        SharedIoTransport Inner_;
     };
 
     auto RunCoro(Net::io_context& Ioc, auto Coro)
@@ -147,14 +147,14 @@ namespace
         Executor exec;
         bool called = false;
         exec.RegisterScheme("anytls",
-                            [&](SharedIoCarrier Inbound) -> Net::awaitable<SharedIoCarrier>
+                            [&](SharedIoTransport Inbound) -> Net::awaitable<SharedIoTransport>
                             {
                                 called = true;
                                 co_return std::make_shared<Decorator>(std::move(Inbound));
                             });
         EXPECT_TRUE(exec.Has("anytls"));
         EXPECT_EQ(exec.Size(), 1u);
-        EXPECT_FALSE(exec.RegisterScheme("anytls", [](SharedIoCarrier in) -> Net::awaitable<SharedIoCarrier>
+        EXPECT_FALSE(exec.RegisterScheme("anytls", [](SharedIoTransport in) -> Net::awaitable<SharedIoTransport>
                                          { co_return in; }));
 
         bool wrapped = false;
@@ -175,7 +175,7 @@ namespace
         Net::io_context ioc;
         Executor exec;
         exec.RegisterScheme("reality",
-                            [](SharedIoCarrier in) -> Net::awaitable<SharedIoCarrier> { co_return in; });
+                            [](SharedIoTransport in) -> Net::awaitable<SharedIoTransport> { co_return in; });
         RunCoro(ioc,
                 [&]() -> Net::awaitable<void>
                 {
@@ -191,11 +191,11 @@ namespace
     {
         Executor exec;
         exec.RegisterScheme("shadowtls",
-                            [](SharedIoCarrier in) -> Net::awaitable<SharedIoCarrier> { co_return in; });
+                            [](SharedIoTransport in) -> Net::awaitable<SharedIoTransport> { co_return in; });
         exec.RegisterScheme("restls",
-                            [](SharedIoCarrier in) -> Net::awaitable<SharedIoCarrier> { co_return in; });
+                            [](SharedIoTransport in) -> Net::awaitable<SharedIoTransport> { co_return in; });
         exec.RegisterScheme("ws",
-                            [](SharedIoCarrier in) -> Net::awaitable<SharedIoCarrier> { co_return in; });
+                            [](SharedIoTransport in) -> Net::awaitable<SharedIoTransport> { co_return in; });
         EXPECT_EQ(exec.Size(), 3u);
         EXPECT_TRUE(exec.Has("shadowtls"));
         EXPECT_TRUE(exec.Has("restls"));

@@ -1,9 +1,10 @@
 /** @file UseLedger.hpp @brief 仅存储线程调用的账户预约、累计结算、异常恢复后的人工调整。 */
 #pragma once
-#include <Prism/Account/UsageModel.hpp>
-#include <Prism/Account/Calendar.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Storage/Sqlite.hpp>
+#include <Prism/Account/Policy/Calendar.hpp>
+#include <Prism/Account/Usage/Model.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Sqlite.hpp>
+
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -212,4 +213,4 @@ namespace Prism::Application::Storage
         /** @brief 借用的存储数据库。 */
         Prism::Storage::Database& Database_;
     };
-}
+} // namespace Prism::Application::Storage

@@ -41,7 +41,7 @@ function New-HarnessProtocolConfigs {
     if (-not [guid]::TryParse($Uuid,[ref][guid]::Empty)) { throw 'Invalid UUID.' }
     try { $PskBytes=[Convert]::FromBase64String($Psk) } catch { throw 'Invalid SS2022 base64 key.' }
     if ($PskBytes.Length -ne 16 -or [string]::IsNullOrWhiteSpace($Password)) { throw 'Invalid test credentials.' }
-    $Prism=Get-Content -Raw -LiteralPath (Join-Path $Repository 'Include/Prism/Application/Configuration/Prism.json') | ConvertFrom-Json -AsHashtable
+    $Prism=Get-Content -Raw -LiteralPath (Join-Path $Repository 'Include/Prism/Engine/Application/Configuration/Prism.json') | ConvertFrom-Json -AsHashtable
     $Prism.Runtime.WorkerCount=$WorkerCount
     $Prism.Listeners.Tcp=@(@{Id='harness';Address='127.0.0.1';Port=$IngressPort;Timeout=5000;Recognition=@{Mode='Configured';ConfiguredCandidate=-1}})
     $Prism.Listeners.Udp=@(); $Prism.Listeners.Quic=@(); $Prism.NativeTls.Enabled=$false

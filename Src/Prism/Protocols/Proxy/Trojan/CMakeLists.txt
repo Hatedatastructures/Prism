@@ -1,0 +1,22 @@
+PrismAddStaticTarget(PrismProtocolTrojan
+    SOURCES
+        Wire.cpp
+        Binding.cpp
+        PacketSession.cpp
+        Trojan.cpp
+        Admission.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Wire/Address.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Wire/Parser.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Session/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Session/Methods.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Session/Exchange.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Session/Packet.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Admission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Wire/Request.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Trojan.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Types.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Trojan/Wire/Packet.hpp
+)

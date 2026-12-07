@@ -1,0 +1,70 @@
+# 共享传输 owner 与装饰层。
+PrismAddStaticTarget(PrismByteStream
+    SOURCES
+        Relay/BufferPool.cpp
+        Activity/ConnLifetime.cpp
+        Stream/PrefixIo.cpp
+        Relay/Lane.cpp
+        Stream/TcpStream.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/BufferPool.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/ConnLifetime.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/PrefixIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/ByteStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/Lane.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/TcpStream.hpp
+)
+
+PrismAddStaticTarget(PrismTransport
+    SOURCES
+        Activity/Owner.cpp
+        Encrypted.cpp
+        Activity/Takeover.cpp
+        Activity/IoCallback.cpp
+        Activity/IoActivity.cpp
+        NativeTls.cpp
+        Stream/PreviewIo.cpp
+        Reliable.cpp
+        Relay/Session.cpp
+        Stream/ReplayIo.cpp
+        TlsStream.cpp
+        IoTransport.cpp
+        Stream/IoControl.cpp
+        Relay/Writer.cpp
+        Detail/TlsPlane.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/Owner.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/IoAdapter.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/Connector.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/IoActivity.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Allocator.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Callback.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Actions.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Request.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Io/Traits.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/IoTransfer.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/TrackedIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Encrypted.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/Takeover.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/NativeTls.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/PreviewIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Reliable.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Stream/ReplayIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/IoTransport.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/TlsStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Activity/WritePort.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Transport/Relay/Writer.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/IoControl.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Delivery.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Direct.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/IoLease.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/TlsPlane.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Input.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/EngineIo.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Engine.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Invoke.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Start.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/WriteState.hpp
+)

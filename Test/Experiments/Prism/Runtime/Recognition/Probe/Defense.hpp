@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <Prism/Foundation/Memory/Container.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
 
 #include <array>
 #include <chrono>

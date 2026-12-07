@@ -1,7 +1,7 @@
 /** @file Worker.cpp @brief worker mailbox dispatch、统计与串行消费。 */
-#include <Prism/Foundation/Executor/IoCtxOwner.hpp>
-#include <Prism/Foundation/Memory/Container.hpp>
-#include <Prism/Net/Services/WorkerDial.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
+#include <Prism/Network/Dialer/Worker.hpp>
 #include <Prism/Runtime/Detail/Mailbox.hpp>
 #include <Prism/Runtime/Worker.hpp>
 
@@ -29,7 +29,7 @@ namespace
         {
             bool Expected = false;
             Owned_ = Running_.compare_exchange_strong(Expected, true, std::memory_order_acq_rel,
-                                                      std::memory_order_acquire);
+                std::memory_order_acquire);
         }
 
         /** @brief 持有标志时在作用域退出时释放。 */
@@ -50,8 +50,7 @@ namespace
          * @param 1 被禁止复制的守卫。
          * @return 此操作已禁用。
          */
-        auto operator=(const WorkerRetirementLease&)
-            -> WorkerRetirementLease& = delete;
+        auto operator=(const WorkerRetirementLease&) -> WorkerRetirementLease& = delete;
 
         /**
          * @brief 查询是否成功取得退休标志。
@@ -76,27 +75,25 @@ namespace Prism::Runtime
         -> Detail::WorkerStatisticsSnapshot
     {
         return {DispatchAccepted_.load(std::memory_order_relaxed),
-                DispatchFull_.load(std::memory_order_relaxed),
-                DispatchClosed_.load(std::memory_order_relaxed),
-                DispatchWorkerUnavailable_.load(std::memory_order_relaxed),
-                DispatchGenerationRejected_.load(std::memory_order_relaxed),
-                CommandsExecuted_.load(std::memory_order_relaxed),
-                CommandsFailed_.load(std::memory_order_relaxed)};
+            DispatchFull_.load(std::memory_order_relaxed), DispatchClosed_.load(std::memory_order_relaxed),
+            DispatchWorkerUnavailable_.load(std::memory_order_relaxed),
+            DispatchGenerationRejected_.load(std::memory_order_relaxed),
+            CommandsExecuted_.load(std::memory_order_relaxed),
+            CommandsFailed_.load(std::memory_order_relaxed)};
     }
 
-    AdmReceipt::AdmReceipt(std::shared_ptr<Prism::Lifecycle::DrainFence> Fence,
-                                                   const Prism::WorkerId Id,
-                                                   const Prism::GenerationId Generation) noexcept
+    AdmissionReceipt::AdmissionReceipt(std::shared_ptr<Prism::Lifecycle::DrainFence> Fence,
+        const Prism::WorkerId Id, const Prism::GenerationId Generation) noexcept
         : Fence_(std::move(Fence)), Id_(Id), Generation_(Generation)
     {
     }
 
-    AdmReceipt::~AdmReceipt() noexcept
+    AdmissionReceipt::~AdmissionReceipt() noexcept
     {
         Release();
     }
 
-    auto AdmReceipt::Release() noexcept
+    auto AdmissionReceipt::Release() noexcept
         -> void
     {
         if (!Released_.exchange(true, std::memory_order_acq_rel))
@@ -105,13 +102,13 @@ namespace Prism::Runtime
         }
     }
 
-    auto AdmReceipt::Block() noexcept
+    auto AdmissionReceipt::Block() noexcept
         -> void
     {
         Fence_->Block();
     }
 
-    auto AdmReceipt::Disarm() noexcept
+    auto AdmissionReceipt::Disarm() noexcept
         -> void
     {
         Released_.store(true, std::memory_order_release);
@@ -149,8 +146,7 @@ namespace Prism::Runtime
         std::shared_ptr<DispatchWaiter> Next;
     };
 
-    Detail::SnapGate::SnapGate(boost::asio::any_io_executor Executor)
-        : Released_(std::move(Executor), 1U)
+    Detail::SnapGate::SnapGate(boost::asio::any_io_executor Executor) : Released_(std::move(Executor), 1U)
     {
     }
 
@@ -158,7 +154,7 @@ namespace Prism::Runtime
         -> void
     {
         RetiredStats_.store(std::make_shared<const Prism::Lifecycle::TaskStats>(std::move(Stats)),
-                            std::memory_order_release);
+            std::memory_order_release);
     }
 
     auto Detail::SnapGate::Close() noexcept
@@ -169,7 +165,7 @@ namespace Prism::Runtime
     }
 
     auto Detail::SnapGate::Snapshot(
-        const std::unique_ptr<Prism::Lifecycle::TaskReg>& Tasks) const noexcept
+        const std::unique_ptr<Prism::Lifecycle::TaskRegistry>& Tasks) const noexcept
         -> Prism::Lifecycle::TaskStats
     {
         auto State = Gate_.load(std::memory_order_acquire);
@@ -182,7 +178,7 @@ namespace Prism::Runtime
                 return Failed;
             }
             if (Gate_.compare_exchange_weak(State, State + 1, std::memory_order_acq_rel,
-                                            std::memory_order_acquire))
+                    std::memory_order_acquire))
             {
                 if (Tasks)
                 {
@@ -227,9 +223,8 @@ namespace Prism::Runtime
 
     Worker::Worker(Options Value)
         : WorkerSessionTraceOwner(Value.Process, Value.Id),
-          Resources_(Prism::Resource::WorkRes::Options{Value.Process, Value.Id, Value.Generation,
-                                                               Value.Bytes, std::move(Value.SharedBytes),
-                                                               std::move(Value.Storage)}),
+          Resources_(Prism::Resource::WorkerResource::Options{Value.Process, Value.Id, Value.Generation,
+              Value.Bytes, std::move(Value.SharedBytes), std::move(Value.Storage)}),
           Scheduler_(Net::make_strand(Net::any_io_executor(Resources_.Execution->Io.get_executor()))),
           Work_(Net::any_io_executor(Scheduler_)), Publication_(std::move(Value.Publication)),
           Mailbox_(std::make_unique<Detail::Mailbox>(
@@ -239,10 +234,10 @@ namespace Prism::Runtime
     {
         ContextOwner_ = Resources_.Execution;
         RelayBuffers_ = std::make_shared<Prism::Transport::BufferPool>(Resources_.Bytes,
-                                                                       Net::any_io_executor(Scheduler_));
+            Net::any_io_executor(Scheduler_));
         DialService_ = std::make_shared<Prism::Network::Services::WorkerDial>(
             Prism::Network::Services::WorkerDialOptions{Net::any_io_executor(Scheduler_), Value.Dns});
-        Resources_.Tasks = std::make_unique<Prism::Lifecycle::TaskReg>(Net::any_io_executor(Scheduler_));
+        Resources_.Tasks = std::make_unique<Prism::Lifecycle::TaskRegistry>(Net::any_io_executor(Scheduler_));
         AdmissionFence_ = std::make_shared<Prism::Lifecycle::DrainFence>(Resources_.Tasks->Reclaimer());
     }
 
@@ -271,7 +266,7 @@ namespace Prism::Runtime
     }
 
     auto Worker::TaskRegistry() noexcept
-        -> Prism::Lifecycle::TaskReg&
+        -> Prism::Lifecycle::TaskRegistry&
     {
         return *Resources_.Tasks;
     }
@@ -306,29 +301,29 @@ namespace Prism::Runtime
         const auto Owner = Resources_.Execution;
         if (!Owner || !IsRunning())
             return;
-        const auto Weak = std::weak_ptr<Prism::Executor::IoCtxOwner>(Owner);
+        const auto Weak = std::weak_ptr<Prism::Executor::IoContextOwner>(Owner);
         const auto RelayBuffers = RelayBuffers_;
         Net::post(Scheduler_,
-                  [Weak, RelayBuffers]
-                  {
-                      if (const auto Current = Weak.lock())
-                      {
-                          if (Current->Pool.NeedsReclamation())
-                              (void)Current->Pool.ReclaimIdle();
-                          if (RelayBuffers)
-                              RelayBuffers->Trim();
-                      }
-                  });
+            [Weak, RelayBuffers]
+            {
+                if (const auto Current = Weak.lock())
+                {
+                    if (Current->Pool.NeedsReclamation())
+                        (void)Current->Pool.ReclaimIdle();
+                    if (RelayBuffers)
+                        RelayBuffers->Trim();
+                }
+            });
     }
 
     auto Worker::Resources() noexcept
-        -> Prism::Resource::WorkRes&
+        -> Prism::Resource::WorkerResource&
     {
         return Resources_;
     }
 
     auto Worker::Resources() const noexcept
-        -> const Prism::Resource::WorkRes&
+        -> const Prism::Resource::WorkerResource&
     {
         return Resources_;
     }
@@ -377,7 +372,7 @@ namespace Prism::Runtime
                 Waiter->Next = Previous;
             }
             while (!DispatchWaiters_.compare_exchange_weak(Previous, Waiter, std::memory_order_release,
-                                                           std::memory_order_acquire));
+                std::memory_order_acquire));
         }
         catch (...)
         {
@@ -434,11 +429,11 @@ namespace Prism::Runtime
                 CandidateId = Candidate->Id();
             }
             co_return GenerationPrepareAck{Id(), Base, CandidateId,
-                                           GenerationPrepareStatus::CandidateMismatch};
+                GenerationPrepareStatus::CandidateMismatch};
         }
         if (!Current || Current->Id() != Base)
             co_return GenerationPrepareAck{Id(), Base, Candidate->Id(),
-                                           GenerationPrepareStatus::BaseMismatch};
+                GenerationPrepareStatus::BaseMismatch};
         co_return GenerationPrepareAck{Id(), Base, Candidate->Id(), GenerationPrepareStatus::Prepared};
     }
 
@@ -551,8 +546,8 @@ namespace Prism::Runtime
             if (ContextOwner_->Io.stopped())
                 ContextOwner_->Io.restart();
             (void)(AllowTaskRetirement && Resources_.Tasks && CanRetireEmptyTasks() &&
-                   DrainAndRetireEmptyTasks());
-            const auto Storage = Prism::Executor::IoCtxOwner::Storage(Executor());
+                DrainAndRetireEmptyTasks());
+            const auto Storage = Prism::Executor::IoContextOwner::Storage(Executor());
             Storage->Collect();
             if (!Resources_.Tasks && Storage->Pending() != 0U && !ContextOwner_->Fatal->HasFailure())
             {
@@ -597,7 +592,7 @@ namespace Prism::Runtime
 
         const auto Reclaimer = Resources_.Tasks->Reclaimer();
         const auto TaskExecutor = Resources_.Tasks->Executor();
-        const auto Storage = Prism::Executor::IoCtxOwner::Storage(Executor());
+        const auto Storage = Prism::Executor::IoContextOwner::Storage(Executor());
         (void)Resources_.Tasks->Cancel();
         co_await Net::post(Scheduler_, Net::use_awaitable);
         if (Mailbox_->Size() != 0 || DrainPosted_.load(std::memory_order_acquire))
@@ -634,28 +629,14 @@ namespace Prism::Runtime
     {
         const auto Tasks = TaskSnapshots_.Snapshot(Resources_.Tasks);
         const auto Stats = Stats_.Snapshot();
-        return WorkerSnapshot{Resources_.Process,
-                              Resources_.Id,
-                              Generation(),
-                              IsRunning(),
-                              IsAccepting(),
-                              Mailbox_->Size(),
-                              Mailbox_->Capacity(),
-                              Tasks.Active,
-                              Tasks.Started,
-                              Tasks.Completed,
-                              Tasks.Cancelled,
-                              Stats.DispatchAccepted,
-                              Stats.DispatchFull,
-                              Stats.DispatchClosed,
-                              Stats.DispatchWorkerUnavailable,
-                              Stats.DispatchGenerationRejected,
-                              Stats.CommandsExecuted,
-                              Stats.CommandsFailed};
+        return WorkerSnapshot{Resources_.Process, Resources_.Id, Generation(), IsRunning(), IsAccepting(),
+            Mailbox_->Size(), Mailbox_->Capacity(), Tasks.Active, Tasks.Started, Tasks.Completed,
+            Tasks.Cancelled, Stats.DispatchAccepted, Stats.DispatchFull, Stats.DispatchClosed,
+            Stats.DispatchWorkerUnavailable, Stats.DispatchGenerationRejected, Stats.CommandsExecuted,
+            Stats.CommandsFailed};
     }
 
-    auto Worker::IsShutdownFenceClear(
-        const std::shared_ptr<Prism::Executor::ExecReaper>& Reclaimer,
+    auto Worker::IsShutdownFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
         const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
         -> bool
     {
@@ -666,8 +647,7 @@ namespace Prism::Runtime
             Reclaimer->ActionFailures() == 0 && !Storage->IsSealed();
     }
 
-    auto Worker::IsRetirementFenceClear(
-        const std::shared_ptr<Prism::Executor::ExecReaper>& Reclaimer,
+    auto Worker::IsRetirementFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
         const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
         -> bool
     {
@@ -690,7 +670,7 @@ namespace Prism::Runtime
             return false;
         try
         {
-            return !Prism::Executor::IoCtxOwner::Storage(Executor())->IsSealed();
+            return !Prism::Executor::IoContextOwner::Storage(Executor())->IsSealed();
         }
         catch (...)
         {
@@ -698,8 +678,8 @@ namespace Prism::Runtime
         }
     }
 
-    auto Worker::RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskReg> Registry,
-                                  std::shared_ptr<Prism::Network::Services::WorkerDial> DialService)
+    auto Worker::RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
+        std::shared_ptr<Prism::Network::Services::WorkerDial> DialService)
         -> Net::awaitable<bool>
     {
         if (!Registry || !DialService)
@@ -727,22 +707,22 @@ namespace Prism::Runtime
         std::size_t StoragePendingBefore = 0;
         try
         {
-            Storage = Prism::Executor::IoCtxOwner::Storage(Executor());
+            Storage = Prism::Executor::IoContextOwner::Storage(Executor());
             StoragePendingBefore = Storage->Pending();
             Outcome = std::make_shared<EmptyTaskRetirement>();
             auto Registry = std::move(Resources_.Tasks);
             (void)Registry->Cancel();
             Net::co_spawn(Scheduler_, RetireEmptyTasks(std::move(Registry), DialService_),
-                          [Outcome, Fatal](std::exception_ptr Error, const bool Completed)
-                          {
-                              if (Error)
-                              {
-                                  Fatal->Publish(std::move(Error));
-                                  Outcome->Failed.store(true, std::memory_order_release);
-                                  return;
-                              }
-                              Outcome->Retired.store(Completed, std::memory_order_release);
-                          });
+                [Outcome, Fatal](std::exception_ptr Error, const bool Completed)
+                {
+                    if (Error)
+                    {
+                        Fatal->Publish(std::move(Error));
+                        Outcome->Failed.store(true, std::memory_order_release);
+                        return;
+                    }
+                    Outcome->Retired.store(Completed, std::memory_order_release);
+                });
             Work_.reset();
             ContextOwner_->Io.run();
         }
@@ -797,18 +777,18 @@ namespace Prism::Runtime
     {
         bool Expected = false;
         if (!DrainPosted_.compare_exchange_strong(Expected, true, std::memory_order_acq_rel,
-                                                  std::memory_order_acquire))
+                std::memory_order_acquire))
             return;
         try
         {
             const auto Weak = std::weak_ptr<DispatchTarget>(DispatchTarget_);
             Net::post(Scheduler_,
-                      [Weak]
-                      {
-                          if (const auto Target = Weak.lock())
-                              if (auto* Owner = Target->Owner.load(std::memory_order_acquire))
-                                  Owner->DrainMailbox();
-                      });
+                [Weak]
+                {
+                    if (const auto Target = Weak.lock())
+                        if (auto* Owner = Target->Owner.load(std::memory_order_acquire))
+                            Owner->DrainMailbox();
+                });
         }
         catch (...)
         {

@@ -3,8 +3,9 @@
  */
 #pragma once
 #include <Prism/Account/Failure.hpp>
-#include <Prism/Account/RateGate.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
+#include <Prism/Account/Usage/RateGate.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -128,4 +129,4 @@ namespace Prism::Account::Detail
         /** @brief 已提交的累计消费单位数。 */
         std::atomic<std::uint64_t> TotalUnits_{0U};
     };
-}
+} // namespace Prism::Account::Detail

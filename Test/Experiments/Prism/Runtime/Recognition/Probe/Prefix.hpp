@@ -1,10 +1,10 @@
 /** @file Prefix.hpp @brief 实验识别流水线私有的有界前缀判断与回放。 */
 #pragma once
 
-#include <Prism/Contract/Ingress/Protocol.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Transport/PreviewIo.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
+#include <Prism/Contracts/Ingress/Protocol.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Network/Transport/Stream/PreviewIo.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
 #include <algorithm>
 #include <array>
@@ -169,9 +169,9 @@ namespace Prism::Recognition::Experiment
      * @param Bytes 用于复制前缀的字节池；前缀为空时不使用。
      * @return 前缀为空时返回原传输；包装成功返回新传输，创建失败返回空指针。
      */
-    [[nodiscard]] inline auto WrapPreread(SharedIoCarrier Transport, std::span<const std::byte> Preread,
+    [[nodiscard]] inline auto WrapPreread(SharedIoTransport Transport, std::span<const std::byte> Preread,
                                           std::shared_ptr<Prism::Memory::BytePool> Bytes)
-        -> SharedIoCarrier
+        -> SharedIoTransport
     {
         if (Preread.empty())
         {

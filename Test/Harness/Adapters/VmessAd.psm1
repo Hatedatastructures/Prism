@@ -19,7 +19,7 @@ function New-HarnessVmessConfigs {
     foreach ($Name in @('Connections','Streams','TrafficBytes','UploadBytesPerSecond','DownloadBytesPerSecond','AdmissionsPerSecond')) {
         $Policy[$Name] = @{ Mode='Unlimited'; Value=0 }
     }
-    $Prism = Get-Content -LiteralPath (Join-Path $Repository 'Include/Prism/Application/Configuration/Prism.json') -Raw | ConvertFrom-Json -AsHashtable
+    $Prism = Get-Content -LiteralPath (Join-Path $Repository 'Include/Prism/Engine/Application/Configuration/Prism.json') -Raw | ConvertFrom-Json -AsHashtable
     $Prism.Runtime.WorkerCount = $WorkerCount
     $Prism.Listeners.Tcp = @(@{ Id='harness'; Address='127.0.0.1'; Port=$IngressPort; Timeout=5000; Recognition=@{ Mode='Configured'; ConfiguredCandidate=-1 } })
     $Prism.Listeners.Udp = @(); $Prism.Listeners.Quic = @()

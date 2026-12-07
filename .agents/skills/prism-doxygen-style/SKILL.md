@@ -9,7 +9,7 @@ description: 为 Prism C++ 声明补写、更新或评审中文 Doxygen 注释�
 
 ## 定位要写的声明
 
-1. 从用户给的符号、文件或本次代码改动圈定范围。跟踪文件可用 `git diff HEAD -- Include/Prism/Transport/Writer.hpp Src/Prism/Transport/Writer.cpp` 查看差异，把路径换成本次文件。新文件直接读取。工作区有并行改动时，按任务相关的文件和改动块选择声明。
+1. 从用户给的符号、文件或本次代码改动圈定范围。跟踪文件可用 `git diff HEAD -- Include/Prism/Network/Transport/Relay/Writer.hpp Src/Prism/Network/Transport/Relay/Writer.cpp` 查看差异，把路径换成本次文件。新文件直接读取。工作区有并行改动时，按任务相关的文件和改动块选择声明。
 2. 读完整声明。范围包含整个类型时，展开每个数据成员、枚举和枚举值，以及构造、析构和各个重载。类、结构体和联合体自身也要说明用途。实现改了输入、结果或生命周期时，也找到对应的头文件声明，即便签名原样保留。
 3. 函数有单独声明时，把注释写在声明上方。函数只有定义时，写在定义上方。类型注释放在完整定义前，成员和枚举值各写在自身上方。已有注释就更新它。新增公开头时，用 `@file` 和 `@brief` 在文件开头写清它提供什么。
 
@@ -86,7 +86,7 @@ namespace Prism::Transport
 } // namespace Prism::Transport
 ```
 
-查看 `Include/Prism/Transport/Writer.hpp` 的声明，再查 `Src/Prism/Transport/Writer.cpp`。沿 `RequestClose()` 确认关闭请求受理的时机，沿 `Submit()` 和 `Complete()` 确认写入通过回调交付结果。对应的注释这样写。
+查看 `Include/Prism/Network/Transport/Relay/Writer.hpp` 的声明，再查 `Src/Prism/Network/Transport/Relay/Writer.cpp`。沿 `RequestClose()` 确认关闭请求受理的时机，沿 `Submit()` 和 `Complete()` 确认写入通过回调交付结果。对应的注释这样写。
 
 ```cpp
 /**
@@ -115,5 +115,5 @@ auto WriteBorrowed(std::span<const std::byte> Input, Completion Handler)
 <!-- prism-anchor:doxygen-contract-references
 type=path-set
 -->
-Docs/Standards/Coding.md, Docs/Standards/Ownership.md, Scripts/CheckDoxy.mjs, Include/Prism/Transport/Writer.hpp, Src/Prism/Transport/Writer.cpp
+Docs/Standards/Coding.md, Docs/Standards/Ownership.md, Scripts/CheckDoxy.mjs, Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
 <!-- /prism-anchor -->

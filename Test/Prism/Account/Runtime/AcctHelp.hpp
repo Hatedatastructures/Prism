@@ -2,9 +2,11 @@
  * @brief 账户模块既有场景的真实冷材料/发布/编译view夹具，不伪造运行账本。
  */
 #pragma once
-#include <gtest/gtest.h>
 #include <Prism/Account/Account.hpp>
-#include <Prism/Contract/Account/AdmitAuth.hpp>
+#include <Prism/Contracts/Services/AdmissionAuth.hpp>
+
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,39 +19,39 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <vector>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace
 {
-    using Prism::Account::AccountStore;
+    using Prism::Account::AccountBinding;
     using Prism::Account::AccountDefinition;
-    using Prism::Account::AcctBind;
-    using Prism::Account::AcctMat;
-    using Prism::Account::PolicyVer;
-    using Prism::Account::PolicySnapshot;
+    using Prism::Account::AccountMaterial;
+    using Prism::Account::AccountStore;
     using Prism::Account::Credential;
     using Prism::Account::CredentialKind;
     using Prism::Account::CredentialView;
+    using Prism::Account::PolicySnapshot;
+    using Prism::Account::PolicyVersion;
     using Prism::Account::RateGate;
     using Prism::Account::RatePolicy;
     using Prism::Account::RateRequest;
     using Prism::Account::StrictGlobalRatePolicy;
     using Prism::Account::WorkerShardedRatePolicy;
     /** @brief 测试材料与凭据视图使用的凭据域。 */
-    constexpr Prism::Account::CredScope TestScope{1U};
+    constexpr Prism::Account::CredentialScope TestScope{1U};
 
     /** @brief 只隔离账户账本用例的显式 authority；运行时集成覆盖使用真实 Publication。 */
     class TestAccountAdmissionAuthority final
-        : public Prism::Contract::AdmitAuth,
+        : public Prism::Contract::AdmissionAuth,
           public Prism::Contract::AccountAdmissionLeaseOwner,
           public std::enable_shared_from_this<TestAccountAdmissionAuthority>
     {
         /** @brief 账户测试使用的准入快照类型。 */
         using Snapshot = Prism::Contract::AccountAdmissionSnapshot;
         /** @brief 共享持有的只读准入快照类型。 */
-        using SnapshotPin = Prism::Contract::AdmitAuth::SnapshotPin;
+        using SnapshotPin = Prism::Contract::AdmissionAuth::SnapshotPin;
         /** @brief 测试准入状态操作的结果类型。 */
         using Result = std::expected<void, Prism::Fault::Failure>;
 
@@ -57,7 +59,7 @@ namespace
         /** @brief 创建成员和撤销列表均为空且未关闭的测试快照。 */
         TestAccountAdmissionAuthority()
             : State_(std::make_shared<const Snapshot>(std::vector<Prism::AccountId>{},
-                                                      std::vector<Prism::AccountId>{}, false))
+                  std::vector<Prism::AccountId>{}, false))
         {
         }
 
@@ -151,7 +153,7 @@ namespace
             while ((Current & WriterBit) == 0U && Current != WriterBit - 1U)
             {
                 if (Gate_.compare_exchange_weak(Current, Current + 1U, std::memory_order_acq_rel,
-                                                std::memory_order_acquire))
+                        std::memory_order_acquire))
                 {
                     return true;
                 }
@@ -168,7 +170,7 @@ namespace
         {
             std::uint64_t Expected = 0U;
             return Gate_.compare_exchange_strong(Expected, WriterBit, std::memory_order_acq_rel,
-                                                 std::memory_order_acquire);
+                std::memory_order_acquire);
         }
 
         /** @brief 释放已取得的测试发布权。 */
@@ -206,7 +208,7 @@ namespace
                     return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
                 }
                 State_.store(std::make_shared<const Snapshot>(Current->Members, std::move(Revoked), false),
-                             std::memory_order_release);
+                    std::memory_order_release);
                 return {};
             }
             catch (...)
@@ -265,7 +267,7 @@ namespace
         /** @brief 按值持有的测试凭据。 */
         Credential CredentialValue;
         /** @brief 账户测试使用的额度配置。 */
-        Prism::Account::QuotaCfg Quota{};
+        Prism::Account::QuotaConfig Quota{};
         /** @brief 账户测试使用的速率策略。 */
         RatePolicy Rate{};
     };
@@ -281,9 +283,9 @@ namespace
     {
         std::vector<Prism::Account::CredentialMaterial> Credentials;
         Credentials.push_back({TestScope, {}, std::move(Input.CredentialValue)});
-        auto Materials = std::make_shared<const AcctMat>(AcctMat::CreateRequest{
-            Input.AccountId, "test-account-" + std::to_string(Input.AccountId.Value()),
-            std::move(Credentials)});
+        auto Materials =
+            std::make_shared<const AccountMaterial>(AccountMaterial::CreateRequest{Input.AccountId,
+                "test-account-" + std::to_string(Input.AccountId.Value()), std::move(Credentials)});
         return {std::move(Materials), {Input.Quota, Input.Rate}};
     }
 
@@ -375,7 +377,7 @@ namespace
      * @param Binding 非空绑定，材料及凭据列表须有效且非空。
      * @return 首个凭据的视图；使用期间须保持材料及其凭据有效。
      */
-    auto CredentialOf(const std::shared_ptr<const AcctBind>& Binding)
+    auto CredentialOf(const std::shared_ptr<const AccountBinding>& Binding)
         -> CredentialView
     {
         return Binding->Materials()->Credentials().front().Credential.View();
@@ -389,19 +391,18 @@ namespace
      * @note 枚举失败同时记录 GoogleTest 失败；视图编译的非 Busy 错误会抛异常。
      */
     auto FindCredentialAccount(AccountStore& Store, const CredentialView Credential)
-        -> std::shared_ptr<const AcctBind>
+        -> std::shared_ptr<const AccountBinding>
     {
         const auto View = CompileView(Store);
-        std::shared_ptr<const AcctBind> Found;
-        const auto Read =
-            View.ForEachCredential(Credential.Kind(),
-                                   [&Found, Credential](const auto& Binding, const auto& Material)
-                                   {
-                                       if (Material.Credential.Matches(Credential))
-                                       {
-                                           Found = Binding;
-                                       }
-                                   });
+        std::shared_ptr<const AccountBinding> Found;
+        const auto Read = View.ForEachCredential(Credential.Kind(),
+            [&Found, Credential](const auto& Binding, const auto& Material)
+            {
+                if (Material.Credential.Matches(Credential))
+                {
+                    Found = Binding;
+                }
+            });
         EXPECT_TRUE(Read.has_value());
         return Found;
     }
@@ -457,13 +458,12 @@ namespace
      * @param Version 要用于初始发布的策略版本。
      * @param Id 测试账户的非零标识。
      */
-    auto VerifyInitialPolicyGeneration(const PolicyVer Version, const Prism::AccountId Id)
+    auto VerifyInitialPolicyGeneration(const PolicyVersion Version, const Prism::AccountId Id)
         -> void
     {
         auto Directory =
             std::make_shared<AccountStore>(Prism::Account::StoreOptions{.InitialPolicyVersion = Version});
-        auto Original = MakeDefinition(AccountInput{
-            .AccountId = Id,
+        auto Original = MakeDefinition(AccountInput{.AccountId = Id,
             .CredentialValue = Credential::Password("generation-floor-" + std::to_string(Version.Value())),
             .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(*Directory, Original));
@@ -477,21 +477,20 @@ namespace
         auto Authentication = Authenticator.Authenticate({.Credential = CredentialOf(Published)});
         ASSERT_TRUE(Authentication);
         EXPECT_EQ(Published->Runtime()->ActiveConnections(), 1U);
-        const auto Replacement = MakeDefinition(AccountInput{
-            .AccountId = Id,
+        const auto Replacement = MakeDefinition(AccountInput{.AccountId = Id,
             .CredentialValue =
                 Credential::Password("generation-floor-replacement-" + std::to_string(Version.Value())),
             .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(*Directory, Replacement));
         const auto Next = Directory->FindById(Id);
         ASSERT_TRUE(Next);
-        EXPECT_EQ(Next->Policy()->Version(), PolicyVer{Version.Value() + 1U});
+        EXPECT_EQ(Next->Policy()->Version(), PolicyVersion{Version.Value() + 1U});
         EXPECT_EQ(Next->Runtime(), Published->Runtime());
         auto Busy = Authenticator.Authenticate({.Credential = CredentialOf(Next)});
         EXPECT_FALSE(Busy);
         ASSERT_FALSE(Busy);
         EXPECT_EQ(Busy.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::ConnectionQuota).Native);
         EXPECT_EQ(Next->Runtime()->ActiveConnections(), 1U);
         Authentication->Release();
         EXPECT_EQ(Next->Runtime()->ActiveConnections(), 0U);
@@ -529,12 +528,12 @@ namespace
         -> void
     {
         const auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.AccountId = {},
-                                                                           .Identity = {},
-                                                                           .Credential = CredentialValue,
-                                                                           .Rate = {}});
+            .Identity = {},
+            .Credential = CredentialValue,
+            .Rate = {}});
         EXPECT_FALSE(Result.has_value());
         ASSERT_FALSE(Result);
         EXPECT_EQ(Result.error().Native,
-                  Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
+            Prism::Account::MakeFailure(Prism::Account::FailureReason::InvalidCredential).Native);
     }
-}
+} // namespace

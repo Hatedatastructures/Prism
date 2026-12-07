@@ -3,14 +3,16 @@
  * @brief 认证器静态校验、目录凭据与 typed lease 行为测试。
  */
 
-#include <gtest/gtest.h>
-#include <TestSupport/Prism/ProvAcct.hpp>
+#include <Prism/Account/Account.hpp>
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Account/Auth/Retry.hpp>
 
-#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <cstddef>
@@ -19,14 +21,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <TestSupport/Prism/Ingress/ProvAcct.hpp>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
-#include <Prism/Account/Account.hpp>
 #include "../Runtime/AcctHelp.hpp"
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Account/AuthRetry.hpp>
 
 namespace
 {
@@ -35,14 +35,13 @@ namespace
     using Prism::RejectAuthenticator;
 
     auto AuthenticateCredential(const Prism::DirectoryAuthenticator& Auth,
-                                Prism::Account::CredentialView CredentialValue,
-                                const Prism::AccountId ExpectedId)
+        Prism::Account::CredentialView CredentialValue, const Prism::AccountId ExpectedId)
         -> void
     {
         auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.AccountId = {},
-                                                                     .Identity = "wire-user",
-                                                                     .Credential = CredentialValue,
-                                                                     .Rate = {}});
+            .Identity = "wire-user",
+            .Credential = CredentialValue,
+            .Rate = {}});
         EXPECT_TRUE(Result.has_value());
         ASSERT_TRUE(Result);
         EXPECT_EQ(Result->AccountId(), ExpectedId);
@@ -54,12 +53,8 @@ namespace
     TEST(Authenticator, StaticPassAndReject)
     {
         using Prism::Account::CredentialView;
-        const auto AuthOwner = Prism::Testing::ProviderAccount(
-            Prism::Testing::ProviderAccountInput{Prism::AccountId{1U},
-                                                 Prism::Account::Credential::Password("pass"),
-                                                 "user",
-                                                 "user",
-                                                 {}});
+        const auto AuthOwner = Prism::Testing::ProviderAccount(Prism::Testing::ProviderAccountInput{
+            Prism::AccountId{1U}, Prism::Account::Credential::Password("pass"), "user", "user", {}});
         const auto& Auth = *AuthOwner->Authenticator;
         EXPECT_TRUE(InspectMatch(Auth, CredentialView::Password("pass")));
         EXPECT_FALSE(InspectMatch(Auth, CredentialView::Password("wrong")));
@@ -75,7 +70,7 @@ namespace
         Identityless->Release();
         EXPECT_FALSE(
             Auth.Authenticate(Prism::AuthenticationRequest{.Identity = "other",
-                                                           .Credential = CredentialView::Password("pass")})
+                                  .Credential = CredentialView::Password("pass")})
                 .has_value());
 
         RejectAuthenticator Reject;
@@ -87,21 +82,21 @@ namespace
 
     TEST(Authenticator, IdentitylessRequestRejectsAmbiguousCredential)
     {
+        using Prism::AccountId;
         using Prism::Account::AccountDefinition;
-        using Prism::Account::AcctMat;
+        using Prism::Account::AccountMaterial;
         using Prism::Account::AccountStore;
         using Prism::Account::Credential;
         using Prism::Account::CredentialMaterial;
         using Prism::Account::CredentialView;
-        using Prism::AccountId;
 
         std::vector<CredentialMaterial> Credentials;
         Credentials.push_back(
             {Prism::Testing::ProviderScope, "user-a", Credential::Password("shared-password")});
         Credentials.push_back(
             {Prism::Testing::ProviderScope, "user-b", Credential::Password("shared-password")});
-        auto Materials = std::make_shared<const AcctMat>(
-            AcctMat::CreateRequest{AccountId{7030}, "test-account-7030", std::move(Credentials)});
+        auto Materials = std::make_shared<const AccountMaterial>(
+            AccountMaterial::CreateRequest{AccountId{7030}, "test-account-7030", std::move(Credentials)});
         const AccountDefinition Definition{std::move(Materials), {}};
         auto Directory = std::make_shared<AccountStore>();
         ASSERT_TRUE(Publish(*Directory, Definition));
@@ -109,7 +104,7 @@ namespace
         const auto SharedCredential = Credential::Password("shared-password");
 
         EXPECT_FALSE(Auth.Authenticate(Prism::AuthenticationRequest{.Credential = SharedCredential.View()})
-                         .has_value());
+                .has_value());
         auto FirstIdentity = Auth.Authenticate(
             Prism::AuthenticationRequest{.Identity = "user-a", .Credential = SharedCredential.View()});
         ASSERT_TRUE(FirstIdentity.has_value());
@@ -124,24 +119,22 @@ namespace
 
     TEST(Authenticator, DirectoryRequestReturnsTypedLease)
     {
+        using Prism::AccountId;
         using Prism::Account::AccountStore;
         using Prism::Account::Credential;
         using Prism::Account::CredentialView;
-        using Prism::AccountId;
 
-        const auto Record =
-            MakeDefinition(AccountInput{.AccountId = AccountId{7001},
-                                        .CredentialValue = Credential::Password("typed-password"),
-                                        .Quota = {.MaxConnections = 1}});
+        const auto Record = MakeDefinition(AccountInput{.AccountId = AccountId{7001},
+            .CredentialValue = Credential::Password("typed-password"),
+            .Quota = {.MaxConnections = 1}});
         auto Directory = std::make_shared<AccountStore>();
         ASSERT_TRUE(Publish(*Directory, Record));
 
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
-        auto Result = Auth.Authenticate(
-            Prism::AuthenticationRequest{.AccountId = {},
-                                         .Identity = "alice",
-                                         .Credential = CredentialView::Password("typed-password"),
-                                         .Rate = {}});
+        auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.AccountId = {},
+            .Identity = "alice",
+            .Credential = CredentialView::Password("typed-password"),
+            .Rate = {}});
 
         static_assert(std::is_same_v<std::remove_cvref_t<decltype(*Result)>, Prism::Account::AccountLease>);
         ASSERT_TRUE(Result.has_value());
@@ -158,10 +151,9 @@ namespace
     {
         using Prism::Account::CredentialView;
         auto Directory = std::make_shared<Prism::Account::AccountStore>();
-        const auto Record =
-            MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7099},
-                                        .CredentialValue = Prism::Account::Credential::Password("probe-only"),
-                                        .Quota = {.MaxConnections = 1}});
+        const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7099},
+            .CredentialValue = Prism::Account::Credential::Password("probe-only"),
+            .Quota = {.MaxConnections = 1}});
         ASSERT_TRUE(Publish(*Directory, Record));
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
         EXPECT_TRUE(InspectMatch(Auth, CredentialView::Password("probe-only")));
@@ -170,28 +162,25 @@ namespace
 
     TEST(Authenticator, DirectoryAcceptsProtocolCredentialViews)
     {
+        using Prism::AccountId;
         using Prism::Account::AccountStore;
         using Prism::Account::Credential;
         using Prism::Account::CredentialView;
-        using Prism::AccountId;
 
-        const std::array<std::byte, 16> UuidBytes{
-            std::byte{0x10}, std::byte{0x11}, std::byte{0x12}, std::byte{0x13},
-            std::byte{0x14}, std::byte{0x15}, std::byte{0x16}, std::byte{0x17},
-            std::byte{0x18}, std::byte{0x19}, std::byte{0x1A}, std::byte{0x1B},
-            std::byte{0x1C}, std::byte{0x1D}, std::byte{0x1E}, std::byte{0x1F}};
-        const auto PasswordRecord =
-            MakeDefinition(AccountInput{.AccountId = AccountId{7011},
-                                        .CredentialValue = Credential::Password("socks5-password")});
+        const std::array<std::byte, 16> UuidBytes{std::byte{0x10}, std::byte{0x11}, std::byte{0x12},
+            std::byte{0x13}, std::byte{0x14}, std::byte{0x15}, std::byte{0x16}, std::byte{0x17},
+            std::byte{0x18}, std::byte{0x19}, std::byte{0x1A}, std::byte{0x1B}, std::byte{0x1C},
+            std::byte{0x1D}, std::byte{0x1E}, std::byte{0x1F}};
+        const auto PasswordRecord = MakeDefinition(AccountInput{.AccountId = AccountId{7011},
+            .CredentialValue = Credential::Password("socks5-password")});
         const auto UuidRecord = MakeDefinition(
             AccountInput{.AccountId = AccountId{7012}, .CredentialValue = Credential::Uuid(UuidBytes)});
         const auto PskRecord = MakeDefinition(
             AccountInput{.AccountId = AccountId{7013}, .CredentialValue = Credential::Psk("ss2022-psk")});
         const auto TokenRecord = MakeDefinition(
             AccountInput{.AccountId = AccountId{7014}, .CredentialValue = Credential::Token("trojan-token")});
-        const auto ExtensionRecord =
-            MakeDefinition(AccountInput{.AccountId = AccountId{7015},
-                                        .CredentialValue = Credential::Extension("extension-token")});
+        const auto ExtensionRecord = MakeDefinition(AccountInput{.AccountId = AccountId{7015},
+            .CredentialValue = Credential::Extension("extension-token")});
         auto Directory = std::make_shared<AccountStore>();
         ASSERT_TRUE(Publish(*Directory, PasswordRecord));
         ASSERT_TRUE(Publish(*Directory, UuidRecord));
@@ -215,23 +204,21 @@ namespace
 
     TEST(Authenticator, TypedDirectoryInspectAndAuthenticate)
     {
+        using Prism::DirectoryAuthenticator;
         using Prism::Account::AccountStore;
         using Prism::Account::Credential;
         using Prism::Account::CredentialView;
-        using Prism::DirectoryAuthenticator;
 
         auto Directory = std::make_shared<AccountStore>();
-        const auto Record =
-            MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7020},
-                                        .CredentialValue = Credential::Extension("typed-extension")});
+        const auto Record = MakeDefinition(AccountInput{.AccountId = Prism::AccountId{7020},
+            .CredentialValue = Credential::Extension("typed-extension")});
         ASSERT_TRUE(Publish(*Directory, Record));
 
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
-        auto Result = Auth.Authenticate(
-            Prism::AuthenticationRequest{.AccountId = {},
-                                         .Identity = "non-secret-identity",
-                                         .Credential = CredentialView::Extension("typed-extension"),
-                                         .Rate = {}});
+        auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.AccountId = {},
+            .Identity = "non-secret-identity",
+            .Credential = CredentialView::Extension("typed-extension"),
+            .Rate = {}});
 
         ASSERT_TRUE(Result.has_value());
         EXPECT_EQ(Result->AccountId(), Prism::AccountId{7020});
@@ -250,10 +237,10 @@ namespace
 
     TEST(Authenticator, UuidCredentialUsesNumericAccountAndStableDisplayIdentity)
     {
+        using Prism::DirectoryAuthenticator;
         using Prism::Account::AccountStore;
         using Prism::Account::Credential;
         using Prism::Account::CredentialView;
-        using Prism::DirectoryAuthenticator;
 
         Prism::Account::UuidBytes Uuid{};
         Uuid[0] = std::byte{0x21};
@@ -265,9 +252,9 @@ namespace
 
         Prism::DirectoryAuthenticator Auth(CompileView(*Directory));
         auto Result = Auth.Authenticate(Prism::AuthenticationRequest{.AccountId = {},
-                                                                     .Identity = {},
-                                                                     .Credential = CredentialView::Uuid(Uuid),
-                                                                     .Rate = {}});
+            .Identity = {},
+            .Credential = CredentialView::Uuid(Uuid),
+            .Rate = {}});
 
         ASSERT_TRUE(Result.has_value());
         EXPECT_TRUE(Result->Identity().empty());
@@ -306,11 +293,11 @@ namespace
         std::exception_ptr Exception;
         std::optional<Prism::AuthenticationResult> Result;
         Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
-                      [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
-                      {
-                          Exception = Error;
-                          Result.emplace(std::move(Value));
-                      });
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            {
+                Exception = Error;
+                Result.emplace(std::move(Value));
+            });
         Io.run();
         ASSERT_FALSE(Exception);
         ASSERT_TRUE(Result);
@@ -321,11 +308,11 @@ namespace
         Io.restart();
         Result.reset();
         Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Denied),
-                      [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
-                      {
-                          Exception = Error;
-                          Result.emplace(std::move(Value));
-                      });
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            {
+                Exception = Error;
+                Result.emplace(std::move(Value));
+            });
         Io.run();
         ASSERT_FALSE(Exception);
         ASSERT_TRUE(Result);
@@ -348,11 +335,11 @@ namespace
         std::exception_ptr Exception;
         std::optional<Prism::AuthenticationResult> Result;
         Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
-                      [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
-                      {
-                          Exception = Error;
-                          Result.emplace(std::move(Value));
-                      });
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            {
+                Exception = Error;
+                Result.emplace(std::move(Value));
+            });
         Io.run();
         ASSERT_FALSE(Exception);
         ASSERT_TRUE(Result);
@@ -373,11 +360,11 @@ namespace
         std::exception_ptr Exception;
         std::optional<Prism::AuthenticationResult> Result;
         Net::co_spawn(Io, Prism::Account::RetryAuthentication(Attempt, Busy),
-                      [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
-                      {
-                          Exception = Error;
-                          Result.emplace(std::move(Value));
-                      });
+            [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+            {
+                Exception = Error;
+                Result.emplace(std::move(Value));
+            });
         Io.run();
         ASSERT_FALSE(Exception);
         ASSERT_TRUE(Result);
@@ -398,16 +385,15 @@ namespace
         };
         std::exception_ptr Exception;
         std::optional<Prism::AuthenticationResult> Result;
-        Net::co_spawn(
-            Io,
-            Prism::Account::RetryAuthentication(
-                Attempt, Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy)),
+        Net::co_spawn(Io,
+            Prism::Account::RetryAuthentication(Attempt,
+                Prism::Account::MakeFailure(Prism::Account::FailureReason::Busy)),
             Net::bind_cancellation_slot(Signal.slot(),
-                                        [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
-                                        {
-                                            Exception = Error;
-                                            Result.emplace(std::move(Value));
-                                        }));
+                [&](std::exception_ptr Error, Prism::AuthenticationResult Value)
+                {
+                    Exception = Error;
+                    Result.emplace(std::move(Value));
+                }));
         Net::post(Io, [&Signal] { Signal.emit(Net::cancellation_type::all); });
         Io.run();
         ASSERT_FALSE(Exception);

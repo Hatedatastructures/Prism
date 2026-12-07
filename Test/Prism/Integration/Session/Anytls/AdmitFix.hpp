@@ -1,19 +1,20 @@
 /** @file AdmitFix.hpp @brief AnyTLS 接入测试的 fixture、流量观察和出站载体。 */
 #pragma once
 
-#include <Prism/Account/AuthPort.hpp>
-#include <Prism/Account/AcctBind.hpp>
-#include <Prism/Contract/Ingress/MuxSession.hpp>
-#include <Prism/Contract/Services/Stream.hpp>
-#include <Prism/Foundation/Generation/Lifetime.hpp>
-#include <Prism/Foundation/Utility/FlowSink.hpp>
-#include <Prism/Net/Host.hpp>
-#include <Prism/Protocols/Anytls/Frame.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <TestSupport/Prism/ProvBind.hpp>
+#include <Prism/Account/Auth/Port.hpp>
+#include <Prism/Account/Binding.hpp>
+#include <Prism/Contracts/Services/Stream.hpp>
+#include <Prism/Contracts/Transport/MuxSession.hpp>
+#include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Infra/Support/FlowSink.hpp>
+#include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/Host.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Reliable.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Frame.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -25,6 +26,8 @@
 #include <span>
 #include <stdexcept>
 #include <system_error>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Prism/Provider/ProvBind.hpp>
 #include <utility>
 #include <vector>
 
@@ -39,7 +42,7 @@ namespace
     struct Result
     {
         /** @brief 场景使用的账户绑定。 */
-        std::shared_ptr<const Prism::Account::AcctBind> Record;
+        std::shared_ptr<const Prism::Account::AccountBinding> Record;
         /** @brief 为根会话及测试数据报提供代次使用状态。 */
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState{
             std::make_shared<Prism::Foundation::GenerationUseState>()};
@@ -116,8 +119,9 @@ namespace
         /** @brief 弱引用根会话，用于检查其生命周期。 */
         std::weak_ptr<Prism::Contract::MuxSession> WeakRoot;
         /** @brief 弱引用出站载体，用于检查其保留和释放。 */
-        std::weak_ptr<Prism::IoCarrier> WeakOutbound;
+        std::weak_ptr<Prism::IoTransport> WeakOutbound;
     };
+
     /** @brief 选择 AnyTLS 接入测试的故障与嵌套场景。 */
     struct ScenarioOptions final
     {
@@ -132,6 +136,7 @@ namespace
         /** @brief 是否注入一次出站关闭失败。 */
         bool CloseFailure{false};
     };
+
     /** @brief 持有 AnyTLS 场景的传输、监听器和完成信号。 */
     struct Fixture final : Result
     {
@@ -139,15 +144,19 @@ namespace
          * @brief 创建本地监听器、内存流和拨号同步通道。
          * @param Ex 供夹具网络对象使用的执行器。
          */
-        explicit Fixture(Net::any_io_executor Ex) : Acceptor(Ex, Tcp::endpoint(Tcp::v4(), 0)), Deadline(Ex), Finished(Ex, 8)
+        explicit Fixture(Net::any_io_executor Ex)
+            : Acceptor(Ex, Tcp::endpoint(Tcp::v4(), 0)), Deadline(Ex), Finished(Ex, 8)
         {
-            auto [C,S] = Prism::MakeMemoryPair(Ex);
+            auto [C, S] = Prism::MakeMemoryPair(Ex);
             Client = std::make_shared<Prism::MemStream>(std::move(C));
             ClientFrames = std::make_unique<Prism::Anytls::FrameReader>(Client);
             Server = std::make_shared<Prism::MemStream>(std::move(S));
-            DialStartedSignal = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
-            DialRelease = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
-            DialCompletedSignal = std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
+            DialStartedSignal =
+                std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
+            DialRelease =
+                std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
+            DialCompletedSignal =
+                std::make_shared<Net::experimental::channel<void(boost::system::error_code)>>(Ex, 1);
         }
 
         /**
@@ -156,14 +165,24 @@ namespace
         auto Stop()
             -> void
         {
-            if (Owner) { Owner->Cancel(); Owner->Close(); }
+            if (Owner)
+            {
+                Owner->Cancel();
+                Owner->Close();
+            }
             (void)Client->Close();
-            if (Server) (void)Server->Close();
+            if (Server)
+                (void)Server->Close();
             boost::system::error_code Error;
-            Acceptor.close(Error); Deadline.cancel();
-            for (const auto& Socket : Targets) Socket->close(Error);
-            DialStartedSignal->close(); DialRelease->close(); DialCompletedSignal->close();
+            Acceptor.close(Error);
+            Deadline.cancel();
+            for (const auto& Socket : Targets)
+                Socket->close(Error);
+            DialStartedSignal->close();
+            DialRelease->close();
+            DialCompletedSignal->close();
         }
+
         /** @brief AnyTLS 服务端的临时 TCP 接收器。 */
         Tcp::acceptor Acceptor;
         /** @brief 控制测试拨号等待的期限计时器。 */
@@ -172,9 +191,9 @@ namespace
         Net::experimental::channel<void(boost::system::error_code)> Finished;
         /** @brief 内存客户端流与服务端流的共享载体。 */
         /** @brief 客户端使用的内存流共享载体。 */
-        Prism::SharedIoCarrier Client;
+        Prism::SharedIoTransport Client;
         /** @brief 服务端使用的内存流共享载体。 */
-        Prism::SharedIoCarrier Server;
+        Prism::SharedIoTransport Server;
         /** @brief 从客户端流读取 AnyTLS 帧的 reader。 */
         std::unique_ptr<Prism::Anytls::FrameReader> ClientFrames;
         /** @brief 被测试的 AnyTLS 多路复用根会话。 */
@@ -200,11 +219,12 @@ namespace
         /** @brief 通知拨号等待已完成的通道。 */
         std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> DialCompletedSignal;
     };
+
     /**
      * @brief 关闭底层载体后按场景注入一次关闭失败。
      * @note 仅在底层关闭成功且场景状态仍存活时记录关闭次数。
      */
-    class FailingTransmission final : public Prism::IoCarrier
+    class FailingTransmission final : public Prism::IoTransport
     {
     public:
         /**
@@ -212,31 +232,40 @@ namespace
          * @param Inner 非空的底层共享载体。
          * @param State 按弱引用观察关闭次数和故障配置的夹具。
          */
-        FailingTransmission(Prism::SharedIoCarrier Inner, std::weak_ptr<Fixture> State)
-            : Prism::IoCarrier(Inner->Executor()), Inner_(std::move(Inner)), State_(std::move(State)) {}
+        FailingTransmission(Prism::SharedIoTransport Inner, std::weak_ptr<Fixture> State)
+            : Prism::IoTransport(Inner->Executor()), Inner_(std::move(Inner)), State_(std::move(State))
+        {
+        }
 
         /**
          * @brief 获取底层载体的执行器。
          * @return 底层载体的执行器副本。
          */
         auto Executor() const
-            -> ExecutorType override { return Inner_->Executor(); }
+            -> ExecutorType override
+        {
+            return Inner_->Executor();
+        }
 
         /**
          * @brief 借用底层载体。
          * @return 底层载体指针；包装器销毁后指针失效。
          */
         [[nodiscard]] auto NextLayer() noexcept
-            -> Prism::IoCarrier* override
-        { return Inner_.get(); }
+            -> Prism::IoTransport* override
+        {
+            return Inner_.get();
+        }
 
         /**
          * @brief 借用只读底层载体。
          * @return 底层载体常量指针；包装器销毁后指针失效。
          */
         [[nodiscard]] auto NextLayer() const noexcept
-            -> const Prism::IoCarrier* override
-        { return Inner_.get(); }
+            -> const Prism::IoTransport* override
+        {
+            return Inner_.get();
+        }
 
         /**
          * @brief 向底层载体启动一次读取。
@@ -266,7 +295,9 @@ namespace
          */
         auto StartWriteShutdown(Completion Handler)
             -> void override
-        { Inner_->WriteShutdown(std::move(Handler)); }
+        {
+            Inner_->WriteShutdown(std::move(Handler));
+        }
 
         /**
          * @brief 关闭底层载体并按配置注入首次关闭失败。
@@ -276,7 +307,8 @@ namespace
             -> ControlResult override
         {
             const auto InnerClose = Inner_->Close();
-            if (!InnerClose) return std::unexpected(InnerClose.error());
+            if (!InnerClose)
+                return std::unexpected(InnerClose.error());
             if (const auto State = State_.lock())
             {
                 ++State->CloseAttempts;
@@ -285,8 +317,7 @@ namespace
                 {
                     ++State->CloseFailures;
                     State->OutboundCloseFailureObserved = true;
-                    return std::unexpected(
-                        Prism::Fault::Failure{Prism::Fault::Code::IoError});
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
                 }
             }
             return {};
@@ -297,22 +328,31 @@ namespace
          * @return 底层取消调用未抛异常时返回成功。
          */
         [[nodiscard]] auto OnCancel()
-            -> ControlResult override { (void)Inner_->Cancel(); return {}; }
+            -> ControlResult override
+        {
+            (void)Inner_->Cancel();
+            return {};
+        }
 
         /**
          * @brief 查询底层载体是否打开。
          * @return 底层载体打开时为 true，否则为 false。
          */
         auto IsOpen() const
-            -> bool override { return Inner_->IsOpen(); }
+            -> bool override
+        {
+            return Inner_->IsOpen();
+        }
+
     private:
         /** @brief 被包装并持有的底层共享载体。 */
-        Prism::SharedIoCarrier Inner_;
+        Prism::SharedIoTransport Inner_;
         /** @brief 弱引用的故障注入与关闭计数状态。 */
         std::weak_ptr<Fixture> State_;
         /** @brief 本包装器成功关闭底层载体后的调用次数。 */
         std::size_t CloseCalls_{0};
     };
+
     /** @brief 记录 AnyTLS 流量和观察回调结果。 */
     class Traffic final : public Prism::Foundation::FlowSink
     {
@@ -321,7 +361,9 @@ namespace
          * @brief 关联流量观察结果与测试夹具。
          * @param State 按弱引用接收的观察状态。
          */
-        explicit Traffic(std::weak_ptr<Fixture> State) : State_(std::move(State)) {}
+        explicit Traffic(std::weak_ptr<Fixture> State) : State_(std::move(State))
+        {
+        }
 
         /**
          * @brief 累计流量并记录完成通知或观察异常。
@@ -332,10 +374,12 @@ namespace
         {
             if (const auto State = State_.lock())
             {
-                State->Up += Event.Up; State->Down += Event.Down;
+                State->Up += Event.Up;
+                State->Down += Event.Down;
                 if (Event.Kind == Prism::Foundation::TrafficEventKind::Completed)
                 {
-                    ++State->Reports; ++State->CompletedReports;
+                    ++State->Reports;
+                    ++State->CompletedReports;
                     (void)State->Finished.try_send(boost::system::error_code{});
                 }
                 else
@@ -361,11 +405,16 @@ namespace
          */
         auto Retire(Prism::Foundation::TrafficRetirement Owner)
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
-        { (void)Owner; co_return std::expected<void, Prism::Fault::Failure>{}; }
+        {
+            (void)Owner;
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+
     private:
         /** @brief 弱引用的流量计数及完成信号状态。 */
         std::weak_ptr<Fixture> State_;
     };
+
     /** @brief 测试拨号器，可等待释放信号以观察取消。 */
     class Egress final : public Prism::Contract::StreamEgress
     {
@@ -374,7 +423,9 @@ namespace
          * @brief 创建由夹具控制等待状态的测试拨号器。
          * @param State 按弱引用接收的场景状态。
          */
-        explicit Egress(std::weak_ptr<Fixture> State) : State_(std::move(State)) {}
+        explicit Egress(std::weak_ptr<Fixture> State) : State_(std::move(State))
+        {
+        }
 
         /**
          * @brief 连接目标，或按场景等待释放并报告取消。
@@ -382,7 +433,7 @@ namespace
          * @return 等待拨号完成；成功返回载体，失败返回 Unreachable 或 Canceled。
          */
         auto Connect(Prism::Network::Target Target)
-            -> Net::awaitable<std::expected<Prism::SharedIoCarrier, Prism::Fault::Failure>> override
+            -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>> override
         {
             const auto State = State_.lock();
             if (State)
@@ -403,24 +454,81 @@ namespace
             }
             Tcp::socket Socket(co_await Net::this_coro::executor);
             boost::system::error_code Error;
-            co_await Socket.async_connect(Tcp::endpoint(*Prism::Network::IpAddress(Target.Host),
-                Target.Port), Net::redirect_error(Net::use_awaitable, Error));
+            co_await Socket.async_connect(Tcp::endpoint(*Prism::Network::IpAddress(Target.Host), Target.Port),
+                Net::redirect_error(Net::use_awaitable, Error));
             if (Error)
             {
-                co_return std::unexpected(Prism::Fault::Failure{
-                    Prism::Fault::Code::Unreachable, static_cast<std::error_code>(Error)});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unreachable,
+                    static_cast<std::error_code>(Error)});
             }
             auto Reliable = std::make_shared<Prism::Transport::Reliable>(std::move(Socket));
             if (State && State->CloseFailure)
             {
                 auto Outbound = std::make_shared<FailingTransmission>(Reliable, State);
                 State->WeakOutbound = Outbound;
-                co_return Prism::SharedIoCarrier{std::move(Outbound)};
+                co_return Prism::SharedIoTransport{std::move(Outbound)};
             }
-            co_return Prism::SharedIoCarrier{std::move(Reliable)};
+            co_return Prism::SharedIoTransport{std::move(Reliable)};
         }
+
     private:
         /** @brief 弱引用的拨号门控与故障注入状态。 */
         std::weak_ptr<Fixture> State_;
     };
+
+    [[nodiscard]] inline auto ResolveMaxStreams(const std::shared_ptr<Fixture>& State)
+        -> std::uint32_t
+    {
+        if (State->Siblings || State->Nested)
+        {
+            return 2U;
+        }
+        return 1U;
+    }
+
+    [[nodiscard]] inline auto MakeCloseStorage(const bool CloseFailure)
+        -> std::shared_ptr<Prism::Executor::CloseStore>
+    {
+        if (CloseFailure)
+        {
+            return std::make_shared<Prism::Executor::CloseStore>();
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] inline auto MakeCloseContext(const bool CloseFailure,
+        const std::shared_ptr<Prism::Executor::CloseStore>& Storage)
+        -> std::shared_ptr<Prism::Executor::IoContextOwner>
+    {
+        if (CloseFailure)
+        {
+            return Prism::Executor::IoContextOwner::Create(Storage);
+        }
+        return nullptr;
+    }
+
+    template <typename ContextType>
+    [[nodiscard]] inline auto SelectDrivenIo(ContextType& Context, Net::io_context& Fallback)
+        -> Net::io_context&
+    {
+        if (Context)
+        {
+            return Context->Io;
+        }
+        return Fallback;
+    }
+
+    /**
+     * @brief 用真实有界字节池构造 AnyTLS admission 接入输入。
+     * @param Inbound 按值接收的入站载体共享句柄。
+     * @param Metadata 按值接收的请求元数据快照。
+     * @return 包含载体、元数据和字节池的接入输入。
+     */
+    [[nodiscard]] inline auto MakeStreamAcceptInput(Prism::SharedIoTransport Inbound,
+        Prism::Contract::RequestMetadata Metadata)
+        -> Prism::Contract::StreamAcceptInput
+    {
+        return {std::move(Inbound), std::move(Metadata),
+            std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8})};
+    }
 } // namespace

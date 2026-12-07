@@ -4,18 +4,18 @@
  * @details 覆盖认证、半关闭和空闲超时。
  */
 
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Foundation/Memory/BytePool.hpp>
-#include <Prism/Net/Services/DialEgress.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Protocols/Trojan/IngressFac.hpp>
-#include <Prism/Protocols/Trojan/Trojan.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Memory/Pool/Bytes.hpp>
+#include <Prism/Network/Dialer/Egress.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -37,7 +37,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <TestSupport/Fixtures/RunHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
 
 #include "RunHelp.hpp"
 
@@ -50,7 +50,7 @@ namespace
     namespace Trojan = Prism::Trojan;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using Tcp = Net::ip::tcp;
 
     namespace TrojanE2E = Prism::Testing::TrojanE2E;
@@ -84,7 +84,7 @@ namespace
     {
         auto& Result = Flow.Result;
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             const auto StartResult =
@@ -176,8 +176,8 @@ namespace
         Net::io_context IoContext;
         auto Echo = StartTrojanTcpEcho(IoContext);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<TrojanChainState>(
-            TrojanChainState{IoContext.get_executor(), EchoPort});
+        auto StateObj =
+            std::make_shared<TrojanChainState>(TrojanChainState{IoContext.get_executor(), EchoPort});
         auto Accounts = MakeTrojanListenerAccounts(ServerConfig, Prism::GenerationId{1});
 
         Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = IoContext.get_executor(),
@@ -186,8 +186,8 @@ namespace
             .Publication = Accounts->Publication});
 
         RunCoro(IoContext,
-            RunTrojanConnectFlow(TrojanConnectFlow{IoContext, Listener, Echo, Target, ClientConfig,
-                StateObj, Output}));
+            RunTrojanConnectFlow(
+                TrojanConnectFlow{IoContext, Listener, Echo, Target, ClientConfig, StateObj, Output}));
         EXPECT_FALSE(*Echo.Failure);
         return Output;
     }
@@ -261,7 +261,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             const auto StartResult =
@@ -336,8 +336,7 @@ namespace
             .Publication = Accounts->Publication});
 
         bool SawClose = false;
-        RunCoro(IoContext,
-            RunTrojanDialRefusedFlow(TrojanDialRefusedFlow{IoContext, Listener, SawClose}));
+        RunCoro(IoContext, RunTrojanDialRefusedFlow(TrojanDialRefusedFlow{IoContext, Listener, SawClose}));
         EXPECT_TRUE(SawClose);
     }
 
@@ -355,7 +354,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             const auto StartResult =
@@ -446,8 +445,8 @@ namespace
         Net::io_context IoContext;
         auto Echo = StartTrojanTcpEcho(IoContext);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<TrojanChainState>(
-            TrojanChainState{IoContext.get_executor(), EchoPort});
+        auto StateObj =
+            std::make_shared<TrojanChainState>(TrojanChainState{IoContext.get_executor(), EchoPort});
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{3});
 
@@ -457,8 +456,7 @@ namespace
             .Publication = Accounts->Publication});
 
         bool CleanEof = false;
-        RunCoro(IoContext,
-            RunTrojanHalfCloseFlow(TrojanHalfCloseFlow{IoContext, Listener, Echo, CleanEof}));
+        RunCoro(IoContext, RunTrojanHalfCloseFlow(TrojanHalfCloseFlow{IoContext, Listener, Echo, CleanEof}));
         EXPECT_TRUE(CleanEof);
         EXPECT_FALSE(*Echo.Failure);
     }
@@ -477,7 +475,7 @@ namespace
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
-        SharedIoCarrier Proxy;
+        SharedIoTransport Proxy;
         try
         {
             const auto StartResult =
@@ -512,8 +510,7 @@ namespace
                     }
                     if (Proxy)
                     {
-                        Net::steady_timer Timer(
-                            Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
+                        Net::steady_timer Timer(Flow.Ioc.get_executor(), std::chrono::milliseconds(400));
                         co_await Timer.async_wait(Net::use_awaitable);
                         std::array<std::byte, 8> Buffer{};
                         const auto Read = co_await Proxy->ReadSome(Buffer);
@@ -549,8 +546,8 @@ namespace
         Net::io_context IoContext;
         auto Echo = StartTrojanTcpEcho(IoContext);
         const auto EchoPort = Echo.Acceptor->local_endpoint().port();
-        auto StateObj = std::make_shared<TrojanChainState>(
-            TrojanChainState{IoContext.get_executor(), EchoPort});
+        auto StateObj =
+            std::make_shared<TrojanChainState>(TrojanChainState{IoContext.get_executor(), EchoPort});
         const Trojan::ServerConfig Configuration{"Secret"};
         auto Accounts = MakeTrojanListenerAccounts(Configuration, Prism::GenerationId{4});
 
@@ -562,8 +559,7 @@ namespace
             .Publication = Accounts->Publication});
 
         bool Closed = false;
-        RunCoro(IoContext,
-            RunTrojanIdleFlow(TrojanIdleFlow{IoContext, Listener, Echo, Closed}));
+        RunCoro(IoContext, RunTrojanIdleFlow(TrojanIdleFlow{IoContext, Listener, Echo, Closed}));
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*Echo.Failure);
     }

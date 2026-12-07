@@ -3,8 +3,8 @@
  * @brief 双数据库 owner 的初始化、恢复与关闭实现。
  */
 
+#include <Prism/Application/Storage/Store/DirectoryLock.hpp>
 #include <Prism/Application/Storage/StoreRun.hpp>
-#include <Prism/Application/Storage/Detail/DirLock.hpp>
 
 #include <system_error>
 #include <utility>
@@ -146,7 +146,7 @@ PRAGMA user_version=1;
             if (Query.Uint(3) < Query.Uint(4))
                 throw Prism::Storage::SqliteError(SQLITE_CORRUPT);
             Rows.emplace_back(Query.String(0), Query.String(1), Query.Signed(2),
-                              Query.Uint(3) - Query.Uint(4));
+                Query.Uint(3) - Query.Uint(4));
         }
         for (const auto& Row : Rows)
             RecoverReservation(Row);

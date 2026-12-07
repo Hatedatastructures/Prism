@@ -4,8 +4,8 @@
  */
 #pragma once
 
-#include <Prism/Foundation/Identifier/Id.hpp>
-#include <Prism/Runtime/GenPublish.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
+#include <Prism/Runtime/Control/GenerationPublish.hpp>
 #include <Prism/Runtime/PostCode.hpp>
 
 #include <atomic>
@@ -77,8 +77,7 @@ namespace Prism::Runtime::Detail
          * @param 1 被禁止复制的邮箱。
          * @return 操作已删除，无法调用。
          */
-        auto operator=(const Mailbox&)
-            -> Mailbox& = delete;
+        auto operator=(const Mailbox&) -> Mailbox& = delete;
 
         /**
          * @brief 禁止移动邮箱。
@@ -91,8 +90,7 @@ namespace Prism::Runtime::Detail
          * @param 1 被禁止移动的邮箱。
          * @return 操作已删除，无法调用。
          */
-        auto operator=(Mailbox&&)
-            -> Mailbox& = delete;
+        auto operator=(Mailbox&&) -> Mailbox& = delete;
 
         /**
          * @brief 尝试向邮箱提交命令。

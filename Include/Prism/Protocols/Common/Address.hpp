@@ -1,24 +1,26 @@
 /**
  * @file Address.hpp
- * @brief 协议共用的地址文本解析及地址体编解码。
+ * @brief 协议共用的地址文本解析及地址体构建与解析。
  */
 
 #pragma once
 
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <span>
-#include <string_view>
-#include <type_traits>
-#include <vector>
+#include <Prism/Infra/Error.hpp>
+#include <Prism/Network/Target.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ip/address_v6.hpp>
 
-#include <Prism/Foundation/Error.hpp>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
 
 namespace Prism::Protocol::Common
 {
@@ -31,24 +33,28 @@ namespace Prism::Protocol::Common
      * @param[out] Output 输出地址字节；非法输入时置全零。
      * @return 文本合法时返回 true，否则返回 false。
      */
-    [[nodiscard]] auto ParseIpv4Text(
-        std::string_view Text,
-        std::array<std::uint8_t, 4>& Output)
+    [[nodiscard]] auto ParseIpv4Text(std::string_view Text, std::array<std::uint8_t, 4>& Output)
         -> bool;
 
     /**
-     * @brief 将地址类型、地址体和大端端口追加到缓冲。
-     * @tparam Addr 含 Type、Host 和 Port 字段的协议地址类型。
+     * @brief 将四字节 IPv4 格式化为点分十进制文本。
+     * @param Bytes 四个网络字节序 IPv4 字节。
+     * @param[out] Output 接收结果的字符串。
+     */
+    auto FormatIpv4(std::span<const std::uint8_t, 4> Bytes, std::string& Output)
+        -> void;
+
+    /**
+     * @brief 将地址类型与地址体追加到缓冲，不含端口。
+     * @tparam Addr 含 Type 与 Host 字段的协议地址类型。
      * @tparam Alloc 输出缓冲分配器。
      * @param AddressValue 目标地址；IPv6 先按文本解析，失败时接受 16 字节原始地址。
      * @param[in,out] Output 接收追加字节的缓冲，可能发生分配。
-     * @return 编码成功为 true；地址类型或内容无效时为 false，且不追加字节。
+     * @return 构建成功为 true；地址类型或内容无效时为 false，且不追加字节。
      * @details 类型字节取自 Type 的枚举值。
      */
     template <typename Addr, typename Alloc>
-    inline auto EncodeAddress(
-        const Addr& AddressValue,
-        std::vector<std::uint8_t, Alloc>& Output)
+    inline auto EncodeAddressBody(const Addr& AddressValue, std::vector<std::uint8_t, Alloc>& Output)
         -> bool
     {
         using EnumT = std::decay_t<decltype(AddressValue.Type)>;
@@ -61,8 +67,9 @@ namespace Prism::Protocol::Common
             }
             Output.push_back(static_cast<std::uint8_t>(AddressValue.Type));
             Output.insert(Output.end(), Ipv4Bytes.begin(), Ipv4Bytes.end());
+            return true;
         }
-        else if (AddressValue.Type == EnumT::Ipv6)
+        if (AddressValue.Type == EnumT::Ipv6)
         {
             std::array<std::uint8_t, 16> Bytes{};
             boost::system::error_code ErrorCode;
@@ -81,8 +88,9 @@ namespace Prism::Protocol::Common
             }
             Output.push_back(static_cast<std::uint8_t>(AddressValue.Type));
             Output.insert(Output.end(), Bytes.begin(), Bytes.end());
+            return true;
         }
-        else if (AddressValue.Type == EnumT::Domain)
+        if (AddressValue.Type == EnumT::Domain)
         {
             if (AddressValue.Host.empty() || AddressValue.Host.size() > 0xFF)
             {
@@ -91,8 +99,25 @@ namespace Prism::Protocol::Common
             Output.push_back(static_cast<std::uint8_t>(AddressValue.Type));
             Output.push_back(static_cast<std::uint8_t>(AddressValue.Host.size()));
             Output.insert(Output.end(), AddressValue.Host.begin(), AddressValue.Host.end());
+            return true;
         }
-        else
+        return false;
+    }
+
+    /**
+     * @brief 将地址类型、地址体和大端端口追加到缓冲。
+     * @tparam Addr 含 Type、Host 和 Port 字段的协议地址类型。
+     * @tparam Alloc 输出缓冲分配器。
+     * @param AddressValue 目标地址；IPv6 先按文本解析，失败时接受 16 字节原始地址。
+     * @param[in,out] Output 接收追加字节的缓冲，可能发生分配。
+     * @return 构建成功为 true；地址类型或内容无效时为 false，且不追加字节。
+     * @details 类型字节取自 Type 的枚举值。
+     */
+    template <typename Addr, typename Alloc>
+    inline auto EncodeAddress(const Addr& AddressValue, std::vector<std::uint8_t, Alloc>& Output)
+        -> bool
+    {
+        if (!EncodeAddressBody(AddressValue, Output))
         {
             return false;
         }
@@ -111,9 +136,7 @@ namespace Prism::Protocol::Common
      * @details IPv4 和 IPv6 转为文本，域名原样复制。
      */
     template <typename Addr, typename ReadExact>
-    [[nodiscard]] inline auto ReadAddressBody(
-        Addr& AddressValue,
-        ReadExact ReadFunction)
+    [[nodiscard]] inline auto ReadAddressBody(Addr& AddressValue, ReadExact ReadFunction)
         -> Net::awaitable<Prism::Error>
     {
         using EnumT = std::decay_t<decltype(AddressValue.Type)>;
@@ -124,16 +147,7 @@ namespace Prism::Protocol::Common
             {
                 co_return Prism::Error::IoError;
             }
-            std::array<char, 16> Buffer{};
-            std::snprintf(
-                Buffer.data(),
-                Buffer.size(),
-                "%u.%u.%u.%u",
-                Ipv4Bytes[0],
-                Ipv4Bytes[1],
-                Ipv4Bytes[2],
-                Ipv4Bytes[3]);
-            AddressValue.Host = Buffer.data();
+            FormatIpv4(std::span<const std::uint8_t, 4>(Ipv4Bytes), AddressValue.Host);
         }
         else if (AddressValue.Type == EnumT::Ipv6)
         {
@@ -163,5 +177,39 @@ namespace Prism::Protocol::Common
             co_return Prism::Error::BadMessage;
         }
         co_return Prism::Error::None;
+    }
+
+    /**
+     * @brief 将协议 wire 地址转换为拥有完整地址的网络目标。
+     * @tparam Ipv6Encoding IPv6 地址在 Host 中的表示格式。
+     * @tparam Addr 含 Type、Host 和 Port 字段的协议地址类型。
+     * @param Input 借用的协议地址。
+     * @return 成功返回拥有地址与端口的转发目标；类型或主机无效时返回错误。
+     */
+    template <Prism::Network::HostEncoding Ipv6Encoding = Prism::Network::HostEncoding::Ipv6Bytes,
+        typename Addr>
+    [[nodiscard]] inline auto ToNetworkTarget(const Addr& Input)
+        -> std::expected<Prism::Network::Target, Prism::Fault::Failure>
+    {
+        using EnumT = std::decay_t<decltype(Input.Type)>;
+        auto Encoding = Prism::Network::HostEncoding::Domain;
+        if (Input.Type == EnumT::Ipv4)
+        {
+            Encoding = Prism::Network::HostEncoding::Ipv4Text;
+        }
+        else if (Input.Type == EnumT::Ipv6)
+        {
+            Encoding = Ipv6Encoding;
+        }
+        else if (Input.Type != EnumT::Domain)
+        {
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
+        }
+        auto Host = Prism::Network::DecodeHost(Encoding, Input.Host);
+        if (!Host)
+        {
+            return std::unexpected(Host.error());
+        }
+        return Prism::Network::Target{std::move(*Host), Input.Port, Prism::Network::RouteKind::Forward};
     }
 } // namespace Prism::Protocol::Common

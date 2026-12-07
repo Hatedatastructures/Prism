@@ -4,10 +4,19 @@
  * @details 覆盖往返、空闲和流 EOF 终止。
  */
 
-#include <gtest/gtest.h>
-#include <Prism/Contract/Services/Datagram.hpp>
-#include <Test/Prism/Runtime/Session/AdmitHelp.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
+#include <Prism/Contracts/Packet/Service.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Handling.hpp>
+#include <Prism/Network/Dialer/Dialer.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Reliable.hpp>
+#include <Prism/Protocols/Proxy/AnyTls/Admission.hpp>
+#include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vless/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vless/Vless.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
+#include <Prism/Runtime/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -17,6 +26,7 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
@@ -29,21 +39,10 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <Test/Prism/Runtime/Session/Control/AdmitHelp.hpp>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <vector>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Handling.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Anytls/Ingress.hpp>
-#include <Prism/Protocols/Vless/Ingress.hpp>
-#include <Prism/Protocols/Trojan/IngressFac.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
-#include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <Prism/Protocols/Vless/Vless.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
 
 namespace
 {
@@ -54,7 +53,7 @@ namespace
     namespace Vless = Prism::Vless;
     namespace Fault = Prism::Fault;
     using Prism::Error;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     using Tcp = Net::ip::tcp;
     using Udp = Net::ip::udp;
 
@@ -74,7 +73,7 @@ namespace
      * @param Owner 借用的上游状态，须存活至协程结束。
      * @return 等待上游协程结束。
      */
-    auto RunVlessUdpEchoServer(const VlessUdpEchoOwner &Owner)
+    auto RunVlessUdpEchoServer(const VlessUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         std::array<std::byte, 65535> Buffer{};
@@ -82,15 +81,13 @@ namespace
         {
             Udp::endpoint Source;
             boost::system::error_code ErrorCode;
-            const auto Size = co_await Owner.Socket->async_receive_from(
-                Net::buffer(Buffer), Source,
+            const auto Size = co_await Owner.Socket->async_receive_from(Net::buffer(Buffer), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
                 co_return;
             }
-            co_await Owner.Socket->async_send_to(
-                Net::buffer(Buffer.data(), Size), Source,
+            co_await Owner.Socket->async_send_to(Net::buffer(Buffer.data(), Size), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
             if (ErrorCode)
             {
@@ -104,83 +101,77 @@ namespace
      * @param Owner 借用的上游状态，须存活至协程结束。
      * @return 等待三次接收处理结束；收发出错时提前结束。
      */
-    auto RunVlessUdpBurstServer(const VlessUdpEchoOwner &Owner)
+    auto RunVlessUdpBurstServer(const VlessUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
-        Udp::socket Rogue(Owner.Socket->get_executor(),
-            Udp::endpoint(Net::ip::address_v4::loopback(), 0));
+        Udp::socket Rogue(Owner.Socket->get_executor(), Udp::endpoint(Net::ip::address_v4::loopback(), 0));
         std::array<std::byte, 65535> Buffer{};
         for (std::size_t Index = 0; Index < 3U; ++Index)
         {
             Udp::endpoint Source;
             boost::system::error_code ErrorCode;
-            const auto Size = co_await Owner.Socket->async_receive_from(
-                Net::buffer(Buffer), Source,
+            const auto Size = co_await Owner.Socket->async_receive_from(Net::buffer(Buffer), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
-            if (ErrorCode) co_return;
-            if (Index == 0U) continue;
+            if (ErrorCode)
+                co_return;
+            if (Index == 0U)
+                continue;
             if (Index == 1U)
             {
                 const std::array<std::uint8_t, 1> Spoofed{0xFE};
                 co_await Rogue.async_send_to(Net::buffer(Spoofed), Source,
                     Net::redirect_error(Net::use_awaitable, ErrorCode));
-                if (ErrorCode) co_return;
+                if (ErrorCode)
+                    co_return;
             }
-            co_await Owner.Socket->async_send_to(
-                Net::buffer(Buffer.data(), Size), Source,
+            co_await Owner.Socket->async_send_to(Net::buffer(Buffer.data(), Size), Source,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
-            if (ErrorCode) co_return;
+            if (ErrorCode)
+                co_return;
             if (Index == 1U)
             {
-                co_await Owner.Socket->async_send_to(
-                    Net::buffer(Buffer.data(), Size), Source,
+                co_await Owner.Socket->async_send_to(Net::buffer(Buffer.data(), Size), Source,
                     Net::redirect_error(Net::use_awaitable, ErrorCode));
-                if (ErrorCode) co_return;
+                if (ErrorCode)
+                    co_return;
             }
         }
     }
 
     /** @brief 启动 VLESS UDP 回环上游并返回其关闭 owner。 */
-    auto StartVlessUdpEcho(Net::io_context &Io)
+    auto StartVlessUdpEcho(Net::io_context& Io)
         -> VlessUdpEchoOwner
     {
         VlessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
         Owner.Socket->open(Udp::v4(), Owner.OpenError);
-        Owner.Socket->bind(
-            Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0),
-            Owner.OpenError);
+        Owner.Socket->bind(Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0), Owner.OpenError);
         Owner.Done = std::make_shared<UdpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), RunVlessUdpEchoServer(Owner),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), RunVlessUdpEchoServer(Owner),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                 {
                     *Owner.Failure = ErrorValue;
                 }
-                (void)Owner.Done->try_send(
-                    boost::system::error_code{}, true);
+                (void)Owner.Done->try_send(boost::system::error_code{}, true);
             });
         return Owner;
     }
 
     /** @brief 启动不按请求一问一答的固定场景 UDP 上游。 */
-    auto StartVlessUdpBurstEcho(Net::io_context &Io)
+    auto StartVlessUdpBurstEcho(Net::io_context& Io)
         -> VlessUdpEchoOwner
     {
         VlessUdpEchoOwner Owner;
         Owner.Socket = std::make_shared<Udp::socket>(Io.get_executor());
         Owner.Socket->open(Udp::v4(), Owner.OpenError);
-        Owner.Socket->bind(
-            Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0),
-            Owner.OpenError);
+        Owner.Socket->bind(Udp::endpoint(Net::ip::make_address("127.0.0.1"), 0), Owner.OpenError);
         Owner.Done = std::make_shared<UdpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), RunVlessUdpBurstServer(Owner),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), RunVlessUdpBurstServer(Owner),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                     *Owner.Failure = ErrorValue;
@@ -190,7 +181,7 @@ namespace
     }
 
     /** @brief 关闭 VLESS UDP 回环上游并等待其协程结束。 */
-    auto StopVlessUdpEcho(VlessUdpEchoOwner &Owner)
+    auto StopVlessUdpEcho(VlessUdpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
@@ -209,9 +200,8 @@ namespace
      * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
      * @return 等待两项清理尝试；存在已记录异常时重新抛出。
      */
-    auto FinishVlessUdpFlow(
-        VlessUdpEchoOwner &Echo, Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    auto FinishVlessUdpFlow(VlessUdpEchoOwner& Echo, Runtime::TcpListen& Listener,
+        std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -243,11 +233,10 @@ namespace
     }
 
     /** @brief 启动 VLESS UDP 测试 listener，并统一处理启动结果。 */
-    auto StartVlessUdpListener(Runtime::TcpListen &Listener)
+    auto StartVlessUdpListener(Runtime::TcpListen& Listener)
         -> Net::awaitable<bool>
     {
-        const auto Result = co_await Listener.Start(
-            Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        const auto Result = co_await Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(Result, Fault::Code::Success);
         co_return Result == Fault::Code::Success;
     }
@@ -258,9 +247,8 @@ namespace
      * @param Listener 借用的 listener，须存活至拨号结束。
      * @return 等待拨号完成；成功交付共享连接，失败交付原始错误。
      */
-    auto DialVlessUdpListener(
-        Net::io_context &Ioc, Runtime::TcpListen &Listener)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
+    auto DialVlessUdpListener(Net::io_context& Ioc, Runtime::TcpListen& Listener)
+        -> Net::awaitable<std::expected<SharedIoTransport, Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -269,15 +257,12 @@ namespace
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedIoCarrier Connection =
-            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        SharedIoTransport Connection = std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
 
     /** @brief 关闭 VLESS UDP client connection，并保存首个关闭异常。 */
-    auto CloseVlessUdpConnection(
-        Vless::SharedDgram &Proxy,
-        std::exception_ptr &FirstFailure)
+    auto CloseVlessUdpConnection(Vless::SharedDgram& Proxy, std::exception_ptr& FirstFailure)
         -> void
     {
         try
@@ -308,19 +293,17 @@ namespace
         return MakeUuid();
     }
 
-
     /** @brief 构造启用 UDP 数据面的 VLESS 服务端接入工厂。 */
     auto MakeAcceptVlessUdp(Prism::Contract::DatagramServices Datagrams,
-        std::shared_ptr<Prism::Foundation::GenerationUseState> UseState,
-        Net::any_io_executor Executor)
-        -> std::shared_ptr<Prism::Contract::StrmFact>
+        std::shared_ptr<Prism::Foundation::GenerationUseState> UseState, Net::any_io_executor Executor)
+        -> std::shared_ptr<Prism::Contract::StreamFactory>
     {
         Vless::ServerConfig Configuration;
         Configuration.uuid = TestUuid();
         Configuration.EnableUdp = true;
         return Prism::Testing::MakeVlessIngress(std::move(Configuration),
-            Prism::Testing::ProtocolIngressResources{
-                std::move(Datagrams), std::move(UseState), std::move(Executor)},
+            Prism::Testing::ProtocolIngressResources{std::move(Datagrams), std::move(UseState),
+                std::move(Executor)},
             Prism::Vless::IngressRoute{});
     }
 
@@ -330,8 +313,9 @@ namespace
     {
         Prism::Contract::DatagramServices Services;
         Services.IdleTimeout = IdleTimeout;
-        Services.Resolve = [EchoPort](Prism::Network::Target)
-            -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
+        Services.Resolve =
+            [EchoPort](
+                Prism::Network::Target) -> Net::awaitable<std::expected<Udp::endpoint, Prism::Fault::Failure>>
         { co_return Udp::endpoint(Net::ip::address_v4::loopback(), EchoPort); };
         return Services;
     }
@@ -348,16 +332,15 @@ namespace
         {
             auto Inbound = std::move(Admission.Inbound);
             Runtime::SessionOptions Options;
-            Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Options.Services->Bytes =
+                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
             auto Services = MakeDatagramServices(EchoPort, IdleTimeout);
             Services.Traffic = Recorder;
             auto UseState = Prism::Testing::MakeProtocolIngressUseState();
             Options.Services->GenerationUseState = UseState;
-            Options.Services->AcceptProtocol = MakeAcceptVlessUdp(
-                std::move(Services), UseState, Inbound->Executor());
-            return Runtime::SessionAdmissionResult{
-                std::make_shared<Runtime::Session>(std::move(Options))};
+            Options.Services->AcceptProtocol =
+                MakeAcceptVlessUdp(std::move(Services), UseState, Inbound->Executor());
+            return Runtime::SessionAdmissionResult{std::make_shared<Runtime::Session>(std::move(Options))};
         }
     };
 
@@ -366,50 +349,50 @@ namespace
      * @param Proxy 借用的非空连接引用，须存活至等待结束。
      * @return 读取先完成且字节数为零或有错误时返回 true，否则返回 false。
      */
-    auto WaitForStreamRejection(const Vless::SharedDgram &Proxy)
+    auto WaitForStreamRejection(const Vless::SharedDgram& Proxy)
         -> Net::awaitable<bool>
     {
         std::array<std::byte, 64> Buffer{};
         Net::steady_timer Watchdog(Proxy->Executor());
         Watchdog.expires_after(std::chrono::seconds(2));
         bool TimedOut = false;
-        Watchdog.async_wait([&Proxy, &TimedOut](const boost::system::error_code &Error)
-        {
-            if (Error) return;
-            TimedOut = true;
-            const auto Closed = Proxy->Close();
-            (void)Closed;
-        });
+        Watchdog.async_wait(
+            [&Proxy, &TimedOut](const boost::system::error_code& Error)
+            {
+                if (Error)
+                    return;
+                TimedOut = true;
+                const auto Closed = Proxy->Close();
+                (void)Closed;
+            });
         const auto Read = co_await Proxy->ReadSome(std::span(Buffer));
         Watchdog.cancel();
         co_return !TimedOut && (Read.Bytes == 0U || Read.Failure.Failed());
     }
 
-
     /** @brief 组织 UDP 回显场景；自身和借用对象须保持至协程结束。 */
     struct VlessUdpEchoScenario final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessUdpEchoOwner &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessUdpEchoOwner& Echo;
         std::uint16_t EchoPort;
-        const std::vector<std::uint8_t> &Payload;
-        bool &HandshakeOk;
+        const std::vector<std::uint8_t>& Payload;
+        bool& HandshakeOk;
     };
 
     /** @brief 组织 UDP 数据包交换；借用对象须保持至协程结束。 */
     struct VlessUdpPacketExchange final
     {
-        Runtime::TcpListen &Listener;
+        Runtime::TcpListen& Listener;
         Vless::SharedDgram Proxy;
-        const std::vector<std::uint8_t> &Payload;
+        const std::vector<std::uint8_t>& Payload;
     };
 
     auto RunVlessUdpPacketExchange(VlessUdpPacketExchange Flow)
         -> Net::awaitable<void>
     {
-        const auto Sent = co_await Flow.Proxy->AsyncSendDatagram(
-            std::span<const std::uint8_t>(Flow.Payload));
+        const auto Sent = co_await Flow.Proxy->AsyncSendDatagram(std::span<const std::uint8_t>(Flow.Payload));
         EXPECT_TRUE(Sent.Succeeded());
         if (!Sent.Succeeded())
         {
@@ -428,7 +411,7 @@ namespace
         Flow.Proxy->Close();
     }
 
-    auto RunVlessUdpEchoScenario(VlessUdpEchoScenario &Scenario)
+    auto RunVlessUdpEchoScenario(VlessUdpEchoScenario& Scenario)
         -> Net::awaitable<void>
     {
         std::exception_ptr FirstFailure;
@@ -437,17 +420,15 @@ namespace
         {
             if (co_await StartVlessUdpListener(Scenario.Listener))
             {
-                auto Raw = co_await DialVlessUdpListener(
-                    Scenario.Ioc, Scenario.Listener);
+                auto Raw = co_await DialVlessUdpListener(Scenario.Ioc, Scenario.Listener);
                 if (Raw)
                 {
                     Vless::ClientConfig ClientConfig;
                     ClientConfig.uuid = TestUuid();
-                    auto ConnectResult = co_await Vless::ConnectPacket(
-                        std::move(*Raw), ClientConfig,
+                    auto ConnectResult = co_await Vless::ConnectPacket(std::move(*Raw), ClientConfig,
                         Vless::Address{Vless::AddressType::Ipv4, "127.0.0.1", Scenario.EchoPort});
-                    Scenario.HandshakeOk = static_cast<bool>(ConnectResult) &&
-                                           static_cast<bool>(*ConnectResult);
+                    Scenario.HandshakeOk =
+                        static_cast<bool>(ConnectResult) && static_cast<bool>(*ConnectResult);
                     if (ConnectResult)
                     {
                         EXPECT_TRUE(*ConnectResult);
@@ -463,14 +444,14 @@ namespace
                     else
                     {
                         ADD_FAILURE() << "VLESS UDP handshake failed: "
-                            << Prism::Fault::Describe(ConnectResult.error().Code)
-                            << " Native=" << ConnectResult.error().Native.category().name()
-                            << ":" << ConnectResult.error().Native.value();
+                                      << Prism::Fault::Describe(ConnectResult.error().Code)
+                                      << " Native=" << ConnectResult.error().Native.category().name() << ":"
+                                      << ConnectResult.error().Native.value();
                     }
                     if (Proxy)
                     {
-                        co_await RunVlessUdpPacketExchange(VlessUdpPacketExchange{
-                            Scenario.Listener, Proxy, Scenario.Payload});
+                        co_await RunVlessUdpPacketExchange(
+                            VlessUdpPacketExchange{Scenario.Listener, Proxy, Scenario.Payload});
                     }
                 }
             }
@@ -482,26 +463,27 @@ namespace
         CloseVlessUdpConnection(Proxy, FirstFailure);
         co_await FinishVlessUdpFlow(Scenario.Echo, Scenario.Listener, FirstFailure);
     }
+
     /** @brief 组织控制流关闭场景；借用对象须保持至协程结束。 */
     struct VlessUdpStreamCloseFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessUdpEchoOwner &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessUdpEchoOwner& Echo;
         std::uint16_t EchoPort;
-        bool &Closed;
+        bool& Closed;
         bool SendEof;
     };
 
     /** @brief 组织 UDP 连续发送场景；借用对象须保持至协程结束。 */
     struct VlessUdpBurstFlow final
     {
-        Net::io_context &Ioc;
-        Runtime::TcpListen &Listener;
-        VlessUdpEchoOwner &Echo;
+        Net::io_context& Ioc;
+        Runtime::TcpListen& Listener;
+        VlessUdpEchoOwner& Echo;
         std::uint16_t EchoPort;
-        std::exception_ptr &FirstFailure;
-        bool &Completed;
+        std::exception_ptr& FirstFailure;
+        bool& Completed;
     };
 
     /** @brief 不等待请求对应回包地连续发送 VLESS 数据报并验证多回包与来源过滤。 */
@@ -512,18 +494,15 @@ namespace
         Vless::SharedDgram Proxy;
         if (Flow.Completed)
         {
-            auto Raw = co_await DialVlessUdpListener(
-                Flow.Ioc, Flow.Listener);
+            auto Raw = co_await DialVlessUdpListener(Flow.Ioc, Flow.Listener);
             Flow.Completed = bool(Raw);
             if (Flow.Completed)
             {
                 Vless::ClientConfig Config;
                 Config.uuid = TestUuid();
-                auto Connection = co_await Vless::ConnectPacket(
-                    std::move(*Raw), Config,
+                auto Connection = co_await Vless::ConnectPacket(std::move(*Raw), Config,
                     Vless::Address{Vless::AddressType::Ipv4, "127.0.0.1", Flow.EchoPort});
-                Flow.Completed = static_cast<bool>(Connection) &&
-                                 static_cast<bool>(*Connection);
+                Flow.Completed = static_cast<bool>(Connection) && static_cast<bool>(*Connection);
                 if (Connection)
                 {
                     EXPECT_TRUE(*Connection);
@@ -539,9 +518,9 @@ namespace
                 else
                 {
                     ADD_FAILURE() << "VLESS UDP burst handshake failed: "
-                        << Prism::Fault::Describe(Connection.error().Code)
-                        << " Native=" << Connection.error().Native.category().name()
-                        << ":" << Connection.error().Native.value();
+                                  << Prism::Fault::Describe(Connection.error().Code)
+                                  << " Native=" << Connection.error().Native.category().name() << ":"
+                                  << Connection.error().Native.value();
                 }
             }
         }
@@ -551,8 +530,7 @@ namespace
         {
             for (const auto& Input : Inputs)
             {
-                const auto Sent = co_await Proxy->AsyncSendDatagram(
-                    std::span<const std::uint8_t>(Input));
+                const auto Sent = co_await Proxy->AsyncSendDatagram(std::span<const std::uint8_t>(Input));
                 if (!Sent.Succeeded())
                 {
                     Flow.Completed = false;
@@ -570,13 +548,15 @@ namespace
                 Net::steady_timer Watchdog(Proxy->Executor());
                 Watchdog.expires_after(std::chrono::seconds(2));
                 bool TimedOut = false;
-                Watchdog.async_wait([&Proxy, &TimedOut](const boost::system::error_code &Error)
-                {
-                    if (Error) return;
-                    TimedOut = true;
-                    const auto Closed = Proxy->Close();
-                    (void)Closed;
-                });
+                Watchdog.async_wait(
+                    [&Proxy, &TimedOut](const boost::system::error_code& Error)
+                    {
+                        if (Error)
+                            return;
+                        TimedOut = true;
+                        const auto Closed = Proxy->Close();
+                        (void)Closed;
+                    });
                 const auto ReceivedResult = co_await Proxy->AsyncReceiveDatagram(Payload);
                 Watchdog.cancel();
                 if (TimedOut || !ReceivedResult.Succeeded())
@@ -588,7 +568,8 @@ namespace
             }
         }
         const std::vector<std::vector<std::uint8_t>> Expected{{}, {}, {0x22, 0x23}};
-        if (Flow.Completed) Flow.Completed = Received == Expected;
+        if (Flow.Completed)
+            Flow.Completed = Received == Expected;
 
         if (Flow.Completed)
         {
@@ -596,13 +577,15 @@ namespace
             Net::steady_timer ExtraReplyWatchdog(Proxy->Executor());
             ExtraReplyWatchdog.expires_after(std::chrono::milliseconds(100));
             bool TimedOut = false;
-            ExtraReplyWatchdog.async_wait([&Proxy, &TimedOut](const boost::system::error_code &Error)
-            {
-                if (Error) return;
-                TimedOut = true;
-                const auto Closed = Proxy->Close();
-                (void)Closed;
-            });
+            ExtraReplyWatchdog.async_wait(
+                [&Proxy, &TimedOut](const boost::system::error_code& Error)
+                {
+                    if (Error)
+                        return;
+                    TimedOut = true;
+                    const auto Closed = Proxy->Close();
+                    (void)Closed;
+                });
             const auto Extra = co_await Proxy->AsyncReceiveDatagram(Unexpected);
             ExtraReplyWatchdog.cancel();
             Flow.Completed = TimedOut && !Extra.Succeeded();
@@ -622,21 +605,19 @@ namespace
         {
             if (co_await StartVlessUdpListener(Flow.Listener))
             {
-                auto Raw = co_await DialVlessUdpListener(
-                    Flow.Ioc, Flow.Listener);
+                auto Raw = co_await DialVlessUdpListener(Flow.Ioc, Flow.Listener);
                 if (Raw)
                 {
                     Vless::ClientConfig ClientConfig;
                     ClientConfig.uuid = TestUuid();
-                    auto ConnectResult = co_await Vless::ConnectPacket(
-                        std::move(*Raw), ClientConfig,
+                    auto ConnectResult = co_await Vless::ConnectPacket(std::move(*Raw), ClientConfig,
                         Vless::Address{Vless::AddressType::Ipv4, "127.0.0.1", Flow.EchoPort});
                     if (!ConnectResult)
                     {
                         ADD_FAILURE() << "VLESS UDP stream-close handshake failed: "
-                            << Prism::Fault::Describe(ConnectResult.error().Code)
-                            << " Native=" << ConnectResult.error().Native.category().name()
-                            << ":" << ConnectResult.error().Native.value();
+                                      << Prism::Fault::Describe(ConnectResult.error().Code)
+                                      << " Native=" << ConnectResult.error().Native.category().name() << ":"
+                                      << ConnectResult.error().Native.value();
                     }
                     else if (!*ConnectResult)
                     {
@@ -654,9 +635,9 @@ namespace
                             if (!Shutdown)
                             {
                                 ADD_FAILURE() << "VLESS UDP stream half-close failed: "
-                                    << Prism::Fault::Describe(Shutdown.error().Code)
-                                    << " Native=" << Shutdown.error().Native.category().name()
-                                    << ':' << Shutdown.error().Native.value();
+                                              << Prism::Fault::Describe(Shutdown.error().Code)
+                                              << " Native=" << Shutdown.error().Native.category().name()
+                                              << ':' << Shutdown.error().Native.value();
                             }
                         }
                         Flow.Closed = co_await WaitForStreamRejection(Proxy);
@@ -682,16 +663,12 @@ namespace
         auto UpstreamFailure = Echo.Failure;
 
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(5), Recorder},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{7})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{7})});
 
         bool HandshakeOk = false;
-        VlessUdpEchoScenario Scenario{
-            Io, Listener, Echo, EchoPort, Payload, HandshakeOk};
+        VlessUdpEchoScenario Scenario{Io, Listener, Echo, EchoPort, Payload, HandshakeOk};
         RunCoro(Io, RunVlessUdpEchoScenario(Scenario));
 
         EXPECT_TRUE(HandshakeOk);
@@ -710,15 +687,13 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
         auto Recorder = std::make_shared<Prism::Testing::TrafficRecorder>();
-        Runtime::TcpListen Listener(Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(2), Recorder},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{8})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{8})});
         bool Completed = false;
         std::exception_ptr FirstFailure;
-        RunCoro(Io, RunVlessUdpBurstFlow(
-            VlessUdpBurstFlow{Io, Listener, Echo, EchoPort, FirstFailure, Completed}));
+        RunCoro(Io,
+            RunVlessUdpBurstFlow(VlessUdpBurstFlow{Io, Listener, Echo, EchoPort, FirstFailure, Completed}));
 
         EXPECT_TRUE(Completed);
         EXPECT_FALSE(*UpstreamFailure);
@@ -734,16 +709,13 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::milliseconds(120), {}},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{9})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{9})});
 
         bool Closed = false;
-        RunCoro(Io, RunVlessUdpStreamCloseFlow(
-            VlessUdpStreamCloseFlow{Io, Listener, Echo, EchoPort, Closed, false}));
+        RunCoro(Io,
+            RunVlessUdpStreamCloseFlow(VlessUdpStreamCloseFlow{Io, Listener, Echo, EchoPort, Closed, false}));
 
         EXPECT_TRUE(Closed);
         EXPECT_FALSE(*UpstreamFailure);
@@ -757,16 +729,14 @@ namespace
         const auto EchoPort = Echo.Socket->local_endpoint().port();
         auto UpstreamFailure = Echo.Failure;
 
-        Runtime::TcpListen Listener(
-            Runtime::TcpListen::Options{
-            .Executor = Io.get_executor(),
+        Runtime::TcpListen Listener(Runtime::TcpListen::Options{.Executor = Io.get_executor(),
             .Factory = VlessUdpSessionFactory{EchoPort, std::chrono::seconds(5), {}},
-            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(
-                Prism::GenerationId{10})});
+            .Publication = Prism::Testing::Runtime::MakeListenerTestPublication(Prism::GenerationId{10})});
 
         bool StreamClosed = false;
-        RunCoro(Io, RunVlessUdpStreamCloseFlow(
-            VlessUdpStreamCloseFlow{Io, Listener, Echo, EchoPort, StreamClosed, true}));
+        RunCoro(Io,
+            RunVlessUdpStreamCloseFlow(
+                VlessUdpStreamCloseFlow{Io, Listener, Echo, EchoPort, StreamClosed, true}));
 
         EXPECT_TRUE(StreamClosed);
         EXPECT_FALSE(*UpstreamFailure);

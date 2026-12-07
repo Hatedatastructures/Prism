@@ -47,7 +47,7 @@ UDP 探索对照使用 `-Phase UdpLadder -Protocol ss2022-udp|xudp -ExploratoryW
 - 峰值私有提交来自 `GetProcessMemoryInfo` 的 `PeakPagefileUsage`，驻留峰值来自 `PeakWorkingSetSize`；后者与提交内存不同。采样和终止前均尝试记录峰值，强制终止可能只保留此前样本。
 - 当前拓扑读取 processor group、物理核、SMT 和效率等级，但角色只分配在 group 0；group 0 核数不足会拒绝执行。每臂预绑定互不重叠的连续 TCP/UDP 服务端口块，释放后仍存在竞争窗口，绑定失败应保留为失格。
 - `Churn30` 使用直接 Trojan/TLS 客户端，证书验证开启，为 3,000 个请求预检并分配 3,000 个非动态 TCP 源端口；每请求还估计一个服务端到目标的动态端口。其他三段 TCP 拓扑在 100/s × 30 s 下的保守需求为 9,000，超过守护器的 4,096 增量限制，必须拒绝，不能调高阈值。直接拓扑只验证端口预算和真实请求，不能与包含独立前端的容量结果混用。
-- VMess、Trojan、XHTTP、SS2022 UDP 和 XUDP 有适配器，XHTTP 已完成双臂短请求内容校验，但该测量对失格。TrustTunnel 修正账号 ID 与用户名一致后曾完成双臂内容校验，该对失格且迁移后需复验。SS2022 的一次 8×8 自验曾在 Prism 首关联就绪时失败，后续 1×1 自验两臂均完成内容校验，但性能对失格，不能解释先前失败；另一轮 8×8 的 mihomo 首关联超时。当前源码和客户端仍需复验。 [历史自验](../../Scripts/Performance/MeasurementHarness-20261201.md)
+- VMess、Trojan、XHTTP、SS2022 UDP 和 XUDP 有适配器，XHTTP 已完成双臂短请求内容校验，但该测量对失格。TrustTunnel 修正账号 ID 与用户名一致后曾完成双臂内容校验，该对失格且迁移后需复验。SS2022 的一次 8×8 自验曾在 Prism 首关联就绪时失败，后续 1×1 自验两臂均完成内容校验，但性能对失格，不能解释先前失败；另一轮 8×8 的 mihomo 首关联超时。当前源码和客户端仍需复验。
 - 持续容量、短连接、慢读、UDP 阶梯及等负载 fixture 仍处于自验阶段；缺少完整双工、全部 UDP 组合、过载恢复、单连接复用 64 条 XHTTP H2 流证据、连接续期和冻结源码验证。不得通过复用 VMess nonce 绕过连接上限。
 
 历史矩阵 1.4.0 依主会话裁决：仅 target/ingress 共同负载核适用 5% 频率门槛；估计跨度大于 100% 标记 `ARTIFACT_SUSPECT` 并保留原值，不单独因跨度失格，100% 只是显式启发式，不是硬件真值证明。客户端/前端环境对等由 3 对同镜像 A/A 的每对对称比 ≤1.05 验证，热点和 CPU 余量不变。`Invoke-XQua.ps1 -OutputDirectory <仓库内已有空目录>` 先做 64 流 A/A，全部通过才执行正式窗口；六场景 `-Execute` 目前因未接入 A/A 保护而拒绝执行。历史 1.3.x 不重判。

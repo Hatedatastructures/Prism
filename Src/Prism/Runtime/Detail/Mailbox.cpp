@@ -76,7 +76,7 @@ namespace Prism::Runtime::Detail
             if (Position - Head >= Capacity_)
                 return std::unexpected(WorkerDispatchResult::Full);
             if (Tail_.compare_exchange_weak(Position, Position + 1, std::memory_order_acq_rel,
-                                            std::memory_order_relaxed))
+                    std::memory_order_relaxed))
                 break;
         }
         return Reservation{Position};

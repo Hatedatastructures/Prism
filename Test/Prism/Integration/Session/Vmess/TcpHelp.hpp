@@ -4,19 +4,15 @@
  */
 #pragma once
 
-#include <gtest/gtest.h>
-
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Net/Dialer/Dialer.hpp>
-#include <Prism/Protocols/Vmess/IngressFac.hpp>
-#include <Prism/Protocols/Vmess/Vmess.hpp>
-#include <Prism/Runtime/TcpListen.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Dialer/Dialer.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Reliable.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Admission.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
+#include <Prism/Runtime/Network/TcpListener.hpp>
 #include <Prism/Runtime/Session.hpp>
-#include <Prism/Transport/Reliable.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
-#include <TestSupport/Fixtures/RunHelp.hpp>
-#include <TestSupport/Prism/Protocol/Ingress.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -24,6 +20,7 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
+#include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
@@ -31,6 +28,8 @@
 #include <exception>
 #include <expected>
 #include <memory>
+#include <TestSupport/Fixtures/Runtime/RunHelp.hpp>
+#include <TestSupport/Prism/Ingress/ProtocolIngress.hpp>
 #include <utility>
 
 namespace Prism::Testing::VmessTcpE2E
@@ -41,7 +40,7 @@ namespace Prism::Testing::VmessTcpE2E
     namespace Network = Prism::Network;
     namespace Vmess = Prism::Vmess;
     namespace Fault = Prism::Fault;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
     /** @brief Boost.Asio TCP 协议类型。 */
     using Tcp = Net::ip::tcp;
     /** @brief VMess 纵向连接测试的结果类型。 */
@@ -70,24 +69,21 @@ namespace Prism::Testing::VmessTcpE2E
      * @param Io 拨号和接受协程共用的事件循环，借用至协程结束。
      * @return 持有监听器、完成通道和异常状态的所有者。
      */
-    inline auto StartVmessTcpEcho(Net::io_context &Io)
+    inline auto StartVmessTcpEcho(Net::io_context& Io)
         -> VmessTcpEchoOwner
     {
         VmessTcpEchoOwner Owner;
-        Owner.Acceptor = std::make_shared<Tcp::acceptor>(
-            Io, Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        Owner.Acceptor = std::make_shared<Tcp::acceptor>(Io, Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         Owner.Done = std::make_shared<TcpEchoDone>(Io.get_executor(), 1);
         Owner.Failure = std::make_shared<std::exception_ptr>();
-        Net::co_spawn(
-            Io.get_executor(), Prism::Testing::AcceptEchoLoop(*Owner.Acceptor),
-            [Owner](const std::exception_ptr &ErrorValue)
+        Net::co_spawn(Io.get_executor(), Prism::Testing::AcceptEchoLoop(*Owner.Acceptor),
+            [Owner](const std::exception_ptr& ErrorValue)
             {
                 if (ErrorValue && !*Owner.Failure)
                 {
                     *Owner.Failure = ErrorValue;
                 }
-                (void)Owner.Done->try_send(
-                    boost::system::error_code{}, true);
+                (void)Owner.Done->try_send(boost::system::error_code{}, true);
             });
         return Owner;
     }
@@ -98,7 +94,7 @@ namespace Prism::Testing::VmessTcpE2E
      * @return 等待完成通知；接受协程记录了异常时重新抛出。
      * @note acceptor close 的错误码未检查。
      */
-    inline auto StopVmessTcpEcho(VmessTcpEchoOwner &Owner)
+    inline auto StopVmessTcpEcho(VmessTcpEchoOwner& Owner)
         -> Net::awaitable<void>
     {
         boost::system::error_code ErrorCode;
@@ -117,9 +113,8 @@ namespace Prism::Testing::VmessTcpE2E
      * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
      * @return 等待两项清理尝试；存在已记录异常时重新抛出。
      */
-    inline auto FinishVmessTcpFlow(
-        VmessTcpEchoOwner &Echo, Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    inline auto FinishVmessTcpFlow(VmessTcpEchoOwner& Echo, Runtime::TcpListen& Listener,
+        std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -156,9 +151,7 @@ namespace Prism::Testing::VmessTcpE2E
      * @param[in,out] FirstFailure 保存已有或首次捕获的异常。
      * @return 等待关闭尝试；存在已记录异常时重新抛出。
      */
-    inline auto FinishVmessListener(
-        Runtime::TcpListen &Listener,
-        std::exception_ptr &FirstFailure)
+    inline auto FinishVmessListener(Runtime::TcpListen& Listener, std::exception_ptr& FirstFailure)
         -> Net::awaitable<void>
     {
         try
@@ -183,11 +176,10 @@ namespace Prism::Testing::VmessTcpE2E
      * @param Listener 借用的 listener，须保持有效至等待结束。
      * @return 启动返回 Success 时为 true，否则为 false。
      */
-    inline auto StartVmessListener(Runtime::TcpListen &Listener)
+    inline auto StartVmessListener(Runtime::TcpListen& Listener)
         -> Net::awaitable<bool>
     {
-        const auto Result = co_await Listener.Start(
-            Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
+        const auto Result = co_await Listener.Start(Net::ip::tcp::endpoint(Net::ip::tcp::v4(), 0));
         EXPECT_EQ(Result, Fault::Code::Success);
         co_return Result == Fault::Code::Success;
     }
@@ -198,9 +190,8 @@ namespace Prism::Testing::VmessTcpE2E
      * @param Listener 借用的 listener，须存活至拨号结束。
      * @return 等待拨号完成；成功交付共享连接，失败交付原始错误。
      */
-    inline auto DialVmessListener(
-        Net::io_context &Ioc, Runtime::TcpListen &Listener)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Prism::Fault::Failure>>
+    inline auto DialVmessListener(Net::io_context& Ioc, Runtime::TcpListen& Listener)
+        -> Net::awaitable<std::expected<SharedIoTransport, Prism::Fault::Failure>>
     {
         Network::Dialer::Dialer Dialer(Ioc.get_executor());
         auto Dialed = co_await Dialer.Connect(
@@ -209,8 +200,7 @@ namespace Prism::Testing::VmessTcpE2E
         {
             co_return std::unexpected(Dialed.error());
         }
-        SharedIoCarrier Connection =
-            std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
+        SharedIoTransport Connection = std::make_shared<Prism::Transport::Reliable>(std::move(*Dialed));
         co_return Connection;
     }
 
@@ -220,9 +210,7 @@ namespace Prism::Testing::VmessTcpE2E
      * @param[in,out] FirstFailure 保存已有异常；无已有异常时记录本次捕获的异常。
      * @note Close 返回值不检查，且本函数不等待活动排空。
      */
-    inline auto CloseVmessConnection(
-        std::shared_ptr<Vmess::Conn<>> &Proxy,
-        std::exception_ptr &FirstFailure)
+    inline auto CloseVmessConnection(std::shared_ptr<Vmess::Conn<>>& Proxy, std::exception_ptr& FirstFailure)
         -> void
     {
         try
@@ -257,10 +245,8 @@ namespace Prism::Testing::VmessTcpE2E
      * @param Target 借用的拨号目标，须保持有效至等待结束。
      * @return 等待拨号结束；成功返回共享载体，失败返回拨号错误。
      */
-    inline auto DialVmessUpstream(
-        const std::shared_ptr<VmessChain> &State,
-        const Network::Target &Target)
-        -> Net::awaitable<std::expected<SharedIoCarrier, Fault::Failure>>
+    inline auto DialVmessUpstream(const std::shared_ptr<VmessChain>& State, const Network::Target& Target)
+        -> Net::awaitable<std::expected<SharedIoTransport, Fault::Failure>>
     {
         co_return co_await Prism::Testing::DialUpstream(State, Target);
     }
@@ -288,36 +274,36 @@ namespace Prism::Testing::VmessTcpE2E
             -> std::shared_ptr<Runtime::Session>
         {
             Runtime::SessionOptions Options;
-            Options.Services->Bytes = std::make_shared<Prism::Memory::BytePool>(
-                Prism::Memory::BytePoolOptions{.BlockCount = 8});
+            Options.Services->Bytes =
+                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
             auto UseState = Prism::Testing::MakeProtocolIngressUseState();
             Options.Services->GenerationUseState = UseState;
-            Options.Services->AcceptProtocol = Prism::Testing::MakeVmessIngress(
-                Configuration, Prism::Testing::VmessIngressResources{
-                    {}, {}, {}, UseState, Admission.Inbound->Executor()}, Prism::Vmess::IngressRoute{});
+            Options.Services->AcceptProtocol = Prism::Testing::MakeVmessIngress(Configuration,
+                Prism::Testing::VmessIngressResources{{}, {}, {}, UseState, Admission.Inbound->Executor()},
+                Prism::Vmess::IngressRoute{});
             if (RejectDial)
             {
-                Options.Services->Dial = [](const Network::Target &)
-                    -> Net::awaitable<std::expected<Prism::Network::DialStream,
-                        Fault::Failure>>
+                Options.Services->Dial = [](const Network::Target&)
+                    -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
                 { co_return std::unexpected(Fault::Failure{Fault::Code::ConnectionRefused}); };
             }
             else
             {
                 const auto ChainValue = Chain;
-                Options.Services->Dial = [ChainValue](const Network::Target &Target)
-                    -> Net::awaitable<std::expected<Prism::Network::DialStream,
-                        Fault::Failure>>
+                Options.Services->Dial = [ChainValue](const Network::Target& Target)
+                    -> Net::awaitable<std::expected<Prism::Network::DialStream, Fault::Failure>>
                 {
                     auto Dialed = co_await DialVmessUpstream(ChainValue, Target);
-                    if (!Dialed) co_return std::unexpected(Dialed.error());
+                    if (!Dialed)
+                        co_return std::unexpected(Dialed.error());
                     co_return Prism::Network::DialStream{std::move(*Dialed)};
                 };
             }
-            if (RelayIdleTimeout.count() != 0) Options.Services->RelayIdleTimeout = RelayIdleTimeout;
+            if (RelayIdleTimeout.count() != 0)
+                Options.Services->RelayIdleTimeout = RelayIdleTimeout;
             Options.Services->Traffic = Traffic;
             return std::make_shared<Runtime::Session>(std::move(Options));
         }
     };
 
-}
+} // namespace Prism::Testing::VmessTcpE2E

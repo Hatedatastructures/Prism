@@ -5,22 +5,21 @@
  */
 
 #pragma once
-#include <Prism/Contract/Ingress/StrmFact.hpp>
+#include <Prism/Contracts/Plane/StreamFactory.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Runtime/Recognition/Candidate/Pipeline.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
+#include <Prism/Runtime/Session/Services.hpp>
+#include <Prism/Runtime/Session/Trace/Ring.hpp>
+#include <Prism/Runtime/Session/Trace/Writer.hpp>
 
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <memory>
 #include <string>
-
-#include <Prism/Runtime/ActTrans.hpp>
-#include <Prism/Runtime/Recognition/Pipeline.hpp>
-#include <Prism/Runtime/Session/SessCtrl.hpp>
-#include <Prism/Runtime/Session/SessReg.hpp>
-#include <Prism/Runtime/Session/Services.hpp>
-#include <Prism/Runtime/Session/Trace/Ring.hpp>
-#include <Prism/Runtime/Session/LogWriter.hpp>
-#include <Prism/Transport/IoCarrier.hpp>
 
 namespace Prism::Transport
 {
@@ -44,9 +43,9 @@ namespace Prism::Runtime
         /** @brief 本次会话使用的服务快照。 */
         SharedSessionServices Services{};
         /** @brief 借用 Session 的登记票据；RunSession 保持 Session 存活。 */
-        SessReg::Registration* Registration{nullptr};
+        SessionRegistry::Registration* Registration{nullptr};
         /** @brief 会话的共享控制状态。 */
-        std::shared_ptr<SessCtrl> Control{};
+        std::shared_ptr<SessionControl> Control{};
         /** @brief 会话跟踪记录器。 */
         std::shared_ptr<SessionTraceWriter> TraceWriter{};
         /** @brief 持有并排空活动载体的会话状态。 */
@@ -56,13 +55,13 @@ namespace Prism::Runtime
         /** @brief 用于唤醒识别阶段取消等待的通道。 */
         std::shared_ptr<SessionCancellationChannel> Cancellation{};
         /** @brief 默认的协议接入工厂。 */
-        std::shared_ptr<Prism::Contract::StrmFact> AcceptProtocol{};
+        std::shared_ptr<Prism::Contract::StreamFactory> AcceptProtocol{};
         /** @brief 本次运行使用的识别配置快照。 */
         Prism::Recognition::SharedProfile Profile{};
         /** @brief 根据识别候选查找接入工厂的回调。 */
         SessionServices::ResolveCandidateFn ResolveCandidate{};
         /** @brief 接入阶段当前使用的入站载体。 */
-        Prism::SharedIoCarrier Inbound{};
+        Prism::SharedIoTransport Inbound{};
         /** @brief 本次入站识别结果。 */
         Prism::Recognition::RecognizeResult Recognition{};
         /** @brief 识别和协议接入交付的唯一业务数据。 */

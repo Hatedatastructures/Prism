@@ -3,15 +3,13 @@
  * @brief 验证 TUIC 工厂经 Native QUIC 回调维护账户连接租约。
  */
 
-#include <TestSupport/Prism/TuicFix.hpp>
-
-#include <gtest/gtest.h>
-
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
+#include <gtest/gtest.h>
 
 #include <memory>
 #include <string>
+#include <TestSupport/Prism/Provider/TuicFix.hpp>
 #include <utility>
 #include <vector>
 
@@ -43,8 +41,8 @@ TEST(TuicFactory, AuthenticatesUdpOnlyUniBeforeDatagramWithoutBidi)
     Harness.Binding().Services.Associations =
         std::make_shared<Prism::Testing::TuicAssociation::Factory>(AssociationProbe);
     auto Options = Harness.Configure();
-    auto AuthProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.ValidAuthWire());
+    auto AuthProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.ValidAuthWire());
     auto Datagram = std::make_shared<RecordingDatagramProvider>(Harness.Io.get_executor());
     Datagram->Inject(MakePacketWire());
 
@@ -72,17 +70,18 @@ TEST(TuicFactory, AuthenticationFailureClosesBidiProvider)
     TuicTestHarness Harness;
     ASSERT_TRUE(Harness.Installed());
     std::size_t RelayCalls = 0;
-    Harness.Binding().Services.RelayStream = [&RelayCalls](Prism::Tuic::StreamRelayRequest)
-        -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+    Harness.Binding().Services.RelayStream =
+        [&RelayCalls](
+            Prism::Tuic::StreamRelayRequest) -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         ++RelayCalls;
         co_return std::expected<void, Prism::Fault::Failure>{};
     };
     auto Options = Harness.Configure();
-    auto AuthProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.InvalidAuthWire());
-    auto BidiProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), MakeConnectWire());
+    auto AuthProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.InvalidAuthWire());
+    auto BidiProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), MakeConnectWire());
 
     Options.OnUnidirectional(AuthProvider);
     Options.OnExporter(TestExporter);
@@ -103,7 +102,7 @@ TEST(TuicFactory, ConcurrentBidiStreamsShareOneAuthentication)
     std::size_t HandlerCalls = 0;
     std::size_t LeaseCalls = 0;
     Harness.Binding().Services.RelayStream = [&HandlerCalls, &LeaseCalls](
-                                                   Prism::Tuic::StreamRelayRequest Request)
+                                                 Prism::Tuic::StreamRelayRequest Request)
         -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         ++HandlerCalls;
@@ -112,21 +111,18 @@ TEST(TuicFactory, ConcurrentBidiStreamsShareOneAuthentication)
         co_return std::expected<void, Prism::Fault::Failure>{};
     };
     auto Options = Harness.Configure();
-    auto AuthProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), Harness.ValidAuthWire());
+    auto AuthProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), Harness.ValidAuthWire());
     auto AuthRelease = std::make_shared<Gate>(Harness.Io.get_executor(), 1);
     AuthProvider->SetGate(AuthRelease);
-    auto FirstBidi = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), MakeConnectWire());
-    auto SecondBidi = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), MakeConnectWire());
+    auto FirstBidi = std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), MakeConnectWire());
+    auto SecondBidi = std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), MakeConnectWire());
 
     Options.OnUnidirectional(AuthProvider);
     Options.OnExporter(TestExporter);
     Options.OnStream(FirstBidi);
     Options.OnStream(SecondBidi);
-    Net::post(Harness.Io, [AuthRelease]
-              { (void)AuthRelease->try_send(boost::system::error_code{}); });
+    Net::post(Harness.Io, [AuthRelease] { (void)AuthRelease->try_send(boost::system::error_code{}); });
     Harness.Io.run();
 
     EXPECT_EQ(Harness.Authenticator()->Calls(), 1U);
@@ -147,22 +143,23 @@ TEST(TuicFactory, CloseCancelsPendingAuthenticationAndCallsOwnerOnce)
     TuicTestHarness Harness;
     ASSERT_TRUE(Harness.Installed());
     std::size_t CloseOwnerCalls = 0;
-    Harness.Binding().Admission.CloseOwner = [&CloseOwnerCalls]()
-        -> std::expected<void, Prism::Fault::Failure>
+    Harness.Binding().Admission.CloseOwner =
+        [&CloseOwnerCalls]() -> std::expected<void, Prism::Fault::Failure>
     {
         ++CloseOwnerCalls;
         return {};
     };
     auto Options = Harness.Configure();
-    auto BidiProvider = std::make_shared<ScriptedStreamProvider>(
-        Harness.Io.get_executor(), std::vector<std::byte>{});
+    auto BidiProvider =
+        std::make_shared<ScriptedStreamProvider>(Harness.Io.get_executor(), std::vector<std::byte>{});
 
     Options.OnStream(BidiProvider);
-    Net::post(Harness.Io, [&Options]
-              {
-                  Options.OnClosed();
-                  Options.OnClosed();
-              });
+    Net::post(Harness.Io,
+        [&Options]
+        {
+            Options.OnClosed();
+            Options.OnClosed();
+        });
     Harness.Io.run();
 
     EXPECT_TRUE(BidiProvider->IsClosed());

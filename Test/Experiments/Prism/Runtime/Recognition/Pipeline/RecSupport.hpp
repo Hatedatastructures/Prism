@@ -7,9 +7,9 @@
 #include <Test/Experiments/Prism/Runtime/Recognition/Probe/ProbeRec.hpp>
 #include <Experiments/Prism/Runtime/Recognition/Route/Route.hpp>
 #include <Experiments/Prism/Runtime/Recognition/Scheme/Executor.hpp>
-#include <Prism/Contract/Ingress/Protocol.hpp>
-#include <TestSupport/Fixtures/MemStream.hpp>
-#include <TestSupport/Fixtures/RecogWire.hpp>
+#include <Prism/Contracts/Ingress/Protocol.hpp>
+#include <TestSupport/Fixtures/Stream/MemStream.hpp>
+#include <TestSupport/Fixtures/Runtime/RecogWire.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -32,7 +32,7 @@ namespace
     namespace experiment = Prism::Recognition::Experiment;
     using Prism::MakeMemoryPair;
     using Prism::MemStream;
-    using Prism::SharedIoCarrier;
+    using Prism::SharedIoTransport;
 
     /**
      * @brief 驱动测试协程，完成时停止事件循环并传播异常。

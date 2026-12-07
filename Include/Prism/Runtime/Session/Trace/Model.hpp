@@ -1,8 +1,8 @@
 /** @file Model.hpp @brief 有界会话生命周期轨迹的值模型与查询合同。 */
 #pragma once
 
-#include <Prism/Foundation/Fault/Code.hpp>
-#include <Prism/Foundation/Identifier/Id.hpp>
+#include <Prism/Infra/Fault/Code.hpp>
+#include <Prism/Infra/Support/EntityId.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -163,4 +163,4 @@ namespace Prism::Runtime
         /** @brief 是否仍有未扫描的记录。 */
         bool HasMore{false};
     };
-}
+} // namespace Prism::Runtime

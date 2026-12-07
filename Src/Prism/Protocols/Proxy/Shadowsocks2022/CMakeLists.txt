@@ -1,0 +1,35 @@
+PrismAddStaticTarget(PrismProtocolShadowsocks2022
+    SOURCES
+        Wire/Builder.cpp
+        Wire/KeyDerive.cpp
+        Wire/Parser.cpp
+        Binding.cpp
+        GateRun.cpp
+        GateSession.cpp
+        Shadowsocks2022.cpp
+        TcpAdmission.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/RelayStream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/PacketIo.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/Handshake.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Session/State.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/Methods.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Record/Window.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/KeyDerive.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Parser.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Request.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Wire/Response.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Gateway.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/TcpAdmission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Shadowsocks2022/Types.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Accept.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/AdmissionBatch.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/GateSession.hpp
+)
