@@ -62,7 +62,7 @@ Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 cmake --build build --config Release --target Prism -j 32
 ```
 
-产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux）。
+产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux、macOS）。
 
 ## 测试
 
