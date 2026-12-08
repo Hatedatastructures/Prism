@@ -164,11 +164,6 @@ namespace Prism::Composition::Provider::ProtocolProviderPreparation
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::InvalidConfiguration, Protocol.Id, "Quic"});
         }
-        if (Catalog.QuicListenerUsed)
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::AmbiguousListener, Protocol.Id, "Quic.Listener"});
-        }
         if (!Value.Services.Quic.Listener.Sender)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{

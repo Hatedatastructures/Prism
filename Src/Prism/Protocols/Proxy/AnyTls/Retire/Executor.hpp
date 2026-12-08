@@ -4,6 +4,7 @@
 #include <Prism/Contracts/Transport/MuxSession.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 
@@ -242,7 +243,7 @@ namespace Prism::Anytls::Detail
         try
         {
             Reclaimer =
-                Prism::Executor::ExecutorReaper::Create(boost::asio::make_strand(Transport->Executor()));
+                Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeNewStrand(Transport->Executor()));
             return {};
         }
         catch (...)

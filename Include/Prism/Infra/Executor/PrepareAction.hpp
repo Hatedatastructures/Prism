@@ -1,6 +1,7 @@
 /** @file PrepareAction.hpp @brief 预建关闭动作及原 executor 失败交付保留。 */
 #pragma once
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 
 #include <boost/asio/awaitable.hpp>
@@ -79,6 +80,9 @@ namespace Prism::Executor
          */
         PrepAction(std::shared_ptr<ExecutorReaper> Reclaimer, Action Work);
 
+        /** @brief 释放按需创建的等待信号状态。 */
+        ~PrepAction() noexcept override;
+
         /**
          * @brief 请求交付预建动作；不可投递时由关闭存储保留资源。
          * @return 成功表示已提交、已在队列中或动作已成功；失败返回 Blocked 或动作错误。
@@ -125,6 +129,16 @@ namespace Prism::Executor
         }
 
         /**
+         * @brief 查询动作及其交付处理器是否已结束执行。
+         * @return 已结束时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto IsFinished() const noexcept
+            -> bool
+        {
+            return Finished_.load(std::memory_order_acquire);
+        }
+
+        /**
          * @brief 查询是否曾记录交付不可用。
          * @return 已记录时返回 true，否则返回 false。
          */
@@ -135,7 +149,23 @@ namespace Prism::Executor
         }
 
     private:
-        /** @brief 通知等待者重新检查动作状态；上下文关闭后不发送通知。 */
+        /** @brief 按需创建的异步等待信号状态。 */
+        struct SignalState final
+        {
+            explicit SignalState(const boost::asio::any_io_executor& Executor);
+            boost::asio::experimental::concurrent_channel<void(boost::system::error_code)> Channel;
+            std::shared_ptr<std::atomic<bool>> ContextActive;
+        };
+
+        /** @brief 确保异步路径已获取上下文与关闭存储句柄。 */
+        auto EnsureStorage()
+            -> void;
+
+        /** @brief 首次异步等待时延迟创建通知通道。 */
+        [[nodiscard]] auto EnsureSignal()
+            -> SignalState*;
+
+        /** @brief 通知等待者重新检查动作状态；未创建通知通道或上下文关闭后不发送通知。 */
         auto Notify() noexcept
             -> void;
 
@@ -147,21 +177,21 @@ namespace Prism::Executor
         static auto AwaitAction(std::shared_ptr<PrepAction> Owner)
             -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
-        /** @brief 执行同步动作并发布结果；成功后释放闭包并请求收集。 */
+        /** @brief 执行同步动作并发布结果；成功后释放闭包并按需请求收集。 */
         auto Execute()
             -> void;
-        /** @brief 可选的原执行器上下文所有者，用于保活上下文。 */
+        /** @brief 保护延迟初始化上下文与关闭存储的自旋锁。 */
+        SpinMutex StorageMutex_{};
+        /** @brief 可选的原执行器上下文所有者，用于保活上下文（延迟获取）。 */
         std::shared_ptr<IoContextOwner> Context_;
-        /** @brief 保留不可投递动作并收集已退休动作的关闭存储。 */
+        /** @brief 保留不可投递动作并收集已退休动作的关闭存储（延迟获取）。 */
         std::shared_ptr<CloseStore> Storage_;
         /** @brief 向原执行器提交动作的所有者。 */
         std::shared_ptr<ExecutorReaper> Reclaimer_;
         /** @brief 等待执行或成功后释放的同步动作。 */
         Action Work_;
-        /** @brief 唤醒动作结果等待者的通道。 */
-        boost::asio::experimental::concurrent_channel<void(boost::system::error_code)> Signal_;
-        /** @brief 标记通知所属上下文是否仍可使用。 */
-        std::shared_ptr<std::atomic<bool>> ContextActive_;
+        /** @brief 按需创建的等待唤醒状态。 */
+        std::atomic<SignalState*> Signal_{nullptr};
         /** @brief 动作执行失败时保存的错误。 */
         Prism::Fault::Failure Failure_{};
         /** @brief 动作是否已返回并发布结果。 */
@@ -174,5 +204,7 @@ namespace Prism::Executor
         std::atomic<bool> Retired_{false};
         /** @brief 是否曾记录交付不可用。 */
         std::atomic<bool> Unavailable_{false};
+        /** @brief 是否曾保留到关闭存储中。 */
+        std::atomic<bool> Retained_{false};
     };
 } // namespace Prism::Executor

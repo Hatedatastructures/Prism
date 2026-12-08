@@ -1,4 +1,5 @@
 /** @file GateRun.cpp @brief SS2022 UDP gateway 数据面实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp>
@@ -551,7 +552,7 @@ namespace Prism::Shadowsocks2022
     GateState::GateState(std::shared_ptr<const Prepared> PreparedValue)
         : Context(Prism::Executor::IoContextOwner::Find(PreparedValue->Services.Executor)),
           Storage(Prism::Executor::IoContextOwner::Storage(PreparedValue->Services.Executor)),
-          Value(std::move(PreparedValue)), Strand(Net::make_strand(Value.load()->Services.Executor)),
+          Value(std::move(PreparedValue)), Strand(Prism::Executor::MakeNewStrand(Value.load()->Services.Executor)),
           Reclaimer(Prism::Executor::ExecutorReaper::Create(Strand)), Barrier(Reclaimer)
     {
     }
@@ -856,7 +857,7 @@ namespace Prism::Shadowsocks2022
     {
         if (!Finalized_.load() || Barrier.Active() != 0 || Barrier.IsBlocked())
             return;
-        if (Strand.running_in_this_thread())
+        if (Prism::Executor::RunningInThisThread(Strand))
         {
             ReleasePrepared();
             return;

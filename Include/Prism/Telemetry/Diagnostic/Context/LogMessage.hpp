@@ -400,7 +400,7 @@ namespace Prism::Diagnose::Detail
             -> RenderedMessage
         {
             const auto& Captured = *std::launder(reinterpret_cast<const Values*>(Message.Arguments_.data()));
-            std::array<char, RenderBytes> Storage{};
+            thread_local std::array<char, RenderBytes> Storage;
             FormatOutput Output{Storage};
             std::apply(
                 [&](const auto&... Args)

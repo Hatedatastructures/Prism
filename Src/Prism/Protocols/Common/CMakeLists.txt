@@ -1,5 +1,6 @@
 set(PrismProtocolsCommonHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Address.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ChainRetirement.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/CredentialPin.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/BindLifecycle.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Packet/Binding.hpp"
@@ -16,6 +17,7 @@ set(PrismProtocolsCommonHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Packet/Retirement/Actions.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Packet/Retirement/Run.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ExactIo.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/FramedRelayStream.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/IoBridge.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/ProtocolAction.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Common/Provider/Root.hpp"
@@ -31,6 +33,7 @@ set(PrismProtocolsCommonHeaders
 PrismAddStaticTarget(PrismProtocolsCommon
     SOURCES
         Address.cpp
+        ChainRetirement.cpp
         Provider/BindLifecycle.cpp
         BoundTransport.cpp
         Packet/Binding.cpp

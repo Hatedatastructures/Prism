@@ -415,6 +415,13 @@ namespace Prism::Lifecycle::Detail
             return Unavailable_.load() || !Reclaimer_->CanDispatch();
         }
 
+        /** @brief 任务提交由自身完成回调与显式清理驱动，不依赖 CloseStore 关联重试。 */
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept
+            -> bool override
+        {
+            return false;
+        }
+
         /** @brief 回收器已隔离 queued action 时，在原 executor 进行唯一 cleanup。 */
         auto OnQuarantine() noexcept
             -> void

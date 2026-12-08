@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <span>
 
 // 前向声明，避免暴露 OpenSSL 头文件（BoringSSL 真实类型名，C 结构体保持生态命名）
@@ -245,20 +244,35 @@ namespace Prism::Crypto
             -> bool;
 
         /**
-         * @brief 清理并释放非空的原生上下文。
-         * @param Context 待释放的上下文，可为空。
+         * @brief 清理内联上下文并擦除密钥状态。
          */
-        static auto ReleaseCtx(evp_aead_ctx_st* Context) noexcept
+        auto ResetCtx() noexcept
             -> void;
 
-        /** @brief 独占的 BoringSSL AEAD 上下文；初始化未成功时为空。 */
-        std::unique_ptr<evp_aead_ctx_st, void (*)(evp_aead_ctx_st*) noexcept> Ctx_; // BoringSSL AEAD 上下文
+        /**
+         * @brief 获取指向内联 AEAD 上下文的可变指针。
+         * @return 须仅在已初始化后调用；返回指向内联存储中活跃对象的指针。
+         */
+        [[nodiscard]] auto CtxPtr() noexcept
+            -> evp_aead_ctx_st*;
+
+        /**
+         * @brief 获取指向内联 AEAD 上下文的只读指针。
+         * @return 须仅在已初始化后调用；返回指向内联存储中活跃对象的指针。
+         */
+        [[nodiscard]] auto CtxPtr() const noexcept
+            -> const evp_aead_ctx_st*;
+
+        /** @brief 内联保存的 BoringSSL AEAD 上下文原始存储，避免堆分配。 */
+        alignas(std::max_align_t) std::array<std::byte, 640> Storage_{};
         /** @brief 自动模式使用的 nonce 存储；前 NonceLen_ 字节有效。 */
         std::array<std::uint8_t, 24> Nonce_{}; // 当前 Nonce 值（最大 24 字节）
         /** @brief 构造时传入的密钥字节数；不表示上下文初始化成功。 */
         std::size_t KeyLength_{0}; // 密钥长度
         /** @brief 当前算法使用的 nonce 字节数；默认 12，XChaCha20 为 24。 */
         std::size_t NonceLen_{12}; // Nonce 长度（12 或 24 字节）
+        /** @brief 内联 AEAD 上下文是否已成功初始化且尚未释放或移出。 */
+        bool Initialized_{false};
     };
 
 } // namespace Prism::Crypto

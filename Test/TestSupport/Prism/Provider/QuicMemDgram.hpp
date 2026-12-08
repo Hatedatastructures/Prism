@@ -2,7 +2,7 @@
 #pragma once
 
 #include <Prism/Infra/Error.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>

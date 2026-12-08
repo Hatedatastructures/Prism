@@ -8,7 +8,7 @@
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Http/V3/Server.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>

@@ -38,6 +38,70 @@ namespace Prism::Recognition
 
     namespace Net = boost::asio;
 
+    /** @brief 零分配 ClientHello 视图中的最大内联 ALPN 条目数。 */
+    inline constexpr std::size_t MaxInlineAlpnProtocols = 8;
+
+    /**
+     * @struct ClientHelloView
+     * @brief 单遍零分配解析产出的 ClientHello 借用视图。
+     * @details 所有切片借用原始输入缓冲，调用方须保活。
+     */
+    struct ClientHelloView final
+    {
+        /** @brief server_name 扩展中的主机名视图。 */
+        std::string_view ServerName{};
+        /** @brief ALPN 扩展中的前若干协议视图。 */
+        std::array<std::string_view, MaxInlineAlpnProtocols> AlpnProtocols{};
+        /** @brief 实际写入 AlpnProtocols 的协议数量。 */
+        std::uint8_t AlpnCount{0};
+        /** @brief ClientHello 会话标识字节视图。 */
+        std::span<const std::uint8_t> SessionId{};
+        /** @brief ClientHello 32 字节随机数视图。 */
+        std::span<const std::uint8_t> Random{};
+        /** @brief 独立或混合 X25519 公钥的 32 字节视图。 */
+        std::span<const std::uint8_t> X25519Key{};
+        /** @brief 单记录快速路径下的完整记录前缀视图。 */
+        std::span<const std::uint8_t> RawRecord{};
+        /** @brief 单记录快速路径下的完整握手消息视图。 */
+        std::span<const std::uint8_t> RawMessage{};
+        /** @brief ClientHello 中的 legacy_version。 */
+        std::uint16_t LegacyVersion{0};
+        /** @brief 解析消耗的输入前缀字节数。 */
+        std::size_t ConsumedBytes{0};
+        /** @brief 返回 NeedMore 时建议继续读取的总字节数。 */
+        std::size_t RequiredBytes{TlsRecordHeaderSize};
+        /** @brief 是否提取到 32 字节 X25519 公钥。 */
+        bool HasX25519{false};
+        /** @brief 是否出现 X25519MLKEM768 命名组。 */
+        bool HasX25519MLKEM768{false};
+        /** @brief 是否存在非空 ALPN 扩展。 */
+        bool HasAlpn{false};
+        /** @brief 是否存在 pre_shared_key 扩展。 */
+        bool HasPsk{false};
+        /** @brief 是否存在 ECH 扩展。 */
+        bool HasEch{false};
+    };
+
+    /**
+     * @brief 零分配解析单个 ClientHello 握手消息。
+     * @param Message 含 4 字节握手头的完整握手消息，视图生命周期不得超过此缓冲。
+     * @param[out] View 接收解析结果，调用前会被重置。
+     * @return 解析成功返回 Error::None，否则返回 Error::BadMessage。
+     */
+    [[nodiscard]] auto ParseClientHelloMessageView(std::span<const std::uint8_t> Message,
+        ClientHelloView& View) noexcept
+        -> Error;
+
+    /**
+     * @brief 单遍零分配扫描并解析单记录 ClientHello；跨记录输入自动回退多记录重组。
+     * @param RecordSequence 调用期间借用的 TLS record 字节序列。
+     * @param[out] View 接收零分配视图；返回 NeedMore 时填充 RequiredBytes。
+     * @return 成功返回 Error::None，不足返回 Error::NeedMore，格式或长度非法返回对应错误。
+     */
+    [[nodiscard]] auto ParseClientHelloView(std::span<const std::uint8_t> RecordSequence,
+        ClientHelloView& View) noexcept
+        -> Error;
+
     /** @brief 从 ClientHello 提取的特征；解析失败时可能仅填充部分字段。 */
     struct ClientHelloFeatures
     {

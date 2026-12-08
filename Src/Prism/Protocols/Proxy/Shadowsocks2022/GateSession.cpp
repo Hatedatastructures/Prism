@@ -309,6 +309,7 @@ namespace Prism::Shadowsocks2022
         const auto Settings = State->Value.load();
         const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
             Settings->Input.Generation->Id(), Peer->Lease.AccountId());
+        Net::steady_timer Timer(State->Strand);
         while (!Peer->Pending.empty())
         {
             if (IsStopping(*State, *Peer))
@@ -322,7 +323,6 @@ namespace Prism::Shadowsocks2022
                 Observation.Complete({Prism::Fault::Code::Timeout});
                 continue;
             }
-            Net::steady_timer Timer(State->Strand);
             Timer.expires_at(Write.Request.Deadline);
             using Net::experimental::awaitable_operators::operator||;
             auto Result =

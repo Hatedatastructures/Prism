@@ -92,8 +92,8 @@ namespace Prism::Application::Shutdown
                 Result.has_value() && Diagnose && Generation && Diagnose->IsInstalled();
             if (ShouldLogDrain)
             {
-                (void)Prism::Diagnose::Info(State->CurrentProcessContext(),
-                    "RuntimeDrained Generation={} Status=Success", Generation->Id().Value());
+                (void)Prism::Diagnose::Info(State->CurrentProcessContext(), "[PrismDrained] (Gen:{}) [Success]",
+                    Generation->Id().Value());
             }
             co_return Result;
         }

@@ -13,11 +13,10 @@
 
 #include <boost/asio/awaitable.hpp>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <string>
+#include <utility>
 #include <vector>
 
 namespace Prism::Trojan
@@ -68,49 +67,8 @@ namespace Prism::Trojan
     [[nodiscard]] inline auto ReadAddressBody(Address& Output, ReadExact Read)
         -> boost::asio::awaitable<Error>
     {
-        switch (Output.Type)
-        {
-        case AddressType::Ipv4: {
-            std::array<std::uint8_t, 4> Bytes{};
-            if (co_await Read(std::span<std::uint8_t>(Bytes)))
-            {
-                co_return Error::IoError;
-            }
-            Prism::Protocol::Common::FormatIpv4(std::span<const std::uint8_t, 4>(Bytes), Output.Host);
-            break;
-        }
-        case AddressType::Ipv6: {
-            std::array<std::uint8_t, 16> Bytes{};
-            if (co_await Read(std::span<std::uint8_t>(Bytes)))
-            {
-                co_return Error::IoError;
-            }
-            Output.Host.assign(reinterpret_cast<const char*>(Bytes.data()), Bytes.size());
-            break;
-        }
-        case AddressType::Domain: {
-            std::array<std::uint8_t, 1> Length{};
-            if (co_await Read(std::span<std::uint8_t>(Length)))
-            {
-                co_return Error::IoError;
-            }
-            if (Length[0] == 0)
-            {
-                co_return Error::BadMessage;
-            }
-            std::array<std::uint8_t, 255> Bytes{};
-            const auto Host = std::span<std::uint8_t>(Bytes.data(), Length[0]);
-            if (co_await Read(Host))
-            {
-                co_return Error::IoError;
-            }
-            Output.Host.assign(reinterpret_cast<const char*>(Bytes.data()), Length[0]);
-            break;
-        }
-        default:
-            co_return Error::BadMessage;
-        }
-        co_return Error::None;
+        return Prism::Protocol::Common::ReadAddressBody<Prism::Network::HostEncoding::Ipv6Bytes, false>(
+            Output, std::move(Read));
     }
 
 } // namespace Prism::Trojan

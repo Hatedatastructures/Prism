@@ -4,8 +4,8 @@
  */
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
-#include <Prism/Protocols/Transport/Mux/Session/TopoEgress.hpp>
-#include <Prism/Protocols/Transport/Mux/Topo/TopoSelect.hpp>
+#include <Prism/Protocols/Multiplex/Session/TopoEgress.hpp>
+#include <Prism/Protocols/Multiplex/Topo/TopoSelect.hpp>
 
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>

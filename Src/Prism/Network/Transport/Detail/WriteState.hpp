@@ -486,6 +486,13 @@ namespace Prism::Transport
          * @return 无法继续投递时返回 true，否则返回 false。 */
         [[nodiscard]] auto IsDispatchUnavailable() const noexcept
             -> bool override;
+
+        /** @brief 写入状态由自身写入/关闭完成回调推进，不依赖 CloseStore 关联重试。 */
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept
+            -> bool override
+        {
+            return false;
+        }
     };
 
 } // namespace Prism::Transport

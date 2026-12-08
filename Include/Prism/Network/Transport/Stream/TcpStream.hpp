@@ -197,6 +197,22 @@ namespace Prism::Transport
             -> Net::any_io_executor override;
 
         /**
+         * @brief 尝试同步非阻塞读取预读前缀或 socket 数据。
+         * @param[out] Buffer 借用的接收缓冲。
+         * @return 同步取得结果时返回读取结果，需异步等待时返回空值。
+         */
+        [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult> override;
+
+        /**
+         * @brief 尝试同步非阻塞写入 socket。
+         * @param Buffer 借用的只读输入缓冲。
+         * @return 同步取得结果时返回写入结果，需异步等待时返回空值。
+         */
+        [[nodiscard]] auto TryWriteSomeSync(std::span<const std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult> override;
+
+        /**
          * @brief 使用 RelayLane 的直接读入口。
          * @param Buffer 借用的接收缓冲，须保持有效至操作完成。
          * @return 等待读取结束，返回字节数和失败原因。
@@ -225,13 +241,19 @@ namespace Prism::Transport
         [[nodiscard]] auto ShutdownWriteDirect()
             -> Net::awaitable<ControlResult>;
 
+        /**
+         * @brief 大流量连接按需将内核收发缓冲调大到 1 MiB，避免短连接承受内核池分配开销。
+         */
+        auto TuneBulkBuffers() noexcept
+            -> void;
+
     private:
         friend struct Detail::TcpStreamAccess;
 
         /** @brief 常规读写连续即时系统调用的次数预算，用于避免长期占用 worker。 */
-        static constexpr std::size_t ImmediateIoBudget = 32;
+        static constexpr std::size_t ImmediateIoBudget = 128;
 
-        /** @brief 直通泵连续即时读写的默认字节预算，用于限制连续占用。 */
+        /** @brief 直通泵连续即时读写的默认字节预算，兼顾高并发 Echo64 吞吐与多流公平性。 */
         static constexpr std::size_t DefaultDirectImmediateIoBudget = 2U * 1024U * 1024U;
 
         /**
@@ -297,8 +319,8 @@ namespace Prism::Transport
         std::size_t DirectWriteBytes_{0};
         /** @brief 直通泵连续即时操作的字节预算。 */
         std::size_t DirectImmediateIoBudget_{DefaultDirectImmediateIoBudget};
-        /** @brief 是否允许尝试即时读取。 */
-        bool ImmediateReadsEnabled_{true};
+        /** @brief 是否允许尝试即时读取（默认关闭，满缓冲读回后再启用以省去短连接 WSAEWOULDBLOCK 系统调用）。 */
+        bool ImmediateReadsEnabled_{false};
         /** @brief 是否允许尝试即时写入。 */
         bool ImmediateWritesEnabled_{true};
         /** @brief socket 是否已启用非阻塞模式。 */
@@ -307,5 +329,7 @@ namespace Prism::Transport
         bool AsyncReadPending_{false};
         /** @brief 是否有异步写入在途。 */
         bool AsyncWritePending_{false};
+        /** @brief 是否已将内核收发缓冲升级为大流量尺寸。 */
+        bool BulkBuffersTuned_{false};
     };
 } // namespace Prism::Transport

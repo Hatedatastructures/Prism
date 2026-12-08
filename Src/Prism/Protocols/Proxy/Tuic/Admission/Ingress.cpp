@@ -2,11 +2,12 @@
  * @file Ingress.cpp
  * @brief TUIC admission 输入预约与事件分发实现。
  */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Admission.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/Delivery.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/Types.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 #include <Prism/Telemetry/Diagnostic/Logger.hpp>
 
 #include <boost/asio/post.hpp>
@@ -270,7 +271,7 @@ namespace Prism::Tuic
             Failure = {Prism::Fault::Code::Blocked};
         if (Failure_.TrySet(Failure))
         {
-            if (Executor_.running_in_this_thread())
+            if (Prism::Executor::RunningInThisThread(Executor_))
             {
                 const auto CloseResult = RequestOwnerClose();
                 if (!CloseResult)

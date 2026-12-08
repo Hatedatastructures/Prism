@@ -49,20 +49,10 @@ namespace Prism::Socks5
             co_return Prism::Protocol::Common::FailureFromProtocolError(Error::NotOpen);
         }
 
-        Reply ReplyValue;
-        ReplyValue.Code = ToReplyCode(Status.Code);
-        ReplyValue.Bind = Address{AddressType::Ipv4, "0.0.0.0", 0};
-        const auto Wire = BuildReply(ReplyValue);
-        auto Failure = Prism::Fault::Failure{};
-        if (Wire.empty())
-        {
-            Failure = Prism::Protocol::Common::FailureFromProtocolError(Error::BadAddress);
-        }
-        else
-        {
-            const auto Result = co_await Prism::Protocol::Common::WriteAllIo(Carrier, Wire);
-            Failure = Result.Failure;
-        }
+        const std::array<std::uint8_t, 10> Wire{Version, static_cast<std::uint8_t>(ToReplyCode(Status.Code)),
+            0U, static_cast<std::uint8_t>(AddressType::Ipv4), 0U, 0U, 0U, 0U, 0U, 0U};
+        const auto Result = co_await Prism::Protocol::Common::WriteAllIo(Carrier, Wire);
+        auto Failure = Result.Failure;
         if (Failure.Failed())
         {
             (void)Prism::Diagnose::Warn(Trace, "Socks5ConnectReplyWriteFailed Action=Close");
@@ -128,19 +118,6 @@ namespace Prism::Socks5
         }
         Admission.Release();
         co_return SharedConn(std::move(Connection));
-    }
-
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport Upstream, const ClientConfig& Config,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
-    {
-        auto Connection =
-            co_await Connect(ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
-        if (!Connection)
-        {
-            co_return std::unexpected(Connection.error());
-        }
-        co_return std::make_shared<Dgram<>>(std::move(*Connection));
     }
 
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)

@@ -4,6 +4,7 @@
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Relay/Session.hpp>
 #include <Prism/Network/Transport/Stream/PrefixIo.hpp>
 #include <Prism/Network/Transport/Stream/TcpStream.hpp>
@@ -107,8 +108,7 @@ namespace Prism::Transport
         -> Net::awaitable<std::unique_ptr<RelaySession>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
-        const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>();
-        if (!Root || !Strand || !Strand->running_in_this_thread())
+        if (!Root || !Prism::Executor::RunningInThisThread(Executor))
             co_return nullptr;
 
         std::array<SharedIoTransport, MaxLayers> Layers{};
@@ -122,9 +122,6 @@ namespace Prism::Transport
         {
             if (!BelowTls && !dynamic_cast<Encrypted*>(Current.get()) && Current->Executor() != Executor)
                 co_return nullptr;
-            if (auto* Candidate = dynamic_cast<Reliable*>(Current.get());
-                Candidate && Candidate->HasActiveDirectOperation())
-                co_return nullptr;
             if (!Current->IoIdle())
             {
                 // 握手协程可能仍在旧 I/O 完成回调栈上，先让回调返回再等待退休。
@@ -134,6 +131,13 @@ namespace Prism::Transport
             }
             if (!Current->IoIdle())
                 co_return nullptr;
+            if (auto* Candidate = dynamic_cast<Reliable*>(Current.get());
+                Candidate && Candidate->HasActiveDirectOperation())
+            {
+                co_await Net::post(Executor, Net::use_awaitable);
+                if (Candidate->HasActiveDirectOperation())
+                    co_return nullptr;
+            }
             for (std::size_t Index = 0; Index < Count; ++Index)
                 if (Layers[Index] == Current)
                     co_return nullptr;
@@ -333,9 +337,7 @@ namespace Prism::Transport
     {
         if (!Socket_)
             return false;
-        const auto Executor = Socket_->Executor();
-        const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>();
-        return Strand && Strand->running_in_this_thread();
+        return Prism::Executor::RunningInThisThread(Socket_->Executor());
     }
 
     auto RelaySession::PrepareTransferRead(PreparedStream& Prepared)
@@ -554,24 +556,18 @@ namespace Prism::Transport
         }
     }
 
-    auto RelaySession::FinishTransferred()
-        -> Net::awaitable<Prism::IoTransport::ControlResult>
+    auto RelaySession::FinishTransferredSync() noexcept
+        -> Prism::IoTransport::ControlResult
     {
-        co_await Net::this_coro::throw_if_cancelled(false);
-        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
         if (!Active_ || !OnWorker() || !Transferred_ || !Prepared_ || Finishing_)
-            co_return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
+            return std::unexpected(Fault::Failure{Fault::Code::InvalidArgument});
         if (TlsOwner_ && Socket_ && Socket_->HasActiveDirectOperation())
-            co_return std::unexpected(Fault::Failure{Fault::Code::Blocked});
+            return std::unexpected(Fault::Failure{Fault::Code::Blocked});
         Finishing_ = true;
 
-        /** @brief 在作用域退出时复位操作状态。 */
         struct FinishScope final
         {
-            /** @brief 当前结束操作的占用标记。 */
             bool& Value;
-
-            /** @brief 离开作用域时清除结束操作占用。 */
             ~FinishScope()
             {
                 Value = false;
@@ -594,33 +590,41 @@ namespace Prism::Transport
             {
                 if (CancellationFailure.Failed())
                 {
-                    co_return std::unexpected(CancellationFailure);
+                    return std::unexpected(CancellationFailure);
                 }
-                co_return std::unexpected(Closed.error());
+                return std::unexpected(Closed.error());
             }
             const auto CloseFailure = Prepared_->Retirement->CloseFailure();
             TransferDrained_ = true;
             const auto Finished = Finish();
             if (!Finished)
-                co_return std::unexpected(Finished.error());
+                return std::unexpected(Finished.error());
             if (CancellationFailure.Failed())
-                co_return std::unexpected(CancellationFailure);
+                return std::unexpected(CancellationFailure);
             if (CloseFailure.Failed())
-                co_return std::unexpected(CloseFailure);
-            co_return Prism::IoTransport::ControlResult{};
+                return std::unexpected(CloseFailure);
+            return Prism::IoTransport::ControlResult{};
         }
         catch (const std::bad_alloc&)
         {
-            co_return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
+            return std::unexpected(Fault::Failure{Fault::Code::ResourceUnavailable});
         }
         catch (const boost::system::system_error& Error)
         {
-            co_return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
+            return std::unexpected(Fault::FromNative(static_cast<std::error_code>(Error.code())));
         }
         catch (const std::system_error& Error)
         {
-            co_return std::unexpected(Fault::FromNative(Error.code()));
+            return std::unexpected(Fault::FromNative(Error.code()));
         }
+    }
+
+    auto RelaySession::FinishTransferred()
+        -> Net::awaitable<Prism::IoTransport::ControlResult>
+    {
+        co_await Net::this_coro::throw_if_cancelled(false);
+        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+        co_return FinishTransferredSync();
     }
 
     auto RelaySession::RequiresNonBlockingRestore() const noexcept
@@ -1203,6 +1207,12 @@ namespace Prism::Transport
             return Owner && Owner->IsDispatchUnavailable();
         }
 
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept
+            -> bool override
+        {
+            return false;
+        }
+
         /** @brief 持有并驱动重试的关闭存储。 */
         std::shared_ptr<Prism::Executor::CloseStore> Storage;
         /** @brief 避免形成所有权环的会话退休对象弱引用。 */
@@ -1232,15 +1242,8 @@ namespace Prism::Transport
                 return std::unexpected(Fault::Failure{Fault::Code::Blocked});
             auto Owner = std::shared_ptr<RelaySessionRetirement>(
                 new RelaySessionRetirement(std::move(Context), Storage, std::move(Reclaimer)));
-            std::shared_ptr<StorageAnchor> Anchor;
-            if (Storage != ProcessStorage)
-                Anchor = std::make_shared<StorageAnchor>(Storage, Owner);
             Owner->ProcessStorage_ = ProcessStorage;
-            Owner->Anchor_ = Anchor;
             Owner->Session_ = std::move(Session);
-            Storage->Retain(Owner);
-            if (Anchor)
-                ProcessStorage->Retain(Anchor);
             return Owner;
         }
         catch (...)
@@ -1312,6 +1315,38 @@ namespace Prism::Transport
             co_return RelaySessionRetirementResult{Owner->Failure(), true};
         if (!Owner->Arm())
             co_return RelaySessionRetirementResult{{Fault::Code::InvalidArgument}, false};
+        // 快速路径：已移交且位于原 worker 时同步退休，跳过 Attempt/AwaitRetirement 协程与 CloseStore 争用。
+        if (!Owner->Unknown_.load(std::memory_order_acquire) &&
+            !Owner->CurrentAttempt_.load(std::memory_order_acquire) && Owner->Session_ &&
+            Owner->Session_->Transferred_ && Owner->Session_->OnWorker())
+        {
+            const auto SyncResult = Owner->Session_->FinishTransferredSync();
+            if (!SyncResult)
+                Owner->Record(SyncResult.error());
+            const bool Finished = !Owner->Session_->HasPendingRetirement();
+            if (Finished)
+            {
+                Owner->Session_.reset();
+                Owner->Retired_.store(true, std::memory_order_release);
+                Owner->Collect();
+                if (const auto Storage = Owner->Storage_.lock())
+                {
+                    try
+                    {
+                        Storage->RetryDependents();
+                    }
+                    catch (...)
+                    {
+                        Owner->Record(RetirementFailure(std::current_exception()));
+                    }
+                }
+                co_return RelaySessionRetirementResult{Owner->Failure_.Load(), true};
+            }
+            if (Owner->Failure_.Load().Succeeded())
+                Owner->Record({Fault::Code::Blocked});
+            co_return RelaySessionRetirementResult{Owner->Failure_.Load(), false};
+        }
+        Owner->EnsureRetained();
         const auto Claim = Owner->ClaimAttempt();
         if (!Claim)
             co_return RelaySessionRetirementResult{Claim.error(), false};
@@ -1421,6 +1456,7 @@ namespace Prism::Transport
     auto RelaySessionRetirement::RequestRetirementReceipt() noexcept
         -> std::expected<std::shared_ptr<RelaySessionRetirementAttempt>, Prism::Fault::Failure>
     {
+        EnsureRetained();
         const auto Claim = ClaimAttempt();
         if (!Claim)
             return std::unexpected(Claim.error());
@@ -1548,24 +1584,52 @@ namespace Prism::Transport
         }
     }
 
+    auto RelaySessionRetirement::EnsureRetained() noexcept
+        -> void
+    {
+        if (const auto Storage = Storage_.lock())
+        {
+            Storage->Retain(shared_from_this());
+            if (const auto ProcessStorage = ProcessStorage_.lock(); ProcessStorage && Storage != ProcessStorage)
+            {
+                auto Anchor = Anchor_.lock();
+                if (!Anchor)
+                {
+                    try
+                    {
+                        auto Created = std::make_shared<StorageAnchor>(Storage, weak_from_this());
+                        Anchor_ = Created;
+                        ProcessStorage->Retain(std::move(Created));
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                else
+                {
+                    ProcessStorage->Retain(std::move(Anchor));
+                }
+            }
+        }
+    }
+
     auto RelaySessionRetirement::Record(const Prism::Fault::Failure Error) noexcept
         -> void
     {
         Failure_.Record(Error);
-        if (const auto Storage = Storage_.lock())
-            Storage->Retain(shared_from_this());
-        if (const auto Anchor = Anchor_.lock())
-            if (const auto ProcessStorage = ProcessStorage_.lock())
-                ProcessStorage->Retain(Anchor);
+        EnsureRetained();
     }
 
     auto RelaySessionRetirement::Collect() noexcept
         -> void
     {
         if (const auto Storage = Storage_.lock())
-            Storage->Collect();
-        if (const auto ProcessStorage = ProcessStorage_.lock())
-            ProcessStorage->Collect();
+            Storage->Unretain(this);
+        if (const auto Anchor = Anchor_.lock())
+        {
+            if (const auto ProcessStorage = ProcessStorage_.lock())
+                ProcessStorage->Unretain(Anchor.get());
+        }
     }
 
     auto RelaySessionRetirement::IsRetired() const noexcept

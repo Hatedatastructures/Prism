@@ -243,6 +243,10 @@ namespace Prism::Runtime
         const std::shared_ptr<Prism::Contract::AccountAdmissionGate> AdmissionGate_;
         /** @brief 当前不可变发布状态的原子共享句柄。 */
         std::atomic<std::shared_ptr<const Published>> State_;
+        /** @brief 当前发布状态的只读快路径指针；仅在独占 AdmissionGate 期间更新，读门内可无锁读取。 */
+        std::atomic<const Published*> FastState_{nullptr};
+        /** @brief 当前活跃代次 ID 快路径缓存；避免 Contains 命中全局 atomic<shared_ptr> 自旋锁。 */
+        std::atomic<std::uint64_t> FastActiveGenerationId_{0U};
     };
 
 } // namespace Prism::Runtime

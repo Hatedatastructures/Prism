@@ -31,32 +31,111 @@ namespace Prism::Composition::Recognition
             return Result;
         }
 
-        auto MatchesServerName(const std::string_view ServerName, const std::vector<std::string>& Patterns)
-            -> bool
+        namespace
         {
-            const auto Normalized = Normalize(ServerName);
-            if (Normalized.empty())
+            [[nodiscard]] auto FoldAsciiLower(const unsigned char Byte) noexcept
+                -> unsigned char
             {
-                return false;
-            }
-            for (const auto& RawPattern : Patterns)
-            {
-                const auto Pattern = Normalize(RawPattern);
-                if (Pattern == Normalized)
+                if (Byte >= 'A' && Byte <= 'Z')
                 {
-                    return true;
+                    return static_cast<unsigned char>(Byte + ('a' - 'A'));
                 }
-                if (Pattern.starts_with("*.") && Normalized.ends_with(Pattern.substr(1)))
+                return Byte;
+            }
+
+            [[nodiscard]] auto StripTrailingDots(std::string_view Value) noexcept
+                -> std::string_view
+            {
+                while (!Value.empty() && Value.back() == '.')
                 {
-                    const auto Prefix =
-                        std::string_view(Normalized).substr(0, Normalized.size() - Pattern.size() + 1);
-                    if (!Prefix.empty() && Prefix.find('.') == std::string_view::npos)
+                    Value.remove_suffix(1);
+                }
+                return Value;
+            }
+
+            [[nodiscard]] auto EqualsIgnoreAsciiCase(const std::string_view Left,
+                const std::string_view Right) noexcept
+                -> bool
+            {
+                if (Left.size() != Right.size())
+                {
+                    return false;
+                }
+                for (std::size_t Index = 0; Index < Left.size(); ++Index)
+                {
+                    if (FoldAsciiLower(static_cast<unsigned char>(Left[Index])) !=
+                        FoldAsciiLower(static_cast<unsigned char>(Right[Index])))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            [[nodiscard]] auto MatchesServerNameFast(const std::string_view ServerName,
+                const std::vector<std::string>& Patterns) noexcept
+                -> bool
+            {
+                const auto Host = StripTrailingDots(ServerName);
+                if (Host.empty())
+                {
+                    return false;
+                }
+                for (const auto& RawPattern : Patterns)
+                {
+                    const auto Pattern = StripTrailingDots(RawPattern);
+                    if (Pattern.empty())
+                    {
+                        continue;
+                    }
+                    if (EqualsIgnoreAsciiCase(Pattern, Host))
                     {
                         return true;
                     }
+                    if (Pattern.size() > 2U && Pattern[0] == '*' && Pattern[1] == '.')
+                    {
+                        const auto Suffix = Pattern.substr(1U);
+                        if (Host.size() > Suffix.size())
+                        {
+                            const auto PrefixLen = Host.size() - Suffix.size();
+                            const auto Prefix = Host.substr(0, PrefixLen);
+                            if (Prefix.find('.') == std::string_view::npos &&
+                                EqualsIgnoreAsciiCase(Host.substr(PrefixLen), Suffix))
+                            {
+                                return true;
+                            }
+                        }
+                    }
                 }
+                return false;
             }
-            return false;
+
+            [[nodiscard]] auto MatchesAlpnView(const Core::ClientHelloView& View,
+                const std::vector<std::string>& Expected) noexcept
+                -> bool
+            {
+                if (Expected.empty())
+                {
+                    return true;
+                }
+                for (const auto& Need : Expected)
+                {
+                    for (std::size_t Index = 0; Index < View.AlpnCount; ++Index)
+                    {
+                        if (View.AlpnProtocols[Index] == Need)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        } // namespace
+
+        auto MatchesServerName(const std::string_view ServerName, const std::vector<std::string>& Patterns)
+            -> bool
+        {
+            return MatchesServerNameFast(ServerName, Patterns);
         }
 
         auto MatchesAlpn(const std::vector<std::string>& Offered, const std::vector<std::string>& Expected)
@@ -68,6 +147,29 @@ namespace Prism::Composition::Recognition
             }
             return std::any_of(Expected.begin(), Expected.end(), [&Offered](const auto& Need)
                 { return std::find(Offered.begin(), Offered.end(), Need) != Offered.end(); });
+        }
+
+        auto InspectView(const Core::ClientHelloView& View, const TlsMatchPolicy& Policy) noexcept
+            -> Core::MatchState
+        {
+            if (View.HasEch && !Policy.PassesEchExtension)
+            {
+                return Core::MatchState::Rejected;
+            }
+            if (View.HasEch && Policy.HasNativeTlsContext)
+            {
+                return Core::MatchState::Structural;
+            }
+            if (Policy.Fallback)
+            {
+                return Core::MatchState::Structural;
+            }
+            if (!MatchesServerNameFast(View.ServerName, Policy.ServerNames) ||
+                !MatchesAlpnView(View, Policy.Alpn))
+            {
+                return Core::MatchState::Rejected;
+            }
+            return Core::MatchState::Structural;
         }
 
         auto InspectFeatures(const Core::ClientHelloFeatures& Features, const TlsMatchPolicy& Policy)

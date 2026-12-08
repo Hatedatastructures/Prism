@@ -13,7 +13,7 @@
 #include <Prism/Protocols/Common/Packet/Binding.hpp>
 #include <Prism/Protocols/Common/Provider/BindLifecycle.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Socks5.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -176,8 +176,8 @@ namespace Prism::Socks5
          */
         auto Add(std::shared_ptr<Prism::Mux::RootBind> Factory)
             -> bool;
-        /** @brief 可原子读取的共享准备材料；满足排空清理条件后置空。 */
-        std::atomic<std::shared_ptr<const Prepared>> Material;
+        /** @brief 可免跨核争用读取的共享准备材料；满足排空清理条件后置空。 */
+        Prism::Executor::ShardedSharedPtr<const Prepared> Material;
         /** @brief 跟踪接入活动及其关闭退休的共享生命周期。 */
         std::shared_ptr<Prism::Protocols::BindLifecycle> Lifetime;
         /** @brief 监听前登记的 mux 根工厂；满足排空清理条件后清空。 */

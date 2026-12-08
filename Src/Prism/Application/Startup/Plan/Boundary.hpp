@@ -176,13 +176,20 @@ namespace Prism::Application::Startup::BoundaryPhase
         }
         const auto WeakState = std::weak_ptr<App::AppState>(Runtime);
         const auto& ConfiguredListeners = Runtime->Generation->Configuration().Listeners.Tcp;
-        Runtime->TcpResources = std::make_shared<Prism::Runtime::TcpRes>(Runtime->Io.get_executor(),
+        // 单 Worker 模式将 TCP 监听器直接绑定到 Worker 0 执行器，消除跨线程唤醒与单核线程上下文切换。
+        Net::any_io_executor ListenerExecutor = Runtime->Io.get_executor();
+        if (Runtime->Process->Workers().Size() == 1U)
+        {
+            if (auto* OnlyWorker = Runtime->Process->Workers().Find(Prism::WorkerId{1U}))
+                ListenerExecutor = OnlyWorker->Executor();
+        }
+        Runtime->TcpResources = std::make_shared<Prism::Runtime::TcpRes>(ListenerExecutor,
             Runtime->Generation->Configuration().Runtime.MaxConnections);
         Runtime->Listeners.reserve(ConfiguredListeners.size());
         for (const auto& Configured : ConfiguredListeners)
         {
             Prism::Runtime::TcpListen::Options ListenerOptions;
-            ListenerOptions.Executor = Runtime->Io.get_executor();
+            ListenerOptions.Executor = ListenerExecutor;
             ListenerOptions.Factory = BoundaryStartup::MakeSessionFactory(Configured.Id);
             ListenerOptions.WorkerCount = Runtime->Generation->Configuration().Runtime.WorkerCount;
             ListenerOptions.MaxConnections = Runtime->Generation->Configuration().Runtime.MaxConnections;

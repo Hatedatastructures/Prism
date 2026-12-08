@@ -18,7 +18,7 @@
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/Packet/Classifier.hpp>
 #include <Prism/Network/Packet/Listener.hpp>
-#include <Prism/Protocols/Transport/Tls/EchPrepare.hpp>
+#include <Prism/Protocols/Tls/EchPrepare.hpp>
 #include <Prism/Runtime/Network/TcpListener.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Runtime/Session/Services.hpp>

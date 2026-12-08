@@ -8,7 +8,7 @@
 #include <Prism/Contracts/Services/Stream.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/awaitable.hpp>
 

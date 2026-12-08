@@ -1,4 +1,5 @@
 /** @file Binding.cpp @brief VLESS account credential 与 provider binding 实现。 */
+#include <Prism/Infra/Text/Hex.hpp>
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Protocols/Proxy/Vless/Binding.hpp>
 
@@ -22,19 +23,7 @@ namespace Prism::Vless
             {
                 continue;
             }
-            int Digit = -1;
-            if (Character >= '0' && Character <= '9')
-            {
-                Digit = Character - '0';
-            }
-            if (Character >= 'a' && Character <= 'f')
-            {
-                Digit = Character - 'a' + 10;
-            }
-            if (Character >= 'A' && Character <= 'F')
-            {
-                Digit = Character - 'A' + 10;
-            }
+            const int Digit = Prism::Text::HexNibble(Character);
             if (Digit < 0 || Output >= Result.size())
             {
                 return std::nullopt;

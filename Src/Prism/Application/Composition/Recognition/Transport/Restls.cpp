@@ -5,7 +5,7 @@
 #include <Prism/Network/Target.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
-#include <Prism/Protocols/Transport/Restls.hpp>
+#include <Prism/Protocols/Restls.hpp>
 
 #include <boost/asio/awaitable.hpp>
 

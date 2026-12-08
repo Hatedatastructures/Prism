@@ -2,7 +2,7 @@
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
-#include <Prism/Protocols/Transport/Xhttp/Xhttp.hpp>
+#include <Prism/Protocols/Xhttp/Xhttp.hpp>
 
 #include <memory>
 #include <utility>

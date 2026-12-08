@@ -12,10 +12,7 @@
 #include <Prism/Protocols/Http/V2/Detail/WirePump.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Admission.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/H2Client/Accept.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/H2Client/Client.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/H2Detail/ClientDriver.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/H2Detail/Transport.hpp>
-#include <Prism/Protocols/Proxy/TrustTunnel/Http2/Client.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Http2/Server.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -43,6 +40,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <TestSupport/Clients/TrustTunnel/H2Client/Client.hpp>
+#include <TestSupport/Clients/TrustTunnel/H2Detail/ClientDriver.hpp>
+#include <TestSupport/Clients/TrustTunnel/Http2/Client.hpp>
 #include <TestSupport/Prism/Provider/ProvBind.hpp>
 #include <utility>
 #include <vector>

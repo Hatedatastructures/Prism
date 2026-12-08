@@ -2,6 +2,7 @@
 #pragma once
 #include <Prism/Contracts/Io/Result.hpp>
 #include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Category.hpp>
 #include <Prism/Network/Transport/Io/Allocator.hpp>
 
@@ -11,9 +12,12 @@
 #include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/associated_executor.hpp>
 #include <boost/asio/bind_allocator.hpp>
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/cancellation_state.hpp>
 #include <boost/asio/detail/config.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/recycling_allocator.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <algorithm>
@@ -145,7 +149,7 @@ namespace Prism::Transport::Detail
         IoCallback(Handler&& Callback)
             : Allocator_(CaptureCompletionAllocator(
                   boost::asio::get_associated_allocator(Callback, boost::asio::recycling_allocator<void>()))),
-              Handler_(boost::asio::bind_allocator(Allocator_, std::forward<Handler>(Callback)))
+              Handler_(MakeErasedHandler(Allocator_, std::forward<Handler>(Callback)))
         {
         }
 
@@ -202,6 +206,41 @@ namespace Prism::Transport::Detail
             -> void;
 
     private:
+        /**
+         * @brief 拆包 any_io_executor 中的轻量具体执行器再构造 any_completion_handler，避免 any_completion_executor 72 字节堆分配。
+         * @tparam Handler 原始完成处理器类型。
+         * @param Allocator 关联分配器。
+         * @param Callback 原始完成处理器。
+         * @return 适配 SOO 的类型擦除完成处理器。
+         */
+        template <class Handler>
+        [[nodiscard]] static auto MakeErasedHandler(const allocator_type& Allocator, Handler&& Callback)
+            -> ErasedHandler
+        {
+            using Ex = boost::asio::associated_executor_t<std::remove_cvref_t<Handler>>;
+            if constexpr (std::same_as<Ex, boost::asio::any_io_executor>)
+            {
+                const auto Executor = boost::asio::get_associated_executor(Callback);
+                if (const auto* Serial = Executor.template target<Prism::Executor::SerialIoExecutor>())
+                {
+                    return ErasedHandler(boost::asio::bind_executor(*Serial,
+                        boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+                if (const auto* Strand =
+                        Executor.template target<boost::asio::strand<boost::asio::io_context::executor_type>>())
+                {
+                    return ErasedHandler(boost::asio::bind_executor(*Strand,
+                        boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+                if (const auto* Io = Executor.template target<boost::asio::io_context::executor_type>())
+                {
+                    return ErasedHandler(boost::asio::bind_executor(*Io,
+                        boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback))));
+                }
+            }
+            return ErasedHandler(boost::asio::bind_allocator(Allocator, std::forward<Handler>(Callback)));
+        }
+
         /** @brief 完成处理器使用的关联分配器；自定义材料可独立保活。 */
         allocator_type Allocator_;
         /** @brief 待调用或丢弃的一次性类型擦除处理器。 */

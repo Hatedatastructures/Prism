@@ -7,7 +7,7 @@
 
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Session/Admission.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>

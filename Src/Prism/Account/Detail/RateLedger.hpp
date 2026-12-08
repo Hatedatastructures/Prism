@@ -128,5 +128,7 @@ namespace Prism::Account::Detail
         std::uint64_t LastNow_{0U};
         /** @brief 已提交的累计消费单位数。 */
         std::atomic<std::uint64_t> TotalUnits_{0U};
+        /** @brief 是否存在启用了限额的策略视图；为 false 时无限制策略走无锁快路径。 */
+        std::atomic<bool> HasLimitedView_{false};
     };
 } // namespace Prism::Account::Detail

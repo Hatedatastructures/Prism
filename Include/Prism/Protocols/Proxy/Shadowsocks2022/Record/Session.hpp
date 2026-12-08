@@ -14,20 +14,23 @@
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Session/State.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp>
 
+#include <boost/asio/associated_allocator.hpp>
+#include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/deferred.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <expected>
 #include <optional>
 #include <span>
 #include <system_error>
-#include <tuple>
 #include <utility>
 
 namespace Prism::Shadowsocks2022::detail
@@ -39,10 +42,10 @@ namespace Prism::Shadowsocks2022::detail
     /**
      * @brief SS2022 流 record owner。
      * @tparam Memory 会话内存策略
-     * @tparam WindowRecordCount 内部接收窗容量；生产路径使用一个最大 record
+     * @tparam WindowRecordCount 内部接收窗容量；生产路径默认预读最多 2 个最大 record（约 128 KiB）
      * @details 长度和载荷分别处理，终止错误保留供后续读取。
      */
-    template <Prism::Memory::Restrict Memory, std::size_t WindowRecordCount = 1>
+    template <Prism::Memory::Restrict Memory, std::size_t WindowRecordCount = 2>
     class ConnRecord final
     {
     public:
@@ -57,7 +60,9 @@ namespace Prism::Shadowsocks2022::detail
          * @brief 借用会话并创建密文读取窗口。
          * @param SessionValue 须在记录操作期间保持有效的会话。
          */
-        explicit ConnRecord(Session& SessionValue) : Session_(SessionValue), ReadWindow_(SessionValue)
+        explicit ConnRecord(Session& SessionValue)
+            : Session_(SessionValue), ReadWindow_(SessionValue),
+              WriteEncoded_(SessionValue.Mem_.template MakeBuffer<std::uint8_t>(0))
         {
         }
 
@@ -127,15 +132,14 @@ namespace Prism::Shadowsocks2022::detail
         }
 
         /**
-         * @brief 部分读取：先补齐并解密一个 chunk，再交付缓冲中的明文。
+         * @brief 部分读取：先补齐并解密一个或多个 chunk，再交付缓冲中的明文。
          * @param[out] Buffer 借用至协程完成的接收缓冲。
          * @return 等待读取结束，交付字节数与终态或错误。
          */
         [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
-            CipherBuffer Encoded = Session_.Mem_.template MakeBuffer<std::uint8_t>(0);
-            co_return co_await ReadSome(Buffer, Encoded);
+            return ReadPartial(Buffer);
         }
 
         /**
@@ -148,10 +152,16 @@ namespace Prism::Shadowsocks2022::detail
             -> Net::awaitable<Prism::IoResult>
         {
             static_cast<void>(Encoded);
-            Prism::Fault::Failure Failure;
-            const auto Count = co_await ReadPartial(Buffer, Failure);
-            co_return Prism::IoResult{Count, Failure};
+            return ReadPartial(Buffer);
         }
+
+        /**
+         * @brief 尝试同步非阻塞解密已缓冲或立即可读的明文，免去协程帧分配。
+         * @param[out] Buffer 借用的输出缓冲。
+         * @return 同步取得明文、EOF 或终态错误时返回结果；需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer)
+            -> std::optional<Prism::IoResult>;
 
         /**
          * @brief token 形式：经 co_composed 恰好交付一次结果，不复制 buffer。
@@ -161,7 +171,7 @@ namespace Prism::Shadowsocks2022::detail
         auto ReadSome(std::span<std::byte> Buffer, Completion Handler)
             -> void
         {
-            Initiate<ReadWork>(std::move(Handler), Buffer);
+            Net::co_spawn(Executor(), ReadSome(Buffer), RecordIoCompletion{std::move(Handler)});
         }
 
         /**
@@ -172,8 +182,7 @@ namespace Prism::Shadowsocks2022::detail
         [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
-            CipherBuffer Encoded = Session_.Mem_.template MakeBuffer<std::uint8_t>(0);
-            co_return co_await WriteSome(Buffer, Encoded);
+            return WritePartial(Buffer, WriteEncoded_);
         }
 
         /**
@@ -185,20 +194,26 @@ namespace Prism::Shadowsocks2022::detail
         [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer, CipherBuffer& Encoded)
             -> Net::awaitable<Prism::IoResult>
         {
-            Prism::Fault::Failure Failure;
-            const auto Count = co_await WritePartial(Buffer, Encoded, Failure);
-            co_return Prism::IoResult{Count, Failure};
+            return WritePartial(Buffer, Encoded);
         }
 
         /**
-         * @brief token 形式：经 co_composed 恰好交付一次结果，不复制 buffer。
+         * @brief 尝试同步非阻塞加密并写出输入，免去协程帧分配。
+         * @param Buffer 借用的只读输入缓冲。
+         * @return 同步完成写入或出错时返回结果；需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryWriteSomeSync(std::span<const std::byte> Buffer)
+            -> std::optional<Prism::IoResult>;
+
+        /**
+         * @brief token 形式：直连 co_spawn 恰好交付一次结果，不复制 buffer。
          * @param Buffer 借用的待写数据，须保持有效且不变至完成处理返回。
          * @param Handler 接收写入字节数和错误的完成处理器。
          */
         auto WriteSome(std::span<const std::byte> Buffer, Completion Handler)
             -> void
         {
-            Initiate<WriteWork>(std::move(Handler), Buffer);
+            Net::co_spawn(Executor(), WriteSome(Buffer), RecordIoCompletion{std::move(Handler)});
         }
 
         /**
@@ -232,6 +247,15 @@ namespace Prism::Shadowsocks2022::detail
             if (!RelayStream_ && !Session_.NextLayer_)
             {
                 co_return std::unexpected(WireFailure(Error::NotOpen));
+            }
+            if (PendingWriteOff_ < PendingWriteEnd_)
+            {
+                const auto FlushErr = co_await DrainPendingWrite();
+                if (FlushErr.Failed())
+                {
+                    WriteFailure_ = FlushErr;
+                    co_return std::unexpected(*WriteFailure_);
+                }
             }
             const auto Result = co_await ShutdownLower();
             if (!Result)
@@ -295,83 +319,81 @@ namespace Prism::Shadowsocks2022::detail
 
     private:
         /**
-         * @brief 原协程体：握手与解析器判定、chunk 解密，EOF 显式以 Eof 交付。
+         * @brief 原协程体：握手与解析器判定、批量 chunk 解密，EOF 显式以 Eof 交付。
          * @param[out] Buffer 借用至协程完成的明文输出缓冲。
-         * @param[out] Failure 接收读取终态或错误。
-         * @return 等待读取结束，返回交付的明文字节数。
+         * @return 等待读取结束，返回交付的明文字节数与终态或错误。
          */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, Prism::Fault::Failure& Failure)
-            -> Net::awaitable<std::size_t>;
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>;
 
         /**
          * @brief 按 chunk 加密并提交完整输入；失败时保留已完成明文前缀。
          * @param Buffer 借用至协程完成且保持不变的明文。
          * @param[in,out] Output 借用至协程完成的密文工作区。
-         * @param[out] Failure 接收写入失败或成功状态。
-         * @return 等待写入结束；成功返回输入长度，失败返回已完成前缀。
+         * @return 等待写入结束；成功返回输入长度，失败返回已完成前缀与错误。
          */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer, CipherBuffer& Output,
-            Prism::Fault::Failure& Failure)
-            -> Net::awaitable<std::size_t>;
-
-        /** @brief 在连接执行器上启动一次加密记录读取。 */
-        struct ReadWork final
-        {
-            /** @brief 借用的记录 owner；须保持有效至操作结束。 */
-            ConnRecord* Owner;
-
-            /**
-             * @brief 将组合操作转发到连接执行器上的读取协程。
-             * @tparam State 组合操作的按值状态类型。
-             * @param Operation 本次组合操作的按值状态。
-             * @param[out] Buffer 借用的输出缓冲，须保持有效至操作完成。
-             */
-            template <class State>
-            auto operator()(State Operation, std::span<std::byte> Buffer) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                co_return std::tuple{
-                    co_await Net::co_spawn(Owner->Executor(), Owner->ReadSome(Buffer), Net::deferred)};
-            }
-        };
-
-        /** @brief 在连接执行器上启动一次加密记录写入。 */
-        struct WriteWork final
-        {
-            /** @brief 借用的记录 owner；须保持有效至操作结束。 */
-            ConnRecord* Owner;
-
-            /**
-             * @brief 将组合操作转发到连接执行器上的写入协程。
-             * @tparam State 组合操作的按值状态类型。
-             * @param Operation 本次组合操作的按值状态。
-             * @param Buffer 借用的输入缓冲，须保持有效且不变至操作完成。
-             */
-            template <class State>
-            auto operator()(State Operation, std::span<const std::byte> Buffer) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                co_return std::tuple{
-                    co_await Net::co_spawn(Owner->Executor(), Owner->WriteSome(Buffer), Net::deferred)};
-            }
-        };
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer, CipherBuffer& Output)
+            -> Net::awaitable<Prism::IoResult>;
 
         /**
-         * @brief 在连接执行器上启动记录 I/O 组合操作。
-         * @tparam Work 实现组合操作的嵌套工作类型。
-         * @tparam Input 按值传给工作类型的参数类型包。
-         * @param Handler 接收最终结果并恰好完成一次的令牌。
-         * @param Values 按值转交给工作类型的输入。
+         * @brief 冲刷同步快路径遗留在 WriteEncoded_ 中的密文尾段。
+         * @return 等待冲刷结束；成功返回空失败，否则返回下层错误。
          */
-        template <class Work, class... Input>
-        auto Initiate(Completion Handler, Input... Values)
-            -> void
+        [[nodiscard]] auto DrainPendingWrite()
+            -> Net::awaitable<Prism::Fault::Failure>;
+
+        /** @brief 转发完成回调关联属性的直连记录完成处理器。 */
+        struct RecordIoCompletion final
         {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(Work{this}, Executor()), Handler, Values...);
-        }
+            using executor_type = Net::associated_executor_t<Completion>;
+            using allocator_type = Net::associated_allocator_t<Completion>;
+            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
+
+            Completion Handler;
+
+            [[nodiscard]] auto get_executor() const noexcept
+                -> executor_type
+            {
+                return Net::get_associated_executor(Handler);
+            }
+
+            [[nodiscard]] auto get_allocator() const noexcept
+                -> allocator_type
+            {
+                return Net::get_associated_allocator(Handler);
+            }
+
+            [[nodiscard]] auto get_cancellation_slot() const noexcept
+                -> cancellation_slot_type
+            {
+                return Net::get_associated_cancellation_slot(Handler);
+            }
+
+            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
+                -> void
+            {
+                if (Failure)
+                {
+                    try
+                    {
+                        std::rethrow_exception(Failure);
+                    }
+                    catch (const boost::system::system_error& Error)
+                    {
+                        Result = Prism::IoResult{0,
+                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
+                    }
+                    catch (...)
+                    {
+                        Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+                    }
+                }
+                if (Handler)
+                {
+                    std::move(Handler)(Result);
+                }
+            }
+        };
 
         /**
          * @brief 将协议错误值映射为失败值。
@@ -410,15 +432,6 @@ namespace Prism::Shadowsocks2022::detail
             }
             return *ReadFailure_;
         }
-
-        /**
-         * @brief 从接收窗读取并认证一个密文记录。
-         * @param[out] Buffer 借用的明文输出缓冲，须保持有效至协程完成。
-         * @param[out] DirectBytes 直接解入 Buffer 时接收明文字节数。
-         * @return 等待记录读取结束；成功返回空失败，否则返回粘滞错误。
-         */
-        [[nodiscard]] auto ReadChunk(std::span<std::byte> Buffer, std::size_t& DirectBytes)
-            -> Net::awaitable<Prism::Fault::Failure>;
 
         /**
          * @brief 将密文优先写入中继流，否则写入会话下层。
@@ -461,6 +474,8 @@ namespace Prism::Shadowsocks2022::detail
         Session& Session_;
         /** @brief 接收密文记录和可选中继流的读取窗口。 */
         RecWindow<Memory, WindowRecordCount> ReadWindow_;
+        /** @brief 复用的密文写入工作区，避免逐次 WriteSome 堆分配。 */
+        CipherBuffer WriteEncoded_;
         /** @brief 可选中继适配器借用的字节流。 */
         Prism::Transport::ByteStream* RelayStream_{nullptr};
         /** @brief 已配置的写入 record 分块构建器。 */
@@ -471,6 +486,14 @@ namespace Prism::Shadowsocks2022::detail
         std::optional<Prism::Fault::Failure> ReadFailure_{};
         /** @brief 写入方向保存的粘滞首因。 */
         std::optional<Prism::Fault::Failure> WriteFailure_{};
+        /** @brief 已解开长度头、待载荷补齐或交付的下一个 chunk 载荷长度。 */
+        std::optional<std::size_t> PendingChunkLen_{};
+        /** @brief 同步写快路径遇阻后在 WriteEncoded_ 中尚未发出的密文起点。 */
+        std::size_t PendingWriteOff_{0U};
+        /** @brief 同步写快路径遇阻后在 WriteEncoded_ 中尚未发出的密文终点。 */
+        std::size_t PendingWriteEnd_{0U};
+        /** @brief 同步写快路径已加密入 WriteEncoded_ 对应的明文字节数。 */
+        std::size_t PendingWritePlain_{0U};
     };
 
 } // namespace Prism::Shadowsocks2022::detail

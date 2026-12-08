@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -113,6 +114,10 @@ namespace Prism::Account::Detail
             }
         }
         Views_[Slot] = Result;
+        if (!std::holds_alternative<UnlimitedRatePolicy>(Result->Policy))
+        {
+            HasLimitedView_.store(true, std::memory_order_release);
+        }
         return Result;
     }
 
@@ -132,13 +137,57 @@ namespace Prism::Account::Detail
         {
             return std::unexpected(Failure{Code::InvalidArgument});
         }
+        if (Request.AutoNow && std::holds_alternative<UnlimitedRatePolicy>(View->Policy) &&
+            !HasLimitedView_.load(std::memory_order_acquire))
+        {
+            if (TotalUnits_.load(std::memory_order_relaxed) > UINT64_MAX - Request.Units)
+            {
+                return std::unexpected(Failure{Code::ResourceUnavailable});
+            }
+            RateReservation Result;
+            Result.Owner_ = std::move(Self);
+            Result.Request_ = Request;
+            Result.Locked_ = false;
+            return Result;
+        }
         if (Gate_.test_and_set(std::memory_order_acquire))
         {
-            return std::unexpected(MakeFailure(FailureReason::Busy));
+            if (!Request.AutoNow)
+            {
+                return std::unexpected(MakeFailure(FailureReason::Busy));
+            }
+            bool Acquired = false;
+            for (unsigned Spin = 0U; Spin < 128U; ++Spin)
+            {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                __builtin_ia32_pause();
+#endif
+                if (!Gate_.test_and_set(std::memory_order_acquire))
+                {
+                    Acquired = true;
+                    break;
+                }
+            }
+            if (!Acquired)
+            {
+                return std::unexpected(MakeFailure(FailureReason::Busy));
+            }
         }
         RateReservation Result;
         Result.Owner_ = std::move(Self);
-        if (Request.Now == 0U)
+        Result.Locked_ = true;
+        if (Request.AutoNow)
+        {
+            auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            if (Now == 0U)
+            {
+                Now = 1U;
+            }
+            Request.Now = (Now < LastNow_) ? LastNow_ : Now;
+        }
+        else if (Request.Now == 0U)
         {
             if (View->Limit != 0U)
             {
@@ -256,13 +305,13 @@ namespace Prism::Account::Detail
 
     RateReservation::RateReservation(RateReservation&& Other) noexcept
         : Owner_(std::move(Other.Owner_)), Views_(std::move(Other.Views_)), Request_(Other.Request_),
-          Committed_(Other.Committed_)
+          Committed_(Other.Committed_), Locked_(std::exchange(Other.Locked_, false))
     {
     }
 
     RateReservation::~RateReservation()
     {
-        if (Owner_)
+        if (Owner_ && Locked_)
         {
             Owner_->Release();
         }
@@ -275,17 +324,24 @@ namespace Prism::Account::Detail
         {
             return;
         }
-        for (const auto& View : Views_)
+        if (Locked_)
         {
-            if (View)
+            for (const auto& View : Views_)
             {
-                View->Global.Used += Request_.Units;
-                View->Workers[Request_.WorkerId].Used += Request_.Units;
+                if (View)
+                {
+                    View->Global.Used += Request_.Units;
+                    View->Workers[Request_.WorkerId].Used += Request_.Units;
+                }
             }
         }
         Owner_->TotalUnits_.fetch_add(Request_.Units, std::memory_order_relaxed);
         Committed_ = true;
-        Owner_->Release();
+        if (Locked_)
+        {
+            Locked_ = false;
+            Owner_->Release();
+        }
         Owner_.reset();
     }
 } // namespace Prism::Account::Detail

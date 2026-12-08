@@ -64,10 +64,6 @@ namespace Prism::Socks5
         SharedDgram Connection;
     };
 
-    // =========================================================================
-    // 工厂（自由函数，握手在内部完成）
-    // =========================================================================
-
     /**
      * @brief 创建客户端流连接并等待服务端握手应答。
      * @param Params 按值接收的装配参数；其中配置和目标借用至协程结束。
@@ -75,17 +71,6 @@ namespace Prism::Socks5
      */
     [[nodiscard]] auto Connect(ConnectParameters Params)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 创建客户端包连接并完成 UDP_ASSOCIATE 握手。
-     * @param Upstream 按值接收的共享上游传输。
-     * @param Config 客户端配置，借用至协程结束。
-     * @param Target 目标地址，借用至协程结束。
-     * @return 等待握手结束；成功返回包连接，失败返回错误。
-     */
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport Upstream, const ClientConfig& Config,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>;
 
     /**
      * @brief 接收服务端连接并解析握手请求。

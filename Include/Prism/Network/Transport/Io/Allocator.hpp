@@ -235,6 +235,20 @@ namespace Prism::Transport::Detail
     struct IsAsioRecyclingAllocator<boost::asio::recycling_allocator<Type>> : std::true_type
     {
     };
+
+    /** @brief 默认判断类型不是标准无状态分配器。
+     * @tparam Type 待判断的分配器类型。 */
+    template <class Type>
+    struct IsStdAllocator : std::false_type
+    {
+    };
+
+    /** @brief 识别无状态 std::allocator 的特化。
+     * @tparam Type 分配器的元素类型。 */
+    template <class Type>
+    struct IsStdAllocator<std::allocator<Type>> : std::true_type
+    {
+    };
     /** @brief 区分完成处理器分配器的存储方式。 */
     enum class CompletionAllocatorMode : unsigned char
     {
@@ -497,6 +511,10 @@ namespace Prism::Transport::Detail
         else if constexpr (IsAsioRecyclingAllocator<ValueType>::value)
         {
             return CompletionAllocator<std::byte>(std::move(Value));
+        }
+        else if constexpr (IsStdAllocator<ValueType>::value)
+        {
+            return CompletionAllocator<std::byte>(boost::asio::recycling_allocator<std::byte>{});
         }
         else
         {

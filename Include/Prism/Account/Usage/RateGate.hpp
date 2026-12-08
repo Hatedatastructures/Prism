@@ -60,6 +60,8 @@ namespace Prism::Account
             RateRequest Request_;
             /** @brief 本次预约是否已经提交。 */
             bool Committed_{false};
+            /** @brief 本次预约是否持有账本独占门（无限制策略免锁快路径为 false）。 */
+            bool Locked_{false};
         };
     } // namespace Detail
 

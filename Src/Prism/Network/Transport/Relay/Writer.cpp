@@ -1,4 +1,5 @@
 /** @file Writer.cpp @brief 按序写入状态机与异步归还实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/WriteState.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Relay/Writer.hpp>
@@ -102,7 +103,7 @@ namespace Prism::Transport
         Owner->CloseConfirmed.store(true, std::memory_order_release);
         if (Owner->CloseEntered.exchange(false))
             Owner->Barrier.Leave();
-        Owner->Storage->Collect();
+        Owner->Storage->Unretain(Owner.get());
     }
 
     Writer::Release::Release(std::shared_ptr<State> Value, std::size_t SlotIndex)
@@ -146,7 +147,7 @@ namespace Prism::Transport
         }
         Owner->SlotUsed[Index].store(false, std::memory_order_release);
         Returned = true;
-        Owner->Storage->Collect();
+        Owner->Storage->Unretain(Owner.get());
     }
 
     Writer::CompletionDelivery::CompletionDelivery(std::shared_ptr<State> Owner, std::size_t Index,
@@ -204,7 +205,7 @@ namespace Prism::Transport
         if (Kind == WakeKind::StopCancel)
             Owner->Barrier.Leave();
         Owner->Tasks.Leave();
-        Owner->Storage->Collect();
+        Owner->Storage->Unretain(Owner.get());
     }
 
     auto Writer::Wake::operator()()
@@ -254,7 +255,7 @@ namespace Prism::Transport
             return;
         }
         Owner->Tasks.Leave();
-        Owner->Storage->Collect();
+        Owner->Storage->Unretain(Owner.get());
     }
 
     auto Writer::CancelAction::operator()()
@@ -312,7 +313,7 @@ namespace Prism::Transport
         : Driver(std::move(Port)), Context(Prism::Executor::IoContextOwner::Find(Driver->Executor())),
           Storage(Prism::Executor::IoContextOwner::Storage(Driver->Executor())),
           Fatal(Prism::Executor::FatalState::For(Driver->Executor())),
-          Reclaimer(Prism::Executor::ExecutorReaper::Create(Net::make_strand(Driver->Executor()))),
+          Reclaimer(Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeStrand(Driver->Executor()))),
           Barrier(Reclaimer), Tasks(Reclaimer), CloseReturned(Reclaimer->Executor(), 1)
     {
         Slots[Capacity].store(new Slot(Reclaimer->Executor()), std::memory_order_release);
@@ -771,7 +772,6 @@ namespace Prism::Transport
     auto Writer::Close()
         -> ControlResult
     {
-        State_->Storage->Retain(State_);
         return State_->RequestClose();
     }
 

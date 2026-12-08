@@ -6,7 +6,7 @@
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
-#include <Prism/Protocols/Transport/Reality/Session/TlsStream.hpp>
+#include <Prism/Protocols/Reality/Session/TlsStream.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>

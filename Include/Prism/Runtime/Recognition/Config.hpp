@@ -10,6 +10,7 @@
 #include <Prism/Runtime/Recognition/Profile/Profile.hpp>
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <chrono>
@@ -51,8 +52,6 @@ namespace Prism::Recognition
     {
         /** @brief 识别总截止时刻使用的单调时钟。 */
         using Clock = std::chrono::steady_clock;
-        /** @brief 每次调用创建一次停止事件等待操作。 */
-        using WaitFn = std::function<Net::awaitable<RecognitionControlEvent>()>;
         /** @brief 请求取消载体操作的回调。 */
         using CancelFn = std::function<void()>;
 
@@ -60,11 +59,11 @@ namespace Prism::Recognition
         Clock::time_point Deadline{Clock::time_point::max()};
         /** @brief 查询调用方是否已取消；为空时视为未取消。 */
         std::function<bool()> Cancelled{};
-        /** @brief 可重复创建的等待。主动取消错误视为取消事件，竞速落败时须响应中止。 */
-        WaitFn Wait{};
+        /** @brief 可选的轻量取消通知通道；提供时跳过每次竞速的额外协程与并发通道分配。 */
+        std::shared_ptr<Net::experimental::channel<void(boost::system::error_code)>> CancelChannel{};
         /** @brief 请求取消底层载体等待的回调。 */
         CancelFn CancelTransport{};
-        /** @brief 声明 Wait 与取消钩子能使落败的竞速操作退出。 */
+        /** @brief 声明取消钩子能使落败的竞速操作退出。 */
         bool WaitCancellationSafe{false};
 
         /**

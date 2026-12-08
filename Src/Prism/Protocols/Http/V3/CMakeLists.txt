@@ -13,24 +13,18 @@ PrismAddStaticTarget(PrismProtocolHttp3Core
 )
 
 set(PrismProtocolHttp3Headers
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V3/NativeClient.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V3/NativeServer.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V3/Server.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Http/V3/Session.hpp"
 )
 set(PrismProtocolHttp3PrivateHeaders
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/BoundQueue.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/NativeClient.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/ClientCallApi.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/ServerDriver.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/Session.hpp"
     "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Http/V3/Detail/TaskTrack.hpp"
 )
 PrismAddStaticTarget(PrismProtocolHttp3
     SOURCES
-        Client/Calls.cpp
-        Client/NativeClient.cpp
-        Client/Life.cpp
         Server/NativeServer.cpp
         Server/Life.cpp
         Server/OutputDriver.cpp

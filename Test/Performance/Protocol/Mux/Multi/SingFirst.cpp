@@ -5,7 +5,7 @@
  */
 
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/Mux/Smux/Smux.hpp>
+#include <Prism/Protocols/Multiplex/Smux/Smux.hpp>
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>

@@ -3,7 +3,7 @@
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-#include <Prism/Protocols/Transport/Reality.hpp>
+#include <Prism/Protocols/Reality.hpp>
 
 #include <algorithm>
 #include <cstddef>

@@ -17,6 +17,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 namespace Prism::Diagnose::Detail
 {
@@ -117,6 +118,85 @@ namespace Prism::Diagnose::Detail
         bool Acquired_;
     };
 
+    /** @brief 有界自旋入队门闩，缩短临界区竞争下的误丢概率且不无限阻塞。 */
+    class BoundedEnqueueGate final
+    {
+    public:
+        /**
+         * @brief 在有界次数内尝试取得入队门闩。
+         * @param Gate 由提交方共享并保持有效的门闩。
+         */
+        explicit BoundedEnqueueGate(std::atomic_flag& Gate) noexcept : Gate_(Gate)
+        {
+            constexpr std::size_t MaxSpins = 64U;
+            for (std::size_t Spin = 0U; Spin < MaxSpins; ++Spin)
+            {
+                if (!Gate_.test_and_set(std::memory_order_acquire))
+                {
+                    Acquired_ = true;
+                    return;
+                }
+                if ((Spin & 15U) == 15U)
+                {
+                    std::this_thread::yield();
+                }
+            }
+        }
+
+        /** @brief 已取得门闩时释放并唤醒等待者。 */
+        ~BoundedEnqueueGate()
+        {
+            if (Acquired_)
+            {
+                Gate_.clear(std::memory_order_release);
+                Gate_.notify_all();
+            }
+        }
+
+        /**
+         * @brief 检查构造时是否取得门闩。
+         * @return 取得门闩时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto Acquired() const noexcept
+            -> bool
+        {
+            return Acquired_;
+        }
+
+    private:
+        /** @brief 外部拥有的提交门闩。 */
+        std::atomic_flag& Gate_;
+        /** @brief 是否成功取得门闩。 */
+        bool Acquired_{false};
+    };
+
+    /** @brief 维护正在等待控制通知的线程计数。 */
+    class ControlWaiterGuard final
+    {
+    public:
+        /**
+         * @brief 登记当前控制等待者。
+         * @param Counter 借用的等待者计数器。
+         */
+        explicit ControlWaiterGuard(std::atomic<std::uint32_t>& Counter) noexcept : Counter_(Counter)
+        {
+            Counter_.fetch_add(1U, std::memory_order_acq_rel);
+        }
+
+        /** @brief 注销当前控制等待者。 */
+        ~ControlWaiterGuard() noexcept
+        {
+            Counter_.fetch_sub(1U, std::memory_order_acq_rel);
+        }
+
+        ControlWaiterGuard(const ControlWaiterGuard&) = delete;
+        auto operator=(const ControlWaiterGuard&) -> ControlWaiterGuard& = delete;
+
+    private:
+        /** @brief 借用的等待者计数器。 */
+        std::atomic<std::uint32_t>& Counter_;
+    };
+
     /** @brief 负责诊断记录的异步队列预约、捕获和发布。 */
     class AsyncQueue final
     {
@@ -148,25 +228,11 @@ namespace Prism::Diagnose::Detail
             {
                 return {SubmissionStatus::Stopped, 0U};
             }
-            SubmissionGate Gate(State.EnqueueGate_);
-            if (!Gate.Acquired())
+            const auto Capacity = State.Settings_.Logging.QueueCapacity;
+            if (State.Write_.load(std::memory_order_acquire) - State.Read_.load(std::memory_order_acquire) >=
+                Capacity)
             {
                 return QueueFailure(State, Request);
-            }
-            if (!State.Accepting_.load(std::memory_order_acquire))
-            {
-                return {SubmissionStatus::Stopped, 0U};
-            }
-            const auto Write = State.Write_.load(std::memory_order_relaxed);
-            if (Write - State.Read_.load(std::memory_order_acquire) >= State.Settings_.Logging.QueueCapacity)
-            {
-                return QueueFailure(State, Request);
-            }
-            const auto Sequence = State.NextSequence_.load(std::memory_order_relaxed);
-            if (Write == UINT64_MAX || Sequence == UINT64_MAX)
-            {
-                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
-                return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             auto Acquired = State.Snapshots_.Acquire();
             if (!Acquired)
@@ -177,15 +243,16 @@ namespace Prism::Diagnose::Detail
                 return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
             auto Record = std::move(*Acquired);
-            const auto Captured = CaptureMessageValue(Record->Message, Request,
-                Request.Epoch->Value().Settings.Logging.Formatting);
+            const auto& EpochSettings = Request.Epoch->Value().Settings;
+            const auto Captured =
+                CaptureMessageValue(Record->Message, Request, EpochSettings.Logging.Formatting);
             if (Captured.Failed())
             {
                 State.Snapshots_.Recycle(std::move(Record));
                 State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
                 return {SubmissionStatus::Failed, 0U, Captured};
             }
-            if (!Request.Context || !Record->Context.Capture(*Request.Context))
+            if (!Request.Context || !Record->Context.Capture(*Request.Context, EpochSettings.Mode))
             {
                 State.Snapshots_.Recycle(std::move(Record));
                 State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
@@ -195,13 +262,38 @@ namespace Prism::Diagnose::Detail
             Record->Level = Request.Level;
             Record->Kind = Request.Kind;
             Record->Command = QueueCommand::Message;
-            Record->Sequence = Sequence;
             Record->TimestampMilliseconds =
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::system_clock::now().time_since_epoch())
                         .count());
+
+            BoundedEnqueueGate Gate(State.EnqueueGate_);
+            if (!Gate.Acquired())
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                return QueueFailure(State, Request);
+            }
+            if (!State.Accepting_.load(std::memory_order_acquire))
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                return {SubmissionStatus::Stopped, 0U};
+            }
+            const auto Write = State.Write_.load(std::memory_order_relaxed);
+            if (Write - State.Read_.load(std::memory_order_acquire) >= Capacity)
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                return QueueFailure(State, Request);
+            }
+            const auto Sequence = State.NextSequence_.load(std::memory_order_relaxed);
+            if (Write == UINT64_MAX || Sequence == UINT64_MAX)
+            {
+                State.Snapshots_.Recycle(std::move(Record));
+                State.CaptureFailures_.fetch_add(1U, std::memory_order_relaxed);
+                return {SubmissionStatus::Failed, 0U, {Prism::Fault::Code::ResourceUnavailable}};
+            }
+            Record->Sequence = Sequence;
             State.NextSequence_.store(Sequence + 1U, std::memory_order_relaxed);
-            State.Queue_[Write % State.Settings_.Logging.QueueCapacity] = std::move(Record);
+            State.Queue_[Write % Capacity] = std::move(Record);
             Publish(State, Write);
             return {SubmissionStatus::Accepted, Sequence};
         }
@@ -242,6 +334,7 @@ namespace Prism::Diagnose::Detail
             {
                 return {SubmissionStatus::Dropped, 0U, {Prism::Fault::Code::ResourceUnavailable}};
             }
+            ControlWaiterGuard Waiter(State.ControlWaiters_);
             const auto Id = State.NextBarrier_.load(std::memory_order_relaxed);
             if (Id == UINT64_MAX)
             {
@@ -338,9 +431,12 @@ namespace Prism::Diagnose::Detail
         static auto Publish(BackState& State, const std::uint64_t Write) noexcept
             -> void
         {
-            State.Write_.store(Write + 1U, std::memory_order_release);
+            State.Write_.store(Write + 1U, std::memory_order_seq_cst);
             State.ObserveQueueHighWatermark(State.QueueSize());
-            BackWorker::Wake(State);
+            if (State.WorkerSleeping_.load(std::memory_order_seq_cst))
+            {
+                BackWorker::Wake(State);
+            }
         }
 
         /**
@@ -354,7 +450,7 @@ namespace Prism::Diagnose::Detail
             const std::uint64_t Id) noexcept
             -> ControlAttempt
         {
-            SubmissionGate Gate(State.EnqueueGate_);
+            BoundedEnqueueGate Gate(State.EnqueueGate_);
             if (!Gate.Acquired() || State.WorkerFailed_.load(std::memory_order_acquire) ||
                 State.Stopping_.load(std::memory_order_acquire))
             {

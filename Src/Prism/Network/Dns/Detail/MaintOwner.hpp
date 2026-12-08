@@ -32,6 +32,7 @@
 #include <exception>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -117,7 +118,10 @@ namespace Prism::Network::Dns::Detail
             {
                 co_return;
             }
-            (void)StateObject->Cache_.EvictExpired();
+            {
+                std::unique_lock Lock(StateObject->CacheGate_);
+                (void)StateObject->Cache_.EvictExpired();
+            }
             StateObject->Coalescer_.FlushCleanup();
             StateObject->Upstream_->ClearIdleConns();
         }

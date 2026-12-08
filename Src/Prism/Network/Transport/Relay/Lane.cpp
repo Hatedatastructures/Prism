@@ -16,6 +16,7 @@
 
 #include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
 #include <Prism/Network/Transport/Relay/Lane.hpp>
+#include <Prism/Network/Transport/Stream/PrefixIo.hpp>
 #include <Prism/Network/Transport/Stream/TcpStream.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -50,6 +51,7 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace Prism::Transport
 {
@@ -491,12 +493,17 @@ namespace Prism::Transport
              * @param Bytes 本次读取的字节数。
              * @param Error 本次读取的原生错误。
              */
-            static auto CompleteRead(TcpStream& Stream, const std::size_t Bytes,
+            static auto CompleteRead(TcpStream& Stream, const std::size_t Bytes, const std::size_t Capacity,
                 const boost::system::error_code& Error) noexcept
                 -> void
             {
                 if (!Error && Bytes != 0U)
-                    Stream.ImmediateReadsEnabled_ = true;
+                {
+                    // 满缓冲或大块读取（>=16 KiB）恢复同步即时读，短包/RPC 直走 IOCP 避免多余 WSAEWOULDBLOCK。
+                    if (Bytes == Capacity || Bytes >= 16384U)
+                        Stream.ImmediateReadsEnabled_ = true;
+                    Stream.DirectReadBytes_ = 0U;
+                }
             }
 
             /**
@@ -531,7 +538,10 @@ namespace Prism::Transport
                 -> void
             {
                 if (!Error && Bytes != 0U)
+                {
                     Stream.ImmediateWritesEnabled_ = true;
+                    Stream.DirectWriteBytes_ = 0U;
+                }
             }
 
             /**
@@ -627,7 +637,7 @@ namespace Prism::Transport
                 if (Bytes == 0)
                     return;
                 if (IdleTimeout.count() > 0)
-                    LastActivity = std::chrono::steady_clock::now();
+                    ActivitySeen = true;
                 if (FirstTransfer && !FirstTransferReported[Direction])
                 {
                     FirstTransferReported[Direction] = true;
@@ -727,7 +737,7 @@ namespace Prism::Transport
                 -> void
             {
                 Pumps_[Direction].FrameReturned = true;
-                QueueCompletion();
+                QueueCompletion(true);
             }
 
             /**
@@ -757,7 +767,7 @@ namespace Prism::Transport
                     RecordFailure({Prism::Fault::Code::IoError});
                     Lifetime->Cancel();
                 }
-                QueueCompletion();
+                QueueCompletion(true);
             }
 
             /** @brief 标记两方向启动阶段结束，检查未调用处理器并尝试完成。 */
@@ -773,7 +783,7 @@ namespace Prism::Transport
                         Lifetime->Cancel();
                     }
                 }
-                QueueCompletion();
+                QueueCompletion(false);
             }
 
             /** @brief 接管的两个方向对应的流。 */
@@ -802,8 +812,12 @@ namespace Prism::Transport
             std::array<std::size_t, 2> ReadTotal{};
             /** @brief 启用空闲检测时使用的定时器。 */
             std::optional<Net::steady_timer> Idle;
+            /** @brief 是否注册在线程共享粗粒度空闲超时轮上。 */
+            bool UsesCoarseIdleWheel{false};
             /** @brief 最近一次非零写入的时间。 */
             std::chrono::steady_clock::time_point LastActivity{};
+            /** @brief 当前空闲周期内是否观察到非零写入，避免每次写调用 steady_clock::now()。 */
+            bool ActivitySeen{false};
             /** @brief 两个方向是否已报告首个非零写入。 */
             std::array<bool, 2> FirstTransferReported{};
             /** @brief 两个方向尚未提交观察器的流量字节数。 */
@@ -848,7 +862,7 @@ namespace Prism::Transport
             }
 
             /** @brief 启动阶段结束且两方向退出后尝试交付完成处理器。 */
-            auto QueueCompletion() noexcept
+            auto QueueCompletion(const bool AllowInline) noexcept
                 -> void
             {
                 if (Launching_ || CompletionPosted_ || !Completion_ || !PumpsReturned())
@@ -863,7 +877,11 @@ namespace Prism::Transport
                 CompletionPosted_ = true;
                 try
                 {
-                    Net::post(Worker, Complete);
+                    // 已在工作线程上且处于启动完成后路径时使用 dispatch 内联完成，省去每连接关闭 1 次额外 IOCP post。
+                    if (AllowInline && WorkerThread == std::this_thread::get_id())
+                        Net::dispatch(Worker, Complete);
+                    else
+                        Net::post(Worker, Complete);
                 }
                 catch (...)
                 {
@@ -1066,6 +1084,10 @@ namespace Prism::Transport
                     Owner->Fail(0, Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
                     return;
                 }
+                if (std::exchange(Owner->ActivitySeen, false))
+                {
+                    Owner->LastActivity = std::chrono::steady_clock::now();
+                }
                 if (std::chrono::steady_clock::now() >= Owner->LastActivity + Owner->IdleTimeout)
                 {
                     Owner->Fail(0, {Prism::Fault::Code::Timeout});
@@ -1086,6 +1108,96 @@ namespace Prism::Transport
             std::weak_ptr<LaneState> Owner_;
         };
 
+        /** @brief 每工作线程共享粗粒度空闲超时轮（IdleTimeout >= 1000ms 时替代每连接 steady_timer）。 */
+        struct CoarseIdleWheel final
+        {
+            std::uintptr_t ContextTag{0U};
+            std::optional<Net::steady_timer> Timer;
+            std::vector<std::weak_ptr<LaneState>> Lanes;
+            std::size_t ActiveCount{0U};
+            bool Armed{false};
+
+            auto ScheduleTick() -> void
+            {
+                if (!Timer || !Armed)
+                    return;
+                Timer->expires_after(std::chrono::milliseconds(500));
+                Timer->async_wait(
+                    [this](const boost::system::error_code& Error) noexcept
+                    {
+                        if (Error || !Armed)
+                            return;
+                        const auto Now = std::chrono::steady_clock::now();
+                        std::size_t WriteIdx = 0U;
+                        for (std::size_t ReadIdx = 0U; ReadIdx < Lanes.size(); ++ReadIdx)
+                        {
+                            auto Owner = Lanes[ReadIdx].lock();
+                            if (!Owner || Owner->IdleStopped)
+                                continue;
+                            if (std::exchange(Owner->ActivitySeen, false))
+                            {
+                                Owner->LastActivity = Now;
+                            }
+                            if (Now >= Owner->LastActivity + Owner->IdleTimeout)
+                            {
+                                Owner->Fail(0, {Prism::Fault::Code::Timeout});
+                                continue;
+                            }
+                            if (WriteIdx != ReadIdx)
+                                Lanes[WriteIdx] = std::move(Lanes[ReadIdx]);
+                            ++WriteIdx;
+                        }
+                        Lanes.resize(WriteIdx);
+                        if (ActiveCount == 0U && Lanes.empty())
+                        {
+                            Armed = false;
+                            Timer.reset();
+                            return;
+                        }
+                        ScheduleTick();
+                    });
+            }
+
+            [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
+                const std::shared_ptr<LaneState>& Owner) -> bool
+            {
+                const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
+                if (ContextTag != Tag)
+                {
+                    if (ActiveCount != 0U)
+                        return false;
+                    Armed = false;
+                    Timer.reset();
+                    Lanes.clear();
+                    ContextTag = Tag;
+                }
+                Lanes.push_back(Owner);
+                ++ActiveCount;
+                if (!Armed)
+                {
+                    Timer.emplace(Executor);
+                    Armed = true;
+                    ScheduleTick();
+                }
+                return true;
+            }
+
+            auto Unregister() noexcept -> void
+            {
+                if (ActiveCount == 0U)
+                    return;
+                --ActiveCount;
+                if (ActiveCount == 0U)
+                {
+                    Armed = false;
+                    Lanes.clear();
+                    Timer.reset();
+                }
+            }
+        };
+
+        thread_local CoarseIdleWheel ThreadIdleWheel{};
+
         auto ArmIdle(const std::shared_ptr<LaneState>& Owner)
             -> void
         {
@@ -1101,6 +1213,11 @@ namespace Prism::Transport
             -> void
         {
             Owner.IdleStopped = true;
+            if (std::exchange(Owner.UsesCoarseIdleWheel, false))
+            {
+                ThreadIdleWheel.Unregister();
+                return;
+            }
             if (Owner.Idle)
             {
                 try
@@ -1163,10 +1280,20 @@ namespace Prism::Transport
                 }
                 auto& Source = *Owner.Streams[Input.Direction];
                 auto& Sink = *Owner.Streams[1U - Input.Direction];
-                auto* TcpSource = dynamic_cast<TcpStream*>(Owner.Streams[Input.Direction].get());
-                auto* TcpSink = dynamic_cast<TcpStream*>(Owner.Streams[1U - Input.Direction].get());
+                auto* TcpSource = dynamic_cast<TcpStream*>(&Source);
+                auto* TcpSink = dynamic_cast<TcpStream*>(&Sink);
+                auto* PrefixSource = dynamic_cast<PrefixIo*>(&Source);
+                auto* PrefixSink = dynamic_cast<PrefixIo*>(&Sink);
+                ByteStream* DirectSink = nullptr;
+                if (PrefixSink && PrefixSink->DirectWriteStream() &&
+                    PrefixSink->DirectWriteStream()->Executor() == Owner.Worker)
+                    DirectSink = PrefixSink->DirectWriteStream();
                 auto Buffer = Input.Buffer->Bytes();
                 Buffer = Buffer.first((std::min)(Buffer.size(), Owner.BufferSize));
+                std::unique_ptr<std::byte[]> BulkBuffer;
+                const bool AllowBulkUpgrade = Owner.BufferSize >= BufferPool::BlockSize;
+                constexpr std::size_t SyncFairnessBudget = 2U * 1024U * 1024U;
+                std::size_t SyncBytes = 0U;
                 while (true)
                 {
                     if (Owner.Lifetime->IsCanceled())
@@ -1174,14 +1301,35 @@ namespace Prism::Transport
                         Owner.Fail(Input.Direction, {Prism::Fault::Code::Canceled});
                         break;
                     }
-                    Prism::IoResult Read;
-                    if (TcpSource)
+                    if (AllowBulkUpgrade && !BulkBuffer && Owner.ReadTotal[Input.Direction] >= 65536U)
                     {
-                        Read = co_await TcpSource->ReadSomeDirect(Buffer);
+                        constexpr std::size_t BulkSize = 128U * 1024U;
+                        BulkBuffer.reset(new (std::nothrow) std::byte[BulkSize]);
+                        if (BulkBuffer)
+                            Buffer = std::span<std::byte>(BulkBuffer.get(), BulkSize);
                     }
-                    else
+                    ByteStream* ActiveSource = &Source;
+                    if (PrefixSource && PrefixSource->DirectStreamIfDrained() &&
+                        PrefixSource->DirectStreamIfDrained()->Executor() == Owner.Worker)
+                        ActiveSource = PrefixSource->DirectStreamIfDrained();
+                    Prism::IoResult Read;
+                    bool DidSyncRead = false;
+                    if (SyncBytes < SyncFairnessBudget)
                     {
-                        Read = co_await Source.ReadSome(Buffer);
+                        if (const auto SyncRead = ActiveSource->TryReadSomeSync(Buffer))
+                        {
+                            Read = *SyncRead;
+                            SyncBytes += Read.Bytes;
+                            DidSyncRead = true;
+                        }
+                    }
+                    if (!DidSyncRead)
+                    {
+                        SyncBytes = 0U;
+                        if (TcpSource)
+                            Read = co_await TcpSource->ReadSomeDirect(Buffer);
+                        else
+                            Read = co_await ActiveSource->ReadSome(Buffer);
                     }
                     if (Read.Bytes > Buffer.size())
                     {
@@ -1189,43 +1337,62 @@ namespace Prism::Transport
                         break;
                     }
                     Owner.RecordRead(Input.Direction, Read.Bytes);
-                    auto Remaining = std::span<const std::byte>(Buffer.first(Read.Bytes));
-                    bool WriteFailed = false;
-                    while (!Remaining.empty())
+                    if (Owner.ReadTotal[Input.Direction] >= 65536U)
                     {
-                        if (Owner.Lifetime->IsCanceled())
-                        {
-                            Owner.Fail(Input.Direction, {Prism::Fault::Code::Canceled});
-                            WriteFailed = true;
-                            break;
-                        }
-                        Prism::IoResult Written;
+                        if (TcpSource)
+                            TcpSource->TuneBulkBuffers();
                         if (TcpSink)
+                            TcpSink->TuneBulkBuffers();
+                    }
+                    bool WriteFailed = false;
+                    if (Read.Bytes != 0U)
+                    {
+                        auto Remaining = std::span<const std::byte>(Buffer.first(Read.Bytes));
+                        ByteStream* ActiveSink = DirectSink ? DirectSink : &Sink;
+                        while (!Remaining.empty())
                         {
-                            Written = co_await TcpSink->WriteSomeDirect(Remaining);
-                        }
-                        else
-                        {
-                            Written = co_await Sink.WriteSome(Remaining);
-                        }
-                        if (Written.Bytes > Remaining.size())
-                        {
-                            Owner.Fail(Input.Direction, {Prism::Fault::Code::InvalidArgument});
-                            WriteFailed = true;
-                            break;
-                        }
-                        Owner.RecordWrite(Input.Direction, Written.Bytes);
-                        Remaining = Remaining.subspan(Written.Bytes);
-                        if (Written.Failure.Failed() || Written.Bytes == 0)
-                        {
-                            Prism::Fault::Failure Failure{Prism::Fault::Code::WouldBlock};
-                            if (Written.Failure.Failed())
+                            if (Owner.Lifetime->IsCanceled())
                             {
-                                Failure = Written.Failure;
+                                Owner.Fail(Input.Direction, {Prism::Fault::Code::Canceled});
+                                WriteFailed = true;
+                                break;
                             }
-                            Owner.Fail(Input.Direction, Failure);
-                            WriteFailed = true;
-                            break;
+                            Prism::IoResult Written;
+                            bool DidSyncWrite = false;
+                            if (SyncBytes < SyncFairnessBudget)
+                            {
+                                if (const auto SyncWritten = ActiveSink->TryWriteSomeSync(Remaining))
+                                {
+                                    Written = *SyncWritten;
+                                    SyncBytes += Written.Bytes;
+                                    DidSyncWrite = true;
+                                }
+                            }
+                            if (!DidSyncWrite)
+                            {
+                                SyncBytes = 0U;
+                                if (TcpSink)
+                                    Written = co_await TcpSink->WriteSomeDirect(Remaining);
+                                else
+                                    Written = co_await ActiveSink->WriteSome(Remaining);
+                            }
+                            if (Written.Bytes > Remaining.size())
+                            {
+                                Owner.Fail(Input.Direction, {Prism::Fault::Code::InvalidArgument});
+                                WriteFailed = true;
+                                break;
+                            }
+                            Owner.RecordWrite(Input.Direction, Written.Bytes);
+                            Remaining = Remaining.subspan(Written.Bytes);
+                            if (Written.Failure.Failed() || Written.Bytes == 0U)
+                            {
+                                Owner.Fail(Input.Direction,
+                                    Written.Failure.Failed()
+                                        ? Written.Failure
+                                        : Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+                                WriteFailed = true;
+                                break;
+                            }
                         }
                     }
                     if (ShouldStopAfterWrite(Owner, Input.Direction, WriteFailed))
@@ -1234,25 +1401,18 @@ namespace Prism::Transport
                     {
                         ByteStream::ControlResult Shutdown;
                         if (TcpSink)
-                        {
                             Shutdown = co_await TcpSink->ShutdownWriteDirect();
-                        }
                         else
-                        {
                             Shutdown = co_await Sink.ShutdownWrite();
-                        }
                         if (!Shutdown)
                             Owner.Fail(Input.Direction, Shutdown.error());
                         break;
                     }
-                    if (Read.Failure.Failed())
+                    if (Read.Failure.Failed() || Read.Bytes == 0)
                     {
-                        Owner.Fail(Input.Direction, Read.Failure);
-                        break;
-                    }
-                    if (Read.Bytes == 0)
-                    {
-                        Owner.Fail(Input.Direction, {Prism::Fault::Code::WouldBlock});
+                        Owner.Fail(Input.Direction,
+                            Read.Failure.Failed() ? Read.Failure
+                                                  : Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
                         break;
                     }
                 }
@@ -1562,12 +1722,17 @@ namespace Prism::Transport
             auto& Socket = Detail::TcpStreamAccess::Socket(Source);
             Detail::TcpStreamAccess::BeginAsyncRead(Source);
             Prism::IoResult Read;
-            if (!Socket.non_blocking())
+#ifdef _WIN32
+            const bool UseDirectIocp = true;
+#else
+            const bool UseDirectIocp = !Socket.non_blocking();
+#endif
+            if (UseDirectIocp)
             {
                 boost::system::error_code Error;
                 const auto Bytes =
                     co_await Socket.async_read_some(Buffers, Net::redirect_error(Net::use_awaitable, Error));
-                Detail::TcpStreamAccess::CompleteRead(Source, Bytes, Error);
+                Detail::TcpStreamAccess::CompleteRead(Source, Bytes, Net::buffer_size(Buffers), Error);
                 Read = DirectIoResult(Bytes, Error);
             }
             else
@@ -1764,6 +1929,63 @@ namespace Prism::Transport
             return TcpReadDisposition::Continue;
         }
 
+        [[nodiscard]] auto WriteTcpBatchAsync(TcpLane& Lane, TcpWriteBatch& Write)
+            -> Net::awaitable<TcpScatterWriteResult>
+        {
+            TcpScatterWriteResult Wrote{TcpScatterWriteState::Complete, {}};
+            std::optional<TcpConstBuffers> Payload;
+            Detail::TcpStreamAccess::BeginAsyncWrite(Lane.Sink);
+            while (Write.Consumed < Write.Total)
+            {
+                if (Lane.Owner.Lifetime->IsCanceled())
+                {
+                    Wrote = {TcpScatterWriteState::Failed, {Prism::Fault::Code::Canceled}};
+                    break;
+                }
+                if (!Payload)
+                    Payload.emplace(ToConstTcpBuffers(Write.Buffers, Write.Total));
+                const auto RemainingBuffers = RemainingTcpBuffers(*Payload, Write.Consumed);
+                auto& Socket = Detail::TcpStreamAccess::Socket(Lane.Sink);
+                std::size_t Written = 0U;
+                boost::system::error_code Error;
+#ifdef _WIN32
+                const bool UseDirectIocpWrite = true;
+#else
+                const bool UseDirectIocpWrite = !Socket.non_blocking();
+#endif
+                if (UseDirectIocpWrite)
+                {
+                    Written = co_await Socket.async_write_some(RemainingBuffers,
+                        Net::redirect_error(Net::use_awaitable, Error));
+                    Detail::TcpStreamAccess::CompleteWrite(Lane.Sink, Written, Error);
+                }
+                else
+                {
+                    co_await Socket.async_wait(Net::socket_base::wait_write,
+                        Net::redirect_error(Net::use_awaitable, Error));
+                    if (!Error && Lane.Owner.Lifetime->IsCanceled())
+                    {
+                        Wrote = {TcpScatterWriteState::Failed, {Prism::Fault::Code::Canceled}};
+                        break;
+                    }
+                    if (!Error)
+                    {
+                        Detail::TcpStreamAccess::PrepareImmediateWrite(Lane.Sink);
+                        const auto Attempt = Detail::TcpStreamAccess::TryWriteBatch(Detail::BatchWriteAttempt{
+                            Lane.Sink, RemainingBuffers, Write.Total - Write.Consumed, Error});
+                        if (!Attempt.HasResult)
+                            continue;
+                        Written = Attempt.Bytes;
+                    }
+                }
+                Wrote = CommitTcpWrite(Lane, Write, {Net::buffer_size(RemainingBuffers), Written, Error});
+                if (Wrote.State == TcpScatterWriteState::Failed)
+                    break;
+            }
+            Detail::TcpStreamAccess::EndAsyncWrite(Lane.Sink);
+            co_return Wrote;
+        }
+
         /**
          * @brief 首次可读后逐批保序读写 TCP 数据。
          * @param[in,out] Input 方向泵的状态、预约和缓冲。
@@ -1790,7 +2012,25 @@ namespace Prism::Transport
             if (Initial)
                 Batch.Read = *Initial;
             else
+            {
+#ifdef _WIN32
+                auto& SourceSocket = Detail::TcpStreamAccess::Socket(Lane.Source);
+                Detail::TcpStreamAccess::BeginAsyncRead(Lane.Source);
+                boost::system::error_code ReadError;
+                const auto ReadCapacity =
+                    (Batch.Buffers.size() == 1U) ? Batch.Base.size() : Net::buffer_size(Batch.Buffers);
+                const auto ReadBytes = (Batch.Buffers.size() == 1U)
+                    ? co_await SourceSocket.async_read_some(Net::buffer(Batch.Base.data(), Batch.Base.size()),
+                          Net::redirect_error(Net::use_awaitable, ReadError))
+                    : co_await SourceSocket.async_read_some(Batch.Buffers,
+                          Net::redirect_error(Net::use_awaitable, ReadError));
+                Detail::TcpStreamAccess::CompleteRead(Lane.Source, ReadBytes, ReadCapacity, ReadError);
+                Detail::TcpStreamAccess::EndAsyncRead(Lane.Source);
+                Batch.Read = DirectIoResult(ReadBytes, ReadError);
+#else
                 Batch.Read = co_await ReadTcpAsync(Owner, Lane.Source, Batch.Buffers);
+#endif
+            }
             const auto First = CommitInitialTcpRead(Input, Lane, Batch);
             if (First == TcpReadDisposition::Shutdown)
             {
@@ -1808,14 +2048,19 @@ namespace Prism::Transport
                     Lane.Owner.Fail(Lane.Direction, {Prism::Fault::Code::Canceled});
                     break;
                 }
+#ifndef _WIN32
                 CoalesceTcpRead(Lane, Batch);
+#endif
                 if (Batch.Read.Bytes != 0U)
                 {
                     TcpWriteBatch Write{Batch.Buffers, Batch.Read.Bytes};
                     auto Wrote = TryWriteTcpBatch(Lane, Write);
                     if (Wrote.State == TcpScatterWriteState::NeedsAsync)
                     {
+#ifdef _WIN32
+                        Wrote = {TcpScatterWriteState::Complete, {}};
                         std::optional<TcpConstBuffers> Payload;
+                        auto& SinkSocket = Detail::TcpStreamAccess::Socket(Lane.Sink);
                         Detail::TcpStreamAccess::BeginAsyncWrite(Lane.Sink);
                         while (Write.Consumed < Write.Total)
                         {
@@ -1824,44 +2069,34 @@ namespace Prism::Transport
                                 Wrote = {TcpScatterWriteState::Failed, {Prism::Fault::Code::Canceled}};
                                 break;
                             }
-                            if (!Payload)
-                                Payload.emplace(ToConstTcpBuffers(Write.Buffers, Write.Total));
-                            const auto RemainingBuffers = RemainingTcpBuffers(*Payload, Write.Consumed);
-                            auto& Socket = Detail::TcpStreamAccess::Socket(Lane.Sink);
                             std::size_t Written = 0U;
-                            boost::system::error_code Error;
-                            if (!Socket.non_blocking())
+                            std::size_t Capacity = 0U;
+                            boost::system::error_code WriteError;
+                            if (Write.Buffers.size() == 1U)
                             {
-                                Written = co_await Socket.async_write_some(RemainingBuffers,
-                                    Net::redirect_error(Net::use_awaitable, Error));
-                                Detail::TcpStreamAccess::CompleteWrite(Lane.Sink, Written, Error);
+                                Capacity = Write.Total - Write.Consumed;
+                                Written = co_await SinkSocket.async_write_some(
+                                    Net::buffer(Batch.Base.data() + Write.Consumed, Capacity),
+                                    Net::redirect_error(Net::use_awaitable, WriteError));
                             }
                             else
                             {
-                                co_await Socket.async_wait(Net::socket_base::wait_write,
-                                    Net::redirect_error(Net::use_awaitable, Error));
-                                if (!Error && Lane.Owner.Lifetime->IsCanceled())
-                                {
-                                    Wrote = {TcpScatterWriteState::Failed, {Prism::Fault::Code::Canceled}};
-                                    break;
-                                }
-                                if (!Error)
-                                {
-                                    Detail::TcpStreamAccess::PrepareImmediateWrite(Lane.Sink);
-                                    const auto Attempt = Detail::TcpStreamAccess::TryWriteBatch(
-                                        Detail::BatchWriteAttempt{Lane.Sink, RemainingBuffers,
-                                            Write.Total - Write.Consumed, Error});
-                                    if (!Attempt.HasResult)
-                                        continue;
-                                    Written = Attempt.Bytes;
-                                }
+                                if (!Payload)
+                                    Payload.emplace(ToConstTcpBuffers(Write.Buffers, Write.Total));
+                                const auto RemainingBuffers = RemainingTcpBuffers(*Payload, Write.Consumed);
+                                Capacity = Net::buffer_size(RemainingBuffers);
+                                Written = co_await SinkSocket.async_write_some(RemainingBuffers,
+                                    Net::redirect_error(Net::use_awaitable, WriteError));
                             }
-                            Wrote = CommitTcpWrite(Lane, Write,
-                                {Net::buffer_size(RemainingBuffers), Written, Error});
+                            Detail::TcpStreamAccess::CompleteWrite(Lane.Sink, Written, WriteError);
+                            Wrote = CommitTcpWrite(Lane, Write, {Capacity, Written, WriteError});
                             if (Wrote.State == TcpScatterWriteState::Failed)
                                 break;
                         }
                         Detail::TcpStreamAccess::EndAsyncWrite(Lane.Sink);
+#else
+                        Wrote = co_await WriteTcpBatchAsync(Lane, Write);
+#endif
                     }
                     if (Wrote.State == TcpScatterWriteState::Failed)
                     {
@@ -1883,8 +2118,33 @@ namespace Prism::Transport
                 if (Available)
                     Batch.Read = *Available;
                 else
+                {
+#ifdef _WIN32
+                    auto& SourceSocket = Detail::TcpStreamAccess::Socket(Lane.Source);
+                    Detail::TcpStreamAccess::BeginAsyncRead(Lane.Source);
+                    boost::system::error_code ReadError;
+                    const auto ReadCapacity =
+                        (Batch.Buffers.size() == 1U) ? Batch.Base.size() : Net::buffer_size(Batch.Buffers);
+                    const auto ReadBytes = (Batch.Buffers.size() == 1U)
+                        ? co_await SourceSocket.async_read_some(Net::buffer(Batch.Base.data(), Batch.Base.size()),
+                              Net::redirect_error(Net::use_awaitable, ReadError))
+                        : co_await SourceSocket.async_read_some(Batch.Buffers,
+                              Net::redirect_error(Net::use_awaitable, ReadError));
+                    Detail::TcpStreamAccess::CompleteRead(Lane.Source, ReadBytes, ReadCapacity, ReadError);
+                    Detail::TcpStreamAccess::EndAsyncRead(Lane.Source);
+                    Batch.Read = DirectIoResult(ReadBytes, ReadError);
+#else
                     Batch.Read = co_await ReadTcpAsync(Lane.Owner, Lane.Source, Batch.Buffers);
+#endif
+                }
                 Lane.Owner.RecordRead(Lane.Direction, Batch.Read.Bytes);
+#ifndef _WIN32
+                if (Lane.Owner.ReadTotal[Lane.Direction] >= 65536U)
+                {
+                    Lane.Source.TuneBulkBuffers();
+                    Lane.Sink.TuneBulkBuffers();
+                }
+#endif
             }
             co_return std::nullopt;
         }
@@ -1915,7 +2175,12 @@ namespace Prism::Transport
                     co_return;
                 }
                 auto* Source = static_cast<TcpStream*>(Owner.Streams[Input.Direction].get());
-                if (!Detail::TcpStreamAccess::HasReadPrefix(*Source))
+#ifdef _WIN32
+                const bool WaitBeforeBuffer = !Owner.Buffers.HasBlockHeadroom();
+#else
+                const bool WaitBeforeBuffer = true;
+#endif
+                if (WaitBeforeBuffer && !Detail::TcpStreamAccess::HasReadPrefix(*Source))
                 {
                     const auto Ready = co_await WaitForInitialTcpData(*Source);
                     if (Ready.Failed())
@@ -2221,8 +2486,16 @@ namespace Prism::Transport
                     if (Owner->IdleTimeout.count() > 0)
                     {
                         Owner->LastActivity = std::chrono::steady_clock::now();
-                        Owner->Idle.emplace(Owner->Streams[0]->Executor());
-                        ArmIdle(Owner);
+                        if (Owner->IdleTimeout >= std::chrono::milliseconds(1000) &&
+                            ThreadIdleWheel.Register(Owner->Streams[0]->Executor(), Owner))
+                        {
+                            Owner->UsesCoarseIdleWheel = true;
+                        }
+                        else
+                        {
+                            Owner->Idle.emplace(Owner->Streams[0]->Executor());
+                            ArmIdle(Owner);
+                        }
                     }
                     auto FirstGuard = Owner->Directions->TakeFirst();
                     auto SecondGuard = Owner->Directions->TakeSecond();

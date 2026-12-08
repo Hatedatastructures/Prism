@@ -16,7 +16,7 @@
 #include <Prism/Protocols/Proxy/Hysteria2/Session/StreamSession.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Types.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Wire.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -27,10 +27,6 @@
 
 namespace Prism::Hysteria2
 {
-
-    // =========================================================================
-    // 配置（客户端与服务端字段分开定义）
-    // =========================================================================
 
     /**
      * @struct ClientConfig
@@ -53,10 +49,6 @@ namespace Prism::Hysteria2
         /** @brief 用于服务端认证的共享认证器。 */
         Prism::SharedAuthenticator AuthenticatorOwner{};
     };
-
-    // =========================================================================
-    // 工厂（自由函数，握手在内部完成）
-    // =========================================================================
 
     /**
      * @brief 创建客户端流连接并发送握手。

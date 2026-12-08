@@ -71,13 +71,22 @@ namespace Prism::Recognition
                         continue;
                     }
                     Inspection.Structural = true;
-                    if (!Candidate->Spec.Prepare)
+                    if (!Candidate->Spec.Prepare || Candidate->Spec.InspectSatisfiesPrepare)
                     {
                         Inspection.Accepted.push_back({Candidate.get(), {}});
                         continue;
                     }
-                    auto Prepared =
-                        co_await Candidate->Spec.Prepare(PrepareContext{Candidate->Spec.Id, Snapshot, {}});
+                    PrepareResult Prepared;
+                    if (Candidate->Spec.SyncPrepare)
+                    {
+                        Prepared = Candidate->Spec.SyncPrepare(
+                            PrepareContext{Candidate->Spec.Id, Snapshot, {}});
+                    }
+                    else
+                    {
+                        Prepared =
+                            co_await Candidate->Spec.Prepare(PrepareContext{Candidate->Spec.Id, Snapshot, {}});
+                    }
                     if (Prepared.Status == RecognitionStatus::Accepted && !Prepared.Polluted)
                     {
                         Inspection.Accepted.push_back({Candidate.get(), std::move(Prepared.PreparedIngress)});

@@ -1,4 +1,5 @@
 /** @file Association.cpp @brief SOCKS5 UDP 目标解析实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Packet/Association.hpp>
 
@@ -31,7 +32,7 @@ namespace Prism::Socks5
     }
 
     UdpAssoc::UdpAssoc(Net::any_io_executor Executor, std::shared_ptr<Conn<>> Tcp, UdpAssocOptions Options)
-        : Ex_(Net::make_strand(std::move(Executor))),
+        : Ex_(Prism::Executor::MakeNewStrand(std::move(Executor))),
           Retirement_(std::make_shared<UdpRetire>(Ex_, std::move(Tcp))),
           BindGate_(std::make_shared<AssocGate>(Ex_, Retirement_)), Opts_(std::move(Options))
     {

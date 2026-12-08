@@ -511,6 +511,157 @@ namespace Prism::Recognition::ProfileSupport
         return Pattern.find('*') == std::string_view::npos && IsValidHostname(Pattern);
     }
 
+        namespace
+        {
+            [[nodiscard]] auto FoldAsciiLower(const unsigned char Byte) noexcept
+            -> unsigned char
+        {
+            if (Byte >= 'A' && Byte <= 'Z')
+            {
+                return static_cast<unsigned char>(Byte + ('a' - 'A'));
+            }
+            return Byte;
+        }
+
+        [[nodiscard]] auto HashNormalizedHost(const std::string_view Value) noexcept
+            -> std::uint64_t
+        {
+            std::uint64_t Hash = 14695981039346656037ULL;
+            for (const auto Character : Value)
+            {
+                Hash ^= static_cast<std::uint64_t>(FoldAsciiLower(static_cast<unsigned char>(Character)));
+                Hash *= 1099511628211ULL;
+            }
+            if (Hash == 0)
+            {
+                return 1;
+            }
+            return Hash;
+        }
+
+        [[nodiscard]] auto EqualsLower(const std::string_view LowerStored,
+            const std::string_view RawInput) noexcept
+            -> bool
+        {
+            if (LowerStored.size() != RawInput.size())
+            {
+                return false;
+            }
+            for (std::size_t Index = 0; Index < LowerStored.size(); ++Index)
+            {
+                const auto Raw = static_cast<unsigned char>(RawInput[Index]);
+                if (static_cast<unsigned char>(LowerStored[Index]) != FoldAsciiLower(Raw))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        auto InsertFlatRoute(std::vector<FlatRouteSlot>& Table, const std::string& Pool,
+            const std::uint32_t Offset, const std::uint16_t Length, const CandidateId Candidate) noexcept
+            -> void
+        {
+            const auto Mask = Table.size() - 1U;
+            const auto Key = std::string_view(Pool.data() + Offset, Length);
+            const auto Hash = HashNormalizedHost(Key);
+            auto Slot = static_cast<std::size_t>(Hash) & Mask;
+            while (Table[Slot].Length != 0U)
+            {
+                Slot = (Slot + 1U) & Mask;
+            }
+            Table[Slot] = FlatRouteSlot{Hash, Offset, Length, Candidate};
+        }
+
+        [[nodiscard]] auto FindFlatRoute(const std::vector<FlatRouteSlot>& Table, const std::string& Pool,
+            const std::string_view Key) noexcept
+            -> std::optional<CandidateId>
+        {
+            if (Table.empty() || Key.empty() || Key.size() > 65535U)
+            {
+                return std::nullopt;
+            }
+            const auto Mask = Table.size() - 1U;
+            const auto Hash = HashNormalizedHost(Key);
+            auto Slot = static_cast<std::size_t>(Hash) & Mask;
+            while (Table[Slot].Length != 0U)
+            {
+                const auto& Entry = Table[Slot];
+                if (Entry.Hash == Hash && Entry.Length == Key.size())
+                {
+                    const auto Stored = std::string_view(Pool.data() + Entry.Offset, Entry.Length);
+                    if (EqualsLower(Stored, Key))
+                    {
+                        return Entry.Candidate;
+                    }
+                }
+                Slot = (Slot + 1U) & Mask;
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] auto NextPowerOfTwoSlots(const std::size_t Count) noexcept
+            -> std::size_t
+        {
+            std::size_t Capacity = 8U;
+            const auto MinSlots = Count * 2U + 1U;
+            while (Capacity < MinSlots)
+            {
+                Capacity <<= 1U;
+            }
+            return Capacity;
+        }
+
+        auto BuildFlatRouteTables(ProfileRouteIndex& Index)
+            -> void
+        {
+            std::size_t PoolBytes = 0;
+            for (const auto& [Key, Candidate] : Index.Exact)
+            {
+                (void)Candidate;
+                PoolBytes += Key.size();
+            }
+            for (const auto& Route : Index.Wildcards)
+            {
+                PoolBytes += Route.Suffix.size();
+            }
+            Index.KeyPool.clear();
+            Index.KeyPool.reserve(PoolBytes);
+            Index.FlatExact.clear();
+            Index.FlatWildcards.clear();
+            if (!Index.Exact.empty())
+            {
+                Index.FlatExact.resize(NextPowerOfTwoSlots(Index.Exact.size()));
+                for (const auto& [Key, Candidate] : Index.Exact)
+                {
+                    if (Key.empty() || Key.size() > 65535U)
+                    {
+                        continue;
+                    }
+                    const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
+                    Index.KeyPool.append(Key);
+                    InsertFlatRoute(Index.FlatExact, Index.KeyPool, Offset,
+                        static_cast<std::uint16_t>(Key.size()), Candidate);
+                }
+            }
+            if (!Index.Wildcards.empty())
+            {
+                Index.FlatWildcards.resize(NextPowerOfTwoSlots(Index.Wildcards.size()));
+                for (const auto& Route : Index.Wildcards)
+                {
+                    if (Route.Suffix.empty() || Route.Suffix.size() > 65535U)
+                    {
+                        continue;
+                    }
+                    const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
+                    Index.KeyPool.append(Route.Suffix);
+                    InsertFlatRoute(Index.FlatWildcards, Index.KeyPool, Offset,
+                        static_cast<std::uint16_t>(Route.Suffix.size()), Route.Candidate);
+                }
+            }
+        }
+    } // namespace
+
     [[nodiscard]] auto BuildRoutes(ProfileRouteBuildContext Context)
         -> std::optional<ProfileError>
     {
@@ -583,29 +734,35 @@ namespace Prism::Recognition::ProfileSupport
         }
         std::stable_sort(Context.Index.Wildcards.begin(), Context.Index.Wildcards.end(),
             [](const auto& Left, const auto& Right) { return Left.Suffix.size() > Right.Suffix.size(); });
+        BuildFlatRouteTables(Context.Index);
         Context.Index.DefaultCandidate = Context.DefaultCandidate;
         return std::nullopt;
     }
 
-    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, const std::string_view Sni)
+    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, std::string_view Sni) noexcept
         -> std::optional<CandidateId>
     {
-        const auto Normalized = NormalizeRouteName(Sni);
-        if (const auto It = Index.Exact.find(Normalized); It != Index.Exact.end())
+        while (!Sni.empty() && Sni.back() == '.')
         {
-            return It->second;
+            Sni.remove_suffix(1);
         }
-        for (const auto& Route : Index.Wildcards)
+        if (!Sni.empty())
         {
-            if (!Normalized.ends_with(Route.Suffix) || Normalized.size() <= Route.Suffix.size())
+            if (const auto ExactHit = FindFlatRoute(Index.FlatExact, Index.KeyPool, Sni))
             {
-                continue;
+                return ExactHit;
             }
-            const auto Prefix =
-                std::string_view(Normalized).substr(0, Normalized.size() - Route.Suffix.size());
-            if (!Prefix.empty() && Prefix.find('.') == std::string_view::npos)
+            if (!Index.FlatWildcards.empty())
             {
-                return Route.Candidate;
+                const auto FirstDot = Sni.find('.');
+                if (FirstDot != std::string_view::npos && FirstDot > 0U && FirstDot + 1U < Sni.size())
+                {
+                    if (const auto WildcardHit =
+                            FindFlatRoute(Index.FlatWildcards, Index.KeyPool, Sni.substr(FirstDot)))
+                    {
+                        return WildcardHit;
+                    }
+                }
             }
         }
         if (Index.DefaultCandidate != InvalidCandidate)
@@ -654,12 +811,15 @@ namespace Prism::Recognition
     auto CandidateStore::Find(const CandidateId Id) const noexcept
         -> const CandidateSpec*
     {
-        for (const auto& Candidate : Candidates_)
+        const auto Index = static_cast<std::size_t>(Id);
+        if (Index < IndexById_.size())
         {
-            if (Candidate.Id == Id)
+            const auto Slot = IndexById_[Index];
+            if (Slot >= 0)
             {
-                return &Candidate;
+                return &Candidates_[static_cast<std::size_t>(Slot)];
             }
+            return nullptr;
         }
         return nullptr;
     }
@@ -714,7 +874,7 @@ namespace Prism::Recognition
     Profile::Profile(ProfileModel Data)
         : Mode_(Data.Mode), ConfiguredCandidate_(Data.ConfiguredCandidate), Budget_(Data.Budget),
           Candidates_(std::move(Data.Candidates)), Decision_(std::move(Data.Decision)),
-          Routes_(std::move(Data.Routes))
+          Routes_(std::move(Data.Routes)), Classifier_(std::move(Data.Classifier))
     {
     }
 
@@ -942,9 +1102,14 @@ namespace Prism::Recognition
             return std::unexpected(*RouteError);
         }
 
+        const bool HasRoutes = !Routes.Exact.empty() || !Routes.Wildcards.empty() ||
+            Routes.DefaultCandidate != InvalidCandidate;
+        FastClassifier Classifier;
+        Classifier.Compile(Spec.Mode, Ordered, HasRoutes);
+
         auto CandidateOwner = std::make_shared<const CandidateStore>(std::move(Ordered));
         ProfileModel Data{Spec.Mode, Spec.ConfiguredCandidate, Spec.Budget, std::move(CandidateOwner),
-            std::move(Decision), std::move(Routes)};
+            std::move(Decision), std::move(Routes), std::move(Classifier)};
         auto Published = std::shared_ptr<Profile>(new Profile(std::move(Data)));
         return SharedProfile(std::move(Published));
     }

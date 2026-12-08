@@ -223,7 +223,7 @@ namespace Prism::Vless
         /** @brief 固定目标、服务和观测配置。 */
         UdpTunnelOptions Options_;
         /** @brief 串行驱动会话状态的执行器。 */
-        Net::strand<Net::any_io_executor> Executor_;
+        Net::any_io_executor Executor_;
         /** @brief 协议流帧读写器。 */
         UdpFrames Frames_;
         /** @brief 向固定目标收发包的 socket。 */

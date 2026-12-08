@@ -1,4 +1,5 @@
 /** @file IoControl.cpp @brief 取消/关闭命令预约与投递实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/Delivery.hpp>
 #include <Prism/Network/Transport/Detail/IoControl.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
@@ -111,7 +112,7 @@ namespace Prism::Transport::Detail
     IoControl::IoControl(boost::asio::any_io_executor Domain, std::shared_ptr<IoActivity> ActivityOwner)
         : Context(Prism::Executor::IoContextOwner::Find(Domain)),
           Storage(Prism::Executor::IoContextOwner::Storage(Domain)),
-          Reclaimer(Prism::Executor::ExecutorReaper::Create(boost::asio::make_strand(std::move(Domain)))),
+          Reclaimer(Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeStrand(std::move(Domain)))),
           Activity(std::move(ActivityOwner))
     {
     }
@@ -271,7 +272,7 @@ namespace Prism::Transport::Detail
             if (!Owner->PreserveCancelRetriesAfterClose.exchange(false, std::memory_order_acq_rel))
                 Owner->ReleaseKnownCancelFailuresAfterClose();
         }
-        Owner->Storage->Collect();
+        Owner->Storage->Unretain(Owner.get());
         FinishRetry();
         Owner->WakeRetirementIfPending();
         if (WakeClosedDependents)
@@ -418,6 +419,13 @@ namespace Prism::Transport::Detail
         if (!Reclaimer->CanDispatch() && !Reclaimer->IsQuarantined())
         {
             RecordKnownFailure(CancelCapacity, {Prism::Fault::Code::Blocked});
+            return;
+        }
+        // 快速路径：已在原 worker 线程且执行域可调度时直接同步确认外部关闭，免去 Post 往返并让 ActTrans/ConnectionDrain 同步退休。
+        if (Reclaimer->CanDispatch() && Prism::Executor::RunningInThisThread(Reclaimer->Executor()))
+        {
+            ExternalReceiptPending.store(false, std::memory_order_release);
+            DeliverExternalClose();
             return;
         }
         ExternalReceiptRetryInFlight.store(true, std::memory_order_release);
@@ -651,7 +659,7 @@ namespace Prism::Transport::Detail
         Activity->RecordCloseDelivered();
         RetirementHandled.store(RetirementRequested.load(std::memory_order_acquire),
             std::memory_order_release);
-        Storage->Collect();
+        Storage->Unretain(this);
     }
 
     auto IoControl::TryClaimCloseRetry(std::size_t Index) noexcept
@@ -706,7 +714,7 @@ namespace Prism::Transport::Detail
         if (CommandValue.Retry.compare_exchange_strong(Expected, RetryState::Idle, std::memory_order_acq_rel))
         {
             Activity->EndControlRetry();
-            Storage->Collect();
+            Storage->Unretain(this);
             return false;
         }
         const bool CloseWasPending = Expected == RetryState::ClosePending;
@@ -716,7 +724,7 @@ namespace Prism::Transport::Detail
             CommandValue.Retry.store(RetryState::Idle, std::memory_order_release);
         }
         Activity->EndControlRetry();
-        Storage->Collect();
+        Storage->Unretain(this);
         return CloseWasPending;
     }
 

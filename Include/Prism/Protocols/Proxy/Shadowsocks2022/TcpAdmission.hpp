@@ -9,7 +9,7 @@
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/awaitable.hpp>
 

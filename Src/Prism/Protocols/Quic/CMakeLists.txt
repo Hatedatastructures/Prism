@@ -1,0 +1,48 @@
+set(PrismProtocolQuicHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/PacketLink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Engine/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Engine/Connection.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Engine/Core.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Engine/Support.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Hooks.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/Providers.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Session/PathState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Endpoints.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Options.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Engine/StreamAction.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Quic.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/StreamLink.hpp"
+)
+
+PrismAddStaticTarget(PrismProtocolQuic
+    SOURCES
+        Links.cpp
+    HEADERS
+        ${PrismProtocolQuicHeaders}
+)
+
+PrismAddStaticTarget(PrismProtocolQuicNative
+    SOURCES
+        PacketInbox.cpp
+        Session/Hooks.cpp
+        Transfer/Packets.cpp
+        Session/Lifecycle.cpp
+        Session/Reserve.cpp
+        Session/Providers.cpp
+        Session/Shutdown.cpp
+        Registry.cpp
+        Transfer/Admission.cpp
+        Transfer/Stream.cpp
+        Transfer/Transport.cpp
+        Endpoints.cpp
+        Transfer/Action.cpp
+        Lifecycle.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Quic/Lifecycle.hpp"
+    PRIVATE_HEADERS
+        Session/Reservation.hpp
+        Transfer/Admission.hpp
+        Registry.hpp
+)

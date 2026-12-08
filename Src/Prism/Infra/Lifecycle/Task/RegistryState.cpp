@@ -1,4 +1,5 @@
 /** @file RegistryState.cpp @brief task registry 聚合状态与退休命令实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/Task/RegistryState.hpp>
 #include <Prism/Infra/Lifecycle/Task/SubmitMethods.hpp>
 #include <Prism/Infra/Lifecycle/Task/SubmitTypes.hpp>
@@ -42,7 +43,7 @@ namespace Prism::Lifecycle::Detail
     TaskRegistryState::TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
         std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure)
         : ContextPin(Prism::Executor::IoContextOwner::Find(ExecutorValue)),
-          Executor(std::move(ExecutorValue)), CommandExecutor(boost::asio::make_strand(Executor)),
+          Executor(std::move(ExecutorValue)), CommandExecutor(Prism::Executor::MakeNewStrand(Executor)),
           Reclaimer(Prism::Executor::ExecutorReaper::Create(CommandExecutor)),
           Domain(std::make_shared<CancelTree>(CommandExecutor, Reclaimer)), Barrier(Reclaimer),
           ClosingStorage(Prism::Executor::IoContextOwner::Storage(Executor)),
@@ -53,11 +54,10 @@ namespace Prism::Lifecycle::Detail
     TaskRegistryState::TaskRegistryState(boost::asio::any_io_executor ExecutorValue,
         std::function<void(const TaskIdentity&, Prism::Fault::Failure)> Failure,
         std::shared_ptr<TaskRegistryState> ParentState)
-        : ContextPin(Prism::Executor::IoContextOwner::Find(ExecutorValue)),
-          Executor(std::move(ExecutorValue)), CommandExecutor(ParentState->CommandExecutor),
-          Reclaimer(ParentState->Reclaimer), Parent(ParentState), Domain(ParentState->Domain->CreateChild()),
-          Traffic(ParentState->Traffic), Barrier(Reclaimer),
-          ClosingStorage(Prism::Executor::IoContextOwner::Storage(Executor)), Pool(ParentState->Pool),
+        : ContextPin(ParentState->ContextPin), Executor(std::move(ExecutorValue)),
+          CommandExecutor(ParentState->CommandExecutor), Reclaimer(ParentState->Reclaimer),
+          Parent(ParentState), Domain(ParentState->Domain->CreateChild()), Traffic(ParentState->Traffic),
+          Barrier(Reclaimer), ClosingStorage(ParentState->ClosingStorage), Pool(ParentState->Pool),
           OnFailure(std::move(Failure))
     {
     }
@@ -188,7 +188,7 @@ namespace Prism::Lifecycle::Detail
         {
             if (!Value->ClosingRetained.load())
                 continue;
-            Value->ClosingStorage->Collect();
+            Value->ClosingStorage->Unretain(Value.get());
             break;
         }
     }
@@ -287,7 +287,7 @@ namespace Prism::Lifecycle::Detail
         State->RetirementUnavailable.store(false, std::memory_order_release);
         State->RetirementPending.store(false, std::memory_order_release);
         if (State->ClosingRetained.load(std::memory_order_acquire))
-            State->ClosingStorage->Collect();
+            State->ClosingStorage->Unretain(State.get());
     }
 
     auto TaskRegistryRetirementCommand::OnQuarantine() noexcept

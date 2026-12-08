@@ -10,6 +10,7 @@
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Types.hpp>
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/ip/udp.hpp>
@@ -466,7 +467,7 @@ namespace Prism::Shadowsocks2022
         /** @brief 原子发布的排序路由键快照；键中的材料指针不拥有材料。 */
         std::atomic<std::shared_ptr<const PeerRouteTable>> PeerRoutes;
         /** @brief 串行处理 peer、发送和关闭动作的执行域。 */
-        Net::strand<Net::any_io_executor> Strand;
+        Net::any_io_executor Strand;
         /** @brief 向原 strand 投递关闭和释放动作的回收器。 */
         std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer;
         /** @brief 跟踪活动、finalizer 和排空失败的屏障。 */

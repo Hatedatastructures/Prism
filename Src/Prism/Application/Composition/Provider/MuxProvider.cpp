@@ -119,31 +119,33 @@ namespace Prism::Composition::Provider
         {
             return std::nullopt;
         }
+        std::optional<Prism::Mux::Mode> FirstMode;
+        bool MultipleDistinct = false;
         for (const auto& Name : Binding.MuxModes)
         {
             const auto Mode = Prism::Mux::ParseMode(Name);
-            if (Mode && *Mode == Prism::Mux::Mode::Auto)
+            if (!Mode)
+            {
+                continue;
+            }
+            if (*Mode == Prism::Mux::Mode::Auto)
             {
                 return Mode;
             }
+            if (!FirstMode)
+            {
+                FirstMode = Mode;
+            }
+            else if (*FirstMode != *Mode)
+            {
+                MultipleDistinct = true;
+            }
         }
-        for (const auto& Name : Binding.MuxModes)
+        if (MultipleDistinct)
         {
-            const auto Mode = Prism::Mux::ParseMode(Name);
-            if (Mode && (*Mode == Prism::Mux::Mode::H2Mux || *Mode == Prism::Mux::Mode::Yamux))
-            {
-                return Mode;
-            }
+            return Prism::Mux::Mode::Auto;
         }
-        for (const auto& Name : Binding.MuxModes)
-        {
-            const auto Mode = Prism::Mux::ParseMode(Name);
-            if (Mode && *Mode == Prism::Mux::Mode::Smux)
-            {
-                return Mode;
-            }
-        }
-        return std::nullopt;
+        return FirstMode;
     }
 
     auto PrepareMux(MuxPreparationInput Input)

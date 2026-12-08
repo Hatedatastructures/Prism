@@ -349,6 +349,17 @@ namespace Prism::Contract
         std::shared_ptr<QuicConnectionOwner> Owner_;
     };
 
+    /** @brief QUIC 首包路由所需的 ALPN 与 SNI 匹配条件。 */
+    struct QuicRouteHints final
+    {
+        /** @brief 允许匹配的 ALPN 名称；空字符串表示不按 ALPN 限制。 */
+        std::string Alpn;
+        /** @brief 允许匹配的 SNI 主机名或单标签通配符；空表示不按 SNI 限制。 */
+        std::string ServerName;
+        /** @brief 未命中显式路由时是否允许作为默认回落绑定。 */
+        bool Fallback{false};
+    };
+
     /** @brief 每个已编译 listener 的冷路径工厂；热路径不按名称查找。 */
     class QuicConnectionFactory
     {
@@ -365,6 +376,16 @@ namespace Prism::Contract
             -> std::expected<QuicConnectionLease, ProviderFailure> = 0;
 
         /**
+         * @brief 读取该工厂在单端口多 QUIC 分发时的 ALPN/SNI 路由提示。
+         * @return 路由提示副本；默认为空提示。
+         */
+        [[nodiscard]] virtual auto RouteHints() const
+            -> QuicRouteHints
+        {
+            return {};
+        }
+
+        /**
          * @brief 只在 Close 后、Native/control/协议 child 全部真实退栈时返回 true。
          * @return 满足退休条件时为 true，否则为 false。
          */
@@ -372,20 +393,22 @@ namespace Prism::Contract
             -> bool = 0;
     };
 
-    /** @brief 单一代次预编译 QUIC listener binding 与新 CID admission 的 typed factory snapshot。 */
+    /** @brief 单一代次预编译 QUIC listener bindings 与新 CID admission 的 typed factory snapshot。 */
     class QuicIngressBindingSnapshot final
     {
     public:
-        /** @brief 保存监听标识及其 QUIC 连接工厂。 */
+        /** @brief 保存监听标识、路由提示及其 QUIC 连接工厂。 */
         struct Binding final
         {
             /** @brief 监听绑定的标识。 */
             std::string Id;
             /** @brief 此绑定使用的共享连接工厂。 */
             std::shared_ptr<QuicConnectionFactory> Factory;
+            /** @brief 单端口多 QUIC 分发使用的 ALPN/SNI 路由提示。 */
+            QuicRouteHints Route{};
         };
 
-        /** @brief 保存配置代次、使用状态、请求元数据及可选监听绑定。 */
+        /** @brief 保存配置代次、使用状态、请求元数据及监听绑定集合。 */
         struct Options final
         {
             /** @brief 共享持有的配置代次材料。 */
@@ -394,35 +417,26 @@ namespace Prism::Contract
             std::shared_ptr<Prism::Foundation::GenerationUseState> UseState;
             /** @brief 接入新连接时使用的请求元数据。 */
             Prism::Contract::RequestMetadata Metadata{};
-            /** @brief 可选的监听标识和工厂绑定。 */
-            std::optional<Binding> Listener;
+            /** @brief 本代次注册的全部 QUIC 监听绑定；单端口可共存多个协议。 */
+            std::vector<Binding> Listeners{};
         };
 
         /**
-         * @brief 接管代次、使用状态、元数据和监听绑定。
+         * @brief 接管代次、使用状态、元数据和监听绑定集合。
          * @param Value 按值移交的快照选项。
          */
         explicit QuicIngressBindingSnapshot(Options Value)
             : Generation_(std::move(Value.Generation)), UseState_(std::move(Value.UseState)),
-              Metadata_(std::move(Value.Metadata)), Listener_(std::move(Value.Listener))
+              Metadata_(std::move(Value.Metadata)), Listeners_(std::move(Value.Listeners))
         {
         }
 
         /**
-         * @brief 校验代次、使用状态、元数据和可选监听绑定。
-         * @return GenerationPin、UseState 和 Generation 均有效，且元数据代次与其一致；
-         *         无监听绑定时直接返回 true，有绑定时还要求标识和工厂均有效。
+         * @brief 校验代次、使用状态、元数据和监听绑定集合。
+         * @return 代次与元数据一致且所有已注册绑定均有非空标识与工厂时返回 true，否则返回 false。
          */
         [[nodiscard]] auto IsValid() const noexcept
-            -> bool
-        {
-            if (!Generation_ || !UseState_ || !Metadata_.TaskIdentity.Generation ||
-                Metadata_.TaskIdentity.Generation != Generation_->Id())
-            {
-                return false;
-            }
-            return !Listener_ || (!Listener_->Id.empty() && static_cast<bool>(Listener_->Factory));
-        }
+            -> bool;
 
         /**
          * @brief 借用配置代次材料的共享所有者。
@@ -469,48 +483,91 @@ namespace Prism::Contract
         }
 
         /**
-         * @brief 检查快照是否有包含工厂的监听绑定。
-         * @return 绑定存在且工厂非空时为 true，否则为 false；不替代完整有效性检查。
+         * @brief 检查快照是否至少包含一个有效监听绑定。
+         * @return 至少存在一个非空工厂绑定时为 true，否则为 false。
          */
         [[nodiscard]] auto HasListener() const noexcept
             -> bool
         {
-            return Listener_.has_value() && static_cast<bool>(Listener_->Factory);
+            return !Listeners_.empty() && static_cast<bool>(Listeners_.front().Factory);
         }
 
         /**
-         * @brief 借用监听绑定的标识。
-         * @return 监听绑定存在时返回其标识视图，否则返回空视图；对象销毁后视图失效。
+         * @brief 读取已注册 QUIC 监听绑定的数量。
+         * @return 绑定条目数。
+         */
+        [[nodiscard]] auto ListenerCount() const noexcept
+            -> std::size_t
+        {
+            return Listeners_.size();
+        }
+
+        /**
+         * @brief 借用指定下标的监听绑定。
+         * @param Index 从零开始的下标。
+         * @return 越界返回空指针，否则返回借用指针，有效期不超过本快照。
+         */
+        [[nodiscard]] auto BindingAt(const std::size_t Index) const noexcept
+            -> const Binding*
+        {
+            if (Index >= Listeners_.size())
+            {
+                return nullptr;
+            }
+            return &Listeners_[Index];
+        }
+
+        /**
+         * @brief 按 ClientHello 的 SNI 与 ALPN 列表在多 QUIC 绑定中选择唯一胜出绑定。
+         * @param ServerName 调用期间借用的客户端 SNI。
+         * @param Alpns 调用期间借用的客户端 ALPN 视图列表。
+         * @return 单绑定直接返回唯一条目；多绑定唯一命中时返回借用指针，歧义或未命中返回空指针。
+         */
+        [[nodiscard]] auto SelectBinding(std::string_view ServerName,
+            std::span<const std::string_view> Alpns) const noexcept
+            -> const Binding*;
+
+        /**
+         * @brief 借用首个监听绑定的标识。
+         * @return 存在监听绑定时返回首个标识视图，否则返回空视图。
          */
         [[nodiscard]] auto ListenerBindingId() const noexcept
             -> std::string_view
         {
-            if (!Listener_)
+            if (Listeners_.empty())
             {
                 return {};
             }
-            return std::string_view(Listener_->Id);
+            return std::string_view(Listeners_.front().Id);
         }
 
         /**
-         * @brief 获取监听绑定持有的连接工厂。
-         * @return 监听绑定存在时返回其共享工厂（可为空），否则返回空指针。
+         * @brief 获取首个监听绑定持有的连接工厂。
+         * @return 存在监听绑定时返回其共享工厂，否则返回空指针。
          */
         [[nodiscard]] auto Factory() const noexcept
             -> std::shared_ptr<QuicConnectionFactory>
         {
-            if (!Listener_)
+            if (Listeners_.empty())
             {
                 return {};
             }
-            return Listener_->Factory;
+            return Listeners_.front().Factory;
         }
 
         /**
-         * @brief 新 CID 唯一预约一次；已知 CID 与别名不得调用。
+         * @brief 新 CID 唯一预约一次；默认针对首个监听绑定。
          * @return 成功返回代次租约；快照无效或无监听返回 NotSupported，预约失败返回其错误。
          */
         [[nodiscard]] auto AcquireUse() const
+            -> std::expected<QuicConnectionGenerationLease, Prism::Fault::Failure>;
+
+        /**
+         * @brief 为选中的 QUIC 绑定标识预约一次代次使用租约。
+         * @param BindingId 已选中的监听绑定标识。
+         * @return 成功返回代次租约；快照无效或标识为空返回 NotSupported，预约失败返回其错误。
+         */
+        [[nodiscard]] auto AcquireUse(std::string_view BindingId) const
             -> std::expected<QuicConnectionGenerationLease, Prism::Fault::Failure>;
 
     private:
@@ -520,7 +577,7 @@ namespace Prism::Contract
         const std::shared_ptr<Prism::Foundation::GenerationUseState> UseState_;
         /** @brief 快照保存的请求元数据。 */
         const Prism::Contract::RequestMetadata Metadata_;
-        /** @brief 快照保存的可选监听绑定。 */
-        const std::optional<Binding> Listener_;
+        /** @brief 快照保存的全部 QUIC 监听绑定。 */
+        const std::vector<Binding> Listeners_;
     };
 } // namespace Prism::Contract

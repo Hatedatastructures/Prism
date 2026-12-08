@@ -135,12 +135,6 @@ namespace Prism::Application::Configuration::Validation
                     return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Builtin",
                         "duplicate QUIC protocol builtin");
                 }
-                if (IsQuic && QuicProtocolNames_.size() > 1U)
-                {
-                    return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Builtin",
-                        "shared QUIC listener supports exactly one protocol; Hysteria2 and TUIC "
-                        "cannot be admitted by trialing multiple QUIC engines");
-                }
                 if (IsQuic && !Protocol.Quic)
                 {
                     return Failure(ConfigurationErrorCode::MissingField, Path + ".Quic",
@@ -167,6 +161,11 @@ namespace Prism::Application::Configuration::Validation
                     {
                         return Failure(ConfigurationErrorCode::MissingField, Path + ".Quic.ServerName",
                             "QUIC ServerName is required");
+                    }
+                    if (!QuicServerNames_.insert(Protocol.Quic->ServerName).second)
+                    {
+                        return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Quic.ServerName",
+                            "duplicate QUIC ServerName across shared QUIC listener");
                     }
                     if (Protocol.Quic->MaxStreams == 0U || Protocol.Quic->MaxDatagrams == 0U)
                     {
@@ -352,6 +351,8 @@ namespace Prism::Application::Configuration::Validation
         std::unordered_set<std::string> Ids_;
         /** @brief 已配置的 QUIC 协议 builtin 名。 */
         std::unordered_set<std::string> QuicProtocolNames_;
+        /** @brief 已配置的 QUIC ServerName 集合，保证多 QUIC 共享端口 SNI 唯一。 */
+        std::unordered_set<std::string> QuicServerNames_;
         /** @brief 按协议位置保存的 builtin descriptor 指针。 */
         std::vector<BuiltinEntryPointer> ProtocolDescriptors_;
     };

@@ -4,6 +4,7 @@
 #pragma once
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Account/Failure.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 
 #include <array>
 #include <atomic>
@@ -94,8 +95,8 @@ namespace Prism::Account
         {
             /** @brief 是否仍接受认证请求。 */
             std::atomic<bool> Accepting{true};
-            /** @brief 当前发布的账户与凭据索引快照。 */
-            std::atomic<std::shared_ptr<const AccountSnapshot>> Snapshot;
+            /** @brief 当前发布的账户与凭据索引快照（64 分片读者免跨核争用）。 */
+            Prism::Executor::ShardedSharedPtr<const AccountSnapshot> Snapshot;
             /** @brief 认证时使用的租约池。 */
             const std::shared_ptr<LeasePool> Leases;
             /** @brief 凭据及身份输入允许的最大字节数。 */

@@ -9,6 +9,7 @@
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
 #include <Prism/Protocols/Common/Provider/Attempt.hpp>
@@ -64,7 +65,7 @@ namespace Prism::Protocols
             : Resources_(Inbound), Material_(std::move(MaterialValue)), UseLease_(std::move(UseLease)),
               Executor_(Inbound->Executor()), Context_(Prism::Executor::IoContextOwner::Find(Executor_)),
               Storage_(Prism::Executor::IoContextOwner::Storage(Executor_)),
-              Reclaimer_(Prism::Executor::ExecutorReaper::Create(Net::make_strand(Executor_)))
+              Reclaimer_(Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeNewStrand(Executor_)))
         {
         }
 

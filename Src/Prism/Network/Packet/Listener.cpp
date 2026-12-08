@@ -1,6 +1,7 @@
 /** @file Listener.cpp @brief UDP listener 与借用 socket sender 的出线实现。 */
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Packet/Listener.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -111,7 +112,7 @@ namespace Prism::Boundary
          */
         explicit State(Net::any_io_executor ExecutorValue)
             : Context(Prism::Executor::IoContextOwner::Find(ExecutorValue)),
-              Executor(Net::make_strand(ExecutorValue)), Socket(Executor), Completion(Executor, 1)
+              Executor(Prism::Executor::MakeNewStrand(ExecutorValue)), Socket(Executor), Completion(Executor, 1)
         {
         }
 

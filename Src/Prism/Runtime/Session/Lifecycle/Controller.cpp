@@ -1,4 +1,5 @@
 /** @file Controller.cpp @brief 会话取消交付、观察与关闭边界。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 
 #include <boost/asio/this_coro.hpp>
@@ -10,14 +11,54 @@
 
 namespace Prism::Runtime
 {
+    auto SessionControl::State::LoadBound() const noexcept
+        -> std::shared_ptr<Binding>
+    {
+        if (!HasBound.load(std::memory_order_acquire))
+            return {};
+        std::lock_guard Lock(Mutex);
+        return Bound;
+    }
+
+    auto SessionControl::State::LoadParentIdentity() const noexcept
+        -> std::shared_ptr<const Identity>
+    {
+        if (!HasParentIdentity.load(std::memory_order_acquire))
+            return {};
+        std::lock_guard Lock(Mutex);
+        return ParentIdentity;
+    }
+
+    auto SessionControl::State::LoadCloseAction() const noexcept
+        -> std::shared_ptr<Prepared>
+    {
+        if (!HasCloseAction.load(std::memory_order_acquire))
+            return {};
+        std::lock_guard Lock(Mutex);
+        return CloseAction;
+    }
+
+    auto SessionControl::State::LoadStreamCatalog() const noexcept
+        -> std::shared_ptr<Prism::Contract::Ingress::StreamCatalog>
+    {
+        if (!HasStreamCatalog.load(std::memory_order_acquire))
+            return {};
+        std::lock_guard Lock(Mutex);
+        return StreamCatalogOwner;
+    }
+
     auto SessionControl::State::PublishIdentity(const Identity& Value)
         -> void
     {
-        if (ParentIdentity.load())
+        if (HasParentIdentity.load(std::memory_order_acquire))
             return;
         auto Candidate = std::make_shared<const Identity>(Value);
-        std::shared_ptr<const Identity> Empty;
-        (void)ParentIdentity.compare_exchange_strong(Empty, std::move(Candidate));
+        std::lock_guard Lock(Mutex);
+        if (!ParentIdentity)
+        {
+            ParentIdentity = std::move(Candidate);
+            HasParentIdentity.store(true, std::memory_order_release);
+        }
     }
 
     SessionControl::SessionControl() : State_(std::make_shared<State>())
@@ -32,7 +73,7 @@ namespace Prism::Runtime
     auto SessionControl::Bind(Net::any_io_executor Executor)
         -> bool
     {
-        if (State_->Bound.load())
+        if (State_->HasBound.load(std::memory_order_acquire))
             return false;
         return InstallBinding(std::make_shared<Registry>(std::move(Executor), FailureReporter()));
     }
@@ -40,7 +81,7 @@ namespace Prism::Runtime
     auto SessionControl::Bind(Net::any_io_executor, Registry& Parent)
         -> bool
     {
-        if (State_->Bound.load())
+        if (State_->HasBound.load(std::memory_order_acquire))
             return false;
         return InstallBinding(Parent.CreateChild(FailureReporter()));
     }
@@ -54,13 +95,25 @@ namespace Prism::Runtime
             throw std::runtime_error("injected SessionControl error hook failure");
         if (Injection == State::HookFailureInjection::AllocationFailure)
             throw std::bad_alloc{};
-        State_->OnError.store(std::make_shared<ErrorHook>(std::move(Hook)));
+        auto Stored = std::make_shared<ErrorHook>(std::move(Hook));
+        const bool Active = static_cast<bool>(*Stored);
+        {
+            std::lock_guard Lock(State_->Mutex);
+            State_->OnError = std::move(Stored);
+            State_->HasErrorHook.store(Active, std::memory_order_release);
+        }
     }
 
     auto SessionControl::SetErrorHook(IdentityErrorHook Hook)
         -> void
     {
-        State_->OnIdentityError.store(std::make_shared<IdentityErrorHook>(std::move(Hook)));
+        auto Stored = std::make_shared<IdentityErrorHook>(std::move(Hook));
+        const bool Active = static_cast<bool>(*Stored);
+        {
+            std::lock_guard Lock(State_->Mutex);
+            State_->OnIdentityError = std::move(Stored);
+            State_->HasIdentityErrorHook.store(Active, std::memory_order_release);
+        }
     }
 
     auto SessionControl::SetMetricsHook(MetricsHook Hook)
@@ -72,13 +125,19 @@ namespace Prism::Runtime
             throw std::runtime_error("injected SessionControl metrics hook failure");
         if (Injection == State::HookFailureInjection::AllocationFailure)
             throw std::bad_alloc{};
-        State_->OnMetrics.store(std::make_shared<MetricsHook>(std::move(Hook)));
+        auto Stored = std::make_shared<MetricsHook>(std::move(Hook));
+        const bool Active = static_cast<bool>(*Stored);
+        {
+            std::lock_guard Lock(State_->Mutex);
+            State_->OnMetrics = std::move(Stored);
+            State_->HasMetricsHook.store(Active, std::memory_order_release);
+        }
     }
 
     auto SessionControl::AddCancelHook(CancelFn Hook)
         -> std::expected<void, Failure>
     {
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         if (!Bound || !Hook)
             return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         auto Entry = std::make_shared<Prepared>(Bound->Tasks->Reclaimer(),
@@ -95,7 +154,10 @@ namespace Prism::Runtime
             if (State_->HookCount.compare_exchange_weak(Count, Count + 1))
                 break;
         }
-        State_->CancelHooks[Count].store(Entry);
+        {
+            std::lock_guard Lock(State_->Mutex);
+            State_->CancelHooks[Count] = Entry;
+        }
         if (State_->CancelRequested.load())
             return Entry->Submit();
         return {};
@@ -104,24 +166,32 @@ namespace Prism::Runtime
     auto SessionControl::SetCloseAction(CloseFn Work)
         -> std::expected<void, Failure>
     {
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         if (!Bound || !Work)
             return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         auto Action = std::make_shared<Prepared>(Bound->Tasks->Reclaimer(), std::move(Work));
-        std::shared_ptr<Prepared> Empty;
-        if (!State_->CloseAction.compare_exchange_strong(Empty, Action))
-            return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
+        {
+            std::lock_guard Lock(State_->Mutex);
+            if (State_->CloseAction)
+                return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
+            State_->CloseAction = std::move(Action);
+            State_->HasCloseAction.store(true, std::memory_order_release);
+        }
         return {};
     }
 
     auto SessionControl::SetIdentity(const Identity& Value)
         -> bool
     {
-        if (auto Current = State_->ParentIdentity.load())
+        if (auto Current = State_->LoadParentIdentity())
             return Current->TaskId == Value.TaskId;
         auto Candidate = std::make_shared<const Identity>(Value);
-        std::shared_ptr<const Identity> Empty;
-        return State_->ParentIdentity.compare_exchange_strong(Empty, std::move(Candidate));
+        std::lock_guard Lock(State_->Mutex);
+        if (State_->ParentIdentity)
+            return State_->ParentIdentity->TaskId == Value.TaskId;
+        State_->ParentIdentity = std::move(Candidate);
+        State_->HasParentIdentity.store(true, std::memory_order_release);
+        return true;
     }
 
     auto SessionControl::CancellationReason() const noexcept
@@ -139,7 +209,7 @@ namespace Prism::Runtime
     {
         if (State_->CancelRequested.load())
             return true;
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         return Bound && Bound->Tasks->Domain()->IsCancellationRequested();
     }
 
@@ -149,15 +219,18 @@ namespace Prism::Runtime
     {
         if (!Value || State_->Sealed.load(std::memory_order_acquire))
             return false;
-        std::shared_ptr<Prism::Contract::Ingress::StreamCatalog> Empty;
-        return State_->StreamCatalogOwner.compare_exchange_strong(Empty, std::move(Value),
-            std::memory_order_acq_rel);
+        std::lock_guard Lock(State_->Mutex);
+        if (State_->StreamCatalogOwner)
+            return false;
+        State_->StreamCatalogOwner = std::move(Value);
+        State_->HasStreamCatalog.store(true, std::memory_order_release);
+        return true;
     }
 
     auto SessionControl::FindStream(const Prism::Contract::Ingress::StreamIdentity& Identity) const noexcept
         -> Prism::Contract::Ingress::StreamCatalogLookup
     {
-        const auto Catalog = State_->StreamCatalogOwner.load(std::memory_order_acquire);
+        const auto Catalog = State_->LoadStreamCatalog();
         if (!Catalog)
             return {Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable, {}};
         return Catalog->Find(Identity);
@@ -172,7 +245,7 @@ namespace Prism::Runtime
         {
             return {Prism::Contract::Ingress::StreamCatalogStatus::NotFound, {}, Request.Cursor, false};
         }
-        const auto Catalog = State_->StreamCatalogOwner.load(std::memory_order_acquire);
+        const auto Catalog = State_->LoadStreamCatalog();
         if (!Catalog)
             return {Prism::Contract::Ingress::StreamCatalogStatus::CapabilityUnavailable, {}, Request.Cursor,
                 false};
@@ -189,7 +262,7 @@ namespace Prism::Runtime
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         }
-        const auto Catalog = State_->StreamCatalogOwner.load(std::memory_order_acquire);
+        const auto Catalog = State_->LoadStreamCatalog();
         if (!Catalog)
             co_return std::unexpected(Failure{Prism::Fault::Code::NotSupported});
         co_return co_await Catalog->ResetAndDrain(std::move(Request));
@@ -220,13 +293,13 @@ namespace Prism::Runtime
         -> std::expected<void, Failure>
     {
         Value->Sealed.store(true);
-        auto Action = Value->CloseAction.load();
+        auto Action = Value->LoadCloseAction();
         if (!Action)
         {
             MarkBlocked(Value);
             return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         }
-        if (auto Bound = Value->Bound.load())
+        if (auto Bound = Value->LoadBound())
             Bound->Tasks->Seal();
         auto Result = Action->Submit();
         if (!Value->Closed.exchange(true))
@@ -244,7 +317,7 @@ namespace Prism::Runtime
         -> Net::awaitable<std::expected<void, Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         State_->Sealed.store(true);
         const auto ControlFailure = State_->ControlFailure.Load();
         if (ControlFailure.Failed())
@@ -263,7 +336,7 @@ namespace Prism::Runtime
     auto SessionControl::ReportError(const Identity& Id, Failure Error)
         -> void
     {
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         if (!Bound)
         {
             MarkBlocked(State_);
@@ -277,11 +350,28 @@ namespace Prism::Runtime
         -> Net::awaitable<std::expected<void, Failure>>
     {
         co_await Net::this_coro::throw_if_cancelled(false);
-        auto Bound = State_->Bound.load();
+        auto Bound = State_->LoadBound();
         if (!Bound)
             co_return std::unexpected(Failure{Prism::Fault::Code::Blocked});
-        if (State_->Blocked.load())
+        if (State_->Blocked.load(std::memory_order_acquire))
             co_return std::unexpected(Failure{Prism::Fault::Code::Blocked});
+        const auto& Reclaimer = Bound->Tasks->Reclaimer();
+        if (!State_->CancelRequested.load(std::memory_order_acquire) && Reclaimer->CanDispatch() &&
+            Prism::Executor::RunningInThisThread(Reclaimer->Executor()) && Reclaimer->Pending() == 0U)
+        {
+            const auto Close = State_->LoadCloseAction();
+            if (!Close || !State_->Closed.load(std::memory_order_acquire))
+                co_return std::expected<void, Failure>{};
+            if (Close->IsFinished())
+            {
+                auto CloseResult = Close->Result();
+                if (State_->Blocked.load(std::memory_order_acquire) && CloseResult)
+                    CloseResult = std::unexpected(Failure{Prism::Fault::Code::Blocked});
+                if (!CloseResult)
+                    MarkBlocked(State_);
+                co_return CloseResult;
+            }
+        }
         auto Batch = CaptureDelivery(State_);
         auto Result = co_await Bound->Delivery->Await();
         if (!Result)
@@ -312,11 +402,13 @@ namespace Prism::Runtime
     {
         DeliveryBatch Batch;
         Batch.Cancellation = Value->CancelRequested.load();
-        Batch.Close = Value->CloseAction.load();
-        if (const auto Bound = Value->Bound.load())
-            Batch.Cancel = Bound->CancelAction;
-        for (std::size_t Index = 0; Index < Batch.Hooks.size(); ++Index)
-            Batch.Hooks[Index] = Value->CancelHooks[Index].load();
+        std::lock_guard Lock(Value->Mutex);
+        Batch.Close = Value->CloseAction;
+        if (Value->Bound)
+            Batch.Cancel = Value->Bound->CancelAction;
+        const auto Count = Value->HookCount.load(std::memory_order_acquire);
+        for (std::size_t Index = 0; Index < Count && Index < Batch.Hooks.size(); ++Index)
+            Batch.Hooks[Index] = Value->CancelHooks[Index];
         return Batch;
     }
 
@@ -349,7 +441,7 @@ namespace Prism::Runtime
         -> SessionMetrics
     {
         Prism::Lifecycle::TaskStats Snapshot;
-        if (const auto Bound = Value->Bound.load())
+        if (const auto Bound = Value->LoadBound())
             Snapshot = Bound->Tasks->Stats();
         return {Snapshot.Started, Snapshot.Completed, Snapshot.Active, Value->CancelRequests.load(),
             Value->ErrorCalls.load(), Value->CloseCalls.load(),
@@ -359,7 +451,14 @@ namespace Prism::Runtime
     auto SessionControl::EmitMetrics(const std::shared_ptr<State>& Value)
         -> void
     {
-        if (const auto Hook = Value->OnMetrics.load(); Hook && *Hook)
+        if (!Value->HasMetricsHook.load(std::memory_order_acquire))
+            return;
+        std::shared_ptr<MetricsHook> Hook;
+        {
+            std::lock_guard Lock(Value->Mutex);
+            Hook = Value->OnMetrics;
+        }
+        if (Hook && *Hook)
             (*Hook)(MakeMetrics(Value));
     }
 
@@ -367,15 +466,23 @@ namespace Prism::Runtime
         -> void
     {
         Value->Blocked.store(true);
-        if (const auto Bound = Value->Bound.load())
+        if (const auto Bound = Value->LoadBound())
             Bound->Tasks->Block();
     }
 
     auto SessionControl::DispatchCancel(const std::shared_ptr<State>& Value)
         -> void
     {
-        for (const auto& Slot : Value->CancelHooks)
-            if (const auto Hook = Slot.load(); Hook && !Hook->Submit())
+        std::array<std::shared_ptr<Prepared>, 16> Hooks;
+        std::size_t Count = 0;
+        {
+            std::lock_guard Lock(Value->Mutex);
+            Count = (std::min)(Value->HookCount.load(std::memory_order_acquire), Hooks.size());
+            for (std::size_t Index = 0; Index < Count; ++Index)
+                Hooks[Index] = Value->CancelHooks[Index];
+        }
+        for (std::size_t Index = 0; Index < Count; ++Index)
+            if (Hooks[Index] && !Hooks[Index]->Submit())
                 MarkBlocked(Value);
         EmitMetrics(Value);
     }
@@ -384,10 +491,26 @@ namespace Prism::Runtime
         -> void
     {
         Value->ErrorCalls.fetch_add(1);
-        if (const auto Hook = Value->OnError.load(); Hook && *Hook)
-            (*Hook)(Error.second);
-        if (const auto Hook = Value->OnIdentityError.load(); Hook && *Hook)
-            (*Hook)(Error.first, Error.second);
+        if (Value->HasErrorHook.load(std::memory_order_acquire))
+        {
+            std::shared_ptr<ErrorHook> Hook;
+            {
+                std::lock_guard Lock(Value->Mutex);
+                Hook = Value->OnError;
+            }
+            if (Hook && *Hook)
+                (*Hook)(Error.second);
+        }
+        if (Value->HasIdentityErrorHook.load(std::memory_order_acquire))
+        {
+            std::shared_ptr<IdentityErrorHook> Hook;
+            {
+                std::lock_guard Lock(Value->Mutex);
+                Hook = Value->OnIdentityError;
+            }
+            if (Hook && *Hook)
+                (*Hook)(Error.first, Error.second);
+        }
         EmitMetrics(Value);
     }
 
@@ -409,9 +532,13 @@ namespace Prism::Runtime
                 }
                 return {};
             });
-        std::shared_ptr<Binding> Empty;
-        if (!State_->Bound.compare_exchange_strong(Empty, Bound))
-            return false;
+        {
+            std::lock_guard Lock(State_->Mutex);
+            if (State_->Bound)
+                return false;
+            State_->Bound = Bound;
+            State_->HasBound.store(true, std::memory_order_release);
+        }
         if (State_->CancelRequested.load())
         {
             (void)Bound->Tasks->Cancel();
@@ -445,7 +572,7 @@ namespace Prism::Runtime
         }
         State_->CancelRequests.fetch_add(1);
         State_->Sealed.store(true);
-        const auto Bound = State_->Bound.load();
+        const auto Bound = State_->LoadBound();
         if (!Bound)
         {
             const auto Failure = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
@@ -468,10 +595,10 @@ namespace Prism::Runtime
             MarkBlocked(State_);
             return Delivered;
         }
-        if (State_->CloseAction.load(std::memory_order_acquire) &&
-            !State_->CloseScheduled.exchange(true, std::memory_order_acq_rel))
+        if (const auto CloseAction = State_->LoadCloseAction();
+            CloseAction && !State_->CloseScheduled.exchange(true, std::memory_order_acq_rel))
         {
-            const auto Submitted = State_->CloseAction.load(std::memory_order_acquire)->Submit();
+            const auto Submitted = CloseAction->Submit();
             if (!Submitted)
             {
                 State_->CloseScheduled.store(false, std::memory_order_release);
@@ -486,7 +613,7 @@ namespace Prism::Runtime
     auto SessionControl::Executor() const
         -> std::optional<Net::any_io_executor>
     {
-        const auto Bound = State_->Bound.load();
+        const auto Bound = State_->LoadBound();
         if (!Bound)
             return std::nullopt;
         return Bound->Tasks->Executor();

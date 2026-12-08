@@ -362,10 +362,10 @@ namespace Prism::Composition::Provider
     }
 
     auto BoundCatalog::QuicIngressBinding() const
-        -> std::expected<std::optional<Prism::Contract::QuicIngressBindingSnapshot::Binding>,
+        -> std::expected<std::vector<Prism::Contract::QuicIngressBindingSnapshot::Binding>,
             Prism::Contract::ProviderFailure>
     {
-        auto Result = std::optional<Prism::Contract::QuicIngressBindingSnapshot::Binding>{};
+        std::vector<Prism::Contract::QuicIngressBindingSnapshot::Binding> Result;
         for (const auto& Entry : Entries_)
         {
             auto Factory = Entry.Quic();
@@ -373,13 +373,9 @@ namespace Prism::Composition::Provider
             {
                 continue;
             }
-            if (Result)
-            {
-                return std::unexpected(Prism::Contract::ProviderFailure{
-                    Prism::Contract::ProviderError::AmbiguousListener, Entry.Id, "Quic.Listener"});
-            }
-            Result.emplace(
-                Prism::Contract::QuicIngressBindingSnapshot::Binding{Entry.Id, std::move(Factory)});
+            auto Route = Factory->RouteHints();
+            Result.push_back(Prism::Contract::QuicIngressBindingSnapshot::Binding{Entry.Id,
+                std::move(Factory), std::move(Route)});
         }
         return Result;
     }

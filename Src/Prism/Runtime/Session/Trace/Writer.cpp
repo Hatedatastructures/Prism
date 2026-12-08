@@ -121,22 +121,173 @@ namespace Prism::Runtime::SessionSupport
 
     /**
      * @brief 选择适合写入日志的账户标识。
-     * @param Plane 提供展示名和数字账户 ID。
+     * @param Plane 提供展示名、账户租约和数字账户 ID。
      * @return 有界账户文本，可能为空。
      */
     [[nodiscard]] static auto UserLogValue(const Prism::Contract::ProtocolDataPlane& Plane) noexcept
-        -> Prism::Text::FixedText<256U>
+        -> Prism::Text::FixedText<64U>
     {
-        Prism::Text::FixedText<256U> Result;
+        Prism::Text::FixedText<64U> Result;
         if (!Plane.DisplayIdentity.empty())
         {
             Result.Append(Plane.DisplayIdentity);
+        }
+        else if (Plane.AccountLease && !Plane.AccountLease.DisplayIdentity().empty())
+        {
+            Result.Append(Plane.AccountLease.DisplayIdentity());
+        }
+        else if (Plane.AccountLease && !Plane.AccountLease.Identity().empty())
+        {
+            Result.Append(Plane.AccountLease.Identity());
         }
         else if (Plane.AccountId)
         {
             Result.AppendNumber(Plane.AccountId.Value());
         }
         return Result;
+    }
+
+    /**
+     * @brief 将协议枚举映射为简洁展示名称。
+     * @param Protocol 已识别的协议类型。
+     * @return 静态展示名称，未知协议返回空视图。
+     */
+    [[nodiscard]] static auto ProtocolDisplayName(const Prism::Contract::ProtocolType Protocol) noexcept
+        -> std::string_view
+    {
+        using Prism::Contract::ProtocolType;
+        switch (Protocol)
+        {
+        case ProtocolType::Http:
+            return "Http";
+        case ProtocolType::Socks5:
+            return "Socks5";
+        case ProtocolType::Trojan:
+            return "Trojan";
+        case ProtocolType::Vless:
+            return "Vless";
+        case ProtocolType::Shadowsocks:
+            return "SS2022";
+        case ProtocolType::Vmess:
+            return "Vmess";
+        case ProtocolType::Hysteria2:
+            return "Hysteria2";
+        case ProtocolType::Tuic:
+            return "Tuic";
+        case ProtocolType::Tls:
+            return "Tls";
+        case ProtocolType::AnyTls:
+            return "AnyTls";
+        case ProtocolType::TrustTunnel:
+            return "TrustTunnel";
+        case ProtocolType::Unknown:
+            return {};
+        }
+        return {};
+    }
+
+    /**
+     * @brief 归一化承载载体分段名称。
+     * @param Token 单个载体分段文本。
+     * @param Protocol 已识别的协议类型。
+     * @return 简洁载体名，跳过冗余或原始载体时返回空。
+     */
+    [[nodiscard]] static auto NormalizeCarrierToken(const std::string_view Token,
+        const Prism::Contract::ProtocolType Protocol) noexcept
+        -> Prism::Text::FixedText<24U>
+    {
+        if (Token.empty() || Token == "raw" || Token == "tcp")
+        {
+            return {};
+        }
+        if (Token == "native" || Token == "tls")
+        {
+            using Prism::Contract::ProtocolType;
+            if (Protocol == ProtocolType::Tls || Protocol == ProtocolType::AnyTls ||
+                Protocol == ProtocolType::TrustTunnel || Protocol == ProtocolType::Hysteria2 ||
+                Protocol == ProtocolType::Tuic)
+            {
+                return {};
+            }
+            return Prism::Text::FixedText<24U>("Tls");
+        }
+        if (Token == "websocket" || Token == "ws")
+        {
+            return Prism::Text::FixedText<24U>("Ws");
+        }
+        if (Token == "shadowtls")
+        {
+            return Prism::Text::FixedText<24U>("ShadowTls");
+        }
+        if (Token == "restls")
+        {
+            return Prism::Text::FixedText<24U>("Restls");
+        }
+        if (Token == "reality")
+        {
+            return Prism::Text::FixedText<24U>("Reality");
+        }
+        if (Token == "grpc")
+        {
+            return Prism::Text::FixedText<24U>("Grpc");
+        }
+        if (Token == "httpupgrade")
+        {
+            return Prism::Text::FixedText<24U>("HttpUpgrade");
+        }
+        if (Token == "xhttp")
+        {
+            return Prism::Text::FixedText<24U>("Xhttp");
+        }
+        if (Token == "http2" || Token == "h2")
+        {
+            return Prism::Text::FixedText<24U>("H2");
+        }
+        const auto Normalized = Prism::Text::PascalCaseValue(Token);
+        return Prism::Text::FixedText<24U>(Normalized.View());
+    }
+
+    /**
+     * @brief 组合协议与承载载体为紧凑展示标签。
+     * @param Protocol 已识别的协议类型。
+     * @param Carrier 可选的承载载体文本，支持 '+' 分段。
+     * @return 类似 "Trojan+Tls" 或 "SS2022+ShadowTls" 的有界标签。
+     */
+    [[nodiscard]] static auto FormatProtocolLabel(const Prism::Contract::ProtocolType Protocol,
+        const std::string_view Carrier) noexcept
+        -> Prism::Text::FixedText<48U>
+    {
+        Prism::Text::FixedText<48U> Label;
+        const auto Name = ProtocolDisplayName(Protocol);
+        if (!Name.empty())
+        {
+            Label.Append(Name);
+        }
+        std::size_t Position = 0U;
+        while (Position < Carrier.size())
+        {
+            const auto Separator = Carrier.find('+', Position);
+            auto Length = Carrier.size() - Position;
+            if (Separator != std::string_view::npos)
+            {
+                Length = Separator - Position;
+            }
+            const auto Segment = NormalizeCarrierToken(Carrier.substr(Position, Length), Protocol);
+            if (!Segment.Empty())
+            {
+                if (!Label.Empty())
+                {
+                    Label.PushBack('+');
+                }
+                Label.Append(Segment.View());
+            }
+            if (Separator == std::string_view::npos)
+            {
+                break;
+            }
+            Position = Separator + 1U;
+        }
+        return Label;
     }
 
     auto LogWriter::WriteRecognition(const RecognitionLogRequest Request) noexcept
@@ -147,6 +298,16 @@ namespace Prism::Runtime::SessionSupport
             return;
         }
         const auto& Result = Request.Result;
+        auto ProtocolLabel = FormatProtocolLabel(Result.detected, Result.Carrier.Carrier);
+        if (ProtocolLabel.Empty() && !Request.ProtocolOverride.empty())
+        {
+            const auto Fallback = Prism::Text::PascalCaseValue(Request.ProtocolOverride);
+            ProtocolLabel = Prism::Text::FixedText<48U>(Fallback.View());
+        }
+        if (!ProtocolLabel.Empty())
+        {
+            State_->SetProtocolIfEmpty(ProtocolLabel.View());
+        }
         const bool RecognitionStage = Request.Stage == "recognition";
         auto FaultCode = Request.FaultCode;
         if (RecognitionStage && Result.FaultCode != Prism::Fault::Code::Success)
@@ -240,60 +401,104 @@ namespace Prism::Runtime::SessionSupport
     }
 
     auto LogWriter::WriteAuthenticationInfo(const Prism::Contract::ProtocolDataPlane& Plane,
-        std::string_view Peer) noexcept
+        const std::string_view Peer, const std::string_view Carrier) noexcept
         -> void
     {
-        if (!State_ || !Prism::Diagnose::IsContextEnabled(State_->Trace, Prism::Diagnose::LogLevel::Info))
+        if (!State_)
         {
             return;
         }
         const auto User = UserLogValue(Plane);
+        const auto Protocol = FormatProtocolLabel(Plane.Protocol, Carrier);
+        State_->UpdateSummary({User.View(), Protocol.View(), Peer, {}});
+        if (!Prism::Diagnose::IsContextEnabled(State_->Trace, Prism::Diagnose::LogLevel::Debug))
+        {
+            return;
+        }
         auto Name = User.View();
         if (Name.empty())
         {
-            Name = "Unknown";
+            Name = "-";
         }
         auto Source = Peer;
         if (Source.empty())
         {
-            Source = "Unknown";
+            Source = "-";
         }
-        (void)Prism::Diagnose::Info(State_->Trace,
+        (void)Prism::Diagnose::Debug(State_->Trace,
             "AuthenticationSucceeded SourceIp={} User={} UserTruncated={}", Source, Name, User.Truncated());
     }
 
     auto LogWriter::WriteRequestInfo(const Prism::Contract::ProtocolDataPlane& Plane,
-        std::string_view Peer) noexcept
+        const std::string_view Peer, const std::string_view Carrier) noexcept
         -> void
     {
-        if (!State_ || !Prism::Diagnose::IsContextEnabled(State_->Trace, Prism::Diagnose::LogLevel::Info) ||
-            Plane.Target.Host.Empty() || Plane.Target.Port == 0U)
+        if (!State_)
         {
             return;
         }
-        const auto Literal = Prism::Network::IpAddress(Plane.Target.Host);
-        if (Plane.IsDatagram() && Literal && Literal->is_unspecified())
+        Prism::Text::FixedText<280U> TargetText;
+        if (Plane.IsMux())
+        {
+            TargetText.Append("Mux");
+        }
+        else if (!Plane.Target.Host.Empty() && Plane.Target.Port != 0U)
+        {
+            const auto Literal = Prism::Network::IpAddress(Plane.Target.Host);
+            if (Plane.IsDatagram() && Literal && Literal->is_unspecified())
+            {
+                TargetText.Append("Udp");
+            }
+            else
+            {
+                const auto Host = Prism::Network::ToText(Plane.Target.Host);
+                const auto HostView = Host.View();
+                if (HostView.find(':') != std::string_view::npos)
+                {
+                    TargetText.PushBack('[');
+                    TargetText.Append(HostView);
+                    TargetText.PushBack(']');
+                }
+                else
+                {
+                    TargetText.Append(HostView);
+                }
+                TargetText.PushBack(':');
+                TargetText.AppendNumber(Plane.Target.Port);
+            }
+        }
+        else if (Plane.IsDatagram())
+        {
+            TargetText.Append("Udp");
+        }
+        else
         {
             return;
         }
         const auto User = UserLogValue(Plane);
-        auto Source = Peer;
-        if (Source.empty())
+        const auto Protocol = FormatProtocolLabel(Plane.Protocol, Carrier);
+        State_->UpdateSummary({User.View(), Protocol.View(), Peer, TargetText.View()});
+        if (!Prism::Diagnose::IsContextEnabled(State_->Trace, Prism::Diagnose::LogLevel::Info))
         {
-            Source = "Unknown";
+            return;
         }
-        const auto Target = Prism::Network::ToText(Plane.Target.Host);
-        if (User.Empty())
+        auto UserView = User.View();
+        if (UserView.empty())
         {
-            (void)Prism::Diagnose::Info(State_->Trace, "Request SourceIp={} Target={}:{}", Source,
-                Target.View(), Plane.Target.Port);
+            UserView = "-";
         }
-        else
+        auto ProtocolView = Protocol.View();
+        if (ProtocolView.empty())
         {
-            (void)Prism::Diagnose::Info(State_->Trace,
-                "Request SourceIp={} Target={}:{} User={} UserTruncated={}", Source, Target.View(),
-                Plane.Target.Port, User, User.Truncated());
+            ProtocolView = "-";
         }
+        auto SourceView = Peer;
+        if (SourceView.empty())
+        {
+            SourceView = "-";
+        }
+        (void)Prism::Diagnose::Info(State_->Trace, "{{{}}} [{}] ({{{}}} -> {{{}}})", UserView, ProtocolView,
+            SourceView, TargetText);
     }
 
     auto LogWriter::FailureEvent(const std::string_view Stage, const Prism::Fault::Code Code,

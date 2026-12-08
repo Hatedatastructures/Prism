@@ -93,22 +93,25 @@ namespace Prism::Runtime::SessionSupport
             -> void;
 
         /**
-         * @brief 记录已认证的值身份。
+         * @brief 同步账户与协议元信息，并在 Debug 级别记录认证细节。
          * @param Plane 协议接入结果，借用至本次提交返回。
          * @param Peer 对端地址，借用至本次提交返回。
-         * @note 会话状态为空或 Info 未启用时不提交。
+         * @param Carrier 可选的承载载体名称，借用至本次提交返回。
+         * @note 会话状态为空时不提交。
          */
-        auto WriteAuthenticationInfo(const Prism::Contract::ProtocolDataPlane& Plane,
-            std::string_view Peer) noexcept
+        auto WriteAuthenticationInfo(const Prism::Contract::ProtocolDataPlane& Plane, std::string_view Peer,
+            std::string_view Carrier = {}) noexcept
             -> void;
 
         /**
-         * @brief 记录有明确目标的代理请求。
+         * @brief 同步连接摘要并在 Info 级别记录代理连接建立。
          * @param Plane 协议交付的目标和身份，借用至本次提交返回。
          * @param Peer 对端地址，借用至本次提交返回。
-         * @note 目标缺失、端口为零或包目标为未指定地址时不提交。
+         * @param Carrier 可选的承载载体名称，借用至本次提交返回。
+         * @note 流目标缺失且非多路复用或包会话时不提交。
          */
-        auto WriteRequestInfo(const Prism::Contract::ProtocolDataPlane& Plane, std::string_view Peer) noexcept
+        auto WriteRequestInfo(const Prism::Contract::ProtocolDataPlane& Plane, std::string_view Peer,
+            std::string_view Carrier = {}) noexcept
             -> void;
 
         /**

@@ -23,6 +23,7 @@ namespace Prism::Shadowsocks2022
 
     Parser::~Parser()
     {
+        Codec_.reset();
         OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
         OPENSSL_cleanse(Psk_.data(), Psk_.size());
     }
@@ -81,10 +82,11 @@ namespace Prism::Shadowsocks2022
     {
         const auto Salt = std::span<const std::uint8_t>(Buf_).first(16);
         SessionKey(Psk_, Salt, std::span<std::uint8_t>(SessionKey_));
-        ChunkCodec Codec(SessionKey_);
-        auto FixedPlain =
-            Codec.OpenRaw(std::span<const std::uint8_t>(Buf_).subspan(16, FixedHdrPlain + AeadTagLen));
-        if (FixedPlain.size() != FixedHdrPlain || FixedPlain[0] != HeaderTypeClient)
+        Codec_.emplace(SessionKey_);
+        std::array<std::uint8_t, FixedHdrPlain> FixedPlain{};
+        if (!Codec_->OpenRawTo(std::span<const std::uint8_t>(Buf_).subspan(16, FixedHdrPlain + AeadTagLen),
+                FixedPlain) ||
+            FixedPlain[0] != HeaderTypeClient)
         {
             return Fail(ErrorCode, make_error_code(Error::BadAuth));
         }
@@ -103,17 +105,35 @@ namespace Prism::Shadowsocks2022
         -> bool
     {
         constexpr auto FixedSize = 16U + FixedHdrSize;
-        ChunkCodec Codec(SessionKey_, 1);
-        std::vector<std::uint8_t> VariablePlain;
-        if (!Codec.OpenRaw(std::span<const std::uint8_t>(Buf_).subspan(FixedSize, ExpectedSize_ - FixedSize),
-                VariablePlain))
+        if (!Codec_)
+        {
+            return Fail(ErrorCode, make_error_code(Error::BadAuth));
+        }
+        const auto EncodedVar = std::span<const std::uint8_t>(Buf_).subspan(FixedSize, ExpectedSize_ - FixedSize);
+        if (EncodedVar.size() < AeadTagLen)
+        {
+            return Fail(ErrorCode, make_error_code(Error::BadAuth));
+        }
+        const auto VarPlainLen = EncodedVar.size() - AeadTagLen;
+        std::array<std::uint8_t, 512> SmallPlain{};
+        std::vector<std::uint8_t> LargePlain;
+        std::span<std::uint8_t> VariablePlain;
+        if (VarPlainLen <= SmallPlain.size())
+        {
+            VariablePlain = std::span<std::uint8_t>(SmallPlain).first(VarPlainLen);
+        }
+        else
+        {
+            LargePlain.resize(VarPlainLen);
+            VariablePlain = std::span<std::uint8_t>(LargePlain);
+        }
+        if (!Codec_->OpenRawTo(EncodedVar, VariablePlain))
         {
             return Fail(ErrorCode, make_error_code(Error::BadAuth));
         }
 
         std::size_t Offset = 0;
-        const auto AddressError =
-            ParseAddress(std::span<const std::uint8_t>(VariablePlain).subspan(Offset), Msg_.dst, Offset);
+        const auto AddressError = ParseAddress(VariablePlain.subspan(Offset), Msg_.dst, Offset);
         if (AddressError != Error::None)
         {
             auto Failure = AddressError;
@@ -150,6 +170,7 @@ namespace Prism::Shadowsocks2022
     {
         ErrorCode = Cause;
         Failure_ = Cause;
+        Codec_.reset();
         OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
         return false;
     }
@@ -175,6 +196,7 @@ namespace Prism::Shadowsocks2022
     auto Parser::Reset()
         -> void
     {
+        Codec_.reset();
         OPENSSL_cleanse(SessionKey_.data(), SessionKey_.size());
         Buf_.clear();
         Msg_ = Message{};
@@ -183,6 +205,16 @@ namespace Prism::Shadowsocks2022
         TimeSec_ = 0;
         HasFixedHeader_ = false;
         Done_ = false;
+    }
+
+    auto Parser::TakeCodec() noexcept
+        -> std::optional<ChunkCodec>
+    {
+        if (!Done_ || !Codec_)
+            return std::nullopt;
+        auto Result = std::move(Codec_);
+        Codec_.reset();
+        return Result;
     }
 
 } // namespace Prism::Shadowsocks2022

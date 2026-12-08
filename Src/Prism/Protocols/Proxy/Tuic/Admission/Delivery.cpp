@@ -3,8 +3,8 @@
  * @brief TUIC 已接受输入的交付、重试与隔离状态实现。
  */
 #include <Prism/Protocols/Proxy/Tuic/Detail/Delivery.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <atomic>
 #include <cstddef>

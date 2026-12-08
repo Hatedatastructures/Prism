@@ -229,7 +229,6 @@ namespace Prism::Lifecycle
                 Context.Generation, Context.ParentTaskId};
             auto Submission =
                 std::make_shared<Detail::TaskSubmission<Coro>>(std::move(*Reservation), std::move(Operation));
-            Submission->Retain();
             Detail::TaskSetup<Coro> Setup{Submission};
             auto Retirement = std::make_shared<RetirementAck>();
             auto Task = std::make_shared<TaskState>(TaskState::Options{Identity, std::move(Domain), {},

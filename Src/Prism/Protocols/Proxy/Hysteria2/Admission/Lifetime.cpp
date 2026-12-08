@@ -3,6 +3,7 @@
  * @brief Hysteria2 admission 关闭与子任务退休实现。
  */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Detail/Admission.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Detail/QuicSession.hpp>
@@ -158,7 +159,7 @@ namespace Prism::Hysteria2
     }
 
     ConnAdmit::ConnAdmit(AdmissionOptions Options, AdmissionServices Services)
-        : Executor_(Net::make_strand(Options.Executor)), Options_(std::move(Options)),
+        : Executor_(Prism::Executor::MakeNewStrand(Options.Executor)), Options_(std::move(Options)),
           Services_(std::move(Services)), Fatal_(Prism::Executor::FatalState::For(Executor_)),
           AuthSession_(Options_.AuthSession), Children_(Prism::Executor::ExecutorReaper::Create(Executor_))
     {
@@ -167,8 +168,8 @@ namespace Prism::Hysteria2
 
     ConnAdmit::~ConnAdmit() noexcept
     {
-        assert(Executor_.running_in_this_thread() || Closed_);
-        if (Executor_.running_in_this_thread())
+        assert(Prism::Executor::RunningInThisThread(Executor_) || Closed_);
+        if (Prism::Executor::RunningInThisThread(Executor_))
         {
             CloseOnExecutor();
         }
@@ -550,7 +551,7 @@ namespace Prism::Hysteria2
         if (!Failure_.TrySet(Failure))
             return;
         Children_.Block();
-        if (Executor_.running_in_this_thread())
+        if (Prism::Executor::RunningInThisThread(Executor_))
         {
             const auto CloseResult = RequestOwnerClose();
             if (!CloseResult)

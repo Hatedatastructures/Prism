@@ -4,7 +4,7 @@
  */
 
 #include <Prism/Protocols/Proxy/Tuic/Tuic.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
 
 #include <expected>
 #include <memory>

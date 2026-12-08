@@ -73,12 +73,38 @@ namespace Prism::Recognition
         {
             return {};
         }
-        const auto Winner =
-            std::max_element(Prepared.begin(), Prepared.end(), [](const auto& Left, const auto& Right)
-                { return Left.Handle().Priority() < Right.Handle().Priority(); });
+        // 密码学证据支配规则（CE-32）：已通过密文认证的不透明候选优先于未认证的明文形状候选。
+        const bool HasAuthenticatedOpaque = std::any_of(Prepared.begin(), Prepared.end(),
+            [](const auto& Candidate) { return IsAuthenticatedOpaque(Candidate.Handle()); });
+        const CandidatePrep* Winner = nullptr;
+        for (const auto& Candidate : Prepared)
+        {
+            if (HasAuthenticatedOpaque && IsStructuralOnlyCleartext(Candidate.Handle()))
+            {
+                continue;
+            }
+            if (Winner == nullptr || Candidate.Handle().Priority() > Winner->Handle().Priority())
+            {
+                Winner = &Candidate;
+            }
+        }
+        if (Winner == nullptr)
+        {
+            return {};
+        }
         const auto Priority = Winner->Handle().Priority();
-        const auto Count = static_cast<std::size_t>(std::count_if(Prepared.begin(), Prepared.end(),
-            [Priority](const auto& Candidate) { return Candidate.Handle().Priority() == Priority; }));
+        std::size_t Count = 0;
+        for (const auto& Candidate : Prepared)
+        {
+            if (HasAuthenticatedOpaque && IsStructuralOnlyCleartext(Candidate.Handle()))
+            {
+                continue;
+            }
+            if (Candidate.Handle().Priority() == Priority)
+            {
+                ++Count;
+            }
+        }
         if (Count == 1)
         {
             return MixedTrialWinner{Winner->Id(), false};
@@ -88,6 +114,10 @@ namespace Prism::Recognition
         for (const auto& Candidate : Prepared)
         {
             const auto Handle = Candidate.Handle();
+            if (HasAuthenticatedOpaque && IsStructuralOnlyCleartext(Handle))
+            {
+                continue;
+            }
             if (Handle.Priority() != Priority)
             {
                 continue;
@@ -106,7 +136,6 @@ namespace Prism::Recognition
                 return MixedTrialWinner{Winner->Id(), true};
             }
         }
-        // 已验证密文凭据比未认证的明文形状更可靠；多个认证候选仍须拒绝歧义。
         if (AuthenticatedOpaque)
         {
             return MixedTrialWinner{*AuthenticatedOpaque, false};
@@ -276,15 +305,20 @@ namespace Prism::Recognition
     auto TrialMode::ProbeWindow(const TrialState& State) const
         -> std::size_t
     {
+        constexpr std::size_t InitialWindow = 2048;
         if (!State.Indexed)
         {
-            return 0;
+            if (!State.Buffer->Empty())
+            {
+                return 0;
+            }
+            return (std::min)(InitialWindow, Profile_->Budget().MaxProbeBytes);
         }
         if (State.Buffer->Size() >= State.Required)
         {
             return 0;
         }
-        constexpr std::size_t MaxWindow = 1024;
+        constexpr std::size_t MaxWindow = 2048;
         if (State.PreparedNeedMore)
         {
             return (std::min)(MaxWindow, Profile_->Budget().MaxProbeBytes - State.Buffer->Size());
@@ -494,6 +528,54 @@ namespace Prism::Recognition
             {
                 co_return std::move(State.Result);
             }
+
+            if (Profile_->Classifier().IsCompiled())
+            {
+                auto Verdict = Profile_->ClassifySync(State.Buffer->Data());
+                State.Result.CryptoTrials += Verdict.CryptoTrials;
+                if (Verdict.Decision == FastDecision::Accepted)
+                {
+                    const auto Handle = Profile_->FindCandidate(Verdict.Winner);
+                    PrepareResult FastPrepared;
+                    FastPrepared.Candidate = Verdict.Winner;
+                    FastPrepared.Status = RecognitionStatus::Accepted;
+                    FastPrepared.PreparedState = std::move(Verdict.PreparedState);
+                    FastPrepared.PreparedIngress = std::move(Verdict.PreparedIngress);
+                    CandidatePrep Prepared(Handle, std::move(FastPrepared));
+                    TrialPick::InitializeResult(State.Result, Handle);
+                    co_return co_await State.Cleanup.CommitPrepared(
+                        MixedTrialCommitRequest{std::move(State.Result), std::move(Prepared), Handle,
+                            std::move(State.Inbound), State.Buffer, std::move(State.Control), State.Deadline});
+                }
+                if (Verdict.Decision == FastDecision::NeedMore)
+                {
+                    State.Indexed = true;
+                    State.Required = (std::min)(Profile_->Budget().MaxProbeBytes,
+                        (std::max)(State.Buffer->Size() + 1U, Verdict.RequiredBytes));
+                    continue;
+                }
+                if (Verdict.Decision == FastDecision::NoMatch)
+                {
+                    detail::SetResultStatus(ResultStatusRequest{&State.Result, RecognitionStatus::NoMatch, {}});
+                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
+                        State.Inbound);
+                }
+                if (Verdict.Decision == FastDecision::Ambiguous)
+                {
+                    detail::SetResultStatus(
+                        ResultStatusRequest{&State.Result, RecognitionStatus::Ambiguous, {}});
+                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
+                        State.Inbound);
+                }
+                if (Verdict.Decision == FastDecision::BudgetExceeded)
+                {
+                    detail::SetResultStatus(
+                        ResultStatusRequest{&State.Result, RecognitionStatus::BudgetExceeded, {}});
+                    co_return detail::CompleteBufferResult(std::move(State.Result), *State.Buffer,
+                        State.Inbound);
+                }
+            }
+
             const auto Progress = InspectProbe(State);
             if (Progress == ProbeProgress::Complete)
             {

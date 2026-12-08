@@ -9,6 +9,7 @@
 #include <Prism/Account/Auth/Retry.hpp>
 #include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Infra/Crypto/Random.hpp>
+#include <Prism/Infra/Crypto/ReplayFilter.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
@@ -43,6 +44,17 @@ namespace Prism::Vmess::detail
 {
 
     namespace Net = boost::asio;
+
+    /**
+     * @brief 获取 VMess 服务端共享的 AuthId 防重放过滤器。
+     * @return 进程内共享的防重放过滤器引用。
+     */
+    [[nodiscard]] inline auto ServerAuthIdReplayFilter() noexcept
+        -> Prism::Crypto::ReplayFilter&
+    {
+        static Prism::Crypto::ReplayFilter Filter;
+        return Filter;
+    }
 
     /** @brief 客户端握手期间保留的随机量和响应方向密钥。 */
     struct ClientHandshakeState final
@@ -420,6 +432,15 @@ namespace Prism::Vmess::detail
             const std::string_view ExpectedUuid(reinterpret_cast<const char*>(Session_.Uuid_.data()),
                 Session_.Uuid_.size());
             if (!Prism::ConstantTimeEqual(GotUuid, ExpectedUuid))
+            {
+                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+            }
+            constexpr std::int64_t AuthIdReplayWindowSeconds{120};
+            const auto NowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                                    .count();
+            if (!ServerAuthIdReplayFilter().CheckAndInsert(
+                    std::span<const std::uint8_t, 16>(Output.AuthId), NowSec, AuthIdReplayWindowSeconds))
             {
                 co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
             }

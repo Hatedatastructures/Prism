@@ -15,7 +15,7 @@ description: 修改 Prism PMR 容器、memory resource、对象分配、连接�
 | FrameArena | `Include/Prism/Infra/Memory/Pointer.hpp` 的 `FrameArena` | 随帧作用域结束 |
 | 回收型内存入口 | `Include/Prism/Infra/Memory/Pool/Idle.hpp` | 对象自行回收后归还 |
 | worker 资源 | `Include/Prism/Infra/Resource/Worker.hpp` 的 `WorkerMemory` | 随 worker 结束 |
-| session 资源 | 协议侧 `SessionResource`（如 `Include/Prism/Protocols/Transport/Mux/Smux/Smux.hpp`） | 随 session 退休 |
+| session 资源 | 协议侧 `SessionResource`（如 `Include/Prism/Protocols/Multiplex/Smux/Smux.hpp`） | 随 session 退休 |
 | DNS 连接池 | `Include/Prism/Network/Dns/Upstream/ConnPool.hpp` | 出站连接可复用 |
 | 缓冲池 | `Src/Prism/Network/Transport/Relay/BufferPool.cpp` | 字节块复用 |
 
@@ -24,7 +24,7 @@ description: 修改 Prism PMR 容器、memory resource、对象分配、连接�
 <!-- prism-anchor:memory-pool-owners
 type=path-set
 -->
-Include/Prism/Infra/Memory/, Include/Prism/Infra/Memory/Pointer.hpp, Include/Prism/Infra/Memory/Pool/Idle.hpp, Include/Prism/Infra/Resource/Worker.hpp, Include/Prism/Protocols/Transport/Mux/Smux/Smux.hpp, Include/Prism/Network/Dns/Upstream/ConnPool.hpp, Src/Prism/Network/Transport/Relay/BufferPool.cpp
+Include/Prism/Infra/Memory/, Include/Prism/Infra/Memory/Pointer.hpp, Include/Prism/Infra/Memory/Pool/Idle.hpp, Include/Prism/Infra/Resource/Worker.hpp, Include/Prism/Protocols/Multiplex/Smux/Smux.hpp, Include/Prism/Network/Dns/Upstream/ConnPool.hpp, Src/Prism/Network/Transport/Relay/BufferPool.cpp
 <!-- /prism-anchor -->
 
 ## 审计步骤

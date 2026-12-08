@@ -13,10 +13,11 @@ description: 用户要求分析 Prism 运行日志、连接故障、DNS 延迟�
 
 ## 日志模型
 
-`LogClose()` 为每个会话最多提交一次关闭审计，消息格式为 `SessionClosed Status={Status} ElapsedMs={N}`。
+`LogClose()` 为每个会话最多提交一次关闭审计，人类可读格式为 `{User} [{Protocol}] ({SourceIp} -> {Target}) ↑{Up} ↓{Down} [{Status}]`；结构化模式保留 `Stage`、`Status`、`FaultCode` 和 `ElapsedMs` 字段。
 
+- `User`、`SourceIp`、`Target` 缺失时用 `-` 占位；多路复用根会话目标记为 `Mux`，UDP 包会话未指定目标记为 `Udp`。
 - `Status` 是 `Prism::Fault::Describe(FinalCode)`（`Include/Prism/Infra/Fault/Code.hpp`）的 PascalCase 值。
-- `ElapsedMs` 是从会话开始到关闭的毫秒数。
+- `ElapsedMs` 是从会话开始到关闭的毫秒数（记录在结构化上下文中）。
 - 审计提交未被接收时，会话累加 `AuditFailures`。
 
 结构化诊断字段以 `Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp` 为准。按 `Worker`、`Session` 或 `Correlation` 串起同一请求，结合 `Stage`、`FaultCode`、`NativeError` 和 `ElapsedMs` 定位失败点。

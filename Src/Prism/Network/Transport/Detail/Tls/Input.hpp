@@ -1,6 +1,7 @@
 /** @file Input.hpp @brief 交付 TLS 密文；纯字节链可直写叶 socket，读始终经 Connector。 */
 #pragma once
 
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/Tls/Direct.hpp>
 #include <Prism/Network/Transport/Io/Callback.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
@@ -54,7 +55,7 @@ namespace Prism::Transport::Detail
             : Next_(Next), Executor_(std::move(Executor)),
               Probe_(std::make_shared<DirectProbe>(Next.Carrier(), Executor_))
         {
-            if (Probe_->Root->Executor().target<Net::strand<Net::any_io_executor>>())
+            if (Prism::Executor::IsStrand(Probe_->Root->Executor()))
                 Probe_->Io = FindDirect(*Probe_->Root, Probe_->Leaf, Probe_->View);
         }
 
@@ -276,7 +277,7 @@ namespace Prism::Transport::Detail
                     if (!State->Alive.load(std::memory_order_acquire) || State->Io ||
                         State->FallbackActive != 0)
                         return;
-                    if (State->Root->Executor().target<Net::strand<Net::any_io_executor>>())
+                    if (Prism::Executor::IsStrand(State->Root->Executor()))
                         State->Io = FindDirect(*State->Root, State->Leaf, State->View);
                 });
         }

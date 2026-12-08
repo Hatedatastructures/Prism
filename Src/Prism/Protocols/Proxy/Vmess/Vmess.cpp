@@ -177,18 +177,6 @@ namespace Prism::Vmess
         co_return SharedConn(std::move(C));
     }
 
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport upstream, const ClientConfig& cfg,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
-    {
-        auto Result = co_await Connect(ConnectParameters{std::move(upstream), cfg, Target, Command::Udp});
-        if (!Result)
-        {
-            co_return std::unexpected(Result.error());
-        }
-        co_return std::make_shared<Dgram<>>(std::move(*Result));
-    }
-
     [[nodiscard]] auto AcceptSession(SharedIoTransport upstream, const ServerConfig& cfg)
         -> Net::awaitable<std::expected<AcceptedSession, Prism::Fault::Failure>>
     {

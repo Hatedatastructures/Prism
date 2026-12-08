@@ -5,14 +5,14 @@
  */
 
 #include <Prism/Protocols/Proxy/Hysteria2/Hysteria2.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #if defined(__linux__)
 #include <time.h>
 #endif
 
-#include <Prism/Protocols/Transport/Quic/EngBatch/DgSendAcc.hpp>
-#include <Prism/Protocols/Transport/Quic/EngLoop/LoopHelp.hpp>
+#include <Prism/Protocols/Quic/EngBatch/DgSendAcc.hpp>
+#include <Prism/Protocols/Quic/EngLoop/LoopHelp.hpp>
 
 #include <algorithm>
 #include <chrono>

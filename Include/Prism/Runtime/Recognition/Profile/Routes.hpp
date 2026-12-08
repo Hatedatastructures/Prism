@@ -9,6 +9,7 @@
 #include <Prism/Runtime/Recognition/Profile/Types.hpp>
 #include <Prism/Runtime/Recognition/Types.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,19 @@ namespace Prism::Recognition
         CandidateId Candidate{InvalidCandidate};
     };
 
+    /** @brief 开放寻址平坦路由表的单个槽位。 */
+    struct FlatRouteSlot final
+    {
+        /** @brief 小写规范化键的 64 位哈希；空槽位为 0。 */
+        std::uint64_t Hash{0};
+        /** @brief 键在连续字符串池中的字节偏移。 */
+        std::uint32_t Offset{0};
+        /** @brief 键的字节长度；空槽位为 0。 */
+        std::uint16_t Length{0};
+        /** @brief 匹配时返回的候选编号。 */
+        CandidateId Candidate{InvalidCandidate};
+    };
+
     /** @brief 精确、通配和默认候选的路由索引。 */
     struct ProfileRouteIndex
     {
@@ -34,6 +48,12 @@ namespace Prism::Recognition
         std::unordered_map<std::string, CandidateId> Exact;
         /** @brief 通配路由；BuildRoutes 完成后按后缀长度降序排列。 */
         std::vector<ProfileWildcardRoute> Wildcards;
+        /** @brief 所有平坦槽位共享的连续小写键文本池。 */
+        std::string KeyPool;
+        /** @brief 2 的幂长度平坦精确哈希表；用于零分配 O(1) 查询。 */
+        std::vector<FlatRouteSlot> FlatExact;
+        /** @brief 2 的幂长度平坦通配后缀哈希表；用于零分配 O(1) 单标签通配查询。 */
+        std::vector<FlatRouteSlot> FlatWildcards;
         /** @brief 没有路由匹配时使用的候选编号。 */
         CandidateId DefaultCandidate{InvalidCandidate};
     };
@@ -104,13 +124,12 @@ namespace Prism::Recognition::ProfileSupport
         -> std::optional<ProfileError>;
 
     /**
-     * @brief 按 SNI 查询精确、单标签通配或默认候选。
+     * @brief 按 SNI 零分配查询精确、单标签通配或默认候选。
      * @param Index 调用期间借用的路由索引。
      * @param Sni 调用期间借用的客户端 SNI。
-     * @return 精确匹配优先，其次按 Index 的通配路由顺序返回首个单标签匹配；无匹配时使用默认候选，均无时为空。
-     * @note 查询会构造规范化字符串，内存分配异常向调用方传播。
+     * @return 精确匹配优先，其次返回单标签通配匹配；无匹配时使用默认候选，均无时为空。
      */
-    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, std::string_view Sni)
+    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, std::string_view Sni) noexcept
         -> std::optional<CandidateId>;
 
 } // namespace Prism::Recognition::ProfileSupport

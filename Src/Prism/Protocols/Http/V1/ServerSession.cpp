@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace Prism::Http11
@@ -245,94 +244,5 @@ namespace Prism::Http11
             Options.ContentLength = Request_.Headers.ContentLength;
         }
         return MakeForwardRequestTransport(std::move(Options));
-    }
-
-    auto SendConnect(ConnectParameters Params)
-        -> Net::awaitable<Fault::Code>
-    {
-        const auto Req = MakeConnectRequest(Params.Host, Params.Port, Params.Authorization);
-        const auto Bytes = AsBytes(Req);
-        const auto Result = co_await Params.Transport->WriteExact(Bytes);
-        if (Result.Failure.Failed() || Result.Bytes != Bytes.size())
-        {
-            co_return Fault::Code::IoError;
-        }
-        co_return Fault::Code::Success;
-    }
-
-    auto SendConnect(SharedIoTransport Transport, std::string_view Host, std::uint16_t Port)
-        -> Net::awaitable<Fault::Code>
-    {
-        auto Result = co_await SendConnect(ConnectParameters{std::move(Transport), Host, Port, {}});
-        co_return Result;
-    }
-
-    auto ReadResponse(SharedIoTransport& Transport, std::error_code& ErrorCode,
-        std::shared_ptr<Prism::Memory::BytePool> Bytes)
-        -> Net::awaitable<int>
-    {
-        ErrorCode.clear();
-        std::string Buffer;
-        Buffer.resize(1024);
-        std::size_t Used = 0;
-        Fault::Failure ReadFailure;
-        while (true)
-        {
-            const auto DataView = std::string_view(Buffer.data(), Used);
-            const auto HeadersEnd = DataView.find("\r\n\r\n");
-            if (HeadersEnd != std::string_view::npos)
-            {
-                const auto BodyOffset = HeadersEnd + 4;
-                if (BodyOffset < Used)
-                {
-                    const auto Created = Prism::Transport::PreviewIo::Create(Transport,
-                        Prism::Transport::PrefixInput{
-                            AsBytes(std::string_view(Buffer.data() + BodyOffset, Used - BodyOffset)), Bytes,
-                            ReadFailure});
-                    if (!Created)
-                    {
-                        ErrorCode = Prism::Fault::ToNative(Created.error());
-                        co_return 0;
-                    }
-                    Transport = *Created;
-                }
-                else if (ReadFailure.Failed())
-                {
-                    ErrorCode = Prism::Fault::ToNative(ReadFailure);
-                }
-                co_return ParseStatusCode(DataView);
-            }
-            if (ReadFailure.Failed())
-            {
-                ErrorCode = Prism::Fault::ToNative(ReadFailure);
-                co_return 0;
-            }
-            if (Used >= Buffer.size())
-            {
-                if (Buffer.size() >= MaxHdrSize)
-                {
-                    ErrorCode = std::make_error_code(std::errc::message_size);
-                    co_return 0; // 响应头超限（防恶意响应 OOM，与 Server 端一致）
-                }
-                Buffer.resize(Buffer.size() * 2);
-            }
-            const auto Part =
-                co_await Transport->ReadSome(AsBytes(std::span(Buffer.data() + Used, Buffer.size() - Used)));
-            const auto Count = Part.Bytes;
-            if (Count > Buffer.size() - Used)
-            {
-                ErrorCode = std::make_error_code(std::errc::value_too_large);
-                co_return 0;
-            }
-            if (Count == 0U && Part.Failure.Succeeded())
-            {
-                co_return 0;
-            }
-            Used += Count;
-            if (Part.Failure.Failed())
-            {
-                ReadFailure = Part.Failure;
-            }
-        }
     }
 } // namespace Prism::Http11

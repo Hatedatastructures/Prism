@@ -18,7 +18,7 @@
 
 ## 模块边界
 
-`Protocols/`（按 `Common/`、`Http/{V1,V2,V3}/`、`Carrier/`、`Proxy/` 四家族组织）拥有协议行为；`Engine/Composition/` 拥有配置到类型化 binding 的冷路径装配；`Network/Boundary/` 拥有数据报和 QUIC 入口；`Engine/Runtime/` 拥有 worker、listener、session 调度；`Engine/Application/` 拥有进程服务与启动停机。
+`Protocols/`（按 `Common/`、`Http/{V1,V2,V3}/`、`Transport/`、`Proxy/` 四家族组织）拥有协议行为；`Application/Composition/` 拥有配置到类型化 binding 的冷路径装配；`Network/Boundary/` 拥有数据报和 QUIC 入口；`Runtime/` 拥有 worker、listener、session 调度；`Application/` 拥有进程服务、管理接口与启动停机。
 
 TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如实记录，不能通过文档或 CMake target 名称掩盖。
 
@@ -26,13 +26,13 @@ TCP acceptor 当前仍位于 Runtime。目标职责和当前实现差异应如�
 
 | 你要修改的内容 | 建议从哪里开始 | 接着检查 |
 | --- | --- | --- |
-| JSON 字段、配置加载或配置报错 | `Engine/Application/Configuration/` | `Test/Prism/Application/Configuration/` 和配置相关 CMake target |
-| 程序启动、失败回滚或正常停机 | `Engine/Application/Startup/`、`Engine/Application/Shutdown/` | `App::Start()` 调用路径及对应 Application 测试 |
-| SOCKS5、VLESS 等协议报文或认证 | `Protocols/<家族>/<协议名>/` | 同协议的 codec/session 测试和其对外 binding |
-| TCP listener、worker 或 session 调度 | `Engine/Runtime/` | Runtime/Application 的请求路径测试 |
-| UDP 或 QUIC 入口和准入 | `Network/Boundary/` | 对应 Boundary 和协议集成测试 |
-| DNS、上游拨号或通用转发 | `Network/Net/`、`Network/Transport/` | Net/Transport 契约测试及调用该能力的协议场景 |
-| HTTP 管理 API | `Engine/Operations/` | Operations router 和 API 行为测试；Web 界面另看 `Web/` |
+| JSON 字段、配置加载或配置报错 | `Application/Configuration/` | `Include/Prism/Application/Configuration/Check/` 校验逻辑和配置相关 CMake target |
+| 程序启动、失败回滚或正常停机 | `Application/Startup/`、`Application/Shutdown/` | `App::Start()` 调用路径及对应 Application 模块实现 |
+| SOCKS5、VLESS 等协议报文或认证 | `Protocols/<家族>/<协议名>/` | 同协议的 codec/session 源码及 `Test/Property/ProtocolCodecProp.cpp` |
+| TCP listener、worker 或 session 调度 | `Runtime/` | `Test/Property/LifecycleProp.cpp` 及 Runtime 相关性能/属性用例 |
+| UDP 或 QUIC 入口和准入 | `Network/Boundary/` | 对应 Boundary 与 QUIC 性能/协议测试 |
+| DNS、上游拨号或通用转发 | `Network/Dns/`、`Network/Transport/` | `Test/Property/TransportProp.cpp` 及拨号/DNS 相关性能测试 |
+| HTTP 管理 API | `Application/Admin/`、`Application/Commands/` | Admin 路由与命令实现；Web 界面另看 `Web/` |
 
 第一次改一个模块时，同时查看该模块的 `CMakeLists.txt`：target 清单表达模块的编译边界。只找到头文件并不一定代表它已被目标编译或导出。
 

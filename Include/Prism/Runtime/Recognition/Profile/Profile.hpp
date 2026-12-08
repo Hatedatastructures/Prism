@@ -8,6 +8,7 @@
 #include <Prism/Contracts/Plane/StreamFactory.hpp>
 #include <Prism/Runtime/Recognition/Candidate/Candidate.hpp>
 #include <Prism/Runtime/Recognition/Candidate/Handle.hpp>
+#include <Prism/Runtime/Recognition/FastClassifier.hpp>
 #include <Prism/Runtime/Recognition/Profile/DecisionTable.hpp>
 #include <Prism/Runtime/Recognition/Profile/Routes.hpp>
 #include <Prism/Runtime/Recognition/Profile/Types.hpp>
@@ -18,6 +19,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,6 +51,8 @@ namespace Prism::Recognition
         DecisionTable Decision;
         /** @brief 已构造的 SNI 路由索引。 */
         ProfileRouteIndex Routes;
+        /** @brief 已编译的 L1 同步协议分类器。 */
+        FastClassifier Classifier;
     };
 
     namespace ProfileSupport
@@ -246,6 +250,35 @@ namespace Prism::Recognition
         }
 
         /**
+         * @brief 按编号零开销借用候选规范指针。
+         * @param Id 要查询的候选编号。
+         * @return 找到时返回借用指针，否则为空；有效期不超过本 Profile。
+         */
+        [[nodiscard]] auto FindCandidateRaw(CandidateId Id) const noexcept
+            -> const CandidateSpec*
+        {
+            if (!Candidates_)
+            {
+                return nullptr;
+            }
+            return Candidates_->Find(Id);
+        }
+
+        /**
+         * @brief 借用已排序候选列表。
+         * @return 候选只读视图；无存储时为空。
+         */
+        [[nodiscard]] auto CandidateSpecs() const noexcept
+            -> std::span<const CandidateSpec>
+        {
+            if (!Candidates_)
+            {
+                return {};
+            }
+            return Candidates_->Values();
+        }
+
+        /**
          * @brief 查询 SNI 路由。
          * @param Sni 调用期间借用的客户端 SNI。
          * @return 精确或最长单标签通配匹配的编号；无匹配时使用默认候选，均无则返回空值。
@@ -278,6 +311,27 @@ namespace Prism::Recognition
         }
 
         /**
+         * @brief 零分配同步执行协议分类与同步认证准备。
+         * @param Data 调用期间借用的首包字节视图。
+         * @return 同步分类结论。
+         */
+        [[nodiscard]] auto ClassifySync(std::span<const std::byte> Data) const noexcept
+            -> FastVerdict
+        {
+            return Classifier_.ClassifySync(*this, Data);
+        }
+
+        /**
+         * @brief 借用已编译的 L1 同步协议分类器。
+         * @return 分类器常量引用，有效期不超过本 Profile。
+         */
+        [[nodiscard]] auto Classifier() const noexcept
+            -> const FastClassifier&
+        {
+            return Classifier_;
+        }
+
+        /**
          * @brief 查询是否配置了路由或默认候选。
          * @return 存在精确路由、通配路由或默认候选时为 true，否则为 false。
          */
@@ -307,6 +361,8 @@ namespace Prism::Recognition
         DecisionTable Decision_{};
         /** @brief 已发布的 SNI 路由索引。 */
         ProfileRouteIndex Routes_{};
+        /** @brief 已发布的 L1 同步协议分类器。 */
+        FastClassifier Classifier_{};
     };
 
     /**

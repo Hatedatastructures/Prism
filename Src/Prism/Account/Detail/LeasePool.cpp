@@ -81,22 +81,34 @@ namespace Prism::Account::Detail
     auto LeasePool::TryAcquire() noexcept
         -> std::expected<RootLeaseSlot*, Fault::Failure>
     {
-        const auto Start = Hint_.fetch_add(1U, std::memory_order_relaxed) % WordCount_;
+        static std::atomic<std::size_t> ThreadSeedCounter{0U};
+        thread_local const std::size_t ThreadId = ThreadSeedCounter.fetch_add(1U, std::memory_order_relaxed);
+        thread_local std::size_t LocalCursor = ThreadId;
+        const auto Start = LocalCursor % WordCount_;
+        const unsigned BitBias = static_cast<unsigned>((ThreadId * 13U) & 63U);
         for (std::size_t Offset = 0U; Offset < WordCount_; ++Offset)
         {
             const auto Word = (Start + Offset) % WordCount_;
+            const std::size_t WordBase = Word * 64U;
+            const std::size_t ValidBits =
+                (WordBase + 64U <= Capacity_) ? 64U : (Capacity_ - WordBase);
+            const std::uint64_t ValidMask =
+                (ValidBits >= 64U) ? UINT64_MAX : ((std::uint64_t{1U} << ValidBits) - 1U);
             auto Used = Words_[Word].load(std::memory_order_relaxed);
-            for (unsigned Attempt = 0U; Attempt < 4U && Used != UINT64_MAX; ++Attempt)
+            while ((Used & ValidMask) != ValidMask)
             {
-                const auto Bit = std::countr_zero(~Used);
-                const auto Index = Word * 64U + Bit;
+                const std::uint64_t Free = (~Used) & ValidMask;
+                const std::uint64_t Rotated = std::rotr(Free, BitBias);
+                const unsigned Bit = (static_cast<unsigned>(std::countr_zero(Rotated)) + BitBias) & 63U;
+                const auto Index = WordBase + Bit;
                 if (Index >= Capacity_)
                 {
                     break;
                 }
-                if (Words_[Word].compare_exchange_strong(Used, Used | (std::uint64_t{1U} << Bit),
+                if (Words_[Word].compare_exchange_weak(Used, Used | (std::uint64_t{1U} << Bit),
                         std::memory_order_acquire, std::memory_order_relaxed))
                 {
+                    LocalCursor = Word;
                     auto* Result = &Slots_[Index];
                     Result->References.store(1U, std::memory_order_relaxed);
                     Result->Children.store(0U, std::memory_order_relaxed);

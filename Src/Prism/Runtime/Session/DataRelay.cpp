@@ -41,8 +41,10 @@ namespace Prism::Runtime
         /** @brief 记录转发首因以及两方向此时已交付的字节。
          * @param Run 持有连接日志和识别结果。
          * @param Result 包含方向计数和原生错误。
+         * @param Level 本次输出使用的日志级别。
          */
-        auto ReportRelayFailureDetails(const RunContext& Run, const Prism::Network::Relay::Result& Result)
+        auto ReportRelayFailureDetails(const RunContext& Run, const Prism::Network::Relay::Result& Result,
+            const Prism::Diagnose::LogLevel Level)
             -> void
         {
             const auto& Directions = Result.DirectionFailure;
@@ -53,7 +55,8 @@ namespace Prism::Runtime
             {
                 CarrierName = Carrier;
             }
-            (void)Prism::Diagnose::Warn(Run.LogState->Trace,
+            (void)SessionSupport::LogWriter::WriteLog(
+                SessionSupport::LogTarget{Level, Run.LogState->Trace},
                 "RelayFailureDetails Carrier={} UploadFault={} UploadBytes={} UploadNative={}/{} "
                 "DownloadFault={} DownloadBytes={} DownloadNative={}/{}",
                 CarrierName, Prism::Fault::Describe(Directions[0].Code), Totals[0],
@@ -117,10 +120,22 @@ namespace Prism::Runtime
             {
                 Stage = "dial";
             }
-            Run.Logger.WriteRecognition({Prism::Diagnose::LogLevel::Warn, Stage, Run.Recognition,
-                Result.Failure.Code, Run.ProtocolNameForLog, Result.Failure.Native});
+            const auto FailureCode = Result.Failure.Code;
+            const bool BenignTeardown = !Result.ReplyFailed && !Result.SetupFailed &&
+                ((FailureCode == Prism::Fault::Code::Timeout && !Result.Failure.Native) ||
+                    FailureCode == Prism::Fault::Code::Canceled ||
+                    FailureCode == Prism::Fault::Code::ConnectionAborted ||
+                    FailureCode == Prism::Fault::Code::ConnectionReset ||
+                    FailureCode == Prism::Fault::Code::Eof);
+            auto Level = Prism::Diagnose::LogLevel::Warn;
+            if (BenignTeardown)
+            {
+                Level = Prism::Diagnose::LogLevel::Debug;
+            }
+            Run.Logger.WriteRecognition({Level, Stage, Run.Recognition, Result.Failure.Code,
+                Run.ProtocolNameForLog, Result.Failure.Native});
             if (!Result.ReplyFailed && !Result.SetupFailed)
-                ReportRelayFailureDetails(Run, Result);
+                ReportRelayFailureDetails(Run, Result, Level);
         }
     } // namespace
 
@@ -146,6 +161,7 @@ namespace Prism::Runtime
         {
             co_return Prism::Fault::Failure{Prism::Fault::Code::NotSupported};
         }
+        Run.Logger.WriteRequestInfo(Run.DataPlane, Run.SourceIp, Run.Recognition.Carrier.Carrier);
         const auto Owner = Plane->Session;
         Prism::Contract::MuxRootRequest Request;
         Request.Lease = std::move(Run.DataPlane.AccountLease);
@@ -188,6 +204,7 @@ namespace Prism::Runtime
                 "relay", Run.Recognition, Prism::Fault::Code::NotSupported, Run.ProtocolNameForLog});
             co_return Prism::Fault::Failure{Prism::Fault::Code::NotSupported};
         }
+        Run.Logger.WriteRequestInfo(Run.DataPlane, Run.SourceIp, Run.Recognition.Carrier.Carrier);
         const auto DatagramEc = co_await Datagram->Session->Run();
         Datagram->Session->Close();
         if (!DatagramEc)
@@ -209,7 +226,7 @@ namespace Prism::Runtime
             *Run.OutboundRetirement)
             co_return Prism::Fault::Failure{Prism::Fault::Code::Blocked};
 
-        Run.Logger.WriteRequestInfo(Run.DataPlane, Run.SourceIp);
+        Run.Logger.WriteRequestInfo(Run.DataPlane, Run.SourceIp, Run.Recognition.Carrier.Carrier);
         if (Run.TraceWriter)
             Run.TraceWriter->Record(SessionTraceStage::OutboundResolveDialStarted);
         auto Outbound = co_await DialEndpoint(Run.Services->Dial, Run.DataPlane.Target);
@@ -277,6 +294,11 @@ namespace Prism::Runtime
                 Run.TraceWriter->Record(SessionTraceStage::RelayStarted);
         }
         const auto Result = co_await Prism::Network::Relay::Run(std::move(Request));
+        if (Run.LogState)
+        {
+            Run.LogState->UploadBytes.store(Result.Total[0], std::memory_order_release);
+            Run.LogState->DownloadBytes.store(Result.Total[1], std::memory_order_release);
+        }
         if (DialFailure.Succeeded())
         {
             Observation.Complete(Result.Failure);

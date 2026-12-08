@@ -115,17 +115,21 @@ namespace Prism::Trusttunnel
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        if (Request.Host.size() > std::numeric_limits<std::uint8_t>::max())
+        if (Request.Host.size() > std::numeric_limits<std::uint8_t>::max() ||
+            Request.Payload.size() > std::numeric_limits<std::uint16_t>::max())
         {
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
         }
 
         std::vector<std::uint8_t> Wire;
-        Wire.reserve(1 + Request.Host.size() + 2 + Request.Payload.size());
+        Wire.reserve(1 + Request.Host.size() + 2 + 2 + Request.Payload.size());
         Wire.push_back(static_cast<std::uint8_t>(Request.Host.size()));
         Wire.insert(Wire.end(), Request.Host.begin(), Request.Host.end());
         Wire.push_back(static_cast<std::uint8_t>(Request.Port >> 8));
         Wire.push_back(static_cast<std::uint8_t>(Request.Port & 0xFF));
+        const auto PayloadSize = static_cast<std::uint16_t>(Request.Payload.size());
+        Wire.push_back(static_cast<std::uint8_t>(PayloadSize >> 8));
+        Wire.push_back(static_cast<std::uint8_t>(PayloadSize & 0xFF));
         Wire.insert(Wire.end(), Request.Payload.begin(), Request.Payload.end());
 
         std::size_t Done = 0;
@@ -190,26 +194,25 @@ namespace Prism::Trusttunnel
             co_return std::unexpected(*Value->PendingReadFailure);
         }
 
-        std::array<std::uint8_t, 512> Chunk{};
-        const auto Part = co_await Value->NextLayer->ReadSome(AsBytes(std::span<std::uint8_t>(Chunk)));
-        const auto N = Part.Bytes;
-        if (N > Chunk.size())
+        std::array<std::uint8_t, 2> LengthBuf{};
+        Read = co_await ReadExact(Value, LengthBuf);
+        if (!Read)
+            co_return std::unexpected(Read.error());
+        const auto PayloadLength = static_cast<std::size_t>(
+            (static_cast<std::uint16_t>(LengthBuf[0]) << 8) | LengthBuf[1]);
+        if (Value->PendingReadFailure)
         {
-            Value->PendingReadFailure = Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument};
             co_return std::unexpected(*Value->PendingReadFailure);
         }
-        Request.Payload->assign(Chunk.begin(), Chunk.begin() + static_cast<std::ptrdiff_t>(N));
-        if (Part.Failure.Failed())
+        Request.Payload->resize(PayloadLength);
+        if (PayloadLength > 0U)
         {
-            Value->PendingReadFailure = Part.Failure;
-            if (N == 0U)
-                co_return std::unexpected(*Value->PendingReadFailure);
-            co_return std::expected<void, Prism::Fault::Failure>{};
-        }
-        if (N == 0)
-        {
-            Value->PendingReadFailure = Prism::Fault::Failure{Prism::Fault::Code::Eof};
-            co_return std::unexpected(*Value->PendingReadFailure);
+            Read = co_await ReadExact(Value, *Request.Payload);
+            if (!Read)
+            {
+                Request.Payload->clear();
+                co_return std::unexpected(Read.error());
+            }
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }

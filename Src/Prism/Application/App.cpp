@@ -177,12 +177,12 @@ namespace Prism::Application
             const auto Started = Start();
             if (!Started)
             {
-                std::cerr << "Prism startup failed code=" << static_cast<unsigned int>(Started.error().Code);
+                std::cerr << "PrismStartupFailed Code=" << static_cast<unsigned int>(Started.error().Code);
                 if (!Started.error().Path.empty())
                 {
-                    std::cerr << " path=" << Started.error().Path;
+                    std::cerr << " Path=" << Started.error().Path;
                 }
-                std::cerr << " message=" << Started.error().Message << '\n';
+                std::cerr << " Message=" << Started.error().Message << '\n';
                 return 1;
             }
         }
@@ -247,10 +247,10 @@ namespace Prism::Application
         if (!ShutdownOutcome)
         {
             const auto& Failure = ShutdownOutcome.error();
-            std::cerr << "Prism shutdown failed code=" << static_cast<unsigned int>(Failure.Code);
+            std::cerr << "PrismShutdownFailed Code=" << static_cast<unsigned int>(Failure.Code);
             if (Failure.Native)
             {
-                std::cerr << " native=" << Failure.Native.category().name() << ':' << Failure.Native.value();
+                std::cerr << " Native=" << Failure.Native.category().name() << ':' << Failure.Native.value();
             }
             std::cerr << '\n';
             (void)State_->RecordShutdownFailure(ShutdownOutcome.error());

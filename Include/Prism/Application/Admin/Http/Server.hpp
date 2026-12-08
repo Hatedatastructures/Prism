@@ -37,10 +37,6 @@
 
 namespace Prism::Operations
 {
-
-    /** @brief 测试访问 listener 内部状态的入口。 */
-    struct HttpServerTestAccess;
-
     /** @brief 本模块使用的 Boost.Asio 命名空间别名。 */
     namespace Net = boost::asio;
 
@@ -172,9 +168,6 @@ namespace Prism::Operations
             -> bool;
 
     private:
-        /** @brief 测试访问内部状态的友元。 */
-        friend struct HttpServerTestAccess;
-
         /** @brief listener 和连接使用的共享内部状态。 */
         struct State;
 

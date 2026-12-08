@@ -34,22 +34,67 @@ namespace Prism::Executor
         return Owner;
     }
 
+    namespace
+    {
+        struct ThreadContextCache final
+        {
+            const Net::execution_context* Context{nullptr};
+            std::weak_ptr<IoContextOwner> Owner;
+            std::weak_ptr<CloseStore> Store;
+        };
+
+        [[nodiscard]] auto GetThreadContextCache() noexcept
+            -> ThreadContextCache&
+        {
+            thread_local ThreadContextCache Cache;
+            return Cache;
+        }
+    } // namespace
+
     auto IoContextOwner::Find(const Net::any_io_executor& Executor)
         -> std::shared_ptr<IoContextOwner>
     {
         auto& Context = Net::query(Executor, Net::execution::context);
+        auto& Cache = GetThreadContextCache();
+        if (Cache.Context == &Context)
+        {
+            if (auto Cached = Cache.Owner.lock())
+                return Cached;
+        }
         if (!Net::has_service<ContextOwnership>(Context))
             return {};
-        return Net::use_service<ContextOwnership>(Context).Owner.lock();
+        auto& Service = Net::use_service<ContextOwnership>(Context);
+        auto Owner = Service.Owner.lock();
+        if (Owner)
+        {
+            Cache.Context = &Context;
+            Cache.Owner = Service.Owner;
+            Cache.Store = Service.Storage;
+        }
+        return Owner;
     }
 
     auto IoContextOwner::Storage(const Net::any_io_executor& Executor)
         -> std::shared_ptr<CloseStore>
     {
         auto& Context = Net::query(Executor, Net::execution::context);
+        auto& Cache = GetThreadContextCache();
+        if (Cache.Context == &Context)
+        {
+            if (auto Cached = Cache.Store.lock())
+                return Cached;
+        }
         if (Net::has_service<ContextOwnership>(Context))
-            if (auto Value = Net::use_service<ContextOwnership>(Context).Storage.lock())
+        {
+            auto& Service = Net::use_service<ContextOwnership>(Context);
+            if (auto Value = Service.Storage.lock())
+            {
+                Cache.Context = &Context;
+                Cache.Owner = Service.Owner;
+                Cache.Store = Service.Storage;
                 return Value;
+            }
+        }
         return CloseStore::ProcessStorage();
     }
 } // namespace Prism::Executor

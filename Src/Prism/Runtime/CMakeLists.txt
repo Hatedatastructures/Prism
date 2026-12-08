@@ -34,6 +34,8 @@ PrismAddStaticTarget(PrismRuntime
         Recognition/ProbeBuffer.cpp
         Recognition/Candidate/RawProbe.cpp
         Recognition/Config.cpp
+        Recognition/FastClassifier.cpp
+        Recognition/PeelChain.cpp
         Recognition/Profile.cpp
         Recognition/Candidate/Prepare.cpp
         Recognition/Candidate/Pipeline.cpp
@@ -69,6 +71,8 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/RawProbe.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Candidate/Pipeline.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Config.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/FastClassifier.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/PeelChain.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Recognition/Tls.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/IoInstall.hpp"
@@ -82,7 +86,6 @@ PrismAddStaticTarget(PrismRuntime
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/Controller.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Lifecycle/Registry.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Info.hpp"
-        "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/RecordMap.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Retirement.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/Storage.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Runtime/Session/Registry/StreamCatalog.hpp"
@@ -100,7 +103,6 @@ PrismAddStaticTarget(PrismRuntime
     PRIVATE_HEADERS
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Session/RunContext.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/Mailbox.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/AcceptError.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/ListenDone.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TraceTiming.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Runtime/Detail/TcpData.hpp"

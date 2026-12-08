@@ -3,7 +3,7 @@
  * @brief 测量内存流上 XHTTP Packet-up TLS/HTTP2 批量上传。
  */
 
-#include <Prism/Protocols/Transport/Xhttp/StreamMatrix/StreamOne.hpp>
+#include <Prism/Protocols/Xhttp/StreamMatrix/StreamOne.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +18,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <TestSupport/Clients/Xhttp/ClientConnect.hpp>
 #include <TestSupport/Fixtures/Stream/MemStream.hpp>
 #include <vector>
 

@@ -107,6 +107,13 @@ namespace Prism::Runtime::Detail
         [[nodiscard]] auto IsDispatchUnavailable() const noexcept
             -> bool override;
 
+        /** @brief 连接排空通过 Activity::Drain 驱动，不依赖 CloseStore 的关联重试扫描。 */
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept
+            -> bool override
+        {
+            return false;
+        }
+
         /** @brief 首次进入 Session::Run；未启动任务的 cleanup 不等待伪造 Session 终态。 */
         auto MarkSessionStarted() noexcept
             -> void;

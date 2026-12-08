@@ -119,6 +119,13 @@ namespace Prism::Hysteria2
             -> void;
 
         /**
+         * @brief 返回该 Hysteria2 绑定的 ALPN/SNI 路由提示。
+         * @return 路由提示副本；已关闭时返回空提示。
+         */
+        [[nodiscard]] auto RouteHints() const
+            -> Prism::Contract::QuicRouteHints override;
+
+        /**
          * @brief 查询连接及准备材料是否已经退休。
          * @return 两者均已退休时返回 true，否则返回 false。
          */

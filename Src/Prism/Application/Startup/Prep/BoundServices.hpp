@@ -15,6 +15,7 @@
 #include <Prism/Application/Startup/Tasks/Diagnostic.hpp>
 #include <Prism/Application/Startup/Tasks/Errors.hpp>
 #include <Prism/Infra/ByteSpan.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Text/Redaction.hpp>
 #include <Prism/Network/Boundary/PacketDispatch.hpp>
@@ -23,7 +24,7 @@
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/Packet/Classifier.hpp>
 #include <Prism/Network/Packet/Listener.hpp>
-#include <Prism/Protocols/Transport/Tls/EchPrepare.hpp>
+#include <Prism/Protocols/Tls/EchPrepare.hpp>
 #include <Prism/Runtime/Network/TcpListener.hpp>
 #include <Prism/Runtime/Session.hpp>
 #include <Prism/Runtime/Session/Services.hpp>
@@ -46,6 +47,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <span>
@@ -62,8 +64,25 @@ namespace Prism::Application::BoundaryStartup
     /** @brief 按准入信息创建指定 listener 会话的工厂。 */
     struct SessionFactoryRunner final
     {
+        /** @brief 按 worker 缓存行隔离的不可变 SessionServices 缓存，零跨核争用、零每连接堆分配。 */
+        struct ServiceCache final
+        {
+            static constexpr std::size_t MaxFastWorkers = 64U;
+
+            struct alignas(64) WorkerSlot final
+            {
+                Prism::Executor::SpinMutex Mutex;
+                std::weak_ptr<const RunGenSnap> SnapshotKey;
+                Prism::Runtime::SharedSessionServices Services;
+            };
+
+            std::array<WorkerSlot, MaxFastWorkers> Slots{};
+        };
+
         /** @brief 会话工厂绑定的 TCP listener 标识。 */
         std::string ListenerId;
+        /** @brief 共享缓存，仅保存弱代次键和不含 RuntimeSnapshotPin 的不可变服务副本。 */
+        std::shared_ptr<ServiceCache> Cache{std::make_shared<ServiceCache>()};
 
         /**
          * @brief 从准入代次快照创建指定 listener 的会话。
@@ -93,26 +112,46 @@ namespace Prism::Application::BoundaryStartup
             {
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
             }
-            auto Services = std::make_shared<Prism::Runtime::SessionServices>(
-                Snapshot->Services.WorkerSessions[static_cast<std::size_t>(WorkerValue - 1U)]);
-            if (!Services->ListenerProfiles)
+            const auto WorkerIndex = static_cast<std::size_t>(WorkerValue - 1U);
+            Prism::Runtime::SharedSessionServices Services;
+            if (Cache && WorkerIndex < ServiceCache::MaxFastWorkers)
             {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                auto& Slot = Cache->Slots[WorkerIndex];
+                std::lock_guard Lock(Slot.Mutex);
+                if (Slot.SnapshotKey.lock().get() == Snapshot.get())
+                {
+                    Services = Slot.Services;
+                }
             }
-            const auto Profile = Services->ListenerProfiles->Entries.find(ListenerId);
-            if (Profile == Services->ListenerProfiles->Entries.end() || !Profile->second.Profile ||
-                !Profile->second.ResolveCandidate)
+            if (!Services)
             {
-                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                const auto& WorkerBase = Snapshot->Services.WorkerSessions[WorkerIndex];
+                if (!WorkerBase.ListenerProfiles)
+                {
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+                }
+                const auto Profile = WorkerBase.ListenerProfiles->Entries.find(ListenerId);
+                if (Profile == WorkerBase.ListenerProfiles->Entries.end() || !Profile->second.Profile ||
+                    !Profile->second.ResolveCandidate)
+                {
+                    return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                }
+                auto Built = std::make_shared<Prism::Runtime::SessionServices>(WorkerBase);
+                Built->Profile = Profile->second.Profile;
+                Built->ResolveCandidate = Profile->second.ResolveCandidate;
+                Built->Generation = Snapshot->Generation;
+                // RuntimeSnapshotPin 改由 SessionOptions 单独持有，避免缓存强引用阻塞代次退休。
+                Services = Built;
+                if (Cache && WorkerIndex < ServiceCache::MaxFastWorkers)
+                {
+                    auto& Slot = Cache->Slots[WorkerIndex];
+                    std::lock_guard Lock(Slot.Mutex);
+                    Slot.SnapshotKey = Snapshot;
+                    Slot.Services = Built;
+                }
             }
-            Services->Profile = Profile->second.Profile;
-            Services->ResolveCandidate = Profile->second.ResolveCandidate;
-            Services->Generation = Snapshot->Generation;
-            Services->RuntimeSnapshotPin = Snapshot;
-            Prism::Runtime::SessionOptions Options;
-            Options.SourceIp = std::move(Admission.SourceIp);
-            Options.Services = std::move(Services);
-            return std::make_shared<Prism::Runtime::Session>(std::move(Options));
+            return std::make_shared<Prism::Runtime::Session>(Prism::Runtime::SessionOptions{
+                std::move(Services), {}, std::move(Admission.SourceIp), Snapshot});
         }
     };
 
@@ -169,19 +208,43 @@ namespace Prism::Application::BoundaryStartup
                 "Listeners.Tcp[" + std::to_string(Index) + "]", "TCP listener owner is unavailable"));
         }
         ListenerStartResult Result;
-        Net::co_spawn(State->Io.get_executor(), State->Listeners[Index]->Start(Endpoint),
-            [&Result](std::exception_ptr Failure, const Prism::Fault::Code Code)
-            {
-                Result.Failure = std::move(Failure);
-                Result.Code = Code;
-                Result.Completed = true;
-            });
-
-        while (!Result.Completed)
+        const bool RunsOnSingleWorker = State->Process && State->Process->Workers().Size() == 1U;
+        if (RunsOnSingleWorker)
         {
-            if (State->Io.run_one() == 0U)
+            auto* OnlyWorker = State->Process->Workers().Find(Prism::WorkerId{1U});
+            if (!OnlyWorker)
             {
-                State->Io.restart();
+                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
+                    "Listeners.Tcp[" + std::to_string(Index) + "]", "Worker 1 is unavailable"));
+            }
+            std::promise<void> Done;
+            auto Waiter = Done.get_future();
+            Net::co_spawn(OnlyWorker->Executor(), State->Listeners[Index]->Start(Endpoint),
+                [&Result, &Done](std::exception_ptr Failure, const Prism::Fault::Code Code)
+                {
+                    Result.Failure = std::move(Failure);
+                    Result.Code = Code;
+                    Result.Completed = true;
+                    Done.set_value();
+                });
+            Waiter.wait();
+        }
+        else
+        {
+            Net::co_spawn(State->Io.get_executor(), State->Listeners[Index]->Start(Endpoint),
+                [&Result](std::exception_ptr Failure, const Prism::Fault::Code Code)
+                {
+                    Result.Failure = std::move(Failure);
+                    Result.Code = Code;
+                    Result.Completed = true;
+                });
+
+            while (!Result.Completed)
+            {
+                if (State->Io.run_one() == 0U)
+                {
+                    State->Io.restart();
+                }
             }
         }
         if (Result.Failure)

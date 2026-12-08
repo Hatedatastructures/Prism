@@ -9,6 +9,7 @@
 #include <boost/asio/bind_allocator.hpp>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -20,6 +21,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 
 namespace Prism::Transport::Detail
 {
@@ -51,6 +53,8 @@ namespace Prism::Transport::Detail
 
         /** @brief 槽位的载体、子对象和完成状态；定义位于实现侧。 */
         struct SlotData;
+        /** @brief 连续存放的常用热槽块（2 个数据槽 + 2 个控制槽 + 1 个关闭槽），提升缓存局部性。 */
+        struct HotBlock;
 
         /** @brief 由活动预约和退休任务共享的状态。 */
         struct State final : Prism::Executor::ClosingResource, std::enable_shared_from_this<State>
@@ -80,16 +84,20 @@ namespace Prism::Transport::Detail
             std::shared_ptr<Prism::Executor::CloseStore> Storage;
             /** @brief 在原执行域安排槽位回收的对象。 */
             std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer;
+            /** @brief 可选的底层未跟踪 io_context 执行器，用于零分配构造临时工作守卫。 */
+            std::optional<boost::asio::io_context::executor_type> IoExecutor;
             /** @brief 记录准入封止和活动预约的屏障。 */
             Prism::Lifecycle::DrainFence Barrier;
             /** @brief 唤醒等待活动状态变化的协程。 */
             Signal DrainChanges;
             /** @brief 原执行域的排空通知是否可用。 */
             std::shared_ptr<const std::atomic<bool>> DrainNotificationAvailable;
-            /** @brief 槽使用权以 release/acquire 交接；详情创建后保留至 State 析构。 */
-            std::array<std::atomic<bool>, CloseIndex + 1> SlotUsed{};
-            /** @brief 常用数据、控制和关闭槽位的详情。 */
-            std::array<std::unique_ptr<SlotData>, 5> HotSlots;
+            /** @brief 64 个数据槽的原子位图（1 位/槽，O(1) countr_one 预约与单指令释放）。 */
+            std::atomic<std::uint64_t> DataMask{0};
+            /** @brief 控制与关闭槽的占用标志。 */
+            std::array<std::atomic<bool>, ControlCapacity + 1> ControlUsed{};
+            /** @brief 连续分配的常用热槽块（slots 0, 1, Capacity, Capacity+1, CloseIndex）。 */
+            std::unique_ptr<HotBlock> Hot;
             /** @brief 按需发布的非常用槽位集合，析构时释放。 */
             std::atomic<ColdSlots*> AdditionalSlots{nullptr};
             /** @brief 原域回收使用的字节分配器，不借用用户回调的内部分配器。 */
@@ -207,7 +215,21 @@ namespace Prism::Transport::Detail
              * @return 常用槽的指针；其余索引返回空指针。指针不超过本状态的寿命。
              */
             [[nodiscard]] auto HotSlot(std::size_t Index) noexcept
-                -> std::unique_ptr<SlotData>*;
+                -> SlotData*;
+
+            /**
+             * @brief 在原执行域同步归还数据槽并释放载体/子对象引用。
+             * @param Index 已预约的有效槽位索引。
+             */
+            auto RetireSlotNow(std::size_t Index) noexcept
+                -> void;
+
+            /**
+             * @brief 释放指定槽位占用标志。
+             * @param Index 槽位索引。
+             */
+            auto ReleaseSlotBit(std::size_t Index) noexcept
+                -> void;
 
             /**
              * @brief 在持有槽预约时按需建立详情。

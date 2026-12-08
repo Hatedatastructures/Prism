@@ -26,10 +26,11 @@
 #include <stdexcept>
 #include <string>
 #include <TestSupport/Benchmark/Bench.hpp>
+#include <TestSupport/Clients/Xhttp/ClientConnect.hpp>
 #include <utility>
 #include <vector>
 
-#include "../../../../Prism/Protocols/Transport/Xhttp/StreamMatrix/StreamOne.hpp"
+#include "../../../../Prism/Protocols/Xhttp/StreamMatrix/StreamOne.hpp"
 #include "XhttpWireTrace.hpp"
 
 #ifdef _WIN32

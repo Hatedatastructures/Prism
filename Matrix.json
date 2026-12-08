@@ -1,15 +1,20 @@
 {
   "SchemaVersion": 1,
   "Runtime": {
-    "WorkerCount": 2,
+    "WorkerCount": 8,
     "RequiredCapabilities": [],
-    "SessionTimeout": 30000
+    "SessionTimeout": 180000,
+    "BytePool": {
+      "InitialBytes": 8388608,
+      "GrowthBytes": 16777216,
+      "LimitBytes": 268435456
+    }
   },
   "Listeners": {
     "Tcp": [
       {
         "Id": "tcp-matrix",
-        "Address": "192.168.3.44",
+        "Address": "0.0.0.0",
         "Port": 18080,
         "Timeout": 5000,
         "Recognition": {
@@ -20,7 +25,7 @@
     "Udp": [
       {
         "Id": "udp-matrix",
-        "Address": "192.168.3.44",
+        "Address": "0.0.0.0",
         "Port": 18080,
         "Timeout": 5000
       }
@@ -28,7 +33,7 @@
     "Quic": [
       {
         "Id": "quic-matrix",
-        "Address": "192.168.3.44",
+        "Address": "0.0.0.0",
         "Port": 18080,
         "Timeout": 5000
       }
@@ -37,8 +42,8 @@
   },
   "NativeTls": {
     "Enabled": true,
-    "CertificateFile": "cert.pem",
-    "PrivateKeyFile": "key.pem"
+    "CertificateFile": "I:/code/Prism/cert.pem",
+    "PrivateKeyFile": "I:/code/Prism/key.pem"
   },
   "Builtins": [],
   "Protocols": [
@@ -91,9 +96,23 @@
       "Requires": [],
       "Quic": {
         "Alpn": "h3",
-        "ServerName": "hysteria2-gateway-e2e",
+        "ServerName": "hysteria2.preview",
         "CredentialSecretRef": "secret/hysteria2/password",
-        "MaxStreams": 64,
+        "MaxStreams": 128,
+        "MaxDatagrams": 64
+      }
+    },
+    {
+      "Id": "protocol-tuic",
+      "Name": "tuic",
+      "Builtin": "tuic",
+      "Requires": [],
+      "Quic": {
+        "Alpn": "h3",
+        "ServerName": "tuic.preview",
+        "Uuid": "123e4567-e89b-12d3-a456-426614174000",
+        "CredentialSecretRef": "secret/tuic/password",
+        "MaxStreams": 128,
         "MaxDatagrams": 64
       }
     }
@@ -112,8 +131,8 @@
       },
       "Options": {
         "Type": "NativeTls",
-        "CertificateFile": "cert.pem",
-        "PrivateKeyFile": "key.pem"
+        "CertificateFile": "I:/code/Prism/cert.pem",
+        "PrivateKeyFile": "I:/code/Prism/key.pem"
       }
     },
     {
@@ -131,8 +150,8 @@
       },
       "Options": {
         "Type": "NativeTls",
-        "CertificateFile": "cert.pem",
-        "PrivateKeyFile": "key.pem"
+        "CertificateFile": "I:/code/Prism/cert.pem",
+        "PrivateKeyFile": "I:/code/Prism/key.pem"
       }
     },
     {
@@ -171,7 +190,7 @@
       "Requires": [],
       "Match": {
         "ServerNames": [
-          "www.apple.com"
+          "www.taobao.com"
         ],
         "Alpn": [],
         "Priority": 90,
@@ -181,9 +200,9 @@
         "Type": "ShadowTls",
         "Version": 3,
         "PasswordSecretRef": "secret/shadowtls/password",
-        "HandshakeDest": "www.apple.com:443",
+        "HandshakeDest": "www.taobao.com:443",
         "ServerNames": [
-          "www.apple.com"
+          "www.taobao.com"
         ],
         "StrictMode": true,
         "HandshakeTimeoutMs": 5000
@@ -196,7 +215,7 @@
       "Requires": [],
       "Match": {
         "ServerNames": [
-          "www.nvidia.com"
+          "www.jd.com"
         ],
         "Alpn": [],
         "Priority": 80,
@@ -205,9 +224,9 @@
       "Options": {
         "Type": "Restls",
         "ServerNames": [
-          "www.nvidia.com"
+          "www.jd.com"
         ],
-        "Host": "www.nvidia.com:443",
+        "Host": "www.jd.com:443",
         "PasswordSecretRef": "secret/restls/password",
         "VersionHint": "tls13",
         "RestlsScript": "300?100<1,400~100,350~100,600~100,300~200,300~100",
@@ -222,7 +241,7 @@
       "TcpEnabled": true,
       "UdpEnabled": false,
       "MuxModes": [],
-      "Priority": 0,
+      "Priority": 10,
       "Recognition": {}
     },
     {
@@ -231,7 +250,7 @@
       "TcpEnabled": true,
       "UdpEnabled": true,
       "MuxModes": [],
-      "Priority": 0,
+      "Priority": 10,
       "Recognition": {}
     },
     {
@@ -239,8 +258,12 @@
       "ProtocolId": "protocol-vless",
       "TcpEnabled": true,
       "UdpEnabled": true,
-      "MuxModes": [],
-      "Priority": 0,
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
+      "Priority": 10,
       "Recognition": {}
     },
     {
@@ -248,8 +271,12 @@
       "ProtocolId": "protocol-vmess",
       "TcpEnabled": true,
       "UdpEnabled": true,
-      "MuxModes": [],
-      "Priority": 0,
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
+      "Priority": 5,
       "Recognition": {}
     },
     {
@@ -257,8 +284,12 @@
       "ProtocolId": "protocol-shadowsocks2022",
       "TcpEnabled": true,
       "UdpEnabled": true,
-      "MuxModes": [],
-      "Priority": 0,
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
+      "Priority": 4,
       "Recognition": {}
     },
     {
@@ -268,7 +299,7 @@
       "TcpEnabled": true,
       "UdpEnabled": false,
       "MuxModes": [],
-      "Priority": 20,
+      "Priority": 100,
       "Recognition": {
         "Pattern": "www.cloudflare.com"
       }
@@ -303,52 +334,14 @@
       "CarrierId": "carrier-native",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 20,
       "Recognition": {
         "Pattern": "www.bing.com"
-      }
-    },
-    {
-      "Id": "binding-vless-native-smux",
-      "ProtocolId": "protocol-vless",
-      "CarrierId": "carrier-native",
-      "TcpEnabled": true,
-      "UdpEnabled": false,
-      "MuxModes": [
-        "Smux"
-      ],
-      "Priority": 30,
-      "Recognition": {
-        "Pattern": "vless-smux.preview"
-      }
-    },
-    {
-      "Id": "binding-vless-native-yamux",
-      "ProtocolId": "protocol-vless",
-      "CarrierId": "carrier-native",
-      "TcpEnabled": true,
-      "UdpEnabled": false,
-      "MuxModes": [
-        "Yamux"
-      ],
-      "Priority": 30,
-      "Recognition": {
-        "Pattern": "vless-yamux.preview"
-      }
-    },
-    {
-      "Id": "binding-vless-native-h2mux",
-      "ProtocolId": "protocol-vless",
-      "CarrierId": "carrier-native",
-      "TcpEnabled": true,
-      "UdpEnabled": false,
-      "MuxModes": [
-        "H2Mux"
-      ],
-      "Priority": 30,
-      "Recognition": {
-        "Pattern": "vless-h2mux.preview"
       }
     },
     {
@@ -357,24 +350,14 @@
       "CarrierId": "carrier-native",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 20,
       "Recognition": {
         "Pattern": "trojan.preview"
-      }
-    },
-    {
-      "Id": "binding-trojan-native-smux",
-      "ProtocolId": "protocol-trojan",
-      "CarrierId": "carrier-native",
-      "TcpEnabled": true,
-      "UdpEnabled": false,
-      "MuxModes": [
-        "Smux"
-      ],
-      "Priority": 30,
-      "Recognition": {
-        "Pattern": "trojan-smux.preview"
       }
     },
     {
@@ -383,24 +366,14 @@
       "CarrierId": "carrier-native",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 20,
       "Recognition": {
         "Pattern": "vmess.preview"
-      }
-    },
-    {
-      "Id": "binding-vmess-native-yamux",
-      "ProtocolId": "protocol-vmess",
-      "CarrierId": "carrier-native",
-      "TcpEnabled": true,
-      "UdpEnabled": false,
-      "MuxModes": [
-        "Yamux"
-      ],
-      "Priority": 30,
-      "Recognition": {
-        "Pattern": "vmess-yamux.preview"
       }
     },
     {
@@ -409,7 +382,11 @@
       "CarrierId": "carrier-reality",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 100,
       "Recognition": {
         "Pattern": "www.microsoft.com"
@@ -421,7 +398,11 @@
       "CarrierId": "carrier-reality",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 100,
       "Recognition": {
         "Pattern": "trojan.microsoft.com"
@@ -433,7 +414,11 @@
       "CarrierId": "carrier-reality",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 100,
       "Recognition": {
         "Pattern": "vmess.microsoft.com"
@@ -445,7 +430,11 @@
       "CarrierId": "carrier-shadowtls",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 90,
       "Recognition": {}
     },
@@ -455,14 +444,43 @@
       "CarrierId": "carrier-restls",
       "TcpEnabled": true,
       "UdpEnabled": false,
-      "MuxModes": [],
+      "MuxModes": [
+        "Smux",
+        "Yamux",
+        "H2Mux"
+      ],
       "Priority": 80,
       "Recognition": {}
+    },
+    {
+      "Id": "binding-hysteria2",
+      "ProtocolId": "protocol-hysteria2",
+      "TcpEnabled": false,
+      "UdpEnabled": true,
+      "MuxModes": [],
+      "Priority": 0,
+      "Recognition": {}
+    },
+    {
+      "Id": "binding-tuic",
+      "ProtocolId": "protocol-tuic",
+      "TcpEnabled": false,
+      "UdpEnabled": true,
+      "MuxModes": [],
+      "Priority": 0,
+      "Recognition": {}
+    }
+  ],
+  "AccountGroups": [
+    {
+      "Id": "local-users",
+      "Name": "Local users"
     }
   ],
   "Accounts": [
     {
       "Id": "local",
+      "GroupId": "local-users",
       "SecretRef": "",
       "Credential": "PrismPreview-106-20260914",
       "Credentials": {
@@ -473,7 +491,8 @@
         "Vmess": "123e4567-e89b-12d3-a456-426614174000",
         "Shadowsocks2022": "5n5ESu953i/pjIp02oZvHA==",
         "AnyTls": "anytls_password",
-        "hysteria2": "hysteria2_password"
+        "hysteria2": "hysteria2_password",
+        "tuic": "tuic_password"
       }
     }
   ],
@@ -481,7 +500,8 @@
     "secret/reality/private-key": "aMl1wCriCu0HYEmMAXvv3xHyrw3xXtN4k5k4jbuejmg",
     "secret/shadowtls/password": "shadowtls_password",
     "secret/restls/password": "restls_password",
-    "secret/hysteria2/password": "hysteria2_password"
+    "secret/hysteria2/password": "hysteria2_password",
+    "secret/tuic/password": "tuic_password"
   },
   "Routes": [],
   "Dns": {

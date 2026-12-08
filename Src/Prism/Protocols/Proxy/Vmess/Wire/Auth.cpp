@@ -6,6 +6,7 @@
 #include <Prism/Infra/Crypto/Hkdf.hpp>
 #include <Prism/Infra/Crypto/Random.hpp>
 #include <Prism/Infra/Text/Hex.hpp>
+#include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Crypto.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Header.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Id.hpp>
@@ -268,36 +269,13 @@ namespace Prism::Vmess
     [[nodiscard]] auto ParseUuid(std::string_view Uuid, std::span<std::uint8_t, 16> Output)
         -> bool
     {
-        if (Uuid.size() != 36)
+        const auto Parsed = Prism::Protocols::Common::ParseUuid(Uuid);
+        if (!Parsed)
         {
             return false;
         }
-        constexpr std::array<std::size_t, 5> GroupLengths{8, 4, 4, 4, 12};
-        std::size_t InputPos = 0;
-        std::size_t OutputPos = 0;
-        for (std::size_t Group = 0; Group < GroupLengths.size(); ++Group)
-        {
-            for (std::size_t Byte = 0; Byte < GroupLengths[Group] / 2; ++Byte)
-            {
-                const int Hi = detail::HexNibble(Uuid[InputPos]);
-                const int Lo = detail::HexNibble(Uuid[InputPos + 1]);
-                if (Hi < 0 || Lo < 0)
-                {
-                    return false;
-                }
-                Output[OutputPos++] = static_cast<std::uint8_t>((Hi << 4) | Lo);
-                InputPos += 2;
-            }
-            if (Group + 1 < GroupLengths.size())
-            {
-                if (Uuid[InputPos] != '-')
-                {
-                    return false;
-                }
-                ++InputPos;
-            }
-        }
-        return InputPos == Uuid.size() && OutputPos == Output.size();
+        std::copy(Parsed->begin(), Parsed->end(), Output.begin());
+        return true;
     }
 
     [[nodiscard]] auto CreateAuthId(std::span<const std::uint8_t, 16> CmdKey, std::int64_t TimeSec,
@@ -459,6 +437,10 @@ namespace Prism::Vmess
             return Error::BadAuth;
         }
         const auto Length = static_cast<std::size_t>(LenPlain[0]) << 8 | LenPlain[1];
+        if (Length < MinimumBodyLength)
+        {
+            return Error::BadMessage;
+        }
         if (Header.size() < BodyOffset + Length + AeadTagLength)
         {
             return Error::NeedMore;

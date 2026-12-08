@@ -15,7 +15,7 @@
 #include <Prism/Protocols/Common/Provider/CredentialPin.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Types.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/awaitable.hpp>
 
@@ -198,8 +198,8 @@ namespace Prism::Shadowsocks2022
          */
         auto Add(std::shared_ptr<Prism::Mux::RootBind> Factory)
             -> bool;
-        /** @brief 当前共享的实例准备材料。 */
-        std::atomic<std::shared_ptr<const Prepared>> Material;
+        /** @brief 当前共享的实例准备材料（64 分片免跨核争用）。 */
+        Prism::Executor::ShardedSharedPtr<const Prepared> Material;
         /** @brief TCP 活动和 generation 的生命周期。 */
         std::shared_ptr<Prism::Protocols::BindLifecycle> Lifetime;
         /** @brief 启用原始 UDP 时创建的包网关。 */

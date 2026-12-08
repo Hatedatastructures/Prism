@@ -271,26 +271,41 @@ namespace Prism::Recognition
     /**
      * @struct ProbeSnapshot
      * @brief 预读数据的稳定只读快照
-     * @details 持有预读字节的共享 owner。
-     * @note 快照活跃时 ProbeBuf 增长须写时复制，避免既有视图失效。
+     * @details 支持共享缓冲或同步零分配借用视图。
+     * @note 快照活跃时 ProbeBuf 增长须写时复制；借用视图仅在同步检查期间有效。
      */
     struct ProbeSnapshot
     {
         /** @brief 快照持有的不可变字节数组；可为空。 */
         std::shared_ptr<const std::vector<std::byte>> Storage;
+        /** @brief 同步热路径借用的只读字节范围；仅在 Storage 为空时生效。 */
+        std::span<const std::byte> Borrowed{};
+
+        /**
+         * @brief 构造零分配同步借用快照。
+         * @param View 仅在同步调用期间有效的只读字节视图。
+         * @return 持有借用视图的快照，不触发堆分配。
+         */
+        [[nodiscard]] static auto FromBorrowed(const std::span<const std::byte> View) noexcept
+            -> ProbeSnapshot
+        {
+            ProbeSnapshot Result;
+            Result.Borrowed = View;
+            return Result;
+        }
 
         /**
          * @brief 借用快照字节。
-         * @return 只读视图；没有存储时为空，使用期间须保活原存储。
+         * @return 只读视图；没有存储时为空，使用期间须保活原存储或借用缓冲。
          */
         [[nodiscard]] auto Data() const noexcept
             -> std::span<const std::byte>
         {
-            if (!Storage)
+            if (Storage)
             {
-                return {};
+                return std::span<const std::byte>(*Storage);
             }
-            return std::span<const std::byte>(*Storage);
+            return Borrowed;
         }
 
         /**
@@ -304,7 +319,7 @@ namespace Prism::Recognition
             {
                 return Storage->size();
             }
-            return 0;
+            return Borrowed.size();
         }
 
         /**

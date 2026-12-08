@@ -49,10 +49,6 @@ namespace Prism::Trojan
         SharedDgram Connection;
     };
 
-    // =========================================================================
-    // 配置（客户端与服务端字段分开定义）
-    // =========================================================================
-
     /**
      * @struct ClientConfig
      * @brief Trojan 客户端配置
@@ -108,17 +104,6 @@ namespace Prism::Trojan
      */
     [[nodiscard]] auto Connect(ConnectParameters Params)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 创建客户端包连接并发送 UDP_ASSOCIATE 请求。
-     * @param Upstream 按值接收的底层承载共享 owner。
-     * @param Config 客户端配置，须保持有效至协程结束。
-     * @param Target 目标地址，须保持有效至协程结束。
-     * @return 等待握手发送结束；成功返回包连接，失败返回错误。
-     */
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport Upstream, const ClientConfig& Config,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>;
 
     /**
      * @brief 接收服务端流连接并验证握手请求。

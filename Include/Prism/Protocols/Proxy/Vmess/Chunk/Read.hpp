@@ -9,6 +9,95 @@
 namespace Prism::Vmess::detail
 {
     template <Prism::Memory::Restrict Memory>
+    auto ConnChunk<Memory>::FillStreamInput(const std::size_t Required)
+        -> Net::awaitable<Prism::IoResult>
+    {
+        auto Available = StreamEnd_ - StreamBegin_;
+        if (Available >= Required)
+            co_return Prism::IoResult{Available, {}};
+        if (const auto& Terminal = Io_.ReadTerminal())
+            co_return Prism::IoResult{Available, *Terminal};
+        if (!Io_.RelayStream() && !Session_.NextLayer_)
+            co_return Prism::IoResult{Available, {Prism::Fault::Code::IoError}};
+        if (Required > StreamWindowSize)
+            co_return Prism::IoResult{Available, {Prism::Fault::Code::IoError}};
+
+        if (StreamBegin_ == StreamEnd_)
+        {
+            StreamBegin_ = 0U;
+            StreamEnd_ = 0U;
+        }
+        if (StreamWire_.size() < StreamWindowSize)
+        {
+            std::size_t Desired = StreamWire_.size();
+            if (Desired == 0U)
+                Desired = (std::min)(StreamWindowSize, std::size_t{4096U});
+            else if (GrowStreamNext_)
+                Desired = StreamWindowSize;
+            GrowStreamNext_ = false;
+            if (Desired < Required)
+                Desired = (std::min)(StreamWindowSize, Required);
+            if (Desired <= StreamEnd_)
+                Desired = StreamWindowSize;
+            if (StreamWire_.size() < Desired)
+                StreamWire_.resize(Desired);
+        }
+        const auto NeededTail = (std::max)(Required - Available, std::size_t{16384U});
+        if (StreamBegin_ != 0U && StreamWire_.size() - StreamEnd_ < NeededTail)
+        {
+            std::memmove(StreamWire_.data(), StreamWire_.data() + StreamBegin_, Available);
+            StreamBegin_ = 0U;
+            StreamEnd_ = Available;
+        }
+        while (Available < Required)
+        {
+            if (StreamEnd_ == StreamWire_.size())
+            {
+                if (StreamBegin_ != 0U)
+                {
+                    std::memmove(StreamWire_.data(), StreamWire_.data() + StreamBegin_, Available);
+                    StreamBegin_ = 0U;
+                    StreamEnd_ = Available;
+                }
+                else if (StreamWire_.size() < StreamWindowSize)
+                {
+                    StreamWire_.resize(StreamWindowSize);
+                }
+                else
+                {
+                    co_return Prism::IoResult{Available, {Prism::Fault::Code::IoError}};
+                }
+            }
+            auto Writable = std::span<std::uint8_t>(StreamWire_).subspan(StreamEnd_);
+            Prism::IoResult RawPart;
+            if (auto* Lower = Io_.RelayStream())
+            {
+                if (const auto SyncPart = Lower->TryReadSomeSync(Prism::AsBytes(Writable)))
+                    RawPart = *SyncPart;
+                else
+                    RawPart = co_await Lower->ReadSome(Prism::AsBytes(Writable));
+            }
+            else
+            {
+                RawPart = co_await Session_.NextLayer_->ReadSome(Prism::AsBytes(Writable));
+            }
+            const auto Part = Io_.RememberReadResult(RawPart, Writable.size());
+            if ((Part.Bytes == Writable.size() || Part.Bytes >= 4096U) &&
+                StreamWire_.size() < StreamWindowSize)
+                GrowStreamNext_ = true;
+            StreamEnd_ += Part.Bytes;
+            Available += Part.Bytes;
+            if (Available >= Required)
+                co_return Prism::IoResult{Available, {}};
+            if (Part.Failure.Failed())
+                co_return Prism::IoResult{Available, Part.Failure};
+            if (Part.Bytes == 0U)
+                co_return Prism::IoResult{Available, {Prism::Fault::Code::WouldBlock}};
+        }
+        co_return Prism::IoResult{Available, {}};
+    }
+
+    template <Prism::Memory::Restrict Memory>
     auto ConnChunk<Memory>::ReadChunk(std::span<std::byte> Buffer, std::size_t& DirectBytes)
         -> Net::awaitable<Prism::Fault::Failure>
     {

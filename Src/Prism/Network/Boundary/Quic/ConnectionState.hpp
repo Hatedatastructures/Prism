@@ -5,12 +5,15 @@
 #pragma once
 
 #include <Prism/Network/Boundary/CloseOwner.hpp>
+#include <Prism/Network/Boundary/QuicInitial.hpp>
 #include <Prism/Network/Boundary/QuicRegistry.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <functional>
 #include <map>
@@ -55,12 +58,33 @@ namespace Prism::Boundary
             [[nodiscard]] auto operator()(const std::span<const std::byte> Id) const noexcept
                 -> std::size_t
             {
-                std::size_t Hash = 2166136261U;
-                for (const auto Byte : Id)
+                if (Id.size() == 8U)
                 {
-                    Hash = (Hash ^ std::to_integer<std::uint8_t>(Byte)) * 16777619U;
+                    std::uint64_t Word = 0;
+                    std::memcpy(&Word, Id.data(), sizeof(Word));
+                    Word ^= Word >> 30U;
+                    Word *= 0xBF58476D1CE4E5B9ULL;
+                    Word ^= Word >> 27U;
+                    Word *= 0x94D049BB133111EBULL;
+                    Word ^= Word >> 31U;
+                    return static_cast<std::size_t>(Word);
                 }
-                return Hash;
+                std::uint64_t Hash = 14695981039346656037ULL ^ Id.size();
+                std::size_t Offset = 0;
+                while (Offset + 8U <= Id.size())
+                {
+                    std::uint64_t Word = 0;
+                    std::memcpy(&Word, Id.data() + Offset, sizeof(Word));
+                    Hash ^= Word;
+                    Hash *= 1099511628211ULL;
+                    Offset += 8U;
+                }
+                while (Offset < Id.size())
+                {
+                    Hash ^= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(Id[Offset++]));
+                    Hash *= 1099511628211ULL;
+                }
+                return static_cast<std::size_t>(Hash);
             }
         };
 
@@ -538,8 +562,28 @@ namespace Prism::Boundary
         std::shared_ptr<QuicConnectionRegistryCloseOwner::Owner> PendingCloseRetry_;
         /** @brief 是否已有自动关闭重试被投递。 */
         bool CloseRetryScheduled_{false};
+        /** @brief 多 QUIC 共享端口下的多包 Initial CRYPTO 重组暂存条目。 */
+        struct PendingInitial final
+        {
+            /** @brief 首次收到该 DCID 的时间戳。 */
+            std::chrono::steady_clock::time_point CreatedAt{};
+            /** @brief 关联的 CRYPTO 重组器。 */
+            QuicInitialAssembler Assembler{};
+            /** @brief 按到达顺序保存的原始 Initial 包，选定协议后按序回放。 */
+            std::vector<std::vector<std::byte>> Packets{};
+        };
+
+        /** @brief 最大并发等待重组的 DCID 数量。 */
+        static constexpr std::size_t MaxPendingInitials{64U};
+        /** @brief 单个 DCID 最多暂存的 Initial 包数量。 */
+        static constexpr std::size_t MaxPendingInitialPackets{4U};
+        /** @brief 多包重组暂存表类型。 */
+        using PendingInitialMap = std::unordered_map<Cid, PendingInitial, QuicConnectionIdHash, QuicConnectionIdEqual>;
+
         /** @brief 按 CID 保存连接 owner 与对端地址的索引。 */
         EntryMap Entries_;
+        /** @brief 多 QUIC 共享端口等待多包重组分流的暂存表。 */
+        PendingInitialMap PendingInitials_;
         // 指向 Entries_ 中稳定的 key；同一 peer 可有多个 alias 和等待退休的旧 owner。
         /** @brief 按对端地址查找 CID 条目的索引。 */
         std::multimap<Udp::endpoint, const Cid*> PeerIndex_;

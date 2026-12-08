@@ -5,6 +5,7 @@
 #include <Prism/Account/Auth/Port.hpp>
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Executor/CloseStore.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Infra/Lifecycle/Task/State.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
@@ -266,8 +267,25 @@ namespace Prism::Runtime
         }
         InboundRetirement_.reset();
         OutboundRetirement_.reset();
-        using Net::experimental::awaitable_operators::operator&&;
-        const auto [Retired, AdmissionDrain] = co_await (Active_->Finalize() && DrainAdmissionOwner());
+        std::expected<void, Prism::Fault::Failure> Retired;
+        AdmissionDrainResult AdmissionDrain{true, {}};
+        if (Active_->IsRetired())
+        {
+            Retired = {};
+            if (AdmissionOwner_)
+                AdmissionDrain = co_await DrainAdmissionOwner();
+        }
+        else if (AdmissionOwner_)
+        {
+            using Net::experimental::awaitable_operators::operator&&;
+            auto Combined = co_await (Active_->Finalize() && DrainAdmissionOwner());
+            Retired = std::move(std::get<0>(Combined));
+            AdmissionDrain = std::move(std::get<1>(Combined));
+        }
+        else
+        {
+            Retired = co_await Active_->Finalize();
+        }
         if (CloseFailure_.Failed())
         {
             RecordClosed(CloseFailure_);
@@ -372,7 +390,8 @@ namespace Prism::Runtime
             SessionExecutor = Inbound->Executor();
         if (Inbound)
         {
-            co_await Net::dispatch(SessionExecutor, Net::use_awaitable);
+            if (!Prism::Executor::RunningInThisThread(SessionExecutor))
+                co_await Net::dispatch(SessionExecutor, Net::use_awaitable);
             (void)Control_->Bind(SessionExecutor);
         }
         if (!Inbound)
@@ -391,14 +410,18 @@ namespace Prism::Runtime
         const auto Identity = Control_->CurrentIdentity();
         if (TraceWriter_)
             TraceWriter_->SetTaskIdentity(Identity);
-        if (Identity.WorkerId)
-            Trace = Trace.With(Prism::Diagnose::Fields::Worker, Identity.WorkerId);
-        if (Identity.SessionId)
-            Trace = Trace.With(Prism::Diagnose::Fields::Session, Identity.SessionId);
-        if (Identity.TaskId && (!Identity.SessionId || Identity.TaskId.Value() != Identity.SessionId.Value()))
-            Trace = Trace.With(Prism::Diagnose::Fields::Task, Identity.TaskId);
-        if (Identity.Generation && Identity.Generation.Value() > 1U)
-            Trace = Trace.With(Prism::Diagnose::Fields::Generation, Identity.Generation);
+        // 仅在 Warn 及以上细粒度日志启用时才克隆 CtxStore 追加字段，避免 Error 模式下每连接多次全局上下文槽复制。
+        if (Prism::Diagnose::Detail::IsEnabled(Trace, Prism::Diagnose::LogLevel::Warn))
+        {
+            if (Identity.WorkerId)
+                Trace = Trace.With(Prism::Diagnose::Fields::Worker, Identity.WorkerId);
+            if (Identity.SessionId)
+                Trace = Trace.With(Prism::Diagnose::Fields::Session, Identity.SessionId);
+            if (Identity.TaskId && (!Identity.SessionId || Identity.TaskId.Value() != Identity.SessionId.Value()))
+                Trace = Trace.With(Prism::Diagnose::Fields::Task, Identity.TaskId);
+            if (Identity.Generation && Identity.Generation.Value() > 1U)
+                Trace = Trace.With(Prism::Diagnose::Fields::Generation, Identity.Generation);
+        }
         LogState->Trace = Trace;
 
         RunContext Run;
@@ -408,7 +431,14 @@ namespace Prism::Runtime
         Run.TraceWriter = TraceWriter_;
         Run.Active = Active_;
         Run.LogState = LogState;
-        Run.Cancellation = std::make_shared<SessionCancellationChannel>(SessionExecutor, 1);
+        const bool DirectSingleProtocol = Services_->Profile &&
+            Services_->Profile->Mode() == Prism::Recognition::RecognitionMode::Configured &&
+            Services_->Profile->CandidateCount() == 1U && !Services_->Profile->HasTlsCandidate() &&
+            !Services_->Profile->HasRoutes();
+        if (!DirectSingleProtocol)
+        {
+            Run.Cancellation = std::make_shared<SessionCancellationChannel>(SessionExecutor, 1);
+        }
         Run.AcceptProtocol = Services_->AcceptProtocol;
         Run.Profile = Services_->Profile;
         Run.ResolveCandidate = Services_->ResolveCandidate;
@@ -417,6 +447,7 @@ namespace Prism::Runtime
         Run.Inbound = std::move(Inbound);
         Run.Logger = SessionSupport::LogWriter{LogState, Run.Profile};
         Run.SourceIp = Opts_.SourceIp;
+        LogState->SetSourceIp(Run.SourceIp);
         const auto Installed = CloseRule::InstallCancelHook(
             SessionCancellationRequest{Control_, Active_, LogState, Run.Cancellation, SessionExecutor});
         if (!Installed)

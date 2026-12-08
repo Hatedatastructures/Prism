@@ -49,7 +49,10 @@ AddPrismPerfTest(Misc/TransBulkTest.cpp MemoryPerf)
 target_link_libraries(MemoryPerf PRIVATE PrismFoundation PrismTransport PrismTestSupport)
 
 AddPrismPerfTest(Protocol/Proxy/Tunnel/TrustT414Block.cpp TrusttunnelSubmitBlockPerf)
-target_sources(TrusttunnelSubmitBlockPerf PRIVATE Protocol/Proxy/Tunnel/TrustT414Util.hpp)
+target_sources(TrusttunnelSubmitBlockPerf PRIVATE
+    Protocol/Proxy/Tunnel/TrustT414Util.hpp
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/TrustTunnel/Http2/Client.cpp
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/TrustTunnel/H2Client/Client.cpp)
 target_include_directories(TrusttunnelSubmitBlockPerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(TrusttunnelSubmitBlockPerf PRIVATE
     PrismFoundation PrismAccount PrismIngressContract PrismIoContracts PrismTransport
@@ -62,7 +65,11 @@ if(WIN32)
 endif()
 
 AddPrismPerfTest(Protocol/Transport/Stream/XhttpStreamOne.cpp XhttpStreamOnePerf)
-target_sources(XhttpStreamOnePerf PRIVATE Protocol/Transport/Stream/XhttpWireTrace.hpp)
+target_sources(XhttpStreamOnePerf PRIVATE
+    Protocol/Transport/Stream/XhttpWireTrace.hpp
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/ClientConnect.cpp
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/SplitClient.cpp
+    ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/StreamClient.cpp)
 target_include_directories(XhttpStreamOnePerf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
 target_link_libraries(XhttpStreamOnePerf PRIVATE
     PrismFoundation PrismIoContracts PrismProtocolHttp2 PrismProtocolXhttp

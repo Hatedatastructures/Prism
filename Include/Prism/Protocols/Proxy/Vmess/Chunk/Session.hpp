@@ -76,7 +76,8 @@ namespace Prism::Vmess::detail
          */
         explicit ConnChunk(Session& SessionValue, ConnIo<Memory>& IoValue)
             : Session_(SessionValue), Io_(IoValue), RxWire_(std::pmr::new_delete_resource()),
-              StreamWire_(std::pmr::new_delete_resource()), PlainRx_(std::pmr::new_delete_resource())
+              StreamWire_(std::pmr::new_delete_resource()), PlainRx_(std::pmr::new_delete_resource()),
+              WriteEncoded_(SessionValue.Mem_.template MakeBuffer<std::uint8_t>(0))
         {
         }
 
@@ -89,6 +90,7 @@ namespace Prism::Vmess::detail
             ChunkOptions_ = static_cast<std::uint8_t>(Option::AuthenticatedLength);
             RxWire_.clear();
             StreamWire_.clear();
+            WriteEncoded_.clear();
             StreamBegin_ = 0;
             StreamEnd_ = 0;
             PlainRx_.clear();
@@ -158,6 +160,65 @@ namespace Prism::Vmess::detail
                 }
                 if (DirectBytes != 0U)
                 {
+                    const bool AuthenticatedLength = HasOption(ChunkOptions_, Option::AuthenticatedLength);
+                    const auto LengthHeaderSize = ChunkLengthBytes(AuthenticatedLength);
+                    while (DirectBytes < Buffer.size() && Buffer.size() - DirectBytes >= MaxChunkLen &&
+                        StreamEnd_ - StreamBegin_ >= MaxSingleChunkWire)
+                    {
+                        auto Length = Dec_->OpenLen(
+                            std::span<const std::uint8_t>(StreamWire_.data() + StreamBegin_, LengthHeaderSize));
+                        if (!Length)
+                        {
+                            ReadFailure_ = FailureFor(Length.error());
+                            break;
+                        }
+                        StreamBegin_ += LengthHeaderSize;
+                        if (IsChunkEnd(AuthenticatedLength, *Length))
+                        {
+                            if (const auto& Terminal = Io_.ReadTerminal())
+                            {
+                                if (Terminal->Code == Prism::Fault::Code::Eof && Session_.ServerSide_)
+                                {
+                                    Eof_ = true;
+                                }
+                                else
+                                {
+                                    ReadFailure_ = *Terminal;
+                                }
+                            }
+                            else
+                            {
+                                Eof_ = true;
+                            }
+                            break;
+                        }
+                        auto EncodedLength = *Length;
+                        if (AuthenticatedLength)
+                        {
+                            EncodedLength += 16U;
+                        }
+                        if (EncodedLength < 16U || EncodedLength > StreamEnd_ - StreamBegin_)
+                        {
+                            ReadFailure_ = FailureFor(Error::BadLength);
+                            break;
+                        }
+                        const auto PlainLength = EncodedLength - 16U;
+                        if (PlainLength > Buffer.size() - DirectBytes)
+                        {
+                            ReadFailure_ = FailureFor(Error::BadLength);
+                            break;
+                        }
+                        const auto DecodeError = Dec_->OpenPayload(
+                            std::span<const std::uint8_t>(StreamWire_.data() + StreamBegin_, EncodedLength),
+                            Prism::AsU8(Buffer.subspan(DirectBytes, PlainLength)));
+                        if (DecodeError != Error::None)
+                        {
+                            ReadFailure_ = FailureFor(DecodeError);
+                            break;
+                        }
+                        StreamBegin_ += EncodedLength;
+                        DirectBytes += PlainLength;
+                    }
                     co_return Prism::IoResult{DirectBytes, {}};
                 }
                 if (Eof_)
@@ -193,13 +254,17 @@ namespace Prism::Vmess::detail
                 co_return Prism::IoResult{0, *WriteFailure_};
             }
 
-            constexpr std::size_t BatchChunks = 3U;
+            constexpr std::size_t BatchChunks = 4U;
             constexpr std::size_t BatchPlainBytes = BatchChunks * MaxWriteChunkLen;
             std::size_t Done = 0;
             const auto PlannedBytes = (std::min)(BatchPlainBytes, Buffer.size());
             const auto PlannedFrames = (PlannedBytes + MaxWriteChunkLen - 1U) / MaxWriteChunkLen;
-            auto Output = Session_.Mem_.template MakeBuffer<std::uint8_t>(
-                PlannedBytes + PlannedFrames * ChunkEncryptor::Overhead);
+            const auto NeededCapacity = PlannedBytes + PlannedFrames * ChunkEncryptor::Overhead;
+            if (WriteEncoded_.size() < NeededCapacity)
+            {
+                WriteEncoded_.resize(NeededCapacity);
+            }
+            auto& Output = WriteEncoded_;
             try
             {
                 while (Done < Buffer.size())
@@ -417,8 +482,10 @@ namespace Prism::Vmess::detail
     private:
         /** @brief 为 16 字节 AEAD tag 留出空间，限制单个 stream 密文块至 16 KiB。 */
         static constexpr std::size_t MaxWriteChunkLen = MaxChunkLen - 16U;
-        /** @brief 保留一个最大明文块、AEAD tag 和认证长度头的有界窗口。 */
-        static constexpr std::size_t StreamWindowSize = MaxChunkLen + 16U + 18U;
+        /** @brief 单个最大明文块、AEAD tag 和认证长度头的密文上限。 */
+        static constexpr std::size_t MaxSingleChunkWire = MaxChunkLen + 16U + 18U;
+        /** @brief 保留四个最大明文块、AEAD tag 和认证长度头的有界预读窗口。 */
+        static constexpr std::size_t StreamWindowSize = 4U * MaxSingleChunkWire;
 
         /**
          * @brief 判断包失败是否不保存为粘滞失败。
@@ -449,41 +516,8 @@ namespace Prism::Vmess::detail
          * @param Required 需要的窗口字节数。
          * @return 等待读取结束，返回可用字节数和失败。
          */
-        [[nodiscard]] auto FillStreamInput(const std::size_t Required)
-            -> Net::awaitable<Prism::IoResult>
-        {
-            auto Available = StreamEnd_ - StreamBegin_;
-            if (Available >= Required)
-                co_return Prism::IoResult{Available, {}};
-            if (const auto& Terminal = Io_.ReadTerminal())
-                co_return Prism::IoResult{Available, *Terminal};
-            if (!Session_.NextLayer_ || Required > StreamWindowSize)
-                co_return Prism::IoResult{Available, {Prism::Fault::Code::IoError}};
-
-            if (StreamWire_.size() != StreamWindowSize)
-                StreamWire_.resize(StreamWindowSize);
-            if (StreamBegin_ != 0U)
-            {
-                std::memmove(StreamWire_.data(), StreamWire_.data() + StreamBegin_, Available);
-                StreamBegin_ = 0;
-                StreamEnd_ = Available;
-            }
-            while (Available < Required)
-            {
-                auto Writable = std::span<std::uint8_t>(StreamWire_).subspan(StreamEnd_);
-                const auto Part = Io_.RememberReadResult(
-                    co_await Session_.NextLayer_->ReadSome(Prism::AsBytes(Writable)), Writable.size());
-                StreamEnd_ += Part.Bytes;
-                Available += Part.Bytes;
-                if (Available >= Required)
-                    co_return Prism::IoResult{Available, {}};
-                if (Part.Failure.Failed())
-                    co_return Prism::IoResult{Available, Part.Failure};
-                if (Part.Bytes == 0U)
-                    co_return Prism::IoResult{Available, {Prism::Fault::Code::WouldBlock}};
-            }
-            co_return Prism::IoResult{Available, {}};
-        }
+        [[nodiscard]] auto FillStreamInput(std::size_t Required)
+            -> Net::awaitable<Prism::IoResult>;
 
         /**
          * @brief 读取并解密一个流数据块。
@@ -510,6 +544,8 @@ namespace Prism::Vmess::detail
         typename Memory::template Buffer<std::uint8_t> StreamWire_;
         /** @brief 暂存解密后的明文。 */
         typename Memory::template Buffer<std::uint8_t> PlainRx_;
+        /** @brief 复用的密文写入工作区，避免逐次 WriteSome 堆分配。 */
+        typename Memory::template Buffer<std::uint8_t> WriteEncoded_;
         /** @brief 密文窗口未消费部分的起始偏移。 */
         std::size_t StreamBegin_{0};
         /** @brief 密文窗口已填充部分的末尾偏移。 */
@@ -518,6 +554,8 @@ namespace Prism::Vmess::detail
         std::size_t PlainOff_{0};
         /** @brief 是否已观察到读取结束。 */
         bool Eof_{false};
+        /** @brief 上次填充触发满窗或大块读取，下次扩容至完整流窗口。 */
+        bool GrowStreamNext_{false};
         /** @brief 流读取保存的首个失败。 */
         std::optional<Prism::Fault::Failure> ReadFailure_{};
         /** @brief 流写入保存的首个失败。 */

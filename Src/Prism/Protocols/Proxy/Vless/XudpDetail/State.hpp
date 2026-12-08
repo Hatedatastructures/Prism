@@ -10,6 +10,7 @@
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Writer.hpp>
 
+#include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/experimental/channel.hpp>
@@ -199,7 +200,7 @@ namespace Prism::Vless::Xudp
         /** @brief 会话观测信息。 */
         Prism::Protocols::DatagramObserver Observation;
         /** @brief 根状态使用的串行执行器。 */
-        Net::strand<Net::any_io_executor> Executor;
+        Net::any_io_executor Executor;
         /** @brief 读帧作用域退出时的通知。 */
         Net::experimental::channel<void(boost::system::error_code)> FrameFinished;
         /** @brief 等待另一轮排空结束的通知计时器。 */

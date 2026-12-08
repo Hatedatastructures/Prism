@@ -3,12 +3,17 @@
  * @brief 进程级失败关闭实物存储；所有槽位在接入前构造。
  */
 #pragma once
+#include <Prism/Infra/Executor/Strand.hpp>
+
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 namespace Prism::Executor
 {
@@ -93,8 +98,6 @@ namespace Prism::Executor
 
     private:
         friend class CloseStore;
-        /** @brief 关闭存储链中的下一个资源。 */
-        std::atomic<std::shared_ptr<ClosingResource>> Next_;
         /** @brief 资源是否已登记到关闭存储。 */
         std::atomic<bool> Registered_{false};
     };
@@ -120,6 +123,13 @@ namespace Prism::Executor
          * @note 登记不因容量限制丢弃实物。
          */
         auto Retain(std::shared_ptr<ClosingResource> Resource) noexcept
+            -> void;
+
+        /**
+         * @brief 对已确认退休的单个资源执行 O(1) 单分片移除，避免全局扫描。
+         * @param Resource 已退休的资源指针；未登记或尚未退休时忽略。
+         */
+        auto Unretain(const ClosingResource* Resource) noexcept
             -> void;
 
         /**
@@ -196,16 +206,25 @@ namespace Prism::Executor
             -> void;
 
     private:
-        /** @brief 待处理的依赖性重试工作位。 */
-        static constexpr unsigned RetryDependentWork{1U};
-        /** @brief 待处理的全量重试工作位。 */
-        static constexpr unsigned RetryAllWork{2U};
-        /** @brief 待处理的退休资源收集工作位。 */
-        static constexpr unsigned CollectWork{4U};
-        /** @brief 所有待处理工作位的掩码。 */
-        static constexpr std::uint64_t WorkMask{RetryDependentWork | RetryAllWork | CollectWork};
-        /** @brief 当前已有调用者遍历资源链的标记位。 */
-        static constexpr std::uint64_t Traversing{8U};
+        /** @brief 分片数（2 的幂，避免多核争用单链表与 atomic<shared_ptr> 全局自旋锁）。 */
+        static constexpr std::size_t ShardCount{64U};
+
+        /** @brief 缓存行对齐的关闭资源分片。 */
+        struct alignas(64) Shard final
+        {
+            /** @brief 分片级 1 字节零分配自旋锁。 */
+            mutable SpinMutex Gate;
+            /** @brief 当前分片保留的关闭资源列表。 */
+            std::vector<std::shared_ptr<ClosingResource>> Items;
+        };
+
+        /** @brief 根据资源地址计算所属分片下标。 */
+        [[nodiscard]] static auto ShardIndex(const ClosingResource* Resource) noexcept
+            -> std::size_t
+        {
+            return (reinterpret_cast<std::uintptr_t>(Resource) >> 6U) & (ShardCount - 1U);
+        }
+
         /** @brief 推进进度代次并同步通知仍存活的观察者。 */
         auto AdvanceProgress() noexcept
             -> void;
@@ -218,40 +237,26 @@ namespace Prism::Executor
         auto RetryResources(bool IncludeDeferred)
             -> void;
 
-        /**
-         * @brief 尝试领取并处理待执行的遍历工作。
-         * @return 本次遍历遇到的首个异常；无异常或由其他调用者处理时为空。
-         */
-        [[nodiscard]] auto DrainPending() noexcept
-            -> std::exception_ptr;
-
-        /**
-         * @brief 向符合条件且尚未退休的资源请求回收。
-         * @param IncludeDeferred 是否包含不支持依赖性重试的资源。
-         * @return 首个请求异常；没有异常时为空。
-         */
-        [[nodiscard]] auto VisitResources(bool IncludeDeferred) noexcept
-            -> std::exception_ptr;
-
-        /** @brief 从资源链收集已报告退休的节点并更新进度。 */
-        auto CollectResources() noexcept
-            -> void;
-        /** @brief 遍历占用标记及尚待执行的工作位。 */
-        std::atomic<std::uint64_t> TraversalState_{0};
-        /** @brief 双计数记录并发链修改的开始与结束，保护只读遍历不漏报。 */
-        std::atomic<std::uint64_t> MutationStarted_{0};
-        /** @brief 已完成的链修改次数。 */
-        std::atomic<std::uint64_t> MutationFinished_{0};
+        /** @brief 64 分片并发存储。 */
+        std::array<Shard, ShardCount> Shards_;
+        /** @brief 非空分片 64 位位图（bit i = 1 表示 Shards_[i].Items 非空），避免全 64 分片空扫。 */
+        std::atomic<std::uint64_t> NonEmptyMask_{0U};
+        /** @brief 允许依赖重试（SupportsDependentRetry）的保留资源计数。 */
+        std::atomic<std::size_t> DependentRetryCount_{0U};
         /** @brief 最近一次保留量或封止状态变化的进度代次。 */
         std::atomic<std::uint64_t> ProgressEpoch_{0};
-        /** @brief 仍由存储链保留的资源槽位数。 */
+        /** @brief 仍由存储保留的资源槽位数。 */
         std::atomic<std::size_t> Retained_{0};
-        /** @brief 关闭资源链表头。 */
-        std::atomic<std::shared_ptr<ClosingResource>> Head_;
+        /** @brief 保护观察者弱引用的轻量锁（仅启停路径访问）。 */
+        mutable std::mutex ObserverGate_;
         /** @brief 原执行器不可投递时的弱观察者。 */
-        std::atomic<std::weak_ptr<ClosingFailureObserver>> Observer_;
+        std::weak_ptr<ClosingFailureObserver> Observer_;
         /** @brief 保留量或封止状态变化的弱观察者。 */
-        std::atomic<std::weak_ptr<ClosingProgressObserver>> ProgressObserver_;
+        std::weak_ptr<ClosingProgressObserver> ProgressObserver_;
+        /** @brief 是否存在已登记的不可投递观察者。 */
+        std::atomic<bool> HasObserver_{false};
+        /** @brief 是否存在已登记的进度观察者。 */
+        std::atomic<bool> HasProgressObserver_{false};
         /** @brief 是否曾发现无法投递的关闭资源。 */
         std::atomic<bool> Sealed_{false};
     };

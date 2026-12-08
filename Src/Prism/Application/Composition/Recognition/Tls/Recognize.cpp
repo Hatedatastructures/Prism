@@ -41,8 +41,8 @@ namespace Prism::Composition::Recognition
             return Core::MatchState::Structural;
         }
 
-        auto PrepareClientHello(Core::PrepareContext Context)
-            -> Net::awaitable<Core::PrepareResult>
+        auto PrepareClientHelloSync(const Core::PrepareContext& Context)
+            -> Core::PrepareResult
         {
             Core::PrepareResult Result;
             Result.Candidate = Context.Candidate;
@@ -52,11 +52,17 @@ namespace Prism::Composition::Recognition
             {
                 Result.Status = Core::RecognitionStatus::NoMatch;
                 Result.NeedMore = Match == Core::MatchState::NeedMore;
-                co_return Result;
+                return Result;
             }
             Result.Status = Core::RecognitionStatus::Accepted;
             Result.PreparedState = std::make_shared<const Core::ClientHelloFeatures>(std::move(Features));
-            co_return Result;
+            return Result;
+        }
+
+        auto PrepareClientHello(Core::PrepareContext Context)
+            -> Net::awaitable<Core::PrepareResult>
+        {
+            co_return PrepareClientHelloSync(Context);
         }
 
         auto MetadataFor(const CommitSchemeRequest& RequestData)

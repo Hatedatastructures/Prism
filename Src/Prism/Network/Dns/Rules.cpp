@@ -117,10 +117,28 @@ namespace Prism::Network::Dns
         return *Parent.Children.emplace(std::string(Label), std::move(Child)).first->second;
     }
 
-    RulesEngine::RulesEngine(RulesOptions Options)
-        : Blacklist_(std::move(Options.BlacklistAddrs)), NetsV4_(std::move(Options.BlacklistV4)),
-          NetsV6_(std::move(Options.BlacklistV6))
+    RulesEngine::RulesEngine(RulesOptions Options) : NetsV6_(std::move(Options.BlacklistV6))
     {
+        auto InsertAddress = [this](const boost::asio::ip::address& Address)
+        {
+            if (Address.is_v4())
+            {
+                BlacklistV4_.insert(Address.to_v4().to_uint());
+            }
+            else
+            {
+                BlacklistV6_.insert(Address.to_v6().to_bytes());
+            }
+        };
+        for (const auto& Address : Options.BlacklistAddrs)
+        {
+            InsertAddress(Address);
+        }
+        NetsV4_.reserve(Options.BlacklistV4.size());
+        for (const auto& Network : Options.BlacklistV4)
+        {
+            NetsV4_.push_back(V4Prefix{Network.network().to_uint(), Network.netmask().to_uint()});
+        }
         for (auto& Rule : Options.AddressRules)
         {
             auto& Result = LocateSlot(Rule.Domain);
@@ -156,7 +174,7 @@ namespace Prism::Network::Dns
             {
                 throw Detail::RuleConfigurationError();
             }
-            Blacklist_.push_back(Address);
+            InsertAddress(Address);
         }
     }
 
@@ -177,16 +195,13 @@ namespace Prism::Network::Dns
         if (Address.is_v4())
         {
             const auto Raw = Address.to_v4().to_uint();
-            for (const auto& Item : Blacklist_)
+            if (!BlacklistV4_.empty() && BlacklistV4_.contains(Raw))
             {
-                if (Item.is_v4() && Item.to_v4().to_uint() == Raw)
-                {
-                    return true;
-                }
+                return true;
             }
             for (const auto& Network : NetsV4_)
             {
-                if ((Raw & Network.netmask().to_uint()) == Network.network().to_uint())
+                if ((Raw & Network.Mask) == Network.Network)
                 {
                     return true;
                 }
@@ -194,12 +209,9 @@ namespace Prism::Network::Dns
             return false;
         }
         const auto Bytes = Address.to_v6().to_bytes();
-        for (const auto& Item : Blacklist_)
+        if (!BlacklistV6_.empty() && BlacklistV6_.contains(Bytes))
         {
-            if (Item.is_v6() && Item.to_v6().to_bytes() == Bytes)
-            {
-                return true;
-            }
+            return true;
         }
         for (const auto& Network : NetsV6_)
         {
@@ -214,7 +226,7 @@ namespace Prism::Network::Dns
     auto RulesEngine::BlacklistSize() const noexcept
         -> std::size_t
     {
-        return Blacklist_.size() + NetsV4_.size() + NetsV6_.size();
+        return BlacklistV4_.size() + BlacklistV6_.size() + NetsV4_.size() + NetsV6_.size();
     }
 
     auto RulesEngine::LocateSlot(const std::string_view Pattern)

@@ -1,7 +1,7 @@
 /** @file YamuxMulti.cpp @brief 通过真实 TCP 诊断 Yamux 窗口等待。 */
 
 #include <Prism/Network/Transport/Reliable.hpp>
-#include <Prism/Protocols/Transport/Mux/Yamux/Yamux.hpp>
+#include <Prism/Protocols/Multiplex/Yamux/Yamux.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel.hpp>

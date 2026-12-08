@@ -96,16 +96,16 @@ namespace Prism::Application::Startup::DatagramServices
     [[nodiscard]] inline auto MakeQuicSnapshot(const IngressSelectionPreparation& Request)
         -> std::expected<std::shared_ptr<const QuicSnapshot>, ProviderFailure>
     {
-        const auto Binding = Request.Providers->QuicIngressBinding();
-        if (!Binding)
+        auto Bindings = Request.Providers->QuicIngressBinding();
+        if (!Bindings)
         {
-            return std::unexpected(Binding.error());
+            return std::unexpected(Bindings.error());
         }
         Prism::Contract::RequestMetadata Metadata;
         Metadata.TaskIdentity.Generation = Request.Generation->Id();
         Metadata.TaskIdentity.WorkerId = Prism::WorkerId{};
         auto Snapshot = std::make_shared<const QuicSnapshot>(QuicSnapshot::Options{Request.Generation,
-            Request.UseState, std::move(Metadata), std::move(*Binding)});
+            Request.UseState, std::move(Metadata), std::move(*Bindings)});
         if (!Snapshot->IsValid())
         {
             return std::unexpected(

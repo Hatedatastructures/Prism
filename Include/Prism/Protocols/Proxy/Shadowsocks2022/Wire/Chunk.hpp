@@ -82,6 +82,26 @@ namespace Prism::Shadowsocks2022
             -> void;
 
         /**
+         * @brief 12 字节 Nonce 内联小端 +1，避免热路径跨编译单元调用。
+         * @param Nonce 12 字节固定长度 Nonce（原地递增）。
+         */
+        inline auto IncNonce12(std::array<std::uint8_t, 12>& Nonce) noexcept
+            -> void
+        {
+            std::uint64_t Low = 0;
+            std::memcpy(&Low, Nonce.data(), sizeof(Low));
+            ++Low;
+            std::memcpy(Nonce.data(), &Low, sizeof(Low));
+            if (Low == 0U)
+            {
+                std::uint32_t High = 0;
+                std::memcpy(&High, Nonce.data() + sizeof(Low), sizeof(High));
+                ++High;
+                std::memcpy(Nonce.data() + sizeof(Low), &High, sizeof(High));
+            }
+        }
+
+        /**
          * @brief AEAD 加密并写入新缓冲
          * @tparam Alloc 输出缓冲的分配器类型。
          * @param Input 密钥、nonce 和明文；三者只借用至同步返回。
@@ -198,28 +218,55 @@ namespace Prism::Shadowsocks2022
             {
                 return 0;
             }
+            const auto Needed = LenBlockSize + Plain.size() + AeadTagLen;
+            Out.resize(Needed);
+            const auto Written = SealTo(Plain, std::span<std::uint8_t>(Out));
+            if (Written == 0U)
+            {
+                Out.clear();
+                return 0;
+            }
+            return Written;
+        }
+
+        /**
+         * @brief 直接加密单块到调用方预分配缓冲，避免逐块调整缓冲。
+         * @param Plain 同步借用的明文，长度不得超过 MaxChunkSize。
+         * @param[out] Wire 至少能容纳 LenBlockSize + Plain.size() + AeadTagLen 的输出跨度。
+         * @return 写入字节数；输入过长、输出不足或加密失败时返回 0。
+         */
+        [[nodiscard]] auto SealTo(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Wire)
+            -> std::size_t
+        {
+            if (Plain.size() > MaxChunkSize)
+            {
+                return 0;
+            }
+            const auto Needed = LenBlockSize + Plain.size() + AeadTagLen;
+            if (Wire.size() < Needed)
+            {
+                return 0;
+            }
             auto* Cipher = Context();
             if (!Cipher)
             {
                 return 0;
             }
             auto PayloadNonce = Nonce_;
-            detail::IncNonce(PayloadNonce);
+            detail::IncNonce12(PayloadNonce);
             const std::array<std::uint8_t, 2> LenPlain{static_cast<std::uint8_t>((Plain.size() >> 8) & 0xFF),
                 static_cast<std::uint8_t>(Plain.size() & 0xFF)};
-            Out.resize(LenBlockSize + Plain.size() + AeadTagLen);
-            auto Wire = std::span<std::uint8_t>(Out);
-            if (Cipher->Seal(Prism::Crypto::SealInput{Wire.first(LenBlockSize), LenPlain, Nonce_, {}}) !=
+            const auto Target = Wire.first(Needed);
+            if (Cipher->Seal(Prism::Crypto::SealInput{Target.first(LenBlockSize), LenPlain, Nonce_, {}}) !=
                     Prism::Fault::Code::Success ||
-                Cipher->Seal(Prism::Crypto::SealInput{Wire.subspan(LenBlockSize), Plain, PayloadNonce, {}}) !=
+                Cipher->Seal(Prism::Crypto::SealInput{Target.subspan(LenBlockSize), Plain, PayloadNonce, {}}) !=
                     Prism::Fault::Code::Success)
             {
-                Out.clear();
                 return 0;
             }
-            detail::IncNonce(Nonce_);
-            detail::IncNonce(Nonce_);
-            return Out.size();
+            Nonce_ = PayloadNonce;
+            detail::IncNonce12(Nonce_);
+            return Needed;
         }
 
         /**
@@ -255,7 +302,7 @@ namespace Prism::Shadowsocks2022
                 std::fill(Out.begin(), Out.end(), std::uint8_t{});
                 return false;
             }
-            detail::IncNonce(Nonce_);
+            detail::IncNonce12(Nonce_);
             return true;
         }
 
@@ -303,6 +350,61 @@ namespace Prism::Shadowsocks2022
          */
         [[nodiscard]] auto Open(std::span<const std::uint8_t> Data, std::size_t& Consumed)
             -> std::vector<std::uint8_t>;
+
+        /**
+         * @brief 加密握手使用的裸块到调用方缓冲，避免堆分配。
+         * @param Plain 同步借用的明文。
+         * @param[out] Out 至少容纳 Plain.size() + AeadTagLen 的输出跨度。
+         * @return 写入字节数；容量不足或加密失败时返回 0。
+         * @note 成功时 nonce 推进一次。
+         */
+        [[nodiscard]] auto SealRawTo(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Out)
+            -> std::size_t
+        {
+            if (!detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Plain}) ||
+                Plain.size() > (std::numeric_limits<std::size_t>::max)() - AeadTagLen)
+                return 0;
+            const auto Needed = Plain.size() + AeadTagLen;
+            if (Out.size() < Needed)
+                return 0;
+            auto* Cipher = Context();
+            if (!Cipher ||
+                Cipher->Seal(Prism::Crypto::SealInput{Out.first(Needed), Plain, Nonce_, {}}) !=
+                    Prism::Fault::Code::Success)
+                return 0;
+            detail::IncNonce12(Nonce_);
+            return Needed;
+        }
+
+        /**
+         * @brief 解密裸块到调用方预分配缓冲，避免堆分配。
+         * @param Data 含认证标签的密文。
+         * @param[out] Out 与明文等长的输出缓冲。
+         * @return 认证成功返回 true 并推进 nonce；失败返回 false 且不推进。
+         */
+        [[nodiscard]] auto OpenRawTo(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out)
+            -> bool
+        {
+            if (Data.size() < AeadTagLen || Data.size() - AeadTagLen != Out.size() ||
+                !detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Data.first(Out.size())}))
+                return false;
+            auto* Cipher = Context();
+            if (!Cipher ||
+                Cipher->Open(Prism::Crypto::OpenInput{Out, Data, Nonce_, {}}) != Prism::Fault::Code::Success)
+                return false;
+            detail::IncNonce12(Nonce_);
+            return true;
+        }
+
+        /**
+         * @brief 获取本解析器持有的会话密钥只读视图。
+         * @return 会话密钥字节视图，有效期不超过本对象。
+         */
+        [[nodiscard]] auto Key() const noexcept
+            -> std::span<const std::uint8_t>
+        {
+            return Key_;
+        }
 
         /**
          * @brief 加密握手使用的裸块。

@@ -36,7 +36,7 @@ namespace Prism::Runtime::Detail
         Worker* WorkerValue) noexcept
         -> std::shared_ptr<SessionTraceWriter>
     {
-        if (!WorkerValue || Request.Info.Id == 0U)
+        if (!WorkerValue || !WorkerValue->IsTraceEnabled() || Request.Info.Id == 0U)
         {
             return {};
         }

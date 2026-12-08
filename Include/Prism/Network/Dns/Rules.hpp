@@ -8,6 +8,7 @@
 #include <boost/asio/ip/network_v4.hpp>
 #include <boost/asio/ip/network_v6.hpp>
 #include <boost/unordered/unordered_flat_map.hpp>
+#include <boost/unordered/unordered_flat_set.hpp>
 
 #include <array>
 #include <cstddef>
@@ -219,12 +220,37 @@ namespace Prism::Network::Dns
             const std::array<unsigned char, 16>& Bytes) noexcept
             -> bool;
 
+        /** @brief 预计算掩码后的 IPv4 黑名单网段。 */
+        struct V4Prefix final
+        {
+            std::uint32_t Network{0};
+            std::uint32_t Mask{0};
+        };
+
+        /** @brief IPv6 地址 16 字节数组哈希。 */
+        struct V6BytesHash final
+        {
+            [[nodiscard]] auto operator()(const std::array<unsigned char, 16>& Value) const noexcept
+                -> std::size_t
+            {
+                std::size_t Hash = 14695981039346656037ULL;
+                for (const auto Byte : Value)
+                {
+                    Hash ^= static_cast<std::size_t>(Byte);
+                    Hash *= 1099511628211ULL;
+                }
+                return Hash;
+            }
+        };
+
         /** @brief 保存精确及通配域名规则的索引。 */
         DomainTrie Trie_;
-        /** @brief 黑名单中的精确 IP 地址。 */
-        std::vector<boost::asio::ip::address> Blacklist_;
-        /** @brief 黑名单中的 IPv4 网段。 */
-        std::vector<boost::asio::ip::network_v4> NetsV4_;
+        /** @brief 黑名单中的精确 IPv4 地址哈希集合。 */
+        boost::unordered_flat_set<std::uint32_t> BlacklistV4_;
+        /** @brief 黑名单中的精确 IPv6 地址哈希集合。 */
+        boost::unordered_flat_set<std::array<unsigned char, 16>, V6BytesHash> BlacklistV6_;
+        /** @brief 黑名单中的预计算 IPv4 网段。 */
+        std::vector<V4Prefix> NetsV4_;
         /** @brief 黑名单中的 IPv6 网段。 */
         std::vector<boost::asio::ip::network_v6> NetsV6_;
     };

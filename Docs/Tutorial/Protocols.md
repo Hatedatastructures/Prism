@@ -44,7 +44,7 @@ Listener（开门接收连接）
 
 - TCP 协议需要 TCP listener、协议实例和 `TcpEnabled: true` 的 binding。客户端用户名对应账户 `Id`；凭据可使用通用 `Credential`/`SecretRef`，或按协议设置 `Credentials` 覆盖项。
 - UDP 关联需要 UDP listener、协议实例选项和 `UdpEnabled: true` 的 binding。只启动 UDP listener 不会自动为每个协议启用 UDP。
-- Hysteria2/TUIC 需要 QUIC listener、`Protocols[].Quic` 配置和 `UdpEnabled: true` 的 binding；当前使用 HTTP/3 ALPN `h3`。
+- Hysteria2/TUIC 需要 QUIC listener、`Protocols[].Quic` 配置和 `UdpEnabled: true` 的 binding；当前使用 HTTP/3 ALPN `h3`，支持在同一 QUIC 端口下通过不同 `ServerName` 共存多个 QUIC 协议。
 - TLS/HTTP 承载需要承载实例、匹配的协议 binding 和对应证书/密钥、识别配置。不是每个代理协议都支持每种承载。
 - mux 只能配置在实际支持该模式的协议 binding 上，不能作为全局开关。
 
@@ -66,7 +66,7 @@ Listener（开门接收连接）
 
 仓库保留了当前互操作用的 [`Matrix.json`](../../Matrix.json) 和 [`Client.yaml`](../../Client.yaml)。它们是测试 fixture，不是生产默认配置；其中的节点和注释区分了常规用例、手工验证用例以及尚未验证的组合，不应把整份矩阵当成所有客户端都兼容的承诺。
 
-手动 runner 位于 [`RunMixed.ps1`](../../Test/Prism/Integration/Matrix/RunMixed.ps1)。运行条件、命令和结果目录见[构建与测试](../Testing.md)。目前该 runner 要求 Windows PowerShell 7.4+、已构建的 Prism 和矩阵 file server，并固定将隔离结果写到 `H:\` 根目录；没有 H 盘时不能直接使用它。
+测试构建、CTest 筛选和验收边界见[构建与测试](../Testing.md)。
 
 如果目标组合不在现有 fixture 中，应先按配置结构建立独立的协议和客户端用例，再将对应的成功结果作为该组合的互操作证据。配置解析成功或源码中存在协议实现都不能替代真实请求验证。
 

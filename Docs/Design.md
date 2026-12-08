@@ -22,8 +22,8 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 
 1. `PrismMain.cpp` 是操作系统启动 Prism 时进入的程序入口；它处理命令行配置路径并调用应用对象。
 2. `App::Start()` 是公开启动接口；它把“读配置、检查配置、装配依赖、启动 listener”等启动步骤串起来。
-3. `Startup/` 目录存放启动流程；`Startup/Detail/StartTxn.hpp` 负责启动失败时回收已创建的资源。
-4. 只有启动流程成功后，程序才打印 `Prism READY`。它表示服务启动阶段完成，不代表每个外部客户端请求都已验证成功。
+3. `Src/Prism/Application/Startup/` 目录存放启动流程；`Src/Prism/Application/Startup/StartTransaction.hpp` 负责启动失败时回收已创建的资源。
+4. 只有启动流程成功后，程序才打印 `PrismReady`。它表示服务启动阶段完成，不代表每个外部客户端请求都已验证成功。
 
 ## 模块职责
 
@@ -32,9 +32,10 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 | `Infra/` | 执行上下文、任务生命周期/取消/drain、内存/缓冲资源池、异常与通用基础设施。 |
 | `Telemetry/` | 诊断日志、运行统计事件环、账户与 lease 管理。 |
 | `Contracts/` | 跨模块共享的 typed I/O、流/数据报、准入与服务表面契约。 |
-| `Network/` | `Boundary/`（UDP/QUIC 入口、CID 分发）、`Datagram/`、`Net/`（DNS/拨号/路由）与 `Transport/`（typed I/O、转发与 TLS 激活）。 |
-| `Protocols/` | 按 `Common/`、`Http/{V1,V2,V3}/`、`Carrier/`、`Proxy/` 四家族组织的协议 wire、认证、状态机与会话行为。 |
-| `Engine/` | `Composition/`（冷路径装配与协议目录）、`Runtime/`（worker/listener/识别/调度）、`Operations/`（管理 API）与 `Application/`（配置与启停）。 |
+| `Network/` | `Boundary/`（UDP/QUIC 入口、CID 分发）、`Packet/`（数据报分类与出站关联）、`Dns/`（DNS 解析与缓存）、`Dialer.cpp`（出站拨号）与 `Transport/`（typed I/O、转发与 TLS 激活）。 |
+| `Protocols/` | 按 `Common/`、`Http/{V1,V2,V3}/`、`Transport/`、`Proxy/` 四家族组织的协议 wire、认证、状态机与会话行为。 |
+| `Runtime/` | worker、listener、session 调度与协议识别分发。 |
+| `Application/` | `Configuration/`（配置校验）、`Composition/`（冷路径装配与协议目录）、`Startup/` 与 `Shutdown/`（启停与重载）及 `Admin/`（管理 API）。 |
 
 Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/ProtocolCatalog.hpp) 是内建协议和承载的静态身份及能力目录；启动注册表从该目录派生。目录负责描述和查找，实际准备、绑定与协议行为仍由各自的 provider 和协议模块完成。
 
@@ -52,7 +53,7 @@ Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/Pro
 4. Runtime 取得拨号结果，将端点和协议回复动作交给 Net。Net 在入站执行域登记端点，发送回复并启动转发。
 5. 连接结束时，协议和传输 owner 关闭自己持有的资源；Application 停机时等待这些 owner 完成 drain。
 
-原生 TLS 的独占数据面由 Transport 激活。它等待原有 I/O 退出，在 TLS 执行域交接实际 TCP 叶和未消费的密文。WebSocket 在 Upgrade 完成后沿同一入口接入。 [TLS 激活](../Src/Prism/Network/Transport/Encrypted.cpp) · [WebSocket 接入](../Src/Prism/Protocols/Transport/WebSocket/Stream.cpp)
+原生 TLS 的独占数据面由 Transport 激活。它等待原有 I/O 退出，在 TLS 执行域交接实际 TCP 叶和未消费的密文。WebSocket 在 Upgrade 完成后沿同一入口接入。 [TLS 激活](../Src/Prism/Network/Transport/Encrypted.cpp) · [WebSocket 接入](../Src/Prism/Protocols/WebSocket/Stream.cpp)
 
 Hysteria2 的认证和原始流会话分别由协议模块的 HTTP/3 准入和 [`StreamSess`](../Include/Prism/Protocols/Proxy/Hysteria2/Session/StreamSession.hpp) 处理；请求解析与响应编码辅助位于模块私有头 [`StreamWire`](../Src/Prism/Protocols/Proxy/Hysteria2/Detail/StreamWire.hpp)。
 
@@ -62,6 +63,6 @@ Hysteria2 的认证和原始流会话分别由协议模块的 HTTP/3 准入和 [
 
 ## 多路复用控制帧
 
-Smux 和 Yamux 共用会话读循环与有序写队列。各自的帧策略把输入归类为流事件或控制动作；会话负责接纳回复帧、停止新建流和传播终态，不在接收协程等待底层写入。入口见 [帧策略契约](../Include/Prism/Protocols/Transport/Mux/Framing.hpp) 和 [帧分发](../Include/Prism/Protocols/Transport/Mux/Session/Frames.hpp)。
+Smux 和 Yamux 共用会话读循环与有序写队列。各自的帧策略把输入归类为流事件或控制动作；会话负责接纳回复帧、停止新建流和传播终态，不在接收协程等待底层写入。入口见 [帧策略契约](../Include/Prism/Protocols/Multiplex/Framing.hpp) 和 [帧分发](../Include/Prism/Protocols/Multiplex/Session/Frames.hpp)。
 
 Yamux 收到 Ping 请求时，按原标识排队回复 ACK；收到 ACK 不再回复。正常 GOAWAY 阻止本端新建流，已有流继续工作；对端报告协议或内部错误时，会话向已有流交付相应终态。回复帧和数据帧共用待写字节预算，回复无法入队时关闭会话并保留失败原因。

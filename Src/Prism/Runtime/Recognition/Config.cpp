@@ -30,107 +30,6 @@ namespace Prism::Recognition::detail
         return Fill.Status == RecognitionStatus::IoError && Fill.Added != 0U && IsEof;
     }
 
-    auto WaitForWinner(RetirementSignal& Retired, Net::awaitable<RecognitionControlEvent> Source)
-        -> Net::awaitable<std::optional<RecognitionControlEvent>>
-    {
-        const auto Executor = co_await Net::this_coro::executor;
-        const auto [Order, RetireError, Failure, Event] =
-            co_await Net::experimental::make_parallel_group(Retired.async_receive(Net::deferred),
-                Net::co_spawn(Executor, std::move(Source), Net::deferred))
-                .async_wait(Net::experimental::wait_for_one(), Net::deferred);
-        if (Order.front() == 0U)
-        {
-            if (RetireError != Net::experimental::error::channel_closed)
-            {
-                throw boost::system::system_error(RetireError);
-            }
-            co_return std::nullopt;
-        }
-        if (Failure)
-        {
-            std::rethrow_exception(Failure);
-        }
-        co_return Event;
-    }
-
-    auto JoinOperation(RetirementSignal& Retired)
-        -> Net::awaitable<void>
-    {
-        co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        boost::system::error_code Error;
-        co_await Retired.async_receive(Net::redirect_error(Net::use_awaitable, Error));
-        if (Error != Net::experimental::error::channel_closed)
-        {
-            throw boost::system::system_error(Error);
-        }
-    }
-
-    static auto WaitForCaller(RecognitionControl::WaitFn Caller)
-        -> Net::awaitable<RecognitionControlEvent>
-    {
-        const auto State = co_await Net::this_coro::cancellation_state;
-        auto Event = RecognitionControlEvent::Cancelled;
-        try
-        {
-            Event = co_await Caller();
-        }
-        catch (const boost::system::system_error& Error)
-        {
-            if (!IsCancellationError(Error.code()))
-            {
-                throw;
-            }
-        }
-        catch (const std::system_error& Error)
-        {
-            if (!IsCancellationError(Error.code()))
-            {
-                throw;
-            }
-        }
-        // 竞速取消落败等待时，即使回调把中止转成普通返回，也不能触发载体取消。
-        if (State.cancelled() != Net::cancellation_type::none)
-        {
-            throw boost::system::system_error(Net::error::operation_aborted);
-        }
-        co_return Event;
-    }
-
-    auto WaitForControlSource(RecognitionControl::WaitFn Caller,
-        const RecognitionControl::Clock::time_point Deadline)
-        -> Net::awaitable<RecognitionControlEvent>
-    {
-        if (Caller && Deadline == RecognitionControl::Clock::time_point::max())
-        {
-            co_return co_await WaitForCaller(std::move(Caller));
-        }
-        const auto Executor = co_await Net::this_coro::executor;
-        Net::steady_timer Timer(Executor, Deadline);
-        if (!Caller)
-        {
-            co_await Timer.async_wait(Net::use_awaitable);
-            co_return RecognitionControlEvent::TimedOut;
-        }
-        const auto [Order, Failure, Event, TimerError] =
-            co_await Net::experimental::make_parallel_group(
-                Net::co_spawn(Executor, WaitForCaller(std::move(Caller)), Net::deferred),
-                Timer.async_wait(Net::deferred))
-                .async_wait(Net::experimental::wait_for_one(), Net::deferred);
-        if (Order.front() == 0U)
-        {
-            if (Failure)
-            {
-                std::rethrow_exception(Failure);
-            }
-            co_return Event;
-        }
-        if (TimerError)
-        {
-            throw boost::system::system_error(TimerError);
-        }
-        co_return RecognitionControlEvent::TimedOut;
-    }
-
     namespace
     {
         auto CaptureCleanupFailure(std::exception_ptr& Failure, const Prism::Fault::Failure& Cause)
@@ -350,11 +249,12 @@ namespace Prism::Recognition::detail
         -> bool
     {
         Control.Deadline = Deadline;
-        if (Control.Wait && (!Control.WaitCancellationSafe || !Control.CancelTransport))
+        const bool HasWait = static_cast<bool>(Control.CancelChannel);
+        if (HasWait && (!Control.WaitCancellationSafe || !Control.CancelTransport))
         {
             return false;
         }
-        if (Control.Cancelled && !Control.Wait && !Control.IsCancelled())
+        if (Control.Cancelled && !HasWait && !Control.IsCancelled())
         {
             return false;
         }
@@ -362,7 +262,7 @@ namespace Prism::Recognition::detail
         {
             Control.CancelTransport = ArmCancellation(std::move(Control.CancelTransport), Inbound);
         }
-        else if (!Control.Wait || Deadline != RecognitionControl::Clock::time_point::max())
+        else if (!HasWait || Deadline != RecognitionControl::Clock::time_point::max())
         {
             Control.CancelTransport = ArmCancellation({}, Inbound);
         }

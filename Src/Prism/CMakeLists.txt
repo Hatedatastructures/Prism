@@ -11,7 +11,10 @@ add_subdirectory(Account)
 add_subdirectory(Runtime)
 add_subdirectory(Application)
 
-add_executable(Prism Application/PrismMain.cpp)
+add_executable(Prism Application/PrismMain.cpp Application/FastAllocator.cpp)
+if(MINGW AND NOT PRISM_ENABLE_ASAN)
+    target_link_options(Prism PRIVATE -static-libgcc -static-libstdc++)
+endif()
 target_include_directories(Prism PRIVATE
     "${PROJECT_SOURCE_DIR}/Include"
     "${PROJECT_SOURCE_DIR}/Src")

@@ -1,6 +1,7 @@
 /** @file BindLifecycle.cpp @brief 协议绑定真实 传输 生命周期实现。 */
 
 #include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Common/Provider/BindLifecycle.hpp>
 
@@ -21,7 +22,7 @@ namespace Prism::Protocols
     BindLifecycle::CloseState::CloseState(Net::any_io_executor Executor, Prism::Foundation::GenerationPin Pin)
         : Generation(std::move(Pin)), Context(Prism::Executor::IoContextOwner::Find(Executor)),
           Storage(Prism::Executor::IoContextOwner::Storage(Executor)),
-          Barrier(Prism::Executor::ExecutorReaper::Create(Net::make_strand(std::move(Executor))))
+          Barrier(Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeNewStrand(std::move(Executor))))
     {
     }
 
@@ -34,6 +35,25 @@ namespace Prism::Protocols
 
     BindLifecycle::Activity::~Activity()
     {
+        if (const auto Slot = Slot_.lock(); Slot && !Slot->HasFailed.load(std::memory_order_acquire) &&
+            State_ && State_->Slots)
+        {
+            auto& Shard = State_->Slots->Shards[Slot->ShardIndex];
+            std::lock_guard Lock(Shard.Mutex);
+            const auto Index = Slot->IndexInShard;
+            if (!Slot->HasFailed.load(std::memory_order_acquire) && Index < Shard.Slots.size() &&
+                Shard.Slots[Index] == Slot)
+            {
+                const auto Last = Shard.Slots.size() - 1U;
+                if (Index != Last)
+                {
+                    Shard.Slots[Index] = std::move(Shard.Slots[Last]);
+                    Shard.Slots[Index]->IndexInShard = Index;
+                }
+                Shard.Slots.pop_back();
+                Slot->IndexInShard = (std::numeric_limits<std::size_t>::max)();
+            }
+        }
         State_->Barrier.Leave();
     }
 
@@ -105,6 +125,7 @@ namespace Prism::Protocols
         const auto Slot = Slot_.lock();
         if (!Slot || (Retired_.load() && IoActive_.load() == 0))
             return;
+        Slot->HasFailed.store(true, std::memory_order_release);
         Slot->Failed.store(shared_from_this());
         if (auto Storage = Slot->Storage.lock())
             Storage->Retain(Slot);
@@ -141,6 +162,16 @@ namespace Prism::Protocols
         {
             if (Slot)
                 Slot->DispatchFailed.store(false, std::memory_order_release);
+            if (Prism::Executor::RunningInThisThreadOrIo(Executor_))
+            {
+                if (!Carrier_.load())
+                {
+                    FinishClose(Slot);
+                    return {};
+                }
+                StartCloseOnExecutor(Slot);
+                return {};
+            }
             const auto Self = shared_from_this();
             const auto Posted = Reclaimer_->Post([Self, Slot] { Self->StartCloseOnExecutor(Slot); });
             if (!Posted)
@@ -182,6 +213,7 @@ namespace Prism::Protocols
             return;
         }
         Slot->RetryPending.store(true, std::memory_order_release);
+        Slot->HasFailed.store(true, std::memory_order_release);
         Slot->Failed.store(shared_from_this());
         if (auto Storage = Slot->Storage.lock())
             Storage->Retain(Slot);
@@ -366,6 +398,7 @@ namespace Prism::Protocols
         Slot->PhysicallyRetired.store(true, std::memory_order_release);
         if (!Slot->Failed.exchange({}))
             return;
+        Slot->HasFailed.store(false, std::memory_order_release);
         if (auto Storage = Slot->Storage.lock())
             Storage->Collect();
     }
@@ -378,9 +411,18 @@ namespace Prism::Protocols
     BindLifecycle::~BindLifecycle() noexcept
     {
         Close();
-        for (const auto& Slot : *Entries_.load())
+        std::vector<std::shared_ptr<ClosingSlot>> Snapshot;
+        for (auto& Shard : State_->Slots->Shards)
         {
-            Slot->BindingOwned.store(false);
+            std::lock_guard Lock(Shard.Mutex);
+            for (const auto& Slot : Shard.Slots)
+            {
+                Slot->BindingOwned.store(false, std::memory_order_release);
+                Snapshot.push_back(Slot);
+            }
+        }
+        for (const auto& Slot : Snapshot)
+        {
             if (auto Entry = Slot->Active.lock())
                 Entry->ReleaseBinding();
         }
@@ -401,20 +443,16 @@ namespace Prism::Protocols
         Reservation.Transfer();
         Slot->Active = Entry;
         Entry->Attach(Slot);
-        for (;;)
+        const auto ShardIndex =
+            State_->Slots->NextShard.fetch_add(1U, std::memory_order_relaxed) & (SlotTable::ShardCount - 1U);
+        Slot->ShardIndex = ShardIndex;
         {
-            auto Current = Entries_.load();
-            auto Next = std::make_shared<Entries>();
-            for (const auto& Value : *Current)
-            {
-                if (!Value->Active.expired() || Value->Failed.load())
-                    Next->push_back(Value);
-            }
-            Next->push_back(Slot);
-            if (Entries_.compare_exchange_weak(Current, Next))
-                break;
+            auto& Shard = State_->Slots->Shards[ShardIndex];
+            std::lock_guard Lock(Shard.Mutex);
+            Slot->IndexInShard = Shard.Slots.size();
+            Shard.Slots.push_back(Slot);
         }
-        if (Closed_.load())
+        if (Closed_.load(std::memory_order_acquire))
             (void)Entry->RequestClose();
         return Entry;
     }
@@ -422,14 +460,21 @@ namespace Prism::Protocols
     auto BindLifecycle::Close() noexcept
         -> void
     {
-        if (Closed_.exchange(true))
+        if (Closed_.exchange(true, std::memory_order_acq_rel))
             return;
         State_->Barrier.Seal();
-        for (const auto& Slot : *Entries_.load())
+        std::vector<std::shared_ptr<Activity>> ActiveEntries;
+        for (auto& Shard : State_->Slots->Shards)
         {
-            if (auto Entry = Slot->Active.lock())
-                (void)Entry->RequestClose();
+            std::lock_guard Lock(Shard.Mutex);
+            for (const auto& Slot : Shard.Slots)
+            {
+                if (auto Entry = Slot->Active.lock())
+                    ActiveEntries.push_back(std::move(Entry));
+            }
         }
+        for (const auto& Entry : ActiveEntries)
+            (void)Entry->RequestClose();
     }
 
     [[nodiscard]] auto BindLifecycle::IsRetired() const noexcept
@@ -437,13 +482,17 @@ namespace Prism::Protocols
     {
         if (!Closed_.load(std::memory_order_acquire) || State_->Barrier.Active() != 0)
             return false;
-        for (const auto& Slot : *Entries_.load(std::memory_order_acquire))
+        for (const auto& Shard : State_->Slots->Shards)
         {
-            if (Slot->Failed.load(std::memory_order_acquire))
-                return false;
-            if (Slot->Activated.load(std::memory_order_acquire) &&
-                !Slot->PhysicallyRetired.load(std::memory_order_acquire))
-                return false;
+            std::lock_guard Lock(Shard.Mutex);
+            for (const auto& Slot : Shard.Slots)
+            {
+                if (Slot->HasFailed.load(std::memory_order_acquire))
+                    return false;
+                if (Slot->Activated.load(std::memory_order_acquire) &&
+                    !Slot->PhysicallyRetired.load(std::memory_order_acquire))
+                    return false;
+            }
         }
         return true;
     }

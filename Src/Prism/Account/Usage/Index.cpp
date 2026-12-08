@@ -77,9 +77,14 @@ namespace Prism::Account
         const auto Policy = Entry.Binding->ResourcePolicy();
         if (!Policy)
             return std::unexpected(Failure{Fault::Code::Forbidden});
-        if (Policy->Settings().Transfer.TrafficBytes &&
-            (!Runtime->Transfer() || !Runtime->Transfer()->AdmissionAllowed()))
-            return std::unexpected(MakeFailure(FailureReason::ByteQuota));
+        if (Policy->Settings().Transfer.TrafficBytes)
+        {
+            const auto Transfer = Runtime->Transfer();
+            if (!Transfer || !Transfer->AdmissionAllowed())
+            {
+                return std::unexpected(MakeFailure(FailureReason::ByteQuota));
+            }
+        }
         auto Connection = Runtime->TryAcquireConnection(Policy->Quota().MaxConnections);
         if (!Connection)
         {
@@ -89,9 +94,7 @@ namespace Prism::Account
         (*Slot)->Connected.store(true, std::memory_order_release);
         auto Input = Request.Rate;
         if (Input.Now == 0U)
-            Input.Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                    .count());
+            Input.AutoNow = true;
         auto Rate = Policy->Rate()->TryReserve(Input);
         if (!Rate)
         {

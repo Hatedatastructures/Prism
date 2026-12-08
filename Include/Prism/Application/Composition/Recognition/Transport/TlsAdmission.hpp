@@ -6,11 +6,11 @@
 #pragma once
 
 #include <Prism/Application/Composition/Recognition/Transport/TlsModel.hpp>
-#include <Prism/Protocols/Transport/Gun/Gun.hpp>
-#include <Prism/Protocols/Transport/Reality.hpp>
-#include <Prism/Protocols/Transport/ShadowTls.hpp>
-#include <Prism/Protocols/Transport/WebSocket.hpp>
-#include <Prism/Protocols/Transport/Xhttp/Xhttp.hpp>
+#include <Prism/Protocols/Gun/Gun.hpp>
+#include <Prism/Protocols/Reality.hpp>
+#include <Prism/Protocols/ShadowTls.hpp>
+#include <Prism/Protocols/WebSocket.hpp>
+#include <Prism/Protocols/Xhttp/Xhttp.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ssl/context.hpp>

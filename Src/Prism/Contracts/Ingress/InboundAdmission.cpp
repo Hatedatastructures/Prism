@@ -1,5 +1,6 @@
 /** @file InboundAdmission.cpp @brief 入站准入与失败资源退休实现。 */
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 
 #include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -45,7 +46,7 @@ namespace Prism::Contract
             const auto Executor = Inbound->Executor();
             auto Context = Prism::Executor::IoContextOwner::Find(Executor);
             auto Storage = Prism::Executor::IoContextOwner::Storage(Executor);
-            auto Reclaimer = Prism::Executor::ExecutorReaper::Create(Net::make_strand(Executor));
+            auto Reclaimer = Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeNewStrand(Executor));
             Owner = std::make_shared<RetirementState>(Inbound,
                 AdmissionEnv{std::move(Context), std::move(Storage), std::move(Reclaimer)});
         }

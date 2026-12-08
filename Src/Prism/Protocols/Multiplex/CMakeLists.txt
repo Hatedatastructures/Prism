@@ -1,0 +1,56 @@
+set(PrismProtocolMuxHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Client.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Framing.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Child.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Registry.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Retirement.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Session.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/FlowControl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Frames.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Teardown.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Session/Writer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Stream/SessionBridge.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Stream/Handle.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Stream/Read.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/H2Mux/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/H2Mux/State.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/H2Mux/Stream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/H2Mux/Run.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/RootBind.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Root/Options.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/SingMux/ServerStream.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Smux/Wire.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Smux/Smux.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Smux/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/StreamTransfer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Yamux/Wire.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Yamux/Yamux.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Multiplex/Yamux/Types.hpp"
+)
+
+PrismAddStaticTarget(PrismProtocolMux
+    SOURCES
+        H2Mux/State.cpp
+        H2Mux/Server.cpp
+        H2Mux/Stream.cpp
+        H2Mux/StreamControl.cpp
+        RootChild.cpp
+        RootLife.cpp
+        Wire/Sing.cpp
+        Wire/SingRequest.cpp
+        SingMux/ServerStream.cpp
+        WriteLoop.cpp
+        StreamTransfer.cpp
+        Wire/Smux.cpp
+        Wire/Yamux.cpp
+    PRIVATE_HEADERS
+        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Multiplex/ChildOwner.hpp"
+        Wire/Sing.hpp
+    HEADERS
+        ${PrismProtocolMuxHeaders}
+)

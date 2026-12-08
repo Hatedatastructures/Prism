@@ -4,7 +4,7 @@
  */
 
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/Restls/Detail/Session.hpp>
+#include <Prism/Protocols/Restls/Detail/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>

@@ -44,6 +44,26 @@ namespace Prism::Network::Dns
         return EntryValue.Ips;
     }
 
+    auto Cache::Peek(const std::string_view Domain, const std::uint16_t QTypeValue) const
+        -> std::optional<IpList>
+    {
+        const auto It = Index_.find(CacheKeyView{Domain, QTypeValue});
+        if (It == Index_.end())
+        {
+            return std::nullopt;
+        }
+        const Entry& EntryValue = Slots_[It->second];
+        if (std::chrono::steady_clock::now() >= EntryValue.Expire && Options_.Policy == StalePolicy::Discard)
+        {
+            return std::nullopt;
+        }
+        if (EntryValue.Failed)
+        {
+            return IpList{};
+        }
+        return EntryValue.Ips;
+    }
+
     auto Cache::Put(const PutInput& Input)
         -> void
     {

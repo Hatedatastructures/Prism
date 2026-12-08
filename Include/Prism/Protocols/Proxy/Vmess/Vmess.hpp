@@ -55,10 +55,6 @@ namespace Prism::Vmess
     /** @brief 一次 VMess server handshake 的唯一有线会话结果。 */
     using AcceptedSession = std::variant<AcceptedConnection, AcceptedDatagram>;
 
-    // =========================================================================
-    // 配置（客户端与服务端字段分开定义）
-    // =========================================================================
-
     /**
      * @struct ClientConfig
      * @brief VMess 客户端配置
@@ -106,10 +102,6 @@ namespace Prism::Vmess
         Command Cmd{Command::Tcp};
     };
 
-    // =========================================================================
-    // 工厂（自由函数，握手在内部完成）
-    // =========================================================================
-
     /**
      * @brief 创建客户端流连接并完成 AEAD 握手
      * @param Params 客户端连接参数；配置和目标须保持有效至协程完成。
@@ -117,17 +109,6 @@ namespace Prism::Vmess
      */
     [[nodiscard]] auto Connect(ConnectParameters Params)
         -> Net::awaitable<std::expected<SharedConn, Prism::Fault::Failure>>;
-
-    /**
-     * @brief 创建客户端 UDP 包连接并完成 udp 命令握手
-     * @param upstream 共享持有的上游载体。
-     * @param cfg 客户端配置，须保持有效至协程完成。
-     * @param Target 目标地址，须保持有效至协程完成。
-     * @return 等待握手结束；成功返回包连接，失败返回完整 Failure。
-     */
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport upstream, const ClientConfig& cfg,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>;
 
     /**
      * @brief 接收 VMess 服务端会话并完成一次 AEAD 握手。

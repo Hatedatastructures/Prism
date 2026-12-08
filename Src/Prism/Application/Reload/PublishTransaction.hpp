@@ -206,9 +206,8 @@ namespace Prism::Application::Reload::PublicationTransaction
                 Prism::Application::CommandOperationOwner::FailureFromException(std::current_exception()));
         }
         Prism::Application::Shutdown::ScheduleGenerationReaper(State);
-        (void)Prism::Diagnose::Info(CandidateSession->ProcessContext,
-            "ConfigurationReloaded PreviousGeneration={} Generation={}", Prepared.Current->Id().Value(),
-            Prepared.Candidate->Id().Value());
+        (void)Prism::Diagnose::Info(CandidateSession->ProcessContext, "[PrismReload] (Gen:{} -> {})",
+            Prepared.Current->Id().Value(), Prepared.Candidate->Id().Value());
         return {};
     }
 

@@ -6,8 +6,8 @@
 #include <Prism/Protocols/Proxy/Vmess/Packet.hpp>
 #include <Prism/Protocols/Proxy/Vmess/PacketSession.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Credentials.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/Options.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/Root/Options.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <array>
 #include <cstddef>
@@ -124,22 +124,30 @@ namespace Prism::Vmess
             co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt,
                 Prism::Fault::Failure{Prism::Fault::Code::Canceled});
         }
-        auto ReplayResult = CreateReplay(Inbound, std::move(Bytes));
-        if (!ReplayResult)
-        {
-            co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt,
-                ReplayResult.error());
-        }
-        auto Replay = std::move(*ReplayResult);
-        if (const auto Tracked = Track(Admission, Attempt, Replay); !Tracked)
-        {
-            co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt, Tracked.error());
-        }
-        Replay->EnableWrites();
         auto PreparedValue = std::dynamic_pointer_cast<const PreparedRequest>(Input.PreparedState);
+        const bool HasPrepared = PreparedValue && PreparedValue->Binding.get() == Binding_.get();
+        const bool NeedsReplay = !HasPrepared && Material->CachedUuids.size() != 1U;
+        std::shared_ptr<Prism::Transport::ReplayIo> Replay;
+        Prism::SharedIoTransport AcceptInbound = Inbound;
+        if (NeedsReplay)
+        {
+            auto ReplayResult = CreateReplay(Inbound, std::move(Bytes));
+            if (!ReplayResult)
+            {
+                co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt,
+                    ReplayResult.error());
+            }
+            Replay = std::move(*ReplayResult);
+            if (const auto Tracked = Track(Admission, Attempt, Replay); !Tracked)
+            {
+                co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt, Tracked.error());
+            }
+            Replay->EnableWrites();
+            AcceptInbound = Replay;
+        }
         auto Accepted = std::expected<AcceptedSession, Prism::Fault::Failure>{
             std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::AuthFailed})};
-        if (PreparedValue && PreparedValue->Binding.get() == Binding_.get())
+        if (HasPrepared)
         {
             if (!PreparedValue->TryConsume())
                 co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt,
@@ -149,7 +157,21 @@ namespace Prism::Vmess
             Configuration.Prepared = std::move(PreparedValue);
             try
             {
-                Accepted = co_await Vmess::AcceptSession(Replay, Configuration);
+                Accepted = co_await Vmess::AcceptSession(AcceptInbound, Configuration);
+            }
+            catch (...)
+            {
+                Accepted = std::unexpected(
+                    Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception()));
+            }
+        }
+        else if (!NeedsReplay)
+        {
+            auto Configuration = Material->Configuration;
+            Configuration.uuid = Material->CachedUuids.front();
+            try
+            {
+                Accepted = co_await Vmess::AcceptSession(AcceptInbound, Configuration);
             }
             catch (...)
             {
@@ -176,7 +198,8 @@ namespace Prism::Vmess
         {
             co_return co_await Prism::Protocols::RejectProviderAccept(Admission, Attempt, Tracked.error());
         }
-        Replay->Commit();
+        if (Replay)
+            Replay->Commit();
         auto Plane = std::expected<Prism::Contract::ProtocolDataPlane, Prism::Fault::Failure>{
             std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument})};
         try
@@ -307,6 +330,10 @@ namespace Prism::Vmess
         Plane.AccountId = Connection->AccountId();
         Plane.Identity = std::string(Connection->Identity());
         Plane.AccountLease = Connection->TakeAuthLease();
+        if (Plane.DisplayIdentity.empty() && Plane.AccountLease)
+        {
+            Plane.DisplayIdentity = std::string(Plane.AccountLease.DisplayIdentity());
+        }
 
         const bool UseMux = Input.Route.Mux && Request.Cmd == CmdTcp &&
             Request.dst.Type == AddressType::Domain &&

@@ -3,9 +3,9 @@
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
-#include <Prism/Protocols/Transport/Gun/GrpcApi.hpp>
-#include <Prism/Protocols/Transport/Gun/Gun.hpp>
-#include <Prism/Protocols/Transport/Tls/Handshake.hpp>
+#include <Prism/Protocols/Gun/GrpcApi.hpp>
+#include <Prism/Protocols/Gun/Gun.hpp>
+#include <Prism/Protocols/Tls/Handshake.hpp>
 
 #include <exception>
 #include <memory>

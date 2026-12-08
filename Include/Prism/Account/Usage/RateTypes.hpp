@@ -61,5 +61,7 @@ namespace Prism::Account
         std::uint64_t Now{0U};
         /** @brief 本次消费的单位数。 */
         std::uint32_t Units{1U};
+        /** @brief 为 true 时在账本锁内读取单调时钟并钳位，消除多核时间戳倒挂。 */
+        bool AutoNow{false};
     };
 } // namespace Prism::Account

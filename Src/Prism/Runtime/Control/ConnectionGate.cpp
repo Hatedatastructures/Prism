@@ -280,6 +280,6 @@ namespace Prism::Runtime::Detail
         Transport_.reset();
         Retired_.store(true, std::memory_order_release);
         Release();
-        Storage_->Collect();
+        Storage_->Unretain(this);
     }
 } // namespace Prism::Runtime::Detail

@@ -9,6 +9,7 @@
 #include <Prism/Account/Auth/Port.hpp>
 #include <Prism/Account/Auth/Retry.hpp>
 #include <Prism/Infra/Crypto/Random.hpp>
+#include <Prism/Infra/Crypto/ReplayFilter.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Category.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -44,6 +45,17 @@ namespace Prism::Shadowsocks2022::detail
 
     namespace Net = boost::asio;
     namespace ss = Prism::Shadowsocks2022;
+
+    /**
+     * @brief 获取 SS2022 服务端共享的客户端 Salt 防重放过滤器。
+     * @return 进程内共享的防重放过滤器引用。
+     */
+    [[nodiscard]] inline auto ServerSaltReplayFilter() noexcept
+        -> Prism::Crypto::ReplayFilter&
+    {
+        static Prism::Crypto::ReplayFilter Filter;
+        return Filter;
+    }
 
     /**
      * @brief SS2022 握手 owner。
@@ -288,7 +300,8 @@ namespace Prism::Shadowsocks2022::detail
             {
                 co_return ProtocolFailure(Error::IoError);
             }
-            const auto ResponseKey = ss::SessionKey(Session_.Psk_, ServerSalt, 16);
+            std::array<std::uint8_t, 16> ResponseKey{};
+            ss::SessionKey(Session_.Psk_, ServerSalt, ResponseKey);
             std::array<std::uint8_t, ss::RespFixedHdrPlain> ResponsePlain{};
             ResponsePlain[0] = ss::HeaderTypeServer;
             for (std::size_t Index = 0; Index < 8; ++Index)
@@ -298,13 +311,16 @@ namespace Prism::Shadowsocks2022::detail
             }
             std::memcpy(ResponsePlain.data() + 9, Session_.ClientSalt_.data(), Session_.ClientSalt_.size());
             ss::ChunkCodec ResponseCodec(ResponseKey);
-            const auto ResponseEncrypted = ResponseCodec.SealRaw(ResponsePlain);
-            const auto EmptyEncrypted = ResponseCodec.SealRaw({});
-            std::vector<std::uint8_t> Wire;
-            Wire.reserve(ServerSalt.size() + ResponseEncrypted.size() + EmptyEncrypted.size());
-            Wire.insert(Wire.end(), ServerSalt.begin(), ServerSalt.end());
-            Wire.insert(Wire.end(), ResponseEncrypted.begin(), ResponseEncrypted.end());
-            Wire.insert(Wire.end(), EmptyEncrypted.begin(), EmptyEncrypted.end());
+            std::array<std::uint8_t, 16U + ss::RespFixedHdrSize + ss::AeadTagLen> Wire{};
+            std::memcpy(Wire.data(), ServerSalt.data(), ServerSalt.size());
+            const auto RespLen = ResponseCodec.SealRawTo(ResponsePlain,
+                std::span<std::uint8_t>(Wire).subspan(ServerSalt.size(), ss::RespFixedHdrSize));
+            const auto EmptyLen = ResponseCodec.SealRawTo({},
+                std::span<std::uint8_t>(Wire).subspan(ServerSalt.size() + ss::RespFixedHdrSize, ss::AeadTagLen));
+            if (RespLen != ss::RespFixedHdrSize || EmptyLen != ss::AeadTagLen)
+            {
+                co_return ProtocolFailure(Error::IoError);
+            }
             const auto Written = co_await Record_.SendBytes(Wire);
             if (Written.Failed())
             {
@@ -390,11 +406,25 @@ namespace Prism::Shadowsocks2022::detail
             }
 
             auto Output = RequestParser.Get();
-            const auto Salt = std::span<const std::uint8_t>(FixedWire).first(16);
-            const auto Key = ss::SessionKey(Session_.Psk_, Salt, 16);
+            const auto Salt = std::span<const std::uint8_t>(FixedWire).first<16>();
+            if (!ServerSaltReplayFilter().CheckAndInsert(Salt, static_cast<std::int64_t>(Now),
+                    static_cast<std::int64_t>(ss::MaxTimestampSkewSeconds)))
+            {
+                co_return std::unexpected(ProtocolFailure(Error::BadAuth));
+            }
             std::memcpy(Session_.ClientSalt_.data(), Salt.data(), Salt.size());
-            std::memcpy(Session_.SessionKey_.data(), Key.data(), Key.size());
-            Record_.ConfigureDecoder(ss::ChunkCodec(Key, 2));
+            if (auto ReusedCodec = RequestParser.TakeCodec();
+                ReusedCodec && ReusedCodec->Key().size() == Session_.SessionKey_.size())
+            {
+                std::memcpy(Session_.SessionKey_.data(), ReusedCodec->Key().data(),
+                    Session_.SessionKey_.size());
+                Record_.ConfigureDecoder(std::move(*ReusedCodec));
+            }
+            else
+            {
+                ss::SessionKey(Session_.Psk_, Salt, Session_.SessionKey_);
+                Record_.ConfigureDecoder(ss::ChunkCodec(Session_.SessionKey_, 2));
+            }
             co_return Output;
         }
 

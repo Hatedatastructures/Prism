@@ -9,6 +9,7 @@
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Memory/Pointer.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Protocols/Common/IoBridge.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Session/Auth.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Session/Io.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Session/Packet.hpp>
@@ -19,7 +20,6 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/deferred.hpp>
 
 #include <array>
 #include <cstddef>
@@ -29,7 +29,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -228,9 +227,10 @@ namespace Prism::Tuic
         auto StartRead(std::span<std::byte> Buffer, Completion Handler)
             -> void override
         {
-            Initiate<TuicReadWork>(
-                TuicRead{std::static_pointer_cast<Conn>(IoTransport::shared_from_this()), Buffer},
-                std::move(Handler));
+            auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
+            auto Awaitable = Owner->Stream_.ReadSome(Buffer);
+            Net::co_spawn(Executor(), std::move(Awaitable),
+                Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -241,9 +241,10 @@ namespace Prism::Tuic
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
             -> void override
         {
-            Initiate<TuicWriteWork>(
-                TuicWrite{std::static_pointer_cast<Conn>(IoTransport::shared_from_this()), Buffer},
-                std::move(Handler));
+            auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
+            auto Awaitable = Owner->Stream_.WriteSome(Buffer);
+            Net::co_spawn(Executor(), std::move(Awaitable),
+                Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -344,81 +345,6 @@ namespace Prism::Tuic
         using AuthenticatorOwner = detail::ConnAuth<Memory>;
         using Stream = detail::ConnStream<Memory>;
         using Datagram = detail::ConnDgram<Memory>;
-
-        /** @brief 携带异步流读取的连接和借用缓冲。 */
-        struct TuicRead final
-        {
-            /** @brief 持有执行异步操作的连接。 */
-            std::shared_ptr<Conn> Owner;
-            /** @brief 借用的读取目标缓冲。 */
-            std::span<std::byte> Buffer;
-        };
-
-        /** @brief 携带异步流写入的连接和借用缓冲。 */
-        struct TuicWrite final
-        {
-            /** @brief 持有执行异步操作的连接。 */
-            std::shared_ptr<Conn> Owner;
-            /** @brief 借用的只读写入缓冲。 */
-            std::span<const std::byte> Buffer;
-        };
-
-        /** @brief 在连接执行器上执行异步流读取。 */
-        struct TuicReadWork final
-        {
-            /**
-             * @brief 配置操作并在连接执行器上执行读取。
-             * @tparam State 组合操作状态类型。
-             * @param Operation 按值接收的组合操作状态。
-             * @param Input 持有连接并借用缓冲的输入。
-             */
-            template <class State>
-            auto operator()(State Operation, TuicRead Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->Stream_.ReadSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /** @brief 在连接执行器上执行异步流写入。 */
-        struct TuicWriteWork final
-        {
-            /**
-             * @brief 配置操作并在连接执行器上执行写入。
-             * @tparam State 组合操作状态类型。
-             * @param Operation 按值接收的组合操作状态。
-             * @param Input 持有连接并借用缓冲的输入。
-             */
-            template <class State>
-            auto operator()(State Operation, TuicWrite Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->Stream_.WriteSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /**
-         * @brief 以组合操作提交连接 I/O。
-         * @tparam Work 执行读写的工作对象类型。
-         * @tparam Input 持有连接并借用缓冲的输入类型。
-         * @param Value 按值移交的工作输入。
-         * @param Handler 接收 I/O 结果的完成处理器。
-         */
-        template <class Work, class Input>
-        auto Initiate(Input Value, Completion Handler)
-            -> void
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
-        }
 
         /** @brief 连接级状态与共享底层传输。 */
         Session Session_;

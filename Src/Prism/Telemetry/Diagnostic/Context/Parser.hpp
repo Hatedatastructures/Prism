@@ -29,18 +29,25 @@ namespace Prism::Diagnose::Detail
     {
     public:
         /**
-         * @brief 将上下文和消息拼成人类可读正文。
+         * @brief 将上下文和消息按顺序追加到目标字符串，避免头部插入挪动。
+         * @param Result 接收追加内容的目标字符串。
          * @param Context 已捕获的前缀和扩展字段。
          * @param Message 消息正文。
-         * @return 按前缀、字段、正文顺序组合的字符串；不添加时间戳或级别。
          */
-        [[nodiscard]] static auto RenderHuman(const CapturedContext& Context, const std::string_view Message)
-            -> std::string
+        static auto AppendHuman(std::string& Result, const CapturedContext& Context,
+            const std::string_view Message)
+            -> void
         {
-            std::string Result(Context.Prefix.View());
+            bool HasContent = false;
+            const auto Prefix = Context.Prefix.View();
+            if (!Prefix.empty())
+            {
+                Result.append(Prefix);
+                HasContent = true;
+            }
             for (const auto& Field : Context.Fields)
             {
-                if (!Result.empty())
+                if (HasContent)
                 {
                     Result.push_back(' ');
                 }
@@ -49,15 +56,30 @@ namespace Prism::Diagnose::Detail
                 Result.push_back('=');
                 AppendHumanValue(Result, Field);
                 Result.push_back(']');
+                HasContent = true;
             }
             if (!Message.empty())
             {
-                if (!Result.empty())
+                if (HasContent)
                 {
                     Result.push_back(' ');
                 }
                 AppendHumanText(Result, Message);
             }
+        }
+
+        /**
+         * @brief 将上下文和消息拼成人类可读正文。
+         * @param Context 已捕获的前缀和扩展字段。
+         * @param Message 消息正文。
+         * @return 按前缀、字段、正文顺序组合的字符串；不添加时间戳或级别。
+         */
+        [[nodiscard]] static auto RenderHuman(const CapturedContext& Context, const std::string_view Message)
+            -> std::string
+        {
+            std::string Result;
+            Result.reserve(Context.Prefix.View().size() + Message.size() + 32U);
+            AppendHuman(Result, Context, Message);
             return Result;
         }
 

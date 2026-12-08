@@ -60,6 +60,7 @@ PrismAddStaticTarget(PrismTransport
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Delivery.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Direct.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/IoLease.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Detail/PrefixRelayStream.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/TlsPlane.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/Input.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/Detail/Tls/EngineIo.hpp

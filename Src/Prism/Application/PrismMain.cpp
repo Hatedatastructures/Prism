@@ -97,6 +97,9 @@ namespace
 auto main(int Argc, char* Argv[])
     -> int
 {
+#if defined(_WIN32)
+    (void)SetConsoleOutputCP(CP_UTF8);
+#endif
     const auto Executable = Prism::Application::Main::ExecutablePath();
     if (!Executable)
     {

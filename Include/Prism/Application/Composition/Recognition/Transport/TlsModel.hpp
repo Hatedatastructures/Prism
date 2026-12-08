@@ -135,6 +135,16 @@ namespace Prism::Composition::Recognition
             -> bool;
 
         /**
+         * @brief 零分配检查单遍解析产出的 ClientHelloView。
+         * @param View 调用期间借用的零拷贝 ClientHello 视图。
+         * @param Policy 调用期间借用的匹配规则。
+         * @return 满足规则时返回 Structural，否则返回 Rejected。
+         */
+        [[nodiscard]] auto InspectView(const Core::ClientHelloView& View,
+            const TlsMatchPolicy& Policy) noexcept
+            -> Core::MatchState;
+
+        /**
          * @brief 根据 ECH、服务端名称和 ALPN 规则检查 ClientHello。
          * @param Features 调用期间借用的解析结果。
          * @param Policy 调用期间借用的匹配规则。

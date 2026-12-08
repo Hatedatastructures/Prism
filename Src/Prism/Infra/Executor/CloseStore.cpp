@@ -1,10 +1,13 @@
 /**
  * @file CloseStore.cpp
- * @brief 进程级关闭实物存储实现。
+ * @brief 进程级关闭实物存储的 64 分片并发实现。
  */
 #include <Prism/Infra/Executor/CloseStore.hpp>
 
+#include <bit>
 #include <exception>
+#include <utility>
+#include <vector>
 
 namespace Prism::Executor
 {
@@ -20,23 +23,82 @@ namespace Prism::Executor
     {
         if (!Resource)
             return;
-        if (!Resource->Registered_.exchange(true))
+        const bool Unavailable = Resource->IsDispatchUnavailable();
+        if (!Resource->Registered_.exchange(true, std::memory_order_acq_rel))
         {
-            MutationStarted_.fetch_add(1);
-            Retained_.fetch_add(1);
-            auto Current = Head_.load();
-            do
+            const auto Index = ShardIndex(Resource.get());
+            const bool DependentRetry = Resource->SupportsDependentRetry();
+            auto& ShardSlot = Shards_[Index];
+            bool Inserted = false;
+            try
             {
-                Resource->Next_.store(Current);
+                std::scoped_lock Lock(ShardSlot.Gate);
+                ShardSlot.Items.push_back(std::move(Resource));
+                if (DependentRetry)
+                    DependentRetryCount_.fetch_add(1U, std::memory_order_release);
+                Retained_.fetch_add(1U, std::memory_order_release);
+                if (ShardSlot.Items.size() == 1U)
+                {
+                    NonEmptyMask_.fetch_or(std::uint64_t{1U} << Index, std::memory_order_release);
+                }
+                Inserted = true;
             }
-            while (!Head_.compare_exchange_weak(Current, Resource));
-            MutationFinished_.fetch_add(1);
+            catch (...)
+            {
+                // 极端内存不足时不丢失状态位；保持已登记语义避免二次崩溃。
+            }
+            if (Inserted)
+            {
+                AdvanceProgress();
+            }
+        }
+        if (Unavailable && !Sealed_.exchange(true, std::memory_order_acq_rel))
+        {
+            if (HasObserver_.load(std::memory_order_acquire))
+            {
+                std::shared_ptr<ClosingFailureObserver> Observer;
+                {
+                    std::scoped_lock Lock(ObserverGate_);
+                    Observer = Observer_.lock();
+                }
+                if (Observer)
+                    Observer->OnDispatchUnavailable();
+            }
             AdvanceProgress();
         }
-        if (Resource->IsDispatchUnavailable() && !Sealed_.exchange(true))
+    }
+
+    auto CloseStore::Unretain(const ClosingResource* Resource) noexcept
+        -> void
+    {
+        if (!Resource || !Resource->Registered_.load(std::memory_order_acquire) || !Resource->IsRetired())
+            return;
+        const auto ShardIdx = ShardIndex(Resource);
+        auto& ShardSlot = Shards_[ShardIdx];
+        std::shared_ptr<ClosingResource> Released;
         {
-            if (auto Observer = Observer_.load().lock())
-                Observer->OnDispatchUnavailable();
+            std::scoped_lock Lock(ShardSlot.Gate);
+            auto& Items = ShardSlot.Items;
+            for (std::size_t Index = 0; Index < Items.size(); ++Index)
+            {
+                if (Items[Index].get() == Resource)
+                {
+                    Released = std::move(Items[Index]);
+                    Items[Index] = std::move(Items.back());
+                    Items.pop_back();
+                    if (Items.empty())
+                    {
+                        NonEmptyMask_.fetch_and(~(std::uint64_t{1U} << ShardIdx), std::memory_order_release);
+                    }
+                    if (Released->SupportsDependentRetry())
+                        DependentRetryCount_.fetch_sub(1U, std::memory_order_release);
+                    Retained_.fetch_sub(1U, std::memory_order_release);
+                    break;
+                }
+            }
+        }
+        if (Released)
+        {
             AdvanceProgress();
         }
     }
@@ -44,14 +106,23 @@ namespace Prism::Executor
     auto CloseStore::Observe(std::weak_ptr<ClosingFailureObserver> Observer) noexcept
         -> void
     {
-        Observer_.store(std::move(Observer));
+        const bool Present = !Observer.expired();
+        {
+            std::scoped_lock Lock(ObserverGate_);
+            Observer_ = std::move(Observer);
+        }
+        HasObserver_.store(Present, std::memory_order_release);
     }
 
     auto CloseStore::ObserveProgress(std::weak_ptr<ClosingProgressObserver> Observer) noexcept
         -> void
     {
         const auto Current = Observer.lock();
-        ProgressObserver_.store(std::move(Observer), std::memory_order_release);
+        {
+            std::scoped_lock Lock(ObserverGate_);
+            ProgressObserver_ = std::move(Observer);
+        }
+        HasProgressObserver_.store(static_cast<bool>(Current), std::memory_order_release);
         if (Current)
             Current->OnProgress(ProgressEpoch());
     }
@@ -71,23 +142,31 @@ namespace Prism::Executor
     auto CloseStore::RetryResources(const bool IncludeDeferred)
         -> void
     {
-        auto Work = RetryDependentWork;
-        if (IncludeDeferred)
+        auto Mask = NonEmptyMask_.load(std::memory_order_acquire);
+        if (Mask == 0U)
+            return;
+        if (!IncludeDeferred && DependentRetryCount_.load(std::memory_order_acquire) == 0U)
         {
-            Work = RetryAllWork;
+            return;
         }
-        TraversalState_.fetch_or(Work | CollectWork, std::memory_order_acq_rel);
-        if (const auto Failure = DrainPending())
-            std::rethrow_exception(Failure);
-    }
-
-    auto CloseStore::VisitResources(const bool IncludeDeferred) noexcept
-        -> std::exception_ptr
-    {
-        std::exception_ptr FirstException;
-        for (auto Value = Head_.load(); Value; Value = Value->Next_.load())
+        std::vector<std::shared_ptr<ClosingResource>> Snapshot;
+        while (Mask != 0U)
         {
-            if (Value->IsRetired() || (!IncludeDeferred && !Value->SupportsDependentRetry()))
+            const auto Idx = static_cast<std::size_t>(std::countr_zero(Mask));
+            Mask &= (Mask - 1U);
+            auto& ShardSlot = Shards_[Idx];
+            std::scoped_lock Lock(ShardSlot.Gate);
+            for (const auto& Value : ShardSlot.Items)
+            {
+                if (!Value || Value->IsRetired() || (!IncludeDeferred && !Value->SupportsDependentRetry()))
+                    continue;
+                Snapshot.push_back(Value);
+            }
+        }
+        std::exception_ptr FirstException;
+        for (const auto& Value : Snapshot)
+        {
+            if (Value->IsRetired())
                 continue;
             try
             {
@@ -99,102 +178,106 @@ namespace Prism::Executor
                     FirstException = std::current_exception();
             }
         }
-        return FirstException;
-    }
-
-    auto CloseStore::DrainPending() noexcept
-        -> std::exception_ptr
-    {
-        std::exception_ptr FirstException;
-        for (;;)
-        {
-            auto State = TraversalState_.load(std::memory_order_acquire);
-            if ((State & Traversing) != 0 || (State & WorkMask) == 0)
-                return FirstException;
-            const auto Claimed = (State | Traversing) & ~WorkMask;
-            if (!TraversalState_.compare_exchange_weak(State, Claimed, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
-                continue;
-            const auto Work = State & WorkMask;
-            if ((Work & (RetryAllWork | RetryDependentWork)) != 0)
-            {
-                const auto Failure = VisitResources((Work & RetryAllWork) != 0);
-                if (!FirstException)
-                    FirstException = Failure;
-            }
-            if ((Work & CollectWork) != 0)
-                CollectResources();
-            const auto Previous = TraversalState_.fetch_and(~Traversing, std::memory_order_acq_rel);
-            if ((Previous & WorkMask) == 0)
-                return FirstException;
-        }
+        if (!Snapshot.empty())
+            Collect();
+        if (FirstException)
+            std::rethrow_exception(FirstException);
     }
 
     auto CloseStore::Collect() noexcept
         -> void
     {
-        TraversalState_.fetch_or(CollectWork, std::memory_order_acq_rel);
-        (void)DrainPending();
-    }
-
-    auto CloseStore::CollectResources() noexcept
-        -> void
-    {
-        auto* Link = &Head_;
-        auto Value = Link->load();
-        std::shared_ptr<ClosingResource> Previous;
-        auto Removed = false;
-        while (Value)
+        auto Mask = NonEmptyMask_.load(std::memory_order_acquire);
+        if (Mask == 0U)
+            return;
+        std::size_t RemovedCount = 0;
+        std::vector<std::shared_ptr<ClosingResource>> Released;
+        while (Mask != 0U)
         {
-            const auto Next = Value->Next_.load();
-            if (Value->IsRetired())
+            const auto Idx = static_cast<std::size_t>(std::countr_zero(Mask));
+            Mask &= (Mask - 1U);
+            auto& ShardSlot = Shards_[Idx];
+            std::scoped_lock Lock(ShardSlot.Gate);
+            auto& Items = ShardSlot.Items;
+            std::size_t ShardRemoved = 0;
+            std::size_t ShardRemovedDependent = 0;
+            std::size_t Index = 0;
+            while (Index < Items.size())
             {
-                MutationStarted_.fetch_add(1);
-                if (!Link->compare_exchange_weak(Value, Next))
+                if (!Items[Index] || Items[Index]->IsRetired())
                 {
-                    MutationFinished_.fetch_add(1);
-                    continue;
+                    if (Items[Index])
+                    {
+                        if (Items[Index]->SupportsDependentRetry())
+                            ++ShardRemovedDependent;
+                        try
+                        {
+                            Released.push_back(std::move(Items[Index]));
+                        }
+                        catch (...)
+                        {
+                        }
+                    }
+                    Items[Index] = std::move(Items.back());
+                    Items.pop_back();
+                    ++ShardRemoved;
                 }
-                Value->Next_.store({});
-                Retained_.fetch_sub(1);
-                MutationFinished_.fetch_add(1);
-                Removed = true;
-                Value = Next;
+                else
+                {
+                    ++Index;
+                }
             }
-            else
+            if (Items.empty())
             {
-                Previous = std::move(Value);
-                Link = &Previous->Next_;
-                Value = Next;
+                NonEmptyMask_.fetch_and(~(std::uint64_t{1U} << Idx), std::memory_order_release);
             }
+            if (ShardRemovedDependent != 0U)
+                DependentRetryCount_.fetch_sub(ShardRemovedDependent, std::memory_order_release);
+            if (ShardRemoved != 0U)
+                Retained_.fetch_sub(ShardRemoved, std::memory_order_release);
+            RemovedCount += ShardRemoved;
         }
-        if (Removed)
+        if (RemovedCount != 0U)
+        {
             AdvanceProgress();
+        }
     }
 
-    [[nodiscard]] auto CloseStore::HasPendingExcept(const ClosingResource* Excluded) const noexcept
+    auto CloseStore::HasPendingExcept(const ClosingResource* Excluded) const noexcept
         -> bool
     {
-        const auto Started = MutationStarted_.load();
-        if (Started != MutationFinished_.load())
-            return true;
-        for (auto Value = Head_.load(); Value; Value = Value->Next_.load())
+        auto Mask = NonEmptyMask_.load(std::memory_order_acquire);
+        if (Mask == 0U)
+            return false;
+        while (Mask != 0U)
         {
-            if (Value.get() == Excluded || Value->IsRetirementSupport())
-                continue;
-            if (!Value->IsRetired())
-                return true;
+            const auto Idx = static_cast<std::size_t>(std::countr_zero(Mask));
+            Mask &= (Mask - 1U);
+            auto& ShardSlot = Shards_[Idx];
+            std::scoped_lock Lock(ShardSlot.Gate);
+            for (const auto& Value : ShardSlot.Items)
+            {
+                if (!Value || Value.get() == Excluded || Value->IsRetirementSupport())
+                    continue;
+                if (!Value->IsRetired())
+                    return true;
+            }
         }
-        const auto FinishedScan = MutationStarted_.load();
-        return FinishedScan != Started || FinishedScan != MutationFinished_.load();
+        return false;
     }
 
     auto CloseStore::AdvanceProgress() noexcept
         -> void
     {
-        const auto Epoch = ProgressEpoch_.fetch_add(1, std::memory_order_acq_rel) + 1U;
-        const auto WeakObserver = ProgressObserver_.load(std::memory_order_acquire);
-        if (const auto Observer = WeakObserver.lock())
+        const auto Epoch = ProgressEpoch_.fetch_add(1U, std::memory_order_acq_rel) + 1U;
+        if (!HasProgressObserver_.load(std::memory_order_acquire))
+            return;
+        std::shared_ptr<ClosingProgressObserver> Observer;
+        {
+            std::scoped_lock Lock(ObserverGate_);
+            Observer = ProgressObserver_.lock();
+        }
+        if (Observer)
             Observer->OnProgress(Epoch);
     }
 } // namespace Prism::Executor

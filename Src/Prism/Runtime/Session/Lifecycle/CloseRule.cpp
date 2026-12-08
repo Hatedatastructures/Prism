@@ -28,7 +28,7 @@ namespace Prism::Runtime
     auto CloseRule::InstallCancelHook(const SessionCancellationRequest& Request)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        if (!Request.Control || !Request.Active || !Request.Cancellation)
+        if (!Request.Control || !Request.Active)
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
@@ -48,7 +48,8 @@ namespace Prism::Runtime
             [Active = Request.Active, Signal = Request.Cancellation]
             {
                 Active->MarkCancelRequested();
-                (void)Signal->try_send(boost::system::error_code{});
+                if (Signal)
+                    (void)Signal->try_send(boost::system::error_code{});
             });
     }
 } // namespace Prism::Runtime

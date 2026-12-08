@@ -194,11 +194,13 @@ namespace Prism::Account
         {
             return std::unexpected(Fault::Failure{Fault::Code::Forbidden});
         }
-        if (Policy->Settings().Transfer.TrafficBytes &&
-            (!Slot_->Binding->Runtime()->Transfer() ||
-                !Slot_->Binding->Runtime()->Transfer()->AdmissionAllowed()))
+        if (Policy->Settings().Transfer.TrafficBytes)
         {
-            return std::unexpected(MakeFailure(FailureReason::ByteQuota));
+            const auto Transfer = Slot_->Binding->Runtime()->Transfer();
+            if (!Transfer || !Transfer->AdmissionAllowed())
+            {
+                return std::unexpected(MakeFailure(FailureReason::ByteQuota));
+            }
         }
         auto Acquired = Slot_->Binding->Runtime()->TryAcquireStream(Policy->Quota().MaxStreams);
         if (!Acquired)

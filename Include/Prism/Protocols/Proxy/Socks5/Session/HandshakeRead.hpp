@@ -13,20 +13,26 @@ namespace Prism::Socks5
         -> Net::awaitable<std::expected<Greeting, Prism::Fault::Failure>>
     {
         std::array<std::uint8_t, 2> Head{};
-        const auto HeadRead = co_await Transport.ReadExact(Head);
-        if (HeadRead.Failure.Failed())
-            co_return std::unexpected(HeadRead.Failure);
-        if (HeadRead.Bytes != Head.size())
-            co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        if (!Transport.TryTakeBuffered(Head))
+        {
+            const auto HeadRead = co_await Transport.ReadExact(Head);
+            if (HeadRead.Failure.Failed())
+                co_return std::unexpected(HeadRead.Failure);
+            if (HeadRead.Bytes != Head.size())
+                co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        }
         if (Head[0] != Version)
             co_return std::unexpected(ProtocolFailure(Error::BadMagic));
         Greeting Output;
         Output.Methods.resize(Head[1]);
-        const auto MethodsRead = co_await Transport.ReadExact(Output.Methods);
-        if (MethodsRead.Failure.Failed())
-            co_return std::unexpected(MethodsRead.Failure);
-        if (MethodsRead.Bytes != Output.Methods.size())
-            co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        if (!Transport.TryTakeBuffered(Output.Methods))
+        {
+            const auto MethodsRead = co_await Transport.ReadExact(Output.Methods);
+            if (MethodsRead.Failure.Failed())
+                co_return std::unexpected(MethodsRead.Failure);
+            if (MethodsRead.Bytes != Output.Methods.size())
+                co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        }
         co_return Output;
     }
 
@@ -35,11 +41,14 @@ namespace Prism::Socks5
         -> Net::awaitable<std::expected<Request, Prism::Fault::Failure>>
     {
         std::array<std::uint8_t, 4> Head{};
-        const auto HeadRead = co_await Transport.ReadExact(Head);
-        if (HeadRead.Failure.Failed())
-            co_return std::unexpected(HeadRead.Failure);
-        if (HeadRead.Bytes != Head.size())
-            co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        if (!Transport.TryTakeBuffered(Head))
+        {
+            const auto HeadRead = co_await Transport.ReadExact(Head);
+            if (HeadRead.Failure.Failed())
+                co_return std::unexpected(HeadRead.Failure);
+            if (HeadRead.Bytes != Head.size())
+                co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        }
         if (Head[0] != Version)
             co_return std::unexpected(ProtocolFailure(Error::BadMagic));
         Request Output;
@@ -61,10 +70,15 @@ namespace Prism::Socks5
         else if (Output.Target.Type == AddressType::Domain)
         {
             std::array<std::uint8_t, 1> Length{};
-            const auto LengthRead = co_await Transport.ReadExact(Length);
-            if (LengthRead.Failure.Failed())
-                co_return std::unexpected(LengthRead.Failure);
-            if (LengthRead.Bytes != Length.size() || Length[0] == 0U)
+            if (!Transport.TryTakeBuffered(Length))
+            {
+                const auto LengthRead = co_await Transport.ReadExact(Length);
+                if (LengthRead.Failure.Failed())
+                    co_return std::unexpected(LengthRead.Failure);
+                if (LengthRead.Bytes != Length.size())
+                    co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+            }
+            if (Length[0] == 0U)
                 co_return std::unexpected(ProtocolFailure(Error::BadMessage));
             HostBytes = Length[0];
         }
@@ -74,11 +88,14 @@ namespace Prism::Socks5
         }
         std::array<std::uint8_t, 255U + 2U> Wire;
         auto Body = std::span(Wire).first(HostBytes + 2U);
-        const auto BodyRead = co_await Transport.ReadExact(Body);
-        if (BodyRead.Failure.Failed())
-            co_return std::unexpected(BodyRead.Failure);
-        if (BodyRead.Bytes != Body.size())
-            co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        if (!Transport.TryTakeBuffered(Body))
+        {
+            const auto BodyRead = co_await Transport.ReadExact(Body);
+            if (BodyRead.Failure.Failed())
+                co_return std::unexpected(BodyRead.Failure);
+            if (BodyRead.Bytes != Body.size())
+                co_return std::unexpected(ProtocolFailure(Error::BadMessage));
+        }
         if (Output.Target.Type == AddressType::Ipv4)
         {
             Prism::Protocol::Common::FormatIpv4(std::span<const std::uint8_t, 4>(Wire.data(), 4U),

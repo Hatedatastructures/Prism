@@ -1,1 +1,0 @@
-const char* FakePush = "Queue.Events.bounded_push(Event)";

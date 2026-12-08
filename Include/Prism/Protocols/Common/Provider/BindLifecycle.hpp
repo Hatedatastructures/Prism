@@ -3,6 +3,7 @@
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
@@ -12,12 +13,15 @@
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/strand.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <exception>
 #include <expected>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -31,6 +35,23 @@ namespace Prism::Protocols
     /** @brief 跟踪协议绑定接管的载体及其关闭、排空状态。 */
     class BindLifecycle final
     {
+        struct ClosingSlot;
+
+        /** @brief 64 分片缓存行对齐的活动槽位表，消除全局 CoW vector 复制与 CAS 争用。 */
+        struct SlotTable final
+        {
+            static constexpr std::size_t ShardCount{64U};
+
+            struct alignas(64) Shard final
+            {
+                mutable Prism::Executor::SpinMutex Mutex{};
+                std::vector<std::shared_ptr<ClosingSlot>> Slots;
+            };
+
+            std::array<Shard, ShardCount> Shards{};
+            std::atomic<std::size_t> NextShard{0U};
+        };
+
         /** @brief 共享绑定代次、执行上下文和排空失败状态。 */
         struct CloseState final
         {
@@ -50,6 +71,8 @@ namespace Prism::Protocols
             Prism::Lifecycle::DrainFence Barrier;
             /** @brief 保存关闭和排空过程中的首个故障。 */
             Prism::Fault::FailState Failure;
+            /** @brief 64 分片并发槽位表，支持 O(1) 登记与析构回收。 */
+            std::shared_ptr<SlotTable> Slots{std::make_shared<SlotTable>()};
         };
 
     public:
@@ -70,7 +93,7 @@ namespace Prism::Protocols
             [[nodiscard]] auto IsRetired() const noexcept
                 -> bool override
             {
-                return !Failed.load();
+                return !HasFailed.load(std::memory_order_acquire);
             }
 
             /** @brief 查询关闭投递是否不可用。
@@ -79,13 +102,19 @@ namespace Prism::Protocols
             [[nodiscard]] auto IsDispatchUnavailable() const noexcept
                 -> bool override
             {
-                return DispatchFailed.load();
+                return DispatchFailed.load(std::memory_order_acquire);
             }
 
             /** @brief 已登记载体活动的弱引用。 */
             std::weak_ptr<Activity> Active;
             /** @brief 失败或绑定释放时保留的活动。 */
-            std::atomic<std::shared_ptr<Activity>> Failed;
+            Prism::Executor::SpinSharedPtr<Activity> Failed;
+            /** @brief Failed 非空快查标记。 */
+            std::atomic<bool> HasFailed{false};
+            /** @brief 所在分片下标。 */
+            std::size_t ShardIndex{0U};
+            /** @brief 在所在分片数组中的下标，移除后为最大值。 */
+            std::size_t IndexInShard{(std::numeric_limits<std::size_t>::max)()};
             /** @brief 载体执行域关闭资源存储的弱引用。 */
             std::weak_ptr<Prism::Executor::CloseStore> Storage;
             /** @brief 初始为 true，并在绑定析构时置为 false 的标志。 */
@@ -261,7 +290,7 @@ namespace Prism::Protocols
             /** @brief 保持绑定的代次、屏障和失败状态存活。 */
             std::shared_ptr<CloseState> State_;
             /** @brief 当前共享载体；释放后为空。 */
-            std::atomic<Prism::SharedIoTransport> Carrier_;
+            Prism::Executor::SpinSharedPtr<Prism::IoTransport> Carrier_;
             /** @brief 载体原执行器。 */
             Net::any_io_executor Executor_;
             /** @brief 原执行器的上下文所有者；查找不到时为空。 */
@@ -273,7 +302,7 @@ namespace Prism::Protocols
             /** @brief 尚未归还的载体 I/O 预约数。 */
             std::atomic<std::size_t> IoActive_{0};
             /** @brief 外层独立关闭回执；退休时清除。 */
-            std::atomic<std::shared_ptr<Prism::Contract::TransportCloseAck>> CloseReceipt_;
+            Prism::Executor::SpinSharedPtr<Prism::Contract::TransportCloseAck> CloseReceipt_;
             /** @brief 是否已请求关闭。 */
             std::atomic<bool> CloseRequested_{false};
             /** @brief 是否有关闭或退休释放工作在途。 */
@@ -333,17 +362,13 @@ namespace Prism::Protocols
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
     private:
-        /** @brief 按绑定保存的载体关闭槽位集合。 */
-        using Entries = std::vector<std::shared_ptr<ClosingSlot>>;
-        /** @brief 共享的代次、排空屏障和失败状态。 */
+        /** @brief 共享的代次、排空屏障、64 分片槽位表和失败状态。 */
         std::shared_ptr<CloseState> State_;
         /** @brief 是否已请求封止绑定。 */
         std::atomic<bool> Closed_{false};
-        /** @brief 已登记关闭槽位的原子快照。 */
-        std::atomic<std::shared_ptr<const Entries>> Entries_{std::make_shared<const Entries>()};
     };
 
-    /** @brief 真实传输 owner；异步调用保留 activity/传输，结果沿正式前门恰好交付一次。 */
+    /** @brief 真实传输 owner；异步调用直接转发至底层载体并持有 activity 预约，免去 co_composed/co_spawn。 */
     class BoundTransport final : public Prism::IoTransport
     {
         /** @brief 在作用域内持有一次载体 I/O 活动预约。 */
@@ -354,6 +379,16 @@ namespace Prism::Protocols
              */
             explicit IoReservation(BindLifecycle::SharedActivity Value);
 
+            /** @brief 转移 I/O 预约所有权。 */
+            IoReservation(IoReservation&& Other) noexcept : Activity(std::move(Other.Activity))
+            {
+            }
+
+            /** @brief 禁止复制 I/O 预约。 */
+            IoReservation(const IoReservation&) = delete;
+            auto operator=(const IoReservation&) -> IoReservation& = delete;
+            auto operator=(IoReservation&&) -> IoReservation& = delete;
+
             /** @brief 归还本次 I/O 预约。 */
             ~IoReservation();
 
@@ -361,117 +396,11 @@ namespace Prism::Protocols
             BindLifecycle::SharedActivity Activity;
         };
 
-        /** @brief 保存读取操作的拥有者和借用缓冲。 */
-        struct ReadInput final
-        {
-            /** @brief 保持传输对象存活。 */
-            std::shared_ptr<BoundTransport> Owner;
-            /** @brief 借用的读取缓冲。 */
-            std::span<std::byte> Buffer;
-        };
-
-        /** @brief 保存写入操作的拥有者和借用缓冲。 */
-        struct WriteInput final
-        {
-            /** @brief 保持传输对象存活。 */
-            std::shared_ptr<BoundTransport> Owner;
-            /** @brief 借用的只读写入缓冲。 */
-            std::span<const std::byte> Buffer;
-        };
-
-        /** @brief 保持写端关闭操作的传输对象存活。 */
-        struct ShutdownInput final
-        {
-            /** @brief 保持传输对象存活。 */
-            std::shared_ptr<BoundTransport> Owner;
-        };
-
         /** @brief 构造保留原生 category/value 的 NotOpen 结果。
          * @return 零字节及 NotOpen 错误。
          */
         static auto NotOpen()
             -> Prism::IoResult;
-
-        /** @brief 在载体执行域运行读取并交付结果。 */
-        struct ReadWork final
-        {
-            /** @brief 在载体执行域完成读取并经组合操作交付结果。
-             * @tparam State 组合异步操作状态类型。
-             * @param Operation 接收 I/O 配置和完成结果的操作状态。
-             * @param Input 保持 owner 存活的操作输入。
-             */
-            template <class State>
-            auto operator()(State Operation, ReadInput Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                IoReservation Io(Input.Owner->Activity_);
-                if (Io.Activity->IsCloseRequested())
-                    co_return std::tuple{NotOpen()};
-                auto Carrier = Io.Activity->Carrier();
-                if (!Carrier)
-                    co_return std::tuple{NotOpen()};
-                co_return std::tuple{co_await Net::co_spawn(Carrier->Executor(),
-                    Carrier->ReadSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /** @brief 在载体执行域运行写入并交付结果。 */
-        struct WriteWork final
-        {
-            /** @brief 在载体执行域完成写入并经组合操作交付结果。
-             * @tparam State 组合异步操作状态类型。
-             * @param Operation 接收 I/O 配置和完成结果的操作状态。
-             * @param Input 保持 owner 存活的操作输入。
-             */
-            template <class State>
-            auto operator()(State Operation, WriteInput Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                IoReservation Io(Input.Owner->Activity_);
-                if (Io.Activity->IsCloseRequested())
-                    co_return std::tuple{NotOpen()};
-                auto Carrier = Io.Activity->Carrier();
-                if (!Carrier)
-                    co_return std::tuple{NotOpen()};
-                co_return std::tuple{co_await Net::co_spawn(Carrier->Executor(),
-                    Carrier->WriteSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /** @brief 在载体执行域请求写端关闭并交付结果。 */
-        struct ShutdownWork final
-        {
-            /** @brief 在载体执行域完成写端关闭并经组合操作交付结果。
-             * @tparam State 组合异步操作状态类型。
-             * @param Operation 接收 I/O 配置和完成结果的操作状态。
-             * @param Input 保持 owner 存活的操作输入。
-             */
-            template <class State>
-            auto operator()(State Operation, ShutdownInput Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                IoReservation Io(Input.Owner->Activity_);
-                if (Io.Activity->IsCloseRequested())
-                    co_return std::tuple{NotOpen()};
-                auto Carrier = Io.Activity->Carrier();
-                if (!Carrier)
-                    co_return std::tuple{NotOpen()};
-                const auto Result =
-                    co_await Net::co_spawn(Carrier->Executor(), Carrier->WriteShutdown(), Net::deferred);
-                if (!Result)
-                    co_return std::tuple{Prism::IoResult{0, Result.error()}};
-                co_return std::tuple{Prism::IoResult{0, {}}};
-            }
-        };
 
     public:
         /** @brief 包装已登记的绑定活动。

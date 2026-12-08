@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <Prism/Protocols/Transport/Mux/Session/TopoEgress.hpp>
+#include <Prism/Protocols/Multiplex/Session/TopoEgress.hpp>
 
 namespace Prism::Testing::MuxRealRoot
 {

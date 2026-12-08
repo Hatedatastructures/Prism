@@ -31,11 +31,14 @@ namespace Prism::Runtime::Detail
         {
         }
 
-        /** @brief 清除完成标志；不清空已排队的通知。 */
-        auto Reset() noexcept
+        /**
+         * @brief 设置待完成的并发接收循环计数；不清空已排队的通知。
+         * @param Count 需要等待完成的循环数量，默认 1。
+         */
+        auto Reset(std::size_t Count = 1U) noexcept
             -> void;
 
-        /** @brief 首次标记完成并尝试投递通知；重复调用不再投递。 */
+        /** @brief 递减剩余计数并在最后一个循环结束时投递通知；归零后重复调用无效。 */
         auto Complete() noexcept
             -> void;
 
@@ -60,8 +63,8 @@ namespace Prism::Runtime::Detail
 
         /** @brief 保存至多一条完成通知。 */
         Channel Signal;
-        /** @brief 当前操作是否已标记完成；初始为 true。 */
-        std::atomic<bool> Completed{true};
+        /** @brief 尚未完成的并发接收循环数量；初始为 0（已完成）。 */
+        std::atomic<std::size_t> ActiveCount{0U};
     };
 
     /** @brief 在作用域退出时标记监听器操作完成。 */

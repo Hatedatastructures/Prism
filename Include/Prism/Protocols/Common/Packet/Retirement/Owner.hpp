@@ -9,6 +9,7 @@
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Common/Packet/Relay/Contract.hpp>
@@ -59,7 +60,7 @@ namespace Prism::Protocols
         /** @brief 当前线路的包中继泵。 */
         using Pump = DatagramPump<Wire>;
         /** @brief 串行调度退休操作的执行域。 */
-        using Strand = Net::strand<Net::any_io_executor>;
+        using Strand = Net::any_io_executor;
         /** @brief 退休动作的投递类别。 */
         using DeliveryKind = DatagramRetirementDetail::DeliveryKind;
         /** @brief 当前线路的退休动作投递命令。 */
@@ -78,7 +79,7 @@ namespace Prism::Protocols
          */
         DatagramRetire(Wire Value, DatagramRelayOptions Options)
             : Pump_(std::in_place, std::move(Value), std::move(Options)), Executor_(Pump_->Executor()),
-              Strand_(Net::make_strand(Executor_)),
+              Strand_(Prism::Executor::MakeNewStrand(Executor_)),
               Reclaimer_(Prism::Executor::ExecutorReaper::Create(Strand_)),
               Storage_(Prism::Executor::IoContextOwner::Storage(Executor_)),
               RunActivity_(std::make_shared<Prism::Protocols::ProtocolAction>(Strand_)), Changed_(Strand_, 1)

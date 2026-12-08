@@ -1,13 +1,16 @@
 /** @file Admission.cpp @brief QUIC 包分类、预约与协议接纳实现。 */
 #include <Prism/Infra/Support/EntityId.hpp>
 #include <Prism/Network/Boundary/Quic/ConnectionState.hpp>
+#include <Prism/Network/Boundary/QuicInitial.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,12 +29,61 @@ namespace Prism::Boundary
         [[nodiscard]] auto IsQuicInitialPacket(const std::span<const std::byte> Payload) noexcept
             -> bool
         {
-            if (Payload.empty())
+            if (Payload.size() < 5U)
+            {
+                if (Payload.empty())
+                {
+                    return false;
+                }
+                const auto Byte = std::to_integer<std::uint8_t>(Payload.front());
+                return (Byte & 0xC0U) == 0xC0U && ((Byte >> 4U) & 3U) == 0U;
+            }
+            const auto Byte = std::to_integer<std::uint8_t>(Payload[0]);
+            if ((Byte & 0xC0U) != 0xC0U)
             {
                 return false;
             }
-            const auto Byte = std::to_integer<std::uint8_t>(Payload.front());
-            return (Byte & 0xC0) == 0xC0 && ((Byte >> 4) & 3) == 0;
+            const auto Version = (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[1])) << 24U) |
+                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[2])) << 16U) |
+                (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[3])) << 8U) |
+                static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[4]));
+            const auto Type = (Byte >> 4U) & 3U;
+            if (Version == 0x6B3343CFU)
+            {
+                return Type == 1U;
+            }
+            return Type == 0U;
+        }
+
+        [[nodiscard]] auto SelectBindingFromHello(
+            const Prism::Contract::QuicIngressBindingSnapshot& Ingress,
+            const QuicInitialHello& Hello) noexcept
+            -> const Prism::Contract::QuicIngressBindingSnapshot::Binding*
+        {
+            std::array<std::string_view, MaxQuicInitialAlpns> Alpns{};
+            for (std::size_t Index = 0; Index < Hello.AlpnCount; ++Index)
+            {
+                Alpns[Index] = Hello.AlpnAt(Index);
+            }
+            return Ingress.SelectBinding(Hello.ServerName(),
+                std::span<const std::string_view>(Alpns.data(), Hello.AlpnCount));
+        }
+
+        [[nodiscard]] auto SelectQuicBindingForInitial(
+            const Prism::Contract::QuicIngressBindingSnapshot& Ingress,
+            const std::span<const std::byte> Payload) noexcept
+            -> const Prism::Contract::QuicIngressBindingSnapshot::Binding*
+        {
+            if (Ingress.ListenerCount() == 1U)
+            {
+                return Ingress.BindingAt(0U);
+            }
+            QuicInitialHello Hello;
+            if (!ExtractQuicInitialHello(Payload, Hello))
+            {
+                return nullptr;
+            }
+            return SelectBindingFromHello(Ingress, Hello);
         }
 
     } // namespace
@@ -129,6 +181,96 @@ namespace Prism::Boundary
         if (!Ingress->HasListener())
             return QuicAdmissionDisposition::NotHandled;
 
+        const Cid ClientCid(Packet.Classification.ConnectionIdBytes.begin(),
+            Packet.Classification.ConnectionIdBytes.end());
+        const Prism::Contract::QuicIngressBindingSnapshot::Binding* SelectedBinding = nullptr;
+        std::vector<std::vector<std::byte>> ReplayedPackets;
+
+        if (Ingress->ListenerCount() == 1U)
+        {
+            SelectedBinding = Ingress->BindingAt(0U);
+        }
+        else
+        {
+            const auto PendingIt = PendingInitials_.find(ClientCid);
+            if (PendingIt == PendingInitials_.end())
+            {
+                SelectedBinding = SelectQuicBindingForInitial(*Ingress, Packet.Payload);
+            }
+            if (SelectedBinding == nullptr)
+            {
+                const auto Now = std::chrono::steady_clock::now();
+                constexpr auto PendingTtl = std::chrono::seconds(3);
+                for (auto It = PendingInitials_.begin(); It != PendingInitials_.end();)
+                {
+                    if (Now - It->second.CreatedAt > PendingTtl)
+                    {
+                        It = PendingInitials_.erase(It);
+                    }
+                    else
+                    {
+                        ++It;
+                    }
+                }
+                auto TargetIt = PendingInitials_.find(ClientCid);
+                if (TargetIt == PendingInitials_.end())
+                {
+                    if (PendingInitials_.size() >= MaxPendingInitials)
+                    {
+                        auto Oldest = PendingInitials_.begin();
+                        for (auto It = PendingInitials_.begin(); It != PendingInitials_.end(); ++It)
+                        {
+                            if (It->second.CreatedAt < Oldest->second.CreatedAt)
+                            {
+                                Oldest = It;
+                            }
+                        }
+                        if (Oldest != PendingInitials_.end())
+                        {
+                            PendingInitials_.erase(Oldest);
+                        }
+                    }
+                    PendingInitial Fresh{};
+                    Fresh.CreatedAt = Now;
+                    Fresh.Packets.reserve(MaxPendingInitialPackets);
+                    TargetIt = PendingInitials_.emplace(ClientCid, std::move(Fresh)).first;
+                }
+                auto& Pending = TargetIt->second;
+                if (!Pending.Assembler.Feed(Packet.Payload))
+                {
+                    if (Pending.Packets.empty())
+                    {
+                        PendingInitials_.erase(TargetIt);
+                    }
+                    return QuicAdmissionDisposition::Rejected;
+                }
+                if (Pending.Packets.size() < MaxPendingInitialPackets)
+                {
+                    Pending.Packets.emplace_back(Packet.Payload.begin(), Packet.Payload.end());
+                }
+                QuicInitialHello Hello{};
+                if (Pending.Assembler.TryParseHello(Hello))
+                {
+                    SelectedBinding = SelectBindingFromHello(*Ingress, Hello);
+                }
+                if (SelectedBinding == nullptr)
+                {
+                    if (Pending.Packets.size() >= MaxPendingInitialPackets)
+                    {
+                        PendingInitials_.erase(TargetIt);
+                        return QuicAdmissionDisposition::Rejected;
+                    }
+                    return QuicAdmissionDisposition::Accepted;
+                }
+                ReplayedPackets = std::move(Pending.Packets);
+                PendingInitials_.erase(TargetIt);
+            }
+        }
+        if (SelectedBinding == nullptr || !SelectedBinding->Factory)
+        {
+            return QuicAdmissionDisposition::Rejected;
+        }
+
         auto Metadata = Ingress->Metadata();
         Metadata.TaskIdentity.Generation = Ingress->Generation();
         Metadata.TaskIdentity.SessionId = Prism::Foundation::Identifier::ReserveSessionId();
@@ -138,8 +280,6 @@ namespace Prism::Boundary
             return QuicAdmissionDisposition::Rejected;
         }
 
-        const Cid ClientCid(Packet.Classification.ConnectionIdBytes.begin(),
-            Packet.Classification.ConnectionIdBytes.end());
         const auto ServerCid = AllocateServerConnectionId(ClientCid);
         if (!ServerCid)
         {
@@ -152,7 +292,7 @@ namespace Prism::Boundary
             return QuicAdmissionDisposition::CapacityExceeded;
         }
 
-        auto GenerationUse = Ingress->AcquireUse();
+        auto GenerationUse = Ingress->AcquireUse(SelectedBinding->Id);
         if (!GenerationUse)
         {
             Reservation->Complete();
@@ -166,7 +306,7 @@ namespace Prism::Boundary
             std::vector<std::byte>(ClientCid.begin(), ClientCid.end()), Packet.Peer,
             CloseObserver(Reservation, Registry.weak_from_this()), std::move(Metadata),
             std::move(*GenerationUse), ServerBytes};
-        auto Created = Ingress->Factory()->Create(std::move(AcceptRequest));
+        auto Created = SelectedBinding->Factory->Create(std::move(AcceptRequest));
 
         if (!Created || !Created->Identity())
         {
@@ -203,6 +343,31 @@ namespace Prism::Boundary
         {
             CloseRejectedAdmissionOwner(Owner);
             return QuicAdmissionDisposition::Rejected;
+        }
+        if (!ReplayedPackets.empty())
+        {
+            QuicAdmissionDisposition LastDisposition = QuicAdmissionDisposition::Accepted;
+            for (const auto& Buffered : ReplayedPackets)
+            {
+                const auto CurrentIt = Entries_.find(ClientCid);
+                if (CurrentIt == Entries_.end())
+                {
+                    CloseRejectedAdmissionOwner(Owner);
+                    return QuicAdmissionDisposition::Rejected;
+                }
+                BoundaryPacketView ReplayView = Packet;
+                ReplayView.Payload = std::span<const std::byte>(Buffered.data(), Buffered.size());
+                LastDisposition = DispatchAndPrune(CurrentIt, ReplayView, true);
+                if (LastDisposition != QuicAdmissionDisposition::Accepted)
+                {
+                    if (LastDisposition == QuicAdmissionDisposition::NotHandled)
+                    {
+                        CloseRejectedAdmissionOwner(Owner);
+                    }
+                    return LastDisposition;
+                }
+            }
+            return LastDisposition;
         }
         const auto Disposition = DispatchAndPrune(Client, Packet, true);
         if (Disposition == QuicAdmissionDisposition::NotHandled)

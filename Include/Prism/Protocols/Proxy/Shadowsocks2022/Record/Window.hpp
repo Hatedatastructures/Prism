@@ -34,7 +34,7 @@ namespace Prism::Shadowsocks2022::detail
      * @tparam WindowRecordCount 窗口可容纳的最大 record 数。
      * @details 调用方须串行读取，预读字节先于终止错误交付。
      */
-    template <Prism::Memory::Restrict Memory, std::size_t WindowRecordCount = 1>
+    template <Prism::Memory::Restrict Memory, std::size_t WindowRecordCount = 2>
     class RecWindow final
     {
         static_assert(WindowRecordCount != 0);
@@ -173,11 +173,192 @@ namespace Prism::Shadowsocks2022::detail
             return Result;
         }
 
+        /**
+         * @brief 查询预读窗口中尚未消费的密文量。
+         * @return 窗口内可用字节数。
+         */
+        [[nodiscard]] auto Available() const noexcept
+            -> std::size_t
+        {
+            return EncodedEnd_ - EncodedBegin_;
+        }
+
+        /**
+         * @brief 只读窥视窗口起始处的连续密文，不推进消费偏移。
+         * @param Count 所需字节数，须不超过 Available()。
+         * @return 内部存储只读视图。
+         */
+        [[nodiscard]] auto Peek(const std::size_t Count) const noexcept
+            -> std::span<const std::uint8_t>
+        {
+            return std::span<const std::uint8_t>(Encoded_.data() + EncodedBegin_, Count);
+        }
+
+        /**
+         * @brief 查询窗口当前是否持有待交付的底层终态。
+         * @return 存在挂起终态时返回只读引用，否则返回 std::nullopt。
+         */
+        [[nodiscard]] auto PendingFailure() const noexcept
+            -> const std::optional<Prism::Fault::Failure>&
+        {
+            return PendingFailure_;
+        }
+
+        /**
+         * @brief 准备底层读取写入区间，必要时才压缩未消费前缀或扩容窗口。
+         * @param MinBytes 本次希望窗口至少容纳的总字节数。
+         * @return 可写入的密文尾部跨度；窗口无可用空间时返回空并记录 BadLength。
+         */
+        [[nodiscard]] auto PrepareFillSpace(const std::size_t MinBytes = 0U)
+            -> std::span<std::byte>
+        {
+            if (EncodedBegin_ == EncodedEnd_)
+            {
+                EncodedBegin_ = 0U;
+                EncodedEnd_ = 0U;
+            }
+            EnsureWindowCapacity(MinBytes);
+            const auto MinFree = (std::max)(MinBytes > Available() ? (MinBytes - Available()) : std::size_t{0U},
+                std::size_t{32768U});
+            if (EncodedBegin_ != 0U && Encoded_.size() - EncodedEnd_ < MinFree)
+            {
+                Compact();
+            }
+            const auto Free = Encoded_.size() - EncodedEnd_;
+            if (Free == 0U)
+            {
+                PendingFailure_ = WireFailure(Error::BadLength);
+                return {};
+            }
+            return Prism::AsBytes(std::span<std::uint8_t>(Encoded_.data() + EncodedEnd_, Free));
+        }
+
+        /**
+         * @brief 提交一次底层读取结果并更新扩容标志与挂起终态。
+         * @param Part 底层流返回的读取字节数和失败状态。
+         * @param Free 本次读取提供的可写容量。
+         */
+        auto CommitFillResult(const Prism::IoResult& Part, const std::size_t Free) noexcept
+            -> void
+        {
+            if (Part.Bytes > Free)
+            {
+                PendingFailure_ =
+                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
+                return;
+            }
+            EncodedEnd_ += Part.Bytes;
+            if ((Part.Bytes == Free || Part.Bytes >= 4096U) && Encoded_.size() < ReceiveWindowSize)
+            {
+                // 进入大流量阶段后快速扩容至 ReceiveWindowSize 减少系统调用与内存拷贝。
+                GrowNext_ = true;
+            }
+            if (Part.Bytes == 0U || Part.Failure.Failed())
+            {
+                PendingFailure_ = TerminalFailure(Part.Failure);
+            }
+        }
+
+        /**
+         * @brief 尝试通过中继流的同步非阻塞快路径填充窗口，免去协程帧分配。
+         * @param MinBytes 本次期望的最小可用字节数。
+         * @return 同步取得字节或记录终态时返回 true；需要异步等待时返回 false。
+         */
+        [[nodiscard]] auto TryFillSync(const std::size_t MinBytes = 0U)
+            -> bool
+        {
+            if (!RelayStream_ || PendingFailure_)
+                return false;
+            const auto Dest = PrepareFillSpace(MinBytes);
+            if (Dest.empty())
+                return true;
+            const auto SyncPart = RelayStream_->TryReadSomeSync(Dest);
+            if (!SyncPart)
+                return false;
+            CommitFillResult(*SyncPart, Dest.size());
+            return true;
+        }
+
+        /**
+         * @brief 压缩窗口并执行一次底层读取填充（直接调用下层，避免多余嵌套协程帧）。
+         * @param MinBytes 本次希望窗口容纳的最小字节数。
+         * @return 等待一次底层读取结束。
+         */
+        [[nodiscard]] auto FillOnce(const std::size_t MinBytes = 0U)
+            -> Net::awaitable<void>
+        {
+            const auto Dest = PrepareFillSpace(MinBytes);
+            if (Dest.empty())
+                co_return;
+            Prism::IoResult Part;
+            if (RelayStream_)
+                Part = co_await RelayStream_->ReadSome(Dest);
+            else
+                Part = co_await Session_.NextLayer_->ReadSome(Dest);
+            CommitFillResult(Part, Dest.size());
+        }
+
+        /** @brief 获取当前绑定的中继字节流指针（供上层扁平化直接 await）。 */
+        [[nodiscard]] auto RelayStream() const noexcept
+            -> Prism::Transport::ByteStream*
+        {
+            return RelayStream_;
+        }
+
+        /** @brief 获取会话底层载体共享句柄。 */
+        [[nodiscard]] auto NextLayer() const noexcept
+            -> Prism::IoTransport*
+        {
+            return Session_.NextLayer_.get();
+        }
+
+        /** @brief 查询当前是否已绑定有效下层流或载体。 */
+        [[nodiscard]] auto IsLowerReady() const noexcept
+            -> bool
+        {
+            return HasLower();
+        }
+
     private:
         /** @brief 密文预读窗口的总容量，单位为字节。 */
         static constexpr auto ReceiveWindowSize =
             (static_cast<std::size_t>(ss::MaxChunkSize) + ss::LenBlockSize + ss::AeadTagLen) *
             WindowRecordCount;
+        /** @brief 短连接按需起始窗口大小，避免每连接立即分配 128 KiB。 */
+        static constexpr auto InitialWindowSize =
+            ReceiveWindowSize < 4096U ? ReceiveWindowSize : std::size_t{4096U};
+
+        auto EnsureWindowCapacity(const std::size_t MinBytes)
+            -> void
+        {
+            std::size_t Desired = Encoded_.size();
+            if (Desired == 0U)
+            {
+                Desired = InitialWindowSize;
+            }
+            else if (GrowNext_ && Desired < ReceiveWindowSize)
+            {
+                // 两步直达大流量窗口：4 KiB -> 64 KiB -> ReceiveWindowSize (128 KiB)，消除多次重分配与拷贝。
+                constexpr std::size_t MidWindowSize = 65536U;
+                Desired = (Desired < MidWindowSize)
+                    ? (std::min)(ReceiveWindowSize, MidWindowSize)
+                    : ReceiveWindowSize;
+            }
+            GrowNext_ = false;
+            const auto Needed = (std::min)(ReceiveWindowSize, MinBytes);
+            if (Desired < Needed)
+            {
+                Desired = Needed;
+            }
+            if (Desired <= EncodedEnd_ && Desired < ReceiveWindowSize)
+            {
+                Desired = (std::min)(ReceiveWindowSize, (std::max)(Desired * 2U, EncodedEnd_ + 4096U));
+            }
+            if (Encoded_.size() < Desired)
+            {
+                Encoded_.resize(Desired);
+            }
+        }
 
         /**
          * @brief 将协议错误映射为窗口失败结果。
@@ -233,16 +414,6 @@ namespace Prism::Shadowsocks2022::detail
         }
 
         /**
-         * @brief 查询预读窗口中尚未消费的密文量。
-         * @return 窗口内可用字节数。
-         */
-        [[nodiscard]] auto Available() const noexcept
-            -> std::size_t
-        {
-            return EncodedEnd_ - EncodedBegin_;
-        }
-
-        /**
          * @brief 查询是否存在可读取的下层流或载体。
          * @return 有任一已绑定下层时返回 true，否则返回 false。
          */
@@ -291,30 +462,7 @@ namespace Prism::Shadowsocks2022::detail
         [[nodiscard]] auto Fill()
             -> Net::awaitable<void>
         {
-            if (Encoded_.size() != ReceiveWindowSize)
-            {
-                Encoded_.resize(ReceiveWindowSize);
-            }
-            Compact();
-            const auto Free = ReceiveWindowSize - EncodedEnd_;
-            if (Free == 0U)
-            {
-                PendingFailure_ = WireFailure(Error::BadLength);
-                co_return;
-            }
-            const auto Part =
-                co_await ReadLower(std::span<std::uint8_t>(Encoded_.data() + EncodedEnd_, Free));
-            if (Part.Bytes > Free)
-            {
-                PendingFailure_ =
-                    Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, Part.Failure.Native};
-                co_return;
-            }
-            EncodedEnd_ += Part.Bytes;
-            if (Part.Bytes == 0U || Part.Failure.Failed())
-            {
-                PendingFailure_ = TerminalFailure(Part.Failure);
-            }
+            co_await FillOnce(ReceiveWindowSize);
         }
 
         /** @brief 借用的会话及其底层载体。 */
@@ -327,6 +475,8 @@ namespace Prism::Shadowsocks2022::detail
         std::size_t EncodedBegin_{0};
         /** @brief 窗口中已接收数据末尾的偏移。 */
         std::size_t EncodedEnd_{0};
+        /** @brief 上次填充打满窗口，下次按倍增扩容至 ReceiveWindowSize。 */
+        bool GrowNext_{false};
         /** @brief 待已预读字节消费后交付的底层终态。 */
         std::optional<Prism::Fault::Failure> PendingFailure_{};
     };

@@ -1,6 +1,5 @@
 /** @file Binding.cpp @brief VMess account credential 与 provider binding 实现。 */
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
-#include <Prism/Protocols/Proxy/Vmess/Auth/Id.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Binding.hpp>
 
 #include <array>
@@ -14,8 +13,8 @@ namespace Prism::Vmess
     [[nodiscard]] auto PrepareAccountCredential(const std::string_view Value)
         -> std::expected<Prism::Account::Credential, Prism::Contract::ProviderFailure>
     {
-        std::array<std::uint8_t, 16> Parsed{};
-        if (!Prism::Vmess::ParseUuid(Value, Parsed))
+        const auto Parsed = Prism::Protocols::Common::ParseUuid(Value);
+        if (!Parsed)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::InvalidCredential, {}, "Credential.Uuid"});
@@ -23,7 +22,7 @@ namespace Prism::Vmess
         Prism::Account::UuidBytes Bytes{};
         for (std::size_t Index = 0; Index < Bytes.size(); ++Index)
         {
-            Bytes[Index] = static_cast<std::byte>(Parsed[Index]);
+            Bytes[Index] = static_cast<std::byte>((*Parsed)[Index]);
         }
         return Prism::Account::Credential::Uuid(Bytes);
     }
@@ -93,8 +92,23 @@ namespace Prism::Vmess
         Configuration.EnableUdp = Request.EnableUdp;
         Configuration.EnableMux = Request.EnableMux;
         Configuration.AuthenticatorOwner = Request.Authentication.Authenticator;
+        std::vector<std::array<std::uint8_t, 16>> CachedUuids;
+        (void)Request.Authentication.Credentials.ForEachCredential(Prism::Account::CredentialKind::Uuid,
+            [&CachedUuids](const std::shared_ptr<const Prism::Account::AccountBinding>&,
+                const Prism::Account::CredentialMaterial& Material)
+            {
+                if (Material.Credential.View().Size() == 16U)
+                {
+                    std::array<std::uint8_t, 16> Entry{};
+                    for (std::size_t Index = 0; Index < Entry.size(); ++Index)
+                    {
+                        Entry[Index] = std::to_integer<std::uint8_t>(Material.Credential.View().Bytes()[Index]);
+                    }
+                    CachedUuids.push_back(Entry);
+                }
+            });
         return PreparedBinding{std::move(Request.Instance), std::move(Configuration),
-            Request.Authentication.Authenticator, Request.Authentication.Credentials,
+            Request.Authentication.Authenticator, Request.Authentication.Credentials, std::move(CachedUuids),
             std::move(Request.Datagrams), Request.Authentication.Generation,
             std::move(Request.GenerationUseState), std::move(Request.Executor)};
     }

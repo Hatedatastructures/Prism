@@ -103,6 +103,16 @@ namespace Prism::Network::Dns
             -> std::optional<IpList>;
 
         /**
+         * @brief 只读查询未过期缓存条目，不修改 LRU 链或驱逐表项。
+         * @param Domain 借用的查询域名。
+         * @param QTypeValue DNS 查询类型。
+         * @return 命中返回地址表副本，负缓存命中返回空表；未命中或已过期丢弃时返回空值。
+         * @note 可在共享锁下并发调用。
+         */
+        [[nodiscard]] auto Peek(std::string_view Domain, std::uint16_t QTypeValue) const
+            -> std::optional<IpList>;
+
+        /**
          * @brief 按配置钳制 TTL 并写入结果。
          * @param Input 拥有域名和地址的写入值。
          * @note 正缓存的钳制后 TTL 不大于零时不写入。

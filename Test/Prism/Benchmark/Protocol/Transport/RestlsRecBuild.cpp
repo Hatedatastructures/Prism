@@ -3,8 +3,8 @@
  * @brief ReSTLS fresh-frame 与会话复用缓冲构造的机制探针。
  */
 
-#include <Prism/Protocols/Transport/Restls/Codec/FrameBuild.hpp>
-#include <Prism/Protocols/Transport/Restls/Records.hpp>
+#include <Prism/Protocols/Restls/Codec/FrameBuild.hpp>
+#include <Prism/Protocols/Restls/Records.hpp>
 
 #include <gtest/gtest.h>
 

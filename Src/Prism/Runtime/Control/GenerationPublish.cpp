@@ -14,6 +14,7 @@ namespace Prism::Runtime
               std::make_shared<const AccountSnapshot>(std::vector<Prism::AccountId>{},
                   std::vector<Prism::AccountId>{}, false)}))
     {
+        FastState_.store(State_.load(std::memory_order_relaxed).get(), std::memory_order_release);
     }
 
     auto GenPublish::Current() const noexcept
@@ -32,6 +33,10 @@ namespace Prism::Runtime
     auto GenPublish::Contains(const Prism::GenerationId Id) const noexcept
         -> bool
     {
+        if (Id && FastActiveGenerationId_.load(std::memory_order_acquire) == Id.Value())
+        {
+            return true;
+        }
         const auto State = State_.load(std::memory_order_acquire);
         if (State->Active && State->Active->Id() == Id)
         {
@@ -71,11 +76,11 @@ namespace Prism::Runtime
         {
             return std::unexpected(Failure{Prism::Fault::Code::WouldBlock});
         }
-        const auto State = State_.load(std::memory_order_acquire);
-        if (!State->Accounts || !State->Accounts->IsAdmitted(Id))
+        const auto* State = FastState_.load(std::memory_order_acquire);
+        if (!State || !State->Accounts || !State->Accounts->IsAdmitted(Id))
         {
             AdmissionGate_->ReleaseAccountAdmission();
-            if (State->Accounts && State->Accounts->Closed)
+            if (State && State->Accounts && State->Accounts->Closed)
             {
                 return std::unexpected(Failure{Prism::Fault::Code::Canceled});
             }
@@ -191,8 +196,15 @@ namespace Prism::Runtime
             return std::unexpected(PublishError::AdmissionBusy);
         }
         auto Expected = Token.Expected_;
+        const auto* NextRaw = Token.Next_.get();
+        const auto NextGenId = (NextRaw && NextRaw->Active) ? NextRaw->Active->Id().Value() : 0U;
         const auto Published = State_.compare_exchange_strong(Expected, Token.Next_,
             std::memory_order_acq_rel, std::memory_order_acquire);
+        if (Published)
+        {
+            FastState_.store(NextRaw, std::memory_order_release);
+            FastActiveGenerationId_.store(NextGenId, std::memory_order_release);
+        }
         AdmissionGate_->EndPublication();
         if (!Published)
         {
@@ -221,7 +233,10 @@ namespace Prism::Runtime
             auto Closed = std::make_shared<const AccountSnapshot>(std::vector<Prism::AccountId>{},
                 std::vector<Prism::AccountId>{}, true);
             auto Next = std::make_shared<const Published>(Published{{}, {}, std::move(Closed)});
+            const auto* NextRaw = Next.get();
             State_.store(std::move(Next), std::memory_order_release);
+            FastState_.store(NextRaw, std::memory_order_release);
+            FastActiveGenerationId_.store(0U, std::memory_order_release);
             AdmissionGate_->EndPublication();
             return true;
         }
@@ -298,12 +313,14 @@ namespace Prism::Runtime
                 std::move(Revoked), false);
             auto Next = std::make_shared<const Published>(
                 Published{Current->Active, Current->RetiredGenerations, std::move(Accounts)});
+            const auto* NextRaw = Next.get();
             auto Expected = Current;
             if (!State_.compare_exchange_strong(Expected, std::move(Next), std::memory_order_acq_rel,
                     std::memory_order_acquire))
             {
                 return std::unexpected(Failure{Prism::Fault::Code::WouldBlock});
             }
+            FastState_.store(NextRaw, std::memory_order_release);
             return {};
         }
         catch (...)
@@ -326,12 +343,14 @@ namespace Prism::Runtime
                 Current->Accounts->Revoked, true);
             auto Next = std::make_shared<const Published>(
                 Published{Current->Active, Current->RetiredGenerations, std::move(Accounts)});
+            const auto* NextRaw = Next.get();
             auto Expected = Current;
             if (!State_.compare_exchange_strong(Expected, std::move(Next), std::memory_order_acq_rel,
                     std::memory_order_acquire))
             {
                 return std::unexpected(Failure{Prism::Fault::Code::WouldBlock});
             }
+            FastState_.store(NextRaw, std::memory_order_release);
             return {};
         }
         catch (...)

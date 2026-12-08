@@ -10,7 +10,6 @@ set(PrismApplicationPublicHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/OperationsConfig.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/RestartPolicy.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/RunSnapshot.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/HistoryStore.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/StoreRun.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Storage/UseLedger.hpp"
 )
@@ -103,7 +102,6 @@ PrismAddStaticTarget(PrismApplication
         Startup/Tasks/Errors.cpp
         Startup/StartTransaction.cpp
         Storage/Store/DirectoryLock.cpp
-        Storage/HistoryStore.cpp
         Storage/Store/SqliteUsage.cpp
         Storage/StoreRun.cpp
         Storage/UseLedger.cpp

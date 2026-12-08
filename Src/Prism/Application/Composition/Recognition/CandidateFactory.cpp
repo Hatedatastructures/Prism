@@ -109,6 +109,8 @@ namespace Prism::Composition::Recognition
         Spec.UseAvailableWindow = true;
         Spec.Inspect = [](const Core::ProbeSnapshot& Snapshot)
         { return detail::InspectOpaqueLength(Snapshot, 43); };
+        Spec.SyncPrepare = [Binding](const Core::PrepareContext& Context) -> Core::PrepareResult
+        { return PrepareBoundSs(Binding, Context); };
         Spec.Prepare = [Binding](Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
         { co_return PrepareBoundSs(Binding, std::move(Context)); };
         return {std::move(Spec), std::move(Binding)};
@@ -117,19 +119,47 @@ namespace Prism::Composition::Recognition
     auto CandidateFactory::MakeAnytls(CandidateOptions Options, Prism::Anytls::IngressOptions Config)
         -> CandidateBinding
     {
-        const auto Password = Config.Configuration.Password;
+        const auto ExpectedHash = Prism::Anytls::PasswordHash(Config.Configuration.Password);
         auto Spec = detail::BaseSpec(std::move(Options), "anytls", Prism::Contract::ProtocolType::AnyTls);
         Spec.Kind = Core::CandidateKind::Opaque;
         Spec.RequiresAuthentication = true;
         Spec.Fallback = true;
         Spec.MinimumBytes = Prism::Anytls::AuthFrameHdrlen;
-        Spec.Inspect = [Password](const Core::ProbeSnapshot& Snapshot)
-        { return detail::InspectAnytls(Snapshot, Password); };
-        Spec.Prepare = [Password](Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
+        Spec.Inspect = [ExpectedHash](const Core::ProbeSnapshot& Snapshot)
         {
-            co_return detail::PrepareAnytls(
-                detail::AnytlsPrepareRequest{Context.Candidate, Password, Context.Snapshot});
+            const auto Data = detail::SnapshotBytes(Snapshot);
+            if (Data.size() < ExpectedHash.size())
+            {
+                return Core::MatchState::NeedMore;
+            }
+            const std::string_view Got(reinterpret_cast<const char*>(Data.data()), ExpectedHash.size());
+            const std::string_view Expected(reinterpret_cast<const char*>(ExpectedHash.data()),
+                ExpectedHash.size());
+            if (!Prism::ConstantTimeEqual(Got, Expected))
+            {
+                return Core::MatchState::Rejected;
+            }
+            return Core::MatchState::Authenticated;
         };
+        Spec.SyncPrepare = [ExpectedHash](const Core::PrepareContext& Context) -> Core::PrepareResult
+        {
+            const auto Data = detail::SnapshotBytes(Context.Snapshot);
+            if (Data.size() < ExpectedHash.size())
+            {
+                return detail::NeedMore(Context.Candidate);
+            }
+            const std::string_view Got(reinterpret_cast<const char*>(Data.data()), ExpectedHash.size());
+            const std::string_view Expected(reinterpret_cast<const char*>(ExpectedHash.data()),
+                ExpectedHash.size());
+            if (!Prism::ConstantTimeEqual(Got, Expected))
+            {
+                return detail::NoMatch(Context.Candidate);
+            }
+            return detail::Accepted(Context.Candidate);
+        };
+        Spec.Prepare = [SyncPrepare = Spec.SyncPrepare](
+                           Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
+        { co_return SyncPrepare(Context); };
         auto Handler = std::make_shared<Prism::Anytls::Ingress>(std::move(Config));
         return CandidateBinding{std::move(Spec), std::move(Handler)};
     }
@@ -162,6 +192,12 @@ namespace Prism::Composition::Recognition
         Spec.Inspect = detail::InspectVless;
         Spec.NextBoundary = detail::VlessNextBoundary;
         Spec.UseAvailableWindow = true;
+        Spec.SyncPrepare = [Uuid, AuthenticatorOwner, UdpEnabled](
+                               const Core::PrepareContext& Context) -> Core::PrepareResult
+        {
+            return detail::PrepareVless(detail::VlessPrepareRequest{Context.Candidate, Uuid,
+                AuthenticatorOwner, Context.Snapshot, UdpEnabled});
+        };
         Spec.Prepare = [Uuid, AuthenticatorOwner, UdpEnabled](
                            Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
         {
@@ -196,6 +232,12 @@ namespace Prism::Composition::Recognition
         Spec.Fallback = true;
         Spec.MinimumBytes = Prism::Trojan::CredentialLen + 2;
         Spec.Inspect = detail::InspectTrojan;
+        Spec.SyncPrepare = [EnableTcp, EnableUdp, AuthenticatorOwner](
+                               const Core::PrepareContext& Context) -> Core::PrepareResult
+        {
+            return detail::PrepareTrojan(detail::TrojanPrepareRequest{Context.Candidate, {}, EnableTcp,
+                EnableUdp, AuthenticatorOwner, Context.Snapshot});
+        };
         Spec.Prepare = [EnableTcp, EnableUdp, AuthenticatorOwner](
                            Core::PrepareContext Context) -> Net::awaitable<Core::PrepareResult>
         {

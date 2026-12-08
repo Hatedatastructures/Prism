@@ -100,10 +100,18 @@ namespace Prism::Recognition
             if (Part.Failure.Failed())
             {
                 Terminal_ = Part.Failure;
-                Result.Status = RecognitionStatus::IoError;
-                if (Read == 0 && IsEof(Terminal_))
+                if (IsEof(Terminal_))
                 {
+                    if (Size() >= Minimum)
+                    {
+                        Result.Status = RecognitionStatus::Accepted;
+                        co_return Result;
+                    }
                     Result.Status = RecognitionStatus::EndOfStream;
+                }
+                else
+                {
+                    Result.Status = RecognitionStatus::IoError;
                 }
                 Result.Error = Prism::Fault::ToNative(Terminal_);
                 co_return Result;
@@ -172,10 +180,19 @@ namespace Prism::Recognition
         if (Part.Failure.Failed())
         {
             Terminal_ = Part.Failure;
-            Result.Status = RecognitionStatus::IoError;
-            if (Read == 0 && IsEof(Terminal_))
+            if (IsEof(Terminal_))
             {
+                if (Read > 0)
+                {
+                    Result.Status = RecognitionStatus::Accepted;
+                    Result.Failure = {};
+                    co_return Result;
+                }
                 Result.Status = RecognitionStatus::EndOfStream;
+            }
+            else
+            {
+                Result.Status = RecognitionStatus::IoError;
             }
             Result.Failure = Terminal_;
             co_return Result;

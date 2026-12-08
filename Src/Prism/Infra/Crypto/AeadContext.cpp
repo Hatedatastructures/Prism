@@ -8,23 +8,40 @@
 #include <openssl/evp.h>
 #include <openssl/mem.h>
 
+#include <cstring>
+#include <new>
 #include <utility>
 
 namespace Prism::Crypto
 {
-    auto AeadContext::ReleaseCtx(evp_aead_ctx_st* Context) noexcept
+    auto AeadContext::ResetCtx() noexcept
         -> void
     {
-        if (Context)
+        if (Initialized_)
         {
-            EVP_AEAD_CTX_cleanup(Context);
-            delete Context;
+            EVP_AEAD_CTX_cleanup(CtxPtr());
+            OPENSSL_cleanse(Storage_.data(), sizeof(EVP_AEAD_CTX));
+            Initialized_ = false;
         }
     }
 
-    AeadContext::AeadContext(const AeadCipher Cipher, const std::span<const std::uint8_t> Key)
-        : Ctx_(nullptr, &ReleaseCtx), KeyLength_(Key.size())
+    auto AeadContext::CtxPtr() noexcept
+        -> evp_aead_ctx_st*
     {
+        return std::launder(reinterpret_cast<EVP_AEAD_CTX*>(Storage_.data()));
+    }
+
+    auto AeadContext::CtxPtr() const noexcept
+        -> const evp_aead_ctx_st*
+    {
+        return std::launder(reinterpret_cast<const EVP_AEAD_CTX*>(Storage_.data()));
+    }
+
+    AeadContext::AeadContext(const AeadCipher Cipher, const std::span<const std::uint8_t> Key)
+        : KeyLength_(Key.size())
+    {
+        static_assert(sizeof(EVP_AEAD_CTX) <= sizeof(Storage_));
+        static_assert(alignof(EVP_AEAD_CTX) <= alignof(std::max_align_t));
         const EVP_AEAD* Aead = nullptr;
         switch (Cipher)
         {
@@ -53,23 +70,33 @@ namespace Prism::Crypto
             return;
         }
 
-        auto* RawCtx = new EVP_AEAD_CTX;
+        auto* RawCtx = ::new (static_cast<void*>(Storage_.data())) EVP_AEAD_CTX;
         EVP_AEAD_CTX_zero(RawCtx);
         if (!EVP_AEAD_CTX_init(RawCtx, Aead, Key.data(), Key.size(), EVP_AEAD_DEFAULT_TAG_LENGTH, nullptr))
         {
             EVP_AEAD_CTX_cleanup(RawCtx);
-            delete RawCtx;
+            OPENSSL_cleanse(Storage_.data(), sizeof(EVP_AEAD_CTX));
             return;
         }
-        Ctx_.reset(RawCtx);
+        Initialized_ = true;
     }
 
-    AeadContext::~AeadContext() noexcept = default;
+    AeadContext::~AeadContext() noexcept
+    {
+        ResetCtx();
+    }
 
     AeadContext::AeadContext(AeadContext&& Other) noexcept
-        : Ctx_(std::move(Other.Ctx_)), Nonce_(Other.Nonce_), KeyLength_(Other.KeyLength_),
-          NonceLen_(Other.NonceLen_)
+        : Nonce_(Other.Nonce_), KeyLength_(Other.KeyLength_), NonceLen_(Other.NonceLen_)
     {
+        if (Other.Initialized_)
+        {
+            auto* Dst = ::new (static_cast<void*>(Storage_.data())) EVP_AEAD_CTX;
+            std::memcpy(Dst, Other.CtxPtr(), sizeof(EVP_AEAD_CTX));
+            Initialized_ = true;
+            OPENSSL_cleanse(Other.Storage_.data(), sizeof(EVP_AEAD_CTX));
+            Other.Initialized_ = false;
+        }
         Other.Nonce_.fill(0);
     }
 
@@ -77,7 +104,15 @@ namespace Prism::Crypto
     {
         if (this != &Other)
         {
-            Ctx_ = std::move(Other.Ctx_);
+            ResetCtx();
+            if (Other.Initialized_)
+            {
+                auto* Dst = ::new (static_cast<void*>(Storage_.data())) EVP_AEAD_CTX;
+                std::memcpy(Dst, Other.CtxPtr(), sizeof(EVP_AEAD_CTX));
+                Initialized_ = true;
+                OPENSSL_cleanse(Other.Storage_.data(), sizeof(EVP_AEAD_CTX));
+                Other.Initialized_ = false;
+            }
             Nonce_ = Other.Nonce_;
             KeyLength_ = Other.KeyLength_;
             NonceLen_ = Other.NonceLen_;
@@ -100,7 +135,7 @@ namespace Prism::Crypto
         -> Fault::Code
     {
         constexpr auto MaxSize = std::numeric_limits<std::size_t>::max();
-        if (!Ctx_ || IsNonceExhausted() || Plaintext.size() > MaxSize - TagLength())
+        if (!Initialized_ || IsNonceExhausted() || Plaintext.size() > MaxSize - TagLength())
         {
             return Fault::Code::CryptoError;
         }
@@ -112,7 +147,7 @@ namespace Prism::Crypto
         }
 
         std::size_t OutLen = 0;
-        const auto Result = EVP_AEAD_CTX_seal(Ctx_.get(), Out.data(), &OutLen, Out.size(), Nonce_.data(),
+        const auto Result = EVP_AEAD_CTX_seal(CtxPtr(), Out.data(), &OutLen, Out.size(), Nonce_.data(),
             NonceLen_, Plaintext.data(), Plaintext.size(), AdditionalData.data(), AdditionalData.size());
 
         if (!Result)
@@ -134,7 +169,7 @@ namespace Prism::Crypto
         const std::span<const std::uint8_t> AdditionalData)
         -> Fault::Code
     {
-        if (!Ctx_ || IsNonceExhausted() || Ciphertext.size() < TagLength())
+        if (!Initialized_ || IsNonceExhausted() || Ciphertext.size() < TagLength())
         {
             return Fault::Code::CryptoError;
         }
@@ -152,7 +187,7 @@ namespace Prism::Crypto
             OutputData = &EmptyOutput;
         }
         std::size_t OutLen = 0;
-        const auto Result = EVP_AEAD_CTX_open(Ctx_.get(), OutputData, &OutLen, Out.size(), Nonce_.data(),
+        const auto Result = EVP_AEAD_CTX_open(CtxPtr(), OutputData, &OutLen, Out.size(), Nonce_.data(),
             NonceLen_, Ciphertext.data(), Ciphertext.size(), AdditionalData.data(), AdditionalData.size());
 
         if (!Result)
@@ -174,7 +209,7 @@ namespace Prism::Crypto
         -> Fault::Code
     {
         constexpr auto MaxSize = std::numeric_limits<std::size_t>::max();
-        if (!Ctx_ || Input.Nonce.size() != NonceLen_ || Input.Plaintext.size() > MaxSize - TagLength())
+        if (!Initialized_ || Input.Nonce.size() != NonceLen_ || Input.Plaintext.size() > MaxSize - TagLength())
         {
             return Fault::Code::CryptoError;
         }
@@ -186,7 +221,7 @@ namespace Prism::Crypto
         }
 
         std::size_t OutLen = 0;
-        const auto Result = EVP_AEAD_CTX_seal(Ctx_.get(), Input.Out.data(), &OutLen, Input.Out.size(),
+        const auto Result = EVP_AEAD_CTX_seal(CtxPtr(), Input.Out.data(), &OutLen, Input.Out.size(),
             Input.Nonce.data(), Input.Nonce.size(), Input.Plaintext.data(), Input.Plaintext.size(),
             Input.AdditionalData.data(), Input.AdditionalData.size());
 
@@ -207,7 +242,7 @@ namespace Prism::Crypto
     auto AeadContext::Open(const OpenInput Input)
         -> Fault::Code
     {
-        if (!Ctx_ || Input.Nonce.size() != NonceLen_ || Input.Ciphertext.size() < TagLength())
+        if (!Initialized_ || Input.Nonce.size() != NonceLen_ || Input.Ciphertext.size() < TagLength())
         {
             return Fault::Code::CryptoError;
         }
@@ -225,7 +260,7 @@ namespace Prism::Crypto
             OutputData = &EmptyOutput;
         }
         std::size_t OutLen = 0;
-        const auto Result = EVP_AEAD_CTX_open(Ctx_.get(), OutputData, &OutLen, Input.Out.size(),
+        const auto Result = EVP_AEAD_CTX_open(CtxPtr(), OutputData, &OutLen, Input.Out.size(),
             Input.Nonce.data(), Input.Nonce.size(), Input.Ciphertext.data(), Input.Ciphertext.size(),
             Input.AdditionalData.data(), Input.AdditionalData.size());
 

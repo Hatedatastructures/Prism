@@ -10,7 +10,7 @@
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Common/Provider/Lifecycle/Owner.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Trojan.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>

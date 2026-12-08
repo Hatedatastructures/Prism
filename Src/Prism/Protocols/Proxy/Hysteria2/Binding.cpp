@@ -2,6 +2,7 @@
  * @file Binding.cpp
  * @brief Hysteria2 配置准备与 QUIC provider 生命周期。
  */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Binding.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Detail/QuicSession.hpp>
 
@@ -56,45 +57,13 @@ namespace Prism::Hysteria2
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
         }
-        if (Lifetime_->Closed())
+        auto Prep = Prism::Protocols::PrepareQuicAccept(Value->Input, Value->Services.Network, Lifetime_,
+            std::move(Request));
+        if (!Prep)
         {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Accept"});
+            return std::unexpected(Prep.error());
         }
-        if (!Lifetime_->CanAdmit())
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Accept"});
-        }
-        if (!Request.GenerationUse || !Value->Input.Generation ||
-            Request.GenerationUse.Generation() != Value->Input.Generation->Id() ||
-            Request.GenerationUse.BindingId() != Value->Input.Instance ||
-            Request.Metadata.TaskIdentity.Generation != Value->Input.Generation->Id())
-        {
-            return std::unexpected(
-                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::GenerationMismatch,
-                    Value->Input.Instance, "Quic.Generation"});
-        }
-        auto Listener = Value->Services.Network.Listener;
-        auto* ListenerExecutor = &Listener.Executor;
-        if (Listener.ProtocolExecutor)
-        {
-            ListenerExecutor = &Listener.ProtocolExecutor;
-        }
-        auto Placement = Prism::Protocols::PlaceQuicExecutor(Value->Services.Network.AssociationExecutors,
-            Request.Metadata.TaskIdentity.SessionId, *ListenerExecutor);
-        if (!Placement)
-        {
-            return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Executor"});
-        }
-        Request.Metadata.TaskIdentity.WorkerId = Placement->WorkerId;
-        Listener.ProtocolExecutor = boost::asio::make_strand(Placement->Executor);
-        auto Generation =
-            Prism::Quic::AttachServerConnectionId(Value->Input.Generation, Request.ServerConnectionId);
-        auto Owner = std::make_shared<QuicSession>(Value,
-            Prism::Protocols::QuicPrep{std::move(Listener), std::move(Request), Lifetime_,
-                std::move(Generation), Value->Services.Network.Traffic});
+        auto Owner = std::make_shared<QuicSession>(Value, std::move(*Prep));
         Owner->Build();
         if (!Lifetime_->Track(Owner))
         {
@@ -108,6 +77,18 @@ namespace Prism::Hysteria2
         -> void
     {
         Lifetime_->Close();
+    }
+
+    [[nodiscard]] auto Binding::RouteHints() const
+        -> Prism::Contract::QuicRouteHints
+    {
+        const auto State = Prepared_.load(std::memory_order_acquire);
+        if (!State)
+        {
+            return {};
+        }
+        return Prism::Contract::QuicRouteHints{State->Input.Config.Alpn, State->Input.Config.ServerName,
+            false};
     }
 
     [[nodiscard]] auto Binding::IsRetired() const noexcept

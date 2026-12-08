@@ -14,50 +14,66 @@
 #if defined(_WIN32)
 namespace
 {
-    [[nodiscard]] auto ConvertUtc(const std::time_t* Clock, std::tm* Utc) noexcept
+    [[nodiscard]] auto ConvertLocalTime(const std::time_t* Clock, std::tm* Local) noexcept
         -> bool
     {
-        return ::gmtime_s(Utc, Clock) == 0;
+        return ::localtime_s(Local, Clock) == 0;
     }
 } // namespace
 #else
 namespace
 {
-    [[nodiscard]] auto ConvertUtc(const std::time_t* Clock, std::tm* Utc) noexcept
+    [[nodiscard]] auto ConvertLocalTime(const std::time_t* Clock, std::tm* Local) noexcept
         -> bool
     {
-        return ::gmtime_r(Clock, Utc) != nullptr;
+        return ::localtime_r(Clock, Local) != nullptr;
     }
 } // namespace
 #endif
 
 namespace Prism::Diagnose::Detail
 {
+    namespace
+    {
+        /**
+         * @brief 将本地毫秒时间戳直接追加到输出字符串末尾。
+         * @param Output 接收时间戳文本的目标字符串。
+         * @param Milliseconds 系统 epoch 毫秒数。
+         */
+        auto AppendHumanTimestamp(std::string& Output, const std::uint64_t Milliseconds)
+            -> void
+        {
+            const auto Point = std::chrono::system_clock::time_point{
+                std::chrono::milliseconds{static_cast<std::int64_t>(Milliseconds)}};
+            const auto WholeSeconds = std::chrono::floor<std::chrono::seconds>(Point);
+            const auto Clock = std::chrono::system_clock::to_time_t(WholeSeconds);
+            std::tm Local{};
+            if (!ConvertLocalTime(&Clock, &Local))
+            {
+                return;
+            }
+            std::array<char, 32> Buffer{};
+            const auto Length = std::strftime(Buffer.data(), Buffer.size(), "[%Y-%m-%d %H:%M:%S", &Local);
+            if (Length == 0U)
+            {
+                return;
+            }
+            const auto Fraction = static_cast<unsigned>(Milliseconds % 1000U);
+            Output.append(Buffer.data(), Length);
+            Output.push_back('.');
+            Output.push_back(static_cast<char>('0' + (Fraction / 100U)));
+            Output.push_back(static_cast<char>('0' + ((Fraction / 10U) % 10U)));
+            Output.push_back(static_cast<char>('0' + (Fraction % 10U)));
+            Output.append("] ");
+        }
+    } // namespace
+
     auto FormatHumanTimestamp(const std::uint64_t Milliseconds)
         -> std::string
     {
-        const auto Point = std::chrono::system_clock::time_point{
-            std::chrono::milliseconds{static_cast<std::int64_t>(Milliseconds)}};
-        const auto WholeSeconds = std::chrono::floor<std::chrono::seconds>(Point);
-        const auto Clock = std::chrono::system_clock::to_time_t(WholeSeconds);
-        std::tm Utc{};
-        if (!ConvertUtc(&Clock, &Utc))
-        {
-            return {};
-        }
-        std::array<char, 32> Buffer{};
-        const auto Length = std::strftime(Buffer.data(), Buffer.size(), "[%Y-%m-%d %H:%M:%S", &Utc);
-        if (Length == 0U)
-        {
-            return {};
-        }
-        const auto Fraction = static_cast<unsigned>(Milliseconds % 1000U);
-        std::string Result(Buffer.data(), Length);
-        Result.push_back('.');
-        Result.push_back(static_cast<char>('0' + (Fraction / 100U)));
-        Result.push_back(static_cast<char>('0' + ((Fraction / 10U) % 10U)));
-        Result.push_back(static_cast<char>('0' + (Fraction % 10U)));
-        Result.append("] ");
+        std::string Result;
+        Result.reserve(32U);
+        AppendHumanTimestamp(Result, Milliseconds);
         return Result;
     }
 
@@ -73,16 +89,24 @@ namespace Prism::Diagnose::Detail
             }
             return Payload;
         }
-        auto Payload = CtxDecoder::RenderHuman(Record.Context, Record.Message);
-        if (Record.Level != LogLevel::Access)
+        std::string Payload;
+        Payload.reserve(64U + Record.Context.Prefix.View().size() + Record.Message.size());
+        AppendHumanTimestamp(Payload, Record.TimestampMilliseconds);
+        if (Record.Level == LogLevel::Access)
         {
-            Payload.insert(0U, "[" + std::string(LogLevelName(Record.Level)) + "] ");
+            Payload.append("[Info] ");
         }
+        else
+        {
+            Payload.push_back('[');
+            Payload.append(LogLevelName(Record.Level));
+            Payload.append("] ");
+        }
+        CtxDecoder::AppendHuman(Payload, Record.Context, Record.Message);
         if (Record.MessageTruncated)
         {
             Payload.append(" [MessageTruncated=true]");
         }
-        Payload.insert(0U, FormatHumanTimestamp(Record.TimestampMilliseconds));
         return Payload;
     }
 } // namespace Prism::Diagnose::Detail

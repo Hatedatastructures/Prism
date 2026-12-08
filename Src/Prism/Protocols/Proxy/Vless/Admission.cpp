@@ -4,7 +4,7 @@
 #include <Prism/Protocols/Proxy/Vless/Admission.hpp>
 #include <Prism/Protocols/Proxy/Vless/Packet/Tunnel.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/RootSession.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/Options.hpp>
+#include <Prism/Protocols/Multiplex/Root/Options.hpp>
 
 #include <exception>
 #include <utility>
@@ -197,6 +197,10 @@ namespace Prism::Vless
         Plane.AccountId = Connection->AccountId();
         Plane.Identity = std::string(Connection->Identity());
         Plane.AccountLease = Connection->TakeAuthLease();
+        if (Plane.DisplayIdentity.empty() && Plane.AccountLease)
+        {
+            Plane.DisplayIdentity = std::string(Plane.AccountLease.DisplayIdentity());
+        }
         Plane.ProtocolAuthenticated = true;
         Prism::Protocols::DatagramBinding DatagramBinding{Input.Datagrams,
             {.Request = std::move(Input.Metadata),

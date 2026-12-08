@@ -1,5 +1,6 @@
 /** @file Relay.cpp @brief 有界双向中继状态、泵循环与运行入口。 */
 #include <Prism/Contracts/Services/Stream.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Dialer/RelayService.hpp>
 #include <Prism/Network/Relay.hpp>
 #include <Prism/Network/Transport/Activity/ConnLifetime.hpp>
@@ -59,21 +60,20 @@ namespace Prism::Network::Relay
         [[nodiscard]] auto MakeRelayExecutor(const Net::any_io_executor& Executor)
             -> Net::any_io_executor
         {
-            if (Executor.target<Net::strand<Net::any_io_executor>>())
-                return Executor;
-            return Net::make_strand(Executor);
+            return Prism::Executor::MakeStrand(Executor);
         }
 
         /** @brief 持有中继请求、执行域、缓冲及双向转发状态。 */
         class RelayState final
         {
         public:
-            static constexpr std::size_t InitialBufferSize{4U * 1024U};
-            static constexpr std::size_t DirectInitialBufferSize{16U * 1024U};
+            static constexpr std::size_t InitialBufferSize{64U * 1024U};
+            static constexpr std::size_t DirectInitialBufferSize{64U * 1024U};
             static constexpr std::size_t PressureBufferSize{16U * 1024U};
             static constexpr std::size_t PressureHighWater{20U * 1024U * 1024U};
             static constexpr std::size_t PressureLowWater{16U * 1024U * 1024U};
-            static constexpr std::size_t ImmediateBatchSize{16U};
+            static constexpr std::size_t ImmediateBatchSize{64U};
+            static constexpr std::uint64_t TrafficBatchSize{8U * 1024U * 1024U};
             static constexpr auto BufferIdleTime{std::chrono::seconds(2)};
 
             explicit RelayState(Request& Value, const bool Raw, Net::any_io_executor Domain)
@@ -85,6 +85,10 @@ namespace Prism::Network::Relay
                 -> void
             {
                 const auto Current = Buffers[Direction].Size();
+                // 稳态全速（已达上限且无内存压力）每 64 批采样一次 BytePool::UsedBytes，消除 8 核原子缓存行争用。
+                if (Current == Input.BufferSize && !MemoryConstrained &&
+                    Transferred > Current / 4U && ((++AdaptProbeCounter[Direction] & 63U) != 0U))
+                    return;
                 const auto Minimum = (std::min)(InitialBufferSize, Input.BufferSize);
                 const auto Maximum = BufferLimit();
                 auto Next = Current;
@@ -97,7 +101,7 @@ namespace Prism::Network::Relay
                 else if (Transferred == Current && Current < Maximum)
                 {
                     SmallReads[Direction] = 0;
-                    if (++FullReads[Direction] < 2U)
+                    if (++FullReads[Direction] < 1U)
                         return;
                     Next = Current + (std::min)(Current, Maximum - Current);
                     FullReads[Direction] = 0;
@@ -126,6 +130,10 @@ namespace Prism::Network::Relay
             auto Record(const std::size_t Direction, Fault::Failure Failure) noexcept
                 -> void
             {
+                if (Direction < PendingTraffic.size())
+                {
+                    FlushTraffic(Direction);
+                }
                 if (Failure.Succeeded())
                     return;
                 if (Output.DirectionFailure[Direction].Succeeded())
@@ -141,6 +149,8 @@ namespace Prism::Network::Relay
             auto Close() noexcept
                 -> void
             {
+                FlushTraffic(0U);
+                FlushTraffic(1U);
                 if (Closed)
                     return;
                 Closed = true;
@@ -279,12 +289,22 @@ namespace Prism::Network::Relay
                 return false;
             }
 
-            auto Touch()
+            auto Touch() noexcept
+                -> void
+            {
+                if (Input.IdleTimeout.count() > 0)
+                {
+                    ActivitySeen = true;
+                }
+            }
+
+            auto InitIdleClock() noexcept
                 -> void
             {
                 if (Input.IdleTimeout.count() > 0)
                 {
                     LastActivity = std::chrono::steady_clock::now();
+                    ActivitySeen = false;
                 }
             }
 
@@ -327,6 +347,22 @@ namespace Prism::Network::Relay
                 Input.FirstTransfer->OnFirstTransfer(Direction);
             }
 
+            auto FlushTraffic(const std::size_t Direction) noexcept
+                -> void
+            {
+                const auto Bytes = std::exchange(PendingTraffic[Direction], 0U);
+                if (Bytes == 0U || !Input.Observation.Sink)
+                {
+                    return;
+                }
+                auto Flow = Foundation::TrafficObservation::Direction::Download;
+                if (Direction == 0)
+                {
+                    Flow = Foundation::TrafficObservation::Direction::Upload;
+                }
+                Input.Observation.Transfer(static_cast<std::size_t>(Bytes), Flow);
+            }
+
             [[nodiscard]] auto CommitWrite(const std::size_t Direction, const std::size_t Remaining,
                 const IoResult Part)
                 -> bool
@@ -339,15 +375,16 @@ namespace Prism::Network::Relay
                 }
                 Output.Total[Direction] += Part.Bytes;
                 if (Part.Bytes != 0U)
-                    ReportFirstTransfer(Direction);
-                if (Input.Observation.Sink)
                 {
-                    auto Flow = Foundation::TrafficObservation::Direction::Download;
-                    if (Direction == 0)
+                    ReportFirstTransfer(Direction);
+                    if (Input.Observation.Sink)
                     {
-                        Flow = Foundation::TrafficObservation::Direction::Upload;
+                        PendingTraffic[Direction] += Part.Bytes;
+                        if (PendingTraffic[Direction] >= TrafficBatchSize)
+                        {
+                            FlushTraffic(Direction);
+                        }
                     }
-                    Input.Observation.Transfer(Part.Bytes, Flow);
                 }
                 if (Part.Failure.Failed() || Part.Bytes == 0)
                 {
@@ -375,22 +412,28 @@ namespace Prism::Network::Relay
             std::array<std::size_t, 2> SmallReads{};
             std::array<bool, 2> TryImmediateRead{};
             std::array<bool, 2> TrimOnIdle{};
+            std::array<std::uint32_t, 2> AdaptProbeCounter{};
             std::chrono::steady_clock::time_point LastActivity{};
+            bool ActivitySeen{false};
             Result Output;
             std::size_t Completed{0};
             bool Closed{false};
             bool MemoryConstrained{false};
             std::array<bool, 2> FirstTransferReported{};
+            std::array<std::uint64_t, 2> PendingTraffic{0, 0};
 
         private:
             /** @brief 按共享池的预约块观察值限制缓冲，并用滞回避免边界抖动。 */
             [[nodiscard]] auto BufferLimit() noexcept
                 -> std::size_t
             {
+                const auto Limit = Input.Bytes->LimitBytes();
+                const auto HighWater = (std::max)(PressureHighWater, (Limit / 4U) * 3U);
+                const auto LowWater = (std::max)(PressureLowWater, Limit / 2U);
                 const auto Used = Input.Bytes->UsedBytes();
-                if (Used >= PressureHighWater)
+                if (Used >= HighWater)
                     MemoryConstrained = true;
-                else if (Used <= PressureLowWater)
+                else if (Used <= LowWater)
                     MemoryConstrained = false;
                 if (MemoryConstrained)
                 {
@@ -447,6 +490,7 @@ namespace Prism::Network::Relay
             while (!Owner->Closed)
             {
                 bool Suspended = false;
+#ifndef _WIN32
                 if (Owner->Direct[Direction] &&
                     (Owner->Buffers[Direction].Size() == 0 || Owner->TrimOnIdle[Direction]))
                 {
@@ -459,6 +503,7 @@ namespace Prism::Network::Relay
                         continue;
                     Owner->TryImmediateRead[Direction] = true;
                 }
+#endif
                 if (!Owner->PrepareReadBuffer(Direction))
                     break;
                 const auto Buffer = Owner->Buffers[Direction].WritableBytes();
@@ -556,6 +601,7 @@ namespace Prism::Network::Relay
                 }
             }
             Owner->Buffers[Direction].Release();
+            Owner->FlushTraffic(Direction);
             Owner->FinishPump();
         }
 
@@ -581,12 +627,16 @@ namespace Prism::Network::Relay
                 {
                     Owner->Record(0, Fault::FromNative(static_cast<std::error_code>(Error)));
                 }
-                else if (std::chrono::steady_clock::now() < Owner->LastActivity + Owner->Input.IdleTimeout)
-                {
-                    continue;
-                }
                 else
                 {
+                    if (std::exchange(Owner->ActivitySeen, false))
+                    {
+                        Owner->LastActivity = std::chrono::steady_clock::now();
+                    }
+                    if (std::chrono::steady_clock::now() < Owner->LastActivity + Owner->Input.IdleTimeout)
+                    {
+                        continue;
+                    }
                     Owner->Record(0, {Fault::Code::Timeout});
                 }
                 Owner->Close();
@@ -1012,8 +1062,6 @@ namespace Prism::Network::Relay
             -> Net::awaitable<Result>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
-            // 回复的 completion 退栈后才能预约同一入站载体。
-            co_await Net::post(Owner->Executor, Net::use_awaitable);
             const auto Domain = Owner->Input.Inbound->Executor();
             for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
             {
@@ -1032,7 +1080,7 @@ namespace Prism::Network::Relay
             if (!Owner->Closed && co_await RunByteRelay(Owner))
                 co_return std::move(Owner->Output);
             ReleaseNonDirectSessions(Owner);
-            Owner->Touch();
+            Owner->InitIdleClock();
             try
             {
                 for (std::size_t Direction = 0; Direction < Owner->Direct.size(); ++Direction)
@@ -1229,11 +1277,10 @@ namespace Prism::Network::Relay
             return std::holds_alternative<Net::ip::tcp::socket>(Input.Outbound) && !Input.DecorateOutbound;
         }
 
-        [[nodiscard]] auto RunPrepared(const std::shared_ptr<Request> Submission)
+        [[nodiscard]] auto RunPreparedValue(Request Input)
             -> Net::awaitable<Result>
         {
             co_await Net::this_coro::throw_if_cancelled(false);
-            auto& Input = *Submission;
             if (Input.SetupFailure.Failed())
                 co_return co_await RejectSetup(Input, Input.SetupFailure);
             const bool Raw = HasRawOutbound(Input);
@@ -1320,6 +1367,12 @@ namespace Prism::Network::Relay
             }
             co_return std::move(Owner->Output);
         }
+
+        [[nodiscard]] auto RunPrepared(const std::shared_ptr<Request> Submission)
+            -> Net::awaitable<Result>
+        {
+            co_return co_await RunPreparedValue(std::move(*Submission));
+        }
     } // namespace
 
     auto Run(Request Input)
@@ -1333,6 +1386,9 @@ namespace Prism::Network::Relay
         try
         {
             const auto Executor = MakeRelayExecutor(Input.Inbound->Executor());
+            const auto CurrentExecutor = co_await Net::this_coro::executor;
+            if (CurrentExecutor == Executor)
+                co_return co_await RunPreparedValue(std::move(Input));
             Submission = std::make_shared<Request>(std::move(Input));
             auto Operation = RunPrepared(Submission);
             co_return co_await Net::co_spawn(Executor, std::move(Operation), Net::use_awaitable);

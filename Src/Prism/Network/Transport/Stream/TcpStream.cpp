@@ -38,29 +38,27 @@ namespace Prism::Transport
                 Error == Net::error::interrupted;
         }
 
-#ifdef _WIN32
         /**
-         * @brief 等待套接字可读并执行一次有结果的读取。
-         * @param Socket 借用的套接字，须保持有效直至任务完成。
-         * @param[out] Buffer 借用的读取缓冲，须保持有效直至任务完成。
-         * @return 等待结束后交付读取字节数及错误；等待失败时字节数为零。
+         * @brief 从环境变量解析直通泵连续即时操作的字节预算。
+         * @param DefaultBudget 环境变量未设置或无效时使用的默认字节预算。
+         * @return 校验通过的字节预算；无效或未设置时返回默认值。
          */
-        [[nodiscard]] auto ReadWhenReady(Net::ip::tcp::socket& Socket, std::span<std::byte> Buffer)
-            -> Net::awaitable<std::pair<std::size_t, boost::system::error_code>>
+        [[nodiscard]] auto ResolveDirectImmediateIoBudget(const std::size_t DefaultBudget) noexcept
+            -> std::size_t
         {
-            for (;;)
+            if (const auto* Text = std::getenv("PRISM_DIRECT_IO_BUDGET_BYTES"); Text && *Text)
             {
-                boost::system::error_code Error;
-                co_await Socket.async_wait(Net::ip::tcp::socket::wait_read,
-                    Net::redirect_error(Net::use_awaitable, Error));
-                if (Error)
-                    co_return std::pair<std::size_t, boost::system::error_code>{0, Error};
-                const auto Bytes = Socket.read_some(Net::buffer(Buffer.data(), Buffer.size()), Error);
-                if (Bytes != 0 || !NeedsAsyncIo(Error))
-                    co_return std::pair<std::size_t, boost::system::error_code>{Bytes, Error};
+                char* End = nullptr;
+                errno = 0;
+                const auto Value = std::strtoull(Text, &End, 10);
+                if (errno == 0 && End != Text && *End == '\0' && Value >= 64U * 1024U &&
+                    Value <= 64U * 1024U * 1024U)
+                {
+                    return static_cast<std::size_t>(Value);
+                }
             }
+            return DefaultBudget;
         }
-#endif
 
         /** @brief 在读取作用域内记录异步读取是否在途。 */
         struct PendingReadScope final
@@ -133,6 +131,22 @@ namespace Prism::Transport
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         if (Socket_ && Socket_->is_open())
         {
+#ifdef _WIN32
+            // Windows 直接调用 Socket_->close()（单次 closesocket），避开 Boost.Asio Socket::release() 的
+            // GetModuleHandleA/GetProcAddress(CancelIoEx+NtSetInformationFile) PEB 锁与 FileReplaceCompletionInformation 系统调用。
+            boost::system::error_code Error;
+            Socket_->close(Error);
+            Socket_.reset();
+            if (Error)
+            {
+                const auto Failure = Prism::Fault::FromNative(static_cast<std::error_code>(Error));
+                if (CloseFailure_.Succeeded())
+                    CloseFailure_ = Failure;
+                return std::unexpected(Failure);
+            }
+            Closed_ = true;
+            return {};
+#else
             boost::system::error_code Error;
             const auto Handle = Socket_->release(Error);
             if (!Error)
@@ -147,6 +161,7 @@ namespace Prism::Transport
                 return std::unexpected(Failure);
             }
             Socket_.reset();
+#endif
         }
         if (!Native_)
         {
@@ -202,19 +217,27 @@ namespace Prism::Transport
             Socket_.non_blocking(true, Error);
             NonBlocking_ = !Error;
         }
-        boost::system::error_code ReceiveBufferError;
-        Socket_.set_option(Net::socket_base::receive_buffer_size(1U << 20), ReceiveBufferError);
-        boost::system::error_code SendBufferError;
-        Socket_.set_option(Net::socket_base::send_buffer_size(1U << 20), SendBufferError);
-        if (const auto* Text = std::getenv("PRISM_DIRECT_IO_BUDGET_BYTES"); Text && *Text)
-        {
-            char* End = nullptr;
-            errno = 0;
-            const auto Value = std::strtoull(Text, &End, 10);
-            if (errno == 0 && End != Text && *End == '\0' && Value >= 64U * 1024U &&
-                Value <= 64U * 1024U * 1024U)
-                DirectImmediateIoBudget_ = static_cast<std::size_t>(Value);
-        }
+        static const std::size_t CachedDirectImmediateIoBudget =
+            ResolveDirectImmediateIoBudget(DefaultDirectImmediateIoBudget);
+        DirectImmediateIoBudget_ = CachedDirectImmediateIoBudget;
+    }
+
+    auto TcpStream::TuneBulkBuffers() noexcept
+        -> void
+    {
+        if (BulkBuffersTuned_)
+            return;
+        BulkBuffersTuned_ = true;
+#ifdef _WIN32
+        // Windows 回环/高并发下保持系统默认 64 KiB 缓冲，使 32-64 并发流总工作集完全驻留 L3 缓存（~8 MiB），
+        // 避免扩大 SO_RCVBUF/SO_SNDBUF 冲刷 L3 跌落 DRAM 带宽，同时省去每连接 2 次 setsockopt 系统调用。
+        return;
+#else
+        boost::system::error_code Error;
+        constexpr int BulkSocketBufferBytes = 1024 * 1024;
+        Socket_.set_option(Net::socket_base::receive_buffer_size(BulkSocketBufferBytes), Error);
+        Socket_.set_option(Net::socket_base::send_buffer_size(BulkSocketBufferBytes), Error);
+#endif
     }
 
     TcpStream::~TcpStream() noexcept
@@ -264,7 +287,7 @@ namespace Prism::Transport
             ++SegmentIndex_;
         }
         boost::system::error_code Error;
-        const bool CanAttemptRead = NonBlocking_ && ImmediateReadsEnabled_ && !AsyncWritePending_ &&
+        const bool CanAttemptRead = NonBlocking_ && ImmediateReadsEnabled_ &&
             ImmediateReads_ < ImmediateIoBudget;
         if (CanAttemptRead)
         {
@@ -279,21 +302,9 @@ namespace Prism::Transport
         }
         ImmediateReads_ = 0;
         PendingReadScope Pending(AsyncReadPending_);
-        std::size_t Bytes = 0;
-#ifdef _WIN32
-        if constexpr (!CheckCancellation)
-        {
-            if (NonBlocking_)
-                std::tie(Bytes, Error) = co_await ReadWhenReady(Socket_, Buffer);
-            else
-                Bytes = co_await Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
-                    Net::redirect_error(Net::use_awaitable, Error));
-        }
-        else
-#endif
-            Bytes = co_await Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
-                Net::redirect_error(Net::use_awaitable, Error));
-        if (!Error && Bytes == Buffer.size())
+        const auto Bytes = co_await Socket_.async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
+            Net::redirect_error(Net::use_awaitable, Error));
+        if (!Error && (Bytes == Buffer.size() || Bytes >= 4096U))
             ImmediateReadsEnabled_ = true;
         co_return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
     }
@@ -340,7 +351,7 @@ namespace Prism::Transport
         const auto Bytes = co_await Socket_.async_write_some(Net::buffer(Buffer.data(), Buffer.size()),
             Net::redirect_error(Net::use_awaitable, Error));
         AsyncWritePending_ = false;
-        if (!Error && Bytes == Buffer.size())
+        if (!Error && Bytes != 0U)
             ImmediateWritesEnabled_ = true;
         co_return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
     }
@@ -391,5 +402,72 @@ namespace Prism::Transport
         -> Net::any_io_executor
     {
         return Executor_;
+    }
+
+    auto TcpStream::TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (Buffer.empty())
+            return Prism::IoResult{};
+        while (SegmentIndex_ < ReadSegments_.size())
+        {
+            auto& Segment = ReadSegments_[SegmentIndex_];
+            if (PrefixOffset_ < Segment.Bytes.size())
+            {
+                const auto Count = (std::min)(Buffer.size(), Segment.Bytes.size() - PrefixOffset_);
+                std::memcpy(Buffer.data(), Segment.Bytes.data() + PrefixOffset_, Count);
+                PrefixOffset_ += Count;
+                if (PrefixOffset_ != Segment.Bytes.size())
+                    return Prism::IoResult{Count, {}};
+                std::vector<std::byte>().swap(Segment.Bytes);
+                PrefixOffset_ = 0;
+                if (Segment.Terminal.Failed())
+                {
+                    if (Segment.Delivery == TcpReadTerminalDelivery::WithLastPrefix)
+                        return Prism::IoResult{Count, Segment.Terminal};
+                    return Prism::IoResult{Count, Prism::Fault::Failure{}};
+                }
+                ++SegmentIndex_;
+                return Prism::IoResult{Count, {}};
+            }
+            if (Segment.Terminal.Failed())
+                return Prism::IoResult{0, Segment.Terminal};
+            ++SegmentIndex_;
+        }
+        if (!NonBlocking_ || !ImmediateReadsEnabled_ || ImmediateReads_ >= ImmediateIoBudget)
+        {
+            ImmediateReads_ = 0;
+            return std::nullopt;
+        }
+        boost::system::error_code Error;
+        const auto Bytes = Socket_.read_some(Net::buffer(Buffer.data(), Buffer.size()), Error);
+        if (!Error)
+            ++ImmediateReads_;
+        if (Bytes != 0 || !NeedsAsyncIo(Error))
+            return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+        ImmediateReadsEnabled_ = false;
+        ImmediateReads_ = 0;
+        return std::nullopt;
+    }
+
+    auto TcpStream::TryWriteSomeSync(std::span<const std::byte> Buffer) noexcept
+        -> std::optional<Prism::IoResult>
+    {
+        if (Buffer.empty())
+            return Prism::IoResult{};
+        if (!NonBlocking_ || !ImmediateWritesEnabled_ || ImmediateWrites_ >= ImmediateIoBudget)
+        {
+            ImmediateWrites_ = 0;
+            return std::nullopt;
+        }
+        boost::system::error_code Error;
+        const auto Bytes = Socket_.write_some(Net::buffer(Buffer.data(), Buffer.size()), Error);
+        if (!Error)
+            ++ImmediateWrites_;
+        if (Bytes != 0 || !NeedsAsyncIo(Error))
+            return Prism::IoResult{Bytes, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+        ImmediateWritesEnabled_ = false;
+        ImmediateWrites_ = 0;
+        return std::nullopt;
     }
 } // namespace Prism::Transport

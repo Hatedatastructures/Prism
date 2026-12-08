@@ -1,4 +1,5 @@
 /** @file Tunnel.cpp @brief VLESS 普通 UDP 帧读写、目标解析与空闲超时实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
@@ -76,7 +77,7 @@ namespace Prism::Vless
 
     UdpTunnel::UdpTunnel(std::shared_ptr<Conn<>> Stream, UdpTunnelOptions Options)
         : Stream_(std::move(Stream)), Options_(std::move(Options)),
-          Executor_(Net::make_strand(RequireStreamExecutor(Stream_))),
+          Executor_(Prism::Executor::MakeNewStrand(RequireStreamExecutor(Stream_))),
           Frames_(Stream_, Options_.Services.IdleTimeout, Executor_), Egress_(Executor_),
           Activity_(std::make_shared<Prism::Protocols::ProtocolAction>(Executor_))
     {

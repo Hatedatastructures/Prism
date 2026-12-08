@@ -56,6 +56,33 @@ namespace Prism::Transport
         [[nodiscard]] auto Executor() const
             -> Net::any_io_executor override;
 
+        /**
+         * @brief 预读与终态均已清空时返回底层流，供同执行域热路径跳过外层协程转发。
+         * @return 尚有待交付预读或终态时返回空指针，否则返回借用的底层流指针。
+         */
+        [[nodiscard]] auto DirectStreamIfDrained() const noexcept
+            -> ByteStream*
+        {
+            for (auto Index = SegmentIndex_; Index < Segments_.size(); ++Index)
+            {
+                const auto& Segment = Segments_[Index];
+                const auto Offset = (Index == SegmentIndex_) ? PrefixOffset_ : std::size_t{0};
+                if (Offset < Segment.Bytes.size() || Segment.Terminal.Failed())
+                    return nullptr;
+            }
+            return Stream_.get();
+        }
+
+        /**
+         * @brief 返回底层流指针供写路径同执行域直接转发。
+         * @return 借用的底层流指针。
+         */
+        [[nodiscard]] auto DirectWriteStream() const noexcept
+            -> ByteStream*
+        {
+            return Stream_.get();
+        }
+
     private:
         /** @brief 共享持有的底层数据流。 */
         std::shared_ptr<ByteStream> Stream_;

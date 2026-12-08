@@ -103,6 +103,8 @@ namespace Prism::Runtime::Detail
             /** @brief 可选的借用回调，用于取得代次使用租约。 */
             const std::function<std::expected<Prism::Foundation::GenerationUseLease, Prism::Fault::Failure>(
                 const Prism::Foundation::GenerationPin&)>* AcquireGenerationUse{nullptr};
+            /** @brief 可选的预选工作线程标识；有效时直接复用 accept 阶段已选定的目标 worker。 */
+            Prism::WorkerId PreselectedWorker{};
         };
 
         /** @brief 保存选定工作线程及其准入回执和代次预约。 */

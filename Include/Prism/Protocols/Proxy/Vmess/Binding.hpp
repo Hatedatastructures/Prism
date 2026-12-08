@@ -10,7 +10,7 @@
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Protocols/Common/Provider/Lifecycle/Owner.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Vmess.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -69,6 +69,8 @@ namespace Prism::Vmess
         Prism::SharedAuthenticator Authenticator;
         /** @brief 账户凭据索引视图。 */
         Prism::Account::CredentialIndexView Credentials;
+        /** @brief 预提取的 UUID 凭据列表，避免每连接重复扫描凭据索引。 */
+        std::vector<std::array<std::uint8_t, 16>> CachedUuids;
         /** @brief 包服务。 */
         Prism::Contract::DatagramServices Datagrams;
         /** @brief 保持有效的 generation。 */

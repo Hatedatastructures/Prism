@@ -3,8 +3,8 @@
 #include <Prism/Contracts/Io/TransportAction.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
 #include <Prism/Protocols/Http/V2/Session.hpp>
-#include <Prism/Protocols/Transport/Mux/H2Mux/Server.hpp>
-#include <Prism/Protocols/Transport/Mux/H2Mux/Stream.hpp>
+#include <Prism/Protocols/Multiplex/H2Mux/Server.hpp>
+#include <Prism/Protocols/Multiplex/H2Mux/Stream.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel.hpp>

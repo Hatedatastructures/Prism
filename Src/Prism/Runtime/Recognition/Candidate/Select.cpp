@@ -49,6 +49,21 @@ namespace Prism::Recognition::detail
 
         const auto Bytes =
             std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size());
+        ClientHelloView View;
+        const auto FastStatus = ParseClientHelloView(Bytes, View);
+        if (FastStatus == Error::None)
+        {
+            Result.HasEchOffer = View.HasEch;
+            Result.Candidate = ProfileValue.LookupRoute(View.ServerName);
+            return Result;
+        }
+        if (FastStatus == Error::NeedMore)
+        {
+            Result.NeedMore = true;
+            Result.Required = (std::max)(Snapshot.Size() + 1U, View.RequiredBytes);
+            return Result;
+        }
+        // 跨多记录分片 ClientHello 回退通用重组解析，保持完整兼容性。
         const auto Scan = ::Prism::Recognition::detail::ScanClientHello(Bytes);
         if (Scan.Status == Error::NeedMore)
         {

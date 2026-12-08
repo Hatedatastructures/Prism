@@ -64,19 +64,6 @@ namespace Prism::Trojan
         co_return SharedConn(std::move(C));
     }
 
-    [[nodiscard]] auto ConnectPacket(SharedIoTransport Upstream, const ClientConfig& Config,
-        const Address& Target)
-        -> Net::awaitable<std::expected<SharedDgram, Prism::Fault::Failure>>
-    {
-        auto Result =
-            co_await Connect(ConnectParameters{std::move(Upstream), Config, Target, Command::UdpAssociate});
-        if (!Result)
-        {
-            co_return std::unexpected(Result.error());
-        }
-        co_return std::make_shared<Dgram<>>(std::move(*Result));
-    }
-
     [[nodiscard]] auto Accept(SharedIoTransport Upstream, const ServerConfig& Config)
         -> Net::awaitable<std::expected<AcceptedConnection, Prism::Fault::Failure>>
     {

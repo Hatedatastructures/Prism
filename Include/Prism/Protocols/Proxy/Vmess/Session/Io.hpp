@@ -10,6 +10,7 @@
 #include <Prism/Infra/Fault/Category.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
+#include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Session/State.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
@@ -60,6 +61,34 @@ namespace Prism::Vmess::detail
             -> Net::any_io_executor
         {
             return Executor_;
+        }
+
+        /**
+         * @brief 绑定中继适配器借用的下层字节流以绕过 IoControl 异步回调栈。
+         * @param Stream 借用的下层字节流；解除绑定前须保持有效。
+         */
+        auto AttachRelayStream(Prism::Transport::ByteStream* Stream) noexcept
+            -> void
+        {
+            RelayStream_ = Stream;
+        }
+
+        /**
+         * @brief 仅解除匹配的下层中继流绑定。
+         * @param Stream 要解除的字节流指针。
+         */
+        auto DetachRelayStream(const Prism::Transport::ByteStream* Stream) noexcept
+            -> void
+        {
+            if (RelayStream_ == Stream)
+                RelayStream_ = nullptr;
+        }
+
+        /** @brief 获取已绑定的中继下层字节流指针（可为空）。 */
+        [[nodiscard]] auto RelayStream() const noexcept
+            -> Prism::Transport::ByteStream*
+        {
+            return RelayStream_;
         }
 
         /**
@@ -256,15 +285,26 @@ namespace Prism::Vmess::detail
             -> Net::awaitable<Prism::IoResult>
         {
             Prism::IoResult Result;
-            if (!Session_.NextLayer_)
+            if (!RelayStream_ && !Session_.NextLayer_)
             {
                 Result.Failure = {Prism::Fault::Code::IoError};
                 co_return Result;
             }
             while (Result.Bytes < Data.size())
             {
-                const auto Part =
-                    co_await Session_.NextLayer_->WriteSome(Prism::AsBytes(Data.subspan(Result.Bytes)));
+                const auto Slice = Prism::AsBytes(Data.subspan(Result.Bytes));
+                Prism::IoResult Part;
+                if (RelayStream_)
+                {
+                    if (const auto SyncPart = RelayStream_->TryWriteSomeSync(Slice))
+                        Part = *SyncPart;
+                    else
+                        Part = co_await RelayStream_->WriteSome(Slice);
+                }
+                else
+                {
+                    Part = co_await Session_.NextLayer_->WriteSome(Slice);
+                }
                 if (Part.Bytes > Data.size() - Result.Bytes)
                 {
                     Result.Failure = {Prism::Fault::Code::IoError, Part.Failure.Native};
@@ -399,6 +439,8 @@ namespace Prism::Vmess::detail
         Session& Session_;
         /** @brief 构造时保存的执行器。 */
         const Net::any_io_executor Executor_;
+        /** @brief 可选中继适配器借用的下层字节流。 */
+        Prism::Transport::ByteStream* RelayStream_{nullptr};
         /** @brief 后续读取需要交付的终态。 */
         std::optional<Prism::Fault::Failure> ReadTerminal_{};
     };

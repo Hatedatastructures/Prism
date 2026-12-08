@@ -66,8 +66,6 @@ namespace Prism::Network::Dns::Detail
      */
     class UpstreamState final
     {
-        friend class UpstreamStateTestAccess;
-
     public:
         /**
          * @brief 构造查询客户端

@@ -10,7 +10,7 @@
 #include <Prism/Network/Transport/Reliable.hpp>
 #include <Prism/Network/Transport/Stream/Connector.hpp>
 #include <Prism/Network/Transport/TlsStream.hpp>
-#include <Prism/Protocols/Transport/Gun/Detail/Session.hpp>
+#include <TestSupport/Clients/Gun/Session.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>

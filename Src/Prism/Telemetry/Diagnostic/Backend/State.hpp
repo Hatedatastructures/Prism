@@ -379,5 +379,9 @@ namespace Prism::Diagnose::Detail
         std::condition_variable ControlChanged_{};
         /** @brief 保护屏障完成字段与控制通知的互斥锁。 */
         std::mutex ControlMutex_{};
+        /** @brief 当前正在等待重试或屏障完成的控制线程数。 */
+        std::atomic<std::uint32_t> ControlWaiters_{0U};
+        /** @brief 后台 worker 当前是否准备或处于休眠等待状态。 */
+        std::atomic<bool> WorkerSleeping_{false};
     };
 } // namespace Prism::Diagnose::Detail

@@ -1,4 +1,5 @@
 /** @file Dialer.cpp @brief TCP 拨号与阶段观察的非模板实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dialer/Egress.hpp>
 #include <Prism/Network/Dialer/Worker.hpp>
@@ -91,7 +92,8 @@ namespace Prism::Network::Dialer
             -> void
         {
 #ifdef _WIN32
-            if (!std::getenv("PRISM_DISABLE_LOOPBACK_FAST_PATH"))
+            static const bool DisableFastPath = std::getenv("PRISM_DISABLE_LOOPBACK_FAST_PATH") != nullptr;
+            if (!DisableFastPath)
             {
                 BOOL Enabled = TRUE;
                 DWORD Returned = 0;
@@ -671,30 +673,305 @@ namespace Prism::Network::Dialer
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument, {}});
         }
 
+        std::optional<Tcp::endpoint> LiteralEndpoint;
+        if (const auto Literal = Prism::Network::IpAddress(Target.Host))
+        {
+            if (Literal->is_v6() && !Options_.EnableIpv6)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported, {}});
+            }
+            LiteralEndpoint.emplace(*Literal, Target.Port);
+        }
+
         std::expected<std::vector<Tcp::endpoint>, Prism::Fault::Failure> Candidates;
-        try
+        if (!LiteralEndpoint)
         {
-            Candidates = co_await ResolveCandidates(Options_, Target);
+            try
+            {
+                Candidates = co_await ResolveCandidates(Options_, Target);
+            }
+            catch (...)
+            {
+                Candidates = std::unexpected(ExceptionFailure(std::current_exception()));
+            }
+            if (!!(co_await Net::this_coro::cancellation_state).cancelled())
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
+            if (!Candidates)
+            {
+                co_return std::unexpected(Candidates.error());
+            }
         }
-        catch (...)
+        const auto CallerExecutor = co_await Net::this_coro::executor;
+        if ((LiteralEndpoint || Candidates->size() == 1U) && !Options_.Connect &&
+            Prism::Executor::IsStrand(CallerExecutor))
         {
-            Candidates = std::unexpected(ExceptionFailure(std::current_exception()));
-        }
-        if (!!(co_await Net::this_coro::cancellation_state).cancelled())
-            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled});
-        if (!Candidates)
-        {
-            co_return std::unexpected(Candidates.error());
+            struct DirectAttempt final
+            {
+                explicit DirectAttempt(const Net::any_io_executor& Value) : Socket(Value)
+                {
+                }
+
+                Tcp::socket Socket;
+                std::optional<Net::steady_timer> Timer;
+                bool Finished{false};
+                bool TimedOut{false};
+            };
+
+            // 每工作线程共享粗粒度拨号超时轮（Timeout >= 500ms 启用）：
+            // 活跃拨号数归零即销毁定时器，零悬垂 io_context 引用；稳态高并发下消除每连接 steady_timer 构造与 cancel IOCP 投递。
+            struct CoarseDialWheel final
+            {
+                struct Entry final
+                {
+                    std::chrono::steady_clock::time_point Deadline;
+                    std::weak_ptr<DirectAttempt> Target;
+                };
+
+                std::uintptr_t ContextTag{0U};
+                std::optional<Net::steady_timer> Timer;
+                std::vector<Entry> Entries;
+                std::size_t ActiveCount{0U};
+                bool Armed{false};
+
+                auto ScheduleTick() -> void
+                {
+                    if (!Timer || !Armed)
+                        return;
+                    Timer->expires_after(std::chrono::milliseconds(250));
+                    Timer->async_wait(
+                        [this](const boost::system::error_code& Error) noexcept
+                        {
+                            if (Error || !Armed)
+                                return;
+                            const auto Now = std::chrono::steady_clock::now();
+                            std::size_t WriteIdx = 0U;
+                            for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
+                            {
+                                auto Target = Entries[ReadIdx].Target.lock();
+                                if (!Target || Target->Finished)
+                                    continue;
+                                if (Now >= Entries[ReadIdx].Deadline)
+                                {
+                                    Target->TimedOut = true;
+                                    boost::system::error_code CancelError;
+                                    Target->Socket.cancel(CancelError);
+                                    continue;
+                                }
+                                if (WriteIdx != ReadIdx)
+                                    Entries[WriteIdx] = std::move(Entries[ReadIdx]);
+                                ++WriteIdx;
+                            }
+                            Entries.resize(WriteIdx);
+                            if (ActiveCount == 0U && Entries.empty())
+                            {
+                                Armed = false;
+                                Timer.reset();
+                                return;
+                            }
+                            ScheduleTick();
+                        });
+                }
+
+                [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
+                    const std::chrono::steady_clock::time_point Deadline,
+                    const std::shared_ptr<DirectAttempt>& Target) -> bool
+                {
+                    const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
+                    if (ContextTag != Tag)
+                    {
+                        if (ActiveCount != 0U)
+                            return false;
+                        Armed = false;
+                        Timer.reset();
+                        Entries.clear();
+                        ContextTag = Tag;
+                    }
+                    Entries.push_back(Entry{Deadline, Target});
+                    ++ActiveCount;
+                    if (!Armed)
+                    {
+                        Timer.emplace(Executor);
+                        Armed = true;
+                        ScheduleTick();
+                    }
+                    return true;
+                }
+
+                auto Unregister() noexcept -> void
+                {
+                    if (ActiveCount == 0U)
+                        return;
+                    --ActiveCount;
+                    if (ActiveCount == 0U)
+                    {
+                        Armed = false;
+                        Entries.clear();
+                        Timer.reset();
+                    }
+                }
+            };
+
+            static thread_local CoarseDialWheel ThreadDialWheel{};
+
+            struct DirectTimerGuard final
+            {
+                std::shared_ptr<DirectAttempt> State;
+                bool UsesWheel{false};
+
+                ~DirectTimerGuard() noexcept
+                {
+                    if (!State)
+                        return;
+                    State->Finished = true;
+                    if (UsesWheel)
+                    {
+                        ThreadDialWheel.Unregister();
+                        return;
+                    }
+                    if (State->Timer)
+                    {
+                        try
+                        {
+                            (void)State->Timer->cancel();
+                        }
+                        catch (...)
+                        {
+                        }
+                    }
+                }
+            };
+
+            std::shared_ptr<DirectAttempt> Direct;
+            try
+            {
+                Direct = std::make_shared<DirectAttempt>(CallerExecutor);
+            }
+            catch (...)
+            {
+                co_return std::unexpected(ExceptionFailure(std::current_exception()));
+            }
+            DirectTimerGuard Guard{Direct, false};
+            if (Options_.Timeout.count() > 0)
+            {
+                if (Options_.Timeout >= std::chrono::milliseconds(500) &&
+                    ThreadDialWheel.Register(CallerExecutor,
+                        std::chrono::steady_clock::now() + Options_.Timeout, Direct))
+                {
+                    Guard.UsesWheel = true;
+                }
+                else
+                {
+                    Direct->Timer.emplace(CallerExecutor);
+                    Direct->Timer->expires_after(Options_.Timeout);
+                    Direct->Timer->async_wait(
+                        [Direct](const boost::system::error_code& WaitError) noexcept
+                        {
+                            if (WaitError || Direct->Finished)
+                                return;
+                            Direct->TimedOut = true;
+                            boost::system::error_code CancelError;
+                            Direct->Socket.cancel(CancelError);
+                        });
+                }
+            }
+            const auto& Endpoint = LiteralEndpoint ? *LiteralEndpoint : (*Candidates)[0];
+            StageObservation Observation(Options_.Observation,
+                Prism::Foundation::NetworkLatencyStage::TcpConnect);
+            boost::system::error_code ConnectError;
+            const bool IsLoopback = Endpoint.address().is_loopback();
+            constexpr std::size_t MaxLoopbackAttempts = 3U;
+            std::size_t AttemptCount{1U};
+            if (IsLoopback)
+            {
+                AttemptCount = MaxLoopbackAttempts;
+            }
+            for (std::size_t AttemptIndex = 0; AttemptIndex < AttemptCount; ++AttemptIndex)
+            {
+                if (Direct->TimedOut || !!(co_await Net::this_coro::cancellation_state).cancelled())
+                {
+                    ConnectError = Net::error::operation_aborted;
+                    break;
+                }
+                if (Direct->Socket.is_open())
+                {
+                    boost::system::error_code CloseError;
+                    Direct->Socket.close(CloseError);
+                }
+                Direct->Socket.open(Endpoint.protocol(), ConnectError);
+                if (!ConnectError)
+                    Direct->Socket.set_option(Tcp::no_delay(true), ConnectError);
+                if (ConnectError)
+                    break;
+                if (IsLoopback)
+                    ConfigureLoopbackSocket(Direct->Socket);
+                co_await Direct->Socket.async_connect(Endpoint,
+                    Net::redirect_error(Net::use_awaitable, ConnectError));
+                if (!ConnectError)
+                    break;
+                if (Direct->TimedOut || !!(co_await Net::this_coro::cancellation_state).cancelled())
+                    break;
+                if (AttemptIndex + 1U == AttemptCount || !IsRetryableLoopbackConnect(ConnectError))
+                    break;
+            }
+            Direct->Finished = true;
+            if (Guard.UsesWheel)
+            {
+                Guard.UsesWheel = false;
+                ThreadDialWheel.Unregister();
+            }
+            else if (Direct->Timer)
+            {
+                try
+                {
+                    (void)Direct->Timer->cancel();
+                }
+                catch (...)
+                {
+                }
+            }
+            if (!ConnectError)
+            {
+                Observation.Complete(Prism::Fault::Failure{});
+                if (!!(co_await Net::this_coro::cancellation_state).cancelled())
+                {
+                    boost::system::error_code CloseError;
+                    Direct->Socket.close(CloseError);
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+                }
+                co_return std::move(Direct->Socket);
+            }
+            boost::system::error_code CloseError;
+            Direct->Socket.close(CloseError);
+            if (Direct->TimedOut)
+            {
+                Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Timeout, {}});
+            }
+            if (!!(co_await Net::this_coro::cancellation_state).cancelled())
+            {
+                Observation.Complete(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled, {}});
+            }
+            Observation.Complete(Prism::Fault::Failure{Prism::Fault::ToCode(ConnectError), ConnectError});
+            co_return std::unexpected(
+                Prism::Fault::Failure{Prism::Fault::ToCode(ConnectError), ConnectError});
         }
         Net::any_io_executor RaceExecutor;
         std::shared_ptr<Race> State;
         try
         {
-            RaceExecutor = Net::make_strand(Executor_);
+            RaceExecutor = Prism::Executor::MakeNewStrand(Executor_);
             State = std::make_shared<Race>(Executor_, RaceExecutor);
             State->Observation = Options_.Observation;
             State->Connect = Options_.Connect;
-            State->Candidates = std::move(*Candidates);
+            if (LiteralEndpoint)
+            {
+                State->Candidates.push_back(*LiteralEndpoint);
+            }
+            else
+            {
+                State->Candidates = std::move(*Candidates);
+            }
         }
         catch (...)
         {

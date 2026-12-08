@@ -2,8 +2,8 @@
 
 #include <Prism/Application/Composition/Recognition/Detail/Failure.hpp>
 #include <Prism/Application/Composition/Recognition/Detail/TransportRunner.hpp>
-#include <Prism/Protocols/Transport/Tls/Handshake.hpp>
-#include <Prism/Protocols/Transport/WebSocket.hpp>
+#include <Prism/Protocols/Tls/Handshake.hpp>
+#include <Prism/Protocols/WebSocket.hpp>
 
 #include <memory>
 #include <utility>

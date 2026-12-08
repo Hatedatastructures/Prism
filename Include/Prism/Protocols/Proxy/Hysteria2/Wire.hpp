@@ -25,8 +25,6 @@ namespace Prism::Hysteria2
     [[nodiscard]] auto BuildTcp(const Address& Destination, std::span<const std::uint8_t> Payload)
         -> std::vector<std::uint8_t>;
 
-    // ==================== Auth（认证请求）合并 ====================
-
     /**
      * @brief 认证请求（HTTP/3 HEADERS 帧，首字节 0x01）
      * @param Password 认证密码

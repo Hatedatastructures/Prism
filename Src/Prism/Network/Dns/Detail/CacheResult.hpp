@@ -10,10 +10,13 @@
 #include <Prism/Network/Dns/Message/AddrList.hpp>
 #include <Prism/Network/Dns/Message/QueryKey.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 
@@ -24,6 +27,8 @@ namespace Prism::Network::Dns::Detail
     {
         /** @brief 借用的 Resolver 缓存，须覆盖转换 owner 的使用期。 */
         Cache& CacheOwner;
+        /** @brief 保护缓存并发读写的读写锁。 */
+        std::shared_mutex& CacheGate;
         /** @brief 借用的地址溢出字节池。 */
         Memory::BytePool& Pool;
         /** @brief 是否允许读取和写入缓存。 */
@@ -31,7 +36,7 @@ namespace Prism::Network::Dns::Detail
         /** @brief 超时失败是否允许写入负缓存。 */
         bool NegativeOnTimeout;
         /** @brief 借用的缓存命中计数，须覆盖转换 owner 的使用期。 */
-        std::uint64_t& HitCount;
+        std::atomic<std::uint64_t>& HitCount;
     };
 
     /**
@@ -47,8 +52,9 @@ namespace Prism::Network::Dns::Detail
          * @param View 按值接收的资源引用与配置；被引用对象须覆盖本 owner 使用期。
          */
         explicit CacheResult(ResolverCacheView View) noexcept
-            : Cache_(View.CacheOwner), Pool_(View.Pool), CacheEnabled_(View.CacheEnabled),
-              NegativeOnTimeout_(View.NegativeOnTimeout), HitCount_(View.HitCount)
+            : Cache_(View.CacheOwner), CacheGate_(View.CacheGate), Pool_(View.Pool),
+              CacheEnabled_(View.CacheEnabled), NegativeOnTimeout_(View.NegativeOnTimeout),
+              HitCount_(View.HitCount)
         {
         }
 
@@ -86,12 +92,46 @@ namespace Prism::Network::Dns::Detail
             {
                 return std::nullopt;
             }
-            auto Cached = Cache_.Get(Name, static_cast<std::uint16_t>(QType::A));
+            std::optional<IpList> Cached;
+            {
+                std::unique_lock Lock(CacheGate_);
+                Cached = Cache_.Get(Name, static_cast<std::uint16_t>(QType::A));
+            }
             if (!Cached)
             {
                 return std::nullopt;
             }
-            ++HitCount_;
+            HitCount_.fetch_add(1U, std::memory_order_relaxed);
+            if (Cached->empty())
+            {
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::DnsFailed, {}})};
+            }
+            return MakeAddressList(*Cached);
+        }
+
+        /**
+         * @brief 在调用方线程通过共享锁无 strand 切换读取缓存命中。
+         * @param Name 调用期间借用的已规范化域名。
+         * @return 命中返回地址列表或负缓存错误；未命中返回空值。
+         */
+        [[nodiscard]] auto PeekConcurrent(const std::string_view Name)
+            -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            if (!CacheEnabled_)
+            {
+                return std::nullopt;
+            }
+            std::optional<IpList> Cached;
+            {
+                std::shared_lock Lock(CacheGate_);
+                Cached = Cache_.Peek(Name, static_cast<std::uint16_t>(QType::A));
+            }
+            if (!Cached)
+            {
+                return std::nullopt;
+            }
+            HitCount_.fetch_add(1U, std::memory_order_relaxed);
             if (Cached->empty())
             {
                 return std::expected<AddrList, Prism::Fault::Failure>{
@@ -122,6 +162,7 @@ namespace Prism::Network::Dns::Detail
             Input.QType = static_cast<std::uint16_t>(QType::A);
             Input.Ips.assign(Addresses.begin(), Addresses.end());
             Input.Ttl = Ttl;
+            std::unique_lock Lock(CacheGate_);
             Cache_.Put(Input);
         }
 
@@ -138,12 +179,15 @@ namespace Prism::Network::Dns::Detail
             {
                 return;
             }
+            std::unique_lock Lock(CacheGate_);
             Cache_.PutNegative(Name, static_cast<std::uint16_t>(QType::A));
         }
 
     private:
         /** @brief 借用的 Resolver 缓存。 */
         Cache& Cache_;
+        /** @brief 保护缓存并发读写的读写锁。 */
+        std::shared_mutex& CacheGate_;
         /** @brief 借用的地址溢出字节池。 */
         Memory::BytePool& Pool_;
         /** @brief 是否启用缓存读写。 */
@@ -151,6 +195,6 @@ namespace Prism::Network::Dns::Detail
         /** @brief 是否缓存超时导致的负结果。 */
         bool NegativeOnTimeout_;
         /** @brief 借用的缓存命中计数。 */
-        std::uint64_t& HitCount_;
+        std::atomic<std::uint64_t>& HitCount_;
     };
 } // namespace Prism::Network::Dns::Detail

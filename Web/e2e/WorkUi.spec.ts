@@ -82,35 +82,41 @@ test('搜索对话框与移动导航各自处理 Escape 并恢复焦点', async 
     await expect(SearchTrigger).toBeFocused();
 });
 
-test('自定义时间输入清空后保留无效状态并能直接修复', async ({ page }) => {
-    await page.goto(
-        '/?source=demo&range=custom&from=2026-10-22T10%3A00%3A00.000Z&to=2026-10-22T11%3A00%3A00.000Z',
-    );
-    const Start = page.getByRole('textbox', { name: '开始时间', exact: true });
-    const End = page.getByRole('textbox', { name: '结束时间', exact: true });
-    await expect(Start).toBeVisible();
-    await expect(End).toBeVisible();
+for (const Timezone of ['UTC', 'America/Los_Angeles', 'Asia/Shanghai', 'Asia/Kathmandu']) {
+    test.describe(`自定义时间 · ${Timezone}`, () => {
+        test.use({ timezoneId: Timezone });
 
-    await Start.fill('');
-    await expect(Start).toHaveValue('');
-    await expect(page).not.toHaveURL(/(?:\?|&)from=/);
-    await expect(page.locator('#time-range-error')).toHaveText('请选择完整的开始与结束时间。');
-    await expect(Start).toHaveAttribute('aria-invalid', 'true');
+        test('自定义时间输入清空后保留无效状态并能直接修复', async ({ page }) => {
+            await page.goto(
+                '/?source=demo&range=custom&from=2026-10-22T10%3A00%3A00.000Z&to=2026-10-22T11%3A00%3A00.000Z',
+            );
+            const Start = page.getByRole('textbox', { name: '开始时间', exact: true });
+            const End = page.getByRole('textbox', { name: '结束时间', exact: true });
+            await expect(Start).toBeVisible();
+            await expect(End).toBeVisible();
 
-    const ValidStart = await End.evaluate(Element => {
-        const Value = new Date((Element as HTMLInputElement).value);
-        Value.setMinutes(Value.getMinutes() - 30);
-        const Pad = (Part: number) => String(Part).padStart(2, '0');
-        return [
-            `${Value.getFullYear()}-${Pad(Value.getMonth() + 1)}-${Pad(Value.getDate())}`,
-            `${Pad(Value.getHours())}:${Pad(Value.getMinutes())}`,
-        ].join('T');
+            await Start.fill('');
+            await expect(Start).toHaveValue('');
+            await expect(page).not.toHaveURL(/(?:\?|&)from=/);
+            await expect(page.locator('#time-range-error')).toHaveText('请选择完整的开始与结束时间。');
+            await expect(Start).toHaveAttribute('aria-invalid', 'true');
+
+            const ValidStart = await End.evaluate(Element => {
+                const Value = new Date((Element as HTMLInputElement).value);
+                Value.setMinutes(Value.getMinutes() - 30);
+                const Pad = (Part: number) => String(Part).padStart(2, '0');
+                return [
+                    `${Value.getFullYear()}-${Pad(Value.getMonth() + 1)}-${Pad(Value.getDate())}`,
+                    `${Pad(Value.getHours())}:${Pad(Value.getMinutes())}`,
+                ].join('T');
+            });
+            await Start.fill(ValidStart);
+            await expect(Start).not.toHaveAttribute('aria-invalid');
+            await expect(page.locator('#time-range-error')).toHaveCount(0);
+            expect(new URL(page.url()).searchParams.get('from')).toBe('2026-10-22T10:30:00.000Z');
+        });
     });
-    await Start.fill(ValidStart);
-    await expect(Start).not.toHaveAttribute('aria-invalid');
-    await expect(page.locator('#time-range-error')).toHaveCount(0);
-    expect(new URL(page.url()).searchParams.get('from')).not.toBeNull();
-});
+}
 
 test('图表支持键盘查看和固定读数，主题可在深浅色间切换', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');

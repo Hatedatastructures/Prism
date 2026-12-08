@@ -19,16 +19,33 @@ namespace Prism::Diagnose::Detail
         /**
          * @brief 清空旧快照并同步复制有效字段。
          * @param Context 调用期间借用的上下文；返回后无需保活。
+         * @param Mode 当前渲染模式；CompactHuman 仅复制前缀以省去大槽拷贝。
          * @return 上下文有效且复制完成时为 true；上下文失败时为 false，快照保持清空。
          */
-        [[nodiscard]] auto Capture(const LogContext& Context) noexcept
+        [[nodiscard]] auto Capture(const LogContext& Context,
+            const RenderMode Mode = RenderMode::Structured) noexcept
             -> bool
         {
-            Value_ = {};
             if (Context.Failed())
             {
+                Value_.Prefix = {};
+                Value_.Count = 0U;
                 return false;
             }
+            if (Mode == RenderMode::CompactHuman)
+            {
+                Value_.Count = 0U;
+                if (Context.Auxiliary_)
+                {
+                    Value_.Prefix = Context.Auxiliary_.Get().Prefix;
+                }
+                else
+                {
+                    Value_.Prefix = {};
+                }
+                return true;
+            }
+            Value_ = {};
             if (Context.Auxiliary_)
             {
                 Value_ = Context.Auxiliary_.Get();

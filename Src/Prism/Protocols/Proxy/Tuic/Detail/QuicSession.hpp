@@ -5,7 +5,7 @@
 #include <Prism/Protocols/Proxy/Tuic/Admission.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Binding.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/Types.hpp>
-#include <Prism/Protocols/Transport/Quic/Lifecycle.hpp>
+#include <Prism/Protocols/Quic/Lifecycle.hpp>
 
 #include <chrono>
 #include <expected>

@@ -118,6 +118,22 @@ namespace Prism::Runtime::Detail
         if (!SessionState_)
             return;
         SessionState_->Drained.store(true, std::memory_order_release);
+        // 正常会话完成时载体活动大多已物理退休；同步直接释放配额，跳过额外的 Storage_->Retain 与 co_spawn。
+        if (!Retired_.load(std::memory_order_acquire) && !HasTerminalSessionFailure() &&
+            !Blocked_.load(std::memory_order_acquire) && Transport_)
+        {
+            if (const auto Activity = Transport_->Activity(); Activity && Activity->IsRetired())
+            {
+                if (!Started_.exchange(true, std::memory_order_acq_rel))
+                {
+                    SessionState_->ReleaseSession();
+                    Retired_.store(true, std::memory_order_release);
+                    if (Reservation_)
+                        Reservation_->Release();
+                    return;
+                }
+            }
+        }
         RequestRetirement();
     }
 
@@ -274,20 +290,13 @@ namespace Prism::Runtime::Detail
             {
                 const auto Canceled = Owner->Transport_->Cancel();
                 const auto Closed = Owner->Transport_->Close();
-                if (!Canceled)
+                const auto Failed = !Canceled ? Canceled : Closed;
+                if (!Failed)
                 {
                     if (!Owner->CanDispatch())
-                        Owner->BlockDispatch(Canceled.error());
+                        Owner->BlockDispatch(Failed.error());
                     else
-                        Owner->Block(Canceled.error());
-                    co_return;
-                }
-                if (!Closed)
-                {
-                    if (!Owner->CanDispatch())
-                        Owner->BlockDispatch(Closed.error());
-                    else
-                        Owner->Block(Closed.error());
+                        Owner->Block(Failed.error());
                     co_return;
                 }
             }
@@ -320,8 +329,12 @@ namespace Prism::Runtime::Detail
                 !Owner->SessionState_->Drained.load(std::memory_order_acquire))
             {
                 Owner->WaitForSessionDrain();
-                if (Owner->SessionState_->Drained.load(std::memory_order_acquire))
+                if (Owner->SessionState_->Drained.load(std::memory_order_acquire) ||
+                    Owner->HasTerminalSessionFailure() ||
+                    Owner->SessionState_->Retryable.load(std::memory_order_acquire))
+                {
                     Owner->RetryRequested_.store(true, std::memory_order_release);
+                }
                 co_return;
             }
             Owner->Completed_.store(true, std::memory_order_release);
@@ -487,6 +500,6 @@ namespace Prism::Runtime::Detail
         Retired_.store(true, std::memory_order_release);
         if (Reservation_)
             Reservation_->Release();
-        Storage_->Collect();
+        Storage_->Unretain(this);
     }
 } // namespace Prism::Runtime::Detail

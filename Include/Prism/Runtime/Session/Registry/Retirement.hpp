@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
@@ -58,7 +59,7 @@ namespace Prism::Runtime::Detail
         /** @brief 退休回执是否已发布；等待者通知可能仍在进行。 */
         std::atomic<bool> RetirementAcknowledged{false};
         /** @brief 注册表持有的控制器句柄，逻辑删除路径会将其清空。 */
-        std::atomic<std::shared_ptr<SessionControl>> Control;
+        Prism::Executor::SpinSharedPtr<SessionControl> Control;
         /** @brief 创建退休等待通道所用的会话控制器执行器。 */
         boost::asio::any_io_executor RetirementExecutor;
         /** @brief 通过原子链表登记、等待退休回执的节点。 */

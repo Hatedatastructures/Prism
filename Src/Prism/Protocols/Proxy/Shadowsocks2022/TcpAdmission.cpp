@@ -7,7 +7,7 @@
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/TcpAdmission.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/Options.hpp>
+#include <Prism/Protocols/Multiplex/Root/Options.hpp>
 
 #include <boost/asio/buffer.hpp>
 
@@ -72,19 +72,26 @@ namespace Prism::Shadowsocks2022
             co_return co_await Input.Admission.Reject(
                 Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        auto Created = Prism::Transport::ReplayIo::Create(Input.Inbound,
-            Prism::Transport::ReplayOptions{64U * 1024U, Prism::Transport::ReplayMode::Candidate,
-                std::move(Input.Bytes)});
-        if (!Created)
+        // 单凭据场景免去 64 KiB ReplayIo 包装及额外虚调用层，直接读写原始入站载体。
+        std::shared_ptr<Prism::Transport::ReplayIo> Replay;
+        Prism::SharedIoTransport AcceptInbound = Input.Inbound;
+        if (Value.Credentials.size() > 1U)
         {
-            co_return co_await Input.Admission.Reject(Created.error());
+            auto Created = Prism::Transport::ReplayIo::Create(Input.Inbound,
+                Prism::Transport::ReplayOptions{64U * 1024U, Prism::Transport::ReplayMode::Candidate,
+                    std::move(Input.Bytes)});
+            if (!Created)
+            {
+                co_return co_await Input.Admission.Reject(Created.error());
+            }
+            Replay = std::move(*Created);
+            if (const auto Tracked = Input.Admission.Track(Replay); !Tracked)
+            {
+                co_return co_await Input.Admission.Reject(Tracked.error());
+            }
+            Replay->EnableWrites();
+            AcceptInbound = Replay;
         }
-        auto Replay = std::move(*Created);
-        if (const auto Tracked = Input.Admission.Track(Replay); !Tracked)
-        {
-            co_return co_await Input.Admission.Reject(Tracked.error());
-        }
-        Replay->EnableWrites();
         for (const auto& Credential : Value.Credentials)
         {
             ServerConfig Config;
@@ -92,11 +99,11 @@ namespace Prism::Shadowsocks2022
             Config.TimeWindow = Value.Input.Config.TimeWindow;
             Config.Authenticator = Value.Services.Authentication.Authenticator;
             auto Accepted =
-                co_await Detail::Accept(Replay, Config, Detail::AcceptFailurePolicy::PreserveUpstream);
+                co_await Detail::Accept(AcceptInbound, Config, Detail::AcceptFailurePolicy::PreserveUpstream);
             if (!Accepted)
             {
                 const auto Failure = Accepted.error();
-                if (Detail::IsRetryableAuthenticationFailure(Failure))
+                if (Replay && Detail::IsRetryableAuthenticationFailure(Failure))
                 {
                     const auto Rewound = Replay->Rewind();
                     if (Rewound)
@@ -119,7 +126,8 @@ namespace Prism::Shadowsocks2022
             {
                 co_return co_await Input.Admission.Reject(TrackedConnection.error());
             }
-            Replay->Commit();
+            if (Replay)
+                Replay->Commit();
             Prism::Contract::ProtocolDataPlane Plane;
             Plane.Protocol = Prism::Contract::ProtocolType::Shadowsocks;
             auto Target = Prism::Protocol::Common::ToNetworkTarget(Request.dst);
@@ -132,6 +140,10 @@ namespace Prism::Shadowsocks2022
             Plane.AccountId = Connection->AccountId();
             Plane.Identity = std::string(Connection->Identity());
             Plane.AccountLease = Connection->TakeAuthLease();
+            if (Plane.DisplayIdentity.empty() && Plane.AccountLease)
+            {
+                Plane.DisplayIdentity = std::string(Plane.AccountLease.DisplayIdentity());
+            }
             const bool UseMux = Input.Mux && Request.dst.Type == AddressType::Domain &&
                 Prism::Mux::IsDestination(Request.dst.Host, Request.dst.Port);
             if (UseMux)
@@ -162,8 +174,10 @@ namespace Prism::Shadowsocks2022
             }
             else
             {
+                // 65,500 B 单块明文加密后为 65,534 B（<= 64 KiB 池块与 Windows 内核缓冲），
+                // 消除 65,536 = 65,535 + 1 拆出的 1 字节碎块、68 字节溢出部分写与额外 128 KiB 堆分配。
                 Plane.Root = Prism::Contract::StreamDataPlane{.Transport = std::move(Connection),
-                    .RelayReadLimit = MaxChunkSize};
+                    .RelayReadLimit = 65500U};
             }
             co_return co_await Input.Admission.Admit(std::move(Plane));
         }

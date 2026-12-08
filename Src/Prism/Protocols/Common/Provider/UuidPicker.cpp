@@ -1,6 +1,7 @@
 /** @file UuidPicker.cpp @brief UUID 凭据材料投影实现。 */
 
 #include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
+#include <Prism/Infra/Text/Hex.hpp>
 
 namespace Prism::Protocols::Common
 {
@@ -33,5 +34,39 @@ namespace Prism::Protocols::Common
         if (!Enumerated)
             return std::nullopt;
         return Result;
+    }
+
+    auto ParseUuid(std::string_view Text) noexcept
+        -> std::optional<std::array<std::uint8_t, 16>>
+    {
+        if (Text.size() != 36U)
+        {
+            return std::nullopt;
+        }
+        std::array<std::uint8_t, 16> Value{};
+        std::size_t Offset = 0;
+        for (std::size_t Index = 0; Index < Text.size();)
+        {
+            if (Index == 8U || Index == 13U || Index == 18U || Index == 23U)
+            {
+                if (Text[Index++] != '-')
+                {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            const int High = Prism::Text::HexNibble(Text[Index++]);
+            const int Low = Prism::Text::HexNibble(Text[Index++]);
+            if (High < 0 || Low < 0 || Offset >= Value.size())
+            {
+                return std::nullopt;
+            }
+            Value[Offset++] = static_cast<std::uint8_t>((High << 4) | Low);
+        }
+        if (Offset != Value.size())
+        {
+            return std::nullopt;
+        }
+        return Value;
     }
 } // namespace Prism::Protocols::Common

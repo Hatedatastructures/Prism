@@ -102,6 +102,7 @@ namespace Prism::Diagnose::Detail
             for (;;)
             {
                 auto Read = State.Read_.load(std::memory_order_relaxed);
+                std::size_t BatchCount = 0U;
                 while (Read < State.Write_.load(std::memory_order_acquire))
                 {
                     auto& Snapshot = State.Queue_[Read % State.Settings_.Logging.QueueCapacity];
@@ -109,6 +110,7 @@ namespace Prism::Diagnose::Detail
                     State.Snapshots_.Recycle(std::move(Snapshot));
                     ++Read;
                     State.Read_.store(Read, std::memory_order_release);
+                    if (Completion || State.ControlWaiters_.load(std::memory_order_acquire) != 0U)
                     {
                         std::lock_guard Lock(State.ControlMutex_);
                         if (Completion)
@@ -129,19 +131,27 @@ namespace Prism::Diagnose::Detail
                         }
                         State.ControlChanged_.notify_all();
                     }
-                    State.CleanupRetiredResources();
+                    ++BatchCount;
+                    if ((BatchCount & 63U) == 0U)
+                    {
+                        State.CleanupRetiredResources();
+                    }
                 }
                 const auto Wake = State.Wake_->Value.load(std::memory_order_acquire);
-                if (State.Stopping_.load(std::memory_order_acquire) && State.QueueSize() == 0U)
+                State.WorkerSleeping_.store(true, std::memory_order_seq_cst);
+                const bool Empty = State.Write_.load(std::memory_order_seq_cst) == Read;
+                if (State.Stopping_.load(std::memory_order_seq_cst) && Empty)
                 {
+                    State.WorkerSleeping_.store(false, std::memory_order_relaxed);
                     break;
                 }
                 State.CleanupRetiredResources();
-                if (State.QueueSize() == 0U)
+                if (Empty && State.Write_.load(std::memory_order_seq_cst) == Read)
                 {
-                    State.Snapshots_.Trim(2U);
+                    State.Snapshots_.Trim(16U);
                     State.Wake_->Value.wait(Wake, std::memory_order_acquire);
                 }
+                State.WorkerSleeping_.store(false, std::memory_order_relaxed);
             }
             State.Snapshots_.Trim(0U);
             const auto Flushed = State.FlushOutputs();
@@ -195,7 +205,7 @@ namespace Prism::Diagnose::Detail
             Record.Kind = Snapshot.Kind;
             Record.Sequence = Snapshot.Sequence;
             Record.TimestampMilliseconds = Snapshot.TimestampMilliseconds;
-            std::array<char, DelayMsg::RenderBytes> SafeMessage{};
+            thread_local std::array<char, DelayMsg::RenderBytes> SafeMessage;
             const auto Message = Snapshot.Message.Render();
             const auto Safe = StoreFieldText(Message.Text, SafeMessage, true);
             Record.Message.assign(SafeMessage.data(), Safe.first);

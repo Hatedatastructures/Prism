@@ -225,7 +225,7 @@ namespace Prism::Runtime
         : WorkerSessionTraceOwner(Value.Process, Value.Id),
           Resources_(Prism::Resource::WorkerResource::Options{Value.Process, Value.Id, Value.Generation,
               Value.Bytes, std::move(Value.SharedBytes), std::move(Value.Storage)}),
-          Scheduler_(Net::make_strand(Net::any_io_executor(Resources_.Execution->Io.get_executor()))),
+          Scheduler_(Resources_.Execution->Io.get_executor()),
           Work_(Net::any_io_executor(Scheduler_)), Publication_(std::move(Value.Publication)),
           Mailbox_(std::make_unique<Detail::Mailbox>(
               Detail::Mailbox::Options{Value.MailboxCapacity, Value.Generation, Publication_})),
@@ -293,6 +293,15 @@ namespace Prism::Runtime
         -> bool
     {
         return Accepting_.load(std::memory_order_acquire);
+    }
+
+    auto Worker::ActiveLoad() const noexcept
+        -> std::size_t
+    {
+        std::size_t Load = Mailbox_ ? Mailbox_->Size() : 0U;
+        if (AdmissionFence_)
+            Load += AdmissionFence_->Active();
+        return Load;
     }
 
     auto Worker::RequestReclaimIdle() const
@@ -402,7 +411,16 @@ namespace Prism::Runtime
         auto* RawReceipt = new AdmissionReceipt(AdmissionFence_, Id(), Generation);
         Guard.Disarm();
         auto Receipt = std::shared_ptr<AdmissionReceipt>(RawReceipt);
-        if (!IsAccepting() || !Retained)
+        auto StillRetained = false;
+        if (Publication_)
+        {
+            StillRetained = Publication_->Contains(Generation);
+        }
+        else
+        {
+            StillRetained = Generation == this->Generation();
+        }
+        if (!IsAccepting() || !StillRetained)
         {
             Receipt->Release();
             return {};
@@ -595,6 +613,23 @@ namespace Prism::Runtime
         const auto Storage = Prism::Executor::IoContextOwner::Storage(Executor());
         (void)Resources_.Tasks->Cancel();
         co_await Net::post(Scheduler_, Net::use_awaitable);
+        // CloseAdmission 后不会再有新预约，等待并发在途槽位发布并由邮箱排空。
+        for (std::size_t Turn = 0; Turn < 64U; ++Turn)
+        {
+            if (Mailbox_->Size() == 0 && !DrainPosted_.load(std::memory_order_acquire))
+            {
+                break;
+            }
+            if (Mailbox_->HasPublished() && !DrainPosted_.load(std::memory_order_acquire))
+            {
+                DrainMailbox();
+                if (Mailbox_->Size() == 0 && !DrainPosted_.load(std::memory_order_acquire))
+                {
+                    break;
+                }
+            }
+            co_await Net::post(Scheduler_, Net::use_awaitable);
+        }
         if (Mailbox_->Size() != 0 || DrainPosted_.load(std::memory_order_acquire))
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         const auto Drained = co_await Resources_.Tasks->Drain();
@@ -820,7 +855,7 @@ namespace Prism::Runtime
             }
             CommandValue = {};
         }
-        DrainPosted_.store(false, std::memory_order_release);
+        DrainPosted_.store(false, std::memory_order_seq_cst);
         WakeDispatchWaiters();
         if (Mailbox_->HasPublished())
             Notify();

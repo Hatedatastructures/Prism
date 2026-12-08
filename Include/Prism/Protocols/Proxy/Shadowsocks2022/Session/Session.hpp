@@ -15,6 +15,7 @@
 #include <Prism/Network/Transport/Activity/Owner.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
+#include <Prism/Protocols/Common/FramedRelayStream.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Record/PacketIo.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Record/Session.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Session/Handshake.hpp>
@@ -57,34 +58,18 @@ namespace Prism::Shadowsocks2022
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::IoTransport
     {
-        /** @brief 在操作作用域退出时清除活动标志。 */
-        struct ActiveReset final
-        {
-            /** @brief 借用的同方向 I/O 活动标志。 */
-            bool& Active;
-
-            /** @brief 操作退出时清除借用的活动标志。 */
-            ~ActiveReset()
-            {
-                Active = false;
-            }
-        };
-
         /** @brief 独占借用已握手的 record owner；一次预约覆盖完整中继生命期。 */
-        class RelayByteStream final : public Prism::Transport::ByteStream
+        struct RelayAdapter final
         {
-        public:
             /**
              * @brief 接管连接、中继预约和可选下层流。
              * @param Owner 持有连接并维持中继生命期的共享指针。
              * @param Sequence 中继生命期持有的 I/O 预约。
              * @param Lower 可选下层中继流；为空时使用会话当前下层载体。
              */
-            RelayByteStream(std::shared_ptr<Conn> Owner, IoSequence Sequence,
+            RelayAdapter(std::shared_ptr<Conn> Owner, IoSequence Sequence,
                 std::unique_ptr<Prism::Transport::ByteStream> Lower)
-                : Owner_(std::move(Owner)), Sequence_(std::move(Sequence)), Lower_(std::move(Lower)),
-                  ReadCipher_(Owner_->Session_.Mem_.template MakeBuffer<std::uint8_t>(0)),
-                  WriteCipher_(Owner_->Session_.Mem_.template MakeBuffer<std::uint8_t>(0))
+                : Owner_(std::move(Owner)), Sequence_(std::move(Sequence)), Lower_(std::move(Lower))
             {
                 if (Lower_)
                 {
@@ -92,76 +77,124 @@ namespace Prism::Shadowsocks2022
                 }
             }
 
+            /**
+             * @brief 禁止复制中继适配器。
+             * @param 1 被禁止复制的源适配器。
+             */
+            RelayAdapter(const RelayAdapter&) = delete;
+
+            /**
+             * @brief 禁止复制赋值中继适配器。
+             * @param 1 被禁止复制的源适配器。
+             * @return 操作已删除，无法调用。
+             */
+            auto operator=(const RelayAdapter&) -> RelayAdapter& = delete;
+
+            /**
+             * @brief 禁止移动中继适配器。
+             * @param 1 被禁止移动的源适配器。
+             */
+            RelayAdapter(RelayAdapter&&) = delete;
+
+            /**
+             * @brief 禁止移动赋值中继适配器。
+             * @param 1 被禁止移动的源适配器。
+             * @return 操作已删除，无法调用。
+             */
+            auto operator=(RelayAdapter&&) -> RelayAdapter& = delete;
+
             /** @brief 解除 record 绑定并释放中继借用标记。 */
-            ~RelayByteStream() override
+            ~RelayAdapter()
             {
                 Owner_->Record_.DetachRelayStream(Lower_.get());
                 Owner_->RelayArmed_ = false;
             }
 
             /**
-             * @brief 读取并解密部分 relay 数据。
-             * @param[out] Buffer 借用至协程完成的输出缓冲。
-             * @return 等待读取；取消或关闭后返回 Canceled，同向重叠返回 WouldBlock。
+             * @brief 检查关联连接是否已取消或关闭中继。
+             * @return 已取消或关闭返回 true。
              */
-            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override;
+            [[nodiscard]] auto IsCanceled() const noexcept
+                -> bool
+            {
+                return Owner_->RelayCanceled_;
+            }
 
             /**
-             * @brief 按 chunk 加密；成功写完输入，失败时报告完整提交的明文前缀。
-             * @param Buffer 借用至协程完成且保持不变的输入缓冲。
-             * @return 等待写入；取消或关闭后返回 Canceled，同向重叠或已半关闭返回 WouldBlock。
-             */
-            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override;
-
-            /**
-             * @brief 请求 relay 写方向半关闭。
-             * @return 等待请求处理；取消或关闭返回 Canceled，同向重叠返回 WouldBlock。
-             */
-            [[nodiscard]] auto ShutdownWrite()
-                -> Net::awaitable<ControlResult> override;
-
-            /**
-             * @brief 获取中继流绑定连接的执行器。
+             * @brief 获取绑定连接的执行器。
              * @return 连接保存的执行器。
              */
             [[nodiscard]] auto Executor() const
-                -> Net::any_io_executor override
+                -> Net::any_io_executor
             {
                 return Owner_->Executor();
             }
 
-        private:
             /**
-             * @brief 将当前异常映射为失败值。
-             * @return 按异常类别映射的通用失败。
-             * @note 必须在异常处理期间调用。
+             * @brief 读取并解密部分 relay 数据。
+             * @param[out] Buffer 借用至协程完成的输出缓冲。
+             * @return 等待读取结束。
              */
-            [[nodiscard]] static auto CurrentFailure() noexcept
-                -> Prism::Fault::Failure;
+            [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult>
+            {
+                return Owner_->Record_.ReadSome(Buffer);
+            }
 
+            /**
+             * @brief 尝试同步非阻塞读取并解密已就绪帧。
+             * @param[out] Buffer 借用的输出缓冲。
+             * @return 同步取得数据、EOF 或错误时返回结果，否则返回 std::nullopt。
+             */
+            [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer)
+                -> std::optional<Prism::IoResult>
+            {
+                return Owner_->Record_.TryReadSomeSync(Buffer);
+            }
+
+            /**
+             * @brief 按 chunk 加密并写出明文。
+             * @param Buffer 借用至协程完成且保持不变的输入缓冲。
+             * @return 等待写入结束。
+             */
+            [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
+                -> Net::awaitable<Prism::IoResult>
+            {
+                return Owner_->Record_.WriteSome(Buffer);
+            }
+
+            /**
+             * @brief 尝试同步非阻塞加密并写出明文。
+             * @param Buffer 借用的只读输入缓冲。
+             * @return 同步完成写入或出错时返回结果，否则返回 std::nullopt。
+             */
+            [[nodiscard]] auto TryWriteSomeSync(std::span<const std::byte> Buffer)
+                -> std::optional<Prism::IoResult>
+            {
+                return Owner_->Record_.TryWriteSomeSync(Buffer);
+            }
+
+            /**
+             * @brief 请求底层记录流写半关闭。
+             * @return 等待半关闭结束。
+             */
+            [[nodiscard]] auto ShutdownWrite()
+                -> Net::awaitable<ControlResult>
+            {
+                return Owner_->Record_.WriteShutdown();
+            }
+
+        private:
             /** @brief 共享持有的协议连接。 */
             std::shared_ptr<Conn> Owner_;
             /** @brief 中继生命期持有的 I/O 预约。 */
             IoSequence Sequence_;
             /** @brief 可选中继下层流；存在时优先于会话下层。 */
             std::unique_ptr<Prism::Transport::ByteStream> Lower_;
-            /** @brief 读取 record 复用的密文工作区。 */
-            typename Memory::template Buffer<std::uint8_t> ReadCipher_;
-            /** @brief 写入 record 复用的密文工作区。 */
-            typename Memory::template Buffer<std::uint8_t> WriteCipher_;
-            /** @brief 中继读取的粘滞失败。 */
-            std::optional<Prism::Fault::Failure> ReadFailure_;
-            /** @brief 中继写入或半关闭的粘滞失败。 */
-            std::optional<Prism::Fault::Failure> WriteFailure_;
-            /** @brief 读取方向是否有操作在途。 */
-            bool ReadActive_{false};
-            /** @brief 写入或半关闭是否有操作在途。 */
-            bool WriteActive_{false};
-            /** @brief 中继写方向是否已成功半关闭。 */
-            bool WriteClosed_{false};
         };
+
+        /** @brief 独占借用已握手的 record owner；一次预约覆盖完整中继生命期。 */
+        using RelayByteStream = Prism::Protocols::Common::FramedRelayStream<RelayAdapter>;
 
     public:
         /**

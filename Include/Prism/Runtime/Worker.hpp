@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
@@ -27,6 +28,7 @@
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/strand.hpp>
 
 #include <atomic>
@@ -351,6 +353,13 @@ namespace Prism::Runtime
         [[nodiscard]] auto IsAccepting() const noexcept
             -> bool;
 
+        /**
+         * @brief 查询工作线程当前的无锁近似负载（邮箱排队数与活动准入数之和）。
+         * @return 当前待处理及活动连接估计值，供监听器执行 P2C 负载均衡。
+         */
+        [[nodiscard]] auto ActiveLoad() const noexcept
+            -> std::size_t;
+
         /** @brief 向 worker 串行执行域投递 BytePool 与 relay BufferPool 的空闲回收；闭包不延长 executor owner 生命周期。 */
         auto RequestReclaimIdle() const
             -> void;
@@ -458,6 +467,11 @@ namespace Prism::Runtime
         [[nodiscard]] auto RelayBuffers() const noexcept
             -> std::shared_ptr<Prism::Transport::BufferPool>;
 
+        /** @brief 设置是否启用会话轨迹环写入（未启用管理查询与追踪字段时关闭以消除高频时钟与原子开销）。 */
+        auto SetTraceEnabled(const bool Enabled) noexcept -> void { TraceEnabled_.store(Enabled, std::memory_order_release); }
+        /** @brief 查询该工作线程是否启用会话轨迹环写入。 */
+        [[nodiscard]] auto IsTraceEnabled() const noexcept -> bool { return TraceEnabled_.load(std::memory_order_acquire); }
+
     private:
         friend class WorkHelp;
 
@@ -470,79 +484,29 @@ namespace Prism::Runtime
             std::atomic<bool> Failed{false};
         };
 
-        /**
-         * @brief 检查任务和回收资源是否满足停机条件。
-         * @param Reclaimer 工作线程的执行器回收器。
-         * @param Storage 执行上下文持有的关闭资源存储。
-         * @return 条件全部满足时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsShutdownFenceClear(
-            const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
-            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
-            -> bool;
-
-        /**
-         * @brief 检查任务注册表退休前的执行域状态。
-         * @param Reclaimer 工作线程的执行器回收器。
-         * @param Storage 执行上下文持有的关闭资源存储。
-         * @return 条件全部满足时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto IsRetirementFenceClear(
-            const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
-            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept
-            -> bool;
-
-        /**
-         * @brief 检查空任务域是否具备安全退休条件。
-         * @return 满足条件时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto CanRetireEmptyTasks() const noexcept
-            -> bool;
-
-        /**
-         * @brief 排空任务注册表并关闭工作线程拨号服务。
-         * @param Registry 按值接管的任务注册表。
-         * @param DialService 按值持有的拨号服务。
-         * @return 等待排空和关闭；确认退休时返回 true，否则返回 false。
-         */
+        /** @brief 检查任务和回收资源是否满足停机条件。 @param Reclaimer 工作线程的执行器回收器。 @param Storage 执行上下文持有的关闭资源存储。 @return 条件全部满足时返回 true，否则返回 false。 */
+        [[nodiscard]] auto IsShutdownFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
+            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept -> bool;
+        /** @brief 检查任务注册表退休前的执行域状态。 @param Reclaimer 工作线程的执行器回收器。 @param Storage 执行上下文持有的关闭资源存储。 @return 条件全部满足时返回 true，否则返回 false。 */
+        [[nodiscard]] auto IsRetirementFenceClear(const std::shared_ptr<Prism::Executor::ExecutorReaper>& Reclaimer,
+            const std::shared_ptr<Prism::Executor::CloseStore>& Storage) const noexcept -> bool;
+        /** @brief 检查空任务域是否具备安全退休条件。 @return 满足条件时返回 true，否则返回 false。 */
+        [[nodiscard]] auto CanRetireEmptyTasks() const noexcept -> bool;
+        /** @brief 排空任务注册表并关闭工作线程拨号服务。 @param Registry 按值接管的任务注册表。 @param DialService 按值持有的拨号服务。 @return 等待排空和关闭；确认退休时返回 true，否则返回 false。 */
         [[nodiscard]] static auto RetireEmptyTasks(std::unique_ptr<Prism::Lifecycle::TaskRegistry> Registry,
-            std::shared_ptr<Prism::Network::Services::WorkerDial> DialService)
-            -> Net::awaitable<bool>;
-
-        /**
-         * @brief 同步驱动空任务域的排空和退休。
-         * @return 确认退休且回收条件满足时返回 true，否则返回 false。
-         */
-        [[nodiscard]] auto DrainAndRetireEmptyTasks() noexcept
-            -> bool;
-
-        /**
-         * @brief 按投递结果更新统计。
-         * @param Result 本次投递结果。
-         */
-        auto Record(WorkerDispatchResult Result) noexcept
-            -> void;
-
-        /**
-         * @brief 记录投递结果，并在命令已发布时通知消费者。
-         * @param Result 本次投递结果。
-         * @param Published 命令是否已发布到邮箱。
-         * @return 原投递结果。
-         */
-        [[nodiscard]] auto CompleteDispatch(WorkerDispatchResult Result, bool Published) noexcept
-            -> WorkerDispatchResult;
-
+            std::shared_ptr<Prism::Network::Services::WorkerDial> DialService) -> Net::awaitable<bool>;
+        /** @brief 同步驱动空任务域的排空和退休。 @return 确认退休且回收条件满足时返回 true，否则返回 false。 */
+        [[nodiscard]] auto DrainAndRetireEmptyTasks() noexcept -> bool;
+        /** @brief 按投递结果更新统计。 @param Result 本次投递结果。 */
+        auto Record(WorkerDispatchResult Result) noexcept -> void;
+        /** @brief 记录投递结果，并在命令已发布时通知消费者。 @param Result 本次投递结果。 @param Published 命令是否已发布到邮箱。 @return 原投递结果。 */
+        [[nodiscard]] auto CompleteDispatch(WorkerDispatchResult Result, bool Published) noexcept -> WorkerDispatchResult;
         /** @brief 在尚无消费任务时向串行执行器投递邮箱通知。 */
-        auto Notify() noexcept
-            -> void;
-
+        auto Notify() noexcept -> void;
         /** @brief 消费邮箱中已发布的命令并唤醒容量等待方。 */
-        auto DrainMailbox() noexcept
-            -> void;
-
+        auto DrainMailbox() noexcept -> void;
         /** @brief 唤醒已登记的投递容量等待方。 */
-        auto WakeDispatchWaiters() noexcept
-            -> void;
+        auto WakeDispatchWaiters() noexcept -> void;
 
         /** @brief 让 context 在 Resource task registry 与 worker 拨号服务依次析构后再释放。 */
         std::shared_ptr<Prism::Executor::IoContextOwner> ContextOwner_;
@@ -552,8 +516,8 @@ namespace Prism::Runtime
         Prism::Resource::WorkerResource Resources_;
         /** @brief 中继使用的共享缓冲池。 */
         std::shared_ptr<Prism::Transport::BufferPool> RelayBuffers_;
-        /** @brief 串行执行邮箱命令的执行器。 */
-        Net::strand<Net::any_io_executor> Scheduler_;
+        /** @brief 串行执行邮箱命令的零锁单线程 worker 执行器。 */
+        Prism::Executor::SerialIoExecutor Scheduler_;
         /** @brief 保持执行上下文有工作可运行的守卫。 */
         Net::executor_work_guard<Net::any_io_executor> Work_;
         /** @brief 可选的共享代次发布器。 */
@@ -568,11 +532,8 @@ namespace Prism::Runtime
         Detail::WorkerStatistics Stats_;
         /** @brief 延迟通知使用的独立目标；置空后迟到通知不会访问工作线程。 */
         struct DispatchTarget;
-        /** @brief 已登记的投递容量等待节点。 */
         struct DispatchWaiter;
-        /** @brief 延迟通知用于查找工作线程的共享目标。 */
         std::shared_ptr<DispatchTarget> DispatchTarget_;
-        /** @brief 等待投递容量变化的节点链表。 */
         std::atomic<std::shared_ptr<DispatchWaiter>> DispatchWaiters_{};
         /** @brief 是否仍接受投递和准入。 */
         std::atomic<bool> Accepting_{true};
@@ -588,6 +549,8 @@ namespace Prism::Runtime
         std::atomic<bool> RetirementRunning_{false};
         /** @brief 当前正在驱动执行上下文的调用数。 */
         std::atomic<std::size_t> DriverCount_{0};
+        /** @brief 是否启用会话轨迹环记录；默认开启以保持单测与运维查询兼容。 */
+        std::atomic<bool> TraceEnabled_{true};
     };
 
 } // namespace Prism::Runtime

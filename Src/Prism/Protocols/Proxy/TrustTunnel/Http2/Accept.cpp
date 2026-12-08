@@ -4,6 +4,7 @@
  */
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/Detail/WireAuth.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/H2Client/Accept.hpp>
 #include <Prism/Protocols/Proxy/TrustTunnel/H2Detail/ReadStep.hpp>
@@ -123,7 +124,7 @@ namespace Prism::Trusttunnel::Detail
         : Transport(std::move(Layers.Transport)), Wire(std::move(Layers.Wire)),
           Encrypted(std::move(Layers.Encrypted)), Lifecycle(std::move(Layers.Lifecycle)),
           Binding(std::move(Layers.Binding)), Storage_(Prism::Executor::IoContextOwner::Storage(Executor())),
-          Reclaimer_(Prism::Executor::ExecutorReaper::Create(Net::make_strand(Executor())))
+          Reclaimer_(Prism::Executor::ExecutorReaper::Create(Prism::Executor::MakeNewStrand(Executor())))
     {
     }
 

@@ -116,6 +116,13 @@ namespace Prism::Tuic
             -> void;
 
         /**
+         * @brief 返回该 TUIC 绑定的 ALPN/SNI 路由提示。
+         * @return 路由提示副本；已关闭时返回空提示。
+         */
+        [[nodiscard]] auto RouteHints() const
+            -> Prism::Contract::QuicRouteHints override;
+
+        /**
          * @brief 查询连接集合和准备材料是否已退休。
          * @return 全部连接退休且准备材料已释放时返回 true，否则返回 false。
          */

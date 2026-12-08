@@ -3,6 +3,7 @@
  * @brief TUIC admission 认证、stream 与 datagram 运行实现。
  */
 #include <Prism/Contracts/Io/TransportAction.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/QuicInput.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Admission.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketSession.hpp>
@@ -159,7 +160,7 @@ namespace Prism::Tuic
     }
 
     ConnAdmit::ConnAdmit(AdmissionOptions Options, AdmissionServices Services)
-        : Executor_(Net::make_strand(Options.Executor)), Options_(std::move(Options)),
+        : Executor_(Prism::Executor::MakeNewStrand(Options.Executor)), Options_(std::move(Options)),
           Services_(std::move(Services)), Fatal_(Prism::Executor::FatalState::For(Executor_)),
           Storage_(Prism::Executor::IoContextOwner::Storage(Executor_)),
           Reclaimer_(Prism::Executor::ExecutorReaper::Create(Executor_)),
@@ -173,7 +174,7 @@ namespace Prism::Tuic
 
     ConnAdmit::~ConnAdmit() noexcept
     {
-        assert(Executor_.running_in_this_thread());
+        assert(Prism::Executor::RunningInThisThread(Executor_));
         Finalizing_ = true;
         CloseOnExecutor();
         if (CloseOwnerAccepted_ && Inputs_.Active() == 0 && Children_.Active() == 0 &&

@@ -115,8 +115,8 @@ namespace Prism::Runtime::Detail
     auto Mailbox::HasPublished() const noexcept
         -> bool
     {
-        const auto Position = Head_.load(std::memory_order_acquire);
-        return Slots_[Position % Capacity_].Sequence.load(std::memory_order_acquire) == Position + 1;
+        const auto Position = Head_.load(std::memory_order_seq_cst);
+        return Slots_[Position % Capacity_].Sequence.load(std::memory_order_seq_cst) == Position + 1;
     }
 
     auto Mailbox::Close() noexcept

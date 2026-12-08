@@ -1,12 +1,13 @@
 /** @file ActiveTransport.cpp @brief 传输 view 与真实退休 owner 实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Network/ActiveTransport.hpp>
+#include <Prism/Telemetry/Diagnostic/Logger.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/this_coro.hpp>
 
 #include <array>
-#include <cstdio>
 #include <functional>
 #include <memory>
 #include <system_error>
@@ -52,7 +53,11 @@ namespace Prism::Runtime
     auto ActTrans::LoadView(Kind Type) const
         -> std::shared_ptr<Carrier>
     {
-        auto Value = Current_[static_cast<std::size_t>(Type)].load();
+        std::shared_ptr<Resource> Value;
+        {
+            std::lock_guard Lock(Mutex_);
+            Value = Current_[static_cast<std::size_t>(Type)];
+        }
         if (!Value)
             return {};
         auto Result = Value->View<Carrier>(Type);
@@ -103,14 +108,16 @@ namespace Prism::Runtime
             }
             return std::unexpected(Owner.error());
         }
-        if (*Owner == Candidate)
-            Candidate->Storage->Retain(Candidate);
         auto View = (*Owner)->View<Carrier>(Type);
         if (!View)
             return std::unexpected(View.error());
-        Current_[static_cast<std::size_t>(Type)].store(*Owner);
+        {
+            std::lock_guard Lock(Mutex_);
+            Current_[static_cast<std::size_t>(Type)] = *Owner;
+        }
         if (Closing_.load())
         {
+            (*Owner)->Storage->Retain(*Owner);
             (*Owner)->Reject();
             return std::unexpected(Failure{Prism::Fault::Code::Canceled});
         }
@@ -130,9 +137,9 @@ namespace Prism::Runtime
     ActTrans::Resource::Resource(TransportDomain Domain, ActiveTransportSnapshot Value)
         : DomainExecutor(Domain.Executor()), Context(Prism::Executor::IoContextOwner::Find(DomainExecutor)),
           Storage(Prism::Executor::IoContextOwner::Storage(DomainExecutor)),
-          Reclaimer(Prism::Executor::ExecutorReaper::Create(Net::make_strand(DomainExecutor))),
-          Activity(Domain.Activity()), OwnerType(ActTrans::OwnerKindOf(Value)), Views(Reclaimer),
-          Completion(Reclaimer), Value(std::move(Value))
+          Reclaimer(Prism::Executor::ExecutorReaper::Create(DomainExecutor)), Activity(Domain.Activity()),
+          OwnerType(ActTrans::OwnerKindOf(Value)), Views(Reclaimer), Completion(Reclaimer),
+          Value(std::move(Value))
     {
         if (Completion.Enter())
             CompletionReservation.emplace(Completion);
@@ -195,7 +202,8 @@ namespace Prism::Runtime
             Owner->RetirementRetryRequested.exchange(false, std::memory_order_acq_rel);
         const bool HistoricalFailure = Owner->HistoricalRetirementFailure.load(std::memory_order_acquire);
         if (!ContentsReleased || HasFailure)
-            std::fprintf(stderr, "completion probe: kind=%d released=%d error=%d historical=%d invoked=%d\n",
+            (void)Prism::Diagnose::Debug(
+                "ActiveTransportCompletionProbe Kind={} Released={} Error={} Historical={} Invoked={}",
                 static_cast<int>(Owner->OwnerType), static_cast<int>(ContentsReleased),
                 static_cast<int>(Owner->Error().Code), static_cast<int>(HistoricalFailure),
                 static_cast<int>(Invoked));
@@ -213,7 +221,6 @@ namespace Prism::Runtime
         Owner->CompletionReservation.reset();
         Owner->Completion.Seal();
         Owner->Storage->Retain(Owner);
-        Owner->Storage->Collect();
     }
 
     auto ActTrans::Resource::RetirementCompletion::operator()(std::exception_ptr Fatal)
@@ -248,6 +255,12 @@ namespace Prism::Runtime
             RetirementRetryRequested.store(true, std::memory_order_release);
         if (ExecutionProhibited.load() || Retired.load() || Queued.exchange(true))
             return;
+        if (Prism::Executor::RunningInThisThread(DomainExecutor))
+        {
+            Queued.store(false, std::memory_order_release);
+            Execute();
+            return;
+        }
         Storage->Retain(shared_from_this());
         const auto Posted = Reclaimer->Post(Delivery(shared_from_this()));
         if (!Posted)
@@ -334,7 +347,7 @@ namespace Prism::Runtime
                 // 取消已经封止 传输 准入；这不是物理退休的终态失败。
                 if (Closed.error().Code != Prism::Fault::Code::Canceled)
                 {
-                    std::fprintf(stderr, "close probe: kind=%d code=%d native=%d\n",
+                    (void)Prism::Diagnose::Debug("ActiveTransportCloseProbe Kind={} Code={} Native={}",
                         static_cast<int>(OwnerType), static_cast<int>(Closed.error().Code),
                         Closed.error().Native.value());
                     Fail(Closed.error(), !Reclaimer->CanDispatch());
@@ -348,6 +361,24 @@ namespace Prism::Runtime
         }
         if (!Releasing.load() || Retiring.exchange(true))
             return;
+        // 快速路径：同执行域且所有视图与活动均已排空时，同步完成物理退休，跳过 co_spawn。
+        if (!ContentsReleased.load(std::memory_order_acquire) && Views.Active() == 0U && Activity &&
+            !Error().Failed())
+        {
+            Activity->Seal();
+            if (Activity->IsRetired())
+            {
+                Value = {};
+                Activity.reset();
+                ContentsReleased.store(true, std::memory_order_release);
+                Retiring.store(false, std::memory_order_release);
+                RetirementHeld.store(false, std::memory_order_release);
+                FinishRetirement();
+                return;
+            }
+        }
+        // 异步回退路径：需保活并在 CloseStore 追踪直至物理退休。
+        Storage->Retain(shared_from_this());
         RetirementCompletion Completion(shared_from_this());
         try
         {
@@ -384,7 +415,7 @@ namespace Prism::Runtime
         auto Borrowers = co_await Self->Views.Drain();
         if (!Borrowers)
         {
-            std::fprintf(stderr, "borrowers probe: kind=%d code=%d active=%zu\n",
+            (void)Prism::Diagnose::Debug("ActiveTransportBorrowersProbe Kind={} Code={} Active={}",
                 static_cast<int>(Self->OwnerType), static_cast<int>(Borrowers.error().Code),
                 Self->Views.Active());
             Self->Fail(Borrowers.error(), !Self->Reclaimer->CanDispatch());
@@ -404,7 +435,7 @@ namespace Prism::Runtime
                 ErrorCode = static_cast<int>(Failure.Code);
                 NativeCode = Failure.Native.value();
             }
-            std::fprintf(stderr, "activity probe: kind=%d code=%d native=%d\n",
+            (void)Prism::Diagnose::Debug("ActiveTransportActivityProbe Kind={} Code={} Native={}",
                 static_cast<int>(Self->OwnerType), ErrorCode, NativeCode);
             const bool AlreadyReportedCloseFailure =
                 Self->Closing.load(std::memory_order_acquire) && Self->Error().Failed();
@@ -429,8 +460,8 @@ namespace Prism::Runtime
     {
         CompletionReservation.reset();
         Completion.Seal();
-        Retired.store(true);
-        Storage->Collect();
+        Retired.store(true, std::memory_order_release);
+        Storage->Unretain(this);
     }
 
     auto ActTrans::Resource::CloseValue()
@@ -488,8 +519,9 @@ namespace Prism::Runtime
             }
             else
             {
-                std::fprintf(stderr, "cancel probe: kind=%d code=%d native=%d\n", static_cast<int>(OwnerType),
-                    static_cast<int>(Canceled.error().Code), Canceled.error().Native.value());
+                (void)Prism::Diagnose::Debug("ActiveTransportCancelProbe Kind={} Code={} Native={}",
+                    static_cast<int>(OwnerType), static_cast<int>(Canceled.error().Code),
+                    Canceled.error().Native.value());
                 (void)FailureState.TrySet(Canceled.error());
                 Storage->Retain(shared_from_this());
                 Result = std::unexpected(Canceled.error());
@@ -534,6 +566,30 @@ namespace Prism::Runtime
         -> bool
     {
         return DispatchUnavailable.load(std::memory_order_acquire);
+    }
+
+    ActTrans::~ActTrans() noexcept
+    {
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> Remaining;
+        {
+            std::lock_guard Lock(Mutex_);
+            Remaining.swap(Slots_);
+            Current_.fill({});
+        }
+        for (const auto& Value : Remaining)
+        {
+            if (Value && !Value->IsRetired())
+            {
+                Value->Storage->Retain(Value);
+                try
+                {
+                    Value->Reject();
+                }
+                catch (...)
+                {
+                }
+            }
+        }
     }
 
     auto ActTrans::StoreInbound(Prism::SharedIoTransport Value, const TransportDomain& Domain)
@@ -600,9 +656,14 @@ namespace Prism::Runtime
         -> void
     {
         Closing_.store(true, std::memory_order_release);
-        for (auto& Slot : Slots_)
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> Snapshot;
         {
-            if (auto Value = Slot.load())
+            std::lock_guard Lock(Mutex_);
+            Snapshot = Slots_;
+        }
+        for (const auto& Value : Snapshot)
+        {
+            if (Value)
                 Value->MarkCancelRequested();
         }
     }
@@ -632,26 +693,29 @@ namespace Prism::Runtime
                 {
                     Pending = 1;
                 }
-                std::fprintf(stderr, "retirement probe: kind=%d error=%d pending=%d\n",
+                (void)Prism::Diagnose::Debug("ActiveTransportRetirementProbe Kind={} Error={} Pending={}",
                     static_cast<int>(Type), ErrorCode, Pending);
                 co_return std::unexpected(RetirementFailure);
             }
             if (!Retired && Result)
                 Result = std::unexpected(Retired.error());
         }
-        for (auto& Current : Current_)
-            Current.store({});
-        for (auto& Slot : Slots_)
-            Slot.store({});
+        std::array<std::shared_ptr<Resource>, 4> ClearedCurrent;
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> ClearedSlots;
+        {
+            std::lock_guard Lock(Mutex_);
+            ClearedCurrent.swap(Current_);
+            ClearedSlots.swap(Slots_);
+        }
         co_return Result;
     }
 
     auto ActTrans::IsRetired() const noexcept
         -> bool
     {
-        for (const auto& Slot : Slots_)
+        std::lock_guard Lock(Mutex_);
+        for (const auto& Value : Slots_)
         {
-            const auto Value = Slot.load();
             if (Value && !Value->IsRetired())
                 return false;
         }
@@ -661,9 +725,9 @@ namespace Prism::Runtime
     auto ActTrans::HasUnretiredOwner(const OwnerKind Type) const noexcept
         -> bool
     {
-        for (const auto& Slot : Slots_)
+        std::lock_guard Lock(Mutex_);
+        for (const auto& Value : Slots_)
         {
-            const auto Value = Slot.load();
             if (Value && Value->OwnerType == Type && !Value->IsRetired())
                 return true;
         }
@@ -673,9 +737,9 @@ namespace Prism::Runtime
     auto ActTrans::HasOwner(const OwnerKind Type) const
         -> bool
     {
-        for (const auto& Slot : Slots_)
+        std::lock_guard Lock(Mutex_);
+        for (const auto& Value : Slots_)
         {
-            auto Value = Slot.load();
             if (Value && Value->OwnerType == Type)
                 return true;
         }
@@ -688,11 +752,17 @@ namespace Prism::Runtime
         std::expected<void, Failure> Result;
         const bool WaitForRoot = Type == OwnerKind::Stream &&
             (HasUnretiredOwner(OwnerKind::Mux) || HasUnretiredOwner(OwnerKind::Datagram));
-        for (auto& Slot : Slots_)
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> Snapshot;
         {
-            auto Value = Slot.load();
-            if (!Value || Value->OwnerType != Type)
-                continue;
+            std::lock_guard Lock(Mutex_);
+            for (const auto& Value : Slots_)
+            {
+                if (Value && Value->OwnerType == Type)
+                    Snapshot.push_back(Value);
+            }
+        }
+        for (const auto& Value : Snapshot)
+        {
             // 协议根与底层载体在各自执行器上关闭，Finalize 在根排空后再关闭载体。
             if (WaitForRoot)
                 Value->Views.Seal();
@@ -709,26 +779,22 @@ namespace Prism::Runtime
     {
         co_await Net::this_coro::throw_if_cancelled(false);
         co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-        for (auto& Slot : Slots_)
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> Snapshot;
         {
-            auto Value = Slot.load();
-            if (!Value || Value->OwnerType != Type)
-                continue;
+            std::lock_guard Lock(Mutex_);
+            for (const auto& Value : Slots_)
+            {
+                if (Value && Value->OwnerType == Type)
+                    Snapshot.push_back(Value);
+            }
+        }
+        for (const auto& Value : Snapshot)
             Value->Close();
-        }
-        for (auto& Slot : Slots_)
-        {
-            auto Value = Slot.load();
-            if (!Value || Value->OwnerType != Type)
-                continue;
+        for (const auto& Value : Snapshot)
             Value->Release();
-        }
         std::expected<void, Failure> Result;
-        for (auto& Slot : Slots_)
+        for (const auto& Value : Snapshot)
         {
-            auto Value = Slot.load();
-            if (!Value || Value->OwnerType != Type)
-                continue;
             auto Retired = co_await Value->Completion.Drain();
             auto Error = Value->Error();
             if (!Retired || Error.Failed())
@@ -738,7 +804,8 @@ namespace Prism::Runtime
                 {
                     BarrierCode = static_cast<int>(Retired.error().Code);
                 }
-                std::fprintf(stderr, "drain probe: kind=%d barrier=%d error=%d active=%zu\n",
+                (void)Prism::Diagnose::Debug(
+                    "ActiveTransportDrainProbe Kind={} Barrier={} Error={} Active={}",
                     static_cast<int>(Type), BarrierCode, static_cast<int>(Error.Code),
                     Value->Completion.Active());
             }
@@ -815,36 +882,38 @@ namespace Prism::Runtime
         return Store<Prism::IoTransport>(Type, std::move(Input), Domain);
     }
 
-    auto ActTrans::ReserveResource(const std::shared_ptr<Resource>& Candidate, const TransportDomain& Domain)
+    auto ActTrans::ReserveResource(const std::shared_ptr<Resource>& Candidate, const TransportDomain&)
         -> std::expected<std::shared_ptr<Resource>, Failure>
     {
-        const auto First = std::hash<const void*>{}(Candidate->Identity) % Slots_.size();
-        for (std::size_t Offset = 0; Offset < Slots_.size(); ++Offset)
+        std::lock_guard Lock(Mutex_);
+        std::size_t Reusable = MaxSlots;
+        for (std::size_t Index = 0; Index < Slots_.size(); ++Index)
         {
-            auto& Slot = Slots_[(First + Offset) % Slots_.size()];
-            auto Existing = Slot.load();
-            while (true)
+            const auto& Existing = Slots_[Index];
+            if (Existing && Existing->Identity == Candidate->Identity)
             {
-                if (Existing && Existing->Identity == Candidate->Identity)
+                if (!Existing->Matches(*Candidate))
+                    return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
+                if (!Existing->CanAcceptView())
                 {
-                    if (!Existing->Matches(*Candidate))
-                        return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
-                    if (!Existing->CanAcceptView())
-                    {
-                        const auto Error = Existing->Error();
-                        if (Error.Failed())
-                            return std::unexpected(Error);
-                        return std::unexpected(Failure{Prism::Fault::Code::Canceled});
-                    }
-                    return Existing;
+                    const auto Error = Existing->Error();
+                    if (Error.Failed())
+                        return std::unexpected(Error);
+                    return std::unexpected(Failure{Prism::Fault::Code::Canceled});
                 }
-                if (Existing && !Existing->IsRetired())
-                    break;
-                if (Slot.compare_exchange_weak(Existing, Candidate, std::memory_order_acq_rel,
-                        std::memory_order_acquire))
-                    return Candidate;
+                return Existing;
             }
+            if (Reusable == MaxSlots && (!Existing || Existing->IsRetired()))
+                Reusable = Index;
         }
-        return std::unexpected(Failure{Prism::Fault::Code::ResourceUnavailable});
+        if (Reusable != MaxSlots)
+        {
+            Slots_[Reusable] = Candidate;
+            return Candidate;
+        }
+        if (Slots_.size() >= MaxSlots)
+            return std::unexpected(Failure{Prism::Fault::Code::ResourceUnavailable});
+        Slots_.push_back(Candidate);
+        return Candidate;
     }
 } // namespace Prism::Runtime

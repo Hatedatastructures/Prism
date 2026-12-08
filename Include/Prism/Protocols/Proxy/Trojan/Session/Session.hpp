@@ -74,7 +74,8 @@ namespace Prism::Trojan
                   }()),
               NextLayer_(std::move(Upstream)), AuthOwner_(std::move(AuthOwner))
         {
-            Cred_ = Credential(Password);
+            if (!Password.empty() && !AuthOwner_)
+                Cred_ = Credential(Password);
         }
 
         /**
@@ -263,20 +264,78 @@ namespace Prism::Trojan
             RequestParser.SetCredential(Cred_, !AuthOwner_);
             std::error_code ParseError;
             const auto NeedMore = make_error_code(Error::NeedMore);
+            if (!NextLayer_)
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            }
+            if (Used_ > 0)
+            {
+                ParseError.clear();
+                const auto Consumed =
+                    RequestParser.Put(Net::const_buffer(Buf_.data(), Used_), ParseError);
+                if (ParseError && ParseError != NeedMore)
+                {
+                    const auto ParserError = static_cast<Error>(ParseError.value());
+                    co_return std::unexpected(
+                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
+                }
+                if (RequestParser.IsDone())
+                {
+                    const auto Remain = Used_ - Consumed;
+                    if (Remain > 0)
+                        std::memmove(Buf_.data(), Buf_.data() + Consumed, Remain);
+                    else
+                        Buf_.clear();
+                    Used_ = Remain;
+                }
+                else
+                {
+                    Buf_.clear();
+                    Used_ = 0;
+                }
+            }
+            std::array<std::uint8_t, 512> Chunk{};
             while (!RequestParser.IsDone())
             {
-                std::array<std::uint8_t, 1> Byte{};
-                const auto Read = co_await ReadExactIo(Byte);
-                if (Read.Failure.Failed())
+                if (ReadTerminal_)
+                {
+                    co_return std::unexpected(*ReadTerminal_);
+                }
+                const auto Read = co_await NextLayer_->ReadSome(std::as_writable_bytes(std::span(Chunk)));
+                if (Read.Bytes > Chunk.size())
+                {
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+                }
+                if (Read.Bytes == 0)
                 {
                     co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Read));
                 }
                 ParseError.clear();
-                RequestParser.Put(Net::const_buffer(Byte.data(), Byte.size()), ParseError);
+                const auto Consumed =
+                    RequestParser.Put(Net::const_buffer(Chunk.data(), Read.Bytes), ParseError);
                 if (ParseError && ParseError != NeedMore)
                 {
                     const auto ParserError = static_cast<Error>(ParseError.value());
-                    co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(ParserError));
+                    co_return std::unexpected(
+                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
+                }
+                if (RequestParser.IsDone())
+                {
+                    const auto Remain = Read.Bytes - Consumed;
+                    if (Remain > 0)
+                    {
+                        Buf_.resize(Remain);
+                        std::memcpy(Buf_.data(), Chunk.data() + Consumed, Remain);
+                        Used_ = Remain;
+                    }
+                    if (Read.Failure.Failed())
+                    {
+                        ReadTerminal_ = Read.Failure;
+                    }
+                }
+                else if (Read.Failure.Failed())
+                {
+                    co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Read));
                 }
             }
 
@@ -491,15 +550,6 @@ namespace Prism::Trojan
             Used_ -= N;
             return {N, {}};
         }
-
-        /**
-         * @brief 精确读取指定缓冲并保留超读字节与读取终态。
-         * @param[out] Buffer 借用的目标缓冲，保持有效至协程完成。
-         * @return 空缓冲成功返回 0；填满时返回累计字节，提前失败或无进展时返回已读字节及错误；满缓冲后的终态留给后续读取。
-         * @note 超报映射为 InvalidArgument 并缓存为终态；调用方须保持 Conn 有效至协程完成。
-         */
-        [[nodiscard]] auto ReadExactIo(std::span<std::uint8_t> Buffer)
-            -> Net::awaitable<Prism::IoResult>;
 
         /** @brief 共享持有的底层传输。 */
         SharedIoTransport NextLayer_;

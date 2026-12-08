@@ -2,6 +2,8 @@
  * @file Binding.cpp
  * @brief TUIC 配置准备与 QUIC provider 生命周期。
  */
+#include <Prism/Infra/Executor/Strand.hpp>
+#include <Prism/Protocols/Common/Provider/UuidPicker.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Binding.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/QuicSession.hpp>
 
@@ -9,61 +11,11 @@
 #include <openssl/ssl.h>
 
 #include <cstddef>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace Prism::Tuic
 {
-    namespace
-    {
-        /**
-         * @brief 解析配置中的标准 UUID 文本。
-         * @param Text 含四个固定位置连字符的 36 字符文本。
-         * @return 格式有效时返回 16 字节 UUID，否则返回空值。
-         */
-        [[nodiscard]] auto ParseBindingUuid(std::string_view Text)
-            -> std::optional<std::array<std::uint8_t, UuidLen>>
-        {
-            if (Text.size() != 36)
-            {
-                return std::nullopt;
-            }
-            std::array<std::uint8_t, UuidLen> Value{};
-            std::size_t Offset = 0;
-            const auto Digit = [](const char Character) -> int
-            {
-                if (Character >= '0' && Character <= '9')
-                    return Character - '0';
-                if (Character >= 'a' && Character <= 'f')
-                    return Character - 'a' + 10;
-                if (Character >= 'A' && Character <= 'F')
-                    return Character - 'A' + 10;
-                return -1;
-            };
-            for (std::size_t Index = 0; Index < Text.size();)
-            {
-                if (Index == 8 || Index == 13 || Index == 18 || Index == 23)
-                {
-                    if (Text[Index++] != '-')
-                    {
-                        return std::nullopt;
-                    }
-                    continue;
-                }
-                const auto High = Digit(Text[Index++]);
-                const auto Low = Digit(Text[Index++]);
-                if (High < 0 || Low < 0 || Offset >= Value.size())
-                {
-                    return std::nullopt;
-                }
-                Value[Offset++] = static_cast<std::uint8_t>((High << 4) | Low);
-            }
-            return Value;
-        }
-    } // namespace
-
     [[nodiscard]] auto Prepare(Prism::Protocols::QuicInput Input, BindingServices Services)
         -> std::expected<Prepared, Prism::Contract::ProviderFailure>
     {
@@ -79,7 +31,7 @@ namespace Prism::Tuic
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::MissingExporter, Input.Instance, "Quic.Tls.Exporter"});
         }
-        auto Uuid = ParseBindingUuid(Input.Config.Uuid);
+        auto Uuid = Prism::Protocols::Common::ParseUuid(Input.Config.Uuid);
         if (!Uuid)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{
@@ -112,52 +64,18 @@ namespace Prism::Tuic
         -> std::expected<Prism::Contract::QuicConnectionLease, Prism::Contract::ProviderFailure>
     {
         auto Value = Prepared_.load();
-        if (!Value || Lifetime_->Closed() || !Lifetime_->CanAdmit())
-        {
-            return std::unexpected(
-                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::DispatchUnavailable,
-                    [&]() -> std::string
-                    {
-                        if (Value)
-                        {
-                            return Value->Input.Instance;
-                        }
-                        return {};
-                    }(),
-                    "Quic.Accept"});
-        }
-        if (!Request.GenerationUse || !Value->Input.Generation ||
-            Request.GenerationUse.Generation() != Value->Input.Generation->Id() ||
-            Request.GenerationUse.BindingId() != Value->Input.Instance ||
-            Request.Metadata.TaskIdentity.Generation != Value->Input.Generation->Id())
-        {
-            return std::unexpected(
-                Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::GenerationMismatch,
-                    Value->Input.Instance, "Quic.Generation"});
-        }
-        auto Listener = Value->Services.Network.Listener;
-        auto Placement = Prism::Protocols::PlaceQuicExecutor(Value->Services.Network.AssociationExecutors,
-            Request.Metadata.TaskIdentity.SessionId,
-            [&]() -> boost::asio::any_io_executor
-            {
-                if (Listener.ProtocolExecutor)
-                {
-                    return Listener.ProtocolExecutor;
-                }
-                return Listener.Executor;
-            }());
-        if (!Placement)
+        if (!Value)
         {
             return std::unexpected(Prism::Contract::ProviderFailure{
-                Prism::Contract::ProviderError::DispatchUnavailable, Value->Input.Instance, "Quic.Executor"});
+                Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
         }
-        Request.Metadata.TaskIdentity.WorkerId = Placement->WorkerId;
-        Listener.ProtocolExecutor = boost::asio::make_strand(Placement->Executor);
-        auto Generation =
-            Prism::Quic::AttachServerConnectionId(Value->Input.Generation, Request.ServerConnectionId);
-        auto Owner = std::make_shared<QuicSession>(Value,
-            Prism::Protocols::QuicPrep{std::move(Listener), std::move(Request), Lifetime_,
-                std::move(Generation), Value->Services.Network.Traffic});
+        auto Prep = Prism::Protocols::PrepareQuicAccept(Value->Input, Value->Services.Network, Lifetime_,
+            std::move(Request));
+        if (!Prep)
+        {
+            return std::unexpected(Prep.error());
+        }
+        auto Owner = std::make_shared<QuicSession>(Value, std::move(*Prep));
         Owner->Build();
         if (!Lifetime_->Track(Owner))
         {
@@ -171,6 +89,18 @@ namespace Prism::Tuic
         -> void
     {
         Lifetime_->Close();
+    }
+
+    [[nodiscard]] auto Binding::RouteHints() const
+        -> Prism::Contract::QuicRouteHints
+    {
+        const auto State = Prepared_.load(std::memory_order_acquire);
+        if (!State)
+        {
+            return {};
+        }
+        return Prism::Contract::QuicRouteHints{State->Input.Config.Alpn, State->Input.Config.ServerName,
+            false};
     }
 
     [[nodiscard]] auto Binding::IsRetired() const noexcept

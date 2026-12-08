@@ -1,5 +1,6 @@
 /** @file Observer.cpp @brief Common 包观察与结束摘要实现。 */
 
+#include <Prism/Infra/Text/FixedText.hpp>
 #include <Prism/Protocols/Common/Packet/Observer.hpp>
 
 #include <string>
@@ -12,7 +13,7 @@ namespace Prism::Protocols
         /**
          * @brief 选择用于诊断展示的身份文本。
          * @param Observation 包会话的观察快照。
-         * @return 展示名称、账户编号文本或空字符串。
+         * @return 展示名称、账户编号文本或占位符。
          */
         [[nodiscard]] auto DisplayUser(const DatagramObserver& Observation)
             -> std::string
@@ -21,11 +22,45 @@ namespace Prism::Protocols
             {
                 return Observation.DisplayIdentity;
             }
+            if (!Observation.Identity.empty())
+            {
+                return Observation.Identity;
+            }
             if (Observation.AccountId)
             {
                 return std::to_string(Observation.AccountId.Value());
             }
-            return {};
+            return "-";
+        }
+
+        /**
+         * @brief 将包会话协议格式化为简洁展示标签。
+         * @param Protocol 已识别的协议类型。
+         * @return 类似 "Socks5+Udp" 或 "SS2022+Udp" 的有界标签。
+         */
+        [[nodiscard]] auto FormatDatagramProtocol(const Prism::Contract::ProtocolType Protocol) noexcept
+            -> Prism::Text::FixedText<32U>
+        {
+            using Prism::Contract::ProtocolType;
+            Prism::Text::FixedText<32U> Label;
+            if (Protocol == ProtocolType::Shadowsocks)
+            {
+                Label.Append("SS2022");
+            }
+            else if (Protocol != ProtocolType::Unknown)
+            {
+                const auto Name = Prism::Text::PascalCaseValue(Prism::Contract::ToStringView(Protocol));
+                Label.Append(Name.View());
+            }
+            if (!Label.Empty())
+            {
+                Label.Append("+Udp");
+            }
+            else
+            {
+                Label.Append("Udp");
+            }
+            return Label;
         }
     } // namespace
 
@@ -39,25 +74,29 @@ namespace Prism::Protocols
         try
         {
             const auto Text = Prism::Network::ToText(Target.Host);
-            const auto User = DisplayUser(*this);
-            const auto Source = [this]() -> std::string_view
+            const auto HostView = Text.View();
+            Prism::Text::FixedText<280U> TargetText;
+            if (HostView.find(':') != std::string_view::npos)
             {
-                if (Request.SourceIp.empty())
-                {
-                    return "Unknown";
-                }
-                return Request.SourceIp;
-            }();
-            if (User.empty())
-            {
-                (void)Prism::Diagnose::Info(Request.Trace, "Request SourceIp={} Target={}:{}", Source,
-                    Text.View(), Target.Port);
+                TargetText.PushBack('[');
+                TargetText.Append(HostView);
+                TargetText.PushBack(']');
             }
             else
             {
-                (void)Prism::Diagnose::Info(Request.Trace, "Request SourceIp={} Target={}:{} User={}", Source,
-                    Text.View(), Target.Port, User);
+                TargetText.Append(HostView);
             }
+            TargetText.PushBack(':');
+            TargetText.AppendNumber(Target.Port);
+            const auto User = DisplayUser(*this);
+            const auto ProtocolLabel = FormatDatagramProtocol(Protocol);
+            std::string_view Source{"-"};
+            if (!Request.SourceIp.empty())
+            {
+                Source = Request.SourceIp;
+            }
+            (void)Prism::Diagnose::Info(Request.Trace, "{{{}}} [{}] ({{{}}} -> {{{}}})", User,
+                ProtocolLabel, Source, TargetText);
         }
         catch (...)
         {

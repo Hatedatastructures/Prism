@@ -8,7 +8,7 @@
 #include <Prism/Network/Dialer/Stream.hpp>
 #include <Prism/Network/Target.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/ShadowTls.hpp>
+#include <Prism/Protocols/ShadowTls.hpp>
 
 #include <boost/asio/awaitable.hpp>
 

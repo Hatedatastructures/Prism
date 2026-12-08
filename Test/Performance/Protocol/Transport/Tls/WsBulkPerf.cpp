@@ -8,7 +8,7 @@
 #include <Prism/Network/Transport/Activity/Owner.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>
 #include <Prism/Network/Transport/Reliable.hpp>
-#include <Prism/Protocols/Transport/WebSocket.hpp>
+#include <Prism/Protocols/WebSocket.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>

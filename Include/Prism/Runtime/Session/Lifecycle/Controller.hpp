@@ -2,6 +2,7 @@
 #pragma once
 #include <Prism/Contracts/Plane/StreamCatalog.hpp>
 #include <Prism/Infra/Executor/PrepareAction.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/TaskRegistry.hpp>
 #include <Prism/Runtime/Session/Delivery.hpp>
@@ -17,6 +18,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -24,8 +26,6 @@ namespace Prism::Runtime
 {
     namespace Net = boost::asio;
     class SessionRegistry;
-    class SessionRegistryLifecycleTestAccess;
-    class SessionRegistryTestAccess;
 
     /** @brief 保存会话任务、取消和关闭的统计状态。 */
     struct SessionMetrics final
@@ -118,24 +118,25 @@ namespace Prism::Runtime
              */
             auto PublishIdentity(const Identity& Value)
                 -> void override;
-            /** @brief 已绑定的任务注册表和交付资源。 */
-            std::atomic<std::shared_ptr<Binding>> Bound;
-            /** @brief 首次发布的固定父任务身份。 */
-            std::atomic<std::shared_ptr<const Identity>> ParentIdentity;
-            /** @brief 会话持有的真实协议流目录。 */
-            std::atomic<std::shared_ptr<Prism::Contract::Ingress::StreamCatalog>> StreamCatalogOwner;
-            /** @brief 已安装的关闭动作。 */
-            std::atomic<std::shared_ptr<Prepared>> CloseAction;
-            /** @brief 已安装的有限取消动作槽。 */
-            std::array<std::atomic<std::shared_ptr<Prepared>>, 16> CancelHooks;
-            /** @brief 已预约的取消动作槽数。 */
+            /** @brief 保护会话本地共享指针槽位的 1 字节零分配自旋锁。 */
+            mutable Prism::Executor::SpinMutex Mutex;
+            std::shared_ptr<Binding> Bound;
+            std::shared_ptr<const Identity> ParentIdentity;
+            std::shared_ptr<Prism::Contract::Ingress::StreamCatalog> StreamCatalogOwner;
+            std::shared_ptr<Prepared> CloseAction;
+            std::array<std::shared_ptr<Prepared>, 16> CancelHooks;
             std::atomic<std::size_t> HookCount{0};
-            /** @brief 接收失败的观察回调。 */
-            std::atomic<std::shared_ptr<ErrorHook>> OnError;
-            /** @brief 接收任务身份及失败的观察回调。 */
-            std::atomic<std::shared_ptr<IdentityErrorHook>> OnIdentityError;
-            /** @brief 接收会话统计的观察回调。 */
-            std::atomic<std::shared_ptr<MetricsHook>> OnMetrics;
+            std::shared_ptr<ErrorHook> OnError;
+            std::shared_ptr<IdentityErrorHook> OnIdentityError;
+            std::shared_ptr<MetricsHook> OnMetrics;
+            std::atomic<bool> HasBound{false}, HasParentIdentity{false}, HasStreamCatalog{false};
+            std::atomic<bool> HasCloseAction{false}, HasErrorHook{false}, HasIdentityErrorHook{false};
+            std::atomic<bool> HasMetricsHook{false};
+            [[nodiscard]] auto LoadBound() const noexcept -> std::shared_ptr<Binding>;
+            [[nodiscard]] auto LoadParentIdentity() const noexcept -> std::shared_ptr<const Identity>;
+            [[nodiscard]] auto LoadCloseAction() const noexcept -> std::shared_ptr<Prepared>;
+            [[nodiscard]] auto LoadStreamCatalog() const noexcept
+                -> std::shared_ptr<Prism::Contract::Ingress::StreamCatalog>;
             /** @brief 是否已经请求取消。 */
             std::atomic<bool> CancelRequested{false};
             /** @brief 是否已封止新任务。 */
@@ -345,10 +346,10 @@ namespace Prism::Runtime
         [[nodiscard]] auto Start(Prism::Lifecycle::TaskRequest Request, OperationType Operation)
             -> std::expected<Prism::Lifecycle::TaskHandle, Failure>
         {
-            auto Bound = State_->Bound.load();
+            auto Bound = State_->LoadBound();
             if (!Bound || State_->Sealed.load())
                 return std::unexpected(Failure{Prism::Fault::Code::Canceled});
-            if (auto Parent = State_->ParentIdentity.load())
+            if (auto Parent = State_->LoadParentIdentity())
                 Request.Context = Prism::Lifecycle::FromParent(*Parent);
             Request.StartOnSubmit = true;
             Request.IdentityObserver = State_;
@@ -373,13 +374,13 @@ namespace Prism::Runtime
             OperationType Operation)
             -> std::expected<Prism::Lifecycle::TaskHandle, Failure>
         {
-            auto Bound = State_->Bound.load();
+            auto Bound = State_->LoadBound();
             if (!Bound || State_->Sealed.load())
                 return std::unexpected(Failure{Prism::Fault::Code::Canceled});
             bool Expected = false;
             if (!State_->SessionRootStarted.compare_exchange_strong(Expected, true))
                 return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
-            if (State_->ParentIdentity.load())
+            if (State_->HasParentIdentity.load(std::memory_order_acquire))
             {
                 State_->SessionRootStarted.store(false);
                 return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
@@ -413,7 +414,7 @@ namespace Prism::Runtime
         [[nodiscard]] auto CurrentIdentity() const noexcept
             -> Identity
         {
-            if (auto Value = State_->ParentIdentity.load())
+            if (auto Value = State_->LoadParentIdentity())
                 return *Value;
             return {};
         }
@@ -577,8 +578,6 @@ namespace Prism::Runtime
         [[nodiscard]] auto RequestCancellation()
             -> std::expected<void, Failure>;
         friend class SessionRegistry;
-        friend class SessionRegistryLifecycleTestAccess;
-        friend class SessionRegistryTestAccess;
 
         /**
          * @brief 仅供 SessionRegistry 在固定父 executor 上排队生命周期操作。

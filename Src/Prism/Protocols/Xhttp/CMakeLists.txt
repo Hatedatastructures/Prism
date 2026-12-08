@@ -1,0 +1,33 @@
+set(PrismProtocolXhttpHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/Xhttp.hpp"
+)
+set(PrismProtocolXhttpPrivateHeaders
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/AcceptLink.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Retirement.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/H2Read.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Path.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Split/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Split/Entry.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/DataWriter.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Stream/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/WriteQueue.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/WireWriter.hpp"
+)
+PrismAddStaticTarget(PrismProtocolXhttp
+    SOURCES
+        Xhttp.cpp
+        H2Read.cpp
+        Split/Server.cpp
+        Split/Entry.cpp
+        SplitIo/Io.cpp
+        Stream/Server.cpp
+        StreamIo/Io.cpp
+        StreamIo/WriteQueue.cpp
+        WireWriter.cpp
+    HEADERS ${PrismProtocolXhttpHeaders}
+    PRIVATE_HEADERS ${PrismProtocolXhttpPrivateHeaders}
+)

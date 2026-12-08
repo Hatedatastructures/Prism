@@ -6,12 +6,14 @@
 #pragma once
 
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Types.hpp>
+#include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/Chunk.hpp>
 
 #include <boost/asio/buffer.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -105,6 +107,13 @@ namespace Prism::Shadowsocks2022
         auto Reset()
             -> void;
 
+        /**
+         * @brief 移出握手阶段已初始化且 nonce 已推进至数据面起点的分块解码器。
+         * @return 握手完成且尚未移出时返回解码器，否则返回空值。
+         */
+        [[nodiscard]] auto TakeCodec() noexcept
+            -> std::optional<ChunkCodec>;
+
     private:
         /**
          * @brief 解密固定头并更新时间戳和可变头边界。
@@ -135,6 +144,8 @@ namespace Prism::Shadowsocks2022
         std::array<std::uint8_t, 16> Psk_;
         /** @brief 由 salt 和预共享密钥派生的当前会话密钥。 */
         std::array<std::uint8_t, 16> SessionKey_{};
+        /** @brief 由会话密钥构造并复用的 AEAD 分块解码器。 */
+        std::optional<ChunkCodec> Codec_{};
         /** @brief 累计接收的握手字节及可能的尾随数据。 */
         std::vector<std::uint8_t> Buf_;
         /** @brief 解析出的目标和初始载荷。 */

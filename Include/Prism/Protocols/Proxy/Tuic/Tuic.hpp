@@ -15,7 +15,7 @@
 #include <Prism/Protocols/Proxy/Tuic/Session/Session.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Types.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Wire.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -31,10 +31,6 @@
 
 namespace Prism::Tuic
 {
-
-    // =========================================================================
-    // 配置（客户端与服务端字段分开定义）
-    // =========================================================================
 
     /** @brief TUIC 客户端认证配置。 */
     struct ClientConfig
@@ -65,10 +61,6 @@ namespace Prism::Tuic
         /** @brief 共享持有的认证器。 */
         Prism::SharedAuthenticator AuthenticatorOwner{};
     };
-
-    // =========================================================================
-    // 工厂（自由函数，握手在内部完成）
-    // =========================================================================
 
     /**
      * @brief 创建客户端流连接并发送认证帧与 Connect 帧。

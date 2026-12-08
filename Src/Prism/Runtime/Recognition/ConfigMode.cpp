@@ -1,4 +1,5 @@
 /** @file ConfigMode.cpp @brief 配置识别协调器实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Recognition/Controller.hpp>
 #include <Prism/Runtime/Recognition/Profile/ConfigMode.hpp>
 
@@ -30,8 +31,7 @@ namespace Prism::Recognition
         }
 
         const auto Executor = Inbound->Executor();
-        const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>();
-        if (!Strand || !Strand->running_in_this_thread())
+        if (!Prism::Executor::RunningInThisThread(Executor))
         {
             co_await Net::dispatch(Executor, Net::use_awaitable);
         }

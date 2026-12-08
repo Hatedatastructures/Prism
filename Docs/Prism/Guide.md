@@ -115,7 +115,7 @@ flowchart TD
 | [`BoundTransport`](../../Include/Prism/Protocols/Common/Provider/BindLifecycle.hpp) | [`Socks5::Binding::AcceptPrepared()`](../../Src/Prism/Protocols/Proxy/Socks5/Binding.cpp) | 通过 `BindLifecycle::Activity` 取得原载体，在每次读写期间持有活动预约。关闭绑定时可以等待这批 I/O 退出。 |
 | [`Socks5::Conn`](../../Include/Prism/Protocols/Proxy/Socks5/Session/Session.hpp) | [`Socks5::Accept()`](../../Src/Prism/Protocols/Proxy/Socks5/Socks5.cpp) | 管这条连接的协议状态。成员 `ConnIo` 保留 SOCKS5 握手过程中多读到的字节，后续读写继续向内转发。 |
 
-`IoCarrier::ReadSome()` 是基类前门，登记操作后会调用实际对象的虚函数 `StartRead()`。调试这个栈时，先看实际类型的 `StartRead()`，再沿 `NextLayer()` 找它持有的内层。`ProbeBuf::Replay()` 在这条路径创建的是 `PreviewIo`，函数名是重放预读字节的动作。 [读操作派发](../../Src/Prism/Network/Transport/IoTransport.cpp) · [预读交接](../../Src/Prism/Runtime/Recognition/ProbeBuffer.cpp)
+`IoTransport::ReadSome()` 是基类前门，登记操作后会调用实际对象的虚函数 `StartRead()`。调试这个栈时，先看实际类型的 `StartRead()`，再沿 `NextLayer()` 找它持有的内层。`ProbeBuf::Replay()` 在这条路径创建的是 `PreviewIo`，函数名是重放预读字节的动作。 [读操作派发](../../Src/Prism/Network/Transport/IoTransport.cpp) · [预读交接](../../Src/Prism/Runtime/Recognition/ProbeBuffer.cpp)
 
 附近还有几个专门管理交接的对象。`InboundAdmission` 负责握手期间资源的登记、移交和拒绝清理，`ProtocolDataPlane` 负责携带握手结果。`ActTrans` 登记会话的实际资源，并返回带保活预约的别名指针。这个指针的 `get()` 仍指向原来的传输对象，读写时入口仍是它的 `ReadSome()`。 [握手资源交接](../../Include/Prism/Contracts/Ingress/InboundAdmission.hpp) · [结果类型](../../Include/Prism/Contracts/Plane/DataPlane.hpp) · [创建传输视图](../../Src/Prism/Runtime/Network/ActiveTransport.cpp)
 
@@ -129,8 +129,8 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 
 | 类型 | 持有或操作什么 |
 | --- | --- |
-| [`IoCarrier`](../../Include/Prism/Network/Transport/IoTransport.hpp) / `SharedIoCarrier` | 异步传输接口及其共享引用，提供读写、取消、写半关闭和关闭等操作。协议握手阶段沿这个接口工作。 |
-| [`Reliable`](../../Include/Prism/Network/Transport/Reliable.hpp) | 以 TCP socket 实现 `IoCarrier`。上面可以继续包协议自己的传输层，例如 `Socks5::Conn`。 |
+| [`IoTransport`](../../Include/Prism/Network/Transport/IoTransport.hpp) / `SharedIoTransport` | 异步传输接口及其共享引用，提供读写、取消、写半关闭和关闭等操作。协议握手阶段沿这个接口工作。 |
+| [`Reliable`](../../Include/Prism/Network/Transport/Reliable.hpp) | 以 TCP socket 实现 `IoTransport`。上面可以继续包协议自己的传输层，例如 `Socks5::Conn`。 |
 | [`PreviewIo`](../../Include/Prism/Network/Transport/Stream/PreviewIo.hpp) | 让下一层先读到预读前缀，再继续读底层传输。`ProbeBuf::Replay()` 在有预读或读取终态时创建它。 |
 | [`ByteStream`](../../Include/Prism/Network/Transport/Stream/ByteStream.hpp) / [`TcpStream`](../../Include/Prism/Network/Transport/Stream/TcpStream.hpp) | 单 owner 字节流接口与 TCP 实现，供连接字节泵驱动。 |
 | [`RelaySession`](../../Include/Prism/Network/Transport/Relay/Session.hpp) | 在载体的原执行域预约并借用可直接读取或移交的载体链，保留预读和收尾所需的状态。 |
@@ -147,7 +147,7 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 | [`DatagramSelect`](../../Include/Prism/Contracts/Packet/Select.hpp) | 将同一运行代次的原生 UDP 绑定和 QUIC 绑定作为一次选择交给入口。 |
 | [`QuicGateway`](../../Include/Prism/Network/Boundary/QuicGateway.hpp) | 提供入口就绪状态和共用的 QUIC 准入预算，也有显式一对一入口。生产连接的 CID/peer 映射由 `QuicRegistry` 持有。 |
 | [`QuicRegistry`](../../Include/Prism/Network/Boundary/QuicRegistry.hpp) | 按连接 ID 等信息定位已有连接。新连接准入时通过对应的 `QuicConnectionFactory` 创建连接 owner，再登记路由和关闭回执。 [准入实现](../../Src/Prism/Network/Boundary/Quic/Admission.cpp) |
-| [`Socks5::UdpAssoc`](../../Src/Prism/Protocols/Socks5/Datagram/Datagram/UdpAssoc.cpp) | 走 TCP `UDP ASSOCIATE` 创建的协议会话。它绑定关联专用的 UDP 端口，通过控制连接回复地址，随后处理 SOCKS5 数据报及控制连接退出。 [端口绑定](../../Src/Prism/Protocols/Socks5/Datagram/Datagram/AssocGate.cpp) |
+| [`Socks5::UdpAssoc`](../../Src/Prism/Protocols/Proxy/Socks5/Packet/Association.cpp) | 走 TCP `UDP ASSOCIATE` 创建的协议会话。它绑定关联专用的 UDP 端口，通过控制连接回复地址，随后处理 SOCKS5 数据报及控制连接退出。 [端口绑定](../../Src/Prism/Protocols/Proxy/Socks5/Packet/AssociationGate.cpp) |
 | [`AssocFactory`](../../Src/Prism/Network/Packet/AssociationFactory.cpp) | Net 创建协议持有的 UDP 出站关联。关联负责向数值目标发送、接收允许来源的回包，并在关闭时确认已接纳操作退出。 |
 
 ## 管理、重载与关闭
@@ -164,7 +164,7 @@ TLS 连接从 `Encrypted::Activate()` 进入独占数据面。`PrefixIo` 保存�
 | [`SessionRegistry`](../../Include/Prism/Runtime/Session/Lifecycle/Registry.hpp) | 会话快照和控制句柄的登记处，从这里找可查询的会话、身份和控制入口。 |
 | [`ActTrans`](../../Include/Prism/Runtime/Network/ActiveTransport.hpp) | 会话的实际传输资源及其读写视图。`Finalize()` 关闭并排空登记的 owner。 |
 | [`TaskRegistry`](../../Include/Prism/Infra/Lifecycle/TaskRegistry.hpp) | 管一个作用域的任务登记、取消和等待任务退出。socket 的最终关闭由持有它的会话或载体执行。 |
-| [`CarrierAction`](../../Include/Prism/Contracts/Io/TransportAction.hpp) / [`BindLifecycle`](../../Include/Prism/Protocols/Common/Provider/BindLifecycle.hpp) | 分别看载体层的活动 I/O 退出，以及协议绑定这一层的接入和排空。 |
+| [`TransportAction`](../../Include/Prism/Contracts/Io/TransportAction.hpp) / [`BindLifecycle`](../../Include/Prism/Protocols/Common/Provider/BindLifecycle.hpp) | 分别看载体层的活动 I/O 退出，以及协议绑定这一层的接入和排空。 |
 | [`AccountLease`](../../Include/Prism/Account/Auth/Lease.hpp) | 某个账户的活动准入凭据。协议认证后移交给数据面，使用结束后归还。 |
 
 进程级关闭从 `ShutdownRuntime()` 开始，协调入口、协议绑定、worker 和管理服务。单条 TCP 会话的关闭从 `Session::Run()` 返回前的收尾代码开始，具体 I/O 退出再沿 `ActTrans` 或协议 owner 追。 [进程停机](../../Src/Prism/Application/Shutdown/Shutdown.hpp) · [会话关闭](../../Src/Prism/Runtime/Session/Session.cpp) · [所有权与异步生命周期](../Standards/Ownership.md)

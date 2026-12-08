@@ -48,7 +48,52 @@ namespace Prism::Application
             return std::cout;
         }
 
-        /** @brief 在控制线程发布唯一启动结果并写入 READY 诊断。 */
+        /**
+         * @brief 将已就绪的监听端口与 QUIC 状态格式化为大驼峰摘要。
+         * @param Ready 当前代次的就绪快照。
+         * @return 类似 "Tcp:18080 Udp:18080 Quic:Ready" 的摘要文本。
+         */
+        [[nodiscard]] auto FormatReadyEndpoints(const Readiness& Ready)
+            -> std::string
+        {
+            std::string Summary;
+            Summary.append("Tcp:");
+            if (Ready.TcpPorts.empty())
+            {
+                Summary.append("None");
+            }
+            else
+            {
+                for (std::size_t Index = 0U; Index < Ready.TcpPorts.size(); ++Index)
+                {
+                    if (Index != 0U)
+                    {
+                        Summary.push_back(',');
+                    }
+                    Summary.append(std::to_string(Ready.TcpPorts[Index]));
+                }
+            }
+            if (Ready.UdpPort != 0U)
+            {
+                Summary.append(" Udp:");
+                Summary.append(std::to_string(Ready.UdpPort));
+                if (!Ready.UdpReady)
+                {
+                    Summary.append("(NotReady)");
+                }
+            }
+            if (Ready.QuicReady)
+            {
+                Summary.append(" Quic:Ready");
+            }
+            else if (Ready.QuicSocketReady || Ready.QuicHandshakeReady || Ready.QuicProtocolReady)
+            {
+                Summary.append(" Quic:Partial");
+            }
+            return Summary;
+        }
+
+        /** @brief 在控制线程发布唯一启动结果并写入就绪诊断。 */
         [[nodiscard]] auto PublishReadyState(const std::shared_ptr<App::AppState>& Runtime,
             std::ostream& Output)
             -> Readiness
@@ -98,19 +143,8 @@ namespace Prism::Application
                 Event.Detail = "application ready";
                 (void)Runtime->Events->Append(std::move(Event));
             }
-            Output << std::boolalpha << "Prism READY tcp_ports=";
-            for (std::size_t Index = 0; Index < Runtime->Ready.TcpPorts.size(); ++Index)
-            {
-                if (Index != 0U)
-                    Output << ',';
-                Output << Runtime->Ready.TcpPorts[Index];
-            }
-            Output << " udp_port=" << Runtime->Ready.UdpPort << " udp_ready=" << Runtime->Ready.UdpReady
-                   << " quic_ready=" << Runtime->Ready.QuicReady
-                   << " generation=" << Runtime->Ready.Generation.Value()
-                   << " quic_socket_ready=" << Runtime->Ready.QuicSocketReady
-                   << " quic_handshake_ready=" << Runtime->Ready.QuicHandshakeReady
-                   << " quic_protocol_ready=" << Runtime->Ready.QuicProtocolReady << std::noboolalpha << '\n'
+            Output << "PrismReady (Gen:" << Runtime->Ready.Generation.Value() << ") {"
+                   << FormatReadyEndpoints(Runtime->Ready) << "}\n"
                    << std::flush;
             return Runtime->Ready;
         }
@@ -250,10 +284,8 @@ namespace Prism::Application
             const auto Ready = PublishReadyState(Runtime, ReadinessOutput(Options_.Output));
             State_ = Transaction.Commit();
             Readiness_ = Ready;
-            (void)Prism::Diagnose::Info(Runtime->RootContext,
-                "RuntimeReady Generation={} Workers={} TcpListeners={} UdpReady={} QuicReady={}",
-                Ready.Generation.Value(), Runtime->Process->Workers().Size(), Ready.TcpPorts.size(),
-                Ready.UdpReady, Ready.QuicReady);
+            (void)Prism::Diagnose::Info(Runtime->RootContext, "[PrismReady] (Gen:{} W:{}) {{{}}}",
+                Ready.Generation.Value(), Runtime->Process->Workers().Size(), FormatReadyEndpoints(Ready));
             return *Readiness_;
         }
         catch (const std::exception& Error)

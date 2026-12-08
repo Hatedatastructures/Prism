@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <expected>
+#include <optional>
 #include <span>
 
 namespace Prism::Transport
@@ -61,5 +62,29 @@ namespace Prism::Transport
          */
         [[nodiscard]] virtual auto Executor() const
             -> Net::any_io_executor = 0;
+
+        /**
+         * @brief 尝试同步非阻塞读取一批字节，免去就绪路径的协程帧分配。
+         * @param[out] Buffer 借用的可写缓冲。
+         * @return 同步取得数据、EOF 或错误时返回结果；需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] virtual auto TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult>
+        {
+            static_cast<void>(Buffer);
+            return std::nullopt;
+        }
+
+        /**
+         * @brief 尝试同步非阻塞写入一批字节，免去就绪路径的协程帧分配。
+         * @param Buffer 借用的只读缓冲。
+         * @return 同步取得写入进度或错误时返回结果；需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] virtual auto TryWriteSomeSync(std::span<const std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult>
+        {
+            static_cast<void>(Buffer);
+            return std::nullopt;
+        }
     };
 } // namespace Prism::Transport

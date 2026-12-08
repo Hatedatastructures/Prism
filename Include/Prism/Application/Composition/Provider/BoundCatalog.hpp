@@ -213,7 +213,7 @@ namespace Prism::Composition::Provider
          * @return 恰有一个时返回绑定，没有时返回空值；多个可用绑定时返回 AmbiguousListener。
          */
         [[nodiscard]] auto QuicIngressBinding() const
-            -> std::expected<std::optional<Prism::Contract::QuicIngressBindingSnapshot::Binding>,
+            -> std::expected<std::vector<Prism::Contract::QuicIngressBindingSnapshot::Binding>,
                 Prism::Contract::ProviderFailure>;
 
         /**

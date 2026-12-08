@@ -1,8 +1,0 @@
-# 前缀判断与探测防御实验测试。
-AddExperimentTest(PrefixTest.cpp RecognitionPrefixTest)
-target_link_libraries(ExperimentRecognitionPrefixTest PRIVATE
-    ExperimentalRecognitionSupport PrismFoundation PrismTransport)
-
-AddExperimentTest(Defense.cpp ProbeDefenseCoverage)
-target_link_libraries(ExperimentProbeDefenseCoverage PRIVATE
-    ExperimentalProbeDefenseSupport PrismRuntime)

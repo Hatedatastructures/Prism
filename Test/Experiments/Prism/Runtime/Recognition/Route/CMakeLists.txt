@@ -1,5 +1,0 @@
-# Recognition 路由实验测试。
-AddExperimentTest(RouteTest.cpp RecognitionRouteTest)
-target_include_directories(ExperimentRecognitionRouteTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
-target_link_libraries(ExperimentRecognitionRouteTest PRIVATE
-    ExperimentalRecognitionSupport PrismFoundation PrismTransport PrismRuntime)

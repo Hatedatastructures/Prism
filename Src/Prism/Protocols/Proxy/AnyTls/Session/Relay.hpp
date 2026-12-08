@@ -4,7 +4,7 @@
  */
 #pragma once
 #include <Prism/Protocols/Proxy/AnyTls/Session/StreamIo.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>

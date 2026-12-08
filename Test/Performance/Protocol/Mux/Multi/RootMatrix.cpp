@@ -3,9 +3,9 @@
  * @brief 真实 Mux Root 三模式与并发 64MiB 矩阵测试。
  */
 
-#include <Prism/Protocols/Transport/Mux/Cause/MatrixCtrl.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/RootFix.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/RootMetric.hpp>
+#include <Prism/Protocols/Multiplex/Cause/MatrixCtrl.hpp>
+#include <Prism/Protocols/Multiplex/Root/RootFix.hpp>
+#include <Prism/Protocols/Multiplex/Root/RootMetric.hpp>
 
 namespace Prism::Testing::MuxRealRoot
 {

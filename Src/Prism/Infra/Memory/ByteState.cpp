@@ -6,9 +6,21 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 
 namespace Prism::Memory::Detail
 {
+    namespace
+    {
+        [[nodiscard]] auto ThreadSlotSeed() noexcept
+            -> std::size_t
+        {
+            static std::atomic<std::size_t> NextSeed{0};
+            thread_local const std::size_t Seed = NextSeed.fetch_add(1U, std::memory_order_relaxed);
+            return Seed;
+        }
+    } // namespace
     BytePoolError::BytePoolError(const Fault::Code Reason, const std::source_location Location)
         : Deviant(Fault::MakeErrorCode(Reason), "字节池冷配置无效或容量溢出", Location)
     {
@@ -103,7 +115,8 @@ namespace Prism::Memory::Detail
         const auto Committed = CommittedBlocks_.load(std::memory_order_acquire);
         if (Committed == 0)
             return std::nullopt;
-        const auto Start = CompactHint_.load(std::memory_order_relaxed) % Committed;
+        thread_local std::size_t LocalCompactCursor = ThreadSlotSeed() * 8U;
+        const auto Start = LocalCompactCursor % Committed;
         const auto Pattern = (std::uint64_t{1} << Slots) - 1;
         const auto SlotSize = Options_.BlockSize / CompactSlots;
         for (std::size_t Pass = 0; Pass < 2; ++Pass)
@@ -135,7 +148,7 @@ namespace Prism::Memory::Detail
                     {
                         if (Pass != 0)
                             RecordAdmission(Index);
-                        CompactHint_.store(Index, std::memory_order_relaxed);
+                        LocalCompactCursor = Index;
                         return CompactReservation{Index, Offset * SlotSize, Slots * SlotSize, Mask};
                     }
                 }
@@ -155,15 +168,18 @@ namespace Prism::Memory::Detail
         {
             return std::nullopt;
         }
-        auto Word = static_cast<std::size_t>(Hint_.fetch_add(1, std::memory_order_relaxed) % CommittedWords);
+        thread_local std::size_t LocalWordCursor = ThreadSlotSeed() * 3U;
+        auto Word = LocalWordCursor % CommittedWords;
         for (std::size_t Visited = 0; Visited < CommittedWords; ++Visited)
         {
             if (const auto Index = TryReserveWord(Word, Committed))
             {
+                LocalWordCursor = Word;
                 RecordAdmission(*Index);
                 return Index;
             }
-            Word = (Word + 1) % CommittedWords;
+            if (++Word == CommittedWords)
+                Word = 0;
         }
         return std::nullopt;
     }
@@ -199,8 +215,10 @@ namespace Prism::Memory::Detail
     auto ByteState::RecordAdmission(const std::size_t Index) noexcept
         -> void
     {
-        LastUseTicks_[ChunkIndexForBlock(Index)].store(MaintenanceTick_.load(std::memory_order_relaxed),
-            std::memory_order_relaxed);
+        const auto Tick = MaintenanceTick_.load(std::memory_order_relaxed);
+        auto& ChunkTick = LastUseTicks_[ChunkIndexForBlock(Index)];
+        if (ChunkTick.load(std::memory_order_relaxed) != Tick)
+            ChunkTick.store(Tick, std::memory_order_relaxed);
         const auto Current = ActiveBlocks_.fetch_add(1, std::memory_order_relaxed) + 1;
         AllocationCount_.fetch_add(1, std::memory_order_relaxed);
         RecordPeak(Current);
@@ -305,8 +323,10 @@ namespace Prism::Memory::Detail
     auto ByteState::Release(const std::size_t Index) noexcept
         -> void
     {
-        LastUseTicks_[ChunkIndexForBlock(Index)].store(MaintenanceTick_.load(std::memory_order_relaxed),
-            std::memory_order_relaxed);
+        const auto Tick = MaintenanceTick_.load(std::memory_order_relaxed);
+        auto& ChunkTick = LastUseTicks_[ChunkIndexForBlock(Index)];
+        if (ChunkTick.load(std::memory_order_relaxed) != Tick)
+            ChunkTick.store(Tick, std::memory_order_relaxed);
         ActiveBlocks_.fetch_sub(1, std::memory_order_relaxed);
         ReleaseCount_.fetch_add(1, std::memory_order_relaxed);
         const auto Observed = Blocks_[Index].load(std::memory_order_relaxed);
@@ -323,8 +343,12 @@ namespace Prism::Memory::Detail
         {
             const auto Remaining = (Observed & SlotMask) & ~Mask;
             if (Remaining == 0)
-                LastUseTicks_[ChunkIndexForBlock(Index)].store(
-                    MaintenanceTick_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            {
+                const auto Tick = MaintenanceTick_.load(std::memory_order_relaxed);
+                auto& ChunkTick = LastUseTicks_[ChunkIndexForBlock(Index)];
+                if (ChunkTick.load(std::memory_order_relaxed) != Tick)
+                    ChunkTick.store(Tick, std::memory_order_relaxed);
+            }
             auto Payload = Compact | Remaining;
             if (Remaining == 0)
             {

@@ -1,5 +1,6 @@
 /** @file BoundTransport.cpp @brief 协议绑定载体的传输包装与 I/O 预约。 */
 #include <Prism/Infra/Error.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Common/Provider/BindLifecycle.hpp>
 
@@ -24,14 +25,62 @@ namespace Prism::Protocols
         [[nodiscard]] auto IsBoundWorker(const Net::any_io_executor& Executor) noexcept
             -> bool
         {
-            if (const auto* Strand = Executor.target<Net::strand<Net::any_io_executor>>())
-                return Strand->running_in_this_thread();
-            if (const auto* Strand = Executor.target<Net::strand<Net::io_context::executor_type>>())
-                return Strand->running_in_this_thread();
-            if (const auto* Io = Executor.target<Net::io_context::executor_type>())
-                return Io->running_in_this_thread();
-            return false;
+            return Prism::Executor::RunningInThisThreadOrIo(Executor);
         }
+
+        /** @brief 零 co_spawn 直接转发 I/O 完成回调，并在回调或析构时归还 Activity I/O 预约。 */
+        struct ForwardIo final
+        {
+            using Completion = Prism::IoTransport::Completion;
+            using executor_type = Completion::executor_type;
+            using allocator_type = Completion::allocator_type;
+            using cancellation_slot_type = Completion::cancellation_slot_type;
+
+            BindLifecycle::SharedActivity Activity;
+            Prism::SharedIoTransport Carrier;
+            Completion Callback;
+
+            ForwardIo(BindLifecycle::SharedActivity ActivityValue, Prism::SharedIoTransport CarrierValue,
+                Completion CallbackValue) noexcept
+                : Activity(std::move(ActivityValue)), Carrier(std::move(CarrierValue)),
+                  Callback(std::move(CallbackValue))
+            {
+            }
+
+            ForwardIo(ForwardIo&&) noexcept = default;
+            auto operator=(ForwardIo&&) noexcept -> ForwardIo& = default;
+            ForwardIo(const ForwardIo&) = delete;
+            auto operator=(const ForwardIo&) -> ForwardIo& = delete;
+
+            ~ForwardIo() noexcept
+            {
+                if (Activity)
+                    Activity->EndIo();
+            }
+
+            [[nodiscard]] auto get_executor() const noexcept -> executor_type
+            {
+                return Callback.get_executor();
+            }
+            [[nodiscard]] auto get_allocator() const noexcept -> allocator_type
+            {
+                return Callback.get_allocator();
+            }
+            [[nodiscard]] auto get_cancellation_slot() const noexcept -> cancellation_slot_type
+            {
+                return Callback.get_cancellation_slot();
+            }
+
+            auto operator()(Prism::IoResult Result)
+                -> void
+            {
+                auto LocalCallback = std::move(Callback);
+                Carrier.reset();
+                if (auto LocalActivity = std::move(Activity))
+                    LocalActivity->EndIo();
+                std::move(LocalCallback)(Result);
+            }
+        };
     } // namespace
 
     [[nodiscard]] auto BoundTransport::Executor() const
@@ -49,7 +98,21 @@ namespace Prism::Protocols
                 {0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        Initiate<ReadWork>(ReadInput{Owner(), Buffer}, std::move(Handler));
+        IoReservation Io(Activity_);
+        if (Io.Activity->IsCloseRequested())
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto Carrier = Io.Activity->Carrier();
+        if (!Carrier)
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto* RawCarrier = Carrier.get();
+        RawCarrier->ReadSome(Buffer,
+            ForwardIo{std::move(Io.Activity), std::move(Carrier), std::move(Handler)});
     }
 
     auto BoundTransport::StartWrite(std::span<const std::byte> Buffer, Completion Handler)
@@ -61,7 +124,21 @@ namespace Prism::Protocols
                 {0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        Initiate<WriteWork>(WriteInput{Owner(), Buffer}, std::move(Handler));
+        IoReservation Io(Activity_);
+        if (Io.Activity->IsCloseRequested())
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto Carrier = Io.Activity->Carrier();
+        if (!Carrier)
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto* RawCarrier = Carrier.get();
+        RawCarrier->WriteSome(Buffer,
+            ForwardIo{std::move(Io.Activity), std::move(Carrier), std::move(Handler)});
     }
 
     auto BoundTransport::StartWriteShutdown(Completion Handler)
@@ -73,7 +150,21 @@ namespace Prism::Protocols
                 {0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        Initiate<ShutdownWork>(ShutdownInput{Owner()}, std::move(Handler));
+        IoReservation Io(Activity_);
+        if (Io.Activity->IsCloseRequested())
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto Carrier = Io.Activity->Carrier();
+        if (!Carrier)
+        {
+            Prism::IoTransport::PostResult(Executor(), std::move(Handler), NotOpen());
+            return;
+        }
+        auto* RawCarrier = Carrier.get();
+        RawCarrier->WriteShutdown(
+            ForwardIo{std::move(Io.Activity), std::move(Carrier), std::move(Handler)});
     }
 
     [[nodiscard]] auto BoundTransport::RequiresExternalCloseReceipt() const noexcept
@@ -122,7 +213,8 @@ namespace Prism::Protocols
 
     BoundTransport::IoReservation::~IoReservation()
     {
-        Activity->EndIo();
+        if (Activity)
+            Activity->EndIo();
     }
 
     auto BoundTransport::NotOpen()

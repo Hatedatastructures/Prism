@@ -1,4 +1,5 @@
 /** @file TlsStream.cpp @brief 公开 TLS facade 与私有 engine 的 owning 转发。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
 #include <Prism/Network/Transport/Detail/Tls/Engine.hpp>
@@ -39,9 +40,7 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto SerialTlsExecutor(const Net::any_io_executor& Executor)
             -> Net::any_io_executor
         {
-            if (Executor.target<Net::strand<Net::any_io_executor>>())
-                return Executor;
-            return Net::make_strand(Executor);
+            return Prism::Executor::MakeStrand(Executor);
         }
 
         /** @brief 保存 TLS 结果和流所有者以供排队交付。 */
@@ -153,10 +152,9 @@ namespace Prism::Transport::Detail
     auto TlsEngine::TryClaimHandshake() noexcept
         -> bool
     {
-        const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
         auto* Ssl = Core_.engine_.native_handle();
-        if (!Strand || !Strand->running_in_this_thread() || HandshakeClaimed_ || DataPlaneActive_ || !Ssl ||
-            ::SSL_is_init_finished(Ssl) != 1)
+        if (!Prism::Executor::RunningInThisThread(Executor_) || HandshakeClaimed_ || DataPlaneActive_ ||
+            !Ssl || ::SSL_is_init_finished(Ssl) != 1)
             return false;
         HandshakeClaimed_ = true;
         return true;
@@ -285,8 +283,7 @@ namespace Prism::Transport::Detail
     auto TlsEngine::BeginOneWayDataPlane() noexcept
         -> bool
     {
-        const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
-        if (!Strand || !Strand->running_in_this_thread() || DataPlaneOneWay_ || DataPlaneActive_)
+        if (!Prism::Executor::RunningInThisThread(Executor_) || DataPlaneOneWay_ || DataPlaneActive_)
             return false;
         DataPlaneOneWay_ = true;
         return true;
@@ -295,8 +292,7 @@ namespace Prism::Transport::Detail
     auto TlsEngine::TryAcquireDataPlaneDriver() noexcept
         -> std::optional<DataPlaneDriver>
     {
-        const auto* Strand = Executor_.target<Net::strand<Net::any_io_executor>>();
-        if (!Strand || !Strand->running_in_this_thread() || !DataPlaneOneWay_ || DataPlaneActive_ ||
+        if (!Prism::Executor::RunningInThisThread(Executor_) || !DataPlaneOneWay_ || DataPlaneActive_ ||
             !Activity_->IsIdle() || !RelayActivity_->IsIdle())
             return std::nullopt;
         auto* Ssl = Core_.engine_.native_handle();
@@ -425,6 +421,8 @@ namespace Prism::Transport
         Result = co_await Engine->Drain();
         if (!Result)
             co_return std::unexpected(Result.error());
+        if (Prism::Executor::RunningInThisThread(get_executor()))
+            co_return co_await BuildSealedDataPlane(std::move(Owner), std::move(Leaf));
         co_return co_await Net::co_spawn(get_executor(),
             BuildSealedDataPlane(std::move(Owner), std::move(Leaf)), Net::use_awaitable);
     }

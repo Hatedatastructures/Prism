@@ -309,6 +309,7 @@ namespace Prism::Account
             if (DrainSignals_.compare_exchange_weak(Current, Desired, std::memory_order_acq_rel,
                     std::memory_order_acquire))
             {
+                HasDrainSignals_.store(true, std::memory_order_release);
                 return;
             }
         }
@@ -317,6 +318,10 @@ namespace Prism::Account
     auto AccountRuntime::NotifyDrainSignals() noexcept
         -> void
     {
+        if (!HasDrainSignals_.load(std::memory_order_acquire))
+        {
+            return;
+        }
         const auto Signals = DrainSignals_.load(std::memory_order_acquire);
         if (!Signals)
         {

@@ -9,8 +9,8 @@
 #include <Prism/Protocols/Proxy/Tuic/Detail/Delivery.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketSession.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Detail/Types.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_state.hpp>

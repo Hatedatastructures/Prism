@@ -8,7 +8,7 @@
 #include <Prism/Infra/Support/Lifetime.hpp>
 #include <Prism/Protocols/Common/ProtocolAction.hpp>
 #include <Prism/Protocols/Common/Provider/Lifecycle/Retirement.hpp>
-#include <Prism/Protocols/Transport/Mux/RootBind.hpp>
+#include <Prism/Protocols/Multiplex/RootBind.hpp>
 
 #include <boost/asio/this_coro.hpp>
 

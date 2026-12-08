@@ -8,10 +8,14 @@
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/Session/State.hpp>
 
+#include <boost/asio/associated_allocator.hpp>
+#include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/deferred.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <cstring>
+#include <exception>
 
 namespace Prism::Anytls::Detail
 {
@@ -91,9 +95,10 @@ namespace Prism::Anytls::Detail
         auto StartRead(std::span<std::byte> Buffer, Completion Handler)
             -> void override
         {
-            Initiate<ReadWork>(
-                StreamRead{std::static_pointer_cast<StreamIo>(IoTransport::shared_from_this()), Buffer},
-                std::move(Handler));
+            auto Owner = std::static_pointer_cast<StreamIo>(IoTransport::shared_from_this());
+            auto Awaitable = Owner->ReadPartial(Buffer);
+            Net::co_spawn(Executor(), std::move(Awaitable),
+                IoCompletion{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -105,9 +110,10 @@ namespace Prism::Anytls::Detail
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
             -> void override
         {
-            Initiate<WriteWork>(
-                StreamWrite{std::static_pointer_cast<StreamIo>(IoTransport::shared_from_this()), Buffer},
-                std::move(Handler));
+            auto Owner = std::static_pointer_cast<StreamIo>(IoTransport::shared_from_this());
+            auto Awaitable = Owner->WritePartial(Buffer);
+            Net::co_spawn(Executor(), std::move(Awaitable),
+                IoCompletion{std::move(Owner), std::move(Handler)});
         }
 
         /**
@@ -207,9 +213,7 @@ namespace Prism::Anytls::Detail
         [[nodiscard]] auto ReadRelay(std::span<std::byte> Buffer)
             -> Net::awaitable<Prism::IoResult>
         {
-            std::error_code Error;
-            const auto Count = co_await ReadPartial(Buffer, Error);
-            co_return Prism::IoResult{Count, Prism::Fault::FromNative(Error)};
+            co_return co_await ReadPartial(Buffer);
         }
 
         /**
@@ -312,11 +316,10 @@ namespace Prism::Anytls::Detail
         /**
          * @brief 从预读或子流通道执行一次部分读取。
          * @param[out] Buffer 接收字节的缓冲，须保持有效至等待结束。
-         * @param[out] Error 读取终态；EOF 时置 Eof，成功时清零。
-         * @return 等待一次复制或终态到达并返回本次字节数；EOF 时可返回零。
+         * @return 等待一次复制或终态到达并返回本次字节数及终态；EOF 时可返回零。
          */
-        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer, std::error_code& Error)
-            -> Net::awaitable<std::size_t>
+        [[nodiscard]] auto ReadPartial(std::span<std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             if (Offset_ == Pending_.size())
             {
@@ -324,8 +327,8 @@ namespace Prism::Anytls::Detail
                 Offset_ = 0;
                 if (Closed_)
                 {
-                    Error = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof);
-                    co_return 0;
+                    co_return Prism::IoResult{
+                        0, Prism::Fault::FromNative(Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof))};
                 }
                 boost::system::error_code Received;
                 Pending_ =
@@ -337,8 +340,8 @@ namespace Prism::Anytls::Detail
                     {
                         Stream_->Cancel();
                     }
-                    Error = Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof);
-                    co_return 0;
+                    co_return Prism::IoResult{
+                        0, Prism::Fault::FromNative(Prism::Fault::MakeErrorCode(Prism::Fault::Code::Eof))};
                 }
             }
             const auto Count = (std::min)(Buffer.size(), Pending_.size() - Offset_);
@@ -350,23 +353,21 @@ namespace Prism::Anytls::Detail
                 std::vector<std::byte>().swap(Pending_);
                 Offset_ = 0;
             }
-            Error.clear();
-            co_return Count;
+            co_return Prism::IoResult{Count, {}};
         }
 
         /**
          * @brief 把至多一个 65535 字节分片排入共享写入批次。
          * @param Buffer 输入缓冲，须保持有效且不变至等待结束。
-         * @param[out] Error 队列接纳结果；成功时清零，失败时写入原生原因。
-         * @return 等待入批并请求冲刷后返回已接纳字节数；失败时返回部分结果。
+         * @return 等待入批并请求冲刷后返回已接纳字节数及失败原因；失败时返回部分结果。
          */
-        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer, std::error_code& Error)
-            -> Net::awaitable<std::size_t>
+        [[nodiscard]] auto WritePartial(std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>
         {
             if (Closed_ || Stream_->FinSent || Root_->Stopping.load())
             {
-                Error = Prism::Fault::MakeErrorCode(Prism::Fault::Code::IoError);
-                co_return 0;
+                co_return Prism::IoResult{
+                    0, Prism::Fault::FromNative(Prism::Fault::MakeErrorCode(Prism::Fault::Code::IoError))};
             }
             const auto Size = (std::min)(Buffer.size(), std::size_t{65535});
             const auto Result =
@@ -380,88 +381,75 @@ namespace Prism::Anytls::Detail
                     Root_->Stop();
                 }
             }
-            Error = Prism::Fault::ToNative(Result.Failure);
-            co_return Result.PayloadBytes;
+            co_return Prism::IoResult{
+                Result.PayloadBytes, Prism::Fault::FromNative(Prism::Fault::ToNative(Result.Failure))};
         }
 
-        /** @brief 保存子流读取的所有者和借用缓冲。 */
-        struct StreamRead final
+        /** @brief 保持子流载体存活并转发原始完成回调的关联属性。 */
+        struct IoCompletion final
         {
-            /** @brief 保活至读取完成处理结束的载体。 */
-            std::shared_ptr<StreamIo> Owner;
-            /** @brief 调用方借用至读取完成处理结束的输出缓冲。 */
-            std::span<std::byte> Buffer;
-        };
+            /** @brief 完成处理器关联执行器类型。 */
+            using executor_type = Net::associated_executor_t<Completion>;
+            /** @brief 完成处理器关联分配器类型。 */
+            using allocator_type = Net::associated_allocator_t<Completion>;
+            /** @brief 完成处理器关联取消槽类型。 */
+            using cancellation_slot_type = Net::associated_cancellation_slot_t<Completion>;
 
-        /** @brief 保存子流写入的所有者和借用缓冲。 */
-        struct StreamWrite final
-        {
-            /** @brief 保活至写入完成处理结束的载体。 */
-            std::shared_ptr<StreamIo> Owner;
-            /** @brief 调用方借用至写入完成处理结束的只读缓冲。 */
-            std::span<const std::byte> Buffer;
-        };
+            /** @brief 操作完成前保活的子流载体。 */
+            std::shared_ptr<StreamIo> Carrier;
+            /** @brief 最终接收结果的完成回调。 */
+            Completion Handler;
 
-        /** @brief 驱动 AnyTLS 子流的一次异步读取。 */
-        struct ReadWork final
-        {
+            /** @brief 转发关联执行器。 */
+            [[nodiscard]] auto get_executor() const noexcept
+                -> executor_type
+            {
+                return Net::get_associated_executor(Handler);
+            }
+
+            /** @brief 转发关联分配器。 */
+            [[nodiscard]] auto get_allocator() const noexcept
+                -> allocator_type
+            {
+                return Net::get_associated_allocator(Handler);
+            }
+
+            /** @brief 转发关联取消槽。 */
+            [[nodiscard]] auto get_cancellation_slot() const noexcept
+                -> cancellation_slot_type
+            {
+                return Net::get_associated_cancellation_slot(Handler);
+            }
+
             /**
-             * @brief 运行一次异步读取组合操作。
-             * @tparam State 组合操作的状态类型。
-             * @param Operation 由组合框架移交的状态对象。
-             * @param Input 读取载体和借用缓冲；完成处理返回前保持有效。
+             * @brief 接收协程完成结果并交付给调用方回调。
+             * @param Failure 协程未捕获异常；为空表示正常完成。
+             * @param Result 正常完成时的字节数与错误结果。
              */
-            template <class State>
-            auto operator()(State Operation, StreamRead Input) const
+            auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
                 -> void
             {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                std::error_code Error;
-                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->ReadPartial(Input.Buffer, Error), Net::deferred);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
+                Carrier.reset();
+                if (Failure)
+                {
+                    try
+                    {
+                        std::rethrow_exception(Failure);
+                    }
+                    catch (const boost::system::system_error& Error)
+                    {
+                        Result = Prism::IoResult{0,
+                            Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
+                    }
+                    catch (...)
+                    {
+                        Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+                    }
+                }
+                if (Handler)
+                    std::move(Handler)(Result);
             }
         };
-
-        /** @brief 驱动 AnyTLS 子流的一次异步写入。 */
-        struct WriteWork final
-        {
-            /**
-             * @brief 运行一次异步写入组合操作。
-             * @tparam State 组合操作的状态类型。
-             * @param Operation 由组合框架移交的状态对象。
-             * @param Input 写入载体和借用缓冲；完成处理返回前保持有效。
-             */
-            template <class State>
-            auto operator()(State Operation, StreamWrite Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                std::error_code Error;
-                const auto Count = co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->WritePartial(Input.Buffer, Error), Net::deferred);
-                co_return std::tuple{Prism::IoResult{Count, Prism::Fault::FromNative(Error)}};
-            }
-        };
-
-        /**
-         * @brief 启动一次保存 owner 和缓冲的组合 I/O 操作。
-         * @tparam Work 负责运行单次操作的组合工作类型。
-         * @tparam Input 按值移交给工作类型的读取或写入输入。
-         * @param Value 按值移交给组合操作的载体和借用缓冲。
-         * @param Handler 接收一次 I/O 结果并保留关联的完成处理。
-         */
-        template <class Work, class Input>
-        auto Initiate(Input Value, Completion Handler)
-            -> void
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
-        }
 
         /**
          * @brief 发送子流 FIN 并发布唯一完成结果。

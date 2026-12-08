@@ -5,12 +5,15 @@
 
 #pragma once
 
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 #include <Prism/Runtime/Session/Registry/Info.hpp>
-#include <Prism/Runtime/Session/Registry/RecordMap.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>
 
+#include <boost/unordered/unordered_flat_map.hpp>
+
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +21,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <set>
+#include <shared_mutex>
 
 namespace Prism::Runtime::Detail
 {
@@ -51,20 +57,88 @@ namespace Prism::Runtime::Detail
     /** @brief 被拒绝准入的账户运行实例集合。 */
     using DeniedAccountRuntimeSet = std::set<AccountRuntimeKey>;
 
+    /** @brief 关联会话信息与注册表条目。 */
+    struct SessionRegistryRecord final
+    {
+        /** @brief 快照中的会话信息值。 */
+        SessionInfo Info;
+        /** @brief 共享的注册及退休状态。 */
+        std::shared_ptr<SessionRegistryEntry> Entry;
+    };
+
+    /** @brief 缓存行对齐的独立并发分片，消除全局 CoW 锁争用与整片深拷贝。 */
+    struct alignas(64) RecordShard final
+    {
+        /** @brief 分片级轻量自旋锁，免去 64 份 OS 互斥体句柄分配。 */
+        mutable Prism::Executor::SpinMutex Gate;
+        /** @brief 分片内 O(1) 平坦哈希会话表。 */
+        boost::unordered_flat_map<std::uint64_t, SessionRegistryRecord> Entries;
+    };
+
+    /** @brief 64 分片并发会话记录表。 */
+    struct ShardedRecords final
+    {
+        /** @brief 分片总数（2 的幂，按位掩码寻址）。 */
+        static constexpr std::size_t ShardCount{64U};
+        /** @brief 独立缓存行对齐分片数组。 */
+        std::array<RecordShard, ShardCount> Shards;
+
+        /** @brief 按会话 ID 定位可变分片。 */
+        [[nodiscard]] auto ShardFor(const std::uint64_t Id) noexcept
+            -> RecordShard&
+        {
+            return Shards[static_cast<std::size_t>(Id & (ShardCount - 1U))];
+        }
+
+        /** @brief 按会话 ID 定位只读分片。 */
+        [[nodiscard]] auto ShardFor(const std::uint64_t Id) const noexcept
+            -> const RecordShard&
+        {
+            return Shards[static_cast<std::size_t>(Id & (ShardCount - 1U))];
+        }
+
+        /** @brief 共享锁查询并复制单条记录，O(1) 无全局争用。 */
+        [[nodiscard]] auto FindCopy(const std::uint64_t Id) const
+            -> std::optional<SessionRegistryRecord>
+        {
+            const auto& Shard = ShardFor(Id);
+            std::scoped_lock Lock(Shard.Gate);
+            const auto It = Shard.Entries.find(Id);
+            if (It == Shard.Entries.end())
+            {
+                return std::nullopt;
+            }
+            return It->second;
+        }
+
+        /** @brief 逐片持共享锁遍历全部记录。 */
+        template <class CallbackType>
+        auto ForEach(CallbackType&& Callback) const
+            -> void
+        {
+            for (const auto& Shard : Shards)
+            {
+                std::scoped_lock Lock(Shard.Gate);
+                for (const auto& [Id, RecordValue] : Shard.Entries)
+                {
+                    Callback(Id, RecordValue);
+                }
+            }
+        }
+    };
+
     /** @brief 保存会话注册记录、拒绝集合及注册表状态。 */
     struct SessionRegistryState final
     {
-        /** @brief 原子发布的记录映射快照；条目退休状态由共享条目单独维护。 */
-        std::atomic<std::shared_ptr<const RecordMap>> Records{std::make_shared<const RecordMap>()};
+        /** @brief 64 分片独立加锁的 O(1) 会话记录表。 */
+        ShardedRecords Records;
         /** @brief 原子发布的账户运行实例拒绝集合快照。 */
         std::atomic<std::shared_ptr<const DeniedAccountRuntimeSet>> DeniedAccountRuntimes{
             std::make_shared<const DeniedAccountRuntimeSet>()};
+        /** @brief 拒绝集合中的条目计数；为零时跳过 atomic<shared_ptr> 锁开销。 */
+        std::atomic<std::size_t> DeniedAccountRuntimeCount{0};
         /** @brief 注册表是否已进入拒绝新注册的停机阶段。 */
         std::atomic<bool> ShuttingDown{false};
-        /** @brief 测试注入的后续压实失败次数。 */
-        std::atomic<std::size_t> FailNextRemovalCompaction{0};
-        /** @brief 测试注入的后续指标 hook 安装失败次数。 */
-        std::atomic<std::size_t> FailNextMetricsHookInstallation{0};
         /** @brief 接收会话标识和失败值的注册表错误回调。 */
         std::function<void(std::uint64_t, Prism::Fault::Failure)> OnError;
         /** @brief 接收会话标识和指标的注册表回调。 */
@@ -96,22 +170,6 @@ namespace Prism::Runtime::Detail
             /** @brief 携带身份校验信息和待发布字段的会话信息。 */
             SessionInfo Info;
         };
-
-        /**
-         * @brief 浅复制分片句柄，不扫描或压实记录。
-         * @param Records 同步借用的记录快照。
-         * @return 可独立修改的映射副本；分片和注册条目仍共享。
-         */
-        [[nodiscard]] static auto CopyMutable(const RecordMap& Records)
-            -> std::shared_ptr<RecordMap>;
-
-        /**
-         * @brief 复制快照并压实已逻辑删除且已收到退休回执的记录。
-         * @param Records 同步借用的记录快照。
-         * @return 已压实的可修改映射副本；不改变原快照的分片。
-         */
-        [[nodiscard]] static auto CopyActive(const RecordMap& Records)
-            -> std::shared_ptr<RecordMap>;
 
         /**
          * @brief 检查注册条目的公开可见性。
@@ -250,18 +308,7 @@ namespace Prism::Runtime::Detail
             -> void;
 
     private:
-        /**
-         * @brief 消耗一次待注入的记录压实失败。
-         * @param StateValue 同步借用的非空注册表状态。
-         * @return 存在待注入次数并已减一时返回 true，否则返回 false。
-         */
-        static auto ConsumeCompactionFailure(const std::shared_ptr<SessionRegistryState>& StateValue)
-            -> bool;
-
-        /**
-         * @brief 复制并发布压实后的快照，直到没有可压实记录或遇到故障注入。
-         * @param StateValue 同步借用的非空注册表状态；分配异常可能传播。
-         */
+        /** @brief 压实已删除且收到退休回执的记录。 */
         static auto CompactRemoved(const std::shared_ptr<SessionRegistryState>& StateValue)
             -> void;
     };

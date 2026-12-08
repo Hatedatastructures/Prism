@@ -52,6 +52,8 @@ namespace Prism::Runtime
         std::shared_ptr<SessionControl> Control{};
         /** @brief 入站连接来源地址文本。 */
         std::string SourceIp;
+        /** @brief 持有当前代次运行时快照直至会话销毁（避免每连接复制 SessionServices）。 */
+        std::shared_ptr<const void> RuntimeSnapshotPin{};
     };
 
     namespace SessionSupport

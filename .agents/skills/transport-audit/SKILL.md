@@ -12,7 +12,7 @@ description: 修改 Prism 传输分帧、padding、流控、多路复用、双�
 | 路径 | 当前实现位置 | 必查项 |
 | --- | --- | --- |
 | 传输层 | `Include/Prism/Network/Transport/` 与 `Src/Prism/Network/Transport/`，含 `Io/`、`Activity/` | 帧长与分片顺序、最大帧与最大缓冲、读写背压与短写、活动预约 |
-| 多路复用 | `Include/Prism/Protocols/Transport/Mux/` 与 `Src/Prism/Protocols/Transport/Mux/` | 帧头边界与整数溢出、stream 状态机、窗口更新与背压、mux 级关闭的残留 |
+| 多路复用 | `Include/Prism/Protocols/Multiplex/` 与 `Src/Prism/Protocols/Multiplex/` | 帧头边界与整数溢出、stream 状态机、窗口更新与背压、mux 级关闭的残留 |
 | TCP 隧道转发 | `Src/Prism/Network/Transport/Relay/Lane.cpp`、`Src/Prism/Network/Transport/Relay/Session.cpp`、`Src/Prism/Network/Relay.cpp`、`Src/Prism/Runtime/Session/DataRelay.cpp` | 双向 EOF 与半关闭、部分读写、relay 退出后的释放顺序、空闲超时与统计刷入 |
 | UDP 出站 | `Src/Prism/Network/Packet/AssociationFactory.cpp`、`Src/Prism/Network/Packet/Egress.cpp` | 数据报边界、来源过滤、关联容量、取消与真实排空 |
 
@@ -20,7 +20,7 @@ description: 修改 Prism 传输分帧、padding、流控、多路复用、双�
 
 <!-- prism-anchor:mux-implementations
 type=dir-set
-parent=Include/Prism/Protocols/Transport/Mux
+parent=Include/Prism/Protocols/Multiplex
 exclude=Detail, Root, Session, Stream
 -->
 H2Mux, SingMux, Smux, Yamux
@@ -51,7 +51,7 @@ Include/Prism/Network/Transport/, Src/Prism/Network/Transport/, Src/Prism/Networ
 
 ## 多路复用专有
 
-当前 mux 实现位于 `Include/Prism/Protocols/Transport/Mux/`，共有四套：**Smux、Yamux、H2Mux、SingMux**，共用 `Detail/`、`Root/`、`Session/`、`Stream/` 支撑结构。审计时先确认目标实现，四者的帧格式和流状态机并不相同。
+当前 mux 实现位于 `Include/Prism/Protocols/Multiplex/`，共有四套：**Smux、Yamux、H2Mux、SingMux**，共用 `Detail/`、`Root/`、`Session/`、`Stream/` 支撑结构。审计时先确认目标实现，四者的帧格式和流状态机并不相同。
 
 - 新建、激活、半关闭、重置、删除 stream 的完整状态机。
 - 控制帧、数据帧、窗口更新和最大 stream 限制的顺序。

@@ -1,4 +1,5 @@
 /** @file State.cpp @brief VLESS XUDP 根状态生命周期与停机处置实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/Assoc.hpp>
 #include <Prism/Protocols/Proxy/Vless/XudpDetail/FrameRead.hpp>
@@ -39,7 +40,8 @@ namespace Prism::Vless::Xudp
     State::State(Prism::SharedIoTransport Value, Prism::Protocols::DatagramBinding Binding,
         std::shared_ptr<Prism::Foundation::GenerationUseState> UseState)
         : Inbound(std::move(Value)), Services(std::move(Binding.Services)),
-          Observation(std::move(Binding.Observation)), Executor(Net::make_strand(Inbound->Executor())),
+          Observation(std::move(Binding.Observation)),
+          Executor(Prism::Executor::MakeNewStrand(Inbound->Executor())),
           FrameFinished(Executor, 1), DrainChanged(Executor), Failure(std::make_shared<RunFailureState>()),
           Loops(std::make_shared<Prism::Lifecycle::TaskRegistry>(Executor, MakeRunFailureHandler(Failure))),
           Children(

@@ -363,6 +363,8 @@ namespace Prism::Account
         std::atomic<std::uint64_t> Bytes_{0U};
         /** @brief 连接额度排空等待方的弱引用快照。 */
         mutable std::atomic<std::shared_ptr<const DrainSignalList>> DrainSignals_{};
+        /** @brief 是否曾注册排空等待方；未注册时跳过全局 atomic<shared_ptr> 锁。 */
+        mutable std::atomic<bool> HasDrainSignals_{false};
         /** @brief 通知排空等待方时记录的失败。 */
         mutable Prism::Fault::FailState DrainFailure_;
     };

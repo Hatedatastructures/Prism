@@ -15,6 +15,7 @@
 
 #include <boost/asio/awaitable.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -285,6 +286,15 @@ namespace Prism::Recognition
          */
         explicit CandidateStore(std::vector<CandidateSpec> Candidates) : Candidates_(std::move(Candidates))
         {
+            IndexById_.fill(-1);
+            for (std::size_t Index = 0; Index < Candidates_.size(); ++Index)
+            {
+                const auto Id = static_cast<std::size_t>(Candidates_[Index].Id);
+                if (Id < IndexById_.size() && IndexById_[Id] < 0)
+                {
+                    IndexById_[Id] = static_cast<std::int16_t>(Index);
+                }
+            }
         }
 
         /**
@@ -308,9 +318,9 @@ namespace Prism::Recognition
         }
 
         /**
-         * @brief 按编号查找候选。
+         * @brief 按编号 O(1) 查找候选。
          * @param Id 待查找的候选编号。
-         * @return 第一个匹配的候选指针；不存在时为空，有效期不超过本对象。
+         * @return 匹配的候选指针；不存在时为空，有效期不超过本对象。
          */
         [[nodiscard]] auto Find(CandidateId Id) const noexcept
             -> const CandidateSpec*;
@@ -318,6 +328,8 @@ namespace Prism::Recognition
     private:
         /** @brief 本存储拥有的候选列表。 */
         std::vector<CandidateSpec> Candidates_;
+        /** @brief 按候选编号直查索引的表；未登记时为 -1。 */
+        std::array<std::int16_t, CandidateBitmap::Capacity> IndexById_{};
     };
 
     /** @brief 不可变候选存储的共享 owner。 */

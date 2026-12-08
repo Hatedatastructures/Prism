@@ -62,21 +62,29 @@ namespace Prism::Recognition
                 Context.Candidate = Id;
                 Context.Snapshot = Snapshot;
                 Context.Budget = RemainingBudget();
-                const auto PreparedRace = co_await detail::AwaitWithControl(
-                    Handle.Prepare(std::move(Context)), ControlRaceRequest{*Control_, Deadline_});
-                if (PreparedRace.Controlled)
+                if (auto SyncResult = Handle.TrySyncPrepare(Context))
                 {
-                    RaceResult.Event = PreparedRace.Event;
-                    RaceResult.Controlled = true;
-                    co_return RaceResult;
+                    PreparedResult = std::move(*SyncResult);
+                    detail::NormalizeCandidateStatus(PreparedResult);
                 }
-                if (SetControlTerminal(Outcome))
+                else
                 {
-                    RaceResult.Value = std::move(Outcome);
-                    co_return RaceResult;
+                    const auto PreparedRace = co_await detail::AwaitWithControl(
+                        Handle.Prepare(std::move(Context)), ControlRaceRequest{*Control_, Deadline_});
+                    if (PreparedRace.Controlled)
+                    {
+                        RaceResult.Event = PreparedRace.Event;
+                        RaceResult.Controlled = true;
+                        co_return RaceResult;
+                    }
+                    if (SetControlTerminal(Outcome))
+                    {
+                        RaceResult.Value = std::move(Outcome);
+                        co_return RaceResult;
+                    }
+                    PreparedResult = std::move(PreparedRace.Value);
+                    detail::NormalizeCandidateStatus(PreparedResult);
                 }
-                PreparedResult = std::move(PreparedRace.Value);
-                detail::NormalizeCandidateStatus(PreparedResult);
             }
             PreparedResult.Candidate = Id;
             if (PreparedResult.NeedMore && !PreparedResult.Polluted)

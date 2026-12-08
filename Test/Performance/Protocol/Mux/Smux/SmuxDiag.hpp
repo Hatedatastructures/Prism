@@ -7,7 +7,7 @@
 
 #include <Prism/Network/Transport/Io/Callback.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/Mux/Smux/Smux.hpp>
+#include <Prism/Protocols/Multiplex/Smux/Smux.hpp>
 
 #include <algorithm>
 #include <atomic>

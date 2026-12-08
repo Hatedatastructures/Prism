@@ -13,19 +13,18 @@ namespace Prism::Runtime
         {
             return std::nullopt;
         }
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->Find(Id.Value());
-        if (It == Current->end() || !Storage::IsPublished(It->second.Entry))
+        const auto Found = State_->Records.FindCopy(Id.Value());
+        if (!Found || !Storage::IsPublished(Found->Entry))
         {
             return std::nullopt;
         }
-        const auto Control = Storage::GetActiveControl(It->second.Entry);
+        const auto Control = Storage::GetActiveControl(Found->Entry);
         if (!Control)
         {
             return std::nullopt;
         }
         const auto Active = Control->Metrics().Active;
-        if (!Storage::IsPublished(It->second.Entry))
+        if (!Storage::IsPublished(Found->Entry))
         {
             return std::nullopt;
         }

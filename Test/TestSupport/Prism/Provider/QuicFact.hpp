@@ -8,7 +8,7 @@
 #include <Prism/Contracts/Services/Quic.hpp>
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>
-#include <Prism/Protocols/Transport/Quic/Quic.hpp>
+#include <Prism/Protocols/Quic/Quic.hpp>
 
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -239,15 +239,16 @@ namespace Prism::Testing::Quic
         const auto UseState = std::make_shared<Prism::Foundation::GenerationUseState>();
         Prism::Contract::RequestMetadata Metadata;
         Metadata.TaskIdentity.Generation = GenerationOwner->Id();
-        std::optional<Prism::Contract::QuicIngressBindingSnapshot::Binding> Listener;
+        std::vector<Prism::Contract::QuicIngressBindingSnapshot::Binding> Listeners;
         if (Factory)
         {
-            Listener.emplace(Prism::Contract::QuicIngressBindingSnapshot::Binding{std::move(BindingId),
-                std::move(Factory)});
+            auto Route = Factory->RouteHints();
+            Listeners.push_back(Prism::Contract::QuicIngressBindingSnapshot::Binding{std::move(BindingId),
+                std::move(Factory), std::move(Route)});
         }
         return std::make_shared<const Prism::Contract::QuicIngressBindingSnapshot>(
             Prism::Contract::QuicIngressBindingSnapshot::Options{GenerationOwner, UseState,
-                std::move(Metadata), std::move(Listener)});
+                std::move(Metadata), std::move(Listeners)});
     }
 
     /**

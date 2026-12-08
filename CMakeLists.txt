@@ -383,7 +383,7 @@ endif()
 enable_testing()
 
 # 可选的基准测试和压力测试工具开关
-option(PRISM_ENABLE_BENCHMARK "Enable currently connected Prism benchmark targets" OFF)
+option(PRISM_ENABLE_BENCHMARK "Enable currently connected Prism benchmark targets" ON)
 message(STATUS "PRISM_ENABLE_BENCHMARK=${PRISM_ENABLE_BENCHMARK}")
 
 option(PRISM_ENABLE_STRESS "Enable currently connected Prism stress targets" OFF)

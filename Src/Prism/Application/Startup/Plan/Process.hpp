@@ -32,7 +32,7 @@ namespace Prism::Application::Startup::ProcessServices
     [[nodiscard]] inline auto NativeRelayBufferSize() noexcept
         -> std::size_t
     {
-        constexpr auto DefaultSize = 8U * Prism::Transport::BufferPool::BlockSize;
+        constexpr auto DefaultSize = Prism::Transport::BufferPool::BlockSize;
         if (const auto* Text = std::getenv("PRISM_RELAY_BUFFER_BYTES"); Text && *Text)
         {
             const std::string_view ValueText{Text};
@@ -93,10 +93,17 @@ namespace Prism::Application::Startup::ProcessServices
                 Runtime->RootContext.With(Prism::Diagnose::Fields::Generation, RuntimeGeneration);
         }
         Runtime->WorkerContexts.reserve(Runtime->Process->Workers().Size());
+        const auto& TraceConfig = Runtime->Generation->Configuration().Trace;
+        const bool TraceRingEnabled = Runtime->Generation->Configuration().Operations.Enabled ||
+            TraceConfig.IncludeCorrelation || TraceConfig.IncludeWorker || TraceConfig.IncludeSession ||
+            TraceConfig.IncludeStream;
         for (std::size_t Index = 0; Index < Runtime->Process->Workers().Size(); ++Index)
         {
-            Runtime->WorkerContexts.push_back(Runtime->RootContext.With(Prism::Diagnose::Fields::Worker,
-                Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)}));
+            const auto WorkerId = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
+            Runtime->WorkerContexts.push_back(
+                Runtime->RootContext.With(Prism::Diagnose::Fields::Worker, WorkerId));
+            if (auto* Worker = Runtime->Process->Workers().Find(WorkerId))
+                Worker->SetTraceEnabled(TraceRingEnabled);
         }
         Runtime->Services = std::make_shared<Prism::Runtime::SessionServices>();
         Runtime->Services->ProcessContext = Runtime->RootContext;

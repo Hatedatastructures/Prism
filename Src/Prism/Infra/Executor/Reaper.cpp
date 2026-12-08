@@ -1,5 +1,6 @@
 /** @file Reaper.cpp @brief executor 回收交付 owner 实现。 */
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 
 #include <boost/asio/strand.hpp>
 
@@ -8,12 +9,8 @@ namespace Prism::Executor
     auto ExecutorReaper::FindIo(const boost::asio::any_io_executor& Executor) noexcept
         -> boost::asio::io_context*
     {
-        if (auto Value = Executor.target<boost::asio::io_context::executor_type>())
-            return &Value->context();
-        if (auto Value = Executor.target<boost::asio::strand<boost::asio::any_io_executor>>())
-            return FindIo(Value->get_inner_executor());
-        if (auto Value = Executor.target<boost::asio::strand<boost::asio::io_context::executor_type>>())
-            return &Value->get_inner_executor().context();
+        if (const auto Io = ExtractIoExecutor(Executor))
+            return &Io->context();
         return nullptr;
     }
 

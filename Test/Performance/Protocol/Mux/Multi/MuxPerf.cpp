@@ -44,8 +44,8 @@
 // clang-format on
 #endif
 
-#include <Prism/Protocols/Transport/Mux/Smux/Smux.hpp>
-#include <Prism/Protocols/Transport/Mux/Yamux/Yamux.hpp>
+#include <Prism/Protocols/Multiplex/Smux/Smux.hpp>
+#include <Prism/Protocols/Multiplex/Yamux/Yamux.hpp>
 
 #include <gtest/gtest.h>
 

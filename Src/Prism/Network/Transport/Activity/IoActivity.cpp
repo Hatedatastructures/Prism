@@ -1,14 +1,19 @@
 /** @file IoActivity.cpp @brief typed I/O预约、completion回收与Drain状态实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
 #include <Prism/Network/Transport/Activity/TrackedIo.hpp>
 
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/execution/outstanding_work.hpp>
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/prefer.hpp>
+#include <boost/asio/strand.hpp>
 
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <new>
 #include <optional>
@@ -17,9 +22,27 @@
 
 namespace Prism::Transport::Detail
 {
-    /** @brief 保存活动槽位持有的载体、子资源和完成通知。 */
+    namespace
+    {
+        [[nodiscard]] auto ExtractIoExecutor(const boost::asio::any_io_executor& Executor) noexcept
+            -> std::optional<boost::asio::io_context::executor_type>
+        {
+            return Prism::Executor::ExtractIoExecutor(Executor);
+        }
+
+        [[nodiscard]] auto IsRunningOnExecutor(const boost::asio::any_io_executor& Executor) noexcept
+            -> bool
+        {
+            return Prism::Executor::RunningInThisThreadOrIo(Executor);
+        }
+    } // namespace
+
+    /** @brief 保存活动槽位持有的载体、子资源和完成通知；由槽位独占位图保证线程安全。 */
     struct IoActivity::SlotData final
     {
+        /** @brief 默认构造数据槽位。 */
+        SlotData() = default;
+
         /**
          * @brief 创建活动槽位，并按需创建控制操作的返回通知。
          * @param Executor 控制操作返回通知使用的执行器。
@@ -31,16 +54,33 @@ namespace Prism::Transport::Detail
                 Returned.emplace(Executor, 1);
         }
 
-        /** @brief 活动操作期间保活的载体。 */
-        std::atomic<std::shared_ptr<void>> Carrier;
+        /** @brief 活动操作期间保活的载体（槽位独占，免全局 atomic<shared_ptr> 自旋锁）。 */
+        std::shared_ptr<void> Carrier;
         /** @brief 活动操作期间保活的子资源。 */
-        std::atomic<std::shared_ptr<void>> Child;
+        std::shared_ptr<void> Child;
         /** @brief 控制操作归还时使用的通知通道。 */
         std::optional<Signal> Returned;
-        /** @brief 保持执行域工作的关联执行器。 */
+        /** @brief 保持 io_context 工作的零分配快速工作守卫。 */
+        std::optional<boost::asio::executor_work_guard<boost::asio::io_context::executor_type>> FastWork;
+        /** @brief 保持通用执行域工作的关联执行器。 */
         std::optional<boost::asio::any_io_executor> Work;
         /** @brief 完成回调被丢弃时留在槽位内的处理器。 */
         IoCallback Abandoned;
+    };
+
+    /** @brief 连续分配的 5 个常用热槽（0, 1, Capacity, Capacity+1, CloseIndex）。 */
+    struct IoActivity::HotBlock final
+    {
+        explicit HotBlock(const boost::asio::any_io_executor& Executor)
+            : Data0(), Data1(), Ctrl0(Executor, true), Ctrl1(Executor, true), Close(Executor, true)
+        {
+        }
+
+        SlotData Data0;
+        SlotData Data1;
+        SlotData Ctrl0;
+        SlotData Ctrl1;
+        SlotData Close;
     };
 
     TrackedIo::TrackedIo(IoActivity::Operation Operation, IoCallback Handler)
@@ -112,11 +152,12 @@ namespace Prism::Transport::Detail
         : RequiresCloseReceipt(Policy != RetirementPolicy::OperationsDrained),
           Context(Prism::Executor::IoContextOwner::Find(Executor)),
           Storage(Prism::Executor::IoContextOwner::Storage(Executor)),
-          Reclaimer(Prism::Executor::ExecutorReaper::Create(std::move(Executor))), Barrier(Reclaimer),
-          DrainChanges(Reclaimer->Executor(), 1),
-          DrainNotificationAvailable(Prism::Lifecycle::BindDrainNotification(Reclaimer->Executor()))
+          Reclaimer(Prism::Executor::ExecutorReaper::Create(std::move(Executor))),
+          IoExecutor(ExtractIoExecutor(Reclaimer->Executor())),
+          Barrier(Reclaimer), DrainChanges(Reclaimer->Executor(), 1),
+          DrainNotificationAvailable(Prism::Lifecycle::BindDrainNotification(Reclaimer->Executor())),
+          Hot(std::make_unique<HotBlock>(Reclaimer->Executor()))
     {
-        HotSlots[4] = std::make_unique<SlotData>(Reclaimer->Executor(), true);
     }
 
     IoActivity::State::~State()
@@ -125,55 +166,82 @@ namespace Prism::Transport::Detail
     }
 
     auto IoActivity::State::HotSlot(const std::size_t Index) noexcept
-        -> std::unique_ptr<SlotData>*
+        -> SlotData*
     {
-        if (Index < 2U)
-            return &HotSlots[Index];
+        if (Index == 0U)
+            return &Hot->Data0;
+        if (Index == 1U)
+            return &Hot->Data1;
         if (Index == Capacity)
-            return &HotSlots[2];
+            return &Hot->Ctrl0;
         if (Index == Capacity + 1U)
-            return &HotSlots[3];
+            return &Hot->Ctrl1;
         if (Index == CloseIndex)
-            return &HotSlots[4];
+            return &Hot->Close;
         return nullptr;
     }
 
     auto IoActivity::State::EnsureSlot(const std::size_t Index)
         -> SlotData&
     {
-        auto* Value = HotSlot(Index);
-        if (!Value)
+        if (auto* Fast = HotSlot(Index))
+            return *Fast;
+        auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
+        if (!Additional)
         {
-            auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
-            if (!Additional)
-            {
-                auto Candidate = std::make_unique<ColdSlots>();
-                auto* Expected = static_cast<ColdSlots*>(nullptr);
-                if (AdditionalSlots.compare_exchange_strong(Expected, Candidate.get(),
-                        std::memory_order_acq_rel, std::memory_order_acquire))
-                    Additional = Candidate.release();
-                else
-                    Additional = Expected;
-            }
-            Value = &Additional->Values[Index];
+            auto Candidate = std::make_unique<ColdSlots>();
+            auto* Expected = static_cast<ColdSlots*>(nullptr);
+            if (AdditionalSlots.compare_exchange_strong(Expected, Candidate.get(),
+                    std::memory_order_acq_rel, std::memory_order_acquire))
+                Additional = Candidate.release();
+            else
+                Additional = Expected;
         }
-        if (!*Value)
-            *Value = std::make_unique<SlotData>(Reclaimer->Executor(), Index >= Capacity);
-        return **Value;
+        auto& Entry = Additional->Values[Index];
+        if (!Entry)
+            Entry = std::make_unique<SlotData>(Reclaimer->Executor(), Index >= Capacity);
+        return *Entry;
     }
 
     auto IoActivity::State::Slot(const std::size_t Index) noexcept
         -> SlotData&
     {
-        auto* Value = HotSlot(Index);
-        if (!Value)
+        if (auto* Fast = HotSlot(Index))
+            return *Fast;
+        auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
+        assert(Additional);
+        auto& Entry = Additional->Values[Index];
+        assert(Entry);
+        return *Entry;
+    }
+
+    auto IoActivity::State::ReleaseSlotBit(const std::size_t Index) noexcept
+        -> void
+    {
+        if (Index < Capacity)
         {
-            auto* Additional = AdditionalSlots.load(std::memory_order_acquire);
-            assert(Additional);
-            Value = &Additional->Values[Index];
+            DataMask.fetch_and(~(std::uint64_t{1} << Index), std::memory_order_release);
         }
-        assert(*Value);
-        return **Value;
+        else
+        {
+            ControlUsed[Index - Capacity].store(false, std::memory_order_release);
+        }
+    }
+
+    auto IoActivity::State::RetireSlotNow(const std::size_t Index) noexcept
+        -> void
+    {
+        auto& Data = Slot(Index);
+        auto ChildPin = std::move(Data.Child);
+        auto CarrierPin = std::move(Data.Carrier);
+        ReleaseSlotBit(Index);
+        ReturnedOperations.fetch_sub(1, std::memory_order_release);
+        Barrier.Leave();
+        NotifyDrainState();
+        if (CloseDelivered.load(std::memory_order_acquire))
+            Storage->Unretain(this);
+        ChildPin.reset();
+        CarrierPin.reset();
     }
 
     auto IoActivity::State::ClosePending() const noexcept
@@ -252,7 +320,7 @@ namespace Prism::Transport::Detail
         NotifyDrainState();
         if (CloseDelivered.load(std::memory_order_acquire) &&
             KnownControlFailures.load(std::memory_order_acquire) == 0)
-            Storage->Collect();
+            Storage->Unretain(this);
     }
 
     auto IoActivity::State::RecordCloseDelivered() noexcept
@@ -286,7 +354,7 @@ namespace Prism::Transport::Detail
         }
         if (Count == 1 && CloseDelivered.load(std::memory_order_acquire) &&
             KnownControlFailures.load(std::memory_order_acquire) == 0)
-            Storage->Collect();
+            Storage->Unretain(this);
         NotifyDrainState();
     }
 
@@ -317,7 +385,9 @@ namespace Prism::Transport::Detail
     auto IoActivity::State::HasNoUsedSlots() const noexcept
         -> bool
     {
-        for (const auto& Entry : SlotUsed)
+        if (DataMask.load(std::memory_order_acquire) != 0U)
+            return false;
+        for (const auto& Entry : ControlUsed)
             if (Entry.load(std::memory_order_acquire))
                 return false;
         return true;
@@ -348,15 +418,8 @@ namespace Prism::Transport::Detail
             Executed = true;
             return;
         }
-        Owner->Slot(Index).Child.store({});
-        Owner->Slot(Index).Carrier.store({});
-        Owner->SlotUsed[Index].store(false, std::memory_order_release);
-        Owner->ReturnedOperations.fetch_sub(1, std::memory_order_release);
-        Owner->Barrier.Leave();
-        Owner->NotifyDrainState();
+        Owner->RetireSlotNow(Index);
         Executed = true;
-        if (Owner->CloseDelivered.load(std::memory_order_acquire))
-            Owner->Storage->Collect();
     }
 
     IoActivity::Operation::Operation(std::shared_ptr<State> Owner, std::size_t Index)
@@ -380,12 +443,19 @@ namespace Prism::Transport::Detail
             Owner_->Fail();
             return;
         }
+        auto FastWork = std::move(Data.FastWork);
+        Data.FastWork.reset();
         auto Work = std::move(Data.Work);
         Data.Work.reset();
         if (Index_ >= Capacity)
         {
             if (!Data.Returned->try_send(boost::system::error_code{}))
                 Owner_->Fail();
+            return;
+        }
+        if (!Deferred_ && IsRunningOnExecutor(Owner_->Reclaimer->Executor()))
+        {
+            Owner_->RetireSlotNow(Index_);
             return;
         }
         try
@@ -399,6 +469,8 @@ namespace Prism::Transport::Detail
         }
         catch (...)
         {
+            if (FastWork)
+                Data.FastWork.emplace(std::move(*FastWork));
             if (Work)
                 Data.Work.emplace(std::move(*Work));
             Owner_->Fail();
@@ -431,7 +503,7 @@ namespace Prism::Transport::Detail
     {
         if (!Owner_ || !Child)
             return;
-        Owner_->Slot(Index_).Child.store(std::move(Child), std::memory_order_release);
+        Owner_->Slot(Index_).Child = std::move(Child);
     }
 
     IoActivity::IoActivity(boost::asio::any_io_executor Executor, RetirementPolicy Policy)
@@ -749,18 +821,57 @@ namespace Prism::Transport::Detail
             State_->NotifyDrainState();
             return std::unexpected(State_->Failure.Load());
         }
-        for (std::size_t Index = Slots.Begin; Index < Slots.End; ++Index)
+        std::optional<std::size_t> AcquiredIndex;
+        if (Slots.End <= Capacity)
         {
-            if (State_->SlotUsed[Index].exchange(true, std::memory_order_acq_rel))
-                continue;
+            auto Mask = State_->DataMask.load(std::memory_order_acquire);
+            while (Mask != ~std::uint64_t{0})
+            {
+                const auto Index = static_cast<std::size_t>(std::countr_one(Mask));
+                if (Index < Slots.Begin || Index >= Slots.End)
+                {
+                    break;
+                }
+                const auto Bit = std::uint64_t{1} << Index;
+                if (State_->DataMask.compare_exchange_weak(Mask, Mask | Bit, std::memory_order_acq_rel,
+                        std::memory_order_acquire))
+                {
+                    AcquiredIndex = Index;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            for (std::size_t Index = Slots.Begin; Index < Slots.End; ++Index)
+            {
+                if (!State_->ControlUsed[Index - Capacity].exchange(true, std::memory_order_acq_rel))
+                {
+                    AcquiredIndex = Index;
+                    break;
+                }
+            }
+        }
+        if (AcquiredIndex)
+        {
+            const auto Index = *AcquiredIndex;
             Prism::Fault::Failure AllocationFailure;
             SlotData* Data = nullptr;
             try
             {
                 Data = &State_->EnsureSlot(Index);
                 if (Index < Capacity)
-                    Data->Work.emplace(boost::asio::prefer(State_->Reclaimer->Executor(),
-                        boost::asio::execution::outstanding_work.tracked));
+                {
+                    if (State_->IoExecutor)
+                    {
+                        Data->FastWork.emplace(*State_->IoExecutor);
+                    }
+                    else
+                    {
+                        Data->Work.emplace(boost::asio::prefer(State_->Reclaimer->Executor(),
+                            boost::asio::execution::outstanding_work.tracked));
+                    }
+                }
             }
             catch (const std::bad_alloc&)
             {
@@ -772,12 +883,12 @@ namespace Prism::Transport::Detail
             }
             if (AllocationFailure.Failed())
             {
-                State_->SlotUsed[Index].store(false, std::memory_order_release);
+                State_->ReleaseSlotBit(Index);
                 State_->Barrier.Leave();
                 State_->NotifyDrainState();
                 return std::unexpected(AllocationFailure);
             }
-            Data->Carrier.store(std::move(Carrier));
+            Data->Carrier = std::move(Carrier);
             Operation Result(State_, Index);
             if (Index >= Capacity)
                 Data->Returned->async_receive(boost::asio::bind_allocator(State_->CleanupMemory,

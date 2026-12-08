@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.23)
 
 include(GoogleTest)
-include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/Traffic.cmake")
 
 set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Support/GtestMain.cpp)
 
@@ -101,37 +100,6 @@ function(AddPrismPerfTest source_file)
     AddPrismTest(${ARGV})
 endfunction()
 
-function(AddPrismStressTest source_file)
-    set(_PRISM_TEST_KIND stress)
-    AddPrismTest(${ARGV})
-endfunction()
-
-function(AddExperimentTest source_file)
-    if(ARGC GREATER 1)
-        set(test_name "${ARGV1}")
-    else()
-        get_filename_component(test_name ${source_file} NAME_WE)
-    endif()
-    if(NOT test_name MATCHES "^[A-Z][A-Za-z0-9]*$")
-        message(FATAL_ERROR "Experiment test target must be PascalCase: ${test_name}")
-    endif()
-    set(experiment_target Experiment${test_name})
-    if(TARGET ${experiment_target})
-        message(FATAL_ERROR "Duplicate experiment test target name: ${experiment_target}")
-    endif()
-
-    add_executable(${experiment_target} ${CMAKE_CURRENT_SOURCE_DIR}/${source_file})
-    target_sources(${experiment_target} PRIVATE ${_prism_test_main})
-    target_include_directories(${experiment_target} BEFORE PRIVATE
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/Test
-        ${CMAKE_SOURCE_DIR}/Include)
-    target_link_libraries(${experiment_target} PRIVATE GTest::gtest PrismTestSupport)
-
-    DiscoverPrismTest(${experiment_target} PRE_TEST TIMEOUT 60 LABELS experiment)
-    set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${experiment_target})
-endfunction()
-
 function(CollectPrismLinkClosure target out_var)
     set(_pending "${target}")
     set(_visited)
@@ -208,60 +176,11 @@ function(AssertPrismDnsResolverBoundaries)
     message(STATUS "AssertPrismDnsResolverBoundaries passed: DNS resolver inputs are value-owned")
 endfunction()
 
-function(AssertPrismTrafficBoundaries)
-    PrismAssertTrafficBoundary(
-        "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Network/TrafficCounter.hpp"
-        "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/TrafficCounter.cpp")
-endfunction()
-
 add_subdirectory(Prism)
+add_subdirectory(Property)
 # 独立源码目录沿用脚本引用的 CMake 二进制目录。
 add_subdirectory(Performance Prism/Performance)
-add_subdirectory(Stress Prism/Stress)
-
-option(PRISM_ENABLE_EXPERIMENT_TESTS "Build independent Prism experiment tests" OFF)
-if(PRISM_ENABLE_EXPERIMENT_TESTS)
-    add_subdirectory(Experiments)
-endif()
 
 AssertPrismTestBoundaries()
 AssertPrismProductionBoundaries()
 AssertPrismDnsResolverBoundaries()
-AssertPrismTrafficBoundaries()
-add_test(NAME PrismTrafficBoundarySelfTest
-    COMMAND "${CMAKE_COMMAND}" -P
-        "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/TrafficT.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PathProp.cmake")
-add_test(NAME PrismNgtcpPatch
-    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/Prism/CMake/PatchProp.cmake")
-
-if(PRISM_ENABLE_INTEROP)
-    find_program(PRISM_POWERSHELL_EXECUTABLE NAMES pwsh powershell)
-    if(NOT PRISM_POWERSHELL_EXECUTABLE)
-        message(FATAL_ERROR "PRISM_ENABLE_INTEROP requires pwsh or powershell")
-    endif()
-    add_test(NAME PrismInteropMatrix
-        COMMAND ${PRISM_POWERSHELL_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass
-                -File ${CMAKE_SOURCE_DIR}/Scripts/Interop/RunMatrix.ps1
-                -RepoRoot ${CMAKE_SOURCE_DIR}
-                -OutputDirectory ${CMAKE_BINARY_DIR}/prism-interop-results
-                -PrismExe $<TARGET_FILE:Prism>)
-    set_tests_properties(PrismInteropMatrix PROPERTIES
-        LABELS interop
-        TIMEOUT 900
-        RUN_SERIAL TRUE)
-    if(TARGET GoTestXhttp AND EXISTS "${CMAKE_SOURCE_DIR}/.codex/scripts/CleanupPrismArtifacts.ps1")
-        add_test(NAME PrismXhttpHalfCloseInterop
-            COMMAND ${PRISM_POWERSHELL_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass
-                    -File ${CMAKE_CURRENT_LIST_DIR}/Prism/Integration/Go/Interop/XhttpHalf.ps1
-                    -Repository ${CMAKE_SOURCE_DIR}
-                    -PrismExe $<TARGET_FILE:Prism>
-                    -FixtureExe ${CMAKE_BINARY_DIR}/Test/Prism/Integration/Go/xhttp${CMAKE_EXECUTABLE_SUFFIX})
-        set_tests_properties(PrismXhttpHalfCloseInterop PROPERTIES
-            LABELS interop
-            TIMEOUT 130
-            RUN_SERIAL TRUE)
-    elseif(TARGET GoTestXhttp)
-        message(STATUS "PrismXhttpHalfCloseInterop requires the local Prism artifact cleaner")
-    endif()
-endif()

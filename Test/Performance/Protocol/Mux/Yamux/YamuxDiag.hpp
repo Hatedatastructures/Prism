@@ -7,7 +7,7 @@
 
 #include <Prism/Network/Transport/Io/Callback.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/Mux/Yamux/Yamux.hpp>
+#include <Prism/Protocols/Multiplex/Yamux/Yamux.hpp>
 
 #include <algorithm>
 #include <atomic>

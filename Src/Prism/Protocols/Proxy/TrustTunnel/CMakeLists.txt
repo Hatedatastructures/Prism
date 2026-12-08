@@ -2,7 +2,6 @@ set(PrismProtocolTrusttunnelHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Binding.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/ForwardAction.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Http2/Client.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Http2/Server.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Admission.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/TrustTunnel/Session.hpp"
@@ -15,20 +14,15 @@ PrismAddStaticTarget(PrismProtocolTrusttunnel
         Http2/Transport.cpp
         Admission.cpp
         Tunnel.cpp
-        Http2/Client.cpp
-        H2Client/Client.cpp
     HEADERS ${PrismProtocolTrusttunnelHeaders}
     PRIVATE_HEADERS
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/Detail/TransportAction.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/Detail/ClientIo.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/Detail/ForwardOwner.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Client/Accept.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Detail/ClientDriver.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Detail/Credit.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Client/DataSubmit.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Detail/Transfer.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Detail/Transport.hpp"
-        "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Client/Client.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/H2Detail/ReadStep.hpp"
         "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Proxy/TrustTunnel/Detail/WireAuth.hpp"
 )

@@ -15,7 +15,6 @@
 #include <boost/system/system_error.hpp>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -151,11 +150,12 @@ namespace Prism::Network
             co_return Result;
         }
 
-        std::array<std::uint8_t, MaxDatagramSize> ReceiveBuffer;
+        auto ReceiveBuffer = std::make_unique_for_overwrite<std::uint8_t[]>(MaxDatagramSize);
         for (;;)
         {
-            const auto Received = co_await Socket.async_receive_from(Net::buffer(ReceiveBuffer),
-                Result.Source, Net::redirect_error(Net::use_awaitable, ErrorValue));
+            const auto Received = co_await Socket.async_receive_from(
+                Net::buffer(ReceiveBuffer.get(), MaxDatagramSize), Result.Source,
+                Net::redirect_error(Net::use_awaitable, ErrorValue));
             if (ErrorValue)
             {
                 Result.Failure = Prism::Fault::FromNative(static_cast<std::error_code>(ErrorValue));
@@ -167,7 +167,7 @@ namespace Prism::Network
                 std::vector<std::uint8_t>().swap(Result.Payload);
                 continue;
             }
-            Result.Payload.assign(ReceiveBuffer.begin(), ReceiveBuffer.begin() + Received);
+            Result.Payload.assign(ReceiveBuffer.get(), ReceiveBuffer.get() + Received);
             co_return Result;
         }
     }

@@ -4,7 +4,7 @@
 #include <Prism/Protocols/Proxy/Trojan/Admission.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Session/Exchange.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Session/Packet.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/Options.hpp>
+#include <Prism/Protocols/Multiplex/Root/Options.hpp>
 
 #include <exception>
 #include <utility>
@@ -162,6 +162,10 @@ namespace Prism::Trojan
         Plane.AccountId = Connection->AccountId();
         Plane.Identity = std::string(Connection->Identity());
         Plane.AccountLease = Connection->TakeAuthLease();
+        if (Plane.DisplayIdentity.empty() && Plane.AccountLease)
+        {
+            Plane.DisplayIdentity = std::string(Plane.AccountLease.DisplayIdentity());
+        }
         Plane.ProtocolAuthenticated = true;
 
         const bool UseMux = Input.Route.Mux && Request.Cmd == Command::Connect &&

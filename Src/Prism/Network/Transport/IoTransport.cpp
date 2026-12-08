@@ -1,4 +1,5 @@
 /** @file IoTransport.cpp @brief typed传输前门的非模板生命周期与操作实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Detail/IoControl.hpp>
 #include <Prism/Network/Transport/Io/Callback.hpp>
 #include <Prism/Network/Transport/Io/Request.hpp>
@@ -277,7 +278,7 @@ namespace Prism
         -> void
     {
         const auto Allocator = Net::get_associated_allocator(Handler);
-        Net::post(Activity_->Executor(),
+        Net::dispatch(Activity_->Executor(),
             Net::bind_allocator(Allocator,
                 Invocation(weak_from_this().lock(), Input, Ready(std::move(Handler)))));
     }
@@ -298,6 +299,23 @@ namespace Prism
             return;
         }
         Completion Tracked(Transport::Detail::TrackedIo(std::move(*Reservation), std::move(Handler)));
+        // 已在所属工作线程执行器上时直接内联发起底层 I/O（深度受限防递归），省去每层每次 ReadSome/WriteSome 的 PostQueuedCompletionStatus 系统调用。
+        static thread_local std::uint32_t InlineBeginDepth = 0U;
+        if (Prism::Executor::RunningInThisThread(Activity_->Executor()) && InlineBeginDepth < 8U)
+        {
+            struct DepthGuard final
+            {
+                std::uint32_t& Depth;
+                ~DepthGuard() noexcept
+                {
+                    --Depth;
+                }
+            };
+            ++InlineBeginDepth;
+            DepthGuard Guard{InlineBeginDepth};
+            Invocation(std::move(Self), Input, Ready(std::move(Tracked)))();
+            return;
+        }
         const auto Allocator = Net::get_associated_allocator(Tracked);
         Net::post(Activity_->Executor(),
             Net::bind_allocator(Allocator, Invocation(std::move(Self), Input, Ready(std::move(Tracked)))));

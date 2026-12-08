@@ -130,32 +130,6 @@ namespace Prism::Trusttunnel
             }
 
             /**
-             * @brief 写出带 Basic 认证的 CONNECT 请求完成客户端握手。
-             * @param Target CONNECT 目标主机，借用至协程结束。
-             * @param Port CONNECT 目标端口。
-             * @return 等待完整请求写出；全部写出返回成功，否则返回首个底层或参数错误。
-             * @details 失败时保持未握手，成功后保存目标主机。
-             */
-            [[nodiscard]] auto WriteHandshake(std::string_view Target, std::uint16_t Port)
-                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-            {
-                Handshaken_ = false;
-                if (!NextLayer_)
-                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                const auto Auth = BasicAuth(User_, Pass_);
-                std::string Header;
-                Header.reserve(64 + Target.size() + Auth.size());
-                Header += "CONNECT " + std::string(Target) + ":" + std::to_string(Port) + " HTTP/2\r\n";
-                Header += "Proxy-Authorization: " + Auth + "\r\n\r\n";
-                const auto Sent = co_await SendBytes(AsU8(Header));
-                if (!Sent)
-                    co_return std::unexpected(Sent.error());
-                Target_ = std::string(Target);
-                Handshaken_ = true;
-                co_return std::expected<void, Prism::Fault::Failure>{};
-            }
-
-            /**
              * @brief 读取并校验服务端收到的 CONNECT 握手。
              * @param[out] Target 接收目标主机；须保持有效至协程结束。
              * @return 等待读取、解析和认证结束；成功无值，失败返回对应错误。

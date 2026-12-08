@@ -99,24 +99,6 @@ namespace Prism::Runtime
             Run.Logger.WriteRecognition(
                 SessionSupport::RecognitionLogRequest{LogLevel, "recognition", Run.Recognition, LogCode});
         }
-
-        /**
-         * @brief 等待识别取消信号并区分会话中止。
-         * @param Cancellation 须保持有效至等待结束的取消通道。
-         * @return 取消信号到达时返回取消事件；协程中止时抛出 operation_aborted。
-         */
-        auto WaitRecognitionCancellation(std::shared_ptr<SessionCancellationChannel> Cancellation)
-            -> Net::awaitable<Prism::Recognition::RecognitionControlEvent>
-        {
-            boost::system::error_code Error;
-            co_await Cancellation->async_receive(Net::redirect_error(Net::use_awaitable, Error));
-            const auto State = co_await Net::this_coro::cancellation_state;
-            if (Error && State.cancelled() != Net::cancellation_type::none)
-            {
-                throw boost::system::system_error(Net::error::operation_aborted);
-            }
-            co_return Prism::Recognition::RecognitionControlEvent::Cancelled;
-        }
     } // namespace
 
     auto RecognitionAdmit::Run(RunContext& Run)
@@ -296,11 +278,40 @@ namespace Prism::Runtime
     {
         if (Run.Profile)
         {
+            // 单协议直配（非 TLS 载体且无 SNI 路由）直接移交协议工厂握手，免去 ProbeBuf/AwaitWithControl/PrefixTransport 往返。
+            if (Run.Profile->Mode() == Prism::Recognition::RecognitionMode::Configured &&
+                Run.Profile->CandidateCount() == 1U && !Run.Profile->HasTlsCandidate() &&
+                !Run.Profile->HasRoutes())
+            {
+                const auto Handle = Run.Profile->FindCandidate(Run.Profile->ConfiguredCandidate());
+                if (Handle.IsValid() && Handle.Kind() != Prism::Recognition::CandidateKind::TlsCarrier &&
+                    !Handle.UsesNativeTls() && Handle.CarrierId().empty())
+                {
+                    if (Run.Control->IsCancelled())
+                    {
+                        Run.Recognition.Cancelled = true;
+                        Run.Recognition.Status = Prism::Recognition::RecognitionStatus::IoError;
+                        Run.Recognition.FaultCode = Prism::Fault::Code::Canceled;
+                        co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+                    }
+                    Run.Recognition.Mode = Prism::Recognition::RecognitionMode::Configured;
+                    Run.Recognition.Candidate = Handle.Id();
+                    Run.Recognition.CandidateName = Handle.Name();
+                    Run.Recognition.detected = Handle.Protocol();
+                    Run.Recognition.scheme = Handle.Scheme();
+                    if (Run.Recognition.scheme.empty())
+                        Run.Recognition.scheme = Run.Recognition.CandidateName;
+                    Run.Recognition.transport = std::move(Run.Inbound);
+                    Run.Recognition.success = true;
+                    Run.Recognition.Status = Prism::Recognition::RecognitionStatus::Accepted;
+                    WriteRecognitionOutcome(Run);
+                    co_return Prism::Fault::Failure{};
+                }
+            }
             Prism::Recognition::Pipeline Recognizer(Run.Profile, Run.Services->Bytes, Run.LogState->Trace);
             Prism::Recognition::RecognitionControl RecognitionControl;
             RecognitionControl.Cancelled = [Control = Run.Control] { return Control->IsCancelled(); };
-            RecognitionControl.Wait = [Cancellation = Run.Cancellation]
-            { return WaitRecognitionCancellation(Cancellation); };
+            RecognitionControl.CancelChannel = Run.Cancellation;
             const auto LogRequest = SessionSupport::RecognitionLogRequest{Prism::Diagnose::LogLevel::Warn,
                 "close", Run.Recognition, Prism::Fault::Code::Success, Run.ProtocolNameForLog};
             const auto ReportCloseFailure =
@@ -539,6 +550,10 @@ namespace Prism::Runtime
         {
             co_return Prism::Fault::Failure{Prism::Fault::Code::NotSupported};
         }
+        if (Run.DataPlane.DisplayIdentity.empty() && Run.DataPlane.AccountLease)
+        {
+            Run.DataPlane.DisplayIdentity = std::string(Run.DataPlane.AccountLease.DisplayIdentity());
+        }
         if (Run.DataPlane.ProtocolAuthenticated)
         {
             if (Run.TraceWriter)
@@ -546,7 +561,7 @@ namespace Prism::Runtime
                 Run.TraceWriter->Record(SessionTraceStage::AuthenticationConfirmed,
                     Prism::Fault::Code::Success);
             }
-            Run.Logger.WriteAuthenticationInfo(Run.DataPlane, Run.SourceIp);
+            Run.Logger.WriteAuthenticationInfo(Run.DataPlane, Run.SourceIp, Run.Recognition.Carrier.Carrier);
         }
         const auto InnerProtocol = Run.DataPlane.Protocol;
         if (InnerProtocol != Prism::Contract::ProtocolType::Unknown &&

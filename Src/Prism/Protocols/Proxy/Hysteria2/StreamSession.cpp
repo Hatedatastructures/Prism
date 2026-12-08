@@ -5,7 +5,7 @@
 #include <Prism/Network/Target.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Detail/StreamWire.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Session/StreamSession.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -238,100 +238,108 @@ namespace Prism::Hysteria2
         try
         {
             std::vector<std::byte> Wire;
-            Wire.reserve(2048);
+            std::array<std::byte, 512> FastBuf{};
+            std::size_t FastLen = 0;
             StreamDetail::RawRequest Request;
             auto Parsed = StreamDetail::ParseResult::NeedMore;
             std::optional<Prism::Fault::Failure> InitialReadTerminal;
             {
-                std::vector<std::byte> Buffer(16384);
+                std::vector<std::byte> LargeBuf;
                 while (Parsed == StreamDetail::ParseResult::NeedMore)
                 {
                     std::error_code Error;
-                    const auto Count = co_await Options_.Provider->Read(Buffer, Error);
-                    if (Count > Buffer.size())
+                    std::size_t Count = 0;
+                    if (Wire.empty() && FastLen < FastBuf.size())
                     {
-                        Status = Prism::Fault::Code::InvalidArgument;
-                        Result_ = Status;
-                        co_return;
+                        const auto Dest = std::span<std::byte>(FastBuf).subspan(FastLen);
+                        Count = co_await Options_.Provider->Read(Dest, Error);
+                        if (Count > Dest.size())
+                        {
+                            Result_ = Prism::Fault::Code::InvalidArgument;
+                            co_return;
+                        }
+                        if (Count != 0)
+                        {
+                            FastLen += Count;
+                            Parsed = StreamDetail::ParseRawRequest({FastBuf.data(), FastLen}, Request);
+                        }
                     }
-                    if (Count != 0)
+                    else
                     {
-                        Wire.insert(Wire.end(), Buffer.begin(), Buffer.begin() + Count);
-                        Parsed = StreamDetail::ParseRawRequest(Wire, Request);
+                        if (Wire.empty() && FastLen > 0)
+                        {
+                            Wire.reserve(2048);
+                            Wire.insert(Wire.end(), FastBuf.begin(), FastBuf.begin() + FastLen);
+                            FastLen = 0;
+                        }
+                        if (LargeBuf.empty())
+                            LargeBuf.resize(16384);
+                        Count = co_await Options_.Provider->Read(LargeBuf, Error);
+                        if (Count > LargeBuf.size())
+                        {
+                            Result_ = Prism::Fault::Code::InvalidArgument;
+                            co_return;
+                        }
+                        if (Count != 0)
+                        {
+                            Wire.insert(Wire.end(), LargeBuf.begin(), LargeBuf.begin() + Count);
+                            Parsed = StreamDetail::ParseRawRequest(Wire, Request);
+                        }
                     }
+                    const bool AnyBytes = !Wire.empty() || FastLen != 0;
                     if (Error)
                     {
                         const auto Failure = Prism::Fault::FromNative(Error);
                         if (Failure.Code != Prism::Fault::Code::Eof)
                         {
-                            Status = Failure.Code;
-                            Result_ = Status;
+                            Result_ = Failure.Code;
                             co_return;
                         }
                         if (Parsed != StreamDetail::ParseResult::Ready)
                         {
-                            if (Wire.empty())
-                            {
-                                Status = Prism::Fault::Code::Eof;
-                            }
-                            else
-                            {
-                                Status = Prism::Fault::Code::BadMessage;
-                            }
-                            Result_ = Status;
+                            Result_ = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
                             co_return;
                         }
                         InitialReadTerminal = Failure;
                     }
                     if (Count == 0)
                     {
-                        if (Wire.empty())
-                        {
-                            Status = Prism::Fault::Code::Eof;
-                        }
-                        else
-                        {
-                            Status = Prism::Fault::Code::BadMessage;
-                        }
-                        Result_ = Status;
+                        Result_ = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
                         co_return;
                     }
                 }
             }
-            if (Parsed != StreamDetail::ParseResult::Ready)
+            if (FastLen > 0 && Wire.empty())
             {
-                Status = Prism::Fault::Code::BadMessage;
-                Result_ = Status;
-                co_return;
+                if (FastLen > Request.Consumed)
+                {
+                    Wire.assign(FastBuf.begin() + static_cast<std::ptrdiff_t>(Request.Consumed),
+                        FastBuf.begin() + static_cast<std::ptrdiff_t>(FastLen));
+                }
+                Request.Consumed = 0;
             }
-            if (!Options_.Services.Dial)
+            if (Parsed != StreamDetail::ParseResult::Ready || !Options_.Services.Dial)
             {
-                Status = Prism::Fault::Code::NotSupported;
-                Result_ = Status;
+                Result_ = (Parsed != StreamDetail::ParseResult::Ready) ? Prism::Fault::Code::BadMessage
+                                                                       : Prism::Fault::Code::NotSupported;
                 co_return;
             }
             auto Dialed = co_await Options_.Services.Dial(DialRequest{Request.Target});
             if (!Dialed)
             {
-                Status = Dialed.error().Code;
-                if (Status == Prism::Fault::Code::Success)
-                {
-                    Status = Prism::Fault::Code::BadGateway;
-                }
-                Result_ = Status;
+                Result_ = (Dialed.error().Code == Prism::Fault::Code::Success) ? Prism::Fault::Code::BadGateway
+                                                                               : Dialed.error().Code;
                 co_return;
             }
             Outbound_ = std::move(*Dialed);
             if (!co_await StreamDetail::WriteTcpResponseHeader(Options_.Provider))
             {
-                Status = Prism::Fault::Code::IoError;
-                Result_ = Status;
+                Result_ = Prism::Fault::Code::IoError;
                 co_return;
             }
             if (!Options_.Services.RelayStream)
             {
-                Status = Prism::Fault::Code::NotSupported;
-                Result_ = Status;
+                Result_ = Prism::Fault::Code::NotSupported;
                 co_return;
             }
             Wire.erase(Wire.begin(), Wire.begin() + static_cast<std::ptrdiff_t>(Request.Consumed));

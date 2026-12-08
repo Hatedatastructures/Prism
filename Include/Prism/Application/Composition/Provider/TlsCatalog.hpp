@@ -11,9 +11,9 @@
 #include <Prism/Contracts/Ingress/TransportConfig.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
 #include <Prism/Network/Dialer/Stream.hpp>
-#include <Prism/Protocols/Transport/Reality.hpp>
-#include <Prism/Protocols/Transport/WebSocket.hpp>
-#include <Prism/Protocols/Transport/Xhttp/Types.hpp>
+#include <Prism/Protocols/Reality.hpp>
+#include <Prism/Protocols/WebSocket.hpp>
+#include <Prism/Protocols/Xhttp/Types.hpp>
 
 #include <boost/asio/ssl/context.hpp>
 

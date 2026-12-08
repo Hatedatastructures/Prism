@@ -1,7 +1,7 @@
 /** @file TlsCatalog.cpp @brief typed TLS 传输 Prepare/Freeze/Bind 实现。 */
 
 #include <Prism/Application/Composition/Provider/TlsCatalog.hpp>
-#include <Prism/Protocols/Transport/Reality.hpp>
+#include <Prism/Protocols/Reality.hpp>
 
 #include <expected>
 #include <memory>

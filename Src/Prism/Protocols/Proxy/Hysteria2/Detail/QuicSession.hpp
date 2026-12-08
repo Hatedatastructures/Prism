@@ -8,7 +8,7 @@
 #include <Prism/Protocols/Proxy/Hysteria2/Binding.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Detail/Admission.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Session/Admission.hpp>
-#include <Prism/Protocols/Transport/Quic/Lifecycle.hpp>
+#include <Prism/Protocols/Quic/Lifecycle.hpp>
 #include <Prism/Telemetry/Diagnostic/Logger.hpp>
 
 #include <boost/asio/awaitable.hpp>
@@ -33,19 +33,6 @@ namespace Prism::Hysteria2
 {
     namespace Detail
     {
-        struct NativeSessionTestAccess;
-
-        /** @brief 只在测试中固定 protocol executor 的状态交接位置。 */
-        struct NativeSessionTestHooks final
-        {
-            /** @brief 准入对象创建后调用的测试钩子。 */
-            std::function<void()> AfterAdmission;
-            /** @brief 协议执行域进入关闭流程时调用的测试钩子。 */
-            std::function<void()> CloseEntered;
-            /** @brief 协议执行域进入排空流程时调用的测试钩子。 */
-            std::function<void()> DrainEntered;
-        };
-
         /** @brief 将一次协议 owner 的最终化计入连接退休屏障。 */
         class ProtocolRetirementGuard final
         {
@@ -281,8 +268,6 @@ namespace Prism::Hysteria2
                 return std::unexpected(*AdmissionFailure_);
             }
             Admission_ = std::move(*AdmissionResult);
-            if (TestHooks_ && TestHooks_->AfterAdmission)
-                TestHooks_->AfterAdmission();
             Http3_ = std::make_shared<Prism::Http3::NativeSrv>(MakeHttp3Options());
             auto Session = Http3_;
             auto Http3Retirement = ReserveProtocolRetirement();
@@ -356,8 +341,6 @@ namespace Prism::Hysteria2
             ProtocolCloseIssued_ = true;
             try
             {
-                if (TestHooks_ && TestHooks_->CloseEntered)
-                    TestHooks_->CloseEntered();
                 if (Http3_)
                 {
                     const auto Closed = Http3_->Close();
@@ -401,8 +384,6 @@ namespace Prism::Hysteria2
         auto DrainProtocolOnExecutor()
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
         {
-            if (TestHooks_ && TestHooks_->DrainEntered)
-                TestHooks_->DrainEntered();
             CloseProtocolOnExecutor();
             auto FirstFailure = std::expected<void, Prism::Fault::Failure>{};
             if (AdmissionFailure_)
@@ -487,11 +468,7 @@ namespace Prism::Hysteria2
         std::optional<Prism::Fault::Failure> Http3Failure_{};
         /** @brief 跟踪协议子资源最终化的退休屏障。 */
         std::shared_ptr<Prism::Lifecycle::DrainFence> Retirement_;
-        /** @brief 可选的协议执行域测试钩子。 */
-        std::shared_ptr<const Detail::NativeSessionTestHooks> TestHooks_;
         /** @brief 协议执行域是否已发出关闭。 */
         bool ProtocolCloseIssued_{false};
-
-        friend struct Detail::NativeSessionTestAccess;
     };
 } // namespace Prism::Hysteria2

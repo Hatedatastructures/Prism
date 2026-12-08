@@ -5,6 +5,7 @@
  */
 
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Fault/Category.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
@@ -31,8 +32,10 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -56,6 +59,7 @@ namespace Prism::Network::Dns::Detail
         ResolverSharedState(Net::any_io_executor Executor, const ResolveOptions& Options);
 
         Cache Cache_;
+        mutable std::shared_mutex CacheGate_;
         Coalescer<QueryResult> Coalescer_;
         std::shared_ptr<Upstream> Upstream_;
         Net::steady_timer MaintenanceTimer_;
@@ -154,10 +158,10 @@ namespace Prism::Network::Dns::Detail
         explicit ResolverState(Net::any_io_executor Executor, const Config& ConfigValue)
             : ContextPin_(Prism::Executor::IoContextOwner::Find(Executor)), Ex_(std::move(Executor)),
               Config_(ConfigValue), Rules_(Detail::MakeRulesOptions(ConfigValue)),
-              Serial_(Net::make_strand(Ex_)), State_(std::make_shared<ResolverSharedState>(Serial_,
+              Serial_(Prism::Executor::MakeNewStrand(Ex_)), State_(std::make_shared<ResolverSharedState>(Serial_,
                                                   Detail::MakeResolverOptions(ConfigValue))),
-              CacheResults_(ResolverCacheView{State_->Cache_, Pool_, Config_.CacheEnabled,
-                  Config_.NegativeOnTimeout, Hits_}),
+              CacheResults_(ResolverCacheView{State_->Cache_, State_->CacheGate_, Pool_,
+                  Config_.CacheEnabled, Config_.NegativeOnTimeout, Hits_}),
               Maintenance_(Serial_, State_)
         {
         }
@@ -188,6 +192,36 @@ namespace Prism::Network::Dns::Detail
         [[nodiscard]] static auto ResolveOwned(std::shared_ptr<ResolverState> Owner, std::string Host)
             -> Net::awaitable<std::expected<AddrList, Prism::Fault::Failure>>
         {
+            if (!Owner->State_->Alive_->load(std::memory_order_acquire))
+            {
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Canceled,
+                    std::make_error_code(std::errc::operation_canceled)});
+            }
+
+            // 快路径：IP 字面量、静态规则和共享锁缓存命中直接在调用线程完成，零 strand 切换。
+            if (auto Literal = Owner->ResolveLiteralFast(Host))
+            {
+                co_return std::move(*Literal);
+            }
+            auto Domain = Prism::Network::DomainName::Parse(Host);
+            if (!Domain)
+            {
+                if (Domain.error().Native)
+                {
+                    co_return std::unexpected(Detail::ResolverFailureFromNative(Domain.error().Native));
+                }
+                co_return std::unexpected(Prism::Fault::Failure{Domain.error().Code, {}});
+            }
+            Host.assign(Domain->View());
+            if (auto RuleResult = Owner->ResolveRule(Host, *Domain))
+            {
+                co_return std::move(*RuleResult);
+            }
+            if (auto Cached = Owner->CacheResults_.PeekConcurrent(Host))
+            {
+                co_return std::move(*Cached);
+            }
+
             const auto Caller = co_await Net::this_coro::executor;
             auto Addresses = std::expected<AddrList, Prism::Fault::Failure>{
                 std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::GenericError, {}})};
@@ -213,6 +247,27 @@ namespace Prism::Network::Dns::Detail
         }
 
     private:
+        /** @brief 调用方线程直接解析数值 IP，无需切 strand 或污染缓存。 */
+        [[nodiscard]] auto ResolveLiteralFast(const std::string& Name)
+            -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
+        {
+            boost::system::error_code Error;
+            const auto Literal = Net::ip::make_address(Name, Error);
+            if (Error)
+                return std::nullopt;
+            if (Config_.DisableIpv6 && Literal.is_v6())
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Ipv6Disabled, {}})};
+            if (Rules_.IsBlacklisted(Literal))
+                return std::expected<AddrList, Prism::Fault::Failure>{
+                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked, {}})};
+            AddrList Single;
+            const auto Appended = Single.TryAppend(Literal, Pool_);
+            if (!Appended)
+                return std::expected<AddrList, Prism::Fault::Failure>{std::unexpected(Appended.error())};
+            return Single;
+        }
+
         /** @brief 数值地址直接过滤并写入正缓存；非字面量继续域名解析。 */
         [[nodiscard]] auto ResolveLiteral(const std::string& Name)
             -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
@@ -414,7 +469,7 @@ namespace Prism::Network::Dns::Detail
         [[nodiscard]] auto HitCount() const noexcept
             -> std::uint64_t
         {
-            return Hits_;
+            return Hits_.load(std::memory_order_relaxed);
         }
 
         /**
@@ -424,6 +479,7 @@ namespace Prism::Network::Dns::Detail
         [[nodiscard]] auto Size() const noexcept
             -> std::size_t
         {
+            std::shared_lock Lock(State_->CacheGate_);
             return State_->Cache_.Size();
         }
 
@@ -432,6 +488,7 @@ namespace Prism::Network::Dns::Detail
          */
         void Clear()
         {
+            std::unique_lock Lock(State_->CacheGate_);
             State_->Cache_.Clear();
         }
 
@@ -668,10 +725,10 @@ namespace Prism::Network::Dns::Detail
         Net::any_io_executor Ex_;
         Config Config_;
         RulesEngine Rules_;                                               ///< 规则引擎（地址/CNAME/黑名单）
-        Net::strand<Net::any_io_executor> Serial_;                        ///< 查询、缓存与维护的单一执行序列
+        Net::any_io_executor Serial_;                                     ///< 查询、缓存与维护的单一执行序列
         std::shared_ptr<ResolverSharedState> State_;                      ///< 查询资源与维护协程共享状态
         Memory::BytePool Pool_{Memory::BytePoolOptions{.BlockCount = 4}}; ///< 合并与OS回退地址列表的冷池
-        std::uint64_t Hits_{0};                                           ///< 缓存命中计数
+        std::atomic<std::uint64_t> Hits_{0};                              ///< 缓存命中计数
         CacheResult CacheResults_; ///< 缓存与独占 typed 返回值转换 owner。
         MaintOwner<ResolverSharedState> Maintenance_;
     };

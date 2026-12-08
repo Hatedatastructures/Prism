@@ -9,8 +9,8 @@
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Session/Admission.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <expected>
 

@@ -128,14 +128,17 @@ namespace Prism::Protocol::Common
 
     /**
      * @brief 读取已知类型的地址体，不读取端口。
+     * @tparam Ipv6Encoding IPv6 地址写入 Host 时采用的编码格式。
+     * @tparam AllowEmptyDomain 是否允许域名长度为 0。
      * @tparam Addr 含 Type 和 Host 字段的协议地址类型。
      * @tparam ReadExact 返回 awaitable<bool> 的精确读取器类型；true 表示失败。
      * @param[in,out] AddressValue 预置 Type 的地址；成功时写入 Host，须保持有效至协程完成。
      * @param ReadFunction 按值持有的读取器；其借用对象须在协程完成前保持有效。
-     * @return 等待读取结束；成功为 None，读取失败为 IoError，类型无效为 BadMessage。
-     * @details IPv4 和 IPv6 转为文本，域名原样复制。
+     * @return 等待读取结束；成功为 None，读取失败为 IoError，类型或长度无效为 BadMessage。
+     * @details IPv4 转文本，IPv6 按指定编码保存。
      */
-    template <typename Addr, typename ReadExact>
+    template <Prism::Network::HostEncoding Ipv6Encoding = Prism::Network::HostEncoding::Ipv6Text,
+        bool AllowEmptyDomain = true, typename Addr, typename ReadExact>
     [[nodiscard]] inline auto ReadAddressBody(Addr& AddressValue, ReadExact ReadFunction)
         -> Net::awaitable<Prism::Error>
     {
@@ -156,7 +159,14 @@ namespace Prism::Protocol::Common
             {
                 co_return Prism::Error::IoError;
             }
-            AddressValue.Host = Net::ip::make_address_v6(Ipv6Bytes).to_string();
+            if constexpr (Ipv6Encoding == Prism::Network::HostEncoding::Ipv6Bytes)
+            {
+                AddressValue.Host.assign(reinterpret_cast<const char*>(Ipv6Bytes.data()), Ipv6Bytes.size());
+            }
+            else
+            {
+                AddressValue.Host = Net::ip::make_address_v6(Ipv6Bytes).to_string();
+            }
         }
         else if (AddressValue.Type == EnumT::Domain)
         {
@@ -165,12 +175,19 @@ namespace Prism::Protocol::Common
             {
                 co_return Prism::Error::IoError;
             }
-            std::vector<std::uint8_t> Host(Length[0]);
-            if (co_await ReadFunction(Host))
+            if constexpr (!AllowEmptyDomain)
+            {
+                if (Length[0] == 0)
+                {
+                    co_return Prism::Error::BadMessage;
+                }
+            }
+            std::array<std::uint8_t, 255> Host{};
+            if (co_await ReadFunction(std::span<std::uint8_t>(Host.data(), Length[0])))
             {
                 co_return Prism::Error::IoError;
             }
-            AddressValue.Host.assign(reinterpret_cast<const char*>(Host.data()), Host.size());
+            AddressValue.Host.assign(reinterpret_cast<const char*>(Host.data()), Length[0]);
         }
         else
         {

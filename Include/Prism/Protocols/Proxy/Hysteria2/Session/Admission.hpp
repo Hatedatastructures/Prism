@@ -19,8 +19,8 @@
 #include <Prism/Protocols/Http/V3/Auth.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Http3Auth.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Types.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -356,7 +356,7 @@ namespace Prism::Hysteria2
             -> AdmissionError;
 
         /** @brief 串行执行认证、准入和关闭的执行域。 */
-        Net::strand<Net::any_io_executor> Executor_;
+        Net::any_io_executor Executor_;
         /** @brief 准入选项及 owner 关闭回调。 */
         AdmissionOptions Options_;
         /** @brief 流、包和报告服务。 */

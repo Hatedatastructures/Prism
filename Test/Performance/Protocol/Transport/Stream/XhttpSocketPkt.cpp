@@ -4,7 +4,7 @@
  */
 
 #include <Prism/Network/Transport/Reliable.hpp>
-#include <Prism/Protocols/Transport/Xhttp/StreamMatrix/StreamOne.hpp>
+#include <Prism/Protocols/Xhttp/StreamMatrix/StreamOne.hpp>
 
 #include <boost/asio/ip/tcp.hpp>
 
@@ -21,6 +21,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <TestSupport/Clients/Xhttp/ClientConnect.hpp>
 #include <vector>
 
 #ifdef _WIN32

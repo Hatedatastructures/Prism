@@ -105,7 +105,7 @@ const MandatedFnAbi = new Map([
     ["async_write_some", "Boost.Asio AsyncWriteStream facade 的规定操作名"],
     ["get_executor", "Asio execution object 的 get_executor() 定制点"],
     ["lowest_layer", "Asio 分层 transport 的 lowest_layer() 访问器"]])],
-  ["Prism/Protocols/Transport/Quic/Transfer/Admission.cpp", new Map([
+  ["Prism/Protocols/Quic/Transfer/Admission.cpp", new Map([
     ["name", "boost::system::error_category::name() 的覆写"],
     ["message", "boost::system::error_category::message(int) 的覆写"]])],
   ["Prism/Infra/Lifecycle/DrainNotifier.cpp", new Map([
@@ -178,7 +178,7 @@ const compatExempted = [];
 function moduleOfNamespace(ns) {
   const cand = [
     `Prism/Protocols/Proxy/${ns}`,
-    `Prism/Protocols/Transport/${ns}`,
+    `Prism/Protocols/${ns}`,
     `Prism/Protocols/Http/${ns}`,
     `Prism/Network/${ns}`,
     `Prism/Infra/${ns}`,

@@ -6,7 +6,7 @@
 
 #include <Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp>
 
-#include <list>
+#include <deque>
 
 namespace Prism::Shadowsocks2022
 {
@@ -47,7 +47,7 @@ namespace Prism::Shadowsocks2022
         /** @brief 与会话生命周期关联的排空预约。 */
         std::optional<Prism::Lifecycle::DrainReservation> Activity;
         /** @brief 等待出站写入的包队列。 */
-        std::list<RelayRequest> Pending;
+        std::deque<RelayRequest> Pending;
         /** @brief 请求取消当前出站写任务的信号。 */
         Net::cancellation_signal WriteCancel;
         /** @brief 分别取消两个地址族读取任务的信号。 */

@@ -146,6 +146,27 @@ namespace Prism::Socks5
         }
 
         /**
+         * @brief 同步尝试直接从预读缓冲消费精确字节数，命中时免去协程帧分配。
+         * @param Buffer 接收缓冲。
+         * @return 预读缓冲已包含足够字节并复制完成时返回 true，否则返回 false（不消费任何字节）。
+         */
+        [[nodiscard]] auto TryTakeBuffered(std::span<std::uint8_t> Buffer) noexcept
+            -> bool
+        {
+            if (Buffered_ < Buffer.size())
+                return false;
+            if (!Buffer.empty())
+            {
+                std::memcpy(Buffer.data(), Buf_.data() + Offset_, Buffer.size());
+                Offset_ += Buffer.size();
+                Buffered_ -= Buffer.size();
+                if (Buffered_ == 0U)
+                    Offset_ = 0;
+            }
+            return true;
+        }
+
+        /**
          * @brief 精确读取指定字节数，优先消费预读缓冲。
          * @param Buffer 接收缓冲，保持有效至协程完成。
          * @return 等待缓冲填满或读取失败，返回已读字节数和错误。

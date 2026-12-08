@@ -1,4 +1,5 @@
 /** @file Encrypted.cpp @brief TLS stream 装饰层、writer driver 与握手实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Network/Transport/Activity/Owner.hpp>
 #include <Prism/Network/Transport/Activity/WritePort.hpp>
 #include <Prism/Network/Transport/Encrypted.hpp>
@@ -298,7 +299,11 @@ namespace Prism::Transport
         std::expected<std::shared_ptr<ByteStream>, Fault::Failure> Result;
         try
         {
-            Result = co_await Net::co_spawn(Owner->Executor(), ActivateOnExecutor(Owner), Net::use_awaitable);
+            if (Prism::Executor::RunningInThisThread(Owner->Executor()))
+                Result = co_await ActivateOnExecutor(Owner);
+            else
+                Result =
+                    co_await Net::co_spawn(Owner->Executor(), ActivateOnExecutor(Owner), Net::use_awaitable);
         }
         catch (const boost::system::system_error& Error)
         {
@@ -444,7 +449,8 @@ namespace Prism::Transport
             Result.Recovered = std::move(Request.Inbound);
             co_return Result;
         }
-        if (Request.Deadline <= std::chrono::steady_clock::now())
+        const auto Now = std::chrono::steady_clock::now();
+        if (Request.Deadline <= Now)
         {
             Result.Failure = {Fault::Code::Timeout};
             Result.Recovered = std::move(Request.Inbound);
@@ -465,20 +471,169 @@ namespace Prism::Transport
             Result.Recovered = Stream->next_layer().Release();
             co_return Result;
         }
-        Net::steady_timer Deadline(Stream->get_executor());
-        Deadline.expires_at(Request.Deadline);
         auto HandshakeType = Net::ssl::stream_base::client;
         if (Request.Role == HandshakeRole::Server)
         {
             HandshakeType = Net::ssl::stream_base::server;
         }
-        auto [Order, Error, TimerError] =
-            co_await Net::experimental::make_parallel_group(
-                Stream->async_handshake(HandshakeType, Net::deferred), Deadline.async_wait(Net::deferred))
-                .async_wait(Net::experimental::wait_for_one(), Net::use_awaitable);
+        const auto Executor = Stream->get_executor();
+        const auto Remaining = Request.Deadline - Now;
+        boost::system::error_code Error;
+        bool TimedOut = false;
+        if (Remaining >= std::chrono::milliseconds(500) && Prism::Executor::IsStrand(Executor))
+        {
+            struct HandshakeWatch final
+            {
+                std::weak_ptr<StreamType> Stream;
+                bool Finished{false};
+                bool TimedOut{false};
+            };
+
+            struct CoarseHandshakeWheel final
+            {
+                struct Entry final
+                {
+                    std::chrono::steady_clock::time_point Deadline;
+                    std::weak_ptr<HandshakeWatch> Target;
+                };
+
+                std::uintptr_t ContextTag{0U};
+                std::optional<Net::steady_timer> Timer;
+                std::vector<Entry> Entries;
+                std::size_t ActiveCount{0U};
+                bool Armed{false};
+
+                auto ScheduleTick() -> void
+                {
+                    if (!Timer || !Armed)
+                        return;
+                    Timer->expires_after(std::chrono::milliseconds(250));
+                    Timer->async_wait(
+                        [this](const boost::system::error_code TimerErr) noexcept
+                        {
+                            if (TimerErr || !Armed)
+                                return;
+                            const auto TickNow = std::chrono::steady_clock::now();
+                            std::size_t WriteIdx = 0U;
+                            for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
+                            {
+                                auto Target = Entries[ReadIdx].Target.lock();
+                                if (!Target || Target->Finished)
+                                    continue;
+                                if (TickNow >= Entries[ReadIdx].Deadline)
+                                {
+                                    Target->TimedOut = true;
+                                    if (auto Locked = Target->Stream.lock())
+                                    {
+                                        if (auto* Inner = Locked->next_layer().NextLayer())
+                                            (void)Inner->Cancel();
+                                    }
+                                    continue;
+                                }
+                                if (WriteIdx != ReadIdx)
+                                    Entries[WriteIdx] = std::move(Entries[ReadIdx]);
+                                ++WriteIdx;
+                            }
+                            Entries.resize(WriteIdx);
+                            if (ActiveCount == 0U && Entries.empty())
+                            {
+                                Armed = false;
+                                Timer.reset();
+                                return;
+                            }
+                            ScheduleTick();
+                        });
+                }
+
+                [[nodiscard]] auto Register(const Net::any_io_executor& Exec,
+                    const std::chrono::steady_clock::time_point DeadlineValue,
+                    const std::shared_ptr<HandshakeWatch>& Target) -> bool
+                {
+                    const auto Tag = reinterpret_cast<std::uintptr_t>(&Exec.context());
+                    if (ContextTag != Tag)
+                    {
+                        if (ActiveCount != 0U)
+                            return false;
+                        Armed = false;
+                        Timer.reset();
+                        Entries.clear();
+                        ContextTag = Tag;
+                    }
+                    Entries.push_back(Entry{DeadlineValue, Target});
+                    ++ActiveCount;
+                    if (!Armed)
+                    {
+                        Timer.emplace(Exec);
+                        Armed = true;
+                        ScheduleTick();
+                    }
+                    return true;
+                }
+
+                auto Unregister() noexcept -> void
+                {
+                    if (ActiveCount == 0U)
+                        return;
+                    --ActiveCount;
+                    if (ActiveCount == 0U)
+                    {
+                        Armed = false;
+                        Entries.clear();
+                        Timer.reset();
+                    }
+                }
+            };
+
+            static thread_local CoarseHandshakeWheel ThreadHandshakeWheel{};
+
+            struct WatchGuard final
+            {
+                std::shared_ptr<HandshakeWatch> Watch;
+                bool Registered{false};
+
+                ~WatchGuard() noexcept
+                {
+                    if (Watch)
+                        Watch->Finished = true;
+                    if (Registered)
+                        ThreadHandshakeWheel.Unregister();
+                }
+            };
+
+            auto Watch = std::make_shared<HandshakeWatch>(HandshakeWatch{Stream, false, false});
+            WatchGuard Guard{Watch, false};
+            if (ThreadHandshakeWheel.Register(Executor, Request.Deadline, Watch))
+            {
+                Guard.Registered = true;
+                co_await Stream->async_handshake(HandshakeType, Net::redirect_error(Net::use_awaitable, Error));
+                TimedOut = Watch->TimedOut;
+            }
+            else
+            {
+                Net::steady_timer Deadline(Executor);
+                Deadline.expires_at(Request.Deadline);
+                auto [Order, HsError, TimerError] =
+                    co_await Net::experimental::make_parallel_group(
+                        Stream->async_handshake(HandshakeType, Net::deferred), Deadline.async_wait(Net::deferred))
+                        .async_wait(Net::experimental::wait_for_one(), Net::use_awaitable);
+                Error = HsError;
+                TimedOut = (Order[0] == 1 && !TimerError);
+            }
+        }
+        else
+        {
+            Net::steady_timer Deadline(Executor);
+            Deadline.expires_at(Request.Deadline);
+            auto [Order, HsError, TimerError] =
+                co_await Net::experimental::make_parallel_group(
+                    Stream->async_handshake(HandshakeType, Net::deferred), Deadline.async_wait(Net::deferred))
+                    .async_wait(Net::experimental::wait_for_one(), Net::use_awaitable);
+            Error = HsError;
+            TimedOut = (Order[0] == 1 && !TimerError);
+        }
         if (Error)
             Result.Failure = HandshakeFailure(Stream, Error);
-        if (Order[0] == 1 && !TimerError)
+        if (TimedOut)
             Result.Failure.Code = Fault::Code::Timeout;
         if (Result.Failure.Succeeded())
         {

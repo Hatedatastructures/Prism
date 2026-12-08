@@ -4,6 +4,8 @@
 
 #include <boost/system/error_code.hpp>
 
+#include <array>
+#include <charconv>
 #include <memory>
 #include <optional>
 #include <system_error>
@@ -11,6 +13,31 @@
 
 namespace Prism::Runtime::Detail
 {
+    namespace
+    {
+        [[nodiscard]] auto FormatAddressFast(const Net::ip::address& Address)
+            -> std::string
+        {
+            if (Address.is_v4())
+            {
+                const auto Bytes = Address.to_v4().to_bytes();
+                std::array<char, 16> Buffer{};
+                auto* Ptr = Buffer.data();
+                auto* const End = Buffer.data() + Buffer.size();
+                for (std::size_t Index = 0; Index < 4U; ++Index)
+                {
+                    if (Index != 0U)
+                        *Ptr++ = '.';
+                    const auto [Next, Ec] = std::to_chars(Ptr, End, Bytes[Index]);
+                    if (Ec != std::errc{})
+                        return Address.to_string();
+                    Ptr = Next;
+                }
+                return std::string(Buffer.data(), static_cast<std::size_t>(Ptr - Buffer.data()));
+            }
+            return Address.to_string();
+        }
+    } // namespace
     auto AdmitOwner::Prepare(Net::ip::tcp::socket Socket, const Dependencies& Input) noexcept
         -> std::optional<PreparedListenerAdmission>
     {
@@ -65,22 +92,31 @@ namespace Prism::Runtime::Detail
         Prism::SharedIoTransport Transport;
         try
         {
-            auto Transferred =
-                Prism::Network::Tcp::MoveAcceptedSocket(std::move(Socket), std::move(Selection->Executor));
-            if (!Transferred)
+            std::optional<Net::ip::tcp::socket> DirectSocket;
+            if (Socket.get_executor() == Selection->Executor)
             {
-                return {};
+                DirectSocket.emplace(std::move(Socket));
+            }
+            else
+            {
+                auto Transferred = Prism::Network::Tcp::MoveAcceptedSocket(std::move(Socket),
+                    std::move(Selection->Executor));
+                if (!Transferred)
+                {
+                    return {};
+                }
+                DirectSocket.emplace(std::move(*Transferred));
             }
 
             boost::system::error_code NoDelayError;
-            Transferred->set_option(Net::ip::tcp::no_delay(true), NoDelayError);
+            DirectSocket->set_option(Net::ip::tcp::no_delay(true), NoDelayError);
             if (NoDelayError)
             {
-                CloseSocket(*Transferred);
+                CloseSocket(*DirectSocket);
                 return {};
             }
 
-            Transport = Prism::Transport::MakeReliable(std::move(*Transferred));
+            Transport = Prism::Transport::MakeReliable(std::move(*DirectSocket));
             if (!Transport)
             {
                 return {};
@@ -124,9 +160,30 @@ namespace Prism::Runtime::Detail
         boost::system::error_code EndpointError;
         const auto Remote = Socket.remote_endpoint(EndpointError);
         if (!EndpointError)
-            Selection.Peer = Remote.address().to_string();
-        const auto Index = Input.Balancer.Select();
-        Selection.Worker = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
+            Selection.Peer = FormatAddressFast(Remote.address());
+        if (Input.PreselectedWorker && Input.Workers && Input.Workers->Find(Input.PreselectedWorker))
+        {
+            Selection.Worker = Input.PreselectedWorker;
+        }
+        else
+        {
+            auto Index = Input.Balancer.Select();
+            if (Input.Workers && Input.Workers->Size() > 1U)
+            {
+                const auto Count = Input.Workers->Size();
+                const auto AltIndex = (Index + 1U + (Count / 2U)) % Count;
+                const auto* First =
+                    Input.Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)});
+                const auto* Second =
+                    Input.Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(AltIndex + 1U)});
+                if (First && Second && Second->IsAccepting() &&
+                    (!First->IsAccepting() || Second->ActiveLoad() < First->ActiveLoad()))
+                {
+                    Index = AltIndex;
+                }
+            }
+            Selection.Worker = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
+        }
         Selection.Executor = Input.ListenerExecutor;
         if (!Input.Publication)
         {

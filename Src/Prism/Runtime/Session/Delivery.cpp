@@ -1,4 +1,5 @@
 /** @file Delivery.cpp @brief Session 执行器投递屏障实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Runtime/Session/Delivery.hpp>
 
 #include <boost/asio/execution_context.hpp>
@@ -192,6 +193,12 @@ namespace Prism::Runtime
         if (Value->Waiting.exchange(true))
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
         WaitReservation Reservation{Value};
+        if (Value->Reclaimer->CanDispatch() &&
+            Prism::Executor::RunningInThisThread(Value->Reclaimer->Executor()) &&
+            Value->Reclaimer->Pending() == 0U)
+        {
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
         auto CallerExecutor = co_await Net::this_coro::executor;
         auto WaiterValue = std::make_shared<Waiter>(std::move(CallerExecutor));
         if (!Value->Reclaimer->Post(Fence(WaiterValue)))

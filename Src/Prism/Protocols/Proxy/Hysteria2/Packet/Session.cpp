@@ -1,4 +1,5 @@
 /** @file Session.cpp @brief Hysteria2 根会话、关闭与真实排空。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Common/QuicInput.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Packet/Session.hpp>
@@ -27,8 +28,7 @@ namespace Prism::Hysteria2
     DatagramSession::DatagramSession(Options OptionsValue)
         : Options_(std::move(OptionsValue)), Report_{Options_.AccountId}
     {
-        if (Options_.Executor.target<Net::strand<Net::any_io_executor>>() == nullptr)
-            Options_.Executor = Net::make_strand(Options_.Executor);
+        Options_.Executor = Prism::Executor::MakeStrand(std::move(Options_.Executor));
         Report_.Metadata = Options_.Metadata;
     }
 

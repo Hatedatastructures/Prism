@@ -22,8 +22,8 @@
 #include <Prism/Protocols/Proxy/Tuic/Packet/Packet.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Session/Session.hpp>
 #include <Prism/Protocols/Proxy/Tuic/Types.hpp>
-#include <Prism/Protocols/Transport/Quic/PacketLink.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/PacketLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -472,7 +472,7 @@ namespace Prism::Tuic
             -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>;
 
         /** @brief 准入事件及子任务使用的串行执行域。 */
-        Net::strand<Net::any_io_executor> Executor_;
+        Net::any_io_executor Executor_;
         /** @brief 连接认证、关闭回调及请求上下文。 */
         AdmissionOptions Options_;
         /** @brief 拨号、转发及包关联服务端口。 */

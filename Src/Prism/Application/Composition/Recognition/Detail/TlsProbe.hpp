@@ -44,6 +44,14 @@ namespace Prism::Composition::Recognition
             -> Core::MatchState;
 
         /**
+         * @brief 同步解析并保存 ClientHello 特征，供无协程热路径直接调用。
+         * @param Context 调用期间借用的候选身份和预读快照。
+         * @return 成功返回 Accepted 和特征状态，输入不足返回带 NeedMore 标志的 NoMatch，其他失败返回 NoMatch。
+         */
+        [[nodiscard]] auto PrepareClientHelloSync(const Core::PrepareContext& Context)
+            -> Core::PrepareResult;
+
+        /**
          * @brief 为 TLS 候选解析并保存 ClientHello 特征。
          * @param Context 按值接收的候选身份和预读快照。
          * @return 等待解析处理；成功返回 Accepted 和特征状态，输入不足返回带 NeedMore 标志的 NoMatch，

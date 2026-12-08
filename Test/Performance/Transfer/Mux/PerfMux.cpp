@@ -9,10 +9,10 @@
 
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
-#include <Prism/Protocols/Transport/Mux/Client.hpp>
-#include <Prism/Protocols/Transport/Mux/Server.hpp>
-#include <Prism/Protocols/Transport/Mux/Smux/Smux.hpp>
-#include <Prism/Protocols/Transport/Mux/StreamTransfer.hpp>
+#include <Prism/Protocols/Multiplex/Client.hpp>
+#include <Prism/Protocols/Multiplex/Server.hpp>
+#include <Prism/Protocols/Multiplex/Smux/Smux.hpp>
+#include <Prism/Protocols/Multiplex/StreamTransfer.hpp>
 
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>

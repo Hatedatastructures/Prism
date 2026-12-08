@@ -9,6 +9,8 @@
 #include <Prism/Infra/Memory/Pointer.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Network/Transport/Stream/ByteStream.hpp>
+#include <Prism/Protocols/Common/FramedRelayStream.hpp>
+#include <Prism/Protocols/Common/IoBridge.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Auth/Header.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Chunk/Action.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Chunk/Session.hpp>
@@ -73,96 +75,95 @@ namespace Prism::Vmess
     template <Prism::Memory::Restrict Memory = Prism::Memory::SessionResource<1024>>
     class Conn : public Prism::IoTransport
     {
-        /** @brief 在操作作用域退出时清除活动标志。 */
-        struct ActiveReset final
-        {
-            /** @brief 借用的活动标志，须存活至守卫析构。 */
-            bool& Active;
-
-            /** @brief 在作用域退出时清除活动标志。 */
-            ~ActiveReset()
-            {
-                Active = false;
-            }
-        };
-
         /** @brief 独占借用已握手的 chunk owner；预约持续到两个中继方向退出。 */
-        class RelayByteStream final : public Prism::Transport::ByteStream
+        struct RelayAdapter final
         {
-        public:
             /**
-             * @brief 接管连接及独占 I/O 预约。
+             * @brief 接管连接、独占 I/O 预约及可选下层中继字节流。
              * @param Owner 共享持有的连接。
              * @param Sequence 按值接收的 I/O 预约。
+             * @param Lower 可选下层中继字节流；为空时回退会话下层载体。
              */
-            RelayByteStream(std::shared_ptr<Conn> Owner, IoSequence Sequence)
-                : Owner_(std::move(Owner)), Sequence_(std::move(Sequence))
-            {
-            }
+            RelayAdapter(std::shared_ptr<Conn> Owner, IoSequence Sequence,
+                std::unique_ptr<Prism::Transport::ByteStream> Lower);
+
+            /**
+             * @brief 禁止复制中继适配器。
+             * @param 1 被禁止复制的源适配器。
+             */
+            RelayAdapter(const RelayAdapter&) = delete;
+
+            /**
+             * @brief 禁止复制赋值中继适配器。
+             * @param 1 被禁止复制的源适配器。
+             * @return 操作已删除，无法调用。
+             */
+            auto operator=(const RelayAdapter&) -> RelayAdapter& = delete;
+
+            /**
+             * @brief 禁止移动中继适配器。
+             * @param 1 被禁止移动的源适配器。
+             */
+            RelayAdapter(RelayAdapter&&) = delete;
+
+            /**
+             * @brief 禁止移动赋值中继适配器。
+             * @param 1 被禁止移动的源适配器。
+             * @return 操作已删除，无法调用。
+             */
+            auto operator=(RelayAdapter&&) -> RelayAdapter& = delete;
 
             /** @brief 撤销中继借用标记并释放持有的预约。 */
-            ~RelayByteStream() override
-            {
-                Owner_->RelayArmed_ = false;
-            }
+            ~RelayAdapter();
+
+            /**
+             * @brief 检查关联连接是否已取消或关闭中继。
+             * @return 已取消或关闭返回 true。
+             */
+            [[nodiscard]] auto IsCanceled() const noexcept
+                -> bool;
+
+            /**
+             * @brief 获取绑定连接的执行器。
+             * @return 连接保存的执行器。
+             */
+            [[nodiscard]] auto Executor() const
+                -> Net::any_io_executor;
 
             /**
              * @brief 从连接读取部分明文。
              * @param[out] Buffer 借用的输出缓冲，须存活至协程结束。
-             * @return 等待读取结束，返回字节数和失败；同向重叠操作返回 WouldBlock。
+             * @return 等待读取结束。
              */
             [[nodiscard]] auto ReadSome(std::span<std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override;
+                -> Net::awaitable<Prism::IoResult>;
 
             /**
              * @brief 向连接写入部分明文。
              * @param Buffer 借用的输入，须保持有效且不变至协程结束。
-             * @return 等待写入结束，返回字节数和失败；同向操作占用或已半关闭时返回 WouldBlock。
+             * @return 等待写入结束。
              */
             [[nodiscard]] auto WriteSome(std::span<const std::byte> Buffer)
-                -> Net::awaitable<Prism::IoResult> override;
+                -> Net::awaitable<Prism::IoResult>;
 
             /**
              * @brief 请求上游写半关闭。
-             * @return 等待底层关闭尝试结束，返回结果；成功不代表对端已接收。
+             * @return 等待底层关闭尝试结束。
              */
             [[nodiscard]] auto ShutdownWrite()
-                -> Net::awaitable<ControlResult> override;
-
-            /**
-             * @brief 获取连接的执行器。
-             * @return 连接保存的执行器。
-             */
-            [[nodiscard]] auto Executor() const
-                -> Net::any_io_executor override
-            {
-                return Owner_->Executor();
-            }
+                -> Net::awaitable<ControlResult>;
 
         private:
-            /**
-             * @brief 将当前异常映射为通用失败。
-             * @return 映射后的失败。
-             * @note 必须在异常处理期间调用。
-             */
-            [[nodiscard]] static auto CurrentFailure() noexcept
-                -> Prism::Fault::Failure;
-
             /** @brief 共享持有的连接。 */
             std::shared_ptr<Conn> Owner_;
             /** @brief 中继使用期间持有的 I/O 预约。 */
             IoSequence Sequence_;
-            /** @brief 读取异常转换后的粘滞失败。 */
-            std::optional<Prism::Fault::Failure> ReadFailure_;
-            /** @brief 写入或半关闭保存的粘滞失败。 */
-            std::optional<Prism::Fault::Failure> WriteFailure_;
-            /** @brief 读取方向是否有操作在途。 */
-            bool ReadActive_{false};
-            /** @brief 写入或半关闭是否在途。 */
-            bool WriteActive_{false};
-            /** @brief 底层写半关闭是否成功。 */
-            bool WriteClosed_{false};
+            /** @brief 可选下层中继字节流。 */
+            std::unique_ptr<Prism::Transport::ByteStream> Lower_;
         };
+
+        /** @brief 独占借用已握手的 chunk owner；预约持续到两个中继方向退出。 */
+        using RelayByteStream = Prism::Protocols::Common::FramedRelayStream<RelayAdapter>;
 
     public:
         /**
@@ -486,81 +487,6 @@ namespace Prism::Vmess
         [[nodiscard]] static auto ReceiveDatagramOwned(std::shared_ptr<Conn> Owner,
             std::vector<std::uint8_t>& Payload)
             -> Net::awaitable<Prism::Contract::Io::PacketResult>;
-
-        /** @brief 持有分块读取的连接并借用目标缓冲区。 */
-        struct ChunkRead final
-        {
-            /** @brief 保活连接。 */
-            std::shared_ptr<Conn> Owner;
-            /** @brief 借用的输出缓冲。 */
-            std::span<std::byte> Buffer;
-        };
-
-        /** @brief 持有分块写入的连接并借用待写缓冲区。 */
-        struct ChunkWrite final
-        {
-            /** @brief 保活连接。 */
-            std::shared_ptr<Conn> Owner;
-            /** @brief 借用的输入缓冲。 */
-            std::span<const std::byte> Buffer;
-        };
-
-        /** @brief 在连接执行器启动一次分块读取。 */
-        struct ChunkReadWork final
-        {
-            /**
-             * @brief 在连接执行器读取并交付结果。
-             * @tparam State 组合操作状态类型。
-             * @param Operation 按值接收的组合操作状态。
-             * @param Input 持有连接并借用输出缓冲的请求。
-             */
-            template <class State>
-            auto operator()(State Operation, ChunkRead Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->Chunk_.ReadSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /** @brief 在连接执行器启动一次分块写入。 */
-        struct ChunkWriteWork final
-        {
-            /**
-             * @brief 在连接执行器写入并交付结果。
-             * @tparam State 组合操作状态类型。
-             * @param Operation 按值接收的组合操作状态。
-             * @param Input 持有连接并借用输入缓冲的请求。
-             */
-            template <class State>
-            auto operator()(State Operation, ChunkWrite Input) const
-                -> void
-            {
-                Prism::IoTransport::ConfigureIo(Operation);
-                if (!Input.Owner)
-                    co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
-                co_return std::tuple{co_await Net::co_spawn(Input.Owner->Executor(),
-                    Input.Owner->Chunk_.WriteSome(Input.Buffer), Net::deferred)};
-            }
-        };
-
-        /**
-         * @brief 提交连接执行器上的组合 I/O。
-         * @tparam Work 组合操作的工作类型。
-         * @tparam Input 操作输入类型。
-         * @param Value 按值接收的操作输入。
-         * @param Handler 接收 I/O 结果的回调。
-         */
-        template <class Work, class Input>
-        auto Initiate(Input Value, Completion Handler)
-            -> void
-        {
-            Net::async_initiate<Completion, void(Prism::IoResult)>(
-                Net::co_composed<void(Prism::IoResult)>(Work{}, Executor()), Handler, std::move(Value));
-        }
 
         /** @brief 持有连接会话，须先于其他依赖它的成员构造。 */
         Session Session_;

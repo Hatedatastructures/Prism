@@ -275,7 +275,7 @@ namespace Prism::Lifecycle::Detail
             Owner->Task_.reset();
             Owner->Retired_.store(true, std::memory_order_release);
             Owner->FinalizationQueued_.store(false, std::memory_order_release);
-            Owner->Scope_->ClosingStorage->Collect();
+            Owner->Scope_->ClosingStorage->Unretain(Owner.get());
         }
         catch (...)
         {

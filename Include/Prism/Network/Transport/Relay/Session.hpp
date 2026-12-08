@@ -196,6 +196,13 @@ namespace Prism::Transport
             -> Net::awaitable<Prism::IoTransport::ControlResult>;
 
         /**
+         * @brief 在原 worker 上同步关闭已移交 socket 并归还会话预约，跳过额外协程分配。
+         * @return 成功无值；状态无效、仍有直连活动或关闭失败时返回原因。
+         */
+        [[nodiscard]] auto FinishTransferredSync() noexcept
+            -> Prism::IoTransport::ControlResult;
+
+        /**
          * @brief 尝试恢复未移交 socket 的状态并归还会话预约。
          * @return 成功无值，退休条件未满足或恢复失败时返回原因。
          * @details 调用前须确认相关 I/O 已退出。
@@ -408,6 +415,16 @@ namespace Prism::Transport
             -> bool override;
 
         /**
+         * @brief 会话退休不依赖其他资源先行退休。
+         * @return 恒为 false。
+         */
+        [[nodiscard]] auto SupportsDependentRetry() const noexcept
+            -> bool override
+        {
+            return false;
+        }
+
+        /**
          * @brief 真实操作结果可判定时允许显式重试；投递暂不可用本身不改变此事实。
          * @return 底层操作结果未被标记为未知时为 true，否则为 false。
          */
@@ -507,11 +524,12 @@ namespace Prism::Transport
             RelaySessionRetirementResult Result) noexcept
             -> void;
 
-        /**
-         * @brief 记录首个失败并请求关闭存储保留 owner。
-         * @param Failure 待记录的失败。
-         */
+        /** @brief 记录首个失败并请求关闭存储保留 owner。 @param Failure 待记录的失败。 */
         auto Record(Prism::Fault::Failure Failure) noexcept
+            -> void;
+
+        /** @brief 在进入异步或失败路径时将本对象及锚点登记到关闭存储。 */
+        auto EnsureRetained() noexcept
             -> void;
 
         /** @brief 请求关联的关闭存储回收已退休资源。 */

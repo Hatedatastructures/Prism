@@ -5,7 +5,7 @@
 #include <Prism/Protocols/Common/Packet/Binding.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Binding.hpp>
 #include <Prism/Protocols/Proxy/Socks5/Reply.hpp>
-#include <Prism/Protocols/Transport/Mux/Root/Options.hpp>
+#include <Prism/Protocols/Multiplex/Root/Options.hpp>
 
 #include <exception>
 #include <memory>

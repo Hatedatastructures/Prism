@@ -21,9 +21,9 @@ namespace Prism::Vmess
             PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        Initiate<ChunkReadWork>(
-            ChunkRead{std::static_pointer_cast<Conn>(IoTransport::shared_from_this()), Buffer},
-            std::move(Handler));
+        auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
+        Net::co_spawn(Executor(), Chunk_.ReadSome(Buffer),
+            Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
     }
 
     template <Prism::Memory::Restrict Memory>
@@ -35,9 +35,9 @@ namespace Prism::Vmess
             PostResult(Executor(), std::move(Handler), {0, {Prism::Fault::Code::WouldBlock}});
             return;
         }
-        Initiate<ChunkWriteWork>(
-            ChunkWrite{std::static_pointer_cast<Conn>(IoTransport::shared_from_this()), Buffer},
-            std::move(Handler));
+        auto Owner = std::static_pointer_cast<Conn>(IoTransport::shared_from_this());
+        Net::co_spawn(Executor(), Chunk_.WriteSome(Buffer),
+            Prism::Protocols::PartialIoCompletion<Conn>{std::move(Owner), std::move(Handler)});
     }
 
     template <Prism::Memory::Restrict Memory>

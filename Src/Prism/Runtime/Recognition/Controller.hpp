@@ -7,15 +7,18 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/experimental/concurrent_channel.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace Prism::Recognition
 {
@@ -23,85 +26,6 @@ namespace Prism::Recognition
 
     namespace detail
     {
-
-        /** @brief 仅通过关闭发布完成，等待晚于关闭也可观察到退休。 */
-        using RetirementSignal = Net::experimental::concurrent_channel<void(boost::system::error_code)>;
-
-        /**
-         * @brief 保存受控操作结果并通知协程退休。
-         * @tparam T 操作的结果类型。
-         */
-        template <typename T>
-        struct OperationState
-        {
-            /**
-             * @brief 在指定执行器上创建完成通知。
-             * @param Executor 按值接收的执行器。
-             */
-            explicit OperationState(Net::any_io_executor Executor) : Completion(std::move(Executor), 0)
-            {
-            }
-
-            /** @brief 操作成功返回的值。 */
-            std::optional<T> Value;
-            /** @brief 操作完成回调收到的异常。 */
-            std::exception_ptr Failure;
-            /** @brief 完成回调在发布结果后关闭的退休通知。 */
-            RetirementSignal Completion;
-        };
-
-        /**
-         * @brief 保存操作异常、标记退休并唤醒等待者。
-         * @tparam T 操作的结果类型。
-         */
-        template <typename T>
-        struct CompleteOperation final
-        {
-            /** @brief 操作和等待者共享的状态。 */
-            std::shared_ptr<OperationState<T>> State;
-
-            /**
-             * @brief 记录完成回调的异常并通知退休。
-             * @param Error 操作的异常；成功时为空。
-             * @param Value 成功时交付的结果；失败时忽略。
-             */
-            auto operator()(std::exception_ptr Error, T Value) const
-                -> void
-            {
-                if (!Error)
-                {
-                    try
-                    {
-                        State->Value.emplace(std::move(Value));
-                    }
-                    catch (...)
-                    {
-                        Error = std::current_exception();
-                    }
-                }
-                State->Failure = std::move(Error);
-                State->Completion.close();
-            }
-        };
-
-        /**
-         * @brief 等待操作退休或控制源首次完成，并收回落败的等待。
-         * @param Retired 完成通知，借用至协程结束。
-         * @param Source 按值接收的控制等待。
-         * @return 操作先退休时为空，控制胜出时返回事件，首个等待失败时抛出异常。
-         */
-        [[nodiscard]] auto WaitForWinner(RetirementSignal& Retired,
-            Net::awaitable<RecognitionControlEvent> Source)
-            -> Net::awaitable<std::optional<RecognitionControlEvent>>;
-
-        /**
-         * @brief 在屏蔽外层取消的情况下等待操作退休。
-         * @param Retired 借用至完成回调关闭通知。
-         * @return 等待结果发布，通知异常时抛出。
-         */
-        auto JoinOperation(RetirementSignal& Retired)
-            -> Net::awaitable<void>;
-
         /**
          * @brief 判断错误是否表示取消。
          * @param Error 调用期间借用的错误码。
@@ -133,16 +57,6 @@ namespace Prism::Recognition
                 Candidate.Status = RecognitionStatus::IoError;
             }
         }
-
-        /**
-         * @brief 等待调用方控制事件或有效截止时间。
-         * @param Caller 可重复创建等待操作的调用方回调，可为空。
-         * @param Deadline 使用的绝对截止时刻。
-         * @return 返回先就绪的有效控制事件；调用方主动取消计为取消，落败等待的中止不计。
-         */
-        [[nodiscard]] auto WaitForControlSource(RecognitionControl::WaitFn Caller,
-            RecognitionControl::Clock::time_point Deadline)
-            -> Net::awaitable<RecognitionControlEvent>;
 
         /**
          * @brief 必要时请求取消和关闭载体，不等待 drain。
@@ -178,6 +92,140 @@ namespace Prism::Recognition
             co_return std::exception_ptr{};
         }
 
+        /** @brief 单协程直接竞速的共享状态，防止定时器或取消通道迟到回调悬垂。 */
+        struct DirectRaceState final
+        {
+            /** @brief 业务操作是否已结束。 */
+            bool Finished{false};
+            /** @brief 先行触发的控制事件。 */
+            std::optional<RecognitionControlEvent> Event;
+            /** @brief 取消载体动作抛出的首个异常。 */
+            std::exception_ptr CancelFailure;
+            /** @brief 控制触发时立即中止底层载体的回调。 */
+            RecognitionControl::CancelFn CancelTransport;
+
+            auto Trigger(const RecognitionControlEvent Kind) noexcept
+                -> void
+            {
+                if (Finished || Event)
+                {
+                    return;
+                }
+                Event = Kind;
+                if (CancelTransport)
+                {
+                    try
+                    {
+                        CancelTransport();
+                    }
+                    catch (...)
+                    {
+                        if (!CancelFailure)
+                        {
+                            CancelFailure = std::current_exception();
+                        }
+                    }
+                }
+            }
+        };
+
+        /** @brief 每工作线程共享粗粒度识别超时轮（余量 >= 500ms 启用），消除 TLS 握手期每连接 steady_timer 取消投递。 */
+        struct CoarseRecognitionWheel final
+        {
+            struct Entry final
+            {
+                RecognitionControl::Clock::time_point Deadline;
+                std::weak_ptr<DirectRaceState> Target;
+            };
+
+            std::uintptr_t ContextTag{0U};
+            std::optional<Net::steady_timer> Timer;
+            std::vector<Entry> Entries;
+            std::size_t ActiveCount{0U};
+            bool Armed{false};
+
+            auto ScheduleTick() -> void
+            {
+                if (!Timer || !Armed)
+                    return;
+                Timer->expires_after(std::chrono::milliseconds(250));
+                Timer->async_wait(
+                    [this](const boost::system::error_code Error) noexcept
+                    {
+                        if (Error || !Armed)
+                            return;
+                        const auto Now = RecognitionControl::Clock::now();
+                        std::size_t WriteIdx = 0U;
+                        for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
+                        {
+                            auto Target = Entries[ReadIdx].Target.lock();
+                            if (!Target || Target->Finished)
+                                continue;
+                            if (Now >= Entries[ReadIdx].Deadline)
+                            {
+                                Target->Trigger(RecognitionControlEvent::TimedOut);
+                                continue;
+                            }
+                            if (WriteIdx != ReadIdx)
+                                Entries[WriteIdx] = std::move(Entries[ReadIdx]);
+                            ++WriteIdx;
+                        }
+                        Entries.resize(WriteIdx);
+                        if (ActiveCount == 0U && Entries.empty())
+                        {
+                            Armed = false;
+                            Timer.reset();
+                            return;
+                        }
+                        ScheduleTick();
+                    });
+            }
+
+            [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
+                const RecognitionControl::Clock::time_point Deadline,
+                const std::shared_ptr<DirectRaceState>& Target) -> bool
+            {
+                const auto Tag = reinterpret_cast<std::uintptr_t>(&Executor.context());
+                if (ContextTag != Tag)
+                {
+                    if (ActiveCount != 0U)
+                        return false;
+                    Armed = false;
+                    Timer.reset();
+                    Entries.clear();
+                    ContextTag = Tag;
+                }
+                Entries.push_back(Entry{Deadline, Target});
+                ++ActiveCount;
+                if (!Armed)
+                {
+                    Timer.emplace(Executor);
+                    Armed = true;
+                    ScheduleTick();
+                }
+                return true;
+            }
+
+            auto Unregister() noexcept -> void
+            {
+                if (ActiveCount == 0U)
+                    return;
+                --ActiveCount;
+                if (ActiveCount == 0U)
+                {
+                    Armed = false;
+                    Entries.clear();
+                    Timer.reset();
+                }
+            }
+        };
+
+        [[nodiscard]] inline auto GetThreadRecognitionWheel() noexcept -> CoarseRecognitionWheel&
+        {
+            static thread_local CoarseRecognitionWheel Wheel{};
+            return Wheel;
+        }
+
         /**
          * @brief 协调操作和取消控制，必要时等待操作退休。
          * @tparam T 操作的结果类型。
@@ -191,58 +239,95 @@ namespace Prism::Recognition
             -> Net::awaitable<ControlRaceResult<T>>
         {
             ControlRaceResult<T> Result;
-            if (!Request.Control.Wait && Request.Deadline == RecognitionControl::Clock::time_point::max())
+            const bool HasDeadline = Request.Deadline != RecognitionControl::Clock::time_point::max();
+            if (!Request.Control.CancelChannel && !HasDeadline)
             {
                 Result.Value = co_await std::move(Operation);
                 co_return Result;
             }
-
             const auto Executor = co_await Net::this_coro::executor;
-            auto State = std::make_shared<OperationState<T>>(Executor);
-            auto Source = WaitForControlSource(Request.Control.Wait, Request.Deadline);
-            Net::co_spawn(Executor, std::move(Operation), CompleteOperation<T>{State});
-            std::optional<RecognitionControlEvent> Winner;
+            if (Request.Control.IsCancelled())
+            {
+                if (Request.Control.CancelTransport)
+                    Request.Control.CancelTransport();
+                Result.Event = RecognitionControlEvent::Cancelled;
+                Result.Controlled = true;
+                co_return Result;
+            }
+            const auto Now = HasDeadline ? RecognitionControl::Clock::now()
+                                         : RecognitionControl::Clock::time_point{};
+            if (HasDeadline && Now >= Request.Deadline)
+            {
+                if (Request.Control.CancelTransport)
+                    Request.Control.CancelTransport();
+                Result.Event = RecognitionControlEvent::TimedOut;
+                Result.Controlled = true;
+                co_return Result;
+            }
+            auto Race = std::make_shared<DirectRaceState>();
+            Race->CancelTransport = Request.Control.CancelTransport;
+            std::optional<Net::steady_timer> Timer;
+            bool UsesWheel = false;
+            if (HasDeadline)
+            {
+                if (Request.Deadline - Now >= std::chrono::milliseconds(500) &&
+                    GetThreadRecognitionWheel().Register(Executor, Request.Deadline, Race))
+                {
+                    UsesWheel = true;
+                }
+                else
+                {
+                    Timer.emplace(Executor, Request.Deadline);
+                    Timer->async_wait(
+                        [Race](const boost::system::error_code Error)
+                        {
+                            if (!Error)
+                                Race->Trigger(RecognitionControlEvent::TimedOut);
+                        });
+                }
+            }
+            if (Request.Control.CancelChannel)
+            {
+                Request.Control.CancelChannel->async_receive(
+                    [Race](const boost::system::error_code Error)
+                    {
+                        if (Error != Net::error::operation_aborted)
+                            Race->Trigger(RecognitionControlEvent::Cancelled);
+                    });
+            }
+            std::optional<T> Output;
             std::exception_ptr Failure;
             try
             {
-                Winner = co_await WaitForWinner(State->Completion, std::move(Source));
+                Output.emplace(co_await std::move(Operation));
             }
             catch (...)
             {
                 Failure = std::current_exception();
             }
-            if (Winner || Failure)
+            Race->Finished = true;
+            if (UsesWheel)
+                GetThreadRecognitionWheel().Unregister();
+            else if (Timer)
+                (void)Timer->cancel();
+            if (Request.Control.CancelChannel)
+                Request.Control.CancelChannel->cancel();
+            if (Race->Event)
             {
-                if (Request.Control.CancelTransport)
-                {
-                    try
-                    {
-                        Request.Control.CancelTransport();
-                    }
-                    catch (...)
-                    {
-                        if (!Failure)
-                        {
-                            Failure = std::current_exception();
-                        }
-                    }
-                }
-                co_await JoinOperation(State->Completion);
-                if (Winner)
-                {
-                    Result.Event = *Winner;
-                    Result.Controlled = true;
-                }
+                Result.Event = *Race->Event;
+                Result.Controlled = true;
+                Failure = Race->CancelFailure;
             }
-            else
+            else if (!Failure && Request.Control.IsCancelled())
             {
-                Failure = State->Failure;
+                Result.Event = RecognitionControlEvent::Cancelled;
+                Result.Controlled = true;
             }
-            if (!Failure && State->Value)
+            if (!Failure && Output)
             {
                 try
                 {
-                    Result.Value = std::move(*State->Value);
+                    Result.Value = std::move(*Output);
                 }
                 catch (...)
                 {
@@ -251,10 +336,8 @@ namespace Prism::Recognition
             }
             if (Failure)
             {
-                if (State->Value)
-                {
-                    (void)co_await CleanupOperationValue(*State->Value);
-                }
+                if (Output)
+                    (void)co_await CleanupOperationValue(*Output);
                 std::rethrow_exception(Failure);
             }
             co_return Result;

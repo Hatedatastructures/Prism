@@ -32,8 +32,6 @@ namespace Prism::Runtime
 
     class TcpListen;
     class TcpRes;
-    class SessionRegistryLifecycleTestAccess;
-    class SessionRegistryTestAccess;
 
     /**
      * @class SessionRegistry
@@ -46,8 +44,6 @@ namespace Prism::Runtime
         using EntryState = Detail::SessionRegistryEntry;
         /** @brief 会话值和登记状态组成的记录类型。 */
         using Record = Detail::SessionRegistryRecord;
-        /** @brief 注册表内部记录集合类型。 */
-        using RecordMap = Detail::RecordMap;
         /** @brief 注册表共享状态类型。 */
         using State = Detail::SessionRegistryState;
         /** @brief 注册记录的存取与生命周期辅助类型。 */
@@ -348,8 +344,6 @@ namespace Prism::Runtime
     private:
         friend class TcpListen;
         friend class TcpRes;
-        friend class SessionRegistryLifecycleTestAccess;
-        friend class SessionRegistryTestAccess;
 
         /** @brief 封止注册并向当前活动会话请求 shutdown 取消；不等待物理排空。 */
         void RequestShutdown() noexcept;

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Protocols/Proxy/AnyTls/AnyTls.hpp>
 
 #include <boost/asio/strand.hpp>
@@ -24,9 +25,7 @@ namespace Prism::Anytls::Detail
     [[nodiscard]] inline auto MakeStateExecutor(Net::any_io_executor Value)
         -> Net::any_io_executor
     {
-        if (Value.target<Net::strand<Net::any_io_executor>>())
-            return Value;
-        return Net::make_strand(std::move(Value));
+        return Prism::Executor::MakeStrand(std::move(Value));
     }
 
     /**

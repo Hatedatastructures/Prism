@@ -9,10 +9,12 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/ssl/detail/engine.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <openssl/bio.h>
 
 #include <array>
 #include <cstddef>
@@ -69,7 +71,7 @@ namespace Prism::Transport::Detail
         explicit TlsPlane(Input Value);
 
         /** @brief 释放数据面状态和租约；socket 最终关闭仍由载体负责。 */
-        ~TlsPlane() override = default;
+        ~TlsPlane() override;
 
         /**
          * @brief 禁止复制 TLS 数据面。
@@ -115,40 +117,31 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto Executor() const
             -> boost::asio::any_io_executor override;
 
+        /**
+         * @brief 尝试同步非阻塞读取已缓冲或立即可读的 TLS 明文，免去协程帧与租约堆分配。
+         * @param[out] Buffer 借用的可写缓冲。
+         * @return 同步取得明文、EOF 或错误时返回结果；需异步等待时返回 std::nullopt。
+         */
+        [[nodiscard]] auto TryReadSomeSync(std::span<std::byte> Buffer) noexcept
+            -> std::optional<Prism::IoResult> override;
+
+        /** @brief 查询自定义 BIO 控制请求（供 BoringSSL C 回调转发）。 */
+        [[nodiscard]] auto HandleBioCtrl(int Cmd) const noexcept
+            -> long;
+
     private:
         /** @brief 允许测试入口检查数据面私有状态。 */
         friend struct TlsAccess;
-        /** @brief 独立保活空闲聚合缓冲及其定时回调的状态。 */
-        struct IdleAggregateState;
-        /** @brief 创建延迟归还聚合缓冲状态的函数类型。 */
-        using IdleAggregateFactory = std::shared_ptr<IdleAggregateState> (*)(boost::asio::any_io_executor);
         /** @brief 单条 TLS 明文记录的字节上限。 */
         static constexpr std::size_t RecordLimit{16U * 1024U};
         /** @brief 聚合密文缓冲的最大目标容量，单位为字节。 */
-        static constexpr std::size_t AggregateSize{68U * 1024U};
+        static constexpr std::size_t AggregateSize{132U * 1024U};
         /** @brief 聚合密文缓冲的最小目标容量，单位为字节。 */
         static constexpr std::size_t SmallAggregateSize{1024U};
         /** @brief 为每条记录预留的额外密文字节数。 */
         static constexpr std::size_t RecordOverheadAllowance{256U};
         /** @brief 密文读取暂存区的总容量，单位为字节。 */
-        static constexpr std::size_t ReadCapacity{4U * 16640U};
-
-        /**
-         * @brief 使用 TLS 引擎读取明文并按需填充密文。
-         * @param[out] Buffer 接收明文的借用缓冲，须保持有效至操作完成。
-         * @return 等待读取后交付明文字节数和失败原因。
-         */
-        [[nodiscard]] auto ReadCore(std::span<std::byte> Buffer)
-            -> boost::asio::awaitable<Prism::IoResult>;
-
-        /**
-         * @brief 将明文写入 TLS 引擎并按需冲刷密文。
-         * @param Buffer 借用的明文缓冲，须保持有效且不变至操作完成。
-         * @return 等待后交付引擎接收的字节数及失败原因。
-         * @note 接收的明文不保证全部交付 socket。
-         */
-        [[nodiscard]] auto WriteCore(std::span<const std::byte> Buffer)
-            -> boost::asio::awaitable<Prism::IoResult>;
+        static constexpr std::size_t ReadCapacity{8U * 16640U};
 
         /**
          * @brief 生成并冲刷本端 TLS 关闭通知。
@@ -192,6 +185,17 @@ namespace Prism::Transport::Detail
             -> boost::asio::awaitable<void>;
 
         /**
+         * @brief 尝试同步非阻塞冲刷全部聚合密文，免去异步冲刷协程分配。
+         * @tparam Socket 支持即时写入的 socket 类型。
+         * @param SocketValue 借用的叶 socket。
+         * @param[out] Result 同步完成时写入已发送字节数和错误。
+         * @return 已同步冲刷完毕或遇到终态错误时返回 true；需要异步等待可写时返回 false。
+         */
+        template <typename Socket>
+        [[nodiscard]] auto TryFlushAggregateSync(Socket& SocketValue, Prism::IoResult& Result) noexcept
+            -> bool;
+
+        /**
          * @brief 将聚合密文冲刷到叶 socket，必要时等待可写。
          * @tparam Socket 支持即时写入和异步等待的 socket 类型。
          * @param SocketValue 借用的叶 socket，须保持有效至操作完成。
@@ -230,35 +234,15 @@ namespace Prism::Transport::Detail
         [[nodiscard]] auto WaitAndFillInput()
             -> boost::asio::awaitable<Prism::IoResult>;
 
-        /** @brief 读侧进入等待时归还无借用且无待交付数据的存储。 */
-        auto ReleaseIdleBuffers() noexcept
-            -> void;
+        /** @brief 零拷贝自定义 BIO 下的主读取循环。 */
+        [[nodiscard]] auto ReadDirectLoop(std::span<std::byte> Buffer,
+            boost::asio::cancellation_state Cancellation)
+            -> boost::asio::awaitable<Prism::IoResult>;
 
-        /** @brief 写或半关闭退栈后安排空闲聚合回收。 */
-        auto OutputReturned() noexcept
-            -> void;
-
-        /**
-         * @brief 延迟归还读侧等待期间、没有写者借用的空聚合。
-         * @param Factory 创建空闲聚合状态的非空函数。
-         */
-        auto ScheduleIdleAggregate(IdleAggregateFactory Factory) noexcept
-            -> void;
-
-        /**
-         * @brief 创建拥有型空闲聚合状态。
-         * @param Executor 延迟归还任务使用的执行器。
-         * @return 新建的共享空闲聚合状态。
-         */
-        [[nodiscard]] static auto MakeIdleAggregate(boost::asio::any_io_executor Executor)
-            -> std::shared_ptr<IdleAggregateState>;
-
-        /**
-         * @brief 查询包括延迟归还缓冲在内的聚合容量。
-         * @return 当前持有的聚合容量，单位为字节。
-         */
-        [[nodiscard]] auto RetainedAggregateCapacity() const noexcept
-            -> std::size_t;
+        /** @brief 零拷贝自定义 BIO 下的主写入循环。 */
+        [[nodiscard]] auto WriteDirectLoop(std::span<const std::byte> Buffer,
+            boost::asio::cancellation_state Cancellation)
+            -> boost::asio::awaitable<Prism::IoResult>;
 
         /**
          * @brief 按需申请或在空闲时扩大聚合存储。
@@ -324,11 +308,83 @@ namespace Prism::Transport::Detail
         bool Failed_{false};
         /** @brief 冲刷串行化：同一时刻只允许一个协程执行 FlushAggregate 的索引变更与写循环。 */
         bool FlushActive_{false};
-        /** @brief 读协程仅在底层无缓冲可读等待时置位。 */
-        bool InputWaiting_{false};
-        /** @brief 仅在需要延迟归还时创建；完成回调弱持有它。 */
-        std::shared_ptr<IdleAggregateState> IdleAggregate_;
+        /** @brief 按需升级大流量连接的叶 socket 内核缓冲至 1 MiB。 */
+        auto TuneBulkBuffers() noexcept
+            -> void;
+
+        /** @brief 自定义零拷贝 BoringSSL BIO 读回调：直接从暂存区向 SSL 交付密文。 */
+        static auto DirectBioRead(BIO* Bio, char* Out, int OutLen) noexcept
+            -> int;
+
+        /** @brief 自定义零拷贝 BoringSSL BIO 写回调：直接把加密后的 TLS 记录写入聚合缓冲。 */
+        static auto DirectBioWrite(BIO* Bio, const char* In, int InLen) noexcept
+            -> int;
+
+        /** @brief 获取进程级复用的自定义 BIO_METHOD。 */
+        [[nodiscard]] static auto DirectBioMethod() noexcept
+            -> const BIO_METHOD*;
+
+        /** @brief 绑定到 SSL 的零拷贝自定义 BIO（所有权归 SSL*，析构前清除 data 指针）。 */
+        BIO* DirectBio_{nullptr};
+        /** @brief 本数据面累计转发字节数，用于大流量连接延迟调优内核缓冲。 */
+        std::size_t TotalTransferred_{0};
+        /** @brief 是否已对叶 socket 调优大流量缓冲。 */
+        bool BulkBuffersTuned_{false};
     };
+
+    template <typename Socket>
+    auto TlsPlane::TryFlushAggregateSync(Socket& SocketValue, Prism::IoResult& Result) noexcept
+        -> bool
+    {
+        if (FlushActive_)
+        {
+            return false;
+        }
+        if (AggregateSent_ >= AggregateUsed_)
+        {
+            AggregateUsed_ = 0;
+            AggregateSent_ = 0;
+            Result = {0, {}};
+            return true;
+        }
+        std::size_t Sent = 0;
+        while (AggregateSent_ < AggregateUsed_)
+        {
+            const auto Remaining =
+                boost::asio::buffer(Aggregate_.get() + AggregateSent_, AggregateUsed_ - AggregateSent_);
+            boost::system::error_code Error;
+            const auto Count = SocketValue.write_some(Remaining, Error);
+            if (Count > Remaining.size())
+            {
+                Result = {Sent, {Prism::Fault::Code::InvalidArgument}};
+                return true;
+            }
+            if (Count != 0)
+            {
+                Sent += Count;
+                AggregateSent_ += Count;
+            }
+            if (!Error && Count != 0)
+            {
+                continue;
+            }
+            if (!Error || Error == boost::asio::error::would_block ||
+                Error == boost::asio::error::try_again || Error == boost::asio::error::interrupted)
+            {
+                if (AggregateSent_ == AggregateUsed_)
+                {
+                    break;
+                }
+                return false;
+            }
+            Result = {Sent, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+            return true;
+        }
+        AggregateUsed_ = 0;
+        AggregateSent_ = 0;
+        Result = {Sent, {}};
+        return true;
+    }
 
     template <typename Socket>
     auto TlsPlane::FlushAggregateWith(Socket& SocketValue)
@@ -340,11 +396,7 @@ namespace Prism::Transport::Detail
         {
             if (!!Cancellation.cancelled() || !DirectView_ || !DirectView_->IsDuplexValid())
                 co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-            boost::system::error_code Error;
-            co_await SocketValue.async_wait(boost::asio::socket_base::wait_write,
-                boost::asio::redirect_error(boost::asio::use_awaitable, Error));
-            if (Error)
-                co_return Prism::IoResult{0, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
+            co_await boost::asio::post(Executor_, boost::asio::use_awaitable);
         }
         if (!!Cancellation.cancelled())
             co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
@@ -390,6 +442,24 @@ namespace Prism::Transport::Detail
             if (!Error || Error == boost::asio::error::would_block ||
                 Error == boost::asio::error::try_again || Error == boost::asio::error::interrupted)
             {
+#ifdef _WIN32
+                const auto Pending =
+                    boost::asio::buffer(Aggregate_.get() + AggregateSent_, AggregateUsed_ - AggregateSent_);
+                boost::system::error_code WriteError;
+                const auto AsyncWritten = co_await SocketValue.async_write_some(Pending,
+                    boost::asio::redirect_error(boost::asio::use_awaitable, WriteError));
+                if (AsyncWritten > Pending.size())
+                    co_return Prism::IoResult{Sent, {Prism::Fault::Code::InvalidArgument}};
+                if (AsyncWritten != 0)
+                {
+                    Sent += AsyncWritten;
+                    AggregateSent_ += AsyncWritten;
+                }
+                if (WriteError)
+                    co_return Prism::IoResult{Sent,
+                        Prism::Fault::FromNative(static_cast<std::error_code>(WriteError))};
+                continue;
+#else
                 boost::system::error_code WaitError;
                 co_await SocketValue.async_wait(boost::asio::socket_base::wait_write,
                     boost::asio::redirect_error(boost::asio::use_awaitable, WaitError));
@@ -397,6 +467,7 @@ namespace Prism::Transport::Detail
                     co_return Prism::IoResult{Sent,
                         Prism::Fault::FromNative(static_cast<std::error_code>(WaitError))};
                 continue;
+#endif
             }
             co_return Prism::IoResult{Sent, Prism::Fault::FromNative(static_cast<std::error_code>(Error))};
         }

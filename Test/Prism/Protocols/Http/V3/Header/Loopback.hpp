@@ -4,11 +4,11 @@
  */
 #pragma once
 
-#include <Prism/Protocols/Http/V3/Detail/NativeClient.hpp>
-#include <Prism/Protocols/Http/V3/NativeClient.hpp>
+#include <TestSupport/Clients/Http3/Detail/NativeClient.hpp>
+#include <TestSupport/Clients/Http3/NativeClient.hpp>
 #include <Prism/Protocols/Http/V3/NativeServer.hpp>
-#include <Prism/Protocols/Transport/Quic/EngLoop/LoopHelp.hpp>
-#include <Prism/Protocols/Transport/Quic/Quic.hpp>
+#include <Prism/Protocols/Quic/EngLoop/LoopHelp.hpp>
+#include <Prism/Protocols/Quic/Quic.hpp>
 
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/redirect_error.hpp>

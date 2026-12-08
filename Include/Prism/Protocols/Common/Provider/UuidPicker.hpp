@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string_view>
 
 namespace Prism::Protocols::Common
 {
@@ -46,5 +47,13 @@ namespace Prism::Protocols::Common
      * @return 返回复制的 UUID 字节；枚举失败或没有合适凭据时返回空值。
      */
     [[nodiscard]] auto FirstUuidCredential(const Prism::Account::CredentialIndexView& Credentials)
+        -> std::optional<std::array<std::uint8_t, 16>>;
+
+    /**
+     * @brief 解析标准 36 字符 UUID 文本为 16 字节。
+     * @param Text 含四个固定位置连字符的 36 字符文本。
+     * @return 格式有效时返回 16 字节 UUID，否则返回空值。
+     */
+    [[nodiscard]] auto ParseUuid(std::string_view Text) noexcept
         -> std::optional<std::array<std::uint8_t, 16>>;
 } // namespace Prism::Protocols::Common

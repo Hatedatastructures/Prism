@@ -10,6 +10,7 @@
 #include <Prism/Protocols/Proxy/Vless/Wire/Request.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Credentials.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Request.hpp>
+#include <Prism/Runtime/Recognition/FastClassifier.hpp>
 
 #include <boost/asio/buffer.hpp>
 
@@ -106,11 +107,12 @@ namespace Prism::Composition::Recognition
         auto InspectHttp(const Core::ProbeSnapshot& Snapshot)
             -> Core::MatchState
         {
-            const auto Text = SnapshotText(Snapshot);
-            if (Text.empty())
+            const auto Prefix = Core::MatchHttpPrefixFast(Snapshot.Data());
+            if (Prefix != Core::MatchState::Structural)
             {
-                return Core::MatchState::NeedMore;
+                return Prefix;
             }
+            const auto Text = SnapshotText(Snapshot);
             if (Text.size() > Prism::Http11::MaxHdrSize)
             {
                 return Core::MatchState::Rejected;
@@ -130,19 +132,7 @@ namespace Prism::Composition::Recognition
         auto InspectSocks5(const Core::ProbeSnapshot& Snapshot)
             -> Core::MatchState
         {
-            const auto Data = SnapshotBytes(Snapshot);
-            Prism::Socks5::Greeting Greeting;
-            std::size_t Consumed = 0;
-            const auto Error = Prism::Socks5::ParseGreeting(Data, Greeting, Consumed);
-            if (Error == Prism::Error::NeedMore)
-            {
-                return Core::MatchState::NeedMore;
-            }
-            if (Error != Prism::Error::None || Greeting.Methods.empty())
-            {
-                return Core::MatchState::Rejected;
-            }
-            return Core::MatchState::Structural;
+            return Core::MatchSocks5GreetingFast(Snapshot.Data());
         }
 
         auto InspectVless(const Core::ProbeSnapshot& Snapshot)
@@ -173,6 +163,11 @@ namespace Prism::Composition::Recognition
         auto InspectTrojan(const Core::ProbeSnapshot& Snapshot)
             -> Core::MatchState
         {
+            const auto HexCheck = Core::MatchTrojanHex56CrLfFast(Snapshot.Data());
+            if (HexCheck != Core::MatchState::Structural)
+            {
+                return HexCheck;
+            }
             Prism::Trojan::RequestHeader Request;
             std::size_t Consumed = 0;
             const auto Error = Prism::Trojan::ParseRequest(SnapshotBytes(Snapshot), Request, Consumed);

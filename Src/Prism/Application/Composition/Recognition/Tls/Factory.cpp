@@ -20,6 +20,19 @@ namespace Prism::Composition::Recognition
             [[nodiscard]] auto operator()(const Core::ProbeSnapshot& Snapshot) const
                 -> Core::MatchState
             {
+                const auto Raw = Snapshot.Data();
+                const auto Bytes = std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(Raw.data()), Raw.size());
+                Core::ClientHelloView View;
+                const auto FastStatus = Core::ParseClientHelloView(Bytes, View);
+                if (FastStatus == Prism::Error::None)
+                {
+                    return detail::InspectView(View, *Policy);
+                }
+                if (FastStatus == Prism::Error::NeedMore)
+                {
+                    return Core::MatchState::NeedMore;
+                }
                 Core::ClientHelloFeatures Features;
                 const auto Parsed = detail::ParseFeatures(Snapshot, Features);
                 if (Parsed == Core::MatchState::Structural)
@@ -100,6 +113,7 @@ namespace Prism::Composition::Recognition
             Options.Alpn, Fallback, PassesEchExtension, Options.HasNativeTlsContext});
         const auto MatchPolicy = Binding.MatchPolicy_;
         Spec.Inspect = TlsCandidateInspector{MatchPolicy};
+        Spec.SyncPrepare = detail::PrepareClientHelloSync;
         Spec.Prepare = detail::PrepareClientHello;
         Spec.Commit = TlsCandidateCommitter{std::move(Accept), std::move(AcceptPrepared), Options.Scheme};
         Binding.Spec = std::move(Spec);

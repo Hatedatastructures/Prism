@@ -2,7 +2,7 @@
 #pragma once
 
 #include <Prism/Network/Target.hpp>
-#include <Prism/Protocols/Transport/Quic/StreamLink.hpp>
+#include <Prism/Protocols/Quic/StreamLink.hpp>
 
 #include <boost/asio/awaitable.hpp>
 

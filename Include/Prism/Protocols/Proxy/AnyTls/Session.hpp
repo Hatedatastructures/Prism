@@ -73,44 +73,6 @@ namespace Prism::Anytls
         }
 
         /**
-         * @brief 客户端发送认证帧。
-         * @param PadLen 填充字节数。
-         * @return 等待认证帧发送；成功表示全部帧字节写出且发送过程无失败，
-         *         失败返回错误及可用的原生原因。
-         * @note 失败返回前底层可能已收到部分或全部帧字节。
-         * @note 底层写入协程直接抛出的异常向调用者传播。
-         * @details 失败后的最终关闭由外层 owner 负责。
-         * @note 调用方须持有本对象至协程完成。
-         */
-        [[nodiscard]] auto WriteHandshake(std::uint16_t PadLen = 16)
-            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
-        {
-            if (!NextLayer_)
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            }
-            Handshaken_ = false;
-            std::string Frame;
-            try
-            {
-                const auto Err = BuildAuthFrame(Password_, PadLen, Frame);
-                if (Err != Error::None)
-                {
-                    co_return std::unexpected(ProtocolFailure(Err));
-                }
-            }
-            catch (const std::bad_alloc&)
-            {
-                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
-            }
-            const auto Sent = co_await SendBytes(AsU8(Frame));
-            if (!Sent)
-                co_return std::unexpected(Sent.error());
-            Handshaken_ = true;
-            co_return std::expected<void, Prism::Fault::Failure>{};
-        }
-
-        /**
          * @brief 服务端读取并校验认证帧。
          * @return 等待认证结束；成功表示密码哈希通过，失败返回错误及可用的原生原因。
          * @details 读到完整认证帧时可暂存读取终态。

@@ -15,7 +15,11 @@
 #include <cstddef>
 #include <exception>
 #include <expected>
+#include <Prism/Infra/Executor/Strand.hpp>
+#include <boost/container/small_vector.hpp>
+
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -276,6 +280,17 @@ namespace Prism::Runtime
         };
 
     public:
+        /** @brief 构造空的活动载体注册表。 */
+        ActTrans() = default;
+
+        /** @brief 销毁时若仍有未退休物理 owner，转交 CloseStore 并触发拒绝回收。 */
+        ~ActTrans() noexcept;
+
+        ActTrans(const ActTrans&) = delete;
+        auto operator=(const ActTrans&) -> ActTrans& = delete;
+        ActTrans(ActTrans&&) = delete;
+        auto operator=(ActTrans&&) -> ActTrans& = delete;
+
         /**
          * @brief 按值接管入站载体。
          * @param Value 待交接的 native owner；Activity 须由真实 I/O producer 提供。
@@ -421,11 +436,15 @@ namespace Prism::Runtime
         [[nodiscard]] auto ReserveResource(const std::shared_ptr<Resource>& Candidate,
             const TransportDomain& Domain)
             -> std::expected<std::shared_ptr<Resource>, Failure>;
+        /** @brief 物理 owner 槽位上限。 */
+        static constexpr std::size_t MaxSlots{64U};
         /** @brief 是否已请求关闭并封止后续登记。 */
         std::atomic<bool> Closing_{false};
-        /** @brief 64 个唯一物理 owner 的 admission budget；同 Identity/Domain 的 Store 复用原槽。 */
-        std::array<std::atomic<std::shared_ptr<Resource>>, 64> Slots_;
+        /** @brief 保护 Slots_ 与 Current_ 的 1 字节零分配自旋锁。 */
+        mutable Prism::Executor::SpinMutex Mutex_;
+        /** @brief 唯一物理 owner 集合（内联 4 槽免堆分配，上限 64 槽）。 */
+        boost::container::small_vector<std::shared_ptr<Resource>, 4> Slots_;
         /** @brief 各载体类别当前可加载的 owner。 */
-        std::array<std::atomic<std::shared_ptr<Resource>>, 4> Current_;
+        std::array<std::shared_ptr<Resource>, 4> Current_{};
     };
 } // namespace Prism::Runtime
