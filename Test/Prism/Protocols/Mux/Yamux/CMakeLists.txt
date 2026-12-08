@@ -1,5 +1,0 @@
-AddPrismTest(CodecError.cpp YamuxCodecError)
-target_link_libraries(YamuxCodecError PRIVATE PrismProtocolMux PrismTestSupport)
-
-AddPrismTest(FrameTest.cpp YamuxFrameTest)
-target_link_libraries(YamuxFrameTest PRIVATE PrismProtocolMux)

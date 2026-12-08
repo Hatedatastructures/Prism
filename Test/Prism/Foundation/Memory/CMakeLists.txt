@@ -1,9 +1,0 @@
-# memory 子模块测试
-AddPrismTest(LifecycleTest.cpp MemoryLifecycleTest)
-target_link_libraries(MemoryLifecycleTest PRIVATE PrismFoundation PrismTransport PrismProtocolSocks5 PrismTestSupport)
-AddPrismTest(PointerTest.cpp MemoryPointerTest)
-target_link_libraries(MemoryPointerTest PRIVATE PrismFoundation PrismProtocolSocks5 PrismTestSupport)
-AddPrismTest(Performance/PerfTest.cpp MemoryPerfTest)
-target_link_libraries(MemoryPerfTest PRIVATE PrismFoundation PrismProtocolSocks5 PrismTestSupport)
-AddPrismTest(ResourceTest.cpp PrismMemoryTest)
-target_link_libraries(PrismMemoryTest PRIVATE PrismFoundation PrismTestSupport)

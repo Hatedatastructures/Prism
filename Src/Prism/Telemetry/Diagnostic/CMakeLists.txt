@@ -1,0 +1,59 @@
+set(PrismDiagnosticHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Logger.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/LogContext.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/LogOptions.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Observe.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/SubmitAck.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Context/Epoch.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Context/LogMessage.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Context/Storage.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Context/SubmitRequest.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Context/SubmitSlot.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/Field.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/FieldKey.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/FieldTable.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/Limits.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/PrefixBuffer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/Format/RenderMode.hpp"
+)
+
+PrismAddStaticTarget(PrismDiagnostic
+    SOURCES
+        DelayMessage.cpp
+        Logger.cpp
+        LogContext.cpp
+        LogOptions.cpp
+        SubmitSlot.cpp
+        Context/Store.cpp
+        Format/Field.cpp
+        Format/Check.cpp
+        Format/HdrHistogram.cpp
+        Format/PrefixBuffer.cpp
+        Format/SampleRing.cpp
+    HEADERS
+        ${PrismDiagnosticHeaders}
+)
+
+PrismAddStaticTarget(PrismDiagnoseBackend
+    SOURCES
+        BackendLifetime.cpp
+        Format/LogRecord.cpp
+        Sink/Path.cpp
+    HEADERS
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Telemetry/Diagnostic/BackendLifetime.hpp"
+    PRIVATE_HEADERS
+        Backend/AsyncQueue.hpp
+        Backend/Bridge.hpp
+        Backend/Owner.hpp
+        Backend/Prepare.hpp
+        Backend/State.hpp
+        Backend/Worker.hpp
+        Context/Parser.hpp
+        Context/Snapshot.hpp
+        Context/EpochGate.hpp
+        Context/SnapshotPool.hpp
+        Sink/LogRecord.hpp
+        Sink/PathRotation.hpp
+        Sink/Path.hpp
+        Sink/Set.hpp
+)

@@ -42,13 +42,12 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# GCC/Clang 编译选项：允许成员变量名与类型名相同（Linux GCC 严格要求）
-# -Wno-error=changes-meaning: 确保即使被依赖库强制启用也不会作为错误
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+# GCC 的 changes-meaning 诊断保持为警告，允许成员变量名与类型名相同。
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=changes-meaning>)
 endif()
 
-# Release 模式优化：-O3 最大优化，-ffunction-sections/-fdata-sections 配合链接器 --gc-sections 裁剪未使用符号
+# Release 模式优化：-O3 最大优化，按平台裁剪未使用符号。
 # 仅对 C/CXX 生效，避免传给 NASM 汇编器导致编译失败
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(
@@ -56,7 +55,11 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
         $<$<COMPILE_LANGUAGE:C,CXX>:-ffunction-sections>
         $<$<COMPILE_LANGUAGE:C,CXX>:-fdata-sections>
     )
-    add_link_options(-Wl,--gc-sections)
+    if(APPLE)
+        add_link_options(LINKER:-dead_strip)
+    else()
+        add_link_options(LINKER:--gc-sections)
+    endif()
 endif()
 
 # === 所有依赖均通过 FetchContent 或本地查找自动解决 ===
@@ -109,7 +112,7 @@ FetchContent_Declare(
     URL https://archives.boost.io/release/1.89.0/source/boost_1_89_0.tar.bz2
     URL_HASH SHA256=85a33fa22621b4f314f8e85e1a5e2a9363d22e4f4992925d4bb3bc631b5a0c7a
     PATCH_COMMAND ${CMAKE_COMMAND} -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchBoostResolver.cmake <SOURCE_DIR>
+        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/BoostFix.cmake <SOURCE_DIR>
 )
 FetchContent_MakeAvailable(boost_src)
 
@@ -260,6 +263,8 @@ if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
 FetchContent_Populate(boringssl)
+include("${CMAKE_CURRENT_SOURCE_DIR}/Scripts/SslFix.cmake")
+PrismPatchBoringSslMingw("${boringssl_SOURCE_DIR}")
 
 # MinGW patch: 从 BCM_SOURCES_ASM 中移除 fiat_p256_adx 文件
 # 这两个 .S 文件只支持 Apple 和 ELF 格式，不支持 Windows PE/COFF
@@ -381,7 +386,7 @@ endif()
 enable_testing()
 
 # 可选的基准测试和压力测试工具开关
-option(PRISM_ENABLE_BENCHMARK "Enable currently connected Prism benchmark targets" OFF)
+option(PRISM_ENABLE_BENCHMARK "Enable currently connected Prism benchmark targets" ON)
 message(STATUS "PRISM_ENABLE_BENCHMARK=${PRISM_ENABLE_BENCHMARK}")
 
 option(PRISM_ENABLE_STRESS "Enable currently connected Prism stress targets" OFF)
@@ -415,26 +420,12 @@ set(ENABLE_BORINGSSL ON CACHE BOOL "" FORCE)
 # PRISM_DEPS_CACHE 可把 FetchContent 源码目录放在 CMAKE_BINARY_DIR 之外；
 # ngtcp2 的配置探针必须使用 FetchContent 实际解析出的 BoringSSL 源路径。
 set(BORINGSSL_INCLUDE_DIR "${boringssl_SOURCE_DIR}/include" CACHE PATH "" FORCE)
-set(BORINGSSL_LIBRARIES "${CMAKE_BINARY_DIR}/_deps/boringssl-build/libssl.a;${CMAKE_BINARY_DIR}/_deps/boringssl-build/libcrypto.a" CACHE STRING "" FORCE)
+# ngtcp2 的库模式只检查头文件中的 OPENSSL_IS_BORINGSSL 宏。
+set(BORINGSSL_LIBRARIES "")
 set(ENABLE_SHARED_LIB OFF CACHE BOOL "" FORCE)
 set(ENABLE_STATIC_LIB ON  CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_ASAN OFF CACHE BOOL "" FORCE)
-
-# ngtcp2 在配置期对 BORINGSSL_LIBRARIES 做 check_symbol_exists 编译探针，
-# 而库文件在构建期才产生：全新构建树（CI）上先放置合法的空归档占位，
-# 真实库由 MakeAvailable 之后的 add_dependencies 保证先于 ngtcp2 目标完成
-file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/_deps/boringssl-build")
-foreach(_bs_lib IN LISTS BORINGSSL_LIBRARIES)
-    if(NOT EXISTS "${_bs_lib}")
-        execute_process(COMMAND ${CMAKE_AR} rcs "${_bs_lib}"
-                        RESULT_VARIABLE _bs_stub_rv OUTPUT_QUIET ERROR_QUIET)
-        if(NOT _bs_stub_rv EQUAL 0)
-            message(FATAL_ERROR "Failed to create BoringSSL stub archive: ${_bs_lib}")
-        endif()
-        message(STATUS "BoringSSL stub archive (pre-configure): ${_bs_lib}")
-    endif()
-endforeach()
 
 FetchContent_Declare(
     ngtcp2
@@ -443,20 +434,16 @@ FetchContent_Declare(
     PATCH_COMMAND ${CMAKE_COMMAND} -P
         ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchNgtcp2.cmake <SOURCE_DIR>
 )
-FetchContent_MakeAvailable(ngtcp2)# ngtcp2 Release 下禁用 assert（避免 Windows 断言弹窗阻塞）
+FetchContent_MakeAvailable(ngtcp2)
+
+# ngtcp2 Release 下禁用 assert（避免 Windows 断言弹窗阻塞）。
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_compile_options(ngtcp2_static PRIVATE -DNDEBUG)
     target_compile_options(ngtcp2_crypto_boringssl_static PRIVATE -DNDEBUG)
 endif()
 
-# ngtcp2 以文件路径引用 BoringSSL（非 CMake 目标依赖），显式保证构建顺序：
-# 真实 libssl.a/libcrypto.a 必须先于任何链接它们的 ngtcp2 目标完成，
-# 否则全新构建树（CI）上会把配置期放置的空占位归档链接进去
-foreach(_ngt_target ngtcp2_static ngtcp2_crypto_boringssl_static)
-    if(TARGET ${_ngt_target})
-        add_dependencies(${_ngt_target} ssl crypto)
-    endif()
-endforeach()
+target_link_libraries(ngtcp2_crypto_boringssl_static PRIVATE
+    ngtcp2_static OpenSSL::SSL OpenSSL::Crypto)
 
 # --- nghttp3 v1.18.0 (HTTP/3 帧层 + QPACK) ---
 # Hysteria2 认证需要完整 HTTP/3 客户端兼容（mihomo 用 quic-go http3 栈：
@@ -474,7 +461,7 @@ FetchContent_Declare(
     URL https://github.com/ngtcp2/nghttp3/releases/download/v1.18.0/nghttp3-1.18.0.tar.gz
     URL_HASH SHA256=2812E9C06583FA24C8DC46BDB5291310A69196352CEACA8FBE98106FF36AE7D8
     PATCH_COMMAND ${CMAKE_COMMAND} -P
-        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/PatchNghttp3.cmake <SOURCE_DIR>
+        ${CMAKE_CURRENT_SOURCE_DIR}/Scripts/H3Fix.cmake <SOURCE_DIR>
 )
 FetchContent_MakeAvailable(nghttp3)
 

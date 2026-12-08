@@ -2,53 +2,97 @@
  * @brief 唯一发布的材料、冻结策略与运行账本组合。
  */
 #pragma once
-#include <Prism/Account/Materials.hpp>
-#include <Prism/Account/Policy.hpp>
+#include <Prism/Account/Material.hpp>
+#include <Prism/Account/Policy/Policy.hpp>
 #include <Prism/Account/Runtime.hpp>
 
 #include <memory>
 #include <utility>
+
 namespace Prism::Account
 {
     class AccountStore;
-    /** @brief 不可变认证事实；所有拥有者固定同一组合，不查 runtime.currentPolicy。 */
+
+    /** @brief 将认证材料、冻结策略和共享运行账本绑定为不可变组合。 */
     class AccountBinding final
     {
     public:
-        [[nodiscard]] auto AccountId() const noexcept -> Prism::AccountId
+        /**
+         * @brief 查询绑定的账户标识。
+         * @return 认证材料中的账户标识。
+         */
+        [[nodiscard]] auto AccountId() const noexcept
+            -> Prism::AccountId
         {
             return Materials_->AccountId();
         }
-        [[nodiscard]] auto Materials() const noexcept -> const std::shared_ptr<const AccountMaterials>&
+
+        /**
+         * @brief 借用绑定的认证材料句柄。
+         * @return 共享指针的只读引用，有效期不超过本对象。
+         */
+        [[nodiscard]] auto Materials() const noexcept
+            -> const std::shared_ptr<const AccountMaterial>&
         {
             return Materials_;
         }
-        [[nodiscard]] auto Policy() const noexcept -> const std::shared_ptr<const PolicySnapshot>&
+
+        /**
+         * @brief 借用绑定时冻结的策略句柄。
+         * @return 共享指针的只读引用，有效期不超过本对象。
+         */
+        [[nodiscard]] auto Policy() const noexcept
+            -> const std::shared_ptr<const PolicySnapshot>&
         {
             return Policy_;
         }
-        [[nodiscard]] auto Runtime() const noexcept -> const std::shared_ptr<AccountRuntime>&
+
+        /**
+         * @brief 借用绑定的账户运行时句柄。
+         * @return 共享指针的只读引用，有效期不超过本对象。
+         */
+        [[nodiscard]] auto Runtime() const noexcept
+            -> const std::shared_ptr<AccountRuntime>&
         {
             return Runtime_;
         }
-        /** @brief 活动资源约束跟随正式发布；独立 store 尚未接发布器时使用其冻结策略。 */
-        [[nodiscard]] auto ResourcePolicy() const noexcept -> std::shared_ptr<const PolicySnapshot>;
+
+        /**
+         * @brief 获取当前发布的活动资源策略。
+         * @return 发布源中的策略；没有发布源时返回绑定的冻结策略，未找到时可为空。
+         */
+        [[nodiscard]] auto ResourcePolicy() const noexcept
+            -> std::shared_ptr<const PolicySnapshot>;
 
     private:
         friend class AccountStore;
+
+        /** @brief 创建账户绑定所需的认证材料、策略和运行时。 */
         struct CreateRequest final
         {
-            std::shared_ptr<const AccountMaterials> Materials;
+            /** @brief 不可变的账户认证材料。 */
+            std::shared_ptr<const AccountMaterial> Materials;
+            /** @brief 绑定时冻结的账户策略。 */
             std::shared_ptr<const PolicySnapshot> Policy;
+            /** @brief 账户共享的运行时账本。 */
             std::shared_ptr<AccountRuntime> Runtime;
         };
+
+        /**
+         * @brief 接管创建绑定所需的句柄。
+         * @param Request 按值接收的材料、策略和运行时。
+         */
         explicit AccountBinding(CreateRequest Request)
             : Materials_(std::move(Request.Materials)), Policy_(std::move(Request.Policy)),
               Runtime_(std::move(Request.Runtime))
         {
         }
-        const std::shared_ptr<const AccountMaterials> Materials_;
+
+        /** @brief 绑定的认证材料。 */
+        const std::shared_ptr<const AccountMaterial> Materials_;
+        /** @brief 绑定时冻结的策略。 */
         const std::shared_ptr<const PolicySnapshot> Policy_;
+        /** @brief 共享的账户运行时账本。 */
         const std::shared_ptr<AccountRuntime> Runtime_;
     };
 } // namespace Prism::Account

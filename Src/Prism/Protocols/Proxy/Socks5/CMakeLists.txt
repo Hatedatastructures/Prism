@@ -1,0 +1,28 @@
+PrismAddStaticTarget(PrismProtocolSocks5
+    SOURCES
+        Wire.cpp
+        Binding.cpp
+        Socks5.cpp
+        Packet/Address.cpp
+        Packet/Association.cpp
+        Packet/AssociationGate.cpp
+        Packet/Retirement.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Address.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Messages.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Auth.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Handshake.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/HandshakeRead.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Session/Io.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Packet/Packet.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Reply.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Socks5.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Types.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Packet/Association.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Packet/AssociationGate.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Socks5/Packet/Retirement.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Packet/Address.hpp
+)

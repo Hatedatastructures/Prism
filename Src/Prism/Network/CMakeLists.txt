@@ -1,0 +1,83 @@
+# 网络值模型、传输层、DNS 与入口网关。
+add_subdirectory(Transport)
+add_subdirectory(Boundary)
+
+PrismAddStaticTarget(PrismNetworkModel
+    SOURCES
+        Values.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/DomainName.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Host.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/HostText.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Target.hpp
+)
+target_link_libraries(PrismNetworkModel PRIVATE BoostSystemHeaderOnly)
+
+PrismAddStaticTarget(PrismNet
+    SOURCES
+        Dns/Message/AddrList.cpp
+        Dns/Message/Answer.cpp
+        Dns/Cache.cpp
+        Dns/Config.cpp
+        Dialer.cpp
+        Dns/Upstream/Doh.cpp
+        Dns/Upstream/QueryExec.cpp
+        Dns/Message/QueryKey.cpp
+        Dns/Message/QueryIds.cpp
+        Dns/Message/Record.cpp
+        Dns/Resolver.cpp
+        Dns/ResolverState.cpp
+        Dns/Rules.cpp
+        Dns/Upstream/Upstream.cpp
+        Packet/AssociationFactory.cpp
+        Packet/Egress.cpp
+        Relay.cpp
+        SocketTransfer.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Packet/AssociationFactory.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Packet/Egress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dialer/Dialer.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dialer/Stream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/TryExpiry.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Message/AddrList.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Message/Answer.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Cache.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Coalescer.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Config.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Upstream/ConnPool.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Upstream/Doh.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Message/QueryKey.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Resolver.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Rules.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Upstream/Transport.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Upstream/Upstream.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dns/Upstream/Types.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Relay.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dialer/Egress.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dialer/RelayService.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Dialer/Worker.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/SocketTransfer.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Resolve/AliasIndex.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/CheckAnswer.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/ResolveOptions.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Deadline.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/DohReply.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Resolve/Exchange.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Resolve/Fallback.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/MaintOwner.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/Name.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Resolve/QueryExec.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Resolve/QueryIds.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/Record.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/CacheResult.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/ResolveFault.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/ResolveOwner.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/Scan.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/TcpLink.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/TlsLink.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/PacketLink.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/State.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Upstream/Resolve.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Dns/Detail/Message/Wire.hpp
+)

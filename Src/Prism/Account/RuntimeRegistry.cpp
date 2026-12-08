@@ -18,561 +18,600 @@
 
 namespace Prism::Account
 {
-            AccountRuntimeRegistry::Mutation::Mutation(std::atomic_flag &Gate) noexcept : Gate_(Gate)
-            {
-                Acquired_ = !Gate_.test_and_set(std::memory_order_acquire);
-            }
+    RuntimeReg::Mutation::Mutation(std::atomic_flag& Gate) noexcept : Gate_(Gate)
+    {
+        Acquired_ = !Gate_.test_and_set(std::memory_order_acquire);
+    }
 
-            AccountRuntimeRegistry::Mutation::~Mutation()
-            {
-                if (Acquired_)
-                {
-                    Gate_.clear(std::memory_order_release);
-                    Gate_.notify_all();
-                }
-            }
-
-            auto AccountRuntimeRegistry::Mutation::Acquired() const noexcept -> bool { return Acquired_; }
-
-        AccountRuntimeRegistry::RuntimeBindingTransaction::~RuntimeBindingTransaction()
+    RuntimeReg::Mutation::~Mutation()
+    {
+        if (Acquired_)
         {
-            Rollback();
+            Gate_.clear(std::memory_order_release);
+            Gate_.notify_all();
         }
+    }
 
-        auto AccountRuntimeRegistry::RuntimeBindingTransaction::Publish() noexcept
-            -> std::expected<void, Failure>
+    auto RuntimeReg::Mutation::Acquired() const noexcept
+        -> bool
+    {
+        return Acquired_;
+    }
+
+    RuntimeReg::RuntimeBindingTransaction::~RuntimeBindingTransaction()
+    {
+        Rollback();
+    }
+
+    auto RuntimeReg::RuntimeBindingTransaction::Publish() noexcept
+        -> std::expected<void, Failure>
+    {
+        if (!Owner_ || Applied_ || RolledBack_)
         {
-            if (!Owner_ || Applied_ || RolledBack_)
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Owner_->Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Owner_->Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        try
+        {
+            Owner_->ApplyRuntimeBindings(*this);
+        }
+        catch (...)
+        {
+            Owner_->RestoreRuntimeBindingsLocked(*this);
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        Applied_ = true;
+        return {};
+    }
+
+    auto RuntimeReg::RuntimeBindingTransaction::Finalize() noexcept
+        -> void
+    {
+        if (!Applied_ || Finalized_)
+        {
+            return;
+        }
+        Finalized_ = true;
+        Changes_.clear();
+        Owner_.reset();
+    }
+
+    auto RuntimeReg::RuntimeBindingTransaction::Rollback() noexcept
+        -> void
+    {
+        if (!Owner_ || Finalized_ || RolledBack_)
+        {
+            return;
+        }
+        if (Applied_)
+        {
+            for (;;)
             {
-                return std::unexpected(Failure{Code::InvalidArgument});
+                Owner_->Mutation_.wait(true, std::memory_order_acquire);
+                Mutation Guard(Owner_->Mutation_);
+                if (!Guard.Acquired())
+                {
+                    continue;
+                }
+                Owner_->RestoreRuntimeBindingsLocked(*this);
+                break;
             }
-            Mutation Guard(Owner_->Mutation_);
+        }
+        RolledBack_ = true;
+        Changes_.clear();
+        Owner_.reset();
+    }
+
+    RuntimeReg::RuntimeBindingTransaction::RuntimeBindingTransaction(std::shared_ptr<RuntimeReg> Owner,
+        std::vector<Change> Changes)
+        : Owner_(std::move(Owner)), Changes_(std::move(Changes))
+    {
+    }
+
+    RuntimeReg::RuntimeReg(const PolicyVersion InitialVersion) : NextPolicyVersion_(InitialVersion.Value())
+    {
+        if (!InitialVersion)
+        {
+            throw std::invalid_argument("invalid initial account policy version");
+        }
+    }
+
+    auto RuntimeReg::AttachPolicySource(std::shared_ptr<PolicySource> Source)
+        -> std::expected<void, Failure>
+    {
+        if (!Source || PolicySource_)
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        PolicySource_ = std::move(Source);
+        for (const auto& Entry : Runtimes_)
+        {
+            if (const auto Runtime = Entry.second.lock())
+            {
+                Runtime->AttachPolicySource(PolicySource_);
+            }
+        }
+        return {};
+    }
+
+    auto RuntimeReg::AttachUsagePersistence(std::shared_ptr<UsagePort> Persistence, std::string Incarnation)
+        -> std::expected<void, Failure>
+    {
+        if (!Persistence || Incarnation.empty())
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (!PolicySource_ || Persistence_)
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        std::vector<std::pair<std::shared_ptr<AccountRuntime>, std::shared_ptr<XferBudget>>> Prepared;
+        try
+        {
+            Prepared.reserve(Runtimes_.size());
+            for (const auto& Entry : Runtimes_)
+            {
+                const auto Runtime = Entry.second.lock();
+                if (!Runtime || Runtime->Transfer())
+                {
+                    continue;
+                }
+                const auto StableKey = Runtime->StableKey();
+                if (StableKey.empty())
+                {
+                    return std::unexpected(Failure{Code::InvalidArgument});
+                }
+                Prepared.emplace_back(Runtime,
+                    std::make_shared<XferBudget>(XferBudgetOptions{Runtime->AccountId(), StableKey,
+                        PolicySource_, Persistence, Incarnation}));
+            }
+        }
+        catch (...)
+        {
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        Persistence_ = std::move(Persistence);
+        Incarnation_ = std::move(Incarnation);
+        for (auto& [Runtime, Transfer] : Prepared)
+        {
+            Runtime->AttachTransfer(std::move(Transfer));
+        }
+        return {};
+    }
+
+    auto RuntimeReg::FlushUsage(const bool Final)
+        -> Net::awaitable<std::expected<void, Failure>>
+    {
+        std::vector<std::pair<std::shared_ptr<AccountRuntime>, std::shared_ptr<XferBudget>>> Owners;
+        {
+            Mutation Guard(Mutation_);
             if (!Guard.Acquired())
             {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            if (Owner_->Closed_)
-            {
-                return std::unexpected(Failure{Code::Canceled});
+                co_return std::unexpected(MakeFailure(FailureReason::Busy));
             }
             try
             {
-                Owner_->ApplyRuntimeBindings(*this);
-            }
-            catch (...)
-            {
-                Owner_->RestoreRuntimeBindingsLocked(*this);
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-            Applied_ = true;
-            return {};
-        }
-
-        auto AccountRuntimeRegistry::RuntimeBindingTransaction::Finalize() noexcept -> void
-        {
-            if (!Applied_ || Finalized_)
-            {
-                return;
-            }
-            Finalized_ = true;
-            Changes_.clear();
-            Owner_.reset();
-        }
-
-        auto AccountRuntimeRegistry::RuntimeBindingTransaction::Rollback() noexcept -> void
-        {
-            if (!Owner_ || Finalized_ || RolledBack_)
-            {
-                return;
-            }
-            if (Applied_)
-            {
-                for (;;)
-                {
-                    Owner_->Mutation_.wait(true, std::memory_order_acquire);
-                    Mutation Guard(Owner_->Mutation_);
-                    if (!Guard.Acquired())
-                    {
-                        continue;
-                    }
-                    Owner_->RestoreRuntimeBindingsLocked(*this);
-                    break;
-                }
-            }
-            RolledBack_ = true;
-            Changes_.clear();
-            Owner_.reset();
-        }
-
-        AccountRuntimeRegistry::RuntimeBindingTransaction::RuntimeBindingTransaction(
-            std::shared_ptr<AccountRuntimeRegistry> Owner,
-            std::vector<Change> Changes)
-            : Owner_(std::move(Owner)),
-              Changes_(std::move(Changes))
-        {
-        }
-
-        AccountRuntimeRegistry::AccountRuntimeRegistry(const PolicyVersion InitialVersion)
-            : NextPolicyVersion_(InitialVersion.Value())
-        {
-            if (!InitialVersion)
-            {
-                throw std::invalid_argument("invalid initial account policy version");
-            }
-        }
-
-        auto AccountRuntimeRegistry::AttachPolicySource(std::shared_ptr<PolicySource> Source)
-            -> std::expected<void, Failure>
-        {
-            if (!Source || PolicySource_) return std::unexpected(Failure{Code::InvalidArgument});
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired()) return std::unexpected(MakeFailure(FailureReason::Busy));
-            PolicySource_ = std::move(Source);
-            for (const auto& Entry : Runtimes_)
-                if (const auto Runtime = Entry.second.lock()) Runtime->AttachPolicySource(PolicySource_);
-            return {};
-        }
-
-        auto AccountRuntimeRegistry::AttachUsagePersistence(std::shared_ptr<UsagePersistence> Persistence,
-            std::string Incarnation) -> std::expected<void, Failure>
-        {
-            if (!Persistence || Incarnation.empty())
-                return std::unexpected(Failure{Code::InvalidArgument});
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired()) return std::unexpected(MakeFailure(FailureReason::Busy));
-            if (!PolicySource_ || Persistence_)
-                return std::unexpected(Failure{Code::InvalidArgument});
-            std::vector<std::pair<std::shared_ptr<AccountRuntime>,
-                std::shared_ptr<TransferBudget>>> Prepared;
-            try
-            {
-                Prepared.reserve(Runtimes_.size());
+                Owners.reserve(Runtimes_.size());
                 for (const auto& Entry : Runtimes_)
                 {
-                    const auto Runtime = Entry.second.lock();
-                    if (!Runtime || Runtime->Transfer()) continue;
-                    const auto StableKey = Runtime->StableKey();
-                    if (StableKey.empty())
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    Prepared.emplace_back(Runtime,
-                        std::make_shared<TransferBudget>(TransferBudgetOptions{
-                            Runtime->AccountId(), StableKey,
-                            PolicySource_, Persistence, Incarnation}));
+                    if (const auto Runtime = Entry.second.lock())
+                    {
+                        Owners.emplace_back(Runtime, Runtime->Transfer());
+                    }
                 }
             }
             catch (...)
             {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
+                co_return std::unexpected(Failure{Code::ResourceUnavailable});
             }
-            Persistence_ = std::move(Persistence);
-            Incarnation_ = std::move(Incarnation);
-            for (auto& [Runtime, Transfer] : Prepared)
-                Runtime->AttachTransfer(std::move(Transfer));
+        }
+        for (const auto& [Runtime, Transfer] : Owners)
+        {
+            if (!Transfer)
+            {
+                continue;
+            }
+            if (!Final)
+            {
+                const auto Read = co_await Transfer->Read();
+                if (!Read)
+                {
+                    co_return std::unexpected(Read.error());
+                }
+            }
+            else
+            {
+                const auto Flushed = co_await Transfer->Flush(true);
+                if (!Flushed)
+                {
+                    co_return std::unexpected(Flushed.error());
+                }
+            }
+        }
+        co_return std::expected<void, Failure>{};
+    }
+
+    auto RuntimeReg::AttachAdmissionAuthority(
+        const std::shared_ptr<Prism::Contract::AdmissionAuth>& Authority)
+        -> std::expected<void, Failure>
+    {
+        if (!Authority)
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        if (const auto Existing = Authority_.lock(); Existing && Existing != Authority)
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Authority_ = Authority;
+        for (const auto& Entry : Runtimes_)
+        {
+            if (const auto Runtime = Entry.second.lock())
+            {
+                Runtime->AttachAuthority(Authority_);
+            }
+        }
+        return {};
+    }
+
+    auto RuntimeReg::FindOrCreate(const Prism::AccountId Id, const std::uint32_t WorkerCount)
+        -> std::expected<std::shared_ptr<AccountRuntime>, Failure>
+    {
+        if (!Id || WorkerCount == 0U || WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount)
+        {
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        if (const auto It = Runtimes_.find(Id); It != Runtimes_.end())
+        {
+            if (auto Runtime = It->second.lock())
+            {
+                return Runtime;
+            }
+            Runtimes_.erase(It);
+        }
+        std::erase_if(Runtimes_, [](const auto& Entry) { return Entry.second.expired(); });
+        if (Runtimes_.size() == MaxRuntimeRecords)
+        {
+            return std::unexpected(MakeFailure(FailureReason::Accounts));
+        }
+        try
+        {
+            auto Runtime = std::make_shared<AccountRuntime>(Id, WorkerCount);
+            Runtime->AttachAuthority(Authority_);
+            Runtime->AttachPolicySource(PolicySource_);
+            Runtimes_.emplace(Id, Runtime);
+            return Runtime;
+        }
+        catch (...)
+        {
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+    }
+
+    auto RuntimeReg::Revoke(const Prism::AccountId Id) noexcept
+        -> std::expected<void, Failure>
+    {
+        return RevokeMany(std::span<const Prism::AccountId>(&Id, 1U));
+    }
+
+    auto RuntimeReg::RevokeMany(const std::span<const Prism::AccountId> Ids) noexcept
+        -> std::expected<void, Failure>
+    {
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        const auto Authority = Authority_.lock();
+        if (!Authority)
+        {
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        return Authority->RevokeAccounts(Ids);
+    }
+
+    auto RuntimeReg::RevokeAll() noexcept
+        -> std::expected<void, Failure>
+    {
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
             return {};
         }
-
-        auto AccountRuntimeRegistry::FlushUsage(const bool Final)
-            -> Net::awaitable<std::expected<void, Failure>>
+        const auto Authority = Authority_.lock();
+        if (!Authority)
         {
-            std::vector<std::pair<std::shared_ptr<AccountRuntime>, std::shared_ptr<TransferBudget>>> Owners;
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        const auto Closed = Authority->CloseAllAccounts();
+        if (Closed)
+        {
+            Closed_ = true;
+        }
+        return Closed;
+    }
+
+    auto RuntimeReg::AllocatePolicyVersion() noexcept
+        -> std::expected<PolicyVersion, Failure>
+    {
+        auto Current = NextPolicyVersion_.load(std::memory_order_relaxed);
+        for (;;)
+        {
+            if (Current == 0U || Current == std::numeric_limits<std::uint64_t>::max())
             {
-                Mutation Guard(Mutation_);
-                if (!Guard.Acquired()) co_return std::unexpected(MakeFailure(FailureReason::Busy));
-                try
+                return std::unexpected(MakeFailure(FailureReason::VersionExhausted));
+            }
+            if (NextPolicyVersion_.compare_exchange_weak(Current, Current + 1U, std::memory_order_relaxed,
+                    std::memory_order_relaxed))
+            {
+                return PolicyVersion{Current};
+            }
+        }
+    }
+
+    auto RuntimeReg::IsRevoked(const Prism::AccountId Id) const noexcept
+        -> bool
+    {
+        const auto Authority = Authority_.lock();
+        if (!Authority)
+        {
+            return true;
+        }
+        const auto Snapshot = Authority->Load();
+        return !Snapshot || Snapshot->IsRevoked(Id);
+    }
+
+    auto RuntimeReg::PrepareRuntimeBindings(const std::span<const RuntimeBindingRequest> Bindings)
+        -> std::expected<std::shared_ptr<RuntimeBindingTransaction>, Failure>
+    {
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        std::vector<RuntimeBindingTransaction::Change> Changes;
+        try
+        {
+            Changes.reserve(Bindings.size());
+            for (const auto& Binding : Bindings)
+            {
+                if (!Binding.Runtime || Binding.StableKey.empty())
                 {
-                    Owners.reserve(Runtimes_.size());
-                    for (const auto& Entry : Runtimes_)
+                    return std::unexpected(Failure{Code::InvalidArgument});
+                }
+                const auto Duplicate =
+                    std::find_if(Changes.begin(), Changes.end(), [&Binding](const auto& Change)
+                        { return Change.Runtime->AccountId() == Binding.Runtime->AccountId(); });
+                if (Duplicate != Changes.end())
+                {
+                    return std::unexpected(Failure{Code::InvalidArgument});
+                }
+                const auto Existing = Runtimes_.find(Binding.Runtime->AccountId());
+                bool WasRegistered = false;
+                std::weak_ptr<AccountRuntime> PreviousRuntime;
+                std::string RegisteredKey;
+                if (Existing != Runtimes_.end())
+                {
+                    if (const auto Registered = Existing->second.lock())
                     {
-                        if (const auto Runtime = Entry.second.lock())
-                            Owners.emplace_back(Runtime, Runtime->Transfer());
+                        PreviousRuntime = Registered;
+                        if (Registered == Binding.Runtime)
+                        {
+                            WasRegistered = true;
+                            RegisteredKey = Registered->StableKey();
+                        }
+                        else if (!Registered->StableKey().empty())
+                        {
+                            return std::unexpected(Failure{Code::InvalidArgument});
+                        }
                     }
                 }
-                catch (...)
+                const auto ExistingKey = Binding.Runtime->StableKey();
+                auto ExistingTransfer = Binding.Runtime->Transfer();
+                if (!RegisteredKey.empty() && RegisteredKey != Binding.StableKey)
                 {
-                    co_return std::unexpected(Failure{Code::ResourceUnavailable});
+                    return std::unexpected(Failure{Code::InvalidArgument});
                 }
+                if (!ExistingKey.empty() && ExistingKey != Binding.StableKey)
+                {
+                    return std::unexpected(Failure{Code::InvalidArgument});
+                }
+                auto Transfer = ExistingTransfer;
+                if (Transfer && Transfer->AccountKey() != Binding.StableKey)
+                {
+                    return std::unexpected(Failure{Code::InvalidArgument});
+                }
+                if (!Transfer && Persistence_ && PolicySource_)
+                {
+                    Transfer = std::make_shared<XferBudget>(XferBudgetOptions{Binding.Runtime->AccountId(),
+                        Binding.StableKey, PolicySource_, Persistence_, Incarnation_});
+                }
+                Changes.push_back({Binding.Runtime, std::string(Binding.StableKey), std::move(Transfer),
+                    ExistingKey, std::move(ExistingTransfer), std::move(PreviousRuntime), WasRegistered});
             }
-            for (const auto& [Runtime, Transfer] : Owners)
-            {
-                if (!Transfer) continue;
-                if (!Final)
-                {
-                    const auto Read = co_await Transfer->Read();
-                    if (!Read) co_return std::unexpected(Read.error());
-                }
-                else
-                {
-                    const auto Flushed = co_await Transfer->Flush(true);
-                    if (!Flushed) co_return std::unexpected(Flushed.error());
-                }
-            }
-            co_return std::expected<void, Failure>{};
         }
-
-        auto AccountRuntimeRegistry::AttachAdmissionAuthority(
-            const std::shared_ptr<Prism::Contract::AccountAdmissionAuthority> &Authority)
-            -> std::expected<void, Failure>
+        catch (...)
         {
-            if (!Authority)
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        std::shared_ptr<RuntimeBindingTransaction> Transaction;
+        try
+        {
+            Transaction = std::shared_ptr<RuntimeBindingTransaction>(
+                new RuntimeBindingTransaction(shared_from_this(), std::move(Changes)));
+        }
+        catch (...)
+        {
+            return std::unexpected(Failure{Code::ResourceUnavailable});
+        }
+        return Transaction;
+    }
+
+    auto RuntimeReg::ApplyRuntimeBindings(RuntimeBindingTransaction& Transaction)
+        -> void
+    {
+        auto Next = Runtimes_;
+        std::erase_if(Next, [](const auto& Entry) { return Entry.second.expired(); });
+        for (const auto& Change : Transaction.Changes_)
+        {
+            if (!Change.WasRegistered)
             {
-                return std::unexpected(Failure{Code::InvalidArgument});
+                Next.insert_or_assign(Change.Runtime->AccountId(), Change.Runtime);
             }
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired())
+        }
+        if (Next.size() > MaxRuntimeRecords)
+        {
+            throw std::length_error("runtime registry capacity");
+        }
+        for (auto& Change : Transaction.Changes_)
+        {
+            std::shared_ptr<XferBudget> Transfer;
+            if (Change.Transfer)
             {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
+                Transfer = std::move(Change.Transfer);
             }
-            if (Closed_)
+            else
             {
-                return std::unexpected(Failure{Code::Canceled});
+                Transfer = Change.Runtime->Transfer();
             }
-            if (const auto Existing = Authority_.lock(); Existing && Existing != Authority)
+            if (!Transfer && Persistence_ && PolicySource_)
             {
-                return std::unexpected(Failure{Code::InvalidArgument});
+                Transfer = std::make_shared<XferBudget>(XferBudgetOptions{Change.Runtime->AccountId(),
+                    Change.StableKey, PolicySource_, Persistence_, Incarnation_});
             }
-            Authority_ = Authority;
-            for (const auto &Entry : Runtimes_)
+            Change.Runtime->ApplyStableKeyAndTransfer(std::move(Change.StableKey), std::move(Transfer));
+            if (!Change.WasRegistered)
             {
-                if (const auto Runtime = Entry.second.lock())
+                Change.Runtime->AttachAuthority(Authority_);
+                Change.Runtime->AttachPolicySource(PolicySource_);
+            }
+        }
+        Runtimes_.swap(Next);
+        // 保持 owner 以支持 generation CAS 失败后的恢复；成功提交由 Finalize 释放。
+    }
+
+    auto RuntimeReg::RestoreRuntimeBindingsLocked(RuntimeBindingTransaction& Transaction) noexcept
+        -> void
+    {
+        for (auto It = Transaction.Changes_.rbegin(); It != Transaction.Changes_.rend(); ++It)
+        {
+            try
+            {
+                if (It->Runtime->StableKey() != It->PreviousStableKey ||
+                    It->Runtime->Transfer() != It->PreviousTransfer)
                 {
-                    Runtime->AttachAuthority(Authority_);
+                    It->Runtime->ApplyStableKeyAndTransfer(std::string(It->PreviousStableKey),
+                        It->PreviousTransfer);
+                }
+                if (!It->WasRegistered)
+                {
+                    const auto Entry = Runtimes_.find(It->Runtime->AccountId());
+                    if (Entry != Runtimes_.end() && Entry->second.lock() == It->Runtime)
+                    {
+                        if (const auto Previous = It->PreviousRuntime.lock())
+                        {
+                            Entry->second = Previous;
+                        }
+                        else
+                        {
+                            Runtimes_.erase(Entry);
+                        }
+                    }
                 }
             }
-            return {};
+            catch (...)
+            {
+            }
         }
+    }
 
-        auto AccountRuntimeRegistry::FindOrCreate(
-            const Prism::AccountId Id,
-            const std::uint32_t WorkerCount)
-            -> std::expected<std::shared_ptr<AccountRuntime>, Failure>
+    auto RuntimeReg::ResolveForPreparation(const Prism::AccountId Id, const std::string_view StableKey,
+        const std::uint32_t WorkerCount)
+        -> std::expected<std::shared_ptr<AccountRuntime>, Failure>
+    {
+        if (!Id || StableKey.empty() || WorkerCount == 0U ||
+            WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount)
         {
-            if (!Id || WorkerCount == 0U || WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount)
+            return std::unexpected(Failure{Code::InvalidArgument});
+        }
+        Mutation Guard(Mutation_);
+        if (!Guard.Acquired())
+        {
+            return std::unexpected(MakeFailure(FailureReason::Busy));
+        }
+        if (Closed_)
+        {
+            return std::unexpected(Failure{Code::Canceled});
+        }
+        if (const auto Existing = Runtimes_.find(Id); Existing != Runtimes_.end())
+        {
+            if (const auto Runtime = Existing->second.lock())
             {
-                return std::unexpected(Failure{Code::InvalidArgument});
-            }
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired())
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            if (Closed_)
-            {
-                return std::unexpected(Failure{Code::Canceled});
-            }
-            if (const auto It = Runtimes_.find(Id); It != Runtimes_.end())
-            {
-                if (auto Runtime = It->second.lock())
+                const auto RegisteredKey = Runtime->StableKey();
+                if (RegisteredKey.empty() || RegisteredKey == StableKey)
                 {
                     return Runtime;
                 }
-                Runtimes_.erase(It);
-            }
-            std::erase_if(Runtimes_, [](const auto &Entry) { return Entry.second.expired(); });
-            if (Runtimes_.size() == MaxRuntimeRecords)
-            {
-                return std::unexpected(MakeFailure(FailureReason::Accounts));
-            }
-            try
-            {
-                auto Runtime = std::make_shared<AccountRuntime>(Id, WorkerCount);
-                Runtime->AttachAuthority(Authority_);
-                Runtime->AttachPolicySource(PolicySource_);
-                Runtimes_.emplace(Id, Runtime);
-                return Runtime;
-            }
-            catch (...)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
             }
         }
-
-        auto AccountRuntimeRegistry::Revoke(const Prism::AccountId Id) noexcept
-            -> std::expected<void, Failure>
+        try
         {
-            return RevokeMany(std::span<const Prism::AccountId>(&Id, 1U));
+            auto Candidate = std::make_shared<AccountRuntime>(Id, WorkerCount);
+            Candidate->AttachAuthority(Authority_);
+            Candidate->AttachPolicySource(PolicySource_);
+            return Candidate;
         }
-
-        auto AccountRuntimeRegistry::RevokeMany(
-            const std::span<const Prism::AccountId> Ids) noexcept
-            -> std::expected<void, Failure>
+        catch (...)
         {
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired())
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            if (Closed_)
-            {
-                return std::unexpected(Failure{Code::Canceled});
-            }
-            const auto Authority = Authority_.lock();
-            if (!Authority)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-            return Authority->RevokeAccounts(Ids);
+            return std::unexpected(Failure{Code::ResourceUnavailable});
         }
-
-        auto AccountRuntimeRegistry::RevokeAll() noexcept -> std::expected<void, Failure>
-        {
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired())
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            if (Closed_)
-            {
-                return {};
-            }
-            const auto Authority = Authority_.lock();
-            if (!Authority)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-            const auto Closed = Authority->CloseAllAccounts();
-            if (Closed)
-            {
-                Closed_ = true;
-            }
-            return Closed;
-        }
-
-        auto AccountRuntimeRegistry::AllocatePolicyVersion() noexcept -> std::expected<PolicyVersion, Failure>
-        {
-            auto Current = NextPolicyVersion_.load(std::memory_order_relaxed);
-            for (;;)
-            {
-                if (Current == 0U || Current == std::numeric_limits<std::uint64_t>::max())
-                {
-                    return std::unexpected(MakeFailure(FailureReason::VersionExhausted));
-                }
-                if (NextPolicyVersion_.compare_exchange_weak(
-                        Current, Current + 1U, std::memory_order_relaxed,
-                        std::memory_order_relaxed))
-                {
-                    return PolicyVersion{Current};
-                }
-            }
-        }
-
-        auto AccountRuntimeRegistry::IsRevoked(const Prism::AccountId Id) const noexcept -> bool
-        {
-            const auto Authority = Authority_.lock();
-            if (!Authority)
-            {
-                return true;
-            }
-            const auto Snapshot = Authority->Load();
-            return !Snapshot || Snapshot->IsRevoked(Id);
-        }
-
-        auto AccountRuntimeRegistry::PrepareRuntimeBindings(
-            const std::span<const RuntimeBindingRequest> Bindings)
-            -> std::expected<std::shared_ptr<RuntimeBindingTransaction>, Failure>
-        {
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired())
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            if (Closed_)
-            {
-                return std::unexpected(Failure{Code::Canceled});
-            }
-            std::vector<RuntimeBindingTransaction::Change> Changes;
-            try
-            {
-                Changes.reserve(Bindings.size());
-                for (const auto& Binding : Bindings)
-                {
-                    if (!Binding.Runtime || Binding.StableKey.empty())
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    const auto Duplicate = std::find_if(
-                        Changes.begin(), Changes.end(),
-                        [&Binding](const auto &Change)
-                        {
-                            return Change.Runtime->AccountId() ==
-                                Binding.Runtime->AccountId();
-                        });
-                    if (Duplicate != Changes.end())
-                    {
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    }
-                    const auto Existing = Runtimes_.find(Binding.Runtime->AccountId());
-                    bool WasRegistered = false;
-                    std::weak_ptr<AccountRuntime> PreviousRuntime;
-                    std::string RegisteredKey;
-                    if (Existing != Runtimes_.end())
-                    {
-                        if (const auto Registered = Existing->second.lock())
-                        {
-                            PreviousRuntime = Registered;
-                            if (Registered == Binding.Runtime)
-                            {
-                                WasRegistered = true;
-                                RegisteredKey = Registered->StableKey();
-                            }
-                            else if (!Registered->StableKey().empty())
-                            {
-                                return std::unexpected(Failure{Code::InvalidArgument});
-                            }
-                        }
-                    }
-                    const auto ExistingKey = Binding.Runtime->StableKey();
-                    auto ExistingTransfer = Binding.Runtime->Transfer();
-                    if (!RegisteredKey.empty() && RegisteredKey != Binding.StableKey)
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    if (!ExistingKey.empty() && ExistingKey != Binding.StableKey)
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    auto Transfer = ExistingTransfer;
-                    if (Transfer && Transfer->AccountKey() != Binding.StableKey)
-                        return std::unexpected(Failure{Code::InvalidArgument});
-                    if (!Transfer && Persistence_ && PolicySource_)
-                    {
-                        Transfer = std::make_shared<TransferBudget>(TransferBudgetOptions{
-                            Binding.Runtime->AccountId(), Binding.StableKey,
-                            PolicySource_, Persistence_, Incarnation_});
-                    }
-                    Changes.push_back({
-                        Binding.Runtime,
-                        std::string(Binding.StableKey),
-                        std::move(Transfer),
-                        ExistingKey,
-                        std::move(ExistingTransfer),
-                        std::move(PreviousRuntime),
-                        WasRegistered});
-                }
-            }
-            catch (...)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-            std::shared_ptr<RuntimeBindingTransaction> Transaction;
-            try
-            {
-                Transaction = std::shared_ptr<RuntimeBindingTransaction>(
-                    new RuntimeBindingTransaction(
-                        shared_from_this(), std::move(Changes)));
-            }
-            catch (...)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-            return Transaction;
-        }
-
-        auto AccountRuntimeRegistry::ApplyRuntimeBindings(
-            RuntimeBindingTransaction &Transaction) -> void
-        {
-            auto Next = Runtimes_;
-            std::erase_if(Next,
-                [](const auto &Entry) { return Entry.second.expired(); });
-            for (const auto &Change : Transaction.Changes_)
-            {
-                if (!Change.WasRegistered)
-                {
-                    Next.insert_or_assign(Change.Runtime->AccountId(), Change.Runtime);
-                }
-            }
-            if (Next.size() > MaxRuntimeRecords)
-            {
-                throw std::length_error("runtime registry capacity");
-            }
-            for (auto &Change : Transaction.Changes_)
-            {
-                auto Transfer = Change.Transfer ? std::move(Change.Transfer)
-                                               : Change.Runtime->Transfer();
-                if (!Transfer && Persistence_ && PolicySource_)
-                {
-                    Transfer = std::make_shared<TransferBudget>(TransferBudgetOptions{
-                        Change.Runtime->AccountId(), Change.StableKey,
-                        PolicySource_, Persistence_, Incarnation_});
-                }
-                Change.Runtime->ApplyStableKeyAndTransfer(
-                    std::move(Change.StableKey), std::move(Transfer));
-                if (!Change.WasRegistered)
-                {
-                    Change.Runtime->AttachAuthority(Authority_);
-                    Change.Runtime->AttachPolicySource(PolicySource_);
-                }
-            }
-            Runtimes_.swap(Next);
-            // 保持 owner 以支持 generation CAS 失败后的恢复；成功提交由 Finalize 释放。
-        }
-
-        auto AccountRuntimeRegistry::RestoreRuntimeBindingsLocked(
-            RuntimeBindingTransaction &Transaction) noexcept -> void
-        {
-            for (auto It = Transaction.Changes_.rbegin();
-                It != Transaction.Changes_.rend(); ++It)
-            {
-                try
-                {
-                    if (It->Runtime->StableKey() != It->PreviousStableKey ||
-                        It->Runtime->Transfer() != It->PreviousTransfer)
-                    {
-                        It->Runtime->ApplyStableKeyAndTransfer(
-                            std::string(It->PreviousStableKey),
-                            It->PreviousTransfer);
-                    }
-                    if (!It->WasRegistered)
-                    {
-                        const auto Entry = Runtimes_.find(It->Runtime->AccountId());
-                        if (Entry != Runtimes_.end() &&
-                            Entry->second.lock() == It->Runtime)
-                        {
-                            if (const auto Previous = It->PreviousRuntime.lock())
-                            {
-                                Entry->second = Previous;
-                            }
-                            else
-                            {
-                                Runtimes_.erase(Entry);
-                            }
-                        }
-                    }
-                }
-                catch (...)
-                {
-                }
-            }
-        }
-
-        auto AccountRuntimeRegistry::ResolveForPreparation(
-            const Prism::AccountId Id,
-            const std::string_view StableKey,
-            const std::uint32_t WorkerCount)
-            -> std::expected<std::shared_ptr<AccountRuntime>, Failure>
-        {
-            if (!Id || StableKey.empty() || WorkerCount == 0U ||
-                WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount)
-            {
-                return std::unexpected(Failure{Code::InvalidArgument});
-            }
-            Mutation Guard(Mutation_);
-            if (!Guard.Acquired()) return std::unexpected(MakeFailure(FailureReason::Busy));
-            if (Closed_) return std::unexpected(Failure{Code::Canceled});
-            if (const auto Existing = Runtimes_.find(Id); Existing != Runtimes_.end())
-            {
-                if (const auto Runtime = Existing->second.lock())
-                {
-                    const auto RegisteredKey = Runtime->StableKey();
-                    if (RegisteredKey.empty() || RegisteredKey == StableKey)
-                    {
-                        return Runtime;
-                    }
-                }
-            }
-            try
-            {
-                auto Candidate = std::make_shared<AccountRuntime>(Id, WorkerCount);
-                Candidate->AttachAuthority(Authority_);
-                Candidate->AttachPolicySource(PolicySource_);
-                return Candidate;
-            }
-            catch (...)
-            {
-                return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
-        }
-}
+    }
+} // namespace Prism::Account

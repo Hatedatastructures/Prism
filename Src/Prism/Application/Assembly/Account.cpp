@@ -1,11 +1,11 @@
 /** @file Account.cpp @brief Prism 账户凭据和协议账户目录冷路径装配。 */
 
-#include <Prism/Application/Assembly/Account.hpp>
-#include <Prism/Application/Startup/Detail/Errors.hpp>
 #include <Prism/Account/Account.hpp>
-#include <Prism/Composition/Protocol/ProtocolCatalog.hpp>
-#include <Prism/Composition/Provider/Credential/Preparation.hpp>
-#include <Prism/Foundation/ByteSpan.hpp>
+#include <Prism/Application/Assembly/Account.hpp>
+#include <Prism/Application/Composition/CredentialPrepare.hpp>
+#include <Prism/Application/Composition/ProtocolCatalog.hpp>
+#include <Prism/Application/Startup/Tasks/Errors.hpp>
+#include <Prism/Infra/ByteSpan.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -19,19 +19,16 @@ namespace Prism::Application::Assembly
 {
     namespace
     {
-        [[nodiscard]] auto ResolvedCredentialForProtocol(
-            const Configuration::ConfigurationGeneration &Generation,
-            const Configuration::AccountConfiguration &Configured,
+        [[nodiscard]] auto ResolvedCredentialForProtocol(const Configuration::ConfigGen& Generation,
+            const Configuration::AccountConfiguration& Configured,
             const Prism::Contract::ProtocolType Protocol)
             -> std::expected<std::string_view, StartupError>
         {
             const auto Descriptor = Prism::Composition::Protocol::ProtocolCatalog::Find(Protocol);
             if (!Descriptor || Descriptor->AccountKey.empty())
             {
-                return std::unexpected(Startup::MakeStartupError(
-                    StartupErrorCode::UnsupportedService,
-                    "Accounts." + Configured.Id,
-                    "protocol has no account credential material descriptor"));
+                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::UnsupportedService,
+                    "Accounts." + Configured.Id, "protocol has no account credential material descriptor"));
             }
             if (const auto It = Configured.Credentials.find(std::string(Descriptor->AccountKey));
                 It != Configured.Credentials.end())
@@ -45,14 +42,14 @@ namespace Prism::Application::Assembly
             const auto Secret = Generation.LookupSecret(Configured.SecretRef);
             if (Secret.empty())
             {
-                return std::unexpected(Startup::MakeStartupError(
-                    StartupErrorCode::Generation,
+                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Generation,
                     "Accounts." + Configured.Id + ".SecretRef",
                     "configuration generation does not contain the resolved secret"));
             }
-            return std::string_view(reinterpret_cast<const char *>(Secret.data()), Secret.size());
+            return std::string_view(reinterpret_cast<const char*>(Secret.data()), Secret.size());
         }
 
+        /** @brief 借用待匹配的 QUIC 凭据、密钥引用和协议名称。 */
         struct ResolvedQuicCredentialTarget final
         {
             std::string_view Value;
@@ -60,17 +57,18 @@ namespace Prism::Application::Assembly
             std::string_view ProtocolBuiltin;
         };
 
+        /** @brief 使用配置代次中的密钥材料匹配 QUIC 账户凭据。 */
         class QuicCredentialMatcher final
         {
         public:
-            QuicCredentialMatcher(
-                const Configuration::ConfigurationGeneration &Generation,
+            QuicCredentialMatcher(const Configuration::ConfigGen& Generation,
                 ResolvedQuicCredentialTarget Target)
                 : Generation_(Generation), Target_(Target)
             {
             }
 
-            [[nodiscard]] auto Matches(const Configuration::AccountConfiguration &Account) const -> bool
+            [[nodiscard]] auto Matches(const Configuration::AccountConfiguration& Account) const
+                -> bool
             {
                 if (!Target_.SecretRef.empty() && Account.SecretRef == Target_.SecretRef)
                 {
@@ -79,11 +77,10 @@ namespace Prism::Application::Assembly
                 if (!Account.SecretRef.empty())
                 {
                     const auto Secret = Generation_.LookupSecret(Account.SecretRef);
-                    if (!Secret.empty() && Prism::ConstantTimeEqual(
-                                               std::string_view(
-                                                   reinterpret_cast<const char *>(Secret.data()),
-                                                   Secret.size()),
-                                               Target_.Value))
+                    if (!Secret.empty() &&
+                        Prism::ConstantTimeEqual(
+                            std::string_view(reinterpret_cast<const char*>(Secret.data()), Secret.size()),
+                            Target_.Value))
                     {
                         return true;
                     }
@@ -93,8 +90,7 @@ namespace Prism::Application::Assembly
                     return true;
                 }
                 if (const auto It = Account.Credentials.find(std::string(Target_.ProtocolBuiltin));
-                    It != Account.Credentials.end() &&
-                    Prism::ConstantTimeEqual(It->second, Target_.Value))
+                    It != Account.Credentials.end() && Prism::ConstantTimeEqual(It->second, Target_.Value))
                 {
                     return true;
                 }
@@ -102,13 +98,14 @@ namespace Prism::Application::Assembly
             }
 
         private:
-            const Configuration::ConfigurationGeneration &Generation_;
+            const Configuration::ConfigGen& Generation_;
             ResolvedQuicCredentialTarget Target_;
         };
 
+        /** @brief 保存协议配置及其编译后的凭据作用域。 */
         struct ScopedProtocol final
         {
-            const Prism::Contract::ProtocolConfiguration *Protocol;
+            const Prism::Contract::ProtocolConfig* Protocol;
             Prism::Account::CredentialScope Scope;
             std::optional<Prism::Contract::ProtocolType> Tcp;
             std::string_view QuicCredential;
@@ -116,105 +113,78 @@ namespace Prism::Application::Assembly
         };
 
         /** @brief 按稳定组归属编译唯一额度、准入和流量策略。 */
-        [[nodiscard]] auto CompileAccountPolicy(
-            const Configuration::PrismConfiguration &ConfigurationValue,
-            const Configuration::AccountConfiguration &Account)
+        [[nodiscard]] auto CompileAccountPolicy(const Configuration::PrismConfig& ConfigurationValue,
+            const Configuration::AccountConfiguration& Account)
             -> std::expected<Prism::Account::PolicySettings, StartupError>
         {
-            Prism::Account::PolicyConfiguration Group;
+            Prism::Account::PolicyConfig Group;
             if (Account.GroupId)
             {
-                const auto Found = std::find_if(
-                    ConfigurationValue.AccountGroups.begin(),
+                const auto Found = std::find_if(ConfigurationValue.AccountGroups.begin(),
                     ConfigurationValue.AccountGroups.end(),
-                    [&Account](const auto &Value) { return Value.Id == *Account.GroupId; });
+                    [&Account](const auto& Value) { return Value.Id == *Account.GroupId; });
                 if (Found == ConfigurationValue.AccountGroups.end())
                 {
-                    return std::unexpected(Startup::MakeStartupError(
-                        StartupErrorCode::InvalidConfiguration,
-                        "Accounts." + Account.Id + ".GroupId",
-                        "账户组不存在"));
+                    return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                        "Accounts." + Account.Id + ".GroupId", "账户组不存在"));
                 }
                 Group = Found->Policy;
             }
             const auto Compiled = Prism::Account::CompilePolicy(Account.Policy, Group);
             if (!Compiled)
             {
-                return std::unexpected(Startup::MakeStartupError(
-                    StartupErrorCode::InvalidConfiguration,
-                    "Accounts." + Account.Id + ".Policy",
-                    "账户有效策略无效"));
+                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                    "Accounts." + Account.Id + ".Policy", "账户有效策略无效"));
             }
             Prism::Account::PolicySettings Result;
             Result.Quota.MaxConnections = Compiled->Connections;
             Result.Quota.MaxStreams = Compiled->Streams;
             if (Compiled->AdmissionsPerSecond)
             {
-                Result.Rate = Prism::Account::StrictGlobalRatePolicy{
-                    *Compiled->AdmissionsPerSecond, 1000};
+                Result.Rate = Prism::Account::StrictGlobalRatePolicy{*Compiled->AdmissionsPerSecond, 1000};
             }
-            Result.Transfer = {
-                Compiled->TrafficBytes,
-                Compiled->UploadBytesPerSecond,
-                Compiled->DownloadBytesPerSecond,
-                Compiled->Cycle};
+            Result.Transfer = {Compiled->TrafficBytes, Compiled->UploadBytesPerSecond,
+                Compiled->DownloadBytesPerSecond, Compiled->Cycle};
             return Result;
         }
 
-        [[nodiscard]] auto CompileAccountScopes(const AccountPreparationRequest &Request)
+        [[nodiscard]] auto CompileAccountScopes(const AccountPreparationRequest& Request)
             -> std::expected<std::vector<ScopedProtocol>, StartupError>
         {
             std::vector<ScopedProtocol> Result;
-            const auto &ConfigurationValue = Request.Generation->Configuration();
-            for (const auto &Protocol : ConfigurationValue.Protocols)
+            const auto& ConfigurationValue = Request.Generation->Configuration();
+            for (const auto& Protocol : ConfigurationValue.Protocols)
             {
-                const auto Descriptor =
-                    Prism::Composition::Protocol::ProtocolCatalog::Find(Protocol.Builtin);
-                if (!Descriptor ||
-                    Descriptor->Kind != Prism::Composition::Protocol::DescriptorKind::Protocol)
+                const auto Descriptor = Prism::Composition::Protocol::ProtocolCatalog::Find(Protocol.Builtin);
+                if (!Descriptor || Descriptor->Kind != Prism::Composition::Protocol::DescriptorKind::Protocol)
                 {
-                    return std::unexpected(Startup::MakeStartupError(
-                        StartupErrorCode::UnsupportedService,
-                        "Protocols." + Protocol.Id,
-                        "protocol has no typed account material descriptor"));
+                    return std::unexpected(Startup::MakeStartupError(StartupErrorCode::UnsupportedService,
+                        "Protocols." + Protocol.Id, "protocol has no typed account material descriptor"));
                 }
                 const auto Scope = Request.IdentityPreparation->Scope(Protocol.Id);
                 if (!Scope)
                 {
-                    return std::unexpected(Startup::MakeStartupError(
-                        StartupErrorCode::Runtime,
-                        "Protocols." + Protocol.Id,
-                        "凭据域身份容量不足"));
+                    return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
+                        "Protocols." + Protocol.Id, "凭据域身份容量不足"));
                 }
                 ScopedProtocol Compiled{&Protocol, *Scope, {}, {}, {}};
                 if (Protocol.Quic)
                 {
                     if (!Descriptor->SupportsQuic)
                     {
-                        return std::unexpected(Startup::MakeStartupError(
-                            StartupErrorCode::UnsupportedService,
-                            "Protocols." + Protocol.Id,
-                            "non-QUIC protocol has QUIC credentials"));
+                        return std::unexpected(Startup::MakeStartupError(StartupErrorCode::UnsupportedService,
+                            "Protocols." + Protocol.Id, "non-QUIC protocol has QUIC credentials"));
                     }
-                    const auto Secret =
-                        Request.Generation->LookupSecret(Protocol.Quic->CredentialSecretRef);
+                    const auto Secret = Request.Generation->LookupSecret(Protocol.Quic->CredentialSecretRef);
                     if (Secret.empty())
                     {
-                        return std::unexpected(Startup::MakeStartupError(
-                            StartupErrorCode::Generation,
-                            "Protocols." + Protocol.Id + ".Quic.CredentialSecretRef",
-                            "缺少已解析QUIC凭据"));
+                        return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Generation,
+                            "Protocols." + Protocol.Id + ".Quic.CredentialSecretRef", "缺少已解析QUIC凭据"));
                     }
-                    Compiled.QuicCredential = {
-                        reinterpret_cast<const char *>(Secret.data()), Secret.size()};
-                    const QuicCredentialMatcher Matcher(
-                        *Request.Generation,
-                        {Compiled.QuicCredential,
-                            Protocol.Quic->CredentialSecretRef,
-                            Protocol.Builtin});
-                    for (std::size_t Index = 0;
-                         Index < ConfigurationValue.Accounts.size();
-                         ++Index)
+                    Compiled.QuicCredential = {reinterpret_cast<const char*>(Secret.data()), Secret.size()};
+                    const QuicCredentialMatcher Matcher(*Request.Generation,
+                        {Compiled.QuicCredential, Protocol.Quic->CredentialSecretRef, Protocol.Builtin});
+                    for (std::size_t Index = 0; Index < ConfigurationValue.Accounts.size(); ++Index)
                     {
                         if (!Matcher.Matches(ConfigurationValue.Accounts[Index]))
                         {
@@ -222,19 +192,17 @@ namespace Prism::Application::Assembly
                         }
                         if (Compiled.QuicAccount)
                         {
-                            return std::unexpected(Startup::MakeStartupError(
-                                StartupErrorCode::InvalidConfiguration,
-                                "Protocols." + Protocol.Id,
-                                "QUIC凭据属于多个账户"));
+                            return std::unexpected(
+                                Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                                    "Protocols." + Protocol.Id, "QUIC凭据属于多个账户"));
                         }
                         Compiled.QuicAccount = Index;
                     }
                     if (!Compiled.QuicAccount)
                     {
-                        return std::unexpected(Startup::MakeStartupError(
-                            StartupErrorCode::InvalidConfiguration,
-                            "Protocols." + Protocol.Id,
-                            "QUIC凭据没有所属账户"));
+                        return std::unexpected(
+                            Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                                "Protocols." + Protocol.Id, "QUIC凭据没有所属账户"));
                     }
                 }
                 else if (Descriptor->SupportsTcp)
@@ -243,10 +211,8 @@ namespace Prism::Application::Assembly
                 }
                 else
                 {
-                    return std::unexpected(Startup::MakeStartupError(
-                        StartupErrorCode::UnsupportedService,
-                        "Protocols." + Protocol.Id,
-                        "protocol requires its typed QUIC configuration"));
+                    return std::unexpected(Startup::MakeStartupError(StartupErrorCode::UnsupportedService,
+                        "Protocols." + Protocol.Id, "protocol requires its typed QUIC configuration"));
                 }
                 Result.push_back(Compiled);
             }
@@ -254,26 +220,23 @@ namespace Prism::Application::Assembly
         }
 
         /** @brief 冷编译账户实例凭据，wire 解释只发生一次。 */
-        [[nodiscard]] auto CompileAccountMaterials(
-            const AccountPreparationRequest &Request,
-            const std::vector<ScopedProtocol> &Protocols)
+        [[nodiscard]] auto CompileAccountMaterials(const AccountPreparationRequest& Request,
+            const std::vector<ScopedProtocol>& Protocols)
             -> std::expected<std::vector<Prism::Account::AccountDefinition>, StartupError>
         {
             std::vector<Prism::Account::AccountDefinition> Definitions;
-            const auto &Accounts = Request.Generation->Configuration().Accounts;
+            const auto& Accounts = Request.Generation->Configuration().Accounts;
             for (std::size_t Index = 0; Index < Accounts.size(); ++Index)
             {
-                const auto &Configured = Accounts[Index];
+                const auto& Configured = Accounts[Index];
                 const auto Id = Request.IdentityPreparation->Account(Configured.Id);
                 if (!Id)
                 {
-                    return std::unexpected(Startup::MakeStartupError(
-                        StartupErrorCode::Runtime,
-                        "Accounts." + Configured.Id,
-                        "账户身份容量不足"));
+                    return std::unexpected(Startup::MakeStartupError(StartupErrorCode::Runtime,
+                        "Accounts." + Configured.Id, "账户身份容量不足"));
                 }
                 std::vector<Prism::Account::CredentialMaterial> Materials;
-                for (const auto &Protocol : Protocols)
+                for (const auto& Protocol : Protocols)
                 {
                     if (Protocol.Protocol->Quic)
                     {
@@ -281,14 +244,12 @@ namespace Prism::Application::Assembly
                         {
                             continue;
                         }
-                        Materials.push_back({
-                            Protocol.Scope,
-                            {},
-                            Prism::Account::Credential::Token(Protocol.QuicCredential)});
+                        Materials.push_back(
+                            {Protocol.Scope, {}, Prism::Account::Credential::Token(Protocol.QuicCredential)});
                         continue;
                     }
-                    const auto Resolved = ResolvedCredentialForProtocol(
-                        *Request.Generation, Configured, *Protocol.Tcp);
+                    const auto Resolved =
+                        ResolvedCredentialForProtocol(*Request.Generation, Configured, *Protocol.Tcp);
                     if (!Resolved)
                     {
                         return std::unexpected(Resolved.error());
@@ -297,28 +258,25 @@ namespace Prism::Application::Assembly
                         *Protocol.Tcp, *Resolved);
                     if (!Credential)
                     {
-                        return std::unexpected(Startup::MakeStartupError(
-                            StartupErrorCode::InvalidConfiguration,
-                            "Accounts." + Configured.Id + ".Credential",
-                            "protocol credential material is invalid"));
+                        return std::unexpected(
+                            Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                                "Accounts." + Configured.Id + ".Credential",
+                                "protocol credential material is invalid"));
                     }
                     std::string Identity;
                     if (Credential->Kind() == Prism::Account::CredentialKind::Password)
                     {
                         Identity = Configured.Id;
                     }
-                    Materials.push_back({
-                        Protocol.Scope, std::move(Identity), std::move(*Credential)});
+                    Materials.push_back({Protocol.Scope, std::move(Identity), std::move(*Credential)});
                 }
                 if (Materials.empty())
                 {
                     continue;
                 }
-                auto Material = std::make_shared<const Prism::Account::AccountMaterials>(
-                    Prism::Account::AccountMaterials::CreateRequest{
-                        *Id, Configured.Id, std::move(Materials)});
-                const auto Policy = CompileAccountPolicy(
-                    Request.Generation->Configuration(), Configured);
+                auto Material = std::make_shared<const Prism::Account::AccountMaterial>(
+                    Prism::Account::AccountMaterial::CreateRequest{*Id, Configured.Id, std::move(Materials)});
+                const auto Policy = CompileAccountPolicy(Request.Generation->Configuration(), Configured);
                 if (!Policy)
                 {
                     return std::unexpected(Policy.error());
@@ -335,10 +293,8 @@ namespace Prism::Application::Assembly
         if (!Request.Generation || !Request.Store || !Request.IdentityPreparation ||
             !Request.IdentityPreparation->Registry())
         {
-            return std::unexpected(Startup::MakeStartupError(
-                StartupErrorCode::Runtime,
-                "Accounts",
-                "账户装配缺少真实owner"));
+            return std::unexpected(
+                Startup::MakeStartupError(StartupErrorCode::Runtime, "Accounts", "账户装配缺少真实owner"));
         }
         const auto Scopes = CompileAccountScopes(Request);
         if (!Scopes)
@@ -349,21 +305,18 @@ namespace Prism::Application::Assembly
         Result.Catalog.Store = Request.Store;
         Result.Catalog.Identities = Request.IdentityPreparation->Registry();
         Result.Catalog.IdentityPreparation = Request.IdentityPreparation;
-        for (const auto &Scope : *Scopes)
+        for (const auto& Scope : *Scopes)
         {
             auto View = Request.Store->CompileScope(Scope.Scope);
             if (!View)
             {
-                return std::unexpected(Startup::MakeStartupError(
-                    StartupErrorCode::Runtime,
-                    "Protocols." + Scope.Protocol->Id,
-                    "无法编译凭据域"));
+                return std::unexpected(StartupError{StartupErrorCode::Runtime,
+                    "Protocols." + Scope.Protocol->Id, "无法编译凭据域", View.error()});
             }
             auto Authenticator = std::make_shared<Prism::DirectoryAuthenticator>(*View);
-            Result.Catalog.Protocols.emplace(
-                Scope.Protocol->Id,
-                Prism::Contract::AuthenticationServices{
-                    Request.Generation, std::move(*View), std::move(Authenticator)});
+            Result.Catalog.Protocols.emplace(Scope.Protocol->Id,
+                Prism::Contract::AuthServices{Request.Generation, std::move(*View),
+                    std::move(Authenticator)});
         }
         auto Definitions = CompileAccountMaterials(Request, *Scopes);
         if (!Definitions)
@@ -373,10 +326,8 @@ namespace Prism::Application::Assembly
         auto Update = Request.Store->PrepareReplacement(*Definitions);
         if (!Update)
         {
-            return std::unexpected(Startup::MakeStartupError(
-                StartupErrorCode::Runtime,
-                "Accounts",
-                "无法准备完整账户发布"));
+            return std::unexpected(
+                StartupError{StartupErrorCode::Runtime, "Accounts", "无法准备完整账户发布", Update.error()});
         }
         Result.Update = std::move(*Update);
         return Result;

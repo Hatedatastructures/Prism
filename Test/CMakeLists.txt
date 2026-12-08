@@ -2,7 +2,31 @@ cmake_minimum_required(VERSION 3.23)
 
 include(GoogleTest)
 
-set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Runner/PrismGtestMain.cpp)
+set(_prism_test_main ${CMAKE_SOURCE_DIR}/Test/TestSupport/Support/GtestMain.cpp)
+
+function(PrismTestEnvironment output)
+    if(MINGW)
+        get_filename_component(_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        set(${output} ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_bin}" PARENT_SCOPE)
+    else()
+        set(${output} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(DiscoverPrismTest target mode)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -g1 -Os)
+    endif()
+    if(MINGW)
+        target_compile_options(${target} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
+        set_target_properties(${target} PROPERTIES
+            ENABLE_EXPORTS OFF
+            CROSSCOMPILING_EMULATOR ""
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    endif()
+    PrismTestEnvironment(_environment)
+    gtest_discover_tests(${target} DISCOVERY_MODE ${mode} PROPERTIES ${_environment} ${ARGN})
+endfunction()
 
 function(AddPrismTest source_file)
     if(ARGC GREATER 1)
@@ -26,16 +50,28 @@ function(AddPrismTest source_file)
         ${CMAKE_SOURCE_DIR}/Include)
     target_link_libraries(${test_name} PRIVATE GTest::gtest PrismTestSupport)
 
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${test_name} PRIVATE -g1 -Os)
-    endif()
-
-    if("${test_name}" MATCHES "StressTest")
-        set(_test_labels LABELS stress)
-    elseif("${test_name}" MATCHES "Perf")
+    if(_PRISM_TEST_KIND STREQUAL "benchmark")
+        set(_test_labels LABELS benchmark)
+        set(_test_timeout 600)
+        set(_test_serial RUN_SERIAL TRUE)
+    elseif(_PRISM_TEST_KIND STREQUAL "perf")
         set(_test_labels LABELS perf)
+        set(_test_timeout 1800)
+        set(_test_serial RUN_SERIAL TRUE)
+    elseif(_PRISM_TEST_KIND STREQUAL "stress")
+        set(_test_labels LABELS stress)
+        set(_test_timeout 300)
+        set(_test_serial)
     else()
         set(_test_labels)
+        set(_test_timeout 60)
+        set(_test_serial)
+    endif()
+    if(ARGC GREATER 3 AND ARGV3 STREQUAL "RUN_SERIAL")
+        set(_test_serial RUN_SERIAL TRUE)
+    endif()
+    if(ARGC GREATER 2)
+        set(_test_timeout "${ARGV2}")
     endif()
 
     if("${test_name}" STREQUAL "SessionLifecycleTest" OR
@@ -49,74 +85,19 @@ function(AddPrismTest source_file)
         set(_test_prefix)
     endif()
 
-    if(MINGW)
-        target_compile_options(${test_name} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
-        set_target_properties(${test_name} PROPERTIES
-            ENABLE_EXPORTS OFF
-            CROSSCOMPILING_EMULATOR ""
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-        get_filename_component(_test_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        gtest_discover_tests(${test_name}
-            ${_test_prefix}
-            PROPERTIES TIMEOUT 60
-                       ${_test_labels}
-                       ENVIRONMENT "PATH=${_test_runtime_bin};C:/Windows/System32;C:/Windows"
-            DISCOVERY_MODE PRE_TEST)
-    else()
-        gtest_discover_tests(${test_name}
-            ${_test_prefix}
-            PROPERTIES TIMEOUT 60
-                       ${_test_labels}
-            DISCOVERY_MODE PRE_TEST)
-    endif()
+    DiscoverPrismTest(${test_name} POST_BUILD TIMEOUT ${_test_timeout}
+        ${_test_labels} ${_test_serial} ${_test_prefix})
     set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${test_name})
 endfunction()
 
-function(AddExperimentTest source_file)
-    if(ARGC GREATER 1)
-        set(test_name "${ARGV1}")
-    else()
-        get_filename_component(test_name ${source_file} NAME_WE)
-    endif()
-    if(NOT test_name MATCHES "^[A-Z][A-Za-z0-9]*$")
-        message(FATAL_ERROR "Experiment test target must be PascalCase: ${test_name}")
-    endif()
-    set(experiment_target Experiment${test_name})
-    if(TARGET ${experiment_target})
-        message(FATAL_ERROR "Duplicate experiment test target name: ${experiment_target}")
-    endif()
+function(AddPrismBenchmarkTest source_file)
+    set(_PRISM_TEST_KIND benchmark)
+    AddPrismTest(${ARGV})
+endfunction()
 
-    add_executable(${experiment_target} ${CMAKE_CURRENT_SOURCE_DIR}/${source_file})
-    target_sources(${experiment_target} PRIVATE ${_prism_test_main})
-    target_include_directories(${experiment_target} BEFORE PRIVATE
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/Test
-        ${CMAKE_SOURCE_DIR}/Include)
-    target_link_libraries(${experiment_target} PRIVATE GTest::gtest PrismTestSupport)
-
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${experiment_target} PRIVATE -g1 -Os)
-    endif()
-
-    if(MINGW)
-        target_compile_options(${experiment_target} PRIVATE -Wa,-mbig-obj -fno-keep-inline-dllexport)
-        set_target_properties(${experiment_target} PROPERTIES
-            ENABLE_EXPORTS OFF
-            CROSSCOMPILING_EMULATOR ""
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-        get_filename_component(_experiment_test_runtime_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        gtest_discover_tests(${experiment_target}
-            PROPERTIES TIMEOUT 60
-                       LABELS experiment
-                       ENVIRONMENT "PATH=${_experiment_test_runtime_bin};C:/Windows/System32;C:/Windows"
-            DISCOVERY_MODE PRE_TEST)
-    else()
-        gtest_discover_tests(${experiment_target}
-            PROPERTIES TIMEOUT 60
-                       LABELS experiment
-            DISCOVERY_MODE PRE_TEST)
-    endif()
-    set_property(GLOBAL APPEND PROPERTY PrismTestTargets ${experiment_target})
+function(AddPrismPerfTest source_file)
+    set(_PRISM_TEST_KIND perf)
+    AddPrismTest(${ARGV})
 endfunction()
 
 function(CollectPrismLinkClosure target out_var)
@@ -188,53 +169,18 @@ function(AssertPrismProductionBoundaries)
 endfunction()
 
 function(AssertPrismDnsResolverBoundaries)
-    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Net/Dns/Resolver.hpp" _resolver_source)
+    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Network/Dns/Resolver.hpp" _resolver_source)
     if(_resolver_source MATCHES "\\[this, *&name")
         message(FATAL_ERROR "Prism DNS resolver must not capture Resolver or borrowed name")
     endif()
     message(STATUS "AssertPrismDnsResolverBoundaries passed: DNS resolver inputs are value-owned")
 endfunction()
 
-function(AssertPrismTrafficBoundaries)
-    file(READ "${CMAKE_SOURCE_DIR}/Include/Prism/Runtime/Statistics.hpp" _statistics_header)
-    file(READ "${CMAKE_SOURCE_DIR}/Src/Prism/Runtime/Statistics.cpp" _statistics_implementation)
-    if(_statistics_header MATCHES "class (IdentityTraffic|PerWorkerTraffic)|unordered_map<.*string|std::mutex|lock_guard|scoped_lock|unique_lock")
-        message(FATAL_ERROR "Prism traffic must use numeric ownership and avoid blocking locks")
-    endif()
-    set(_statistics_contract "${_statistics_header}\n${_statistics_implementation}")
-    if(NOT _statistics_contract MATCHES "boost::lockfree::queue" OR
-       NOT _statistics_contract MATCHES "bounded_push" OR
-       NOT _statistics_contract MATCHES "capacity<1024>")
-        message(FATAL_ERROR "Prism traffic must retain its preallocated bounded observation queue")
-    endif()
-    message(STATUS "AssertPrismTrafficBoundaries passed: bounded numeric traffic observations")
-endfunction()
-
 add_subdirectory(Prism)
-
-option(PRISM_ENABLE_EXPERIMENT_TESTS "Build independent Prism experiment tests" OFF)
-if(PRISM_ENABLE_EXPERIMENT_TESTS)
-    add_subdirectory(Experiments)
-endif()
+add_subdirectory(Property)
+# 独立源码目录沿用脚本引用的 CMake 二进制目录。
+add_subdirectory(Performance Prism/Performance)
 
 AssertPrismTestBoundaries()
 AssertPrismProductionBoundaries()
 AssertPrismDnsResolverBoundaries()
-AssertPrismTrafficBoundaries()
-
-if(PRISM_ENABLE_INTEROP)
-    find_program(PRISM_POWERSHELL_EXECUTABLE NAMES pwsh powershell)
-    if(NOT PRISM_POWERSHELL_EXECUTABLE)
-        message(FATAL_ERROR "PRISM_ENABLE_INTEROP requires pwsh or powershell")
-    endif()
-    add_test(NAME PrismInteropMatrix
-        COMMAND ${PRISM_POWERSHELL_EXECUTABLE} -NoProfile -ExecutionPolicy Bypass
-                -File ${CMAKE_SOURCE_DIR}/Scripts/Interop/RunMatrix.ps1
-                -RepoRoot ${CMAKE_SOURCE_DIR}
-                -OutputDirectory ${CMAKE_BINARY_DIR}/prism-interop-results
-                -PrismExe $<TARGET_FILE:Prism>)
-    set_tests_properties(PrismInteropMatrix PROPERTIES
-        LABELS interop
-        TIMEOUT 900
-        RUN_SERIAL TRUE)
-endif()

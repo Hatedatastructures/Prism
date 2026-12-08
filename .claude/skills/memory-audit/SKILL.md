@@ -1,0 +1,12 @@
+---
+name: memory-audit
+description: 修改 Prism PMR 容器、memory resource、对象分配、连接池、缓冲池或异步资源生命周期时使用。审查内存来源、释放顺序、跨协程使用安全，以及池的归还、容量和驱逐边界。
+---
+
+# 内存与资源池审计（Claude Code 适配层）
+
+规范正文在 `.agents/skills/memory-audit/SKILL.md`。**执行前先读取该文件**，按其中的范围、步骤、边界和验证要求执行；本文件不复制规则正文，避免两处漂移。
+
+Codex 及其它读取 `.agents/skills` 的代理直接加载权威副本。Claude Code 当前只从 `.claude/skills` 发现技能，因此保留本壳作为入口。
+
+相关仓库规范见 `Docs/Standards/Coding.md` 与 `Docs/Standards/Ownership.md`。

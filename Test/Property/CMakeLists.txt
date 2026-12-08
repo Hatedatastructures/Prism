@@ -1,0 +1,76 @@
+# 属性测试：将历史缺陷与已验证反例收敛为快速确定性随机属性检查。
+
+AddPrismTest(CryptoProp.cpp CryptoPropertyTest)
+target_include_directories(CryptoPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(CryptoPropertyTest PRIVATE
+    PrismFoundation
+    PrismProtocolReality
+    PrismProtocolWs
+    OpenSSL::Crypto
+    Threads::Threads)
+
+AddPrismTest(ProtocolCodecProp.cpp ProtocolCodecPropertyTest)
+target_include_directories(ProtocolCodecPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(ProtocolCodecPropertyTest PRIVATE
+    PrismFoundation
+    PrismTransport
+    PrismProtocolVmess
+    PrismProtocolShadowsocks2022
+    PrismProtocolTrojan
+    PrismProtocolTrusttunnel
+    PrismProtocolRestls
+    PrismProtocolHysteria2
+    Blake3C)
+
+AddPrismTest(TransportProp.cpp TransportPropertyTest)
+target_include_directories(TransportPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(TransportPropertyTest PRIVATE
+    PrismFoundation
+    PrismTransport
+    PrismRuntime
+    PrismProtocolXhttp)
+
+AddPrismTest(LifecycleProp.cpp LifecyclePropertyTest)
+target_link_libraries(LifecyclePropertyTest PRIVATE
+    PrismFoundation
+    PrismTransport
+    PrismRuntime
+    PrismNet
+    Threads::Threads)
+
+AddPrismTest(ConcurrencyProp.cpp ConcurrencyPropertyTest)
+target_include_directories(ConcurrencyPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(ConcurrencyPropertyTest PRIVATE
+    PrismFoundation
+    PrismAccount
+    PrismRuntime
+    Threads::Threads)
+
+AddPrismTest(RecognitionProp.cpp RecognitionPropertyTest)
+target_include_directories(RecognitionPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_compile_definitions(RecognitionPropertyTest PRIVATE PRISM_ENABLE_ASAN=$<BOOL:${PRISM_ENABLE_ASAN}>)
+target_link_libraries(RecognitionPropertyTest PRIVATE
+    PrismFoundation
+    PrismTransport
+    PrismRuntime
+    PrismBoundary
+    PrismComposition
+    PrismProtocolAnytls
+    PrismProtocolTrojan
+    OpenSSL::Crypto)
+
+AddPrismTest(CompositeProp.cpp CompositePropertyTest)
+target_link_libraries(CompositePropertyTest PRIVATE
+    PrismFoundation
+    PrismIoContracts
+    PrismIngressContract
+    PrismNetworkModel
+    PrismTransport
+    PrismRuntime
+    PrismComposition
+    PrismProtocolMux
+    PrismProtocolSocks5
+    PrismProtocolVless
+    PrismProtocolTrojan
+    PrismProtocolShadowsocks2022
+    PrismTestMemoryStream)

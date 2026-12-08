@@ -4,9 +4,7 @@
   },
   "permissions": {},
   "hooks": {},
-  "enabledPlugins": {
-    "superpowers@claude-plugins-official": true
-  },
+  "enabledPlugins": {},
   "skills": {
     "user-invocable": [],
     "automated": []

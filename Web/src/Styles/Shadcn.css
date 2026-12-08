@@ -1,0 +1,638 @@
+/**
+ * @file Prism 控制台的导航、工作面和共用控件。
+ * @note 主题契约参考 satnaing/shadcn-admin（MIT）。
+ */
+
+.prism-shell {
+    min-height: 100dvh;
+    background: var(--canvas);
+}
+
+.prism-chrome {
+    position: sticky;
+    z-index: 40;
+    top: 0;
+    height: var(--prism-topbar-height);
+    border-block-end: 1px solid var(--nav-line);
+    background: var(--nav-bg);
+}
+
+.prism-content-width {
+    width: 100%;
+    max-width: 1280px;
+    margin-inline: auto;
+    padding-inline: 14px;
+}
+
+.prism-chrome-inner {
+    display: flex;
+    height: 100%;
+    align-items: center;
+    gap: 9px;
+}
+
+.prism-main {
+    min-width: 0;
+    padding-block: 15px 30px;
+}
+
+.prism-global-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.prism-search-area {
+    margin-inline-start: auto;
+}
+
+.prism-brand {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    border-radius: var(--radius-small);
+    color: var(--ink);
+    font-size: 16px;
+    letter-spacing: -0.025em;
+}
+
+.prism-brand img {
+    display: block;
+    flex: none;
+}
+
+.prism-workspace-nav {
+    display: grid;
+    align-content: start;
+    gap: 12px;
+}
+
+.prism-chrome-inner > .prism-workspace-nav {
+    display: none;
+}
+
+.prism-nav-group {
+    display: grid;
+    gap: 2px;
+}
+
+.prism-nav-group p {
+    margin: 0 8px 2px;
+    color: var(--nav-muted);
+    font-size: 0.75rem;
+    font-weight: 530;
+}
+
+.prism-workspace-link {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding-inline: 8px;
+    border-radius: var(--radius-control);
+    color: var(--nav-ink);
+    font-size: 0.8125rem;
+    font-weight: 530;
+    white-space: nowrap;
+}
+
+.prism-workspace-link svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    stroke-width: 1.75;
+}
+
+.prism-workspace-link:hover {
+    background: var(--nav-hover);
+    color: var(--ink);
+}
+
+.prism-workspace-link[aria-current='page'] {
+    background: var(--nav-active-bg);
+    color: var(--nav-active-ink);
+    box-shadow: inset 2px 0 var(--accent);
+    font-weight: 650;
+}
+
+.prism-nav-drawer {
+    gap: 0;
+    max-width: 320px;
+    overflow: auto;
+    background: var(--nav-bg);
+}
+
+.prism-drawer-heading {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 9px;
+    padding: 11px 14px;
+    border-block-end: 1px solid var(--line);
+}
+
+.prism-nav-drawer .prism-workspace-nav {
+    padding: 12px;
+}
+
+.prism-nav-drawer .prism-workspace-link {
+    min-height: 36px;
+}
+
+@media (min-width: 640px) {
+    .prism-content-width { padding-inline: 22px; }
+}
+
+@media (min-width: 1024px) {
+    .prism-shell {
+        --prism-topbar-height: 0px;
+        display: grid;
+        grid-template-columns: clamp(10.5rem, 14vw, 12rem) minmax(0, 1fr);
+        align-items: start;
+    }
+
+    .prism-chrome {
+        height: 100dvh;
+        border-block-end: 0;
+        border-inline-end: 1px solid var(--nav-line);
+    }
+
+    .prism-chrome .prism-chrome-inner {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 14px;
+        padding: 14px 12px 10px;
+    }
+
+    .prism-mobile-nav { display: none; }
+    .prism-chrome .prism-brand { align-self: start; }
+    .prism-search-area { margin-inline-start: 0; }
+
+    .prism-search-area .prism-search-button {
+        width: 100%;
+        padding-inline: 8px;
+    }
+
+    .prism-chrome-inner > .prism-workspace-nav {
+        display: grid;
+        min-height: 0;
+        margin-inline: -3px;
+        padding: 2px 3px;
+        overflow-y: auto;
+    }
+
+    .prism-chrome-inner > .prism-global-actions {
+        margin-block-start: auto;
+        padding-block-start: 8px;
+        border-block-start: 1px solid var(--nav-line);
+    }
+
+    .prism-global-actions .prism-source {
+        flex: 1;
+        justify-content: flex-start;
+    }
+
+    .prism-global-actions .prism-source svg { margin-inline-start: auto; }
+
+    .prism-main {
+        margin-inline-start: 0;
+        padding-block-start: 22px;
+    }
+}
+
+@media (1024px <= width < 1280px) {
+    .prism-search-area .prism-keycap { display: none; }
+}
+
+@media (min-width: 1280px) {
+    .prism-content-width { padding-inline: 28px; }
+    .prism-global-actions { gap: 9px; }
+}
+
+.prism-chrome-control,
+.prism-search-button {
+    height: var(--workspace-control);
+    border-radius: var(--radius-control);
+    color: var(--muted);
+}
+
+.prism-search-button {
+    border-color: var(--line);
+    background: var(--surface-subtle);
+}
+
+.prism-chrome-control:hover,
+.prism-search-button:hover,
+.prism-chrome-control[data-state='open'] {
+    background: var(--nav-hover);
+    color: var(--ink);
+}
+
+.prism-chrome-control:focus-visible,
+.prism-search-button:focus-visible,
+.prism-brand:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.prism-workspace-link:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.prism-source {
+    gap: 6px;
+    padding-inline: 8px;
+    font-size: 0.75rem;
+}
+
+.prism-source svg {
+    width: 12px;
+    height: 12px;
+}
+
+.prism-source-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.prism-source[data-mode='demo'] .prism-source-dot { background: var(--accent); }
+.prism-source[data-mode='live'][data-health='healthy'] .prism-source-dot { background: var(--success); }
+.prism-source[data-mode='live'][data-health='degraded'] .prism-source-dot,
+.prism-source[data-mode='live'][data-health='draining'] .prism-source-dot { background: var(--warning); }
+.prism-source[data-mode='live'][data-health='unhealthy'] .prism-source-dot,
+.prism-source[data-mode='live'][data-health='sampling-failed'] .prism-source-dot { background: var(--danger); }
+
+.prism-keycap {
+    border-radius: var(--radius-small);
+    background: var(--surface);
+    color: var(--muted);
+    padding: 0.19rem 0.35rem;
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    line-height: 1;
+    letter-spacing: 0;
+    white-space: nowrap;
+}
+
+.prism-command-dialog {
+    top: min(16vh, 7.5rem);
+    width: min(calc(100% - 1.5rem), 35rem);
+    max-width: none;
+}
+
+.prism-command-dialog [data-slot='command-input-wrapper'] {
+    padding: 0.5rem 0.625rem;
+    border-block-end: 1px solid var(--line);
+}
+
+.prism-command-dialog [data-slot='command-input-wrapper'] [data-slot='input-group'] {
+    min-height: 2.5rem;
+    border-color: transparent;
+    background: var(--surface-subtle);
+}
+
+.prism-command-dialog [data-slot='command-list'] {
+    max-height: min(53dvh, 25rem);
+}
+
+.prism-command-dialog [data-slot='command-item'][data-selected='true'] {
+    background: var(--surface-selected);
+    color: var(--accent-dark);
+}
+
+.prism-command-icon {
+    display: grid;
+    width: 1.85rem;
+    height: 1.85rem;
+    flex: none;
+    place-items: center;
+    border-radius: var(--radius-control);
+    background: var(--surface-subtle);
+    color: var(--muted);
+}
+
+.prism-command-dialog [data-selected='true'] .prism-command-icon {
+    background: var(--surface-raised);
+    color: var(--accent-dark);
+}
+
+.prism-command-enter {
+    opacity: 0;
+}
+
+.prism-command-dialog [data-selected='true'] .prism-command-enter {
+    opacity: 1;
+}
+
+.page-title {
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: clamp(1.25rem, 1.65vw, 1.5rem);
+    font-weight: 630;
+    letter-spacing: -.025em;
+    line-height: 1.28;
+}
+
+.overview-workspace > .page-header,
+.access-page > .page-header,
+.configuration-page > .page-header {
+    margin-block-end: 0;
+}
+
+.prism-panel-heading {
+    padding: 8px var(--workspace-inset);
+    border-block-end: 1px solid var(--line);
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+    background: var(--surface);
+}
+
+.prism-panel-body {
+    padding: 10px var(--workspace-inset);
+}
+
+@media (max-width: 639px) {
+    .prism-panel-heading {
+        flex-wrap: wrap;
+        gap: 6px 12px;
+    }
+
+    .prism-panel-heading,
+    .prism-panel-body { padding-inline: 13px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .prism-workspace-link {
+        transition: background-color var(--motion-quick);
+    }
+}
+
+.table-scroll-shell thead { background: var(--surface); }
+
+/** @brief 为资源监控的键盘可操作时序图提供尺寸、坐标轴及读数样式。 */
+.time-series-chart {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    touch-action: pan-y;
+    user-select: none;
+}
+.time-series-chart:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+.time-series-chart__svg {
+    display: block;
+    overflow: visible;
+}
+.time-series-chart__grid line {
+    stroke: var(--plot-grid);
+    stroke-dasharray: 2 3;
+}
+.time-series-chart__axis text {
+    fill: var(--plot-axis);
+    font-family: var(--font-mono);
+    font-size: 11px;
+}
+.time-series-chart__line {
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+.time-series-chart__highlight {
+    fill: none;
+    stroke-width: 2.8;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+.time-series-chart__area {
+    stroke: none;
+}
+.time-series-chart__crosshair rect, .time-series-chart__dot {
+    pointer-events: none;
+}
+.time-series-chart__tooltip {
+    position: absolute;
+    z-index: 3;
+    top: 8px;
+    min-width: 150px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    background: var(--surface);
+    color: var(--ink);
+    padding: 8px;
+    box-shadow: var(--shadow-card);
+    font-size: 12px;
+}
+.chart-tooltip__time {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+}
+.chart-tooltip__row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+}
+.chart-tooltip__row i {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 5px;
+    border-radius: 50%;
+}
+
+/** @brief 保留仍被业务表单使用的语义控件；不加载历史页面布局。 */
+.notice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-small);
+    font-size: 14px;
+}
+.notice-warning {
+    border-color: var(--warning);
+    background: var(--warning-surface);
+    color: var(--warning);
+}
+.notice-danger {
+    border-color: var(--danger);
+    background: var(--danger-surface);
+    color: var(--danger-text);
+}
+.field-shell {
+    display: grid;
+    min-width: 0;
+    gap: 6px;
+}
+.field-label {
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+}
+.field-input, .select-trigger {
+    min-width: 0;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14px;
+}
+.field-input:focus-visible, .select-trigger:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+.field-hint {
+    color: var(--muted);
+    font-size: 12px;
+}
+.field-error {
+    color: var(--danger-text);
+    font-size: 14px;
+}
+.select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+}
+.select-content {
+    z-index: 60;
+    min-width: var(--radix-select-trigger-width);
+    max-height: var(--radix-select-content-available-height);
+    overflow: auto;
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-small);
+    background: var(--surface-raised);
+    color: var(--ink);
+    box-shadow: var(--shadow-hover);
+}
+.select-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 36px;
+    padding: 6px 8px;
+    border-radius: var(--radius-small);
+    cursor: pointer;
+    font-size: 14px;
+}
+.select-item[data-highlighted], .select-item[data-state='checked'] {
+    background: var(--surface-selected);
+    color: var(--ink);
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+.control-tooltip {
+    z-index: 70;
+    max-width: 300px;
+    padding: 6px 10px;
+    border-radius: var(--radius-small);
+    background: var(--ink);
+    color: var(--canvas);
+    font-size: 12px;
+}
+.control-tooltip-arrow {
+    fill: var(--ink);
+}
+.segmented-choice-group {
+    display: grid;
+    gap: 8px;
+}
+.segmented-choice-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius-small);
+    background: var(--surface);
+    color: var(--ink);
+    text-align: left;
+}
+.segmented-choice-option[data-selected='true'] {
+    border-color: var(--focus);
+    background: var(--surface-selected);
+}
+.segmented-choice-option:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+.segmented-choice-copy {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+}
+.segmented-choice-copy small {
+    color: var(--muted);
+}
+.segmented-choice-option input {
+    accent-color: var(--accent);
+}
+.search-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+}
+.search-field input {
+    flex: 1;
+    width: 0;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 16px;
+}
+.search-field input::-webkit-search-cancel-button {
+    appearance: none;
+}
+.search-field:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+.search-field-icon, .search-field-clear {
+    flex-shrink: 0;
+}
+.search-field-clear {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+}
+.search-field-clear:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+}
+.search-field-clear:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}

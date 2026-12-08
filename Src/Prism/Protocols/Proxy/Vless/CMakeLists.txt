@@ -1,0 +1,33 @@
+PrismAddStaticTarget(PrismProtocolVless
+    SOURCES
+        Wire.cpp
+        Binding.cpp
+        Vless.cpp
+        Admission.cpp
+        Tunnel.cpp
+        Xudp/Assoc.cpp
+        Xudp/RootSession.cpp
+        Xudp/State.cpp
+        Xudp/Writer.cpp
+    HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Address.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Parser.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Binding.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Session.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/Packet.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Admission.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Request.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Wire/Handshake.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Types.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/LengthFrame.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/Tunnel.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/Frames.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Vless.hpp
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Proxy/Vless/Packet/Xudp.hpp
+    PRIVATE_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/XudpDetail/FrameRead.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/XudpDetail/Assoc.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/XudpDetail/RootSession.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/XudpDetail/State.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/XudpDetail/Writer.hpp
+)

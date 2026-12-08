@@ -1,14 +1,12 @@
 /** @file ExactIo.cpp @brief 协议握手使用的精确传输读写组合实现。 */
+#include <Prism/Infra/ByteSpan.hpp>
 #include <Prism/Protocols/Common/ExactIo.hpp>
-
-#include <Prism/Foundation/ByteSpan.hpp>
 
 namespace Prism::Protocol::Common
 {
 
-    auto ReadExactIo(
-        const Prism::SharedTransmission &Transport,
-        const std::span<std::uint8_t> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto ReadExactIo(const Prism::SharedIoTransport& Transport, const std::span<std::uint8_t> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         Prism::IoResult Result;
         if (!Transport)
@@ -40,9 +38,8 @@ namespace Prism::Protocol::Common
         co_return Result;
     }
 
-    auto WriteAllIo(
-        const Prism::SharedTransmission &Transport,
-        const std::span<const std::uint8_t> Buffer) -> Net::awaitable<Prism::IoResult>
+    auto WriteAllIo(const Prism::SharedIoTransport& Transport, const std::span<const std::uint8_t> Buffer)
+        -> Net::awaitable<Prism::IoResult>
     {
         Prism::IoResult Result;
         if (!Transport)

@@ -1,5 +1,5 @@
 /** @file Metadata.cpp @brief 查询真实会话 TaskRegistry 活动量。 */
-#include <Prism/Runtime/Session/Registry.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -13,22 +13,21 @@ namespace Prism::Runtime
         {
             return std::nullopt;
         }
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id.Value());
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        const auto Found = State_->Records.FindCopy(Id.Value());
+        if (!Found || !Storage::IsPublished(Found->Entry))
         {
             return std::nullopt;
         }
-        const auto Control = Storage::GetActiveControl(It->second.Entry);
+        const auto Control = Storage::GetActiveControl(Found->Entry);
         if (!Control)
         {
             return std::nullopt;
         }
         const auto Active = Control->Metrics().Active;
-        if (It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        if (!Storage::IsPublished(Found->Entry))
         {
             return std::nullopt;
         }
         return static_cast<std::uint64_t>(Active);
     }
-}
+} // namespace Prism::Runtime

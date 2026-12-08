@@ -1,10 +1,10 @@
 /** @file Registry.cpp @brief registry 有界记录快照的 typed 更新入口。 */
-#include <Prism/Runtime/Session/Registry.hpp>
-#include <Prism/Runtime/Session/Registry/Detail/AccountRetirement.hpp>
+#include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
+#include <Prism/Runtime/Session/Registry/AccountRetire.hpp>
 #include <Prism/Runtime/Session/Registry/Retirement.hpp>
 
-#include <boost/asio/this_coro.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/system_error.hpp>
 
@@ -15,20 +15,49 @@
 #include <utility>
 #include <vector>
 
+namespace
+{
+    [[nodiscard]] auto RegistryExceptionFailure(std::exception_ptr Error) noexcept
+        -> Prism::Fault::Failure
+    {
+        return Prism::Fault::FromException(std::move(Error), Prism::Fault::Code::Blocked,
+            Prism::Fault::Code::Blocked);
+    }
+
+    auto RecordFirstFailure(std::optional<Prism::Fault::Failure>& First,
+        const Prism::Fault::Failure Failure) noexcept
+        -> void
+    {
+        if (Failure.Failed() && !First)
+            First = Failure;
+    }
+
+    [[nodiscard]] auto AwaitRetirementSafely(
+        const std::shared_ptr<Prism::Runtime::Detail::SessionRegistryEntry>& Entry)
+        -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
+    {
+        try
+        {
+            co_return co_await Prism::Runtime::Detail::Retirement::AwaitRetirement(Entry);
+        }
+        catch (...)
+        {
+            co_return std::unexpected(RegistryExceptionFailure(std::current_exception()));
+        }
+    }
+} // namespace
+
 namespace Prism::Runtime
 {
     SessionRegistry::Registration::Registration(Registration&& Other) noexcept
-        : State_(std::move(Other.State_)),
-          Entry_(std::move(Other.Entry_)),
-          Id_(Other.Id_),
+        : State_(std::move(Other.State_)), Entry_(std::move(Other.Entry_)), Id_(Other.Id_),
           Active_(Other.Active_)
     {
         Other.Id_ = 0;
         Other.Active_ = false;
     }
 
-    auto SessionRegistry::Registration::operator=(Registration&& Other) noexcept
-        -> Registration&
+    auto SessionRegistry::Registration::operator=(Registration&& Other) noexcept -> Registration&
     {
         if (this != &Other)
         {
@@ -48,7 +77,8 @@ namespace Prism::Runtime
         Reset();
     }
 
-    auto SessionRegistry::Registration::Reset() noexcept -> void
+    auto SessionRegistry::Registration::Reset() noexcept
+        -> void
     {
         if (!Active_ || !State_)
         {
@@ -56,121 +86,238 @@ namespace Prism::Runtime
         }
         Active_ = false;
         SessionRegistry::Storage::RetireRecord(Entry_);
-        Detail::SessionRegistryRetirement::AcknowledgeRetirement(Entry_);
+        Detail::Retirement::AcknowledgeRetirement(Entry_);
+        SessionRegistry::Storage::EraseRetired(State_, Id_, Entry_);
         State_.reset();
         Entry_.reset();
         Id_ = 0;
     }
 
-    auto SessionRegistry::Registration::Update(SessionInfo Info) -> bool
+    auto SessionRegistry::Registration::Update(SessionInfo Info)
+        -> bool
     {
         if (!Active_ || !State_ || Info.Id != Id_)
         {
             return false;
         }
-        return SessionRegistry::Update(
-            State_, Storage::UpdateRequest{Entry_, Id_, std::move(Info)});
+        return SessionRegistry::Update(State_, Storage::UpdateRequest{Entry_, Id_, std::move(Info)});
     }
 
-    SessionRegistry::Registration::Registration(
-        std::shared_ptr<State> StateValue,
-        const std::uint64_t Id,
+    SessionRegistry::Registration::Registration(std::shared_ptr<State> StateValue, const std::uint64_t Id,
         std::shared_ptr<EntryState> EntryValue) noexcept
-        : State_(std::move(StateValue)),
-          Entry_(std::move(EntryValue)),
-          Id_(Id),
-          Active_(true)
+        : State_(std::move(StateValue)), Entry_(std::move(EntryValue)), Id_(Id), Active_(true)
     {
     }
 
-    SessionRegistry::SessionRegistry()
-        : State_(std::make_shared<State>()), StreamCatalog_(State_)
+    SessionRegistry::SessionRegistry() : State_(std::make_shared<State>()), StreamCatalog_(State_)
     {
     }
 
-    auto SessionRegistry::SetErrorHook(ErrorHook Hook) -> void
+    auto SessionRegistry::SetErrorHook(ErrorHook Hook)
+        -> void
     {
         State_->OnError = std::move(Hook);
     }
 
-    auto SessionRegistry::SetMetricsHook(MetricsHook Hook) -> void
+    auto SessionRegistry::SetMetricsHook(MetricsHook Hook)
+        -> void
     {
         State_->OnMetrics = std::move(Hook);
     }
 
-    auto SessionRegistry::Update(const std::shared_ptr<State>& StateValue,
-        Storage::UpdateRequest Request) -> bool
+    auto SessionRegistry::Update(const std::shared_ptr<State>& StateValue, Storage::UpdateRequest Request)
+        -> bool
     {
         return Storage::Update(StateValue, std::move(Request));
     }
 
-    auto SessionRegistry::Register(SessionInfo Info,
-        std::shared_ptr<SessionControl> Control) -> Registration
+    auto SessionRegistry::Register(SessionInfo Info, std::shared_ptr<SessionControl> Control)
+        -> Registration
     {
-        if (!Control || Storage::AccountRegistrationDenied(State_, Info)) return {};
+        if (!Control || Storage::AccountRegistrationDenied(State_, Info))
+            return {};
 
         const auto Id = Info.Id;
         const auto Executor = Control->Executor();
-        if (!Executor) return {};
-        const auto Entry = std::make_shared<EntryState>(Control, *Executor);
-        while (true)
+        if (!Executor)
+            return {};
+        std::shared_ptr<EntryState> Entry;
+        auto Published = false;
+        try
         {
-            if (Storage::AccountRegistrationDenied(State_, Info)) return {};
-            auto Current = State_->Records.load(std::memory_order_seq_cst);
-            const auto Existing = Current->find(Id);
-            if (Existing != Current->end() &&
-                !Existing->second.Entry->Removed.load(std::memory_order_seq_cst))
-                return {};
-            auto Next = Storage::CopyActive(*Current);
-            Next->emplace(Id, Record{Info, Entry});
-            std::shared_ptr<const RecordMap> Published(std::move(Next));
-            if (State_->Records.compare_exchange_weak(Current, Published, std::memory_order_seq_cst))
+            Entry = std::make_shared<EntryState>(Control, *Executor);
             {
-                const auto Rollback = [&]() noexcept
+                auto& Shard = State_->Records.ShardFor(Id);
+                std::unique_lock Lock(Shard.Gate);
+                if (Storage::AccountRegistrationDenied(State_, Info))
                 {
-                    Storage::RetireRecord(Entry);
-                    Detail::SessionRegistryRetirement::AcknowledgeRejectedRegistration(Entry);
-                    try { Storage::TryCompact(State_); } catch (...) {}
-                };
-                try
-                {
-                    if (Storage::AccountRegistrationDenied(State_, Info))
-                    {
-                        Rollback();
-                        return {};
-                    }
-                    const auto Installed = Storage::InstallHooks(State_, Id, Entry);
-                    if (!Installed || Storage::AccountRegistrationDenied(State_, Info))
-                    {
-                        Rollback();
-                        return {};
-                    }
-                    Entry->RegistrationPublished.store(true, std::memory_order_release);
-                    return Registration(State_, Id, Entry);
-                }
-                catch (...)
-                {
-                    Rollback();
+                    Lock.unlock();
+                    RollbackRegistration(Entry, false);
                     return {};
                 }
+                const auto Existing = Shard.Entries.find(Id);
+                if (Existing != Shard.Entries.end())
+                {
+                    const auto& OldEntry = Existing->second.Entry;
+                    const auto SafeToReuse = OldEntry->Removed.load(std::memory_order_acquire) &&
+                        OldEntry->RetirementAcknowledged.load(std::memory_order_acquire);
+                    if (!SafeToReuse)
+                        return {};
+                }
+                Shard.Entries.insert_or_assign(Id, Record{Info, Entry});
             }
+            const auto Installed = Storage::InstallHooks(State_, Id, Entry);
+            if (!Installed || Storage::AccountRegistrationDenied(State_, Info))
+            {
+                RollbackRegistration(Entry, false);
+                return {};
+            }
+            Entry->RegistrationPublished.store(true, std::memory_order_release);
+            Published = true;
+            if (Storage::AccountRegistrationDenied(State_, Info) ||
+                Entry->Removed.load(std::memory_order_acquire))
+            {
+                RollbackRegistration(Entry, true);
+                return {};
+            }
+            return Registration(State_, Id, std::move(Entry));
+        }
+        catch (...)
+        {
+            RollbackRegistration(Entry, Published);
+            return {};
         }
     }
 
-    auto SessionRegistry::Remove(const std::uint64_t Id) -> bool
+    auto SessionRegistry::StageRegistration(SessionInfo Info, std::shared_ptr<SessionControl> Control)
+        -> bool
     {
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
-        return It != Current->end() && Storage::RetireRecord(It->second.Entry);
+        if (!Control || Storage::AccountRegistrationDenied(State_, Info))
+            return false;
+
+        const auto Id = Info.Id;
+        const auto Executor = Control->Executor();
+        if (!Executor)
+            return false;
+        std::shared_ptr<EntryState> Entry;
+        try
+        {
+            Entry = std::make_shared<EntryState>(Control, *Executor);
+            auto& Shard = State_->Records.ShardFor(Id);
+            {
+                std::unique_lock Lock(Shard.Gate);
+                if (Storage::AccountRegistrationDenied(State_, Info))
+                {
+                    Lock.unlock();
+                    RollbackRegistration(Entry, false);
+                    return false;
+                }
+                const auto Existing = Shard.Entries.find(Id);
+                if (Existing != Shard.Entries.end())
+                {
+                    const auto& OldEntry = Existing->second.Entry;
+                    const auto SafeToReuse = OldEntry->Removed.load(std::memory_order_seq_cst) &&
+                        OldEntry->RetirementAcknowledged.load(std::memory_order_acquire);
+                    if (!SafeToReuse)
+                        return false;
+                }
+                Shard.Entries.insert_or_assign(Id, Record{Info, Entry});
+            }
+            if (Storage::AccountRegistrationDenied(State_, Info))
+            {
+                RollbackRegistration(Entry, false);
+                return false;
+            }
+            return true;
+        }
+        catch (...)
+        {
+            RollbackRegistration(Entry, false);
+            return false;
+        }
     }
 
-    auto SessionRegistry::Cancel(const std::uint64_t Id) -> bool
+    auto SessionRegistry::CommitRegistration(const std::uint64_t Id)
+        -> Registration
     {
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
-        if (It == Current->end()) return false;
-        const auto Control = Storage::GetActiveControl(It->second.Entry);
-        if (!Control) return false;
+        const auto Found = State_->Records.FindCopy(Id);
+        if (!Found)
+            return {};
+        const auto Entry = Found->Entry;
+        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst) ||
+            Entry->RegistrationPublished.load(std::memory_order_seq_cst))
+            return {};
+
+        auto Published = false;
+        try
+        {
+            if (Storage::AccountRegistrationDenied(State_, Found->Info))
+            {
+                RollbackRegistration(Entry, false);
+                return {};
+            }
+            const auto Installed = Storage::InstallHooks(State_, Id, Entry);
+            if (!Installed || Storage::AccountRegistrationDenied(State_, Found->Info))
+            {
+                RollbackRegistration(Entry, false);
+                return {};
+            }
+            auto Expected = false;
+            if (!Entry->RegistrationPublished.compare_exchange_strong(Expected, true,
+                    std::memory_order_seq_cst))
+                return {};
+            Published = true;
+            if (Storage::AccountRegistrationDenied(State_, Found->Info) ||
+                Entry->Removed.load(std::memory_order_seq_cst))
+            {
+                RollbackRegistration(Entry, true);
+                return {};
+            }
+            return Registration(State_, Id, Entry);
+        }
+        catch (...)
+        {
+            RollbackRegistration(Entry, Published);
+            return {};
+        }
+    }
+
+    auto SessionRegistry::RollbackRegistration(const std::shared_ptr<EntryState>& Entry,
+        const bool Published) noexcept
+        -> void
+    {
+        if (!Entry)
+            return;
+        Storage::RetireRecord(Entry);
+        if (Published)
+            Detail::Retirement::AcknowledgeRetirement(Entry);
+        else
+            Detail::Retirement::AcknowledgeRejectedRegistration(Entry);
+        try
+        {
+            Storage::TryCompact(State_);
+        }
+        catch (...)
+        {
+        }
+    }
+
+    auto SessionRegistry::Remove(const std::uint64_t Id)
+        -> bool
+    {
+        const auto Found = State_->Records.FindCopy(Id);
+        return Found && Storage::IsPublished(Found->Entry) && Storage::RetireRecord(Found->Entry);
+    }
+
+    auto SessionRegistry::Cancel(const std::uint64_t Id)
+        -> bool
+    {
+        const auto Found = State_->Records.FindCopy(Id);
+        if (!Found)
+            return false;
+        const auto Control = Storage::GetActiveControl(Found->Entry);
+        if (!Control)
+            return false;
         return static_cast<bool>(Control->Cancel());
     }
 
@@ -178,144 +325,195 @@ namespace Prism::Runtime
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await boost::asio::this_coro::throw_if_cancelled(false);
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
-        if (It == Current->end())
+        const auto Found = State_->Records.FindCopy(Id);
+        if (!Found)
             co_return std::expected<void, Prism::Fault::Failure>{};
-        const auto Control = Storage::GetActiveControl(It->second.Entry);
+        const auto Entry = Found->Entry;
+        const auto Removed = Entry->Removed.load(std::memory_order_seq_cst);
+        const auto Published = Entry->RegistrationPublished.load(std::memory_order_seq_cst);
+        if (!Removed && !Published)
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        const auto Control = Storage::GetActiveControl(Entry);
         if (!Control)
         {
-            if (It->second.Entry->Removed.load(std::memory_order_acquire))
-                co_return co_await Detail::SessionRegistryRetirement::AwaitRetirement(It->second.Entry);
+            if (Removed)
+                co_return co_await AwaitRetirementSafely(Entry);
             co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
         }
-        const auto Cancelled = Control->Cancel();
-        const auto Drained = co_await Control->Drain();
-        if (!Cancelled) co_return std::unexpected(Cancelled.error());
-        if (!Drained) co_return std::unexpected(Drained.error());
-        co_return co_await Detail::SessionRegistryRetirement::AwaitRetirement(It->second.Entry);
+        std::optional<Prism::Fault::Failure> FirstFailure;
+        try
+        {
+            const auto Cancelled = Control->Cancel();
+            if (!Cancelled)
+                RecordFirstFailure(FirstFailure, Cancelled.error());
+        }
+        catch (...)
+        {
+            RecordFirstFailure(FirstFailure, RegistryExceptionFailure(std::current_exception()));
+        }
+
+        auto DrainedSuccessfully = false;
+        try
+        {
+            const auto Drained = co_await Control->Drain();
+            DrainedSuccessfully = static_cast<bool>(Drained);
+            if (!Drained)
+                RecordFirstFailure(FirstFailure, Drained.error());
+        }
+        catch (...)
+        {
+            RecordFirstFailure(FirstFailure, RegistryExceptionFailure(std::current_exception()));
+        }
+        if (DrainedSuccessfully)
+        {
+            const auto Retired = co_await AwaitRetirementSafely(Entry);
+            if (!Retired)
+                RecordFirstFailure(FirstFailure, Retired.error());
+        }
+        if (FirstFailure)
+        {
+            co_return std::unexpected(*FirstFailure);
+        }
+        co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto SessionRegistry::CancelAccountAndDrain(
-        const Prism::AccountId Account,
+    auto SessionRegistry::CancelAccountAndDrain(const Prism::AccountId Account,
         const Prism::Account::AccountRuntimeIdentity Runtime)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
-        return Detail::SessionRegistryAccountRetirement::CancelAndDrain(State_, Account, Runtime);
+        return Detail::AccountRetire::CancelAndDrain(State_, Account, Runtime);
     }
 
-    auto SessionRegistry::ReleaseAccountRuntimeGate(
-        const Prism::AccountId Account,
+    auto SessionRegistry::ReleaseAccountRuntimeGate(const Prism::AccountId Account,
         const Prism::Account::AccountRuntimeIdentity Runtime)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        return Detail::SessionRegistryAccountRetirement::ReleaseGate(State_, Account, Runtime);
+        return Detail::AccountRetire::ReleaseGate(State_, Account, Runtime);
     }
 
-    auto SessionRegistry::CancelAll() -> std::size_t
+    auto SessionRegistry::CancelAll()
+        -> std::size_t
     {
-        std::size_t Count = 0;
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            (void)Id;
-            if (const auto Control = Storage::GetActiveControl(RecordValue.Entry))
+        std::vector<std::shared_ptr<SessionControl>> Controls;
+        State_->Records.ForEach(
+            [&Controls](std::uint64_t, const Record& RecordValue)
             {
-                if (Control->Cancel()) ++Count;
-            }
+                if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
+                {
+                    Controls.push_back(std::move(Control));
+                }
+            });
+        std::size_t Count = 0;
+        for (const auto& Control : Controls)
+        {
+            if (Control->Cancel())
+                ++Count;
         }
         return Count;
     }
 
-    auto SessionRegistry::BeginShutdown() noexcept -> void
+    auto SessionRegistry::BeginShutdown() noexcept
+        -> void
     {
         State_->ShuttingDown.store(true, std::memory_order_seq_cst);
     }
 
-    auto SessionRegistry::RequestShutdown() noexcept -> void
+    auto SessionRegistry::RequestShutdown() noexcept
+        -> void
     {
         BeginShutdown();
-        const auto Current = State_->Records.load(std::memory_order_seq_cst);
-        for (const auto& [Id, RecordValue] : *Current)
+        std::vector<std::shared_ptr<SessionControl>> Controls;
+        try
         {
-            (void)Id;
-            if (const auto Control = Storage::GetActiveControl(RecordValue.Entry))
+            State_->Records.ForEach(
+                [&Controls](std::uint64_t, const Record& RecordValue)
+                {
+                    if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
+                    {
+                        Controls.push_back(std::move(Control));
+                    }
+                });
+        }
+        catch (...)
+        {
+            return;
+        }
+        for (const auto& Control : Controls)
+        {
+            try
             {
-                try
-                {
-                    (void)Control->CancelForShutdown();
-                }
-                catch (...)
-                {
-                }
+                (void)Control->CancelForShutdown();
+            }
+            catch (...)
+            {
             }
         }
     }
 
-    auto SessionRegistry::Find(const std::uint64_t Id, SessionInfo& Out) const -> bool
+    auto SessionRegistry::Find(const std::uint64_t Id, SessionInfo& Out) const
+        -> bool
     {
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Id);
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        const auto Found = State_->Records.FindCopy(Id);
+        if (!Found || !Storage::IsPublished(Found->Entry))
             return false;
-        Out = It->second.Info;
+        Out = Found->Info;
         return true;
     }
 
-    auto SessionRegistry::FindStream(
-        const Prism::Contract::Ingress::StreamIdentity& Identity) const noexcept
+    auto SessionRegistry::FindStream(const Prism::Contract::Ingress::StreamIdentity& Identity) const noexcept
         -> Prism::Contract::Ingress::StreamCatalogLookup
     {
         return StreamCatalog_.Find(Identity);
     }
 
-    auto SessionRegistry::ListStreams(
-        const Prism::Contract::Ingress::StreamListRequest& Request) const
+    auto SessionRegistry::ListStreams(const Prism::Contract::Ingress::StreamListRequest& Request) const
         -> Prism::Contract::Ingress::StreamCatalogPage
     {
         return StreamCatalog_.List(Request);
     }
 
-    auto SessionRegistry::ResetStreamAndDrain(
-        Prism::Contract::Ingress::StreamResetRequest Request)
+    auto SessionRegistry::ResetStreamAndDrain(Prism::Contract::Ingress::StreamResetRequest Request)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         return StreamCatalog_.ResetAndDrain(std::move(Request));
     }
 
-    auto SessionRegistry::Size() const -> std::size_t
+    auto SessionRegistry::Size() const
+        -> std::size_t
     {
         std::size_t Count = 0;
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            (void)Id;
-            if (!RecordValue.Entry->Removed.load(std::memory_order_seq_cst)) ++Count;
-        }
+        State_->Records.ForEach(
+            [&Count](std::uint64_t, const Record& RecordValue)
+            {
+                if (Storage::IsPublished(RecordValue.Entry))
+                    ++Count;
+            });
         return Count;
     }
 
-    auto SessionRegistry::PendingRemovals() const noexcept -> std::size_t
+    auto SessionRegistry::PendingRemovals() const noexcept
+        -> std::size_t
     {
         std::size_t Count = 0;
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            (void)Id;
-            if (RecordValue.Entry->Removed.load(std::memory_order_seq_cst)) ++Count;
-        }
+        State_->Records.ForEach(
+            [&Count](std::uint64_t, const Record& RecordValue)
+            {
+                if (RecordValue.Entry->Removed.load(std::memory_order_seq_cst))
+                    ++Count;
+            });
         return Count;
     }
 
-    auto SessionRegistry::Snapshot() const -> std::shared_ptr<const MapT>
+    auto SessionRegistry::Snapshot() const
+        -> std::shared_ptr<const MapT>
     {
         auto Result = std::make_shared<MapT>();
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            if (!RecordValue.Entry->Removed.load(std::memory_order_seq_cst))
-                Result->emplace(Id, RecordValue.Info);
-        }
+        State_->Records.ForEach(
+            [&Result](const std::uint64_t Id, const Record& RecordValue)
+            {
+                if (Storage::IsPublished(RecordValue.Entry))
+                    Result->emplace(Id, RecordValue.Info);
+            });
         return Result;
     }
 
@@ -323,15 +521,20 @@ namespace Prism::Runtime
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await boost::asio::this_coro::throw_if_cancelled(false);
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            (void)Id;
-            if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
+        std::vector<std::shared_ptr<SessionControl>> Controls;
+        State_->Records.ForEach(
+            [&Controls](std::uint64_t, const Record& RecordValue)
             {
-                auto Result = co_await Control->Drain();
-                if (!Result) co_return Result;
-            }
+                if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
+                {
+                    Controls.push_back(std::move(Control));
+                }
+            });
+        for (const auto& Control : Controls)
+        {
+            auto Result = co_await Control->Drain();
+            if (!Result)
+                co_return Result;
         }
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
@@ -341,24 +544,31 @@ namespace Prism::Runtime
     {
         co_await boost::asio::this_coro::throw_if_cancelled(false);
         BeginShutdown();
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        for (const auto& [Id, RecordValue] : *Current)
+        std::vector<std::shared_ptr<SessionControl>> Controls;
+        State_->Records.ForEach(
+            [&Controls](std::uint64_t, const Record& RecordValue)
+            {
+                if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
+                {
+                    Controls.push_back(std::move(Control));
+                }
+            });
+        for (const auto& Control : Controls)
         {
-            (void)Id;
-            if (auto Control = Storage::GetActiveControl(RecordValue.Entry))
-                (void)Control->CancelForShutdown();
+            (void)Control->CancelForShutdown();
         }
         auto Result = co_await Drain();
-        if (!Result) co_return Result;
+        if (!Result)
+            co_return Result;
         Storage::ClearRecords(State_);
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
-}
+} // namespace Prism::Runtime
 
 namespace Prism::Runtime::Detail
 {
-    auto SessionRegistryRetirement::AcknowledgeRetirement(
-        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void
+    auto Retirement::AcknowledgeRetirement(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> void
     {
         if (!Entry || !Entry->RegistrationPublished.load(std::memory_order_acquire))
         {
@@ -367,8 +577,9 @@ namespace Prism::Runtime::Detail
         PublishRetirementReceipt(Entry);
     }
 
-    auto SessionRegistryRetirement::AcknowledgeRejectedRegistration(
-        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void
+    auto Retirement::AcknowledgeRejectedRegistration(
+        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> void
     {
         if (!Entry || Entry->RegistrationPublished.load(std::memory_order_acquire))
         {
@@ -377,48 +588,42 @@ namespace Prism::Runtime::Detail
         PublishRetirementReceipt(Entry);
     }
 
-    auto SessionRegistryStorage::CopyActive(const SessionRegistryRecordMap& Records)
-        -> std::shared_ptr<SessionRegistryRecordMap>
+    auto Storage::IsPublished(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> bool
     {
-        auto Result = std::make_shared<SessionRegistryRecordMap>();
-        for (const auto& [Id, RecordValue] : Records)
-        {
-            if (!RecordValue.Entry->Removed.load(std::memory_order_seq_cst))
-            {
-                Result->emplace(Id, RecordValue);
-            }
-        }
-        return Result;
+        return Entry && Entry->RegistrationPublished.load(std::memory_order_seq_cst) &&
+            !Entry->Removed.load(std::memory_order_seq_cst);
     }
 
-    auto SessionRegistryStorage::GetActiveControl(
-        const std::shared_ptr<SessionRegistryEntry>& Entry) -> std::shared_ptr<SessionControl>
+    auto Storage::GetActiveControl(const std::shared_ptr<SessionRegistryEntry>& Entry)
+        -> std::shared_ptr<SessionControl>
     {
-        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst))
+        if (!IsPublished(Entry))
         {
             return {};
         }
         auto Control = Entry->Control.load(std::memory_order_seq_cst);
-        if (!Control || Entry->Removed.load(std::memory_order_seq_cst))
+        if (!Control || !IsPublished(Entry))
         {
             return {};
         }
         return Control;
     }
 
-    auto SessionRegistryStorage::IsAccountRuntimeDenied(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        const std::uint64_t Account,
-        const Prism::Account::AccountRuntimeIdentity& Runtime) -> bool
+    auto Storage::IsAccountRuntimeDenied(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const std::uint64_t Account, const Prism::Account::AccountRuntimeIdentity& Runtime)
+        -> bool
     {
-        const auto Denied = StateValue->DeniedAccountRuntimes.load(std::memory_order_seq_cst);
+        if (StateValue->DeniedAccountRuntimeCount.load(std::memory_order_acquire) == 0U)
+        {
+            return false;
+        }
+        const auto Denied = StateValue->DeniedAccountRuntimes.load(std::memory_order_acquire);
         return Denied->contains(AccountRuntimeKey{Account, Runtime});
     }
 
-    auto SessionRegistryStorage::DenyAccountRuntime(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        const std::uint64_t Account,
-        const Prism::Account::AccountRuntimeIdentity& Runtime)
+    auto Storage::DenyAccountRuntime(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const std::uint64_t Account, const Prism::Account::AccountRuntimeIdentity& Runtime)
         -> std::expected<void, Prism::Fault::Failure>
     {
         if (Account == 0U || !Runtime.IsValid())
@@ -438,17 +643,17 @@ namespace Prism::Runtime::Detail
                 auto Next = std::make_shared<DeniedAccountRuntimeSet>(*Current);
                 Next->insert(Key);
                 std::shared_ptr<const DeniedAccountRuntimeSet> Published(std::move(Next));
-                if (StateValue->DeniedAccountRuntimes.compare_exchange_weak(
-                        Current, Published, std::memory_order_seq_cst))
+                if (StateValue->DeniedAccountRuntimes.compare_exchange_weak(Current, Published,
+                        std::memory_order_seq_cst))
                 {
+                    StateValue->DeniedAccountRuntimeCount.fetch_add(1U, std::memory_order_release);
                     return {};
                 }
             }
         }
         catch (const std::bad_alloc&)
         {
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
         catch (const std::system_error& Error)
         {
@@ -460,10 +665,8 @@ namespace Prism::Runtime::Detail
         }
     }
 
-    auto SessionRegistryStorage::RemoveAccountRuntimeDenial(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        const std::uint64_t Account,
-        const Prism::Account::AccountRuntimeIdentity& Runtime)
+    auto Storage::RemoveAccountRuntimeDenial(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const std::uint64_t Account, const Prism::Account::AccountRuntimeIdentity& Runtime)
         -> std::expected<void, Prism::Fault::Failure>
     {
         if (Account == 0U || !Runtime.IsValid())
@@ -483,17 +686,17 @@ namespace Prism::Runtime::Detail
                 auto Next = std::make_shared<DeniedAccountRuntimeSet>(*Current);
                 Next->erase(Key);
                 std::shared_ptr<const DeniedAccountRuntimeSet> Published(std::move(Next));
-                if (StateValue->DeniedAccountRuntimes.compare_exchange_weak(
-                        Current, Published, std::memory_order_seq_cst))
+                if (StateValue->DeniedAccountRuntimes.compare_exchange_weak(Current, Published,
+                        std::memory_order_seq_cst))
                 {
+                    StateValue->DeniedAccountRuntimeCount.fetch_sub(1U, std::memory_order_release);
                     return {};
                 }
             }
         }
         catch (const std::bad_alloc&)
         {
-            return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
         catch (const std::system_error& Error)
         {
@@ -505,8 +708,8 @@ namespace Prism::Runtime::Detail
         }
     }
 
-    auto SessionRegistryStorage::RetireRecord(
-        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> bool
+    auto Storage::RetireRecord(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> bool
     {
         if (!Entry || Entry->Removed.exchange(true, std::memory_order_seq_cst))
         {
@@ -516,9 +719,36 @@ namespace Prism::Runtime::Detail
         return true;
     }
 
-    auto SessionRegistryStorage::AccountRegistrationDenied(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        const SessionInfo& Info) -> bool
+    auto Storage::EraseRetired(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const std::uint64_t Id, const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> void
+    {
+        if (!StateValue || !Entry)
+            return;
+        try
+        {
+            auto& Shard = StateValue->Records.ShardFor(Id);
+            std::unique_lock Lock(Shard.Gate);
+            const auto Found = Shard.Entries.find(Id);
+            if (Found == Shard.Entries.end() || Found->second.Entry != Entry ||
+                !Entry->Removed.load(std::memory_order_seq_cst))
+            {
+                return;
+            }
+            if (Entry->RetirementAcknowledged.load(std::memory_order_acquire))
+            {
+                Shard.Entries.erase(Found);
+            }
+        }
+        catch (...)
+        {
+            // 逻辑删除与退休回执已经发布；下次压实可以重试。
+        }
+    }
+
+    auto Storage::AccountRegistrationDenied(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const SessionInfo& Info)
+        -> bool
     {
         if (StateValue->ShuttingDown.load(std::memory_order_seq_cst))
         {
@@ -535,217 +765,156 @@ namespace Prism::Runtime::Detail
         return IsAccountRuntimeDenied(StateValue, Info.AccountId.Value(), Info.AccountRuntime);
     }
 
-    auto SessionRegistryStorage::TryCompact(
-        const std::shared_ptr<SessionRegistryState>& StateValue) -> void
+    auto Storage::TryCompact(const std::shared_ptr<SessionRegistryState>& StateValue)
+        -> void
     {
         CompactRemoved(StateValue);
     }
 
-    auto SessionRegistryStorage::ClearRecords(
-        const std::shared_ptr<SessionRegistryState>& StateValue) -> void
+    auto Storage::ClearRecords(const std::shared_ptr<SessionRegistryState>& StateValue)
+        -> void
     {
-        while (true)
+        for (auto& Shard : StateValue->Records.Shards)
         {
-            auto Current = StateValue->Records.load(std::memory_order_acquire);
-            if (Current->empty())
-            {
-                return;
-            }
-            for (const auto& [Id, RecordValue] : *Current)
+            std::unique_lock Lock(Shard.Gate);
+            for (auto& [Id, RecordValue] : Shard.Entries)
             {
                 (void)Id;
                 RecordValue.Entry->Removed.store(true, std::memory_order_seq_cst);
-                RecordValue.Entry->Control.store(
-                    std::shared_ptr<SessionControl>{}, std::memory_order_seq_cst);
+                RecordValue.Entry->Control.store(std::shared_ptr<SessionControl>{},
+                    std::memory_order_seq_cst);
             }
-            auto Empty = std::make_shared<const SessionRegistryRecordMap>();
-            if (StateValue->Records.compare_exchange_weak(
-                    Current, Empty, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                return;
-            }
+            Shard.Entries.clear();
         }
     }
 
-    auto SessionRegistryStorage::Update(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        UpdateRequest Request) -> bool
+    auto Storage::Update(const std::shared_ptr<SessionRegistryState>& StateValue, UpdateRequest Request)
+        -> bool
     {
         const auto& Entry = Request.EntryValue;
         const auto Id = Request.Id;
         const auto& Info = Request.Info;
-        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst) || Info.Id != Id)
+        if (!IsPublished(Entry) || Info.Id != Id || AccountRegistrationDenied(StateValue, Info))
         {
             return false;
         }
-        while (true)
+        auto& Shard = StateValue->Records.ShardFor(Id);
         {
-            if (AccountRegistrationDenied(StateValue, Info))
+            std::unique_lock Lock(Shard.Gate);
+            const auto It = Shard.Entries.find(Id);
+            if (It == Shard.Entries.end() || It->second.Entry != Entry || !IsPublished(Entry))
             {
                 return false;
             }
-            auto Current = StateValue->Records.load(std::memory_order_seq_cst);
-            const auto It = Current->find(Id);
-            if (It == Current->end() || It->second.Entry != Entry ||
-                Entry->Removed.load(std::memory_order_seq_cst))
+            auto& CurrentInfo = It->second.Info;
+            if (CurrentInfo.Generation != Info.Generation || CurrentInfo.Worker != Info.Worker)
             {
                 return false;
             }
-            if (It->second.Info.Generation != Info.Generation ||
-                It->second.Info.Worker != Info.Worker)
-            {
-                return false;
-            }
-            auto Next = CopyActive(*Current);
-            const auto NextIt = Next->find(Id);
-            if (NextIt == Next->end())
-            {
-                return false;
-            }
-            auto& CurrentInfo = NextIt->second.Info;
             CurrentInfo.AccountId = Info.AccountId;
             CurrentInfo.AccountRuntime = Info.AccountRuntime;
             CurrentInfo.identity = Info.identity;
             CurrentInfo.peer = Info.peer;
             CurrentInfo.Target = Info.Target;
             CurrentInfo.Protocol = Info.Protocol;
-            std::shared_ptr<const SessionRegistryRecordMap> Published(std::move(Next));
-            if (StateValue->Records.compare_exchange_weak(
-                    Current, Published, std::memory_order_seq_cst))
-            {
-                if (AccountRegistrationDenied(StateValue, Info))
-                {
-                    RetireRecord(Entry);
-                    return false;
-                }
-                return true;
-            }
         }
+        if (AccountRegistrationDenied(StateValue, Info))
+        {
+            RetireRecord(Entry);
+            return false;
+        }
+        return true;
     }
 
-    auto SessionRegistryStorage::InstallHooks(
-        const std::shared_ptr<SessionRegistryState>& StateValue,
-        const std::uint64_t Id,
-        const std::shared_ptr<SessionRegistryEntry>& Entry)
+    auto Storage::InstallHooks(const std::shared_ptr<SessionRegistryState>& StateValue,
+        const std::uint64_t Id, const std::shared_ptr<SessionRegistryEntry>& Entry)
         -> std::expected<void, Prism::Fault::Failure>
     {
+        if (!StateValue->OnError && !StateValue->OnMetrics)
+        {
+            return {};
+        }
         const std::weak_ptr<SessionRegistryState> WeakState = StateValue;
         const std::weak_ptr<SessionRegistryEntry> WeakEntry = Entry;
-        const auto Control = Entry->Control.load(std::memory_order_seq_cst);
+        const auto Control = Entry->Control.load(std::memory_order_acquire);
         if (!Control)
         {
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
         const SessionRegistryHookContext Context{WeakState, WeakEntry, Id};
-        Control->SetErrorHook([Context](Prism::Fault::Failure Failure)
-            { DispatchError(Context, Failure); });
-        auto Failures = StateValue->FailNextMetricsHookInstallation.load(
-            std::memory_order_acquire);
-        while (Failures != 0)
+        if (StateValue->OnError)
         {
-            if (StateValue->FailNextMetricsHookInstallation.compare_exchange_weak(
-                    Failures, Failures - 1, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
-            {
-                return std::unexpected(
-                    Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
-            }
+            Control->SetErrorHook([Context](Prism::Fault::Failure Failure) { DispatchError(Context, Failure); });
         }
-        Control->SetMetricsHook([Context](const SessionMetrics& Metrics)
-            { DispatchMetrics(Context, Metrics); });
+        if (StateValue->OnMetrics)
+        {
+            Control->SetMetricsHook(
+                [Context](const SessionMetrics& Metrics) { DispatchMetrics(Context, Metrics); });
+        }
         return {};
     }
 
-    auto SessionRegistryStorage::DispatchError(
-        const SessionRegistryHookContext& Context,
-        Prism::Fault::Failure Failure) -> void
+    auto Storage::DispatchError(const SessionRegistryHookContext& Context, Prism::Fault::Failure Failure)
+        -> void
     {
         const auto Entry = Context.EntryValue.lock();
-        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst))
+        if (!IsPublished(Entry))
         {
             return;
         }
-        if (const auto StateValue = Context.StateValue.lock();
-            StateValue && StateValue->OnError)
+        if (const auto StateValue = Context.StateValue.lock(); StateValue && StateValue->OnError)
         {
             StateValue->OnError(Context.Id, Failure);
         }
     }
 
-    auto SessionRegistryStorage::DispatchMetrics(
-        const SessionRegistryHookContext& Context,
-        const SessionMetrics& Metrics) -> void
+    auto Storage::DispatchMetrics(const SessionRegistryHookContext& Context, const SessionMetrics& Metrics)
+        -> void
     {
         const auto Entry = Context.EntryValue.lock();
-        if (!Entry || Entry->Removed.load(std::memory_order_seq_cst))
+        if (!IsPublished(Entry))
         {
             return;
         }
-        if (const auto StateValue = Context.StateValue.lock();
-            StateValue && StateValue->OnMetrics)
+        if (const auto StateValue = Context.StateValue.lock(); StateValue && StateValue->OnMetrics)
         {
             StateValue->OnMetrics(Context.Id, Metrics);
         }
     }
 
-    auto SessionRegistryStorage::ConsumeCompactionFailure(
-        const std::shared_ptr<SessionRegistryState>& StateValue) -> bool
+    auto Storage::CompactRemoved(const std::shared_ptr<SessionRegistryState>& StateValue)
+        -> void
     {
-        auto Failures = StateValue->FailNextRemovalCompaction.load(std::memory_order_acquire);
-        while (Failures != 0)
+        for (auto& Shard : StateValue->Records.Shards)
         {
-            if (StateValue->FailNextRemovalCompaction.compare_exchange_weak(
-                    Failures, Failures - 1, std::memory_order_acq_rel,
-                    std::memory_order_acquire))
+            std::unique_lock Lock(Shard.Gate);
+            for (auto It = Shard.Entries.begin(); It != Shard.Entries.end();)
             {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    auto SessionRegistryStorage::CompactRemoved(
-        const std::shared_ptr<SessionRegistryState>& StateValue) -> void
-    {
-        while (true)
-        {
-            auto Current = StateValue->Records.load(std::memory_order_acquire);
-            bool HasRemoved = false;
-            for (const auto& [Id, RecordValue] : *Current)
-            {
-                (void)Id;
-                HasRemoved = HasRemoved || RecordValue.Entry->Removed.load(std::memory_order_seq_cst);
-            }
-            if (!HasRemoved)
-            {
-                return;
-            }
-            if (ConsumeCompactionFailure(StateValue)) return;
-            auto Next = CopyActive(*Current);
-            std::shared_ptr<const SessionRegistryRecordMap> Published(std::move(Next));
-            if (StateValue->Records.compare_exchange_weak(
-                    Current, Published, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                continue;
+                if (It->second.Entry->Removed.load(std::memory_order_seq_cst) &&
+                    It->second.Entry->RetirementAcknowledged.load(std::memory_order_acquire))
+                {
+                    It = Shard.Entries.erase(It);
+                }
+                else
+                {
+                    ++It;
+                }
             }
         }
     }
 
-    SessionRegistryEntry::RetirementWaiter::RetirementWaiter(
-        boost::asio::any_io_executor ExecutorValue)
+    SessionRegistryEntry::RetirementWaiter::RetirementWaiter(boost::asio::any_io_executor ExecutorValue)
         : Signal(std::move(ExecutorValue), 1U)
     {
     }
 
-    SessionRegistryEntry::SessionRegistryEntry(
-        std::shared_ptr<SessionControl> ControlValue,
+    SessionRegistryEntry::SessionRegistryEntry(std::shared_ptr<SessionControl> ControlValue,
         boost::asio::any_io_executor ExecutorValue)
         : Control(std::move(ControlValue)), RetirementExecutor(std::move(ExecutorValue))
     {
     }
 
-    auto SessionRegistryRetirement::AwaitRetirement(
-        const std::shared_ptr<SessionRegistryEntry>& Entry)
+    auto Retirement::AwaitRetirement(const std::shared_ptr<SessionRegistryEntry>& Entry)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         if (!Entry)
@@ -766,18 +935,15 @@ namespace Prism::Runtime::Detail
         std::shared_ptr<SessionRegistryEntry::RetirementWaiter> Waiter;
         try
         {
-            Waiter = std::make_shared<SessionRegistryEntry::RetirementWaiter>(
-                Entry->RetirementExecutor);
+            Waiter = std::make_shared<SessionRegistryEntry::RetirementWaiter>(Entry->RetirementExecutor);
         }
         catch (const std::bad_alloc&)
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::ResourceUnavailable});
         }
         catch (const boost::system::system_error& Error)
         {
-            co_return std::unexpected(Prism::Fault::FromNative(
-                static_cast<std::error_code>(Error.code())));
+            co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
         }
         catch (const std::system_error& Error)
         {
@@ -792,8 +958,8 @@ namespace Prism::Runtime::Detail
         {
             auto Current = Entry->RetirementWaiters.load(std::memory_order_acquire);
             Waiter->Next = Current;
-            if (Entry->RetirementWaiters.compare_exchange_weak(
-                    Current, Waiter, std::memory_order_acq_rel, std::memory_order_acquire))
+            if (Entry->RetirementWaiters.compare_exchange_weak(Current, Waiter, std::memory_order_acq_rel,
+                    std::memory_order_acquire))
             {
                 break;
             }
@@ -805,8 +971,7 @@ namespace Prism::Runtime::Detail
         }
 
         boost::system::error_code Error;
-        co_await Waiter->Signal.async_receive(
-            boost::asio::redirect_error(boost::asio::use_awaitable, Error));
+        co_await Waiter->Signal.async_receive(boost::asio::redirect_error(boost::asio::use_awaitable, Error));
         if (Error)
         {
             const auto Failure = Entry->RetirementFailure.Load();
@@ -814,23 +979,21 @@ namespace Prism::Runtime::Detail
             {
                 co_return std::unexpected(Failure);
             }
-            co_return std::unexpected(Prism::Fault::FromNative(
-                static_cast<std::error_code>(Error)));
+            co_return std::unexpected(Prism::Fault::FromNative(static_cast<std::error_code>(Error)));
         }
         Result = RetirementResult(Entry);
         co_return Result;
     }
 
-    auto SessionRegistryRetirement::PublishRetirementReceipt(
-        const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept -> void
+    auto Retirement::PublishRetirementReceipt(const std::shared_ptr<SessionRegistryEntry>& Entry) noexcept
+        -> void
     {
         if (Entry->RetirementAcknowledged.exchange(true, std::memory_order_acq_rel))
         {
             return;
         }
         auto Waiter = Entry->RetirementWaiters.exchange(
-            std::shared_ptr<SessionRegistryEntry::RetirementWaiter>{},
-            std::memory_order_acq_rel);
+            std::shared_ptr<SessionRegistryEntry::RetirementWaiter>{}, std::memory_order_acq_rel);
         while (Waiter)
         {
             auto Next = std::move(Waiter->Next);
@@ -839,8 +1002,7 @@ namespace Prism::Runtime::Detail
         }
     }
 
-    auto SessionRegistryRetirement::RetirementResult(
-        const std::shared_ptr<SessionRegistryEntry>& Entry)
+    auto Retirement::RetirementResult(const std::shared_ptr<SessionRegistryEntry>& Entry)
         -> std::expected<void, Prism::Fault::Failure>
     {
         const auto Failure = Entry->RetirementFailure.Load();
@@ -856,16 +1018,16 @@ namespace Prism::Runtime::Detail
         return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
     }
 
-    auto SessionRegistryRetirement::RecordFailure(
-        const std::shared_ptr<SessionRegistryEntry>& Entry,
-        Prism::Fault::Failure Failure) noexcept -> void
+    auto Retirement::RecordFailure(const std::shared_ptr<SessionRegistryEntry>& Entry,
+        Prism::Fault::Failure Failure) noexcept
+        -> void
     {
         (void)Entry->RetirementFailure.TrySet(Failure);
     }
 
-    auto SessionRegistryRetirement::NotifyWaiter(
-        const std::shared_ptr<SessionRegistryEntry>& Entry,
-        const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept -> void
+    auto Retirement::NotifyWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
+        const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
+        -> void
     {
         try
         {
@@ -878,8 +1040,7 @@ namespace Prism::Runtime::Detail
         }
         catch (const boost::system::system_error& Error)
         {
-            RecordFailure(Entry, Prism::Fault::FromNative(
-                static_cast<std::error_code>(Error.code())));
+            RecordFailure(Entry, Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
             CloseWaiter(Entry, Waiter);
         }
         catch (const std::system_error& Error)
@@ -894,9 +1055,9 @@ namespace Prism::Runtime::Detail
         }
     }
 
-    auto SessionRegistryRetirement::CloseWaiter(
-        const std::shared_ptr<SessionRegistryEntry>& Entry,
-        const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept -> void
+    auto Retirement::CloseWaiter(const std::shared_ptr<SessionRegistryEntry>& Entry,
+        const std::shared_ptr<SessionRegistryEntry::RetirementWaiter>& Waiter) noexcept
+        -> void
     {
         try
         {
@@ -904,8 +1065,7 @@ namespace Prism::Runtime::Detail
         }
         catch (const boost::system::system_error& Error)
         {
-            RecordFailure(Entry, Prism::Fault::FromNative(
-                static_cast<std::error_code>(Error.code())));
+            RecordFailure(Entry, Prism::Fault::FromNative(static_cast<std::error_code>(Error.code())));
         }
         catch (const std::system_error& Error)
         {
@@ -917,88 +1077,102 @@ namespace Prism::Runtime::Detail
         }
     }
 
-    auto SessionRegistryAccountRetirement::CancelAndDrain(
-        std::shared_ptr<SessionRegistryState> State,
-        const Prism::AccountId Account,
-        const Prism::Account::AccountRuntimeIdentity Runtime)
+    auto AccountRetire::CancelAndDrain(std::shared_ptr<SessionRegistryState> State,
+        const Prism::AccountId Account, const Prism::Account::AccountRuntimeIdentity Runtime)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         co_await boost::asio::this_coro::throw_if_cancelled(false);
         if (!Account || !Runtime.IsValid())
         {
-            co_return std::unexpected(
-                Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
+            co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        const auto Denied = SessionRegistryStorage::DenyAccountRuntime(
-            State, Account.Value(), Runtime);
+        const auto Denied = Storage::DenyAccountRuntime(State, Account.Value(), Runtime);
         if (!Denied)
         {
             co_return std::unexpected(Denied.error());
         }
 
-        const auto Current = State->Records.load(std::memory_order_seq_cst);
+        /** @brief 保存待处理的会话条目、控制对象和退休回执状态。 */
         struct PendingOwner final
         {
+            /** @brief 保活待处理的会话注册条目。 */
             std::shared_ptr<SessionRegistryEntry> Entry;
+            /** @brief 待取消和排空的共享控制对象；已移除条目可为空。 */
             std::shared_ptr<SessionControl> Control;
+            /** @brief 本轮是否需要等待该条目的退休回执。 */
+            bool AwaitReceipt{false};
         };
+
         std::vector<PendingOwner> Owners;
         std::optional<Prism::Fault::Failure> FirstFailure;
-        for (const auto& [Id, RecordValue] : *Current)
-        {
-            (void)Id;
-            if (RecordValue.Info.AccountId != Account ||
-                RecordValue.Info.AccountRuntime != Runtime)
+        State->Records.ForEach(
+            [&](std::uint64_t, const SessionRegistryRecord& RecordValue)
             {
-                continue;
-            }
-            auto Control = SessionRegistryStorage::GetActiveControl(RecordValue.Entry);
-            if (!Control && !RecordValue.Entry->Removed.load(std::memory_order_acquire))
-            {
-                if (!FirstFailure)
+                if (RecordValue.Info.AccountId != Account || RecordValue.Info.AccountRuntime != Runtime)
                 {
-                    FirstFailure = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
+                    return;
                 }
-                continue;
-            }
-            Owners.push_back(PendingOwner{RecordValue.Entry, std::move(Control)});
-        }
+                auto Control = Storage::GetActiveControl(RecordValue.Entry);
+                if (!Control && !Storage::IsPublished(RecordValue.Entry) &&
+                    !RecordValue.Entry->Removed.load(std::memory_order_acquire))
+                {
+                    return;
+                }
+                const auto Removed = RecordValue.Entry->Removed.load(std::memory_order_acquire);
+                if (!Control && !Removed)
+                {
+                    RecordFirstFailure(FirstFailure, {Prism::Fault::Code::Blocked});
+                    return;
+                }
+                const auto WaitBeforeDrain = !Control && Removed;
+                Owners.push_back(PendingOwner{RecordValue.Entry, std::move(Control), WaitBeforeDrain});
+            });
 
-        for (const auto& Owner : Owners)
+        for (auto& Owner : Owners)
         {
             if (!Owner.Control)
             {
                 continue;
             }
-            const auto Cancelled = Owner.Control->Cancel();
-            if (!Cancelled && !FirstFailure)
+            try
             {
-                FirstFailure = Cancelled.error();
+                const auto Cancelled = Owner.Control->Cancel();
+                if (!Cancelled)
+                    RecordFirstFailure(FirstFailure, Cancelled.error());
+            }
+            catch (...)
+            {
+                RecordFirstFailure(FirstFailure, RegistryExceptionFailure(std::current_exception()));
             }
         }
-        for (const auto& Owner : Owners)
+        for (auto& Owner : Owners)
         {
             if (!Owner.Control)
             {
                 continue;
             }
-            const auto Drained = co_await Owner.Control->Drain();
-            if (!Drained && !FirstFailure)
+            try
             {
-                FirstFailure = Drained.error();
+                const auto Drained = co_await Owner.Control->Drain();
+                Owner.AwaitReceipt = static_cast<bool>(Drained);
+                if (!Drained)
+                    RecordFirstFailure(FirstFailure, Drained.error());
             }
-        }
-        if (FirstFailure)
-        {
-            co_return std::unexpected(*FirstFailure);
+            catch (...)
+            {
+                Owner.AwaitReceipt = false;
+                RecordFirstFailure(FirstFailure, RegistryExceptionFailure(std::current_exception()));
+            }
         }
         for (const auto& Owner : Owners)
         {
-            const auto Retired = co_await SessionRegistryRetirement::AwaitRetirement(Owner.Entry);
-            if (!Retired && !FirstFailure)
+            if (!Owner.AwaitReceipt)
             {
-                FirstFailure = Retired.error();
+                continue;
             }
+            const auto Retired = co_await AwaitRetirementSafely(Owner.Entry);
+            if (!Retired)
+                RecordFirstFailure(FirstFailure, Retired.error());
         }
         if (FirstFailure)
         {
@@ -1007,48 +1181,46 @@ namespace Prism::Runtime::Detail
         co_return std::expected<void, Prism::Fault::Failure>{};
     }
 
-    auto SessionRegistryAccountRetirement::ReleaseGate(
-        const std::shared_ptr<SessionRegistryState>& State,
-        const Prism::AccountId Account,
-        const Prism::Account::AccountRuntimeIdentity Runtime)
+    auto AccountRetire::ReleaseGate(const std::shared_ptr<SessionRegistryState>& State,
+        const Prism::AccountId Account, const Prism::Account::AccountRuntimeIdentity Runtime)
         -> std::expected<void, Prism::Fault::Failure>
     {
-        return SessionRegistryStorage::RemoveAccountRuntimeDenial(
-            State, Account.Value(), Runtime);
+        return Storage::RemoveAccountRuntimeDenial(State, Account.Value(), Runtime);
     }
 
-    auto SessionRegistryStreamCatalog::Find(
-        const Prism::Contract::Ingress::StreamIdentity& Identity) const noexcept
+    auto Catalog::Find(const Prism::Contract::Ingress::StreamIdentity& Identity) const noexcept
         -> Prism::Contract::Ingress::StreamCatalogLookup
     {
         using Lookup = Prism::Contract::Ingress::StreamCatalogLookup;
         using Status = Prism::Contract::Ingress::StreamCatalogStatus;
         const auto NotFound = Lookup{Status::NotFound, {}};
-        if (!Identity.Session || !Identity.Id) return NotFound;
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Identity.Session.Value());
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        if (!Identity.Session || !Identity.Id)
             return NotFound;
-        const auto& RecordValue = It->second;
-        if (RecordValue.Info.Worker != Identity.Worker ||
-            RecordValue.Info.Generation != Identity.Generation) return NotFound;
+        const auto Found = State_->Records.FindCopy(Identity.Session.Value());
+        if (!Found || !Storage::IsPublished(Found->Entry))
+            return NotFound;
+        const auto& RecordValue = *Found;
+        if (RecordValue.Info.Worker != Identity.Worker || RecordValue.Info.Generation != Identity.Generation)
+            return NotFound;
         const auto Control = Storage::GetActiveControl(RecordValue.Entry);
         if (!Control)
         {
             auto Result = Status::CapabilityUnavailable;
-            if (RecordValue.Entry->Removed.load(std::memory_order_seq_cst)) Result = Status::NotFound;
+            if (!Storage::IsPublished(RecordValue.Entry))
+                Result = Status::NotFound;
             return {Result, {}};
         }
         const auto Parent = Control->CurrentIdentity();
         if (Parent.SessionId != Identity.Session || Parent.WorkerId != Identity.Worker ||
-            Parent.Generation != Identity.Generation) return NotFound;
+            Parent.Generation != Identity.Generation)
+            return NotFound;
         const auto Snapshot = Control->FindStream(Identity);
-        if (RecordValue.Entry->Removed.load(std::memory_order_seq_cst)) return NotFound;
+        if (!Storage::IsPublished(RecordValue.Entry))
+            return NotFound;
         return Snapshot;
     }
 
-    auto SessionRegistryStreamCatalog::List(
-        const Prism::Contract::Ingress::StreamListRequest& Request) const
+    auto Catalog::List(const Prism::Contract::Ingress::StreamListRequest& Request) const
         -> Prism::Contract::Ingress::StreamCatalogPage
     {
         using Status = Prism::Contract::Ingress::StreamCatalogStatus;
@@ -1056,46 +1228,42 @@ namespace Prism::Runtime::Detail
         {
             return {Status::NotFound, {}, Request.Cursor, false};
         }
-        const auto Current = State_->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Request.Parent.Session.Value());
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst) ||
-            It->second.Info.Worker != Request.Parent.Worker ||
-            It->second.Info.Generation != Request.Parent.Generation)
+        const auto Found = State_->Records.FindCopy(Request.Parent.Session.Value());
+        if (!Found || !Storage::IsPublished(Found->Entry) ||
+            Found->Info.Worker != Request.Parent.Worker ||
+            Found->Info.Generation != Request.Parent.Generation)
         {
             return {Status::NotFound, {}, Request.Cursor, false};
         }
-        const auto Control = Storage::GetActiveControl(It->second.Entry);
+        const auto Control = Storage::GetActiveControl(Found->Entry);
         if (!Control)
         {
             return {Status::CapabilityUnavailable, {}, Request.Cursor, false};
         }
         auto Result = Control->ListStreams(Request);
-        if (It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        if (!Storage::IsPublished(Found->Entry))
         {
             return {Status::NotFound, {}, Request.Cursor, false};
         }
         return Result;
     }
 
-    auto SessionRegistryStreamCatalog::RunReset(
-        std::shared_ptr<State> StateValue,
+    auto Catalog::RunReset(std::shared_ptr<State> StateValue,
         Prism::Contract::Ingress::StreamResetRequest Request)
         -> boost::asio::awaitable<std::expected<void, Prism::Fault::Failure>>
     {
         using Failure = Prism::Fault::Failure;
-        if (!Request.Identity.Session || !Request.Identity.Worker ||
-            !Request.Identity.Generation || !Request.Identity.Id ||
-            !Request.Task || !Request.ParentTask)
+        if (!Request.Identity.Session || !Request.Identity.Worker || !Request.Identity.Generation ||
+            !Request.Identity.Id || !Request.Task || !Request.ParentTask)
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::InvalidArgument});
         }
-        const auto Current = StateValue->Records.load(std::memory_order_acquire);
-        const auto It = Current->find(Request.Identity.Session.Value());
-        if (It == Current->end() || It->second.Entry->Removed.load(std::memory_order_seq_cst))
+        const auto Found = StateValue->Records.FindCopy(Request.Identity.Session.Value());
+        if (!Found || !Storage::IsPublished(Found->Entry))
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::ResourceUnavailable});
         }
-        const auto& RecordValue = It->second;
+        const auto& RecordValue = *Found;
         if (RecordValue.Info.Worker != Request.Identity.Worker ||
             RecordValue.Info.Generation != Request.Identity.Generation)
         {
@@ -1107,13 +1275,11 @@ namespace Prism::Runtime::Detail
             co_return std::unexpected(Failure{Prism::Fault::Code::Blocked});
         }
         const auto Parent = Control->CurrentIdentity();
-        if (Parent.SessionId != Request.Identity.Session ||
-            Parent.WorkerId != Request.Identity.Worker ||
-            Parent.Generation != Request.Identity.Generation ||
-            Parent.TaskId != Request.ParentTask)
+        if (Parent.SessionId != Request.Identity.Session || Parent.WorkerId != Request.Identity.Worker ||
+            Parent.Generation != Request.Identity.Generation || Parent.TaskId != Request.ParentTask)
         {
             co_return std::unexpected(Failure{Prism::Fault::Code::ResourceUnavailable});
         }
         co_return co_await Control->ResetStreamAndDrain(std::move(Request));
     }
-}
+} // namespace Prism::Runtime::Detail

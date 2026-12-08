@@ -1,40 +1,41 @@
 set(PrismConfigurationPublicHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Configuration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigurationError.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigurationGeneration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigurationParser.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ConfigurationValidator.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/GenerationBuilder.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PreparedConfiguration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PrismConfiguration.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PrismConfigurationJson.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/PublicSettingsValidator.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReferenceValidation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReloadCoordinator.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ResolvedSecrets.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/SecretRefResolver.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Validation/ValidationTypes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Config.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Error.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Generation.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Parser.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Valid.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/GenerationBuilder.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Prepare.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Document.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Model/Json.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/Publish.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReferenceGraph.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/ReloadControl.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/SecretSet.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/SecretFind.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Configuration/Check/ValidationTypes.hpp"
 )
 set(PrismConfigurationPrivateHeaders
-    "${CMAKE_CURRENT_SOURCE_DIR}/Detail/Secrets.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Capability.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Carrier.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Common.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Configuration.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Protocol.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Reference.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Schema.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Detail/Secret.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Check/Secrets.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Capability.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Transport.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Rule.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Orchestrator.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/Protocol.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ValidationCheck/ProtocolText.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Reference.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Schema.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Validation/Secret.hpp"
 )
 
 PrismAddStaticTarget(PrismConfiguration
     SOURCES
-        ConfigurationParser.cpp
-        ConfigurationValidator.cpp
+        Parser.cpp
+        Check/Valid.cpp
         GenerationBuilder.cpp
-        PreparedConfiguration.cpp
-        PublicSettingsValidator.cpp
-        ReferenceValidation.cpp
-        ReloadCoordinator.cpp
+        Prepare.cpp
+        Check/Publish.cpp
+        Check/ReferenceGraph.cpp
+        ReloadControl.cpp
     HEADERS ${PrismConfigurationPublicHeaders}
     PRIVATE_HEADERS ${PrismConfigurationPrivateHeaders})

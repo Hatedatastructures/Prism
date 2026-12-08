@@ -3,10 +3,6 @@
 *~
 build_options.*
 \.*
-!.agents/
-!.agents/skills/
-!.agents/skills/**
-/.agents/
 config.log
 *.o
 build/
@@ -18,8 +14,9 @@ _external/
 !.gitattributes
 !.clang-format
 !.clang-tidy
-!.clang-tidy-safe
+!.tidy-safe
 !.claude
+!.agents
 .claude/plan/
 *.so
 *.a
@@ -46,7 +43,6 @@ compile_commands.json
 
 # Ignore Bzlmod lock file until it is more stable
 MODULE.bazel.lock
-CLAUDE.md
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 audit_report.md
@@ -59,3 +55,17 @@ tools/restlstest/go.mod
 tools/restlstest/go.sum
 tools/restlstest/main.go
 *.gcov.json.gz
+
+# 本机性能测试生成的 Go 编译缓存。
+/Scripts/Performance/NativeM0GoCache-*/
+
+# 本机性能测试的逐次运行报告：机器生成，含 DPAPI 密文与原始遥测指针，不进入版本控制。
+# 只保留正式报告与目录索引；新增运行报告默认被忽略，正式报告需显式加入白名单。
+/Scripts/Performance/*
+!/Scripts/Performance/README.md
+!/Scripts/Performance/GateBase.md
+!/Scripts/Performance/NativeM1-20261106.md
+!/Scripts/Performance/TransportAllProtocols-20261112.md
+
+# 本机任务工作区：任务卡、交接 State 和临时交接材料，不进入版本控制。
+/TaskWorkspace/

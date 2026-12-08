@@ -1,22 +1,22 @@
 /** @file Start.cpp @brief Prism 应用启动事务与就绪发布实现。 */
 
-#include <Prism/Application/Application.hpp>
-#include <Prism/Application/Startup/Detail/BoundaryServices.hpp>
-#include <Prism/Application/Shutdown/Detail/ClosingFailure.hpp>
-#include <Prism/Application/Account/Detail/PublishedPolicySource.hpp>
-#include <Prism/Application/Startup/Detail/RuntimeState.hpp>
-#include <Prism/Application/Startup/Detail/Boundary.hpp>
-#include <Prism/Application/Startup/Detail/Datagram.hpp>
-#include <Prism/Application/Startup/Detail/Generation.hpp>
-#include <Prism/Application/Startup/Detail/Operations.hpp>
-#include <Prism/Application/Startup/Detail/Process.hpp>
-#include <Prism/Application/Startup/Detail/Protocol.hpp>
-#include <Prism/Application/Startup/Detail/Quic.hpp>
-#include <Prism/Application/Startup/Detail/Errors.hpp>
-#include <Prism/Application/Storage/Detail/Lifecycle.hpp>
-#include <Prism/Application/Startup/Detail/Runtime.hpp>
-#include <Prism/Application/Startup/Detail/Transaction.hpp>
-#include <Prism/Foundation/Utility/Diagnose/Facade.hpp>
+#include <Prism/Application/Account/PublishPolicy.hpp>
+#include <Prism/Application/App.hpp>
+#include <Prism/Application/Shutdown/CloseFault.hpp>
+#include <Prism/Application/Startup/Plan/Boundary.hpp>
+#include <Prism/Application/Startup/Plan/Generation.hpp>
+#include <Prism/Application/Startup/Plan/Process.hpp>
+#include <Prism/Application/Startup/Prep/BoundServices.hpp>
+#include <Prism/Application/Startup/Prep/Packet.hpp>
+#include <Prism/Application/Startup/Prep/Protocol.hpp>
+#include <Prism/Application/Startup/Prep/Quic.hpp>
+#include <Prism/Application/Startup/Runtime.hpp>
+#include <Prism/Application/Startup/StartTransaction.hpp>
+#include <Prism/Application/Startup/State.hpp>
+#include <Prism/Application/Startup/Tasks/Errors.hpp>
+#include <Prism/Application/Startup/Tasks/Operations.hpp>
+#include <Prism/Application/Storage/Lifecycle.hpp>
+#include <Prism/Telemetry/Diagnostic/Logger.hpp>
 
 #include <chrono>
 #include <exception>
@@ -33,44 +33,109 @@ namespace Prism::Application
 
         namespace Assembly = Prism::Application::Assembly;
 
-        /** @brief 在控制线程发布唯一启动结果并写入 READY 诊断。 */
-        [[nodiscard]] auto PublishReadyState(
-            const std::shared_ptr<Application::RuntimeState> &Runtime,
-            std::ostream &Output) -> Readiness
+        /**
+         * @brief 选择就绪信息输出流。
+         * @param Output 可选的调用方输出流。
+         * @return 调用方输出流；为空时返回标准输出。
+         */
+        [[nodiscard]] auto ReadinessOutput(std::ostream* Output) noexcept
+            -> std::ostream&
         {
-            const auto UdpHealth = Runtime->DatagramListener
-                ? Runtime->DatagramListener->Health()
-                : Prism::Boundary::DatagramListenerHealth{};
-            const auto QuicHealth = Runtime->QuicPacketGateway
-                ? Runtime->QuicPacketGateway->Health()
-                : Prism::Boundary::QuicPacketGatewayHealth{};
+            if (Output)
+            {
+                return *Output;
+            }
+            return std::cout;
+        }
+
+        /**
+         * @brief 将已就绪的监听端口与 QUIC 状态格式化为大驼峰摘要。
+         * @param Ready 当前代次的就绪快照。
+         * @return 类似 "Tcp:18080 Udp:18080 Quic:Ready" 的摘要文本。
+         */
+        [[nodiscard]] auto FormatReadyEndpoints(const Readiness& Ready)
+            -> std::string
+        {
+            std::string Summary;
+            Summary.append("Tcp:");
+            if (Ready.TcpPorts.empty())
+            {
+                Summary.append("None");
+            }
+            else
+            {
+                for (std::size_t Index = 0U; Index < Ready.TcpPorts.size(); ++Index)
+                {
+                    if (Index != 0U)
+                    {
+                        Summary.push_back(',');
+                    }
+                    Summary.append(std::to_string(Ready.TcpPorts[Index]));
+                }
+            }
+            if (Ready.UdpPort != 0U)
+            {
+                Summary.append(" Udp:");
+                Summary.append(std::to_string(Ready.UdpPort));
+                if (!Ready.UdpReady)
+                {
+                    Summary.append("(NotReady)");
+                }
+            }
+            if (Ready.QuicReady)
+            {
+                Summary.append(" Quic:Ready");
+            }
+            else if (Ready.QuicSocketReady || Ready.QuicHandshakeReady || Ready.QuicProtocolReady)
+            {
+                Summary.append(" Quic:Partial");
+            }
+            return Summary;
+        }
+
+        /** @brief 在控制线程发布唯一启动结果并写入就绪诊断。 */
+        [[nodiscard]] auto PublishReadyState(const std::shared_ptr<App::AppState>& Runtime,
+            std::ostream& Output)
+            -> Readiness
+        {
+            Prism::Boundary::DatagramListenerHealth UdpHealth{};
+            if (Runtime->DatagramListener)
+            {
+                UdpHealth = Runtime->DatagramListener->Health();
+            }
+            Prism::Boundary::QuicPacketGatewayHealth QuicHealth{};
+            if (Runtime->QuicPacketGateway)
+            {
+                QuicHealth = Runtime->QuicPacketGateway->Health();
+            }
             std::uint16_t OperationsPort = 0;
             if (Runtime->ManagementController)
             {
-                OperationsPort = static_cast<std::uint16_t>(
-                    Runtime->ManagementController->LocalEndpoint().port());
+                OperationsPort =
+                    static_cast<std::uint16_t>(Runtime->ManagementController->LocalEndpoint().port());
             }
             std::uint16_t UdpPort = 0;
             if (UdpHealth.Bound)
             {
-                UdpPort = static_cast<std::uint16_t>(
-                    Runtime->DatagramListener->LocalEndpoint().port());
+                UdpPort = static_cast<std::uint16_t>(Runtime->DatagramListener->LocalEndpoint().port());
             }
-            Runtime->Ready = Readiness{Runtime->Listener->LocalEndpoint().port(),
-                OperationsPort,
-                Runtime->Generation->Id(),
-                UdpPort,
-                UdpHealth.Healthy(),
+            std::vector<std::uint16_t> TcpPorts;
+            for (const auto& Endpoint : Runtime->TcpEndpoints())
+            {
+                TcpPorts.push_back(Endpoint.port());
+            }
+            Runtime->Ready = Readiness{std::move(TcpPorts), OperationsPort, Runtime->Generation->Id(),
+                UdpPort, UdpHealth.Healthy(),
                 !Runtime->Generation->Configuration().Listeners.Quic.empty() && QuicHealth.Healthy(),
-                UdpHealth.Bound, QuicHealth.SocketReady, QuicHealth.HandshakeReady,
-                QuicHealth.ProtocolReady};
+                UdpHealth.Bound, QuicHealth.SocketReady, QuicHealth.HandshakeReady, QuicHealth.ProtocolReady};
             Runtime->Phase.store(RuntimePhase::Ready, std::memory_order_release);
             if (Runtime->Events)
             {
                 Prism::Statistics::DetailedEvent Event;
-                Event.Timestamp = static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::system_clock::now().time_since_epoch()).count());
+                Event.Timestamp =
+                    static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                            .count());
                 Event.Generation = Runtime->Generation->Id();
                 Event.Process = Runtime->Process->Id();
                 Event.Kind = Prism::Statistics::EventKind::GenerationReloaded;
@@ -78,17 +143,9 @@ namespace Prism::Application
                 Event.Detail = "application ready";
                 (void)Runtime->Events->Append(std::move(Event));
             }
-            (void)Prism::Diagnose::Debug(Runtime->RootContext, "RuntimeReady");
-            Output << std::boolalpha
-                   << "Prism READY tcp_port=" << Runtime->Ready.Port
-                   << " udp_port=" << Runtime->Ready.UdpPort
-                   << " udp_ready=" << Runtime->Ready.UdpReady
-                   << " quic_ready=" << Runtime->Ready.QuicReady
-                   << " generation=" << Runtime->Ready.Generation.Value()
-                   << " quic_socket_ready=" << Runtime->Ready.QuicSocketReady
-                   << " quic_handshake_ready=" << Runtime->Ready.QuicHandshakeReady
-                   << " quic_protocol_ready=" << Runtime->Ready.QuicProtocolReady
-                   << std::noboolalpha << '\n' << std::flush;
+            Output << "PrismReady (Gen:" << Runtime->Ready.Generation.Value() << ") {"
+                   << FormatReadyEndpoints(Runtime->Ready) << "}\n"
+                   << std::flush;
             return Runtime->Ready;
         }
 
@@ -98,9 +155,8 @@ namespace Prism::Application
     {
 
         /** @brief 在控制线程装配未发布运行时；失败由启动事务排空并回收。 */
-        auto RunStartup(const std::shared_ptr<Application::RuntimeState> &Runtime,
-            const GenerationPhase::Result &Phase,
-            const std::filesystem::path &ConfigurationPath)
+        auto RunStartup(const std::shared_ptr<App::AppState>& Runtime, const GenerationPhase::Result& Phase,
+            const std::filesystem::path& ConfigurationPath)
             -> std::expected<void, StartupError>
         {
             Runtime->ConfigurationPath = ConfigurationPath;
@@ -129,7 +185,8 @@ namespace Prism::Application
 
     } // namespace Startup
 
-    auto Application::Start() -> std::expected<Readiness, StartupError>
+    auto App::Start()
+        -> std::expected<Readiness, StartupError>
     {
         if (State_ && State_->Phase.load(std::memory_order_acquire) != RuntimePhase::Ready)
         {
@@ -157,14 +214,27 @@ namespace Prism::Application
                 LastError_ = Phase.error();
                 return std::unexpected(*LastError_);
             }
-            const auto &Config = Phase->Generation->Configuration();
-            auto Runtime = std::make_shared<RuntimeState>(Config.Runtime.WorkerCount,
-                Phase->Generation->Id(), Assembly::MakeDnsConfig(Config.Dns));
-            const auto AdmissionAuthority = Phase->Accounts.Identities
-                ? Phase->Accounts.Identities->RuntimeRegistry()->AttachAdmissionAuthority(
-                    Runtime->GenerationPublisher)
-                : std::expected<void, Prism::Fault::Failure>{
-                    std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
+            const auto& Config = Phase->Generation->Configuration();
+            const auto BytePool =
+                Prism::Application::Configuration::MakeBytePoolOptions(Config.Runtime.BytePool);
+            if (!BytePool)
+            {
+                LastError_ = Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
+                    "Runtime.BytePool", "byte pool configuration cannot be represented as runtime options");
+                return std::unexpected(*LastError_);
+            }
+            auto Runtime =
+                std::make_shared<AppState>(AppState::Options{.WorkerCount = Config.Runtime.WorkerCount,
+                    .Generation = Phase->Generation->Id(),
+                    .Dns = Assembly::MakeDnsConfig(Config.Dns),
+                    .BytePool = *BytePool});
+            std::expected<void, Prism::Fault::Failure> AdmissionAuthority{
+                std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked})};
+            if (Phase->Accounts.Identities)
+            {
+                AdmissionAuthority = Phase->Accounts.Identities->RuntimeRegistry()->AttachAdmissionAuthority(
+                    Runtime->GenerationPublisher);
+            }
             if (!AdmissionAuthority)
             {
                 LastError_ = Startup::MakeStartupError(StartupErrorCode::Runtime, "Accounts",
@@ -172,18 +242,17 @@ namespace Prism::Application
                 return std::unexpected(*LastError_);
             }
             ObserveClosingFailures(Runtime);
-            Startup::StartupTransaction Transaction(Runtime);
+            Startup::StartTxn Transaction(Runtime);
             Runtime->Generation = Phase->Generation;
             Runtime->Accounts = Phase->Accounts;
             if (Runtime->Accounts.Identities)
             {
                 const auto Policies = Runtime->Accounts.Identities->RuntimeRegistry()->AttachPolicySource(
-                    std::make_shared<Prism::Application::PublishedPolicySource>(
-                        Runtime->GenerationPublisher));
+                    std::make_shared<Prism::Application::PubPolicy>(Runtime->GenerationPublisher));
                 if (!Policies)
                 {
-                    LastError_ = Startup::MakeStartupError(
-                        StartupErrorCode::Runtime, "Accounts", "account policy source could not be attached");
+                    LastError_ = Startup::MakeStartupError(StartupErrorCode::Runtime, "Accounts",
+                        "account policy source could not be attached");
                     return std::unexpected(*LastError_);
                 }
             }
@@ -195,11 +264,16 @@ namespace Prism::Application
             Runtime->OperationsWebDirectory = Options_.OperationsWebDirectory;
             if (Config.Operations.WebDirectory)
             {
-                const auto &ConfiguredDirectory = *Config.Operations.WebDirectory;
-                Runtime->OperationsWebDirectory = ConfiguredDirectory.empty()
-                    ? std::filesystem::path{}
-                    : BoundaryStartup::ResolveConfigurationPath(
+                const auto& ConfiguredDirectory = *Config.Operations.WebDirectory;
+                if (ConfiguredDirectory.empty())
+                {
+                    Runtime->OperationsWebDirectory = std::filesystem::path{};
+                }
+                else
+                {
+                    Runtime->OperationsWebDirectory = BoundaryStartup::ResolveConfigurationPath(
                         Options_.ConfigurationPath, ConfiguredDirectory);
+                }
             }
             const auto Started = Startup::RunStartup(Runtime, *Phase, Options_.ConfigurationPath);
             if (!Started)
@@ -207,13 +281,14 @@ namespace Prism::Application
                 LastError_ = Started.error();
                 return std::unexpected(*LastError_);
             }
-            auto &Output = Options_.Output ? *Options_.Output : std::cout;
-            const auto Ready = PublishReadyState(Runtime, Output);
+            const auto Ready = PublishReadyState(Runtime, ReadinessOutput(Options_.Output));
             State_ = Transaction.Commit();
             Readiness_ = Ready;
+            (void)Prism::Diagnose::Info(Runtime->RootContext, "[PrismReady] (Gen:{} W:{}) {{{}}}",
+                Ready.Generation.Value(), Runtime->Process->Workers().Size(), FormatReadyEndpoints(Ready));
             return *Readiness_;
         }
-        catch (const std::exception &Error)
+        catch (const std::exception& Error)
         {
             LastError_ = Startup::MakeStartupError(StartupErrorCode::Runtime, {},
                 "Prism runtime construction failed: " + std::string(Error.what()));

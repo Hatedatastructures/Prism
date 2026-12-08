@@ -1,11 +1,32 @@
 /**
  * @file Xhttp.hpp
- * @brief XHTTP 伪装方案的公开聚合头。
- * @details TLS + HTTP/2 + Stream-one（单 POST 双向流）。
- * @note 配置类型由 ConnectionTypes.hpp 提供，客户端和服务端入口由 Entry.hpp 提供。
+ * @brief XHTTP 客户端与服务端连接工厂接口。
+ * @details TLS context 保活至操作完成。
  */
-
 #pragma once
 
-#include <Prism/Protocols/Xhttp/ConnectionTypes.hpp>
-#include <Prism/Protocols/Xhttp/Entry.hpp>
+#include <Prism/Protocols/Xhttp/Types.hpp>
+
+#include <boost/asio/awaitable.hpp>
+
+namespace Prism::Xhttp
+{
+    /** @brief XHTTP 服务端接受连接的输入。 */
+    struct AcceptRequest final
+    {
+        /** @brief 按值传入的底层载体共享句柄。 */
+        SharedIoTransport Raw;
+        /** @brief 借用的服务端 TLS 上下文。 */
+        Net::ssl::context& SslContext;
+        /** @brief 按值传入的服务端配置。 */
+        Config Configuration;
+    };
+
+    /**
+     * @brief 在给定载体上接受 XHTTP 服务端连接。
+     * @param Request 接受配置和载体；TLS 上下文须保持有效至操作完成。
+     * @return 等待接受完成；成功返回载体及 TLS 协商信息，失败返回错误。
+     */
+    [[nodiscard]] auto Accept(AcceptRequest Request)
+        -> Net::awaitable<ServerAcceptResult>;
+} // namespace Prism::Xhttp

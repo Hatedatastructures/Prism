@@ -2,13 +2,15 @@
  * @file Profile.cpp
  * @brief Profile 校验、索引构造与只读查询实现。
  */
-#include <Prism/Runtime/Recognition/Profile.hpp>
-#include <Prism/Runtime/Recognition/Candidate.hpp>
-#include <Prism/Runtime/Recognition/DecisionTable.hpp>
-#include <Prism/Runtime/Recognition/ProfileRoutes.hpp>
-#include <Prism/Runtime/Recognition/ProfileValidation.hpp>
+#include <Prism/Runtime/Recognition/Candidate/Candidate.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
-#include <Prism/Runtime/Recognition/ProfileTypes.hpp>
+#include <Prism/Runtime/Recognition/Profile/Check.hpp>
+#include <Prism/Runtime/Recognition/Profile/DecisionTable.hpp>
+#include <Prism/Runtime/Recognition/Profile/Profile.hpp>
+#include <Prism/Runtime/Recognition/Profile/Routes.hpp>
+#include <Prism/Runtime/Recognition/Profile/Types.hpp>
+#include <Prism/Runtime/Recognition/Trial/Types.hpp>
+#include <Prism/Runtime/Recognition/Types.hpp>
 
 #include <algorithm>
 #include <array>
@@ -25,7 +27,8 @@
 
 namespace Prism::Recognition
 {
-    [[nodiscard]] auto ToStringView(ProfileError Error) noexcept -> std::string_view
+    [[nodiscard]] auto ToStringView(ProfileError Error) noexcept
+        -> std::string_view
     {
         switch (Error)
         {
@@ -100,27 +103,31 @@ namespace Prism::Recognition
         }
         return "unknown_profile_error";
     }
-}
+} // namespace Prism::Recognition
 
 namespace Prism::Recognition::ProfileSupport
 {
-    [[nodiscard]] auto RequiresPrepare(const CandidateSpec& Candidate) noexcept -> bool
+    [[nodiscard]] auto RequiresPrepare(const CandidateSpec& Candidate) noexcept
+        -> bool
     {
         return Candidate.RequiresAuthentication || Candidate.Kind == CandidateKind::Opaque;
     }
 
-    [[nodiscard]] auto IsOpaque(const CandidateSpec& Candidate) noexcept -> bool
+    [[nodiscard]] auto IsOpaque(const CandidateSpec& Candidate) noexcept
+        -> bool
     {
         return Candidate.Kind == CandidateKind::Opaque || Candidate.RequiresAuthentication;
     }
 
-    [[nodiscard]] auto IsTlsCandidate(const CandidateSpec& Candidate) noexcept -> bool
+    [[nodiscard]] auto IsTlsCandidate(const CandidateSpec& Candidate) noexcept
+        -> bool
     {
         return Candidate.Kind == CandidateKind::TlsCarrier ||
             Candidate.Protocol == Prism::Contract::ProtocolType::Tls;
     }
 
-    [[nodiscard]] auto ValidateMode(const RecognitionMode Mode) -> std::optional<ProfileError>
+    [[nodiscard]] auto ValidateMode(const RecognitionMode Mode)
+        -> std::optional<ProfileError>
     {
         switch (Mode)
         {
@@ -135,7 +142,7 @@ namespace Prism::Recognition::ProfileSupport
     [[nodiscard]] auto ValidateBudget(const RecognitionBudget& Budget)
         -> std::optional<ProfileError>
     {
-        if (Budget.MaxProbeBytes > ProbeBuffer::MaxSupportedBytes)
+        if (Budget.MaxProbeBytes > ProbeBuf::MaxSupportedBytes)
         {
             return ProfileError::MaxProbeBytesExceeded;
         }
@@ -169,7 +176,7 @@ namespace Prism::Recognition::ProfileSupport
     [[nodiscard]] auto ValidateCandidateCount(const ProfileSpec& Spec)
         -> std::optional<ProfileError>
     {
-        if (Spec.Mode == RecognitionMode::Configured && Spec.Candidates.size() != 1)
+        if (Spec.Mode == RecognitionMode::Configured && Spec.Candidates.empty())
         {
             return ProfileError::ConfiguredCandidateCount;
         }
@@ -190,7 +197,8 @@ namespace Prism::Recognition::ProfileSupport
     }
 
     [[nodiscard]] auto ContainsCandidate(const std::vector<CandidateSpec>& Candidates,
-        const CandidateId Id) noexcept -> bool
+        const CandidateId Id) noexcept
+        -> bool
     {
         return std::any_of(Candidates.begin(), Candidates.end(),
             [Id](const auto& Candidate) { return Candidate.Id == Id; });
@@ -203,7 +211,7 @@ namespace Prism::Recognition::ProfileSupport
         {
             return Candidate.FirstBytes;
         }
-        // TLS carrier 没有可配置的应用层魔数，但 record content type
+        // TLS 传输 没有可配置的应用层魔数，但 record content type
         // 是稳定的 0x16；将其作为隐式索引，避免 route-only TLS 候选
         // 在任意明文首字节上进入 fallback 试探。
         if (IsTlsCandidate(Candidate))
@@ -310,15 +318,14 @@ namespace Prism::Recognition::ProfileSupport
         }
         const auto HasRouteFor = [&Spec](const CandidateId Id)
         {
-            return Spec.DefaultCandidate == Id || std::any_of(
-                Spec.Routes.begin(), Spec.Routes.end(),
-                [Id](const auto& Route) { return Route.Candidate == Id; });
+            return Spec.DefaultCandidate == Id ||
+                std::any_of(Spec.Routes.begin(), Spec.Routes.end(),
+                    [Id](const auto& Route) { return Route.Candidate == Id; });
         };
-        const auto SniCanDisambiguate = [&HasRouteFor](const CandidateSpec& Left,
-            const CandidateSpec& Right)
+        const auto SniCanDisambiguate = [&HasRouteFor](const CandidateSpec& Left, const CandidateSpec& Right)
         {
-            return IsTlsCandidate(Left) && IsTlsCandidate(Right) &&
-                HasRouteFor(Left.Id) && HasRouteFor(Right.Id);
+            return IsTlsCandidate(Left) && IsTlsCandidate(Right) && HasRouteFor(Left.Id) &&
+                HasRouteFor(Right.Id);
         };
         for (std::size_t LeftIndex = 0; LeftIndex < Spec.Candidates.size(); ++LeftIndex)
         {
@@ -354,9 +361,26 @@ namespace Prism::Recognition::ProfileSupport
         }
         if (Spec.Mode == RecognitionMode::Configured)
         {
-            if (Spec.Candidates.front().Id != Spec.ConfiguredCandidate)
+            const auto Selected = std::find_if(Spec.Candidates.begin(), Spec.Candidates.end(),
+                [&Spec](const auto& Candidate) { return Candidate.Id == Spec.ConfiguredCandidate; });
+            if (Selected == Spec.Candidates.end())
             {
                 return ProfileError::ConfiguredCandidateNotFound;
+            }
+            if (Spec.Candidates.size() > 1U)
+            {
+                if (Selected->Kind != CandidateKind::TlsCarrier || Selected->CarrierId.empty())
+                {
+                    return ProfileError::ConfiguredCandidateCount;
+                }
+                for (const auto& Candidate : Spec.Candidates)
+                {
+                    if (Candidate.Kind != CandidateKind::TlsCarrier ||
+                        Candidate.CarrierId != Selected->CarrierId || Candidate.Scheme != Selected->Scheme)
+                    {
+                        return ProfileError::ConfiguredCandidateCount;
+                    }
+                }
             }
             return std::nullopt;
         }
@@ -372,8 +396,7 @@ namespace Prism::Recognition::ProfileSupport
                 for (const auto& Candidate : Spec.Candidates)
                 {
                     const bool HasFirstByteSelector = !Candidate.FirstBytes.empty();
-                    const bool HasTlsRoute = std::any_of(
-                        Spec.Routes.begin(), Spec.Routes.end(),
+                    const bool HasTlsRoute = std::any_of(Spec.Routes.begin(), Spec.Routes.end(),
                         [&Candidate](const auto& Route) { return Route.Candidate == Candidate.Id; });
                     if (!HasFirstByteSelector && !HasTlsRoute)
                     {
@@ -406,7 +429,8 @@ namespace Prism::Recognition::ProfileSupport
         return std::nullopt;
     }
 
-    [[nodiscard]] auto NormalizeRouteName(const std::string_view Value) -> std::string
+    [[nodiscard]] auto NormalizeRouteName(const std::string_view Value)
+        -> std::string
     {
         std::string Result;
         Result.reserve(Value.size());
@@ -427,7 +451,8 @@ namespace Prism::Recognition::ProfileSupport
         return Result;
     }
 
-    [[nodiscard]] auto IsValidHostLabel(const std::string_view Label) noexcept -> bool
+    [[nodiscard]] auto IsValidHostLabel(const std::string_view Label) noexcept
+        -> bool
     {
         if (Label.empty() || Label.front() == '-' || Label.back() == '-')
         {
@@ -446,7 +471,8 @@ namespace Prism::Recognition::ProfileSupport
         return true;
     }
 
-    [[nodiscard]] auto IsValidHostname(const std::string_view Host) noexcept -> bool
+    [[nodiscard]] auto IsValidHostname(const std::string_view Host) noexcept
+        -> bool
     {
         if (Host.empty())
         {
@@ -474,7 +500,8 @@ namespace Prism::Recognition::ProfileSupport
         return false;
     }
 
-    [[nodiscard]] auto IsValidRoutePattern(const std::string_view Pattern) noexcept -> bool
+    [[nodiscard]] auto IsValidRoutePattern(const std::string_view Pattern) noexcept
+        -> bool
     {
         if (Pattern.starts_with("*."))
         {
@@ -484,7 +511,159 @@ namespace Prism::Recognition::ProfileSupport
         return Pattern.find('*') == std::string_view::npos && IsValidHostname(Pattern);
     }
 
-    [[nodiscard]] auto BuildRoutes(ProfileRouteBuildContext Context) -> std::optional<ProfileError>
+        namespace
+        {
+            [[nodiscard]] auto FoldAsciiLower(const unsigned char Byte) noexcept
+            -> unsigned char
+        {
+            if (Byte >= 'A' && Byte <= 'Z')
+            {
+                return static_cast<unsigned char>(Byte + ('a' - 'A'));
+            }
+            return Byte;
+        }
+
+        [[nodiscard]] auto HashNormalizedHost(const std::string_view Value) noexcept
+            -> std::uint64_t
+        {
+            std::uint64_t Hash = 14695981039346656037ULL;
+            for (const auto Character : Value)
+            {
+                Hash ^= static_cast<std::uint64_t>(FoldAsciiLower(static_cast<unsigned char>(Character)));
+                Hash *= 1099511628211ULL;
+            }
+            if (Hash == 0)
+            {
+                return 1;
+            }
+            return Hash;
+        }
+
+        [[nodiscard]] auto EqualsLower(const std::string_view LowerStored,
+            const std::string_view RawInput) noexcept
+            -> bool
+        {
+            if (LowerStored.size() != RawInput.size())
+            {
+                return false;
+            }
+            for (std::size_t Index = 0; Index < LowerStored.size(); ++Index)
+            {
+                const auto Raw = static_cast<unsigned char>(RawInput[Index]);
+                if (static_cast<unsigned char>(LowerStored[Index]) != FoldAsciiLower(Raw))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        auto InsertFlatRoute(std::vector<FlatRouteSlot>& Table, const std::string& Pool,
+            const std::uint32_t Offset, const std::uint16_t Length, const CandidateId Candidate) noexcept
+            -> void
+        {
+            const auto Mask = Table.size() - 1U;
+            const auto Key = std::string_view(Pool.data() + Offset, Length);
+            const auto Hash = HashNormalizedHost(Key);
+            auto Slot = static_cast<std::size_t>(Hash) & Mask;
+            while (Table[Slot].Length != 0U)
+            {
+                Slot = (Slot + 1U) & Mask;
+            }
+            Table[Slot] = FlatRouteSlot{Hash, Offset, Length, Candidate};
+        }
+
+        [[nodiscard]] auto FindFlatRoute(const std::vector<FlatRouteSlot>& Table, const std::string& Pool,
+            const std::string_view Key) noexcept
+            -> std::optional<CandidateId>
+        {
+            if (Table.empty() || Key.empty() || Key.size() > 65535U)
+            {
+                return std::nullopt;
+            }
+            const auto Mask = Table.size() - 1U;
+            const auto Hash = HashNormalizedHost(Key);
+            auto Slot = static_cast<std::size_t>(Hash) & Mask;
+            while (Table[Slot].Length != 0U)
+            {
+                const auto& Entry = Table[Slot];
+                if (Entry.Hash == Hash && Entry.Length == Key.size())
+                {
+                    const auto Stored = std::string_view(Pool.data() + Entry.Offset, Entry.Length);
+                    if (EqualsLower(Stored, Key))
+                    {
+                        return Entry.Candidate;
+                    }
+                }
+                Slot = (Slot + 1U) & Mask;
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] auto NextPowerOfTwoSlots(const std::size_t Count) noexcept
+            -> std::size_t
+        {
+            std::size_t Capacity = 8U;
+            const auto MinSlots = Count * 2U + 1U;
+            while (Capacity < MinSlots)
+            {
+                Capacity <<= 1U;
+            }
+            return Capacity;
+        }
+
+        auto BuildFlatRouteTables(ProfileRouteIndex& Index)
+            -> void
+        {
+            std::size_t PoolBytes = 0;
+            for (const auto& [Key, Candidate] : Index.Exact)
+            {
+                (void)Candidate;
+                PoolBytes += Key.size();
+            }
+            for (const auto& Route : Index.Wildcards)
+            {
+                PoolBytes += Route.Suffix.size();
+            }
+            Index.KeyPool.clear();
+            Index.KeyPool.reserve(PoolBytes);
+            Index.FlatExact.clear();
+            Index.FlatWildcards.clear();
+            if (!Index.Exact.empty())
+            {
+                Index.FlatExact.resize(NextPowerOfTwoSlots(Index.Exact.size()));
+                for (const auto& [Key, Candidate] : Index.Exact)
+                {
+                    if (Key.empty() || Key.size() > 65535U)
+                    {
+                        continue;
+                    }
+                    const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
+                    Index.KeyPool.append(Key);
+                    InsertFlatRoute(Index.FlatExact, Index.KeyPool, Offset,
+                        static_cast<std::uint16_t>(Key.size()), Candidate);
+                }
+            }
+            if (!Index.Wildcards.empty())
+            {
+                Index.FlatWildcards.resize(NextPowerOfTwoSlots(Index.Wildcards.size()));
+                for (const auto& Route : Index.Wildcards)
+                {
+                    if (Route.Suffix.empty() || Route.Suffix.size() > 65535U)
+                    {
+                        continue;
+                    }
+                    const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
+                    Index.KeyPool.append(Route.Suffix);
+                    InsertFlatRoute(Index.FlatWildcards, Index.KeyPool, Offset,
+                        static_cast<std::uint16_t>(Route.Suffix.size()), Route.Candidate);
+                }
+            }
+        }
+    } // namespace
+
+    [[nodiscard]] auto BuildRoutes(ProfileRouteBuildContext Context)
+        -> std::optional<ProfileError>
     {
         const bool HasTlsCandidate = std::any_of(Context.Candidates.begin(), Context.Candidates.end(),
             [](const auto& Candidate) { return IsTlsCandidate(Candidate); });
@@ -555,29 +734,35 @@ namespace Prism::Recognition::ProfileSupport
         }
         std::stable_sort(Context.Index.Wildcards.begin(), Context.Index.Wildcards.end(),
             [](const auto& Left, const auto& Right) { return Left.Suffix.size() > Right.Suffix.size(); });
+        BuildFlatRouteTables(Context.Index);
         Context.Index.DefaultCandidate = Context.DefaultCandidate;
         return std::nullopt;
     }
 
-    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, const std::string_view Sni)
+    [[nodiscard]] auto LookupRoute(const ProfileRouteIndex& Index, std::string_view Sni) noexcept
         -> std::optional<CandidateId>
     {
-        const auto Normalized = NormalizeRouteName(Sni);
-        if (const auto It = Index.Exact.find(Normalized); It != Index.Exact.end())
+        while (!Sni.empty() && Sni.back() == '.')
         {
-            return It->second;
+            Sni.remove_suffix(1);
         }
-        for (const auto& Route : Index.Wildcards)
+        if (!Sni.empty())
         {
-            if (!Normalized.ends_with(Route.Suffix) || Normalized.size() <= Route.Suffix.size())
+            if (const auto ExactHit = FindFlatRoute(Index.FlatExact, Index.KeyPool, Sni))
             {
-                continue;
+                return ExactHit;
             }
-            const auto Prefix =
-                std::string_view(Normalized).substr(0, Normalized.size() - Route.Suffix.size());
-            if (!Prefix.empty() && Prefix.find('.') == std::string_view::npos)
+            if (!Index.FlatWildcards.empty())
             {
-                return Route.Candidate;
+                const auto FirstDot = Sni.find('.');
+                if (FirstDot != std::string_view::npos && FirstDot > 0U && FirstDot + 1U < Sni.size())
+                {
+                    if (const auto WildcardHit =
+                            FindFlatRoute(Index.FlatWildcards, Index.KeyPool, Sni.substr(FirstDot)))
+                    {
+                        return WildcardHit;
+                    }
+                }
             }
         }
         if (Index.DefaultCandidate != InvalidCandidate)
@@ -588,40 +773,59 @@ namespace Prism::Recognition::ProfileSupport
     }
 
     [[nodiscard]] auto BuildDecisionTable(const std::vector<CandidateSpec>& Candidates,
-        DecisionTable& Decision) -> std::optional<ProfileError>
+        DecisionTable& Decision)
+        -> std::optional<ProfileError>
     {
         for (const auto& Candidate : Candidates)
         {
             if (!Decision.SetMinimumBytes(Candidate.Id, Candidate.MinimumBytes))
+            {
                 return ProfileError::CandidateIdOutOfRange;
+            }
             const auto FirstBytes = FirstBytesFor(Candidate);
             if (Candidate.Fallback || FirstBytes.empty())
+            {
                 if (!Decision.AddFallback(Candidate.Id))
+                {
                     return ProfileError::CandidateIdOutOfRange;
+                }
+            }
             for (const auto FirstByte : FirstBytes)
+            {
                 if (!Decision.AddFirstByte(FirstByte, Candidate.Id))
+                {
                     return ProfileError::CandidateIdOutOfRange;
+                }
+            }
         }
-        if (!Decision.Seal()) return ProfileError::InvalidMode;
+        if (!Decision.Seal())
+        {
+            return ProfileError::InvalidMode;
+        }
         return std::nullopt;
     }
-}
+} // namespace Prism::Recognition::ProfileSupport
 
 namespace Prism::Recognition
 {
-    auto CandidateStore::Find(const CandidateId Id) const noexcept -> const CandidateSpec*
+    auto CandidateStore::Find(const CandidateId Id) const noexcept
+        -> const CandidateSpec*
     {
-        for (const auto& Candidate : Candidates_)
+        const auto Index = static_cast<std::size_t>(Id);
+        if (Index < IndexById_.size())
         {
-            if (Candidate.Id == Id)
+            const auto Slot = IndexById_[Index];
+            if (Slot >= 0)
             {
-                return &Candidate;
+                return &Candidates_[static_cast<std::size_t>(Slot)];
             }
+            return nullptr;
         }
         return nullptr;
     }
 
-    auto Profile::HasTlsCandidate() const noexcept -> bool
+    auto Profile::HasTlsCandidate() const noexcept
+        -> bool
     {
         if (!Candidates_)
         {
@@ -631,7 +835,8 @@ namespace Prism::Recognition
             [](const CandidateSpec& Candidate) { return ProfileSupport::IsTlsCandidate(Candidate); });
     }
 
-    auto Profile::IndexedCandidates(std::uint8_t FirstByte) const noexcept -> CandidateBitmap
+    auto Profile::IndexedCandidates(std::uint8_t FirstByte) const noexcept
+        -> CandidateBitmap
     {
         auto Indexed = Decision_.Lookup(FirstByte);
         const auto Fallback = Decision_.Fallback();
@@ -640,27 +845,41 @@ namespace Prism::Recognition
         return Indexed;
     }
 
-    auto Profile::CandidateName(const CandidateId Id) const -> std::string
+    auto Profile::CandidateName(const CandidateId Id) const
+        -> std::string
     {
-        const auto* Candidate = Candidates_ ? Candidates_->Find(Id) : nullptr;
-        return Candidate ? Candidate->Name : std::string{};
+        if (Candidates_)
+        {
+            if (const auto* Candidate = Candidates_->Find(Id))
+            {
+                return Candidate->Name;
+            }
+        }
+        return {};
     }
 
     auto Profile::CandidateProtocol(const CandidateId Id) const noexcept
         -> Prism::Contract::ProtocolType
     {
-        const auto* Candidate = Candidates_ ? Candidates_->Find(Id) : nullptr;
-        return Candidate ? Candidate->Protocol : Prism::Contract::ProtocolType::Unknown;
+        if (Candidates_)
+        {
+            if (const auto* Candidate = Candidates_->Find(Id))
+            {
+                return Candidate->Protocol;
+            }
+        }
+        return Prism::Contract::ProtocolType::Unknown;
     }
 
     Profile::Profile(ProfileModel Data)
         : Mode_(Data.Mode), ConfiguredCandidate_(Data.ConfiguredCandidate), Budget_(Data.Budget),
           Candidates_(std::move(Data.Candidates)), Decision_(std::move(Data.Decision)),
-          Routes_(std::move(Data.Routes))
+          Routes_(std::move(Data.Routes)), Classifier_(std::move(Data.Classifier))
     {
     }
 
-    auto DecisionTable::AddFirstByte(const std::uint8_t FirstByte, const CandidateId Id) noexcept -> bool
+    auto DecisionTable::AddFirstByte(const std::uint8_t FirstByte, const CandidateId Id) noexcept
+        -> bool
     {
         if (Sealed_)
         {
@@ -669,7 +888,8 @@ namespace Prism::Recognition
         return FirstByte_[FirstByte].Set(Id);
     }
 
-    auto DecisionTable::AddFallback(const CandidateId Id) noexcept -> bool
+    auto DecisionTable::AddFallback(const CandidateId Id) noexcept
+        -> bool
     {
         if (Sealed_)
         {
@@ -678,8 +898,8 @@ namespace Prism::Recognition
         return Fallback_.Set(Id);
     }
 
-    auto DecisionTable::SetFirstByte(
-        const std::uint8_t FirstByte, const CandidateBitmap& Candidates) noexcept -> bool
+    auto DecisionTable::SetFirstByte(const std::uint8_t FirstByte, const CandidateBitmap& Candidates) noexcept
+        -> bool
     {
         if (Sealed_)
         {
@@ -689,7 +909,8 @@ namespace Prism::Recognition
         return true;
     }
 
-    auto DecisionTable::SetFallback(const CandidateBitmap& Candidates) noexcept -> bool
+    auto DecisionTable::SetFallback(const CandidateBitmap& Candidates) noexcept
+        -> bool
     {
         if (Sealed_)
         {
@@ -715,7 +936,8 @@ namespace Prism::Recognition
         return true;
     }
 
-    auto DecisionTable::Seal() noexcept -> bool
+    auto DecisionTable::Seal() noexcept
+        -> bool
     {
         if (Sealed_)
         {
@@ -725,14 +947,16 @@ namespace Prism::Recognition
         return true;
     }
 
-    auto DecisionTable::Lookup(const std::uint8_t FirstByte) const noexcept -> CandidateBitmap
+    auto DecisionTable::Lookup(const std::uint8_t FirstByte) const noexcept
+        -> CandidateBitmap
     {
         auto Candidates = FirstByte_[FirstByte];
         Candidates.Union(Fallback_);
         return Candidates;
     }
 
-    auto DecisionTable::Lookup(const std::span<const std::byte> Data) const noexcept -> DecisionResult
+    auto DecisionTable::Lookup(const std::span<const std::byte> Data) const noexcept
+        -> DecisionResult
     {
         DecisionResult Result;
         if (Data.empty())
@@ -778,7 +1002,8 @@ namespace Prism::Recognition
         return Result;
     }
 
-    auto DecisionTable::IndexedCandidates() const noexcept -> CandidateBitmap
+    auto DecisionTable::IndexedCandidates() const noexcept
+        -> CandidateBitmap
     {
         CandidateBitmap Candidates;
         for (const auto& Bucket : FirstByte_)
@@ -832,37 +1057,60 @@ namespace Prism::Recognition
         -> std::expected<SharedProfile, ProfileError>
     {
         if (const auto Error = ProfileSupport::ValidateMode(Spec.Mode); Error)
+        {
             return std::unexpected(*Error);
+        }
         if (const auto Error = ProfileSupport::ValidateBudget(Spec.Budget); Error)
+        {
             return std::unexpected(*Error);
+        }
         if (const auto Error = ProfileSupport::ValidateCandidateCount(Spec); Error)
+        {
             return std::unexpected(*Error);
+        }
         if (const auto Error = ProfileSupport::ValidateCandidates(Spec); Error)
+        {
             return std::unexpected(*Error);
+        }
         if (const auto Error = ProfileSupport::ValidateModeSpecificCandidates(Spec); Error)
+        {
             return std::unexpected(*Error);
+        }
 
         auto Ordered = std::move(Spec.Candidates);
         std::stable_sort(Ordered.begin(), Ordered.end(),
             [](const auto& Left, const auto& Right)
             {
-                if (Left.Tier != Right.Tier) return Left.Tier < Right.Tier;
+                if (Left.Tier != Right.Tier)
+                {
+                    return Left.Tier < Right.Tier;
+                }
                 return Left.Priority < Right.Priority;
             });
 
         DecisionTable Decision;
         if (const auto Error = ProfileSupport::BuildDecisionTable(Ordered, Decision); Error)
+        {
             return std::unexpected(*Error);
+        }
 
         ProfileRouteIndex Routes;
-        const auto RouteError = ProfileSupport::BuildRoutes(ProfileRouteBuildContext{
-            Spec.Mode, Spec.Routes, Ordered, Spec.Budget, Spec.DefaultCandidate, Routes});
-        if (RouteError) return std::unexpected(*RouteError);
+        const auto RouteError = ProfileSupport::BuildRoutes(ProfileRouteBuildContext{Spec.Mode, Spec.Routes,
+            Ordered, Spec.Budget, Spec.DefaultCandidate, Routes});
+        if (RouteError)
+        {
+            return std::unexpected(*RouteError);
+        }
+
+        const bool HasRoutes = !Routes.Exact.empty() || !Routes.Wildcards.empty() ||
+            Routes.DefaultCandidate != InvalidCandidate;
+        FastClassifier Classifier;
+        Classifier.Compile(Spec.Mode, Ordered, HasRoutes);
 
         auto CandidateOwner = std::make_shared<const CandidateStore>(std::move(Ordered));
-        ProfileModel Data{Spec.Mode, Spec.ConfiguredCandidate, Spec.Budget,
-            std::move(CandidateOwner), std::move(Decision), std::move(Routes)};
+        ProfileModel Data{Spec.Mode, Spec.ConfiguredCandidate, Spec.Budget, std::move(CandidateOwner),
+            std::move(Decision), std::move(Routes), std::move(Classifier)};
         auto Published = std::shared_ptr<Profile>(new Profile(std::move(Data)));
         return SharedProfile(std::move(Published));
     }
-}
+} // namespace Prism::Recognition

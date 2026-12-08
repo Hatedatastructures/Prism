@@ -1,42 +1,33 @@
 set(PrismProtocolXhttpHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/ConnectionTypes.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/Entry.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/Types.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Xhttp/Xhttp.hpp"
 )
 set(PrismProtocolXhttpPrivateHeaders
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/AcceptedTransport.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/CarrierSessionSupport.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/ClientTls.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/FactoryRetirement.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Http2/ReadCompletion.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/Client.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/ClientState.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/Path.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/Server.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/ServerAccept.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/ServerState.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/WireWriter.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Split/Transport.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Client.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/ClientState.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Server.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/Transport.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Stream/WriteQueue.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Wire.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/AcceptLink.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Types.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Detail/Retirement.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/H2Read.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Path.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Split/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Split/Entry.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/SplitIo/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/DataWriter.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/Stream/Server.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/Io.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/StreamIo/WriteQueue.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Xhttp/WireWriter.hpp"
 )
 PrismAddStaticTarget(PrismProtocolXhttp
     SOURCES
         Xhttp.cpp
-        Detail/Http2/ReadCompletion.cpp
-        Split/Client.cpp
+        H2Read.cpp
         Split/Server.cpp
-        Split/ServerAccept.cpp
-        Detail/Split/Transport.cpp
-        Stream/Client.cpp
+        Split/Entry.cpp
+        SplitIo/Io.cpp
         Stream/Server.cpp
-        Detail/Stream/Transport.cpp
-        Detail/Stream/WriteQueue.cpp
-        Wire.cpp
+        StreamIo/Io.cpp
+        StreamIo/WriteQueue.cpp
+        WireWriter.cpp
     HEADERS ${PrismProtocolXhttpHeaders}
     PRIVATE_HEADERS ${PrismProtocolXhttpPrivateHeaders}
 )

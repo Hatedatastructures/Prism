@@ -1,13 +1,13 @@
 # 部署
 
-部署目录至少需要 Prism 可执行文件、配置文件，以及配置引用的证书和密钥。启用 Web 控制台时，还要部署 `PrismWeb` 生成的完整资源目录。确认二进制和配置来自同一版本；程序以第一个位置参数读取配置，不传参数时读取可执行文件旁的 `PrismConfiguration.json`。
+部署目录至少需要 Prism 可执行文件、配置文件，以及配置引用的证书和密钥。启用 Web 控制台时，还要部署 `PrismWeb` 生成的完整资源目录。确认二进制和配置来自同一版本；程序以第一个位置参数读取配置，不传参数时读取可执行文件旁的 `Prism.json`。
 
 下面的步骤以 Linux `systemd` 为例。部署时要把路径、账户和端口替换为自己的值；不要把仓库里的回环演示配置不经修改就当成生产配置。
 
 ## 部署前先确定四件事
 
 1. **服务从哪里运行**：安装二进制的位置，例如 `/opt/prism/Prism`。
-2. **服务读取哪份配置**：建议使用明确的绝对路径，例如 `/etc/prism/PrismConfiguration.json`，这样不会误读可执行文件旁的另一份配置。
+2. **服务读取哪份配置**：建议使用明确的绝对路径，例如 `/etc/prism/Prism.json`，这样不会误读可执行文件旁的另一份配置。
 3. **运行账户能访问什么**：服务账户应能读取配置、证书和私钥，并且只在需要的位置写日志和运行数据。
 4. **哪些端口对谁开放**：检查代理 listener、管理 endpoint 和防火墙规则。只有明确要提供远程代理服务时，才将代理入口绑定到可远程访问的地址；管理入口通常只应留在本机或受控管理网。
 
@@ -40,12 +40,12 @@ sudo install -d -o prism -g prism -m 0750 /var/lib/prism/logs
 sudo install -o root -g root -m 0755 build/src/Prism /opt/prism/Prism
 ```
 
-按[配置说明](Configuration.md)准备生产配置：账户使用 `SecretRef`，证书/密钥路径指向服务器上的真实文件，日志和存储目录对 `prism` 用户可写。配置文件可由 `root` 拥有并只授予 `prism` 组读取权限，例如 `root:prism`、模式 `0640`。私钥权限应尽量收紧，同时允许服务账户读取。
+按[配置说明](Config.md)准备生产配置：账户使用 `SecretRef`，证书/密钥路径指向服务器上的真实文件，日志和存储目录对 `prism` 用户可写。配置文件可由 `root` 拥有并只授予 `prism` 组读取权限，例如 `root:prism`、模式 `0640`。私钥权限应尽量收紧，同时允许服务账户读取。
 
 把准备好的配置和证书安装到服务会读取的位置。以下源路径只是占位符，需要替换成你已经检查过的文件：
 
 ```bash
-sudo install -o root -g prism -m 0640 /path/to/PrismConfiguration.json /etc/prism/PrismConfiguration.json
+sudo install -o root -g prism -m 0640 /path/to/Prism.json /etc/prism/Prism.json
 sudo install -o root -g prism -m 0640 /path/to/server.crt /etc/prism/certs/server.crt
 sudo install -o root -g prism -m 0640 /path/to/server.key /etc/prism/certs/server.key
 ```
@@ -80,7 +80,7 @@ User=prism
 Group=prism
 WorkingDirectory=/var/lib/prism
 EnvironmentFile=/etc/prism/prism.env
-ExecStart=/opt/prism/Prism /etc/prism/PrismConfiguration.json
+ExecStart=/opt/prism/Prism /etc/prism/Prism.json
 Restart=on-failure
 KillSignal=SIGTERM
 TimeoutStopSec=15s

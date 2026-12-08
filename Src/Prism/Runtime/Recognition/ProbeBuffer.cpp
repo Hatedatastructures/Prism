@@ -1,7 +1,6 @@
 /** @file ProbeBuffer.cpp @brief 连接级增量探测缓冲区实现。 */
+#include <Prism/Infra/Fault/Handling.hpp>
 #include <Prism/Runtime/Recognition/ProbeBuffer.hpp>
-
-#include <Prism/Foundation/Fault/Handling.hpp>
 
 #include <algorithm>
 #include <memory>
@@ -13,7 +12,10 @@ namespace Prism::Recognition
 {
     namespace
     {
-        [[nodiscard]] auto IsEof(const Prism::Fault::Failure& Failure) noexcept -> bool
+        constexpr std::size_t InitialProbeCapacity = 1024;
+
+        [[nodiscard]] auto IsEof(const Prism::Fault::Failure& Failure) noexcept
+            -> bool
         {
             return Failure.Code == Prism::Fault::Code::Eof ||
                 (Failure.Native && Prism::Fault::ToCode(Failure.Native) == Prism::Fault::Code::Eof);
@@ -22,21 +24,24 @@ namespace Prism::Recognition
         [[nodiscard]] auto StatusForTerminal(const Prism::Fault::Failure& Failure) noexcept
             -> RecognitionStatus
         {
-            return IsEof(Failure) ? RecognitionStatus::EndOfStream : RecognitionStatus::IoError;
+            if (IsEof(Failure))
+            {
+                return RecognitionStatus::EndOfStream;
+            }
+            return RecognitionStatus::IoError;
         }
-    }
+    } // namespace
 
-    ProbeBuffer::ProbeBuffer(
-        const std::size_t MaxBytes,
-        std::shared_ptr<Prism::Memory::BytePool> Bytes)
+    ProbeBuf::ProbeBuf(const std::size_t MaxBytes, std::shared_ptr<Prism::Memory::BytePool> Bytes)
         : MaxBytes_((std::min)(MaxBytes, MaxSupportedBytes)),
           Storage_(std::make_shared<std::vector<std::byte>>())
     {
-        Storage_->reserve(MaxBytes_);
+        Storage_->reserve((std::min)(MaxBytes_, InitialProbeCapacity));
         Bytes_ = std::move(Bytes);
     }
 
-    auto ProbeBuffer::Seed(const std::span<const std::byte> Data) -> bool
+    auto ProbeBuf::Seed(const std::span<const std::byte> Data)
+        -> bool
     {
         if (Data.size() > MaxBytes_ || Size() > MaxBytes_ - Data.size())
         {
@@ -47,7 +52,7 @@ namespace Prism::Recognition
         return true;
     }
 
-    auto ProbeBuffer::Ensure(Prism::Transmission& Transport, const std::size_t Minimum)
+    auto ProbeBuf::Ensure(Prism::IoTransport& Transport, const std::size_t Minimum)
         -> Net::awaitable<ProbeFillResult>
     {
         ProbeFillResult Result;
@@ -74,8 +79,8 @@ namespace Prism::Recognition
             const auto Need = Minimum - OriginalSize;
             Storage_->resize(Minimum);
 
-            const auto Part = co_await Transport.ReadSome(
-                std::span<std::byte>(Storage_->data() + OriginalSize, Need));
+            const auto Part =
+                co_await Transport.ReadSome(std::span<std::byte>(Storage_->data() + OriginalSize, Need));
             const auto Read = Part.Bytes;
             if (Read > Need)
             {
@@ -84,8 +89,7 @@ namespace Prism::Recognition
                 Terminal_ = Part.Failure;
                 if (!Terminal_.Failed())
                 {
-                    Terminal_ = Prism::Fault::FromNative(
-                        std::make_error_code(std::errc::value_too_large));
+                    Terminal_ = Prism::Fault::FromNative(std::make_error_code(std::errc::value_too_large));
                 }
                 Result.Error = Prism::Fault::ToNative(Terminal_);
                 co_return Result;
@@ -96,10 +100,18 @@ namespace Prism::Recognition
             if (Part.Failure.Failed())
             {
                 Terminal_ = Part.Failure;
-                Result.Status = RecognitionStatus::IoError;
-                if (Read == 0 && IsEof(Terminal_))
+                if (IsEof(Terminal_))
                 {
+                    if (Size() >= Minimum)
+                    {
+                        Result.Status = RecognitionStatus::Accepted;
+                        co_return Result;
+                    }
                     Result.Status = RecognitionStatus::EndOfStream;
+                }
+                else
+                {
+                    Result.Status = RecognitionStatus::IoError;
                 }
                 Result.Error = Prism::Fault::ToNative(Terminal_);
                 co_return Result;
@@ -115,17 +127,14 @@ namespace Prism::Recognition
         co_return Result;
     }
 
-    auto ProbeBuffer::ReadSome(Prism::Transmission& Transport, const std::size_t Maximum)
+    auto ProbeBuf::ReadSome(Prism::IoTransport& Transport, const std::size_t Maximum)
         -> Net::awaitable<ProbeFillResult>
     {
         const auto Read = co_await ReadSomeWithTerminal(Transport, Maximum);
-        co_return ProbeFillResult{
-            Read.Status, Read.Added, Prism::Fault::ToNative(Read.Failure)};
+        co_return ProbeFillResult{Read.Status, Read.Added, Prism::Fault::ToNative(Read.Failure)};
     }
 
-    auto ProbeBuffer::ReadSomeWithTerminal(
-        Prism::Transmission& Transport,
-        const std::size_t Maximum)
+    auto ProbeBuf::ReadSomeWithTerminal(Prism::IoTransport& Transport, const std::size_t Maximum)
         -> Net::awaitable<ProbeReadResult>
     {
         ProbeReadResult Result;
@@ -150,8 +159,8 @@ namespace Prism::Recognition
         const auto ReadSize = (std::min)(Maximum, MaxBytes_ - OriginalSize);
         Storage_->resize(OriginalSize + ReadSize);
 
-        const auto Part = co_await Transport.ReadSome(
-            std::span<std::byte>(Storage_->data() + OriginalSize, ReadSize));
+        const auto Part =
+            co_await Transport.ReadSome(std::span<std::byte>(Storage_->data() + OriginalSize, ReadSize));
         const auto Read = Part.Bytes;
         if (Read > ReadSize)
         {
@@ -160,8 +169,7 @@ namespace Prism::Recognition
             Terminal_ = Part.Failure;
             if (!Terminal_.Failed())
             {
-                Terminal_ = Prism::Fault::FromNative(
-                    std::make_error_code(std::errc::value_too_large));
+                Terminal_ = Prism::Fault::FromNative(std::make_error_code(std::errc::value_too_large));
             }
             Result.Failure = Terminal_;
             co_return Result;
@@ -172,10 +180,19 @@ namespace Prism::Recognition
         if (Part.Failure.Failed())
         {
             Terminal_ = Part.Failure;
-            Result.Status = RecognitionStatus::IoError;
-            if (Read == 0 && IsEof(Terminal_))
+            if (IsEof(Terminal_))
             {
+                if (Read > 0)
+                {
+                    Result.Status = RecognitionStatus::Accepted;
+                    Result.Failure = {};
+                    co_return Result;
+                }
                 Result.Status = RecognitionStatus::EndOfStream;
+            }
+            else
+            {
+                Result.Status = RecognitionStatus::IoError;
             }
             Result.Failure = Terminal_;
             co_return Result;
@@ -188,22 +205,13 @@ namespace Prism::Recognition
         co_return Result;
     }
 
-    auto ProbeBuffer::Replay(Prism::SharedTransmission Transport) const
-        -> Prism::SharedTransmission
+    auto ProbeBuf::Replay(Prism::SharedIoTransport Transport, Prism::Fault::Failure Terminal) const
+        -> std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>
     {
-        auto Result = Replay(std::move(Transport), Terminal_);
-        if (!Result)
+        if (!Transport)
         {
-            return {};
+            return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
         }
-        return std::move(*Result);
-    }
-
-    auto ProbeBuffer::Replay(
-        Prism::SharedTransmission Transport,
-        Prism::Fault::Failure Terminal) const
-        -> std::expected<Prism::SharedTransmission, Prism::Fault::Failure>
-    {
         if (Terminal_.Failed())
         {
             Terminal = Terminal_;
@@ -212,16 +220,17 @@ namespace Prism::Recognition
         {
             return Transport;
         }
-        return Prism::Transport::PreviewTransport::Create(
-            Transport, Prism::Transport::PrefixInput{Data(), Bytes_, std::move(Terminal)});
+        return Prism::Transport::PreviewIo::Create(Transport,
+            Prism::Transport::PrefixInput{Data(), Bytes_, std::move(Terminal)});
     }
 
-    auto ProbeBuffer::EnsureWritable() -> void
+    auto ProbeBuf::EnsureWritable()
+        -> void
     {
         if (Storage_.use_count() > 1)
         {
             Storage_ = std::make_shared<std::vector<std::byte>>(*Storage_);
-            Storage_->reserve(MaxBytes_);
+            Storage_->reserve((std::min)(MaxBytes_, InitialProbeCapacity));
         }
     }
-}
+} // namespace Prism::Recognition

@@ -4,32 +4,38 @@
 
 ## 使用 Prism
 
-- [快速开始](Tutorial/GettingStarted.md)：从源码构建、启动 SOCKS5 示例并发起请求。
-- [配置](Tutorial/Configuration.md)：完整示例、账户凭据、环境变量和当前配置限制。
+- [快速开始](Tutorial/Start.md)：从源码构建、启动 SOCKS5 示例并发起请求。
+- [配置](Tutorial/Config.md)：完整示例、账户凭据、环境变量和当前配置限制。
 - [协议支持](Tutorial/Protocols.md)：协议入口、binding、UDP/QUIC 和 Mihomo/Clash 互操作说明。
 - [管理 API 与 Web 控制台](Tutorial/Operations.md)：启用静态资源、配置 endpoint 和访问范围。
 - [部署](Tutorial/Deployment.md)：服务文件布局、凭据和 Linux systemd 示例。
-- [故障排查](Tutorial/Troubleshooting.md)：监听、配置、认证、Web 资源和请求失败的排查步骤。
+- [故障排查](Tutorial/Debug.md)：监听、配置、认证、Web 资源和请求失败的排查步骤。
 - [常见问题](Tutorial/Faq.md)：配置路径、演示凭据、UDP、Routes 和验收范围。
 
 ### 第一次使用时怎么读
 
 如果你刚拿到 Prism，可以按这个顺序操作：
 
-1. 先看[快速开始](Tutorial/GettingStarted.md)，确认程序能启动并完成一次 SOCKS5 请求。
-2. 再看[配置说明](Tutorial/Configuration.md)，了解端口、账户和密码分别在哪里改。
+1. 先看[快速开始](Tutorial/Start.md)，确认程序能启动并完成一次 SOCKS5 请求。
+2. 再看[配置说明](Tutorial/Config.md)，了解端口、账户和密码分别在哪里改。
 3. 要连接其他协议或客户端时，查看[协议支持](Tutorial/Protocols.md)，确认服务端入口、binding 和客户端设置都匹配。
-4. 部署到另一台机器前，阅读[部署](Tutorial/Deployment.md)和[故障排查](Tutorial/Troubleshooting.md)。
+4. 部署到另一台机器前，阅读[部署](Tutorial/Deployment.md)和[故障排查](Tutorial/Debug.md)。
 
-如果命令执行失败，先记录自己执行的完整命令、使用的配置文件路径和第一条错误，再按[故障排查](Tutorial/Troubleshooting.md)逐项检查。不要只根据配置文件里出现了某个协议名称，就判断它已经对外开放。
+如果命令执行失败，先记录自己执行的完整命令、使用的配置文件路径和第一条错误，再按[故障排查](Tutorial/Debug.md)逐项检查。不要只根据配置文件里出现了某个协议名称，就判断它已经对外开放。
 
 ## 开发与验收
 
 - [构建与测试](Testing.md)：CMake、CTest、可选互操作和性能验收边界。
-- [架构与模块职责](Architecture.md)：当前实现的启动、请求和关闭路径。
+- [架构与模块职责](Design.md)：当前实现的启动、请求和关闭路径。
+- [源码导读与常见类](Prism/Guide.md) 沿实际调用链定位类的职责、创建者和实现。
 - [Prism 开发入口](Prism/Readme.md)：代码入口与模块路径。
-- [所有权与异步生命周期](Prism/Ownership.md)：异步 I/O、取消、半关闭、关闭和 drain 约定。
+
+## 项目规范
+
+- [C++ 编码规范](Standards/Coding.md) 涵盖命名、别名、声明组织、排版、Doxygen 注释和接口契约。
+- [所有权与异步生命周期](Standards/Ownership.md) 说明资源借用、取消、半关闭、关闭和 drain 约定。
+- [仓库执行与临时产物规范](Standards/Execute.md) 说明代码改动如何同步文档，以及工作前检查、产物管理和收尾要求。
 
 ## 互操作样例的边界
 
-根目录的 `PrismConfigurationMatrix.json` 和 `PrismClient.yaml` 是测试 fixture；互操作 runner 位于 `Test/Prism/Integration/Matrix/`。它们用于复现特定客户端组合，不等同于通用生产配置。测试记录、客户端版本、运行条件和结果必须分别核对，不能从配置可解析或测试已注册推断互操作已通过。
+根目录的 `Matrix.json` 和 `Client.yaml` 是互操作对照用测试 fixture，用于复现特定客户端组合，不等同于通用生产配置。测试记录、客户端版本、运行条件和结果必须分别核对，不能从配置可解析推断互操作已通过。

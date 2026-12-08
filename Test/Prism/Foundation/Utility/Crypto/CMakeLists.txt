@@ -1,9 +1,0 @@
-# crypto 子模块测试
-AddPrismTest(CoreAead.cpp)
-target_link_libraries(CoreAead PRIVATE PrismFoundation PrismTestSupport)
-AddPrismTest(PrimitiveCoverage.cpp CryptoPrimitiveCoverage)
-AddPrismTest(ExceptionCoverage.cpp)
-target_link_libraries(CryptoPrimitiveCoverage PRIVATE PrismFoundation PrismTestSupport)
-target_sources(CryptoPrimitiveCoverage PRIVATE ExceptionTestSupport.hpp)
-target_link_libraries(ExceptionCoverage PRIVATE PrismFoundation PrismTestSupport)
-target_sources(ExceptionCoverage PRIVATE ExceptionTestSupport.hpp)

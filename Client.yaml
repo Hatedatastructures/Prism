@@ -1,0 +1,427 @@
+mixed-port: 0
+socks-port: 0
+allow-lan: false
+ipv6: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:19091
+
+dns:
+  enable: true
+  use-hosts: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+
+hosts:
+  socks5.preview: 192.168.3.75
+  http.preview: 192.168.3.75
+
+proxies:
+  - name: "SOCKS5 TCP"
+    type: socks5
+    server: 192.168.3.75
+    port: 18080
+    username: "local"
+    password: "PrismPreview-106-20260914"
+    udp: false
+
+  - name: "SOCKS5 UDP"
+    type: socks5
+    server: 192.168.3.75
+    port: 18080
+    username: "local"
+    password: "PrismPreview-106-20260914"
+    udp: true
+
+  - name: "SOCKS5 TLS"
+    type: socks5
+    server: socks5.preview
+    port: 18080
+    username: "local"
+    password: "PrismPreview-106-20260914"
+    tls: true
+    skip-cert-verify: true
+
+  - name: "HTTP"
+    type: http
+    server: 192.168.3.75
+    port: 18080
+    username: "local"
+    password: "PrismPreview-106-20260914"
+
+  - name: "HTTP TLS"
+    type: http
+    server: http.preview
+    port: 18080
+    username: "local"
+    password: "PrismPreview-106-20260914"
+    tls: true
+    skip-cert-verify: true
+    sni: "http.preview"
+
+  - name: "VLESS TCP"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: false
+    udp: true
+
+  - name: "VLESS TLS"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "www.bing.com"
+
+  - name: "VLESS Reality"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "www.microsoft.com"
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "GNzW_6UxNDlSnpWilzHxDShcmP56wgYsqKcp-tSKgAk"
+      short-id: "45587ac66ce007e4"
+
+  - name: "Trojan TLS"
+    type: trojan
+    server: 192.168.3.75
+    port: 18080
+    password: "PrismPreview-106-20260914"
+    tls: true
+    skip-cert-verify: true
+    sni: "trojan.preview"
+    udp: false
+
+  - name: "Trojan Reality"
+    type: trojan
+    server: 192.168.3.75
+    port: 18080
+    password: "PrismPreview-106-20260914"
+    tls: true
+    skip-cert-verify: true
+    sni: "trojan.microsoft.com"
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "GNzW_6UxNDlSnpWilzHxDShcmP56wgYsqKcp-tSKgAk"
+      short-id: "45587ac66ce007e4"
+    udp: false
+
+  - name: "VMess TCP"
+    type: vmess
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    alterId: 0
+    cipher: auto
+    network: tcp
+    tls: false
+    udp: true
+
+  - name: "VMess TLS"
+    type: vmess
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    alterId: 0
+    cipher: auto
+    network: tcp
+    tls: true
+    skip-cert-verify: true
+    servername: "vmess.preview"
+    udp: false
+
+  - name: "VMess Reality"
+    type: vmess
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    alterId: 0
+    cipher: auto
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "vmess.microsoft.com"
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: "GNzW_6UxNDlSnpWilzHxDShcmP56wgYsqKcp-tSKgAk"
+      short-id: "45587ac66ce007e4"
+
+  - name: "SS2022 TCP+UDP"
+    type: ss
+    server: 192.168.3.75
+    port: 18080
+    cipher: 2022-blake3-aes-128-gcm
+    password: "5n5ESu953i/pjIp02oZvHA=="
+    udp: true
+
+  - name: "SS2022 ShadowTLS"
+    type: ss
+    server: 192.168.3.75
+    port: 18080
+    cipher: 2022-blake3-aes-128-gcm
+    password: "5n5ESu953i/pjIp02oZvHA=="
+    plugin: shadow-tls
+    plugin-opts:
+      host: "www.taobao.com"
+      password: "shadowtls_password"
+      version: 3
+      skip-cert-verify: true
+
+  - name: "SS2022 Restls"
+    type: ss
+    server: 192.168.3.75
+    port: 18080
+    cipher: 2022-blake3-aes-128-gcm
+    password: "5n5ESu953i/pjIp02oZvHA=="
+    plugin: restls
+    plugin-opts:
+      host: "www.jd.com"
+      password: "restls_password"
+      version-hint: "tls13"
+      skip-cert-verify: true
+
+  - name: "AnyTLS"
+    type: anytls
+    server: 192.168.3.75
+    port: 18080
+    password: "anytls_password"
+    sni: "www.cloudflare.com"
+    skip-cert-verify: true
+    udp: false
+
+  - name: "Hysteria2 QUIC"
+    type: hysteria2
+    server: 192.168.3.75
+    port: 18080
+    udp: true
+    password: "hysteria2_password"
+    sni: "hysteria2.preview"
+    skip-cert-verify: true
+    alpn:
+      - h3
+
+  - name: "TUIC v5 QUIC"
+    type: tuic
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    password: "tuic_password"
+    sni: "tuic.preview"
+    skip-cert-verify: true
+    alpn:
+      - h3
+    udp-relay-mode: native
+
+  - name: "VLESS TLS + H2Mux"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "www.bing.com"
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 4
+      only-tcp: true
+
+  - name: "VLESS TLS + Yamux"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "www.bing.com"
+    smux:
+      enabled: true
+      protocol: yamux
+      max-connections: 4
+      only-tcp: true
+
+  - name: "VLESS TLS + Smux"
+    type: vless
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "www.bing.com"
+    smux:
+      enabled: true
+      protocol: smux
+      max-connections: 4
+      only-tcp: true
+
+  - name: "Trojan TLS + H2Mux"
+    type: trojan
+    server: 192.168.3.75
+    port: 18080
+    password: "PrismPreview-106-20260914"
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    sni: "trojan.preview"
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 4
+      only-tcp: true
+
+  - name: "VMess TLS + Yamux"
+    type: vmess
+    server: 192.168.3.75
+    port: 18080
+    uuid: "123e4567-e89b-12d3-a456-426614174000"
+    alterId: 0
+    cipher: auto
+    network: tcp
+    tls: true
+    udp: false
+    skip-cert-verify: true
+    servername: "vmess.preview"
+    smux:
+      enabled: true
+      protocol: yamux
+      max-connections: 4
+      only-tcp: true
+
+  - name: "SS2022 + H2Mux"
+    type: ss
+    server: 192.168.3.75
+    port: 18080
+    cipher: 2022-blake3-aes-128-gcm
+    password: "5n5ESu953i/pjIp02oZvHA=="
+    smux:
+      enabled: true
+      protocol: h2mux
+      max-connections: 4
+      only-tcp: true
+
+proxy-groups:
+  - name: "Prism"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "Prism-推荐"
+      - "Prism-全协议"
+      - "Prism-多路复用"
+      - "Prism-QUIC与抗封锁"
+      - "Prism-基础协议"
+
+  - name: "Prism-推荐"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "VLESS TLS + H2Mux"
+      - "Trojan TLS + H2Mux"
+      - "SS2022 + H2Mux"
+      - "VLESS TLS"
+      - "Trojan TLS"
+      - "SS2022 TCP+UDP"
+      - "Hysteria2 QUIC"
+      - "TUIC v5 QUIC"
+      - "AnyTLS"
+
+  - name: "Prism-多路复用"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "VLESS TLS + H2Mux"
+      - "VLESS TLS + Yamux"
+      - "VLESS TLS + Smux"
+      - "Trojan TLS + H2Mux"
+      - "VMess TLS + Yamux"
+      - "SS2022 + H2Mux"
+
+  - name: "Prism-QUIC与抗封锁"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "Hysteria2 QUIC"
+      - "TUIC v5 QUIC"
+      - "AnyTLS"
+      - "VLESS Reality"
+      - "Trojan Reality"
+      - "VMess Reality"
+      - "SS2022 ShadowTLS"
+      - "SS2022 Restls"
+
+  - name: "Prism-基础协议"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "SOCKS5 TCP"
+      - "SOCKS5 UDP"
+      - "SOCKS5 TLS"
+      - "HTTP"
+      - "HTTP TLS"
+      - "VLESS TCP"
+      - "VLESS TLS"
+      - "Trojan TLS"
+      - "VMess TCP"
+      - "VMess TLS"
+      - "SS2022 TCP+UDP"
+
+  - name: "Prism-全协议"
+    type: select
+    url: "http://connectivitycheck.platform.hicloud.com/generate_204"
+    proxies:
+      - "SOCKS5 TCP"
+      - "SOCKS5 UDP"
+      - "SOCKS5 TLS"
+      - "HTTP"
+      - "HTTP TLS"
+      - "VLESS TCP"
+      - "VLESS TLS"
+      - "VLESS TLS + H2Mux"
+      - "VLESS TLS + Yamux"
+      - "VLESS TLS + Smux"
+      - "VLESS Reality"
+      - "Trojan TLS"
+      - "Trojan TLS + H2Mux"
+      - "Trojan Reality"
+      - "VMess TCP"
+      - "VMess TLS"
+      - "VMess TLS + Yamux"
+      - "VMess Reality"
+      - "SS2022 TCP+UDP"
+      - "SS2022 + H2Mux"
+      - "SS2022 ShadowTLS"
+      - "SS2022 Restls"
+      - "AnyTLS"
+      - "Hysteria2 QUIC"
+      - "TUIC v5 QUIC"
+
+rules:
+  - IP-CIDR6,::/0,REJECT
+  - IP-CIDR,192.168.0.0/16,DIRECT
+  - IP-CIDR,10.0.0.0/8,DIRECT
+  - IP-CIDR,172.16.0.0/12,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT
+  - MATCH,Prism

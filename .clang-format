@@ -96,7 +96,8 @@ BitFieldColonSpacing: Both
 # ═══════════════════════════════════════════════════════════════
 # 换行策略
 # 短参数同行，超宽参数按固定缩进换行
-# 尾随返回类型：短签名同行，长签名独立行（Penalty 控制）
+# clang-format 会按行宽处理尾随返回类型。
+# Prism 要求 -> 固定另起一行，格式化后按 Docs/Standards/Coding.md 复核。
 # ═══════════════════════════════════════════════════════════════
 AlwaysBreakTemplateDeclarations: Yes
 AlwaysBreakBeforeMultilineStrings: false
@@ -136,6 +137,8 @@ IncludeCategories:
 # ═══════════════════════════════════════════════════════════════
 KeepEmptyLinesAtTheStartOfBlocks: false
 MaxEmptyLinesToKeep: 1
+# 自动分隔定义块，连续函数声明的空行按编码规范复核。
+SeparateDefinitionBlocks: Always
 Standard: Latest
 InsertBraces: false
 EmptyLineAfterAccessModifier: Never

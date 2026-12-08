@@ -1,148 +1,177 @@
 /**
  * @file IoBridge.hpp
- * @brief 协议 owner 的部分读写协程到唯一 typed I/O 前门的通用桥。
- * @details owner 提供 `ReadPartial(span) -> awaitable<IoResult>` 与
- *          `WritePartial(span) -> awaitable<IoResult>`；桥在 owner executor 上以 co_composed
- *          保活 owner，并将同一次 IoResult 原样交付一次。Bytes 与 Failure 同时保留，不能先转
- *          std::error_code 再映射，否则纯领域 Code 或原生 category/value 会丢失。普通取消与错误
- *          由实际操作值返回，不从帧抛出。
- *          借用期限到 completion 返回；本桥不执行关闭、取消或半关闭，也不复制 buffer。
+ * @brief 将协议部分读写协程接入 typed I/O 前门。
+ * @details 不复制缓冲，直连 co_spawn 交付读写结果。
+ * @note 本桥不主动发起关闭、取消或半关闭。
  */
 #pragma once
 
-#include <Prism/Foundation/Fault/Failure.hpp>
-#include <Prism/Transport/Transmission.hpp>
+#include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Network/Transport/IoTransport.hpp>
 
-#include <boost/asio/async_result.hpp>
 #include <boost/asio/any_io_executor.hpp>
-#include <boost/asio/co_composed.hpp>
+#include <boost/asio/associated_allocator.hpp>
+#include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/deferred.hpp>
-#include <boost/asio/post.hpp>
+#include <boost/system/system_error.hpp>
 
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <span>
 #include <system_error>
-#include <tuple>
 #include <utility>
 
 namespace Prism::Protocols
 {
     namespace Net = boost::asio;
 
-    /** @brief 部分读的正式输入；队列执行域由冷构造 owner 显式带入。 */
-    template<class Owner>
+    /**
+     * @brief 部分读的拥有型 owner 与借用缓冲。
+     * @tparam Owner 提供 ReadPartial 的协议载体类型。
+     */
+    template <class Owner>
     struct PartialReadInput final
     {
+        /** @brief 读操作期间持有的载体。 */
         std::shared_ptr<Owner> Carrier;
+        /** @brief 借用至完成回调返回的接收缓冲。 */
         std::span<std::byte> Buffer;
+        /** @brief 调用方指定的队列执行器。 */
         Net::any_io_executor QueueExecutor;
     };
 
-    /** @brief 部分写的正式输入；队列执行域由冷构造 owner 显式带入。 */
-    template<class Owner>
+    /**
+     * @brief 部分写的拥有型 owner 与借用缓冲。
+     * @tparam Owner 提供 WritePartial 的协议载体类型。
+     */
+    template <class Owner>
     struct PartialWriteInput final
     {
+        /** @brief 写操作期间持有的载体。 */
         std::shared_ptr<Owner> Carrier;
+        /** @brief 借用至完成回调返回的待写缓冲。 */
         std::span<const std::byte> Buffer;
+        /** @brief 调用方指定的队列执行器。 */
         Net::any_io_executor QueueExecutor;
     };
 
-    /** @brief 把 owner 的 awaitable 接到 co_composed 可识别的异步操作契约。 */
-    template<class Awaitable>
-    struct SpawnAwaitable final
+    /**
+     * @brief 保持载体存活并转发原始完成回调的关联属性，免除 co_composed 额外协程帧。
+     * @tparam Owner 协议载体类型。
+     */
+    template <class Owner>
+    struct PartialIoCompletion final
     {
-        Net::any_io_executor Executor;
-        Awaitable Operation;
+        /** @brief 完成处理器关联执行器类型。 */
+        using executor_type = Net::associated_executor_t<Prism::IoTransport::Completion>;
+        /** @brief 完成处理器关联分配器类型。 */
+        using allocator_type = Net::associated_allocator_t<Prism::IoTransport::Completion>;
+        /** @brief 完成处理器关联取消槽类型。 */
+        using cancellation_slot_type = Net::associated_cancellation_slot_t<Prism::IoTransport::Completion>;
 
-        template<class CompletionToken>
-        auto operator()(CompletionToken&& Token) -> decltype(Net::co_spawn(
-            std::declval<Net::any_io_executor>(), std::declval<Awaitable>(),
-            std::declval<CompletionToken>()))
+        /** @brief 操作完成前保活的协议载体。 */
+        std::shared_ptr<Owner> Carrier;
+        /** @brief 最终接收结果的完成回调。 */
+        Prism::IoTransport::Completion Handler;
+
+        /** @brief 转发关联执行器。 */
+        [[nodiscard]] auto get_executor() const noexcept
+            -> executor_type
         {
-            return Net::co_spawn(Executor, std::move(Operation),
-                                 std::forward<CompletionToken>(Token));
+            return Net::get_associated_executor(Handler);
         }
-    };
 
-    /** @brief 一次部分读的 owner 保活协程体；同次 IoResult 原样交付。 */
-    template<class Owner>
-    struct PartialRead final
-    {
-        PartialReadInput<Owner> Input;
-        template<class State>
-        auto operator()(State OperationState) const -> void
+        /** @brief 转发关联分配器。 */
+        [[nodiscard]] auto get_allocator() const noexcept
+            -> allocator_type
         {
-            Prism::Transmission::ConfigureIo(OperationState);
-            if (!Input.Carrier)
+            return Net::get_associated_allocator(Handler);
+        }
+
+        /** @brief 转发关联取消槽。 */
+        [[nodiscard]] auto get_cancellation_slot() const noexcept
+            -> cancellation_slot_type
+        {
+            return Net::get_associated_cancellation_slot(Handler);
+        }
+
+        /**
+         * @brief 接收协程完成结果并交付给调用方回调。
+         * @param Failure 协程未捕获异常；为空表示正常完成。
+         * @param Result 正常完成时的字节数与错误结果。
+         */
+        auto operator()(std::exception_ptr Failure, Prism::IoResult Result)
+            -> void
+        {
+            Carrier.reset();
+            if (Failure)
             {
-                co_await Net::post(Input.QueueExecutor, Net::deferred);
-                co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                try
+                {
+                    std::rethrow_exception(Failure);
+                }
+                catch (const boost::system::system_error& Error)
+                {
+                    Result = Prism::IoResult{0,
+                        Prism::Fault::FromNative(static_cast<std::error_code>(Error.code()))};
+                }
+                catch (...)
+                {
+                    Result = Prism::IoResult{0, {Prism::Fault::Code::IoError}};
+                }
             }
-            auto Awaitable = Input.Carrier->ReadPartial(Input.Buffer);
-            const auto Result = co_await SpawnAwaitable<decltype(Awaitable)>{
-                Input.QueueExecutor, std::move(Awaitable)};
-            co_return std::tuple{Result};
-        }
-    };
-
-    /** @brief 一次部分写的 owner 保活协程体；同次 IoResult 原样交付。 */
-    template<class Owner>
-    struct PartialWrite final
-    {
-        PartialWriteInput<Owner> Input;
-        template<class State>
-        auto operator()(State OperationState) const -> void
-        {
-            Prism::Transmission::ConfigureIo(OperationState);
-            if (!Input.Carrier)
+            if (Handler)
             {
-                co_await Net::post(Input.QueueExecutor, Net::deferred);
-                co_return std::tuple{Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}}};
+                std::move(Handler)(Result);
             }
-            auto Awaitable = Input.Carrier->WritePartial(Input.Buffer);
-            const auto Result = co_await SpawnAwaitable<decltype(Awaitable)>{
-                Input.QueueExecutor, std::move(Awaitable)};
-            co_return std::tuple{Result};
         }
     };
 
-    /** @brief 在 owner executor 上启动一次部分读；结果沿正式前门恰好交付一次。 */
-    template<class Owner>
-    auto StartPartialRead(PartialReadInput<Owner> Input,
-                          Prism::Transmission::Completion Handler) -> void
+    /**
+     * @brief 在指定执行器上启动一次部分读取。
+     * @tparam Owner 提供 ReadPartial 的协议载体类型。
+     * @param Input 载体、执行器和借用至回调返回的缓冲。
+     * @param Handler 接收字节数与失败事实的完成回调。
+     * @details 空载体异步交付 InvalidArgument。
+     */
+    template <class Owner>
+    auto StartPartialRead(PartialReadInput<Owner> Input, Prism::IoTransport::Completion Handler)
+        -> void
     {
         const auto Executor = Input.QueueExecutor;
         if (!Input.Carrier)
         {
-            Prism::Transmission::PostResult(
-                Executor, std::move(Handler),
+            Prism::IoTransport::PostResult(Executor, std::move(Handler),
                 Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}});
             return;
         }
-        Net::async_initiate<Prism::Transmission::Completion, void(Prism::IoResult)>(
-            Net::co_composed<void(Prism::IoResult)>(
-                PartialRead<Owner>{std::move(Input)}, Executor),
-            Handler);
+        auto Awaitable = Input.Carrier->ReadPartial(Input.Buffer);
+        Net::co_spawn(Executor, std::move(Awaitable),
+            PartialIoCompletion<Owner>{std::move(Input.Carrier), std::move(Handler)});
     }
 
-    /** @brief 在 owner executor 上启动一次部分写；结果沿正式前门恰好交付一次。 */
-    template<class Owner>
-    auto StartPartialWrite(PartialWriteInput<Owner> Input,
-                           Prism::Transmission::Completion Handler) -> void
+    /**
+     * @brief 在指定执行器上启动一次部分写入。
+     * @tparam Owner 提供 WritePartial 的协议载体类型。
+     * @param Input 载体、执行器和借用至回调返回的缓冲；写入期间须保持不变。
+     * @param Handler 接收字节数与失败事实的完成回调。
+     * @details 空载体异步交付 InvalidArgument。
+     */
+    template <class Owner>
+    auto StartPartialWrite(PartialWriteInput<Owner> Input, Prism::IoTransport::Completion Handler)
+        -> void
     {
         const auto Executor = Input.QueueExecutor;
         if (!Input.Carrier)
         {
-            Prism::Transmission::PostResult(
-                Executor, std::move(Handler),
+            Prism::IoTransport::PostResult(Executor, std::move(Handler),
                 Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}});
             return;
         }
-        Net::async_initiate<Prism::Transmission::Completion, void(Prism::IoResult)>(
-            Net::co_composed<void(Prism::IoResult)>(
-                PartialWrite<Owner>{std::move(Input)}, Executor),
-            Handler);
+        auto Awaitable = Input.Carrier->WritePartial(Input.Buffer);
+        Net::co_spawn(Executor, std::move(Awaitable),
+            PartialIoCompletion<Owner>{std::move(Input.Carrier), std::move(Handler)});
     }
-}
+} // namespace Prism::Protocols

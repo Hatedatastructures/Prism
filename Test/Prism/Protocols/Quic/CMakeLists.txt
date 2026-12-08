@@ -1,35 +1,21 @@
-AddPrismTest(Connection/OwnershipTest.cpp QuicOwnershipTest)
-target_link_libraries(QuicOwnershipTest PRIVATE
-    PrismFoundation PrismIngressContract PrismTransport PrismProtocolQuic PrismProtocolQuicNative)
-target_sources(QuicOwnershipTest PRIVATE ../../../TestSupport/Prism/QuicFactory.hpp)
-target_include_directories(QuicOwnershipTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
-AddPrismTest(Core/NativeQuicLoopback.cpp)
-target_sources(NativeQuicLoopback PRIVATE Core/LoopbackSupport.hpp)
-target_link_libraries(NativeQuicLoopback PRIVATE
-    PrismFoundation PrismIngressContract PrismProtocolQuic PrismProtocolQuicNative
-    OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
-AddPrismTest(Connection/LoopbackOwnerTest.cpp QuicLoopbackOwnerTest)
-target_link_libraries(QuicLoopbackOwnerTest PRIVATE
-    PrismFoundation PrismIngressContract PrismIoContracts PrismLifecycle
-    PrismProtocolQuic PrismProtocolQuicNative
-    OpenSSL::SSL OpenSSL::Crypto)
-target_sources(QuicLoopbackOwnerTest PRIVATE
-    Core/LoopbackSupport.hpp ../../../TestSupport/Prism/QuicFactory.hpp)
-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    if (CMAKE_BUILD_TYPE STREQUAL "Debug")
-        # Match the unoptimized PrismProtocolQuicNative library used by Debug builds.
-        target_compile_options(NativeQuicLoopback PRIVATE -U_FORTIFY_SOURCE)
-        target_compile_options(QuicLoopbackOwnerTest PRIVATE -U_FORTIFY_SOURCE)
-    else()
-        # Match the optimized Release QUIC library ABI.
-        target_compile_options(NativeQuicLoopback PRIVATE -O3)
-        target_compile_options(QuicLoopbackOwnerTest PRIVATE -O3)
-    endif()
+if(PRISM_ENABLE_BENCHMARK)
+    AddPrismPerfTest(../../../Performance/Protocol/Transport/Socket/QuicHy2Perf.cpp NativeHysteria2Perf)
+    target_sources(NativeHysteria2Perf PRIVATE
+        EngLoop/LoopHelp.hpp
+        EngLoop/LoopBase.hpp
+        EngBatch/DgSendAcc.hpp
+        ../../../Performance/Protocol/Transport/Socket/QuicQuicResult.hpp)
+    target_include_directories(NativeHysteria2Perf PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+    target_link_libraries(NativeHysteria2Perf PRIVATE
+        PrismFoundation PrismIngressContract PrismTransport PrismProtocolQuic
+        PrismProtocolQuicNative PrismProtocolHysteria2 PrismTestSupport
+        OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+
+    AddPrismPerfTest(../../../Performance/Protocol/Transport/Socket/QuicUdpCost.cpp NativeUdpSendCostPerf)
+    target_link_libraries(NativeUdpSendCostPerf PRIVATE
+        PrismFoundation PrismTestSupport Threads::Threads)
+
+    AddPrismBenchmarkTest(../../Benchmark/Protocol/Transport/QuicTimerProbe.cpp QuicHighResolutionPumpTimerProbe 1800 RUN_SERIAL)
+    target_link_libraries(QuicHighResolutionPumpTimerProbe PRIVATE
+        PrismFoundation Threads::Threads)
 endif()
-AddPrismTest(Connection/AdapterHalfCloseTest.cpp QuicAdapterHalfCloseTest)
-target_link_libraries(QuicAdapterHalfCloseTest PRIVATE
-    PrismFoundation PrismIoContracts PrismTransport PrismNet PrismProtocolQuic
-    PrismProtocolQuicNative)
-AddPrismTest(Datagram/InboxTest.cpp NativeDatagramInboxTest)
-target_link_libraries(NativeDatagramInboxTest PRIVATE
-    PrismFoundation PrismProtocolQuic PrismProtocolQuicNative PrismTestSupport)

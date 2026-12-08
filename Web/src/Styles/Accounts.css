@@ -1,0 +1,539 @@
+/** @file 代理账户目录、选中账户与周期额度。 */
+.account-console {
+    gap: var(--workspace-gap);
+}
+
+.account-console > .page-header {
+    margin-block-end: 0;
+}
+
+.account-console .access-workspace {
+    align-items: start;
+    gap: var(--workspace-gap);
+    border: 0;
+    background: transparent;
+}
+
+.account-console .access-directory,
+.account-console .access-detail {
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.account-directory-head {
+    display: grid;
+    gap: 7px;
+    padding: 8px 10px;
+    border-block-end: 1px solid var(--line);
+    border-start-start-radius: calc(var(--radius) - 1px);
+    border-start-end-radius: calc(var(--radius) - 1px);
+}
+
+.account-directory-title,
+.account-quota-heading,
+.account-identity-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.75rem;
+}
+
+.account-directory-title,
+.account-quota-heading {
+    justify-content: space-between;
+}
+
+.account-directory-title > h2,
+.account-console .account-section-title {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--workspace-heading);
+    font-weight: 620;
+    line-height: 1.4;
+}
+
+.account-directory-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    min-width: 0;
+}
+
+.account-directory-search {
+    min-height: var(--workspace-control);
+    flex: 1 1 13rem;
+}
+
+.account-console .access-filters {
+    width: max-content;
+    max-width: 100%;
+    gap: 2px;
+    padding: 2px;
+    border-color: var(--line);
+}
+
+.account-console .access-filters > button {
+    min-height: 24px;
+}
+
+.account-console .access-filters > button[aria-pressed='true'] {
+    border-color: var(--line-strong);
+    background: var(--surface);
+    box-shadow: none;
+}
+
+.account-directory-controls .search-field {
+    border-color: var(--line);
+    background: var(--surface);
+}
+
+.account-directory-records {
+    min-width: 0;
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+}
+
+.account-directory-records > [data-slot='alert'],
+.account-directory-records > [role='status'] {
+    width: auto;
+    margin: 0.75rem;
+}
+
+.account-console .access-directory-list {
+    gap: 0.125rem 0.25rem;
+    padding: 3px;
+}
+
+.account-console .access-directory-list > li {
+    border: 0;
+}
+
+.account-console .access-directory-more {
+    border-block-start: 1px solid var(--line);
+}
+
+.account-console .access-directory-entry {
+    padding: 5px 8px 5px 12px;
+    border: 0;
+    border-radius: var(--radius-small);
+    cursor: pointer;
+}
+
+.account-console .access-directory-entry::after {
+    content: none;
+}
+
+.account-console .access-directory-entry[aria-pressed='true']::before {
+    position: absolute;
+    inset-block: 6px;
+    inset-inline-start: 0.25rem;
+    border-inline-start: 2px solid var(--ink);
+    border-radius: var(--radius-small);
+    content: '';
+}
+
+.account-directory-status {
+    flex: none;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 550;
+}
+
+.account-directory-status::before {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-inline-end: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: 2px;
+    content: '';
+}
+
+.account-directory-status[data-state='in-use'] {
+    color: var(--success);
+}
+
+.account-directory-status[data-state='revoked'] {
+    color: var(--danger-text);
+}
+
+.account-console .access-inspector-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: flex-start;
+    column-gap: 0.65rem;
+    padding-block: 10px 8px;
+}
+
+.account-console .access-object-title {
+    font-size: 1.25rem;
+}
+
+.account-manage-trigger[data-slot='button'] {
+    min-height: 2rem;
+    color: var(--ink-soft);
+}
+
+.account-manage-trigger:focus-visible,
+.account-console .access-object-title:focus-visible,
+.account-context-action:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.account-manage-menu[data-slot='dropdown-menu-content'] {
+    width: 13.5rem;
+    max-width: var(--radix-dropdown-menu-content-available-width);
+}
+
+.account-manage-item[data-slot='dropdown-menu-item'] {
+    display: grid;
+    gap: 0.25rem;
+    padding: 0.625rem 0.75rem;
+    cursor: pointer;
+}
+
+.account-manage-item:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
+
+.account-manage-hint {
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+}
+
+.account-identity-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    margin-block-start: 0.375rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+.account-identity-meta > div {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    min-width: 0;
+}
+
+.account-identity-meta dd {
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
+}
+
+.account-target-alert {
+    margin: 0.75rem;
+    width: auto;
+    overflow-wrap: anywhere;
+}
+
+.account-revoke-feedback {
+    width: auto;
+    margin: 0 var(--access-inset) 0.5rem;
+    overflow-wrap: anywhere;
+}
+
+.account-console .access-tabs [data-slot='tabs-trigger'] {
+    scroll-margin-block-start: calc(var(--prism-topbar-height) + var(--prism-frame-inset) + 0.5rem);
+}
+
+.account-overview {
+    container-type: inline-size;
+}
+
+.account-overview:not([hidden]) {
+    display: grid;
+    gap: var(--workspace-gap);
+}
+
+.account-readings {
+    display: grid;
+    align-items: stretch;
+    gap: var(--workspace-inset);
+    min-width: 0;
+}
+
+.account-traffic {
+    min-width: 0;
+    padding-inline: 0.125rem;
+}
+
+.account-console .account-traffic > .access-identity-row {
+    margin-block-end: 8px;
+    padding-block-end: 6px;
+}
+
+.account-traffic-directions,
+.account-quota-values {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-block: 0.5rem;
+}
+
+.account-traffic-directions dt {
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+.account-traffic-directions dd {
+    color: var(--ink);
+    font: 620 var(--workspace-reading) / 1.2 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.account-traffic-directions [data-direction='up'] dd { color: var(--chart-up); }
+.account-traffic-directions [data-direction='down'] dd { color: var(--chart-down); }
+.account-traffic-directions dd > span { font-size: var(--workspace-meta); }
+
+.account-traffic-bar {
+    display: flex;
+    height: 5px;
+    overflow: hidden;
+    border-radius: var(--radius-small);
+}
+
+.account-traffic-bar [data-direction='up'] {
+    background: var(--chart-up);
+}
+
+.account-traffic-bar [data-direction='down'] {
+    background: var(--chart-down);
+}
+
+.account-transfer-events {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    margin-block-start: 0.625rem;
+}
+
+.account-transfer-events:empty {
+    display: none;
+}
+
+.account-transfer-events > div {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+}
+
+.account-transfer-events dd {
+    margin: 0;
+}
+
+.account-reading-note {
+    margin-block-start: 0.375rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.account-quota-preview,
+.account-quota-ledger {
+    display: grid;
+    align-content: start;
+    gap: 0.625rem;
+    min-width: 0;
+}
+
+.account-quota-preview {
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--line);
+}
+
+.account-context-action {
+    display: inline-flex;
+    min-height: 1.75rem;
+    align-items: center;
+    padding-inline: 0;
+    color: var(--accent);
+    font-size: 0.8125rem;
+    font-weight: 550;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+}
+
+.account-quota-preview [data-slot='alert'],
+.account-quota-ledger [data-slot='alert'] {
+    overflow-wrap: anywhere;
+}
+
+.account-quota-ledger {
+    gap: 1rem;
+}
+
+.account-quota-ledger > .account-quota-balance {
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface-subtle);
+}
+
+.account-quota-values {
+    margin-block: 0 0.625rem;
+}
+
+.account-quota-values > div + div {
+    padding-inline-start: 0.625rem;
+    border-inline-start: 1px solid var(--line);
+}
+
+.account-quota-values p:first-child {
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+.account-quota-values p:last-child {
+    color: var(--ink);
+    font: 620 var(--workspace-reading) / 1.2 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.account-quota-meter > div:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.25rem 0.625rem;
+    margin-block-end: 0.35rem;
+    color: var(--ink-soft);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.account-quota-meter [data-slot='progress'] {
+    background-color: var(--line-strong);
+}
+
+.account-quota-meter [data-slot='progress-indicator'] {
+    background-color: var(--meter-fill);
+}
+
+.account-ledger-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 1rem;
+}
+
+.account-activity {
+    min-width: 0;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--line);
+}
+
+.account-activity-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+}
+
+.account-activity-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem 1.125rem;
+    margin-block-start: 0.5rem;
+}
+
+.account-activity-facts > div {
+    display: flex;
+    align-items: baseline;
+    gap: 0.35rem;
+}
+
+.account-activity-facts dd {
+    margin: 0;
+}
+
+.account-console .access-session-preview-heading {
+    margin-block-start: 8px;
+}
+
+.account-snapshot {
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.75rem;
+}
+
+.account-snapshot dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.account-snapshot dl > div {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.65rem;
+    padding: 6px var(--workspace-inset);
+}
+
+.account-snapshot dl > div + div {
+    border-inline-start: 1px solid var(--line);
+}
+
+.account-snapshot > p {
+    padding: 4px var(--workspace-inset);
+    border-block-start: 1px solid var(--line);
+}
+
+.account-snapshot dd {
+    color: var(--ink);
+    font: 620 1.125rem / 1.3 var(--font-mono);
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+    .account-snapshot dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .account-snapshot dl > div:nth-child(3) { border-inline-start: 0; }
+    .account-snapshot dl > div:nth-child(n + 3) { border-block-start: 1px solid var(--line); }
+}
+
+@container (min-width: 38rem) {
+    .account-readings {
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    }
+
+    .account-quota-preview {
+        padding-block-start: 0;
+        padding-inline-start: var(--workspace-inset);
+        border-block-start: 0;
+        border-inline-start: 1px solid var(--line);
+    }
+}
+
+@media (min-width: 1280px) {
+    .account-console .access-directory {
+        --account-sticky-top: calc(var(--prism-topbar-height) + var(--prism-frame-inset) + 0.75rem);
+        position: sticky;
+        top: var(--account-sticky-top);
+        display: grid;
+        grid-template-rows: auto minmax(4rem, 1fr);
+        max-height: max(12rem, calc(100dvh - var(--account-sticky-top) - 0.75rem));
+    }
+
+    .account-directory-controls {
+        display: grid;
+    }
+
+    .account-directory-records {
+        overflow: auto;
+    }
+}

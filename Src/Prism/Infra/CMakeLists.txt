@@ -1,0 +1,88 @@
+set(PrismFoundationHeaders
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/ByteSpan.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/CancelMode.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Deviant.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Error.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Expected.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Sqlite.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/Affinity.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/CloseStore.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/Reaper.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/FatalState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/IoContextOwner.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/PrepareAction.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Executor/Strand.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Fault/Category.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Fault/Code.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Fault/Failure.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Fault/Handling.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Container.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pointer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Metrics.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/Bytes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/ByteState.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/Idle.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/OwnedBytes.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/Models.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/TrackedResource.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/EntityId.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/FlowSink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/Lifetime.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/WorkCount.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/AeadContext.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Base64.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Hkdf.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Operation.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/Random.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/ReplayFilter.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/RequestFields.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/ResponseFields.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Http/ResponseFraming.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Text/FixedText.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Text/Hex.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Text/Redaction.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Text/View.hpp"
+)
+
+PrismAddStaticTarget(PrismFoundation
+    SOURCES
+        Deviant.cpp
+        Error.cpp
+        Sqlite.cpp
+        Executor/CloseStore.cpp
+        Executor/Reaper.cpp
+        Executor/FatalState.cpp
+        Executor/IoContextOwner.cpp
+        Executor/PrepareAction.cpp
+        Executor/RunContext.cpp
+        Fault/Category.cpp
+        Fault/Failure.cpp
+        Fault/Handling.cpp
+        Memory/BytePool.cpp
+        Memory/ByteState.cpp
+        Memory/Container.cpp
+        Memory/Metrics.cpp
+        Memory/TrackedResource.cpp
+        Support/FlowSink.cpp
+        Support/Lifetime.cpp
+        Support/EntityId.cpp
+        Crypto/AeadContext.cpp
+        Crypto/Base64.cpp
+        Crypto/Hkdf.cpp
+        Crypto/Operation.cpp
+        Http/CodingList.cpp
+        Http/RequestFields.cpp
+        Http/ResponseFields.cpp
+        Http/ResponseFraming.cpp
+        Text/FixedText.cpp
+        Text/Redaction.cpp
+        Text/View.cpp
+    HEADERS
+        ${PrismFoundationHeaders}
+    PRIVATE_HEADERS
+        Http/CodingList.hpp
+        Http/FieldText.hpp
+)
+
+add_subdirectory(Lifecycle)
+add_subdirectory(Resource)

@@ -1,21 +1,22 @@
 set(PrismProtocolRealityHeaders
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Reality/CarrierPreparation.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Reality/CarrierTypes.hpp"
-    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Reality/Prepared.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Protocols/Reality.hpp"
 )
 set(PrismProtocolRealityPrivateHeaders
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/CarrierHandshake.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/CarrierRecord.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/CarrierStream.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/Handshake.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/KeyMaterial.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/SessionId.hpp"
-    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Detail/Tls13.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/Handshake.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/Record.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsStream.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsReadWrite.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/Handshake.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/KeyMaterial.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/SessionId.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Crypto/Tls13.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsRecord.hpp"
+    "${PROJECT_SOURCE_DIR}/Src/Prism/Protocols/Reality/Session/TlsSeal.hpp"
 )
 PrismAddStaticTarget(PrismProtocolReality
     SOURCES
-        RealityAdmission.cpp
-        RealityPreparation.cpp
+        Admission.cpp
+        Prepare.cpp
     HEADERS ${PrismProtocolRealityHeaders}
     PRIVATE_HEADERS ${PrismProtocolRealityPrivateHeaders}
 )

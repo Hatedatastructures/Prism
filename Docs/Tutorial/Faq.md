@@ -2,7 +2,7 @@
 
 ## Prism 从哪里读取配置？
 
-程序第一个位置参数是配置文件路径；不传参数时读取可执行文件同目录的 `PrismConfiguration.json`。没有 `--config` 选项。可从[`Socks5.json`](Examples/Socks5.json)开始。
+程序第一个位置参数是配置文件路径；不传参数时读取可执行文件同目录的 `Prism.json`。没有 `--config` 选项。可从[`Socks5.json`](Examples/Socks5.json)开始。
 
 如果不确定程序实际读取了哪一份文件，启动时显式传入绝对路径，并保留这条启动命令用于排查。
 

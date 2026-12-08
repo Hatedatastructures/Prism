@@ -1,6 +1,7 @@
 /** @file GenerationBuilder.cpp @brief Prism 配置 generation 构造实现。 */
-#include <Prism/Application/Configuration/GenerationBuilder.hpp>
-#include <Prism/Application/Configuration/Detail/Secrets.hpp>
+#include <Prism/Application/Configuration/Check/Secrets.hpp>
+#include <Prism/Application/Configuration/Model/GenerationBuilder.hpp>
+#include <Prism/Infra/Support/WorkCount.hpp>
 
 #include <memory>
 #include <utility>
@@ -8,7 +9,8 @@
 namespace Prism::Application::Configuration
 {
 
-    auto GenerationBuilder::Build(GenerationBuildOptions Options) -> Result
+    auto GenBuilder::Build(GenerationBuildOptions Options)
+        -> Result
     {
         if (Options.Generation.Value() == 0U)
         {
@@ -18,18 +20,12 @@ namespace Prism::Application::Configuration
         Detail::SensitiveStringMapWiper InlineWiper(Options.Configuration.Secrets);
         auto Resolution = std::unique_ptr<Detail::SecretResolutionTransaction>(
             new Detail::SecretResolutionTransaction(std::move(Options.Configuration.Secrets),
-                                                    std::move(Options.SecretResolver)));
-        PreparedConfiguration Prepared{
-            std::move(Options.Configuration), std::move(Resolution)};
-        PreparedGenerationBuildRequest Request{
-            std::move(Prepared),
-            std::move(Options.Builtins),
-            Options.AvailableCapabilities,
-            Options.Generation};
+                std::move(Options.SecretResolver)));
+        PrepConfig Prepared{std::move(Options.Configuration), std::move(Resolution)};
+        PreparedGenerationBuildRequest Request{std::move(Prepared), std::move(Options.Builtins),
+            Options.AvailableCapabilities, Options.Generation};
 
-        const auto Validation = ValidatePrepared(
-            Request,
-            [&Request](const std::string_view Reference)
+        const auto Validation = ValidatePrepared(Request, [&Request](const std::string_view Reference)
             { return Request.Prepared.Resolution().Resolve(Reference); });
         if (!Validation)
         {
@@ -39,16 +35,15 @@ namespace Prism::Application::Configuration
         return BuildValidated(std::move(Request));
     }
 
-    auto GenerationBuilder::Build(PreparedGenerationBuildRequest Request) -> Result
+    auto GenBuilder::Build(PreparedGenerationBuildRequest Request)
+        -> Result
     {
         if (Request.Generation.Value() == 0U)
         {
             Request.Generation = Prism::GenerationId{1};
         }
 
-        const auto Validation = ValidatePrepared(
-            Request,
-            [&Request](const std::string_view Reference)
+        const auto Validation = ValidatePrepared(Request, [&Request](const std::string_view Reference)
             { return Request.Prepared.Resolution().Lookup(Reference); });
         if (!Validation)
         {
@@ -57,14 +52,11 @@ namespace Prism::Application::Configuration
         return BuildValidated(std::move(Request));
     }
 
-    auto GenerationBuilder::ValidatePrepared(PreparedGenerationBuildRequest &Request,
-                                             SecretLookup Lookup)
-        -> ConfigurationValidator::Result
+    auto GenBuilder::ValidatePrepared(PreparedGenerationBuildRequest& Request, SecretLookup Lookup)
+        -> ConfigValidator::Result
     {
-        return ConfigurationValidator::Validate(ValidationRequest{
-            Request.Prepared.Configuration(),
-            ValidationOptions{
-                .SecretLookup = std::move(Lookup),
+        return ConfigValidator::Validate(ValidationRequest{Request.Prepared.Configuration(),
+            ValidationOptions{.SecretLookup = std::move(Lookup),
                 .AvailableCapabilities = Request.AvailableCapabilities,
                 .Builtins = Request.Builtins,
                 .CheckSecrets = true,
@@ -72,7 +64,8 @@ namespace Prism::Application::Configuration
                 .RequireBuiltinSnapshot = true}});
     }
 
-    auto GenerationBuilder::BuildValidated(PreparedGenerationBuildRequest Request) -> Result
+    auto GenBuilder::BuildValidated(PreparedGenerationBuildRequest Request)
+        -> Result
     {
         auto Capabilities = Request.AvailableCapabilities;
         if (Request.Builtins)
@@ -81,15 +74,12 @@ namespace Prism::Application::Configuration
         }
 
         auto UniqueSecrets = std::move(Request.Prepared).TakeResolvedSecrets();
-        std::shared_ptr<const ResolvedSecrets> SecretStore{std::move(UniqueSecrets)};
+        std::shared_ptr<const SecretSet> SecretStore{std::move(UniqueSecrets)};
         auto Configuration = std::move(Request.Prepared).TakeConfiguration();
-        return SharedConfigurationGeneration(new ConfigurationGeneration(
-            ConfigurationGenerationData{
-                Request.Generation,
-                std::move(Configuration),
-                Capabilities,
-                std::move(Request.Builtins),
-                std::move(SecretStore)}));
+        Configuration.Runtime.WorkerCount = static_cast<std::uint32_t>(
+            Prism::Foundation::ResolveWorkerCount(Configuration.Runtime.WorkerCount));
+        return SharedConfigurationGeneration(new ConfigGen(ConfigurationGenerationData{Request.Generation,
+            std::move(Configuration), Capabilities, std::move(Request.Builtins), std::move(SecretStore)}));
     }
 
 } // namespace Prism::Application::Configuration

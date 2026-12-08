@@ -5,10 +5,11 @@
 
 namespace Prism::Account
 {
-    auto AccountBinding::ResourcePolicy() const noexcept -> std::shared_ptr<const PolicySnapshot>
+    auto AccountBinding::ResourcePolicy() const noexcept
+        -> std::shared_ptr<const PolicySnapshot>
     {
         if (const auto Source = Runtime_->ResourcePolicySource())
             return Source->Load(AccountId());
         return Policy_;
     }
-}
+} // namespace Prism::Account
