@@ -102,6 +102,8 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 | `RecognitionPropertyTest` | [`RecognitionProp.cpp`](../Test/Property/RecognitionProp.cpp) | 零拷贝 ClientHello 视图与扁平路由、SIMD/SWAR 协议门控、单端口全协议快速分类与防死锁、RFC 9001 QUIC Initial 提取与单端口多 QUIC 分流 |
 | `CompositePropertyTest` | [`CompositeProp.cpp`](../Test/Property/CompositeProp.cpp) | MuxProvider `Auto` 多模式协商、PeelChain 多层代理嵌套零拷贝剥离与 LIFO 排空、密码学证据优先于 SOCKS5 `0x05` 碰撞 |
 
+单端口识别的属性测试在 ASan 下也断言短包判定和重复分类结果。纳秒级时延阈值在常规构建中检查。
+
 ### 源码包含路径的大小写
 
 在仓库根运行 `node --test Scripts/Tests/ReachTest.mjs` 可单独验证[源码门禁](../Scripts/CheckReach.mjs)。[属性测试](../Scripts/Tests/ReachTest.mjs)枚举引号包含的 C++ 源文件路径，分别改变目录名、文件名和扩展名的大小写。它同时检查相对于调用文件和相对于目标 include 目录的两种查找方式。CI 先运行这些夹具，再检查仓库本身。

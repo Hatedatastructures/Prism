@@ -48,6 +48,7 @@ target_link_libraries(ConcurrencyPropertyTest PRIVATE
 
 AddPrismTest(RecognitionProp.cpp RecognitionPropertyTest)
 target_include_directories(RecognitionPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_compile_definitions(RecognitionPropertyTest PRIVATE PRISM_ENABLE_ASAN=$<BOOL:${PRISM_ENABLE_ASAN}>)
 target_link_libraries(RecognitionPropertyTest PRIVATE
     PrismFoundation
     PrismTransport

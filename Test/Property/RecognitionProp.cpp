@@ -765,34 +765,47 @@ namespace
         EXPECT_EQ(V8.Decision, Core::FastDecision::Accepted);
         EXPECT_EQ(V8.Winner, Core::CandidateId{8});
 
-        // 9. 实测单端口全协议同步分类纳秒延迟（每协议 50,000 次）
+        struct TimingCase
+        {
+            std::string_view Name;
+            std::span<const std::byte> Packet;
+            Core::CandidateId Winner;
+            double BudgetNs;
+        };
+
+        const auto Cases = std::to_array<TimingCase>({
+            {"socks5", Socks5Pkt, 0, 500.0},
+            {"http", std::as_bytes(std::span<const char>(HttpReq)), 1, 500.0},
+            {"vless", VlessPkt, 2, 500.0},
+            {"tls-sni", TlsCdn, 4, 1000.0},
+            {"trojan", std::as_bytes(std::span<const char>(TrojanStr)), 5, 500.0},
+            {"anytls", AnytlsPkt, 6, 500.0},
+            {"ss2022", SsPkt, 7, 1000.0},
+            {"vmess", VmessPkt, 8, 1000.0},
+        });
+
         constexpr int Iters = 50000;
-        const auto MeasureNs = [&](const std::string_view Name, const std::span<const std::byte> Pkt,
-            const Core::CandidateId ExpectedId)
+        for (const auto& [Name, Packet, Winner, BudgetNs] : Cases)
         {
             const auto Start = std::chrono::steady_clock::now();
             std::uint64_t Sink = 0;
-            for (int I = 0; I < Iters; ++I)
+            for (int Iteration = 0; Iteration < Iters; ++Iteration)
             {
-                const auto Res = Profile->ClassifySync(Pkt);
-                Sink += static_cast<std::uint64_t>(Res.Winner);
+                const auto Result = Profile->ClassifySync(Packet);
+                Sink += static_cast<std::uint64_t>(Result.Winner);
             }
             const auto ElapsedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - Start).count();
             const double PerOpNs = static_cast<double>(ElapsedNs) / static_cast<double>(Iters);
-            EXPECT_EQ(Sink, static_cast<std::uint64_t>(ExpectedId) * static_cast<std::uint64_t>(Iters));
+            EXPECT_EQ(Sink, static_cast<std::uint64_t>(Winner) * static_cast<std::uint64_t>(Iters)) << Name;
             std::printf("[FastClassifier] %-10.*s => %6.1f ns/op\n", static_cast<int>(Name.size()),
                 Name.data(), PerOpNs);
-            return PerOpNs;
-        };
-        EXPECT_LT(MeasureNs("socks5", Socks5Pkt, 0), 500.0);
-        EXPECT_LT(MeasureNs("http", std::as_bytes(std::span<const char>(HttpReq)), 1), 500.0);
-        EXPECT_LT(MeasureNs("vless", VlessPkt, 2), 500.0);
-        EXPECT_LT(MeasureNs("tls-sni", TlsCdn, 4), 1000.0);
-        EXPECT_LT(MeasureNs("trojan", std::as_bytes(std::span<const char>(TrojanStr)), 5), 500.0);
-        EXPECT_LT(MeasureNs("anytls", AnytlsPkt, 6), 500.0);
-        EXPECT_LT(MeasureNs("ss2022", SsPkt, 7), 1000.0);
-        EXPECT_LT(MeasureNs("vmess", VmessPkt, 8), 1000.0);
+
+            if constexpr (PRISM_ENABLE_ASAN == 0)
+            {
+                EXPECT_LT(PerOpNs, BudgetNs) << Name;
+            }
+        }
     }
 
     TEST(RecognitionPropertyTest, QuicInitialRfc9001V1V2ExtractAndMultiQuicSinglePortDemux)
