@@ -1,7 +1,7 @@
 /**
  * @file Strand.hpp
  * @brief 适配 any_io_executor 小对象优化的轻量 strand 构造辅助。
- * @details 优先基于底层 io_context::executor_type 创建 strand，避免 strand<any_io_executor> 溢出 SOO。
+ * @details 优先用底层执行器构造 strand，避免小对象溢出。
  */
 #pragma once
 
@@ -37,8 +37,7 @@ namespace Prism::Executor
 
     /**
      * @brief 面向单线程 worker io_context(1) 的零锁串行执行器包装。
-     * @details 与 raw io_context::executor_type 区分类型，使 IsStrand / MakeStrand / RunningInThisThread
-     *          能识别单线程 worker 域并跳过 strand 互斥锁与队列分配，同时保留对外部多核 io_context 的 strand 保护。
+     * @details 识别单线程 worker 域并免锁调度。
      */
     template <typename InnerExecutor = boost::asio::io_context::executor_type>
     class BasicSerialIoExecutor

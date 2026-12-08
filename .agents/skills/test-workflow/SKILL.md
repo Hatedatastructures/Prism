@@ -7,21 +7,21 @@ description: 为 Prism 编写、修改或审查 GoogleTest、异步生命周期�
 
 ## 当前结构
 
-- 目录归属、构建与运行方式见 [构建与测试](../../../Docs/Testing.md)。功能和真实装配测试按 `Test/Prism/` 下的模块登记。组件微基准在 `Test/Prism/Benchmark/`，吞吐与延迟用例在 `Test/Performance/`，负载和恢复用例在 `Test/Stress/`。端到端编排与 Go 夹具位于 `Test/Harness/`，共享 C++ 设施位于 `Test/TestSupport/`，实验测试位于 `Test/Experiments/`。
-- 普通测试使用 `AddPrismTest(source_file [target_name])`，实验测试使用 `AddExperimentTest(source_file [target_name])`。
+- 目录归属、构建与运行方式见 [构建与测试](../../../Docs/Testing.md)。模块测试按 `Test/Prism/`、吞吐与延迟用例在 `Test/Performance/`、属性测试在 `Test/Property/`，共享 C++ 设施位于 `Test/TestSupport/`。
+- 普通测试使用 `AddPrismTest(source_file [target_name])`，基准和性能测试使用 `AddPrismBenchmarkTest` / `AddPrismPerfTest`。
 - 测试 helper 定义在 `Test/CMakeLists.txt`；测试目标必须链接当前 `PrismTestSupport` target。
 
 <!-- prism-anchor:test-helper-contract
 type=symbol-set
 source=Test/CMakeLists.txt
 -->
-AddPrismTest, AddPrismBenchmarkTest, AddPrismPerfTest, AddPrismStressTest, AddExperimentTest, PrismTestSupport
+AddPrismTest, AddPrismBenchmarkTest, AddPrismPerfTest, PrismTestSupport
 <!-- /prism-anchor -->
 
 <!-- prism-anchor:test-tree
 type=path-set
 -->
-Test/Prism/, Test/Prism/Benchmark/, Test/Performance/, Test/Stress/, Test/Harness/, Test/Experiments/, Test/TestSupport/, Test/CMakeLists.txt
+Test/Prism/, Test/Prism/Benchmark/, Test/Performance/, Test/Property/, Test/TestSupport/, Test/CMakeLists.txt
 <!-- /prism-anchor -->
 
 ## 编写流程

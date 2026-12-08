@@ -1,8 +1,7 @@
 /**
  * @file FastAllocator.cpp
  * @brief Windows 生产可执行程序专用的每线程无锁 64 KiB VirtualAlloc Slab 分配器。
- * @details 为 <= 2048 B 的高频小对象（协程帧、shared_ptr 控制块、会话/传输对象）提供每线程无锁分配与回收，
- *          规避 MinGW ucrtbase NT 堆在 8 核高并发 CPS/中继下的进程级堆锁竞争；大对象或超对齐对象回退系统分配器。
+ * @details 为小对象提供无锁Slab分配，大对象回退系统堆。
  */
 #if defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
 

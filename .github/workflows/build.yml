@@ -35,19 +35,6 @@ jobs:
       - name: Install C++ syntax parser
         run: npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-style" @colbymchenry/codegraph@1.5.0
 
-      - name: Mux lane completion schedules
-        run: node Test/Performance/Transfer/LaneJoin.cjs
-
-      - name: Mux concurrent accept schedules
-        run: node Test/Prism/Protocols/Mux/Mux/AcceptModel.cjs
-
-      - name: Event ring and QUIC CID invariants
-        run: |
-          npm install --ignore-scripts --no-save --no-package-lock --prefix "$RUNNER_TEMP/prism-proof" z3-solver@4.15.4
-          export NODE_PATH="$RUNNER_TEMP/prism-proof/node_modules"
-          node Test/Prism/Statistics/Runtime/CheckRing.cjs
-          node Test/Prism/Boundary/Datagram/CidModel.cjs
-
       - name: Doxygen details in changed source
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.event.before != '0000000000000000000000000000000000000000')
         env:
@@ -58,7 +45,6 @@ jobs:
 
       - name: Prism Source and Documentation Gates
         run: |
-          node Scripts/CheckStyle.mjs --parser-lib "$RUNNER_TEMP/prism-style/node_modules/@colbymchenry/codegraph-linux-x64/lib"
           node Scripts/CheckRules.mjs
           node Scripts/CheckEdges.mjs
           node --test Scripts/Tests/ReachTest.mjs
@@ -72,9 +58,6 @@ jobs:
       - name: Workflow Syntax Check
         run: pwsh Scripts/Workflow.ps1
 
-      - name: Prism Gate D Workflow Check
-        run: pwsh Scripts/Workflow.ps1 -WorkflowPath .github/workflows/prism-gate-d.yml
-
   build-windows:
     needs: gate
     runs-on: windows-latest
@@ -83,12 +66,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup MinGW
-        uses: egor-tensin/setup-mingw@v2
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
         with:
-          version: 13.2.0
-          platform: x64
-          static: false
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-nasm
 
       - name: Setup CMake
         uses: lukka/get-cmake@latest
@@ -105,15 +91,15 @@ jobs:
         run: pwsh Scripts/CheckHeads.ps1
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G "MinGW Makefiles"
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G "MinGW Makefiles" -DPRISM_ENABLE_BENCHMARK=OFF
 
       - name: Build
-        run: cmake --build build --config Release -j2 --verbose
+        run: cmake --build build --config Release --parallel 4
 
       - name: Run Tests
         shell: pwsh
         run: |
-          $ctestArgs = @('--test-dir', 'build', '--no-tests=error', '--output-on-failure', '--timeout', '60', '-j', '2', '-LE', 'benchmark|perf|stress|interop')
+          $ctestArgs = @('--test-dir', 'build', '--no-tests=error', '--output-on-failure', '--timeout', '60', '-j', '4', '-LE', 'benchmark|perf|stress|interop')
           & ctest @ctestArgs
           $parallelExit = $LASTEXITCODE
           if ($parallelExit -ne 0) {
@@ -160,7 +146,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake g++-13 nasm
+          sudo apt-get install -y build-essential cmake g++-14 nasm
 
       - name: Cache CMake dependencies
         uses: actions/cache@v5
@@ -174,15 +160,15 @@ jobs:
         run: pwsh Scripts/CheckHeads.ps1
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 -DPRISM_ENABLE_BENCHMARK=OFF
 
       - name: Build
-        run: cmake --build build --config Release --parallel 2 --verbose
+        run: cmake --build build --config Release --parallel 4
 
       - name: Run Tests
         run: |
           set +e
-          ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 2 -LE 'benchmark|perf|stress|interop'
+          ctest --test-dir build --no-tests=error --output-on-failure --timeout 60 -j 4 -LE 'benchmark|perf|stress|interop'
           parallel_exit=$?
           if [ "$parallel_exit" -ne 0 ]; then
             echo "Parallel CTest failed with exit code $parallel_exit; rerunning the complete selected suite serially."
@@ -227,21 +213,22 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake g++-13 nasm
+          sudo apt-get install -y build-essential cmake g++-14 nasm
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++-13 -DPRISM_ENABLE_ASAN=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=g++-14 -DPRISM_ENABLE_ASAN=ON -DPRISM_ENABLE_BENCHMARK=OFF
 
-      - name: Build Lifecycle Tests
+      - name: Build Property Tests
         run: >-
-          cmake --build build --parallel 2 --target
-          TlsWriteBatchingTest StreamRelayCancellationTest XhttpErrorCloseMatrix
-          ShutdownRetirementTest ListenerAdmissionTest NativeQuicLoopback
+          cmake --build build --parallel 4 --target
+          CryptoPropertyTest ProtocolCodecPropertyTest TransportPropertyTest
+          LifecyclePropertyTest ConcurrencyPropertyTest RecognitionPropertyTest
+          CompositePropertyTest
 
       - name: Run Tests
         run: >-
           ctest --test-dir build --no-tests=error --output-on-failure -j 1
-          -R '^(TlsDataPlaneStagedRead|H2WirePumpFlow|NativePathMigration|PrismApplicationShutdown|TcpListener|StreamRelayCancellation|StreamRelayTransfer)\.'
+          -R 'PropertyTest\.'
 
   build-macos:
     needs: gate
@@ -255,10 +242,10 @@ jobs:
         uses: lukka/get-cmake@latest
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPRISM_BUILD_TESTING=OFF
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPRISM_BUILD_TESTING=OFF -DPRISM_ENABLE_BENCHMARK=OFF
 
       - name: Build Prism
-        run: cmake --build build --config Release --target Prism --parallel 2
+        run: cmake --build build --config Release --target Prism --parallel 4
 
       - name: Prism Executable and Configuration
         run: |

@@ -68,7 +68,7 @@ Include/Prism/Network/Transport/, Src/Prism/Network/Transport/, Src/Prism/Networ
 ## UDP 出站
 
 - 核对数据报的长度边界和回复的来源过滤。区分上行字节数和收到的回复结果。
-- 沿关联的创建、容量检查、取消和关闭路径，确认在途收发退栈后才释放关联和 socket。用 `Test/Prism/Network/Net/Socket/` 的用例核对真实收发、错误来源、超时和未决操作收尾。
+- 沿关联的创建、容量检查、取消和关闭路径，确认在途收发退栈后才释放关联和 socket。核对真实收发、错误来源、超时和未决操作收尾。
 
 ## 验证
 

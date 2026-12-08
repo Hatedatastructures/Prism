@@ -66,7 +66,7 @@ description: 在新增、修改或评审 Prism C++ 代码时，检查大驼峰�
 
 ## 示例
 
-以下根据 `Test/Prism/Network/Net/Socket/DatagramAssoc.cpp` 的测试协程简化声明，演示文件内别名、尾随返回和函数间空行。别名、参数和函数名用大驼峰，`Net::io_context` 保留 Asio 的类型名。
+以下参考协议与网络属性测试中的协程写法，演示文件内别名、尾随返回和函数间空行。别名、参数和函数名用大驼峰，`Net::io_context` 保留 Asio 的类型名。
 
 ```cpp
 namespace
@@ -214,5 +214,5 @@ Docs/Standards/Coding.md, .clang-format, Scripts/CheckStyle.mjs, Scripts/CheckRu
 <!-- prism-anchor:signature-and-declaration-examples
 type=path-set
 -->
-Test/Prism/Network/Net/Socket/DatagramAssoc.cpp, Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
+Include/Prism/Network/Transport/Relay/Writer.hpp, Src/Prism/Network/Transport/Relay/Writer.cpp
 <!-- /prism-anchor -->

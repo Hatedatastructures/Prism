@@ -1,7 +1,7 @@
 /**
  * @file IoBridge.hpp
  * @brief 将协议部分读写协程接入 typed I/O 前门。
- * @details 不复制缓冲，原样交付读写结果；直连 co_spawn 省去 co_composed 双层协程分配。
+ * @details 不复制缓冲，直连 co_spawn 交付读写结果。
  * @note 本桥不主动发起关闭、取消或半关闭。
  */
 #pragma once

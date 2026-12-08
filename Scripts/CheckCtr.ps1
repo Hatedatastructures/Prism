@@ -6,7 +6,7 @@ $ProductionRoots = @(
     (Join-Path $RepoRoot 'Include/Prism')
     (Join-Path $RepoRoot 'Src/Prism')
 )
-$TestLayoutRoots = @('Test/Prism', 'Test/Performance', 'Test/Stress')
+$TestLayoutRoots = @('Test/Prism', 'Test/Performance')
 $Problems = [Collections.Generic.List[string]]::new()
 $ProductionFiles = @()
 foreach ($ProductionRoot in $ProductionRoots) {
@@ -139,7 +139,10 @@ foreach ($Header in $Consumers) {
 # 用户规定的测试布局与生产 Include/Src 边界一起检查，不编译或改写文件。
 $TestLayoutFiles = @(
     foreach ($TestRoot in $TestLayoutRoots) {
-        Get-ChildItem -LiteralPath (Join-Path $RepoRoot $TestRoot) -Recurse -File
+        $TestPath = Join-Path $RepoRoot $TestRoot
+        if (Test-Path -LiteralPath $TestPath -PathType Container) {
+            Get-ChildItem -LiteralPath $TestPath -Recurse -File
+        }
     }
 )
 foreach ($TestFile in $TestLayoutFiles) {

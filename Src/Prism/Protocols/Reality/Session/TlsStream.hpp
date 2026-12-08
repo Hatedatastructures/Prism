@@ -66,7 +66,7 @@ namespace Prism::Reality::Detail
          * @brief 写入一部分明文并封装为 application record。
          * @param Buffer 待写明文，须保持有效且不变至 Handler 执行结束。
          * @param Handler 接收字节数和失败状态的完成回调。
-         * @details 单次最多聚合四条 record；直接驱动底层回调，无嵌套协程帧开销。
+         * @details 单次最多聚合四条 record，直接驱动回调。
          */
         auto StartWrite(std::span<const std::byte> Buffer, Completion Handler)
             -> void override;

@@ -14,7 +14,7 @@ description: 新增或修改 Prism 配置字段、Glaze 映射、默认值、校
 <!-- prism-anchor:configuration-chain
 type=path-set
 -->
-Include/Prism/Application/Configuration/, Src/Prism/Application/Configuration/, Include/Prism/Application/Configuration/Prism.json, Include/Prism/Application/Composition/, Src/Prism/Application/Composition/, Test/Prism/Application/Configuration/
+Include/Prism/Application/Configuration/, Src/Prism/Application/Configuration/, Include/Prism/Application/Configuration/Prism.json, Include/Prism/Application/Composition/, Src/Prism/Application/Composition/
 <!-- /prism-anchor -->
 
 ## 接入步骤
@@ -36,7 +36,7 @@ Include/Prism/Application/Configuration/, Src/Prism/Application/Configuration/, 
 
 ## 验证
 
-优先运行 `Test/Prism/Application/Configuration/` 中的配置测试，再运行受影响协议的集成测试。若变更涉及资源上限或池策略，补充 `memory-audit` 审计。
+优先运行 `Test/Property/` 中的配置相关属性测试，再运行受影响协议的集成测试。若变更涉及资源上限或池策略，补充 `memory-audit` 审计。
 
 ## 相关 Skill
 

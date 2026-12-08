@@ -7,7 +7,7 @@ description: 用户要求分析 Prism 运行日志、连接故障、DNS 延迟�
 
 ## 数据来源
 
-日志文件位置由配置项 `Logging.Directory` 和 `Logging.FileName` 决定，当前默认落在 `logs/prism.log`；先从当前配置和实际运行环境确认，不假设路径固定。
+日志文件位置由配置项 `Logging.Directory` 和 `Logging.FileName` 决定，默认落在日志目录下的 `prism.log`；先从当前配置和实际运行环境确认，不假设路径固定。
 
 关闭审计由 `LogState`（`Include/Prism/Runtime/Session/Trace/State.hpp`）提交。按实际日志调用点和字段定义确认消息格式。
 
