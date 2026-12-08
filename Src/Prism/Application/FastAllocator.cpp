@@ -20,13 +20,15 @@
 #include <malloc.h>
 #include <new>
 
-#if defined(__MINGW32__)
 extern "C"
 {
-    int (*__imp_wctob)(std::wint_t) = &std::wctob;
-    std::wint_t (*__imp_btowc)(int) = &std::btowc;
-}
+#if defined(PRISM_MINGW_DEFINE_WCTOB_IMPORT)
+    decltype(&std::wctob) __imp_wctob = &std::wctob;
 #endif
+#if defined(PRISM_MINGW_DEFINE_BTOWC_IMPORT)
+    decltype(&std::btowc) __imp_btowc = &std::btowc;
+#endif
+}
 
 namespace
 {

@@ -13,7 +13,31 @@ add_subdirectory(Application)
 
 add_executable(Prism Application/PrismMain.cpp Application/FastAllocator.cpp)
 if(MINGW AND NOT PRISM_ENABLE_ASAN)
-    target_link_options(Prism PRIVATE -static-libgcc -static-libstdc++)
+    set(_PrismMingwRuntimeOptions -static-libgcc -static-libstdc++)
+    target_link_options(Prism PRIVATE ${_PrismMingwRuntimeOptions})
+
+    function(CheckPrismMingwImports)
+        include(CheckCXXSourceCompiles)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+        set(CMAKE_REQUIRED_LINK_OPTIONS ${_PrismMingwRuntimeOptions})
+        foreach(_PrismWideCall IN ITEMS btowc wctob)
+            string(TOUPPER "${_PrismWideCall}" _PrismWideCallUpper)
+            # 同一路径的 MinGW runtime 就地更新后也重新探测。
+            unset(PRISM_MINGW_HAS_${_PrismWideCallUpper}_IMPORT CACHE)
+            check_cxx_source_compiles("
+                #include <cwchar>
+                extern \"C\" decltype(&std::${_PrismWideCall}) __imp_${_PrismWideCall};
+                int main() { return __imp_${_PrismWideCall}(0); }
+            " PRISM_MINGW_HAS_${_PrismWideCallUpper}_IMPORT)
+            if(NOT PRISM_MINGW_HAS_${_PrismWideCallUpper}_IMPORT)
+                target_compile_definitions(Prism PRIVATE PRISM_MINGW_DEFINE_${_PrismWideCallUpper}_IMPORT)
+            endif()
+        endforeach()
+        cmake_pop_check_state()
+    endfunction()
+    CheckPrismMingwImports()
 endif()
 target_include_directories(Prism PRIVATE
     "${PROJECT_SOURCE_DIR}/Include"

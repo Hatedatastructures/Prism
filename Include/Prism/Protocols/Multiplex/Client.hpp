@@ -45,7 +45,7 @@ namespace Prism::Mux
     {
     public:
         /** @brief 使用当前构建与解析和内存策略的会话类型。 */
-        using SessionType = Session<C, Memory>;
+        using SessionType = Prism::Mux::Session<C, Memory>;
 
         /** @brief 会话使用的内存策略类型。 */
         using MemoryType = Memory;
