@@ -25,7 +25,8 @@
 #endif
 #include <windows.h>
 #elif defined(__APPLE__)
-#include <mach-o/dyld.h>
+// GCC 14 无法解析 macOS SDK 中 dyld.h 间接引入的 Mach 断言。
+extern "C" int _NSGetExecutablePath(char* Buffer, std::uint32_t* BufferSize);
 #endif
 
 namespace Prism::Application::Main
