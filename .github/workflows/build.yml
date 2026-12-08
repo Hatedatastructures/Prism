@@ -67,6 +67,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Setup MSYS2 UCRT64
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -91,7 +92,21 @@ jobs:
         run: pwsh Scripts/CheckHeads.ps1
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -G "MinGW Makefiles" -DPRISM_ENABLE_BENCHMARK=OFF
+        shell: pwsh
+        env:
+          PRISM_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $UcrtBin = Join-Path $env:PRISM_MSYS2_ROOT 'ucrt64/bin'
+          $env:Path = "$UcrtBin;$env:Path"
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $UcrtBin -Encoding utf8
+          $ConfigureArgs = @(
+            '-S', '.', '-B', 'build', '-G', 'MinGW Makefiles',
+            '-DCMAKE_BUILD_TYPE=Release', '-DPRISM_ENABLE_BENCHMARK=OFF',
+            "-DCMAKE_C_COMPILER=$(Join-Path $UcrtBin 'gcc.exe')",
+            "-DCMAKE_CXX_COMPILER=$(Join-Path $UcrtBin 'g++.exe')",
+            "-DCMAKE_MAKE_PROGRAM=$(Join-Path $UcrtBin 'mingw32-make.exe')"
+          )
+          & cmake @ConfigureArgs
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
