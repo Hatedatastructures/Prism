@@ -64,6 +64,9 @@ cmake --build build --config Release --target Prism -j 32
 
 产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux、macOS）。
 
+macOS CI 使用 GCC 14 和 libstdc++，以支持原子智能指针。在 macOS 上配置时，
+为 CMake 传入 `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14`。
+
 ## 测试
 
 默认启用功能测试与性能/微基准目标。属性与回归测试位于 `Test/Property/`，组件微基准与协议性能注册入口位于 `Test/Prism/Benchmark/` 和 `Test/Prism/Protocols/`，端到端吞吐与延迟性能源码位于 `Test/Performance/`。C++ 共用 runner、mock 客户端、benchmark 探针与 fixture 位于 `Test/TestSupport/`。可先按当前 CTest 注册名筛选：

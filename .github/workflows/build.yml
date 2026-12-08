@@ -242,7 +242,11 @@ jobs:
         uses: lukka/get-cmake@latest
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPRISM_BUILD_TESTING=OFF -DPRISM_ENABLE_BENCHMARK=OFF
+        # Prism uses the atomic smart pointer specializations provided by libstdc++.
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
+          -DPRISM_BUILD_TESTING=OFF -DPRISM_ENABLE_BENCHMARK=OFF
 
       - name: Build Prism
         run: cmake --build build --config Release --target Prism --parallel 4
