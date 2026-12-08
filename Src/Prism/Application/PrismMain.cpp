@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
@@ -23,6 +24,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace Prism::Application::Main
@@ -45,6 +48,26 @@ namespace Prism::Application::Main
                 Prism::Fault::FromNative(std::make_error_code(std::errc::filename_too_long)));
         }
         return std::filesystem::path(std::wstring_view(Buffer.data(), Count));
+#elif defined(__APPLE__)
+        std::string Buffer(1024, '\0');
+        auto BufferSize = static_cast<std::uint32_t>(Buffer.size());
+        if (_NSGetExecutablePath(Buffer.data(), &BufferSize) != 0)
+        {
+            Buffer.resize(BufferSize);
+            if (_NSGetExecutablePath(Buffer.data(), &BufferSize) != 0)
+            {
+                return std::unexpected(
+                    Prism::Fault::FromNative(std::make_error_code(std::errc::filename_too_long)));
+            }
+        }
+
+        std::error_code Error;
+        auto Result = std::filesystem::canonical(std::filesystem::path(Buffer.c_str()), Error);
+        if (Error)
+        {
+            return std::unexpected(Prism::Fault::FromNative(Error));
+        }
+        return Result;
 #elif defined(__linux__)
         std::error_code Error;
         auto Result = std::filesystem::read_symlink("/proc/self/exe", Error);
@@ -58,7 +81,7 @@ namespace Prism::Application::Main
         }
         return Result;
 #else
-        return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Unsupported});
+        return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::NotSupported});
 #endif
     }
 

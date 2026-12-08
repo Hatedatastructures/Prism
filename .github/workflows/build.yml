@@ -262,6 +262,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
           -DPRISM_BUILD_TESTING=OFF -DPRISM_ENABLE_BENCHMARK=OFF
+          -DPRISM_ENABLE_NASM_DOWNLOAD=OFF
 
       - name: Build Prism
         run: cmake --build build --config Release --target Prism --parallel 4
