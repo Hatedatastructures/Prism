@@ -42,13 +42,18 @@ endif()
 target_include_directories(Prism PRIVATE
     "${PROJECT_SOURCE_DIR}/Include"
     "${PROJECT_SOURCE_DIR}/Src")
+set(_PrismRuntimeDirectory "${CMAKE_BINARY_DIR}/src")
+if(APPLE)
+    # macOS 的大小写不敏感卷会让 src/Prism 与 Src/Prism 构建目录重名。
+    set(_PrismRuntimeDirectory "${CMAKE_BINARY_DIR}/bin")
+endif()
 set_target_properties(Prism PROPERTIES
     OUTPUT_NAME "Prism"
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/src")
+    RUNTIME_OUTPUT_DIRECTORY "${_PrismRuntimeDirectory}")
 foreach(_PrismConfiguration IN ITEMS Debug Release RelWithDebInfo MinSizeRel)
     string(TOUPPER "${_PrismConfiguration}" _PrismConfigurationUpper)
     set_target_properties(Prism PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY_${_PrismConfigurationUpper} "${CMAKE_BINARY_DIR}/src")
+        RUNTIME_OUTPUT_DIRECTORY_${_PrismConfigurationUpper} "${_PrismRuntimeDirectory}")
 endforeach()
 add_custom_command(TARGET Prism POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different

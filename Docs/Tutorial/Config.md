@@ -15,7 +15,7 @@
 
 ## 配置文件位置
 
-程序第一个位置参数是配置文件路径；不传参数时，读取可执行文件同目录下的 `Prism.json`。构建 `Prism` 会将仓库默认配置复制到 `build/src/Prism.json`。命令行没有 `--config` 选项。
+程序第一个位置参数是配置文件路径；不传参数时，读取可执行文件同目录下的 `Prism.json`。构建 `Prism` 会将仓库默认配置复制到可执行文件目录。命令行没有 `--config` 选项。
 
 完整的当前默认配置见 [`Prism.json`](../../Include/Prism/Application/Configuration/Prism.json)。默认配置和上述最小示例只启用 SOCKS5 TCP，不代表其他协议也已配置。
 

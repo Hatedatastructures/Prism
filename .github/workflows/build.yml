@@ -269,9 +269,9 @@ jobs:
 
       - name: Prism Executable and Configuration
         run: |
-          test -x build/src/Prism
-          test -f build/src/Prism.json
-          shasum -a 256 build/src/Prism build/src/Prism.json
+          test -x build/bin/Prism
+          test -f build/bin/Prism.json
+          shasum -a 256 build/bin/Prism build/bin/Prism.json
 
   release:
     needs: [gate, build-windows, build-linux, build-linux-asan, build-macos]

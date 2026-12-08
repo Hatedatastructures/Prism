@@ -23,7 +23,7 @@ cmake --build build --config Release --target Prism -j 32
 
 第一条让 CMake 检查源码、编译器和依赖，并把生成文件放入 `build/`；第二条检查当前时间；最后一条只构建名为 `Prism` 的服务端程序。每次构建前都要检查上海时间：08:00–22:00 使用 16 个线程，22:00–08:00 使用 1 个线程。第一次配置可能需要下载依赖，所以需要网络并可能花一些时间。CMake 或编译器报错时，先从输出中第一条 `error` 开始处理；后续错误有时只是前一条错误引起的。
 
-Windows 产物为 `build/src/Prism.exe`；Linux 产物为 `build/src/Prism`。仓库维护者的时间、线程和 CTest 规则见[构建与测试](../Testing.md)。
+Windows 产物为 `build/src/Prism.exe`，Linux 为 `build/src/Prism`，macOS 为 `build/bin/Prism`。仓库维护者的时间、线程和 CTest 规则见[构建与测试](../Testing.md)。
 
 ## 启动示例配置
 

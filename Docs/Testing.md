@@ -62,7 +62,7 @@ Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 cmake --build build --config Release --target Prism -j 32
 ```
 
-产物为 `build/src/Prism.exe`（Windows）或 `build/src/Prism`（Linux、macOS）。直接启动时从可执行文件所在目录读取 `Prism.json`。
+Windows 产物为 `build/src/Prism.exe`，Linux 为 `build/src/Prism`，macOS 为 `build/bin/Prism`。直接启动时从可执行文件所在目录读取 `Prism.json`。
 
 Windows CI 使用 MSYS2 UCRT64。macOS CI 使用 GCC 14 和 libstdc++，以支持原子智能指针。在 macOS 上配置时，
 为 CMake 传入 `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14`。
