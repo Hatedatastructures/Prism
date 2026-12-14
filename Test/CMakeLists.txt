@@ -14,7 +14,11 @@ function(PrismTestEnvironment output)
 endfunction()
 
 function(DiscoverPrismTest target mode)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # 仅在纯 Release 下对测试目标使用 -g1 -Os：在 Debug/ASan/Coverage 下，库目标按 -O0 编译，
+    # 若测试目标单独开启 -Os，Ubuntu GCC 会仅对测试预定义 _FORTIFY_SOURCE，导致
+    # boost::asio::ip::detail::endpoint 在库（28 B）与测试（128 B）间发生 ABI 错配。
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PRISM_ENABLE_ASAN AND NOT PRISM_ENABLE_COVERAGE AND
+       CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${target} PRIVATE -g1 -Os)
     endif()
     if(MINGW)

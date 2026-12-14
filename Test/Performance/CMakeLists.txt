@@ -8,7 +8,8 @@ set(_PERF_TIMEOUT 600)
 # owner compare 的 A/B 语义和 Session/Configuration production-entry gap 由运行记录输出。
 set(_RECOGNITION_PERF_TIMEOUT 1800)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PRISM_ENABLE_ASAN AND NOT PRISM_ENABLE_COVERAGE AND
+   CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(_perf_compile_options -g1 -Os)
 else()
     set(_perf_compile_options)

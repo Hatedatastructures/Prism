@@ -11,7 +11,8 @@ FetchContent_Declare(PrismGoogleBenchmark
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(PrismGoogleBenchmark)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PRISM_ENABLE_ASAN AND NOT PRISM_ENABLE_COVERAGE AND
+   CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set(_benchmark_compile_options -g1 -Os)
 else()
     set(_benchmark_compile_options)
