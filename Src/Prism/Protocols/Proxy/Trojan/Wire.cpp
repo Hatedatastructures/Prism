@@ -88,7 +88,12 @@ namespace Prism::Trojan
         }
         Msg_ = std::move(RequestValue);
         Done_ = true;
-        return std::min(Consumed, Buf_.size()) - PreviousBufferSize;
+        const auto Clamped = (std::min)(Consumed, Buf_.size());
+        if (Clamped <= PreviousBufferSize)
+        {
+            return 0U;
+        }
+        return Clamped - PreviousBufferSize;
     }
 
     auto Parser::Reset()

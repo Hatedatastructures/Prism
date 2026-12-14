@@ -2,6 +2,7 @@
 #pragma once
 
 #include <Prism/Contracts/Packet/Association.hpp>
+#include <Prism/Network/AddressPolicy.hpp>
 
 #include <memory>
 
@@ -22,10 +23,12 @@ namespace Prism::Network
     {
     public:
         /**
-         * @brief 接收用于域名解析的共享解析器。
+         * @brief 接收用于域名解析的共享解析器与出站地址策略。
          * @param Resolver 共享解析器；为空时域名解析失败，数值地址仍可解析。
+         * @param Policy 出站目标 IP 地址访问策略。
          */
-        explicit AssocFactory(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver);
+        explicit AssocFactory(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver,
+            OutboundPolicy Policy = OutboundPolicy::AllowAll);
 
         /**
          * @brief 创建一个包关联。
@@ -47,16 +50,19 @@ namespace Prism::Network
 
     private:
         /**
-         * @brief 在异步解析期间保留解析器和目标。
+         * @brief 在异步解析期间保留解析器、出站策略和目标。
          * @param Resolver 共享解析器；数值地址不依赖它。
+         * @param Policy 本次解析应用的出站地址访问策略。
          * @param Target 按值接收的目标主机和端口。
-         * @return 等待结束后返回端点；目标无效、解析失败或取消时返回错误。
+         * @return 等待结束后返回端点；目标无效、禁止访问、解析失败或取消时返回错误。
          */
         [[nodiscard]] static auto ResolveOwned(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver,
-            Prism::Network::Target Target)
+            OutboundPolicy Policy, Prism::Network::Target Target)
             -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>;
 
         /** @brief 发起域名解析时共享持有的解析器，可为空。 */
         std::shared_ptr<Prism::Network::Dns::Resolver> Resolver_;
+        /** @brief 工厂分配关联及解析目标时使用的出站策略。 */
+        OutboundPolicy Policy_{OutboundPolicy::AllowAll};
     };
 } // namespace Prism::Network

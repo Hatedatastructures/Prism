@@ -18,6 +18,10 @@
 #include <system_error>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace Prism::Application
 {
     namespace
@@ -36,6 +40,56 @@ namespace Prism::Application
             }
             return nullptr;
         }
+
+        /** @brief 在 Windows 进程运行期间申请 1ms 系统时钟精度，退出时自动恢复。 */
+        class HighResolutionClockScope final
+        {
+        public:
+            HighResolutionClockScope() noexcept
+            {
+#if defined(_WIN32)
+                Module_ = ::LoadLibraryW(L"winmm.dll");
+                if (!Module_)
+                {
+                    return;
+                }
+                using TimePeriodFn = UINT(WINAPI*)(UINT);
+                const auto BeginFn = reinterpret_cast<TimePeriodFn>(
+                    reinterpret_cast<void*>(::GetProcAddress(Module_, "timeBeginPeriod")));
+                EndFn_ = reinterpret_cast<TimePeriodFn>(
+                    reinterpret_cast<void*>(::GetProcAddress(Module_, "timeEndPeriod")));
+                if (BeginFn && EndFn_ && BeginFn(1U) == 0U)
+                {
+                    Active_ = true;
+                }
+#endif
+            }
+
+            ~HighResolutionClockScope() noexcept
+            {
+#if defined(_WIN32)
+                if (Active_ && EndFn_)
+                {
+                    (void)EndFn_(1U);
+                }
+                if (Module_)
+                {
+                    (void)::FreeLibrary(Module_);
+                }
+#endif
+            }
+
+            HighResolutionClockScope(const HighResolutionClockScope&) = delete;
+            auto operator=(const HighResolutionClockScope&) -> HighResolutionClockScope& = delete;
+
+        private:
+#if defined(_WIN32)
+            using TimePeriodFn = UINT(WINAPI*)(UINT);
+            HMODULE Module_{nullptr};
+            TimePeriodFn EndFn_{nullptr};
+            bool Active_{false};
+#endif
+        };
     } // namespace
 
     namespace Startup::Detail
@@ -142,30 +196,51 @@ namespace Prism::Application
 
     App::~App() noexcept
     {
-        if (State_ && (State_->ControlContext->Fatal->HasFailure() || State_->WorkerFatal.load()))
+        const bool HasControlFailure =
+            State_ && State_->ControlContext && State_->ControlContext->Fatal &&
+            State_->ControlContext->Fatal->HasFailure();
+        if (HasControlFailure || (State_ && State_->WorkerFatal.load(std::memory_order_acquire)))
         {
             return;
         }
-        Stop();
-        if (State_ && !State_->Running.load(std::memory_order_acquire) &&
-            !State_->StopCompleted.load(std::memory_order_acquire))
+        try
         {
-            State_->Io.restart();
+            Stop();
+            if (State_ && !State_->Running.load(std::memory_order_acquire) &&
+                !State_->StopCompleted.load(std::memory_order_acquire))
             {
+                State_->Io.restart();
                 Prism::Memory::ResourceScope Scope(ProcessMemoryResource(State_->Process.get()));
+                std::size_t EmptySpins = 0U;
                 while (!State_->StopCompleted.load(std::memory_order_acquire))
                 {
                     if (State_->Io.run_one() == 0U)
                     {
+                        ++EmptySpins;
+                        if (EmptySpins >= 8U)
+                        {
+                            break;
+                        }
                         State_->Io.restart();
+                    }
+                    else
+                    {
+                        EmptySpins = 0U;
                     }
                 }
             }
+            if (State_)
+            {
+                (void)Shutdown::CheckPublishedShutdownOutcome(State_);
+                Shutdown::FinalizeRuntimeResources(State_);
+            }
         }
-        if (State_)
+        catch (...)
         {
-            (void)Shutdown::CheckPublishedShutdownOutcome(State_);
-            Shutdown::FinalizeRuntimeResources(State_);
+            if (State_)
+            {
+                State_->FinalizeFailedShutdown();
+            }
         }
     }
 
@@ -195,6 +270,7 @@ namespace Prism::Application
             return 0;
         }
 
+        HighResolutionClockScope HighResClock;
         State_->Running.store(true, std::memory_order_release);
         std::exception_ptr Fatal;
         {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <Prism/Account/Auth/Lease.hpp>
+#include <Prism/Contracts/Ingress/Protocol.hpp>
 #include <Prism/Contracts/Plane/RequestMetadata.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -78,6 +79,8 @@ namespace Prism::Contract
         Prism::Contract::RequestMetadata Metadata{};
         /** @brief 协议准备期间已成功写入的上传字节数。 */
         std::size_t InitialUploadBytes{0};
+        /** @brief QUIC 子流完成认证后的实际协议类型。 */
+        ProtocolType Protocol{ProtocolType::Unknown};
     };
 
     /** @brief 接管两端流载体并执行双向中继的接口。 */

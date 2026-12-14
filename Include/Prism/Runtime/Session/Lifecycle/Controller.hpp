@@ -46,6 +46,10 @@ namespace Prism::Runtime
         bool DrainBlocked{false};
         /** @brief 关闭动作提交是否失败。 */
         bool CloseDispatchFailed{false};
+        /** @brief 已登记并启动会话根任务。 */
+        bool RootActive{false};
+        /** @brief 已挂接可供查询的子流目录。 */
+        bool StreamsAvailable{false};
     };
     /** @brief 会话取消来源，shutdown 仅在完整退休后可归一化为正常结束。 */
     enum class SessionCancellationReason : std::uint8_t

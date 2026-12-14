@@ -241,7 +241,7 @@ namespace Prism::Shadowsocks2022::detail
                 {
                     co_return true;
                 }
-                std::array<std::uint8_t, 512> Chunk{};
+                std::array<std::uint8_t, 4096> Chunk;
                 const auto Part =
                     co_await Session_.NextLayer_->ReadSome(Prism::AsBytes(std::span<std::uint8_t>(Chunk)));
                 const auto Count = Part.Bytes;

@@ -4,8 +4,10 @@ add_subdirectory(Boundary)
 
 PrismAddStaticTarget(PrismNetworkModel
     SOURCES
+        AddressPolicy.cpp
         Values.cpp
     HEADERS
+        ${PROJECT_SOURCE_DIR}/Include/Prism/Network/AddressPolicy.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/DomainName.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/Host.hpp
         ${PROJECT_SOURCE_DIR}/Include/Prism/Network/HostText.hpp

@@ -30,7 +30,8 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 | 模块 | 拥有的责任 |
 | --- | --- |
 | `Infra/` | 执行上下文、任务生命周期/取消/drain、内存/缓冲资源池、异常与通用基础设施。 |
-| `Telemetry/` | 诊断日志、运行统计事件环、账户与 lease 管理。 |
+| `Telemetry/` | 诊断日志、运行统计事件环、数值快照和直方图。 |
+| `Account/` | 账户认证租约、生效限制、带宽及流量信用。 |
 | `Contracts/` | 跨模块共享的 typed I/O、流/数据报、准入与服务表面契约。 |
 | `Network/` | `Boundary/`（UDP/QUIC 入口、CID 分发）、`Packet/`（数据报分类与出站关联）、`Dns/`（DNS 解析与缓存）、`Dialer.cpp`（出站拨号）与 `Transport/`（typed I/O、转发与 TLS 激活）。 |
 | `Protocols/` | 按 `Common/`、`Http/{V1,V2,V3}/`、`Transport/`、`Proxy/` 四家族组织的协议 wire、认证、状态机与会话行为。 |
@@ -38,6 +39,8 @@ Prism 从 JSON 配置中准备账户、协议和网络入口；启动后由 list
 | `Application/` | `Configuration/`（配置校验）、`Composition/`（冷路径装配与协议目录）、`Startup/` 与 `Shutdown/`（启停与重载）及 `Admin/`（管理 API）。 |
 
 Composition 的 [`ProtocolCatalog`](../Include/Prism/Application/Composition/ProtocolCatalog.hpp) 是内建协议和承载的静态身份及能力目录；启动注册表从该目录派生。目录负责描述和查找，实际准备、绑定与协议行为仍由各自的 provider 和协议模块完成。
+
+运行统计由数据面按数值身份提交，控制线程聚合并维护当前代次有界的资源历史。管理 API 仅查询已归集的窗口。额度执行由传输前的账户授权与实际写入后的结算负责，独立于观察队列。持久化请求交给存储执行域。[管理控制台与统计口径](Tutorial/Operations.md)
 
 ## 请求与关闭
 

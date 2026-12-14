@@ -7,10 +7,16 @@ namespace Prism::Network::Dns::Detail
         boost::system::error_code& Error)
         -> Net::awaitable<Net::ip::tcp::endpoint>
     {
+        constexpr auto EndpointCacheTtl = std::chrono::seconds(300);
         const auto CacheKey = std::string(Host) + ':' + std::to_string(Port);
+        const auto Now = std::chrono::steady_clock::now();
         if (const auto It = EndpointCache_.find(CacheKey); It != EndpointCache_.end())
         {
-            co_return It->second;
+            if (Now < It->second.ExpiresAt)
+            {
+                co_return It->second.Endpoint;
+            }
+            EndpointCache_.erase(It);
         }
 
         Net::ip::tcp::resolver ResolverObject(Ex_);
@@ -22,7 +28,14 @@ namespace Prism::Network::Dns::Detail
         }
 
         const auto EndpointValue = Results.begin()->endpoint();
-        EndpointCache_.emplace(CacheKey, EndpointValue);
+        EndpointCache_.insert_or_assign(CacheKey,
+            CachedEndpoint{EndpointValue, std::chrono::steady_clock::now() + EndpointCacheTtl});
         co_return EndpointValue;
+    }
+
+    auto EndpointResolver::Evict(const std::string_view Host, const std::uint16_t Port)
+        -> void
+    {
+        EndpointCache_.erase(std::string(Host) + ':' + std::to_string(Port));
     }
 } // namespace Prism::Network::Dns::Detail

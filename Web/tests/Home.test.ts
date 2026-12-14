@@ -7,7 +7,7 @@ import type {
     OverviewSnapshot,
 } from '../src/Services/DataSource.ts';
 import { DecideOverview } from '../src/Features/Overview/HomeLogic.ts';
-import { DecideIngressRowPresentation } from '../src/Features/Ingresses/IngressFmt.ts';
+import { DecideIngressRowPresentation, PresentIngressRows } from '../src/Features/Ingresses/IngressFmt.ts';
 
 const Now = Date.parse('2026-10-17T06:00:00.000Z');
 const FreshSample = new Date(Now - 5_000).toISOString();
@@ -129,6 +129,21 @@ test('the first ingress row reports its readiness value without inventing a caus
     assert.equal(Presentation.Label, '运行态报告未就绪');
     assert.equal(Presentation.Tone, 'neutral');
     assert.equal(Presentation.Binding, '当前无绑定地址');
+});
+
+test('每个 TCP 入口独立上报，UDP 与 QUIC 的后续配置不推断为故障', () => {
+    const Ingresses = [
+        Ingress('tcp', true, 'tcp-0'), Ingress('tcp', false, 'tcp-1'),
+        Ingress('udp', true, 'udp-0'), Ingress('udp', false, 'udp-1'),
+        Ingress('quic', true, 'quic-0'), Ingress('quic', false, 'quic-1'),
+    ];
+    assert.deepEqual(PresentIngressRows(Ingresses).map(Row => Row.HasRuntimeState),
+        [true, true, true, false, true, false]);
+    const Value = Decide({
+        Snapshot: Snapshot({ Ready: false, TcpReady: false, HealthStatus: 'unhealthy' }),
+        Ingresses: IngressPage(Ingresses),
+    });
+    assert.equal(Value.Availability.NextPath, '/ingresses?ingress=tcp-1');
 });
 
 test('unconfigured QUIC readiness false does not negate a healthy fresh overall readiness', () => {

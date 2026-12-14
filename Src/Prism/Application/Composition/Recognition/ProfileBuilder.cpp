@@ -224,6 +224,7 @@ namespace Prism::Composition::Recognition
 
         std::unordered_map<Core::CandidateId, std::shared_ptr<Prism::Contract::StreamFactory>> Acceptors;
         Acceptors.reserve(Bindings.size());
+        Core::CandidateId MaxId = 0;
         Spec.Candidates.reserve(Bindings.size());
         for (auto& Binding : Bindings)
         {
@@ -235,6 +236,10 @@ namespace Prism::Composition::Recognition
                 Spec.ConfiguredCandidate == Core::InvalidCandidate && Bindings.size() == 1)
             {
                 Spec.ConfiguredCandidate = Binding.Spec.Id;
+            }
+            if (Binding.Spec.Id > MaxId)
+            {
+                MaxId = Binding.Spec.Id;
             }
             Spec.Candidates.push_back(std::move(Binding.Spec));
             Acceptors.emplace(Binding.Spec.Id, std::move(Binding.Accept));
@@ -248,18 +253,37 @@ namespace Prism::Composition::Recognition
 
         ProfileBuildResult Result;
         Result.Profile = std::move(*Compiled);
-        auto ResolveFunction =
-            [Acceptors = std::move(Acceptors)](
-                const Core::CandidateId Id) -> std::shared_ptr<Prism::Contract::StreamFactory>
+        if (MaxId < 256U)
         {
-            const auto It = Acceptors.find(Id);
-            if (It == Acceptors.end())
+            std::vector<std::shared_ptr<Prism::Contract::StreamFactory>> FlatAcceptors(
+                static_cast<std::size_t>(MaxId) + 1U);
+            for (auto& [Id, Factory] : Acceptors)
             {
-                return std::shared_ptr<Prism::Contract::StreamFactory>{};
+                FlatAcceptors[static_cast<std::size_t>(Id)] = std::move(Factory);
             }
-            return It->second;
-        };
-        Result.Resolver = std::move(ResolveFunction);
+            Result.Resolver = [FlatAcceptors = std::move(FlatAcceptors)](
+                                  const Core::CandidateId Id) -> std::shared_ptr<Prism::Contract::StreamFactory>
+            {
+                if (static_cast<std::size_t>(Id) >= FlatAcceptors.size())
+                {
+                    return std::shared_ptr<Prism::Contract::StreamFactory>{};
+                }
+                return FlatAcceptors[static_cast<std::size_t>(Id)];
+            };
+        }
+        else
+        {
+            Result.Resolver = [Acceptors = std::move(Acceptors)](
+                                  const Core::CandidateId Id) -> std::shared_ptr<Prism::Contract::StreamFactory>
+            {
+                const auto It = Acceptors.find(Id);
+                if (It == Acceptors.end())
+                {
+                    return std::shared_ptr<Prism::Contract::StreamFactory>{};
+                }
+                return It->second;
+            };
+        }
         return Result;
     }
 

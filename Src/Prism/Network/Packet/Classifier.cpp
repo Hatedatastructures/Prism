@@ -2,6 +2,7 @@
 #include <Prism/Network/Packet/Classifier.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -13,7 +14,8 @@ namespace Prism::Boundary
     DatagramClassifier::DatagramClassifier(DatagramClassifier&& Other) noexcept(
         std::is_nothrow_move_constructible_v<Registry>)
         : RegisteredCids_(std::move(Other.RegisteredCids_)),
-          LengthCounts_(std::exchange(Other.LengthCounts_, {}))
+          LengthCounts_(std::exchange(Other.LengthCounts_, {})),
+          ActiveLengthMask_(std::exchange(Other.ActiveLengthMask_, 0U))
     {
         Other.RegisteredCids_.clear();
     }
@@ -22,6 +24,7 @@ namespace Prism::Boundary
     {
         RegisteredCids_.swap(Other.RegisteredCids_);
         LengthCounts_.swap(Other.LengthCounts_);
+        std::swap(ActiveLengthMask_, Other.ActiveLengthMask_);
         return *this;
     }
 
@@ -53,7 +56,9 @@ namespace Prism::Boundary
         }
         if (RegisteredCids_.insert(Key).second)
         {
-            ++LengthCounts_[Key.size() - 1U];
+            const auto Slot = Key.size() - 1U;
+            ++LengthCounts_[Slot];
+            ActiveLengthMask_ |= (std::uint32_t{1} << Slot);
             return QuicCidRegistration::Inserted;
         }
         return QuicCidRegistration::AlreadyRegistered;
@@ -66,7 +71,16 @@ namespace Prism::Boundary
         Key = ConnectionId;
         if (!Key.empty())
         {
-            LengthCounts_[Key.size() - 1U] -= RegisteredCids_.erase(Key);
+            const auto Slot = Key.size() - 1U;
+            const auto Erased = RegisteredCids_.erase(Key);
+            if (Erased != 0U)
+            {
+                LengthCounts_[Slot] -= Erased;
+                if (LengthCounts_[Slot] == 0U)
+                {
+                    ActiveLengthMask_ &= ~(std::uint32_t{1} << Slot);
+                }
+            }
         }
     }
 
@@ -198,7 +212,10 @@ namespace Prism::Boundary
             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[2])) << 16U) |
             (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[3])) << 8U) |
             static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(Payload[4]));
-        if (Version != 1U)
+        constexpr std::uint32_t QuicVersion1 = 0x00000001U;
+        constexpr std::uint32_t QuicVersion2 = 0x6B3343CFU;
+        const bool SupportedVersion = Version == QuicVersion1 || Version == QuicVersion2;
+        if (!SupportedVersion)
         {
             return QuicHeaderError::UnsupportedVersion;
         }
@@ -265,18 +282,22 @@ namespace Prism::Boundary
     auto DatagramClassifier::FindExactShortCid(std::span<const std::byte> Payload) const noexcept
         -> std::span<const std::byte>
     {
-        if (RegisteredCids_.empty())
+        if (ActiveLengthMask_ == 0U)
         {
             return {};
         }
         const auto Suffix = Payload.subspan(1U);
-        for (auto Length = (std::min)(Suffix.size(), QuicCid::Capacity); Length > 0; --Length)
+        const auto MaxLen = (std::min)(Suffix.size(), QuicCid::Capacity);
+        if (MaxLen == 0U)
         {
-            if (LengthCounts_[Length - 1U] == 0U)
-            {
-                continue;
-            }
-            const auto Candidate = Suffix.first(Length);
+            return {};
+        }
+        std::uint32_t Mask = ActiveLengthMask_ & ((std::uint32_t{1} << MaxLen) - 1U);
+        while (Mask != 0U)
+        {
+            const auto BitIndex = 31U - static_cast<std::uint32_t>(std::countl_zero(Mask));
+            Mask &= ~(std::uint32_t{1} << BitIndex);
+            const auto Candidate = Suffix.first(static_cast<std::size_t>(BitIndex) + 1U);
             if (RegisteredCids_.contains(Candidate))
             {
                 return Candidate;

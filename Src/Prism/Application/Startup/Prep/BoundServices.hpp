@@ -81,6 +81,8 @@ namespace Prism::Application::BoundaryStartup
 
         /** @brief 会话工厂绑定的 TCP listener 标识。 */
         std::string ListenerId;
+        /** @brief 监听配置序号，复用在该监听器的 Worker 服务上。 */
+        std::uint64_t IngressSlot{0};
         /** @brief 共享缓存，仅保存弱代次键和不含 RuntimeSnapshotPin 的不可变服务副本。 */
         std::shared_ptr<ServiceCache> Cache{std::make_shared<ServiceCache>()};
 
@@ -137,7 +139,8 @@ namespace Prism::Application::BoundaryStartup
                     return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
                 }
                 auto Built = std::make_shared<Prism::Runtime::SessionServices>(WorkerBase);
-                Built->Profile = Profile->second.Profile;
+                Built->IngressSlot = IngressSlot;
+            Built->Profile = Profile->second.Profile;
                 Built->ResolveCandidate = Profile->second.ResolveCandidate;
                 Built->Generation = Snapshot->Generation;
                 // RuntimeSnapshotPin 改由 SessionOptions 单独持有，避免缓存强引用阻塞代次退休。
@@ -151,19 +154,22 @@ namespace Prism::Application::BoundaryStartup
                 }
             }
             return std::make_shared<Prism::Runtime::Session>(Prism::Runtime::SessionOptions{
-                std::move(Services), {}, std::move(Admission.SourceIp), Snapshot});
+                std::move(Services), {}, std::move(Admission.SourceIp), Snapshot,
+                std::move(Admission.SourceAddress)});
         }
     };
 
     /**
      * @brief 创建绑定指定 TCP listener 标识的会话工厂。
      * @param ListenerId 创建会话时使用的 listener 标识。
+     * @param IngressSlot 从 1 开始的 TCP 监听序号。
      * @return 按值持有该标识的会话工厂。
      */
-    [[nodiscard]] inline auto MakeSessionFactory(std::string ListenerId)
+    [[nodiscard]] inline auto MakeSessionFactory(std::string ListenerId,
+        const std::uint64_t IngressSlot)
         -> Prism::Runtime::TcpListen::SessionFactory
     {
-        return SessionFactoryRunner{std::move(ListenerId)};
+        return SessionFactoryRunner{std::move(ListenerId), IngressSlot};
     }
 
     /**

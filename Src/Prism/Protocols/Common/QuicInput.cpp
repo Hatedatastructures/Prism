@@ -13,11 +13,18 @@ namespace Prism::Protocols
     [[nodiscard]] auto IsUsableQuicExecutor(const boost::asio::any_io_executor& Executor) noexcept
         -> bool
     {
-        if (!Prism::Executor::ExecutorReaper::CanDispatch(Executor))
+        try
+        {
+            if (!Prism::Executor::ExecutorReaper::CanDispatch(Executor))
+                return false;
+            if (!Prism::Executor::IoContextOwner::Find(Executor))
+                return true;
+            return !Prism::Executor::IoContextOwner::Storage(Executor)->IsSealed();
+        }
+        catch (...)
+        {
             return false;
-        if (!Prism::Executor::IoContextOwner::Find(Executor))
-            return true;
-        return !Prism::Executor::IoContextOwner::Storage(Executor)->IsSealed();
+        }
     }
 
     [[nodiscard]] auto SelectUsableQuicSlot(const Prism::Contract::SharedQuicExecutorPool& Pool,

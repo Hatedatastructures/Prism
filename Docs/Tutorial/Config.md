@@ -23,17 +23,20 @@
 
 | 区域 | 用途 | 初学者需要记住 |
 | --- | --- |
-| `Runtime` | worker 数量、session 超时、TCP 活动连接上限和内存池分段增长参数。 | `MaxConnections: 0` 表示不限制。Process 创建一个 `BytePool` 并共享给所有 Worker，因此 `LimitBytes` 是整个 Runtime 池的总上限，不随 worker 数量相乘；构造时不提交字节存储，首次实际请求才提交 `InitialBytes`，之后按 `GrowthBytes` 增长。默认首次和增长均为 64 KiB，Runtime 池最多 128 MiB，上限最大可配到 16 GiB；三项都必须是非零且是 64 KiB 的整数倍，初始值和增长步长不能超过上限。 |
-| `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 至少配置一个 TCP listener，最多 64 个；UDP 和 QUIC 各最多一个。多个 TCP listener 必须使用 `Configured` 识别，并为每个入口选择唯一协议候选；它们共用 `Runtime.MaxConnections` 总上限。多个入口的 `Timeout` 必须相同。不要把只监听本机的 `127.0.0.1` 当成公网地址。 |
+| `Runtime` | worker 数量、session 超时、出站安全策略、每 IP 防护与内存池分段增长参数。 | `Prism.json` 默认 `MaxConnections: 4096`、`AllowPrivateOutbound: false`、`MaxConnectionsPerIp: 1024`、`MaxAdmissionsPerIpPerSecond: 500`、`IngressBurstPerIp: 1000`、`AuthFailureThreshold: 30`、`AuthBanSeconds: 60`；`0` 表示不限，生产公网部署建议保留非零上限并禁止私网/回环/元数据出站。Process 创建一个 `BytePool` 并共享给所有 Worker，`LimitBytes` 是整个 Runtime 池的总上限。 |
+| `Listeners` | TCP、UDP、QUIC 的监听地址和端口。 | 至少配置一个 TCP listener，最多 64 个；UDP 和 QUIC 各最多一个。多个 TCP listener 必须使用 `Configured` 识别，并为每个入口选择唯一协议候选；它们共用 `Runtime.MaxConnections` 与 `IngressGuard` 限流守卫。 |
+| `NativeTls` | 服务端原生 TLS 证书、私钥、最低协议版本与 ECH 配置。 | 默认 `MinVersion` 为 `"TLS1.2"`，可选 `"TLS1.3"`；强制禁用 SSLv2/SSLv3/TLS 1.0/TLS 1.1 与 TLS 压缩。 |
 | `Protocols` | 声明要使用的协议实例和内建类型。 | 例如 `Builtin: "socks5"` 表示 SOCKS5 实例；还要由 `ProtocolBindings` 启用它。 |
-| `Carriers` | 配置 Native TLS、Reality、ShadowTLS 等承载及证书、密钥和识别条件。 | 只有选择相应承载的 binding 才会使用它。证书路径必须在运行 Prism 的主机上存在且可读。 |
+| `Carriers` | 配置 Native TLS、Reality、ShadowTLS 等承载及证书、密钥和识别条件。 | 只有选择相应承载的 binding 才会使用它。Reality 在认证失败且配置了 `HandshakeTarget` 时会向伪装目标透传原始握手（受 `AllowPrivateOutbound` 约束）。 |
 | `ProtocolBindings` | 通过 `ProtocolId` 连接协议实例，并设置 TCP/UDP、可选 carrier、mux 和识别规则。 | `ProtocolId` 必须与 `Protocols[].Id` 完全一致；未被 binding 使用的协议不会接入 listener。 |
-| `AccountGroups`、`Accounts` | 配置账户分组、用户名和凭据。 | 示例账户 `Id` 同时作为 SOCKS5 用户名。`Credential` 是配置中的直接凭据；`Credentials` map 可按协议覆盖；生产环境建议用 `SecretRef`。 |
+| `AccountGroups`、`Accounts` | 配置账户分组、用户名和凭据。 | 示例账户 `Id` 同时作为 SOCKS5 用户名。`Credential` 与 `Credentials` map 在非回环 listener 上禁止使用内置示例弱口令；生产环境应使用 `SecretRef`。 |
 | `Routes` | 预留的路由配置区域。 | 当前必须保持空数组；非空数组会被启动校验拒绝。 |
-| `Dns` | 配置上游域名解析服务器。 | 配置的 DNS 地址必须能从部署 Prism 的机器访问。 |
+| `Dns` | 配置上游域名解析服务器。 | `AllowPrivateOutbound: false` 时会自动为 DNS 注入私有、回环与云元数据黑名单网段。 |
 | `Logging`、`Trace`、`Statistics` | 控制日志、请求关联信息和统计采样。 | 相对日志目录按进程的工作目录解析，不一定相对配置文件目录。 |
-| `Operations` | 可选 HTTP 管理 API 和 Web 资源目录。 | API 和 Web 页面是两回事；不构建 Web 资源时仍可只使用 API。启用前先确认 endpoint 的网络可达范围。 |
+| `Operations` | 可选 HTTP 管理 API 和 Web 资源目录。 | 默认关闭（`Prism.json` 中 `Enabled: false` 且 `ExposeBootstrapToken: false`），并受 `MaxConnections` 与认证失败封禁限制；启用前先确认 endpoint 的网络可达范围。 |
 | `HotReload`、`Shutdown`、`Storage` | 控制配置发布确认、停机期限和持久化数据目录。 | 修改磁盘上的 JSON 不会自动让运行中的进程重新读取；可热重载范围仍受配置类型限制。 |
+
+运行时的每 IP 并发、速率、突发及认证失败封禁参数在启动时装配。修改这些参数，或修改管理面的超时、并发上限和 Bootstrap 令牌开关时，重载会返回 `RestartRequired`。`Runtime.AllowPrivateOutbound` 和 `NativeTls.MinVersion` 随候选代次装配。
 
 `BytePool` 的租约在使用结束后立即归还，可由后续请求复用。应用每 5 秒检查一次，持续空闲约 5–10 秒的整段存储可逐批释放；每次最多释放 32 段、通常不超过 2 MiB，单段本身大于 2 MiB 时则一次释放该段。仍有租约的分段会保留，其他空闲分段仍可回收；之后有新请求时再按配置增长。池容量指标不包含 worker 的 PMR 缓存、其他库分配和操作系统内存，因此池容量下降不保证进程工作集同步等额下降。
 
@@ -50,6 +53,24 @@ JSON 中 `true`/`false` 是开关，端口和超时是数字，字符串要用�
 **修改 SOCKS5 登录信息**：把账户对象的 `Id` 改为要使用的用户名；本机演示时也可以把 `Credential` 改成自己的临时密码。随后 curl 的 `--proxy-user` 必须使用同一组用户名和密码。不要把这种直接写入 JSON 的方式用于生产凭据。
 
 协议类型、承载和可用传输组合见[协议支持说明](Protocols.md)。启动阶段会校验实例与 binding 的引用、能力和组合；错误信息中的字段路径用于定位配置位置。
+
+## 内存与域名解析
+
+`Runtime.BytePool` 以 64 KiB 为块，启动时只建立管理信息。首个租约触发 `InitialBytes`，容量不足时按 `GrowthBytes` 增长，`LimitBytes` 约束字节池。进程还需要网络、统计、TLS 和代码映像等内存。短连接负载可从 256 KiB 初始段、512 KiB 增长段开始测量。较小分段能更早释放空闲空间，持续大流量下要同时核对分配频率和吞吐。
+
+应用对多个 `Dns.Servers` 并发查询，采用首个通过报文校验且含地址的响应，取消并等待其余查询退出。仍按 `AllowPrivateOutbound` 过滤解析结果。指定单个上游时直接查询该服务器，未指定时使用系统解析。
+
+## 临时导入 Mihomo 订阅
+
+在受信任的私网内，可以用 [ClientImport.mjs](../../Scripts/ClientImport.mjs) 把仓库根目录的 `Client.yaml` 提供给同网段设备。脚本使用本机 Node.js 24 和随 npm 安装的二维码模块，要求配置中的数字节点指向同一个本机私网 IPv4 地址。请先核对配置、网卡和端口，确保配置仅包含要交给该设备的客户端凭据。
+
+```powershell
+node Scripts/ClientImport.mjs
+```
+
+在交互终端输入 `Y` 确认后，命令行会显示供客户端导入订阅的二维码。分享只允许同一子网、同一 /24 内的设备读取，15 分钟到期或完成首次下载即关闭。链接经局域网 HTTP 传输，配置包含凭据，二维码和订阅文件均须保密。订阅到期后已导入的配置仍在客户端，下一次更新需要重新生成并扫码。
+
+需要提前备好图片时，先用 `node Scripts/ClientImport.mjs --prepare build/Prism-Mihomo.png` 离线生成一个尚不存在的文件，保留旁边的 `.pending` 校验文件。这一步不会打开端口。扫码前双击 [ClientImport.cmd](../../Scripts/ClientImport.cmd)，或在交互终端运行 `node Scripts/ClientImport.mjs --activate build/Prism-Mihomo.png`。确认后等窗口显示「分享已开启」再扫。使用过的图片不能再次开启分享。
 
 ## 生产凭据
 

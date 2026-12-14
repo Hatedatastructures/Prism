@@ -222,19 +222,30 @@ namespace Prism::Operations::HttpDetail::RequestSecurity
         }
     } // namespace
 
-    auto IsAuthorized(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
+    auto Authorize(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
         const BootstrapIdentity& Identity)
-        -> bool
+        -> AuthorizationStatus
     {
         const auto Authority = MakeAuthority(LocalEndpoint);
         if (!Authority || Request.Host != *Authority)
         {
-            return false;
+            return AuthorizationStatus::InvalidHostOrOrigin;
         }
         if (!Request.Origin.empty() && Request.Origin != "http://" + *Authority)
         {
-            return false;
+            return AuthorizationStatus::InvalidHostOrOrigin;
         }
-        return Request.Method != "POST" || HasValidCommandToken(Request, Identity);
+        if (Request.Method == "POST" && !HasValidCommandToken(Request, Identity))
+        {
+            return AuthorizationStatus::InvalidCommandToken;
+        }
+        return AuthorizationStatus::Authorized;
+    }
+
+    auto IsAuthorized(const HttpReq& Request, const HttpServer::Endpoint& LocalEndpoint,
+        const BootstrapIdentity& Identity)
+        -> bool
+    {
+        return Authorize(Request, LocalEndpoint, Identity) == AuthorizationStatus::Authorized;
     }
 } // namespace Prism::Operations::HttpDetail::RequestSecurity

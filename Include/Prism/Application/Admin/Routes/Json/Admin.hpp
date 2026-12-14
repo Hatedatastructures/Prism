@@ -156,6 +156,33 @@ namespace Prism::Operations::HttpDetail
         -> bool;
 
     /**
+     * @brief 输出当前代次的单条或批量历史。
+     * @param[in,out] Writer 有界 JSON 写入器。
+     * @param Value 同步借用的查询结果。
+     * @return 完整写入返回 true，容量不足或格式无效返回 false。
+     */
+    [[nodiscard]] auto AppendHistoryWindows(JsonWriter& Writer, const HistoryWindows& Value)
+        -> bool;
+
+    /**
+     * @brief 输出当前周期的用量和修订号。
+     * @param[in,out] Writer 有界 JSON 写入器。
+     * @param Value 同步借用的查询结果。
+     * @return 完整写入返回 true，容量不足或格式无效返回 false。
+     */
+    [[nodiscard]] auto AppendUsageView(JsonWriter& Writer, const UsageView& Value)
+        -> bool;
+
+    /**
+     * @brief 输出已脱敏的目录命中项。
+     * @param[in,out] Writer 有界 JSON 写入器。
+     * @param Value 同步借用的查询结果。
+     * @return 完整写入返回 true，容量不足或格式无效返回 false。
+     */
+    [[nodiscard]] auto AppendSearchResults(JsonWriter& Writer, const SearchResults& Value)
+        -> bool;
+
+    /**
      * @brief 按负载的实际类型写入对应管理 JSON。
      * @param[in,out] Writer 接收 JSON 的有界写入器。
      * @param Payload 同步借用的管理负载。

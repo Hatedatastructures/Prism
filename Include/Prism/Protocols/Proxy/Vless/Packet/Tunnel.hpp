@@ -3,6 +3,7 @@
  * @brief VLESS 普通 UDP 的固定目标与独立流入/UDP 回包 pump。
  */
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <Prism/Contracts/Packet/Session.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
@@ -57,6 +58,8 @@ namespace Prism::Vless
         Prism::Lifecycle::TaskIdentity TaskIdentity{};
         /** @brief 认证账户标识。 */
         Prism::AccountId AccountId{};
+        /** @brief 在已认证账户下共享的传输额度。 */
+        Prism::Contract::PayloadAccess Budget{};
         /** @brief 首次成功发送后调用的目标观测回调。 */
         std::function<void(const Address&)> OnFirstTarget{};
         /** @brief 会话报告回调，至多调用一次。 */

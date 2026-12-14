@@ -3,6 +3,7 @@
  * @brief 完成 Native TLS 握手后的 SNI 路由绑定。
  */
 #include <Prism/Contracts/Plane/StreamFactory.hpp>
+#include <Prism/Infra/Memory/Container.hpp>
 #include <Prism/Network/HostText.hpp>
 #include <Prism/Network/Transport/NativeTls.hpp>
 #include <Prism/Runtime/Recognition/Candidate/Pipeline.hpp>
@@ -20,6 +21,8 @@
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <string>
 #include <string_view>
@@ -273,40 +276,55 @@ namespace Prism::Runtime
         return true;
     }
 
+    namespace
+    {
+        [[nodiscard]] auto TryDirectConfiguredRecognition(RunContext& Run)
+            -> std::optional<Prism::Fault::Failure>
+        {
+            if (Run.Profile->Mode() != Prism::Recognition::RecognitionMode::Configured ||
+                Run.Profile->CandidateCount() != 1U || Run.Profile->HasTlsCandidate() ||
+                Run.Profile->HasRoutes())
+            {
+                return std::nullopt;
+            }
+            const auto Handle = Run.Profile->FindCandidate(Run.Profile->ConfiguredCandidate());
+            if (!Handle.IsValid() || Handle.Kind() == Prism::Recognition::CandidateKind::TlsCarrier ||
+                Handle.UsesNativeTls() || !Handle.CarrierId().empty())
+            {
+                return std::nullopt;
+            }
+            if (Run.Control->IsCancelled())
+            {
+                Run.Recognition.Cancelled = true;
+                Run.Recognition.Status = Prism::Recognition::RecognitionStatus::IoError;
+                Run.Recognition.FaultCode = Prism::Fault::Code::Canceled;
+                return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
+            }
+            Run.Recognition.Mode = Prism::Recognition::RecognitionMode::Configured;
+            Run.Recognition.Candidate = Handle.Id();
+            Run.Recognition.CandidateName = Handle.Name();
+            Run.Recognition.detected = Handle.Protocol();
+            Run.Recognition.scheme = Handle.Scheme();
+            if (Run.Recognition.scheme.empty())
+                Run.Recognition.scheme = Run.Recognition.CandidateName;
+            Run.Recognition.transport = std::move(Run.Inbound);
+            Run.Recognition.success = true;
+            Run.Recognition.Status = Prism::Recognition::RecognitionStatus::Accepted;
+            return Prism::Fault::Failure{};
+        }
+    } // namespace
+
     auto RecognitionAdmit::Recognize(RunContext& Run)
         -> Net::awaitable<Prism::Fault::Failure>
     {
         if (Run.Profile)
         {
             // 单协议直配（非 TLS 载体且无 SNI 路由）直接移交协议工厂握手，免去 ProbeBuf/AwaitWithControl/PrefixTransport 往返。
-            if (Run.Profile->Mode() == Prism::Recognition::RecognitionMode::Configured &&
-                Run.Profile->CandidateCount() == 1U && !Run.Profile->HasTlsCandidate() &&
-                !Run.Profile->HasRoutes())
+            if (const auto Direct = TryDirectConfiguredRecognition(Run))
             {
-                const auto Handle = Run.Profile->FindCandidate(Run.Profile->ConfiguredCandidate());
-                if (Handle.IsValid() && Handle.Kind() != Prism::Recognition::CandidateKind::TlsCarrier &&
-                    !Handle.UsesNativeTls() && Handle.CarrierId().empty())
-                {
-                    if (Run.Control->IsCancelled())
-                    {
-                        Run.Recognition.Cancelled = true;
-                        Run.Recognition.Status = Prism::Recognition::RecognitionStatus::IoError;
-                        Run.Recognition.FaultCode = Prism::Fault::Code::Canceled;
-                        co_return Prism::Fault::Failure{Prism::Fault::Code::Canceled};
-                    }
-                    Run.Recognition.Mode = Prism::Recognition::RecognitionMode::Configured;
-                    Run.Recognition.Candidate = Handle.Id();
-                    Run.Recognition.CandidateName = Handle.Name();
-                    Run.Recognition.detected = Handle.Protocol();
-                    Run.Recognition.scheme = Handle.Scheme();
-                    if (Run.Recognition.scheme.empty())
-                        Run.Recognition.scheme = Run.Recognition.CandidateName;
-                    Run.Recognition.transport = std::move(Run.Inbound);
-                    Run.Recognition.success = true;
-                    Run.Recognition.Status = Prism::Recognition::RecognitionStatus::Accepted;
+                if (Direct->Succeeded())
                     WriteRecognitionOutcome(Run);
-                    co_return Prism::Fault::Failure{};
-                }
+                co_return *Direct;
             }
             Prism::Recognition::Pipeline Recognizer(Run.Profile, Run.Services->Bytes, Run.LogState->Trace);
             Prism::Recognition::RecognitionControl RecognitionControl;
@@ -470,12 +488,21 @@ namespace Prism::Runtime
             Info.identity = Run.DataPlane.Identity;
             Info.peer = Run.SourceIp;
             const auto Text = Prism::Network::ToText(Run.DataPlane.Target.Host);
-            Info.Target = Text.View();
+            Prism::Memory::String TargetBuffer(Prism::Memory::CurrentResource());
+            TargetBuffer.reserve((std::max)(std::size_t{32U}, Text.View().size() + 8U));
+            TargetBuffer.append(Text.View());
             if (Run.DataPlane.Target.Port != 0)
             {
-                Info.Target += ":";
-                Info.Target += std::to_string(Run.DataPlane.Target.Port);
+                TargetBuffer.push_back(':');
+                std::array<char, 16> PortBuffer{};
+                const auto [End, Error] = std::to_chars(PortBuffer.data(), PortBuffer.data() + PortBuffer.size(),
+                    Run.DataPlane.Target.Port);
+                if (Error == std::errc{})
+                {
+                    TargetBuffer.append(PortBuffer.data(), static_cast<std::size_t>(End - PortBuffer.data()));
+                }
             }
+            Info.Target.assign(TargetBuffer.data(), TargetBuffer.size());
             Info.Protocol = static_cast<std::uint16_t>(Run.DataPlane.Protocol);
             Info.Worker = Identity.WorkerId;
             Info.Generation = Identity.Generation;
@@ -583,7 +610,9 @@ namespace Prism::Runtime
                 .Session = Identity.SessionId,
                 .Account = Run.DataPlane.AccountId,
                 .Kind = Prism::Foundation::TrafficEventKind::ProtocolAssociated,
-                .Protocol = static_cast<std::uint64_t>(Run.DataPlane.Protocol)});
+                .Protocol = static_cast<std::uint64_t>(Run.DataPlane.Protocol),
+                .Ingress = Run.Services->IngressSlot,
+                .Transport = Prism::Foundation::TrafficTransport::Tcp});
         }
         const auto RegistrationError = PublishSessionRegistration(Run);
         if (RegistrationError.Failed())

@@ -26,8 +26,8 @@ namespace Prism::Crypto
     public:
         /** @brief 缓存行对齐分片数量。 */
         static constexpr std::size_t ShardCount{64U};
-        /** @brief 单个分片当前代允许保存的最大令牌数。 */
-        static constexpr std::size_t MaxPerShard{8192U};
+        /** @brief 单分片当前代允许保存的最大令牌数。 */
+        static constexpr std::size_t MaxPerShard{16384U};
 
         /**
          * @brief 检查令牌是否重放，未重放时记录到当前代集合。
@@ -46,7 +46,7 @@ namespace Prism::Crypto
             std::scoped_lock Lock(Entry.Mutex);
             if (ShouldRotateShard(Entry, NowSec, WindowSec))
             {
-                Entry.Previous = std::move(Entry.Current);
+                std::swap(Entry.Previous, Entry.Current);
                 Entry.Current.clear();
                 Entry.LastRotateSec = NowSec;
             }

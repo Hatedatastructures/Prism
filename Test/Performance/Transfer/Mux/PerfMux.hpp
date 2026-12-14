@@ -14,7 +14,8 @@ namespace TransferPerfMux
     inline constexpr std::uint64_t InitialHash = 1469598103934665603ULL;
     inline constexpr std::size_t TotalBytes = 64ULL * 1024 * 1024;
     inline constexpr std::size_t BlockSize = 64ULL * 1024;
-    inline constexpr std::size_t FragmentBytes = 7;
+    inline constexpr std::size_t SmallFragmentBytes = 7;
+    inline constexpr std::size_t FragmentBytes = 16ULL * 1024;
     inline constexpr std::size_t RoundCount = 5;
     inline constexpr std::size_t MaxLaneCount = 4;
     inline constexpr std::array<std::size_t, 3> LaneCounts{1, 2, 4};

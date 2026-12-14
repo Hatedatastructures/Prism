@@ -1,6 +1,7 @@
 /** @file Worker.cpp @brief worker mailbox dispatch、统计与串行消费。 */
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Memory/Container.hpp>
+#include <Prism/Infra/Memory/ThreadCache.hpp>
 #include <Prism/Network/Dialer/Worker.hpp>
 #include <Prism/Runtime/Detail/Mailbox.hpp>
 #include <Prism/Runtime/Worker.hpp>
@@ -17,6 +18,27 @@
 
 namespace
 {
+    auto TrimWorkerResources(const std::weak_ptr<Prism::Executor::IoContextOwner>& Weak,
+        const std::shared_ptr<Prism::Transport::BufferPool>& RelayBuffers) noexcept
+        -> void
+    {
+        const auto Current = Weak.lock();
+        if (!Current)
+        {
+            return;
+        }
+        if (RelayBuffers)
+        {
+            RelayBuffers->Trim();
+        }
+        if (const auto Closing = Prism::Executor::IoContextOwner::Storage(Current->Io.get_executor()))
+        {
+            Closing->Collect();
+        }
+        (void)Current->Pool.ReclaimIdle();
+        Prism::Memory::ReclaimThreadCache();
+    }
+
     /** @brief 独占工作线程退休尝试并在作用域退出时释放标记。 */
     class WorkerRetirementLease final
     {
@@ -236,7 +258,8 @@ namespace Prism::Runtime
         RelayBuffers_ = std::make_shared<Prism::Transport::BufferPool>(Resources_.Bytes,
             Net::any_io_executor(Scheduler_));
         DialService_ = std::make_shared<Prism::Network::Services::WorkerDial>(
-            Prism::Network::Services::WorkerDialOptions{Net::any_io_executor(Scheduler_), Value.Dns});
+            Prism::Network::Services::WorkerDialOptions{Net::any_io_executor(Scheduler_), Value.Dns,
+                std::chrono::seconds(5), Value.EnableIpv6, {}, Value.Outbound});
         Resources_.Tasks = std::make_unique<Prism::Lifecycle::TaskRegistry>(Net::any_io_executor(Scheduler_));
         AdmissionFence_ = std::make_shared<Prism::Lifecycle::DrainFence>(Resources_.Tasks->Reclaimer());
     }
@@ -312,17 +335,7 @@ namespace Prism::Runtime
             return;
         const auto Weak = std::weak_ptr<Prism::Executor::IoContextOwner>(Owner);
         const auto RelayBuffers = RelayBuffers_;
-        Net::post(Scheduler_,
-            [Weak, RelayBuffers]
-            {
-                if (const auto Current = Weak.lock())
-                {
-                    if (Current->Pool.NeedsReclamation())
-                        (void)Current->Pool.ReclaimIdle();
-                    if (RelayBuffers)
-                        RelayBuffers->Trim();
-                }
-            });
+        Net::post(Scheduler_, [Weak, RelayBuffers] { TrimWorkerResources(Weak, RelayBuffers); });
     }
 
     auto Worker::Resources() noexcept
@@ -380,8 +393,9 @@ namespace Prism::Runtime
             {
                 Waiter->Next = Previous;
             }
-            while (!DispatchWaiters_.compare_exchange_weak(Previous, Waiter, std::memory_order_release,
+            while (!DispatchWaiters_.compare_exchange_weak(Previous, Waiter, std::memory_order_seq_cst,
                 std::memory_order_acquire));
+            HasDispatchWaiters_.store(true, std::memory_order_seq_cst);
         }
         catch (...)
         {
@@ -811,8 +825,8 @@ namespace Prism::Runtime
         -> void
     {
         bool Expected = false;
-        if (!DrainPosted_.compare_exchange_strong(Expected, true, std::memory_order_acq_rel,
-                std::memory_order_acquire))
+        if (!DrainPosted_.compare_exchange_strong(Expected, true, std::memory_order_seq_cst,
+                std::memory_order_seq_cst))
             return;
         try
         {
@@ -835,6 +849,8 @@ namespace Prism::Runtime
     auto Worker::DrainMailbox() noexcept
         -> void
     {
+        constexpr std::size_t MaxDrainBatch{64U};
+        std::size_t Executed = 0U;
         Detail::Mailbox::Command CommandValue;
         while (Mailbox_->TryReceive(CommandValue))
         {
@@ -854,6 +870,10 @@ namespace Prism::Runtime
                 Stats_.RecordFailed();
             }
             CommandValue = {};
+            if (++Executed >= MaxDrainBatch)
+            {
+                break;
+            }
         }
         DrainPosted_.store(false, std::memory_order_seq_cst);
         WakeDispatchWaiters();
@@ -864,9 +884,10 @@ namespace Prism::Runtime
     auto Worker::WakeDispatchWaiters() noexcept
         -> void
     {
-        if (!DispatchWaiters_.load(std::memory_order_acquire))
+        if (!HasDispatchWaiters_.load(std::memory_order_seq_cst))
             return;
-        auto Waiter = DispatchWaiters_.exchange({}, std::memory_order_acq_rel);
+        HasDispatchWaiters_.store(false, std::memory_order_seq_cst);
+        auto Waiter = DispatchWaiters_.exchange({}, std::memory_order_seq_cst);
         while (Waiter)
         {
             auto Next = std::move(Waiter->Next);

@@ -9,12 +9,13 @@ const Pages = [
     ['/user-groups', '用户组'],
     ['/sessions', '连接'],
     ['/events', '事件流'],
-    ['/ingresses', '代理入口'],
+    ['/ingresses', '端口'],
     ['/protocols', '协议'],
     ['/resources', '资源分析'],
     ['/configuration', '配置'],
     ['/operations', '操作中心'],
 ] as const;
+const NavigationPaths = Pages.map(([Path]) => Path).filter(Path => Path !== '/sessions');
 const Directories = [
     {
         Path: '/accounts',
@@ -73,12 +74,19 @@ for (const Width of Widths) {
         const Trigger = page.getByRole('button', { name: '展开或收起导航', exact: true });
         const Navigation = page.getByRole('navigation', { name: '主导航', exact: true });
         const Drawer = page.getByRole('dialog', { name: '主导航', exact: true });
+        const CheckNavigation = async (): Promise<void> => {
+            await expect(Navigation.getByRole('link')).toHaveCount(NavigationPaths.length);
+            await expect(Navigation.getByRole('link', { name: '端口', exact: true })).toBeVisible();
+            await expect(Navigation.locator('a[href^="/sessions"]')).toHaveCount(0);
+            await expect(Navigation.getByRole('link', { name: '连接', exact: true })).toHaveCount(0);
+        };
         if (Width < 1024) {
             await expect(Trigger).toBeVisible();
             await expect(Navigation).toHaveCount(0);
             await expect(Trigger).toHaveAttribute('aria-expanded', 'false');
             await Trigger.click();
             await expect(Drawer).toBeVisible();
+            await CheckNavigation();
             await expect(Drawer).toHaveAttribute('aria-modal', 'true');
             await expect(Navigation.getByRole('link', { name: '运行概览', exact: true })).toBeVisible();
             // 抽屉为模态，触发按钮在打开期间被移出可访问性树。
@@ -101,7 +109,7 @@ for (const Width of Widths) {
             const MainBounds = await Bounds(page.getByRole('main'));
             expect(NavigationBounds.x + NavigationBounds.width).toBeLessThanOrEqual(MainBounds.x);
             expect(NavigationBounds.height).toBeGreaterThan(NavigationBounds.width);
-            await expect(Navigation.getByRole('link')).toHaveCount(Pages.length);
+            await CheckNavigation();
             const Configuration = Navigation.getByRole('link', { name: '配置', exact: true });
             await Configuration.press('Enter');
             await expect(Configuration).toHaveAttribute('aria-current', 'page');
@@ -167,7 +175,7 @@ for (const Width of Widths) {
 
     test(`${Width}px：连接列表和详情独立使用全宽，返回恢复列表焦点`, async ({ page }) => {
         await page.setViewportSize({ width: Width, height: 1000 });
-        await page.goto('/sessions?source=demo');
+        await page.goto('/sessions?source=demo&view=analysis');
         const Main = page.getByRole('main');
         const Directory = page.getByRole('region', { name: 'Session 连接列表', exact: true });
         const Snapshot = page.getByRole('complementary', { name: '连接快照分析', exact: true });
@@ -216,6 +224,50 @@ for (const Width of Widths) {
         await ExpectNoPageOverflow(page);
     });
 }
+
+test('图标栏支持键盘提示，文字偏好跨刷新和手机抽屉保留', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/?source=demo');
+    const Nav = page.getByRole('navigation', { name: '主导航', exact: true });
+    const Operations = Nav.getByRole('link', { name: '操作中心', exact: true });
+    const Expand = page.getByRole('button', { name: '展开侧栏', exact: true });
+    const Collapse = page.getByRole('button', { name: '收起侧栏', exact: true });
+    const ExpectAllLinks = async (): Promise<void> => {
+        await page.evaluate(() => document.fonts.ready);
+        await expect(Nav.getByRole('link')).toHaveCount(NavigationPaths.length);
+        const Paths = await Nav.getByRole('link').evaluateAll(Links => Links.map(Link => new URL((Link as HTMLAnchorElement).href).pathname));
+        expect(Paths.sort()).toEqual([...NavigationPaths].sort());
+        await expect(Nav.getByRole('link').first()).toBeInViewport({ ratio: 1 });
+        await expect(Operations).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => Nav.evaluate(Element => Element.scrollHeight - Element.clientHeight))
+            .toBeLessThanOrEqual(1);
+    };
+
+    await expect(Expand).toHaveAttribute('aria-expanded', 'false');
+    await ExpectAllLinks();
+    await Operations.focus();
+    await expect(page.getByRole('tooltip', { name: '操作中心', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(Operations).toBeFocused();
+    await Expand.press('Enter');
+    await expect(Collapse).toBeFocused();
+    await expect(Collapse).toHaveAttribute('aria-expanded', 'true');
+    await ExpectAllLinks();
+
+    await page.reload();
+    await expect(Collapse).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '展开或收起导航' }).click();
+    await expect(Operations.getByText('操作中心', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1024, height: 600 });
+    await expect(Collapse).toBeVisible();
+    await ExpectAllLinks();
+    await Collapse.press('Space');
+    await expect(Expand).toBeFocused();
+    await ExpectAllLinks();
+    await ExpectNoPageOverflow(page);
+});
 
 async function Bounds(Element: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
     await expect(Element).toBeVisible();

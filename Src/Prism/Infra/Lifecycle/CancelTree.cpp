@@ -1,4 +1,5 @@
 /** @file CancelTree.cpp @brief 取消树状态与 executor 通知实现。 */
+#include <Prism/Infra/Executor/Strand.hpp>
 #include <Prism/Infra/Lifecycle/CancelTree.hpp>
 
 #include <atomic>
@@ -24,8 +25,12 @@ namespace Prism::Lifecycle
         std::weak_ptr<State> Parent;
         /** @brief 本节点持有的第一个子节点。 */
         std::shared_ptr<State> First;
+        /** @brief 父节点子链中的前一个兄弟节点（仅在绑定执行域读写）。 */
+        State* Prev{nullptr};
         /** @brief 父节点子链中的下一个兄弟节点。 */
         std::shared_ptr<State> Next;
+        /** @brief 是否已挂接到父节点子链（仅在绑定执行域读写）。 */
+        bool Linked{false};
         /** @brief 在绑定执行域发出的取消信号。 */
         Net::cancellation_signal Signal;
         /** @brief 取消观察者的原子弱引用，不保活观察者。 */
@@ -47,15 +52,53 @@ namespace Prism::Lifecycle
         auto Attach(const std::shared_ptr<State>& Child)
             -> void
         {
-            Prune();
-            if (Child->Detached.load())
+            PruneHeadBounded();
+            if (Child->Detached.load(std::memory_order_acquire))
                 return;
+            Child->Prev = nullptr;
             Child->Next = std::move(First);
+            if (Child->Next)
+                Child->Next->Prev = Child.get();
+            Child->Linked = true;
             First = Child;
-            if (Requested.load())
-                Child->Requested.store(true);
-            if (Cancelled.load())
+            if (Requested.load(std::memory_order_acquire))
+                Child->Requested.store(true, std::memory_order_release);
+            if (Cancelled.load(std::memory_order_acquire))
                 Child->Emit();
+        }
+
+        /** @brief 在绑定执行域 O(1) 摘除指定子节点。 */
+        auto UnlinkChild(State* Child) noexcept
+            -> void
+        {
+            if (!Child || !Child->Linked)
+                return;
+            Child->Linked = false;
+            auto NextOwned = std::move(Child->Next);
+            if (NextOwned)
+                NextOwned->Prev = Child->Prev;
+            if (Child->Prev)
+                Child->Prev->Next = std::move(NextOwned);
+            else if (First.get() == Child)
+                First = std::move(NextOwned);
+            Child->Prev = nullptr;
+        }
+
+        /** @brief 在绑定执行域最多清理队首若干已脱离节点，保持 O(1) 摊还开销。 */
+        auto PruneHeadBounded() noexcept
+            -> void
+        {
+            std::size_t Budget = 4U;
+            while (First && Budget != 0U && First->Detached.load(std::memory_order_acquire))
+            {
+                auto Dead = std::move(First);
+                Dead->Linked = false;
+                Dead->Prev = nullptr;
+                First = std::move(Dead->Next);
+                if (First)
+                    First->Prev = nullptr;
+                --Budget;
+            }
         }
 
         /** @brief 在绑定执行域从子链移除已标记脱离的节点。 */
@@ -63,13 +106,21 @@ namespace Prism::Lifecycle
             -> void
         {
             auto* Link = &First;
+            State* Previous = nullptr;
             while (*Link)
             {
-                if ((*Link)->Detached.load())
+                if ((*Link)->Detached.load(std::memory_order_acquire))
                 {
-                    *Link = std::move((*Link)->Next);
+                    auto Dead = std::move(*Link);
+                    Dead->Linked = false;
+                    Dead->Prev = nullptr;
+                    *Link = std::move(Dead->Next);
+                    if (*Link)
+                        (*Link)->Prev = Previous;
                     continue;
                 }
+                (*Link)->Prev = Previous;
+                Previous = Link->get();
                 Link = &(*Link)->Next;
             }
         }
@@ -133,7 +184,14 @@ namespace Prism::Lifecycle
     auto CancelTree::Detach() noexcept
         -> void
     {
-        State_->Detached.store(true);
+        State_->Detached.store(true, std::memory_order_release);
+        if (State_->Reclaimer && Prism::Executor::RunningInThisThread(State_->Reclaimer->Executor()))
+        {
+            if (const auto Parent = State_->Parent.lock())
+            {
+                Parent->UnlinkChild(State_.get());
+            }
+        }
     }
 
     auto CancelTree::Cancel()

@@ -1,5 +1,6 @@
 /** @file GateSession.cpp @brief SS2022 UDP 会话收发、空闲与排空。 */
 #include "Detail/GateSession.hpp"
+#include <optional>
 
 #include <Prism/Contracts/Ingress/InboundAdmission.hpp>
 #include <Prism/Infra/Crypto/AeadContext.hpp>
@@ -62,6 +63,72 @@ namespace Prism::Shadowsocks2022
                 Code == Prism::Fault::Code::ConnectionRefused;
         }
 
+        /**
+         * @brief 判断是否应立即刷出当前会话累计的 UDP 流量增量。
+         * @param Peer 当前会话状态。
+         * @param Now 当前单调时钟时间点。
+         * @param Force 是否强制立即刷出。
+         * @return 首次上报、达到包数/字节/时长阈值或强制刷出时返回 true。
+         */
+        [[nodiscard]] auto ShouldFlushSessionTraffic(const GateState::Session& Peer,
+            const GateState::Clock::time_point Now, const bool Force) noexcept
+            -> bool
+        {
+            constexpr std::size_t BatchPacketLimit{32U};
+            constexpr std::size_t BatchByteLimit{64U * 1024U};
+            constexpr auto BatchInterval = std::chrono::milliseconds{200};
+            const auto PendingBytes = Peer.PendingUploadBytes + Peer.PendingDownloadBytes;
+            if (PendingBytes == 0U)
+            {
+                return false;
+            }
+            if (Force || !Peer.FirstTrafficReported)
+            {
+                return true;
+            }
+            if (Peer.PendingTrafficPackets >= BatchPacketLimit || PendingBytes >= BatchByteLimit)
+            {
+                return true;
+            }
+            return (Now - Peer.LastTrafficFlush) >= BatchInterval;
+        }
+
+        /**
+         * @brief 合并上报单会话 UDP 字节增量，避免每包触发统计队列事件洪峰。
+         * @param Settings 当前网关配置与流量汇句柄。
+         * @param Peer 当前会话状态。
+         * @param Force 是否强制立即刷出。
+         */
+        auto FlushSessionTraffic(const std::shared_ptr<const Prepared>& Settings,
+            GateState::Session& Peer, const bool Force) noexcept
+            -> void
+        {
+            const auto Now = GateState::Clock::now();
+            if (!ShouldFlushSessionTraffic(Peer, Now, Force))
+            {
+                return;
+            }
+            const auto Upload = std::exchange(Peer.PendingUploadBytes, 0U);
+            const auto Download = std::exchange(Peer.PendingDownloadBytes, 0U);
+            Peer.PendingTrafficPackets = 0U;
+            Peer.FirstTrafficReported = true;
+            Peer.LastTrafficFlush = Now;
+            if (!Settings)
+            {
+                return;
+            }
+            const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
+                Settings->Input.Generation->Id(), Peer.Lease.AccountId());
+            if (Upload != 0U)
+            {
+                Observation.Transfer(Upload, Prism::Foundation::TrafficObservation::Direction::Upload);
+            }
+            if (Download != 0U)
+            {
+                Observation.Transfer(Download, Prism::Foundation::TrafficObservation::Direction::Download);
+            }
+        }
+
         [[nodiscard]] auto SendDatagram(const GateState& State,
             const std::shared_ptr<GateState::Session>& Peer, DatagramWrite& Write)
             -> Net::awaitable<Prism::Fault::Code>
@@ -82,7 +149,27 @@ namespace Prism::Shadowsocks2022
                     co_return Prism::Fault::Code::Timeout;
                 if (Resolved->address().is_v6())
                     Write.Family = Prism::Contract::DatagramAddressFamily::Ipv6;
+                std::optional<Prism::Contract::PayPermit> UpPermit;
+                if (Prism::Contract::RequiresPermit(Peer->Budget))
+                {
+                    auto Grant = co_await Prism::Contract::ReservePacket(Peer->Budget,
+                        Prism::Contract::PayloadDirection::Upload, Write.Request.Payload.size());
+                    if (!Grant)
+                    {
+                        Write.Sent.Failure = Grant.error();
+                        co_return Grant.error().Code;
+                    }
+                    if (IsStopping(State, *Peer))
+                    {
+                        co_return Prism::Fault::Code::Canceled;
+                    }
+                    UpPermit.emplace(std::move(*Grant));
+                }
                 Write.Sent = co_await Peer->Link->Send(*Resolved, Write.Request.Payload);
+                if (UpPermit)
+                {
+                    UpPermit->Finish(Write.Sent.Bytes);
+                }
             }
             catch (...)
             {
@@ -228,7 +315,8 @@ namespace Prism::Shadowsocks2022
             return;
         }
         const bool HasPendingWrite = Peer->Writing || !Peer->Pending.empty();
-        if (!HasPendingWrite && TrySendLiteral(Peer, Request))
+        const bool Direct = !HasPendingWrite && !Prism::Contract::RequiresPermit(Peer->Budget);
+        if (Direct && TrySendLiteral(Peer, Request))
         {
             return;
         }
@@ -246,10 +334,10 @@ namespace Prism::Shadowsocks2022
             return false;
         }
         const auto Settings = Value.load();
-        const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
-            Settings->Input.Generation->Id(), Peer->Lease.AccountId());
         if (Request.Deadline <= Clock::now())
         {
+            const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
+                Settings->Input.Generation->Id(), Peer->Lease.AccountId());
             Observation.Complete({Prism::Fault::Code::Timeout});
             return true;
         }
@@ -258,8 +346,19 @@ namespace Prism::Shadowsocks2022
         {
             return false;
         }
-        Observation.Transfer(Sent.Bytes, Prism::Foundation::TrafficObservation::Direction::Upload);
-        Observation.Complete(Sent.Failure);
+        if (Sent.Bytes != 0U)
+        {
+            Peer->PendingUploadBytes += Sent.Bytes;
+            ++Peer->PendingTrafficPackets;
+            FlushSessionTraffic(Settings, *Peer, false);
+        }
+        if (Sent.Failure.Failed())
+        {
+            FlushSessionTraffic(Settings, *Peer, true);
+            const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
+                Settings->Input.Generation->Id(), Peer->Lease.AccountId());
+            Observation.Complete(Sent.Failure);
+        }
         if (Sent.Failure.Succeeded() && !IsStopping(*this, *Peer))
         {
             auto Family = Prism::Contract::DatagramAddressFamily::Ipv4;
@@ -332,15 +431,20 @@ namespace Prism::Shadowsocks2022
             {
                 Status = std::get<0>(Result);
             }
-            Observation.Transfer(Write.Sent.Bytes, Prism::Foundation::TrafficObservation::Direction::Upload);
+            if (Write.Sent.Bytes != 0U)
+            {
+                Peer->PendingUploadBytes += Write.Sent.Bytes;
+                ++Peer->PendingTrafficPackets;
+                FlushSessionTraffic(Settings, *Peer, false);
+            }
             if (Status == Prism::Fault::Code::Success)
             {
-                Observation.Complete();
                 if (!IsStopping(*State, *Peer))
                     State->StartReader(Peer, Write.Family);
             }
             else
             {
+                FlushSessionTraffic(Settings, *Peer, true);
                 auto Failure = Write.Sent.Failure;
                 Failure.Code = Status;
                 Observation.Complete(Failure);
@@ -400,9 +504,10 @@ namespace Prism::Shadowsocks2022
             }
             if (Reply.Failure.Failed())
             {
-                Observation.Complete(Reply.Failure);
                 if (!IsRecoverableReceive(Reply.Failure.Code))
                 {
+                    FlushSessionTraffic(Settings, *Peer, true);
+                    Observation.Complete(Reply.Failure);
                     State->StopSession(Peer);
                     break;
                 }
@@ -422,6 +527,22 @@ namespace Prism::Shadowsocks2022
             }
             boost::system::error_code Error;
             // 无法直发时回退到异步发送；直发失败则记录 I/O 错误。
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(Peer->Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Peer->Budget,
+                    Prism::Contract::PayloadDirection::Download, Bytes);
+                if (!Grant)
+                {
+                    Observation.Complete(Grant.error());
+                    continue;
+                }
+                if (IsStopping(*State, *Peer))
+                {
+                    break;
+                }
+                DownPermit.emplace(std::move(*Grant));
+            }
             const auto Direct = Settings->Services.Sender->TryDirect(*Packet);
             if (Direct.has_value())
             {
@@ -436,13 +557,26 @@ namespace Prism::Shadowsocks2022
             }
             if (!Error)
             {
-                Observation.Transfer(Bytes, Prism::Foundation::TrafficObservation::Direction::Download);
+                if (DownPermit)
+                {
+                    DownPermit->Finish(Bytes);
+                }
+                if (Bytes != 0U)
+                {
+                    Peer->PendingDownloadBytes += Bytes;
+                    ++Peer->PendingTrafficPackets;
+                    FlushSessionTraffic(Settings, *Peer, false);
+                }
                 if (!IsStopping(*State, *Peer))
                 {
                     State->TouchSession(*Peer, Clock::now(), Settings->Input.Config.PeerIdleTimeout);
                 }
             }
-            Observation.Complete(Prism::Fault::FromNative(Error));
+            else
+            {
+                FlushSessionTraffic(Settings, *Peer, true);
+                Observation.Complete(Prism::Fault::FromNative(Error));
+            }
         }
     }
 
@@ -505,6 +639,14 @@ namespace Prism::Shadowsocks2022
     auto GateState::CompleteSession(const std::shared_ptr<Session>& Peer) noexcept
         -> void
     {
+        const auto Settings = Value.load();
+        FlushSessionTraffic(Settings, *Peer, true);
+        if (Settings && Peer->FirstTrafficReported)
+        {
+            const auto Observation = MakeTrafficObservation(Settings->Services.Traffic,
+                Settings->Input.Generation->Id(), Peer->Lease.AccountId());
+            Observation.Complete();
+        }
         const SessionKey Key{&Peer->Credential.Material(), Peer->ClientId};
         auto Found = Peers.find(Key);
         if (Found != Peers.end() && Found->second.Relay == Peer)

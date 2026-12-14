@@ -217,18 +217,14 @@ namespace Prism::Anytls::Detail
     inline auto RunFrames(std::shared_ptr<State> Root)
         -> Net::awaitable<void>
     {
-        // 数据面接管激活时读路径必须经 plane 同步读：旧 ReadRelay 在接管后已封止。
         Prism::Transport::ByteStream* Plane = nullptr;
         if (Root->Writer)
-        {
             Plane = Root->Writer->Plane();
-        }
         std::unique_ptr<Prism::Transport::ByteStream> Fast;
         if (!Plane)
-        {
             Fast = Root->Connection->AcquireRelayStream();
-        }
         FrameReader Reader(Root->Connection, std::move(Fast), Plane);
+        std::size_t YieldBytes = 0U;
         try
         {
             while (!Root->Stopping.load())
@@ -236,10 +232,11 @@ namespace Prism::Anytls::Detail
                 auto Value = co_await Reader.Read();
                 if (!Value)
                     break;
+                const auto FrameBytes = Value->Payload.size() + 7U;
                 co_await Dispatch(Root, std::move(*Value));
-                // 接管后读路径内联完成不挂起：让出 executor 避免读循环独霸串行域。
-                if (Reader.UsingPlane())
+                if (Reader.UsingPlane() && (YieldBytes += FrameBytes) >= 256U * 1024U)
                 {
+                    YieldBytes = 0U;
                     co_await Net::post(Root->Executor, Net::use_awaitable);
                 }
             }

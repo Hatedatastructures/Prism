@@ -135,4 +135,28 @@ namespace Prism::Contract
         [[nodiscard]] virtual auto Acquire(PayloadRequest Request)
             -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>> = 0;
     };
+
+    /** @brief 未设传输限制时成功返回空指针，受限账户缺少账本时返回错误。 */
+    using PayloadAccess = std::expected<std::shared_ptr<PayloadBudget>, Fault::Failure>;
+
+    /**
+     * @brief 判断传输前是否需要处理账户授权。
+     * @param Access 已解析的账户预算或错误。
+     * @return 有限额或策略异常时返回 true，无限制时返回 false。
+     */
+    [[nodiscard]] inline auto RequiresPermit(const PayloadAccess& Access) noexcept
+        -> bool
+    {
+        return !Access || static_cast<bool>(*Access);
+    }
+
+    /**
+     * @brief 在发送完整数据报之前取得不可拆分的字节授权。
+     * @param Access 同步检查的授权结果，调用期间须保持有效。
+     * @param Direction 按代理客户端划分的传输方向。
+     * @param Bytes 协议封装前的有效载荷长度。
+     * @return 等待到账本授权或错误。持有返回值至发送结束，按实际载荷结算。
+     */
+    [[nodiscard]] auto ReservePacket(const PayloadAccess& Access, PayloadDirection Direction, std::uint64_t Bytes)
+        -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>>;
 } // namespace Prism::Contract

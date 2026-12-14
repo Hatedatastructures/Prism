@@ -91,8 +91,8 @@ namespace Prism::Mux
 
         /**
          * @brief 请求当前虚拟流写半关闭。
-         * @param Handler 接收请求交付结果；回调不表示 FIN 已写出。
-         * @note 无法登记终止任务时会关闭本地句柄；可用 DrainTerminations 等待已登记任务。
+         * @param Handler 接收 FIN 实际发送结果；成功时失败为空，否则交付具体错误。
+         * @note 可用 DrainTerminations 等待在途终止任务退栈。
          */
         auto StartWriteShutdown(Completion Handler)
             -> void override;
@@ -198,6 +198,13 @@ namespace Prism::Mux
          * @return 等待写入结束并返回字节数与失败。
          */
         [[nodiscard]] auto WritePartialResult(std::span<const std::byte> Buffer)
+            -> Net::awaitable<Prism::IoResult>;
+
+        /**
+         * @brief 发送 FIN 并交付真实结果，同时计入终止排空屏障。
+         * @return 等待 FIN 发送完成；发送成功时失败为空，否则返回失败结果。
+         */
+        [[nodiscard]] auto ShutdownWriteResult()
             -> Net::awaitable<Prism::IoResult>;
 
         /**

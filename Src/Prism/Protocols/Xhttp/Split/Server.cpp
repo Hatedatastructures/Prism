@@ -48,6 +48,19 @@ namespace Prism::Xhttp::Detail
                 FirstFailure = Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
             }
         }
+        if (State->Session)
+        {
+            try
+            {
+                State->Session->CloseWrites();
+            }
+            catch (...)
+            {
+                if (FirstFailure.Succeeded())
+                    FirstFailure =
+                        Prism::Contract::InboundAdmission::ExceptionFailure(std::current_exception());
+            }
+        }
         if (State->Wire)
             State->Wire->Close();
         if (State->Encrypted)
@@ -96,6 +109,14 @@ namespace Prism::Xhttp::Detail
             State->Transport->Push(Data);
             return;
         }
+        constexpr std::size_t MaxPendingUploadBytes = 1024U * 1024U;
+        if (Data.size() > MaxPendingUploadBytes ||
+            State->PendingUploadBytes > MaxPendingUploadBytes - Data.size())
+        {
+            FailSplitServerControl(State, {Prism::Fault::Code::OversizedMsg});
+            return;
+        }
+        State->PendingUploadBytes += Data.size();
         State->PendingUpload.emplace_back(Data.begin(), Data.end());
     }
 
@@ -171,6 +192,7 @@ namespace Prism::Xhttp::Detail
             State->Transport->Push(Pending);
         }
         State->PendingUpload.clear();
+        State->PendingUploadBytes = 0U;
         if (State->UploadEnded)
         {
             State->Transport->NotifyEof();
@@ -264,6 +286,12 @@ namespace Prism::Xhttp::Detail
             return;
         }
 
+        constexpr std::size_t MaxPacketBodyStreams = 64U;
+        if (State->PacketBodies.size() >= MaxPacketBodyStreams)
+        {
+            FailSplitServerControl(State, {Prism::Fault::Code::ResourceUnavailable});
+            return;
+        }
         State->PacketBodies.emplace(StreamId, std::vector<std::byte>{});
         const auto Response = State->Session->SubmitHeaders(StreamId, MakeSplitResponse("200", true), false);
         if (!Response)
@@ -290,6 +318,25 @@ namespace Prism::Xhttp::Detail
         const auto Packet = State->PacketBodies.find(StreamId);
         if (Packet != State->PacketBodies.end())
         {
+            constexpr std::size_t MaxSinglePacketBodyBytes = 64U * 1024U * 1024U;
+            constexpr std::size_t MaxTotalPacketBodiesBytes = 128U * 1024U * 1024U;
+            if (Data.size() > MaxSinglePacketBodyBytes ||
+                Packet->second.size() > MaxSinglePacketBodyBytes - Data.size() ||
+                State->PacketBodiesBytes > MaxTotalPacketBodiesBytes - Data.size())
+            {
+                if (State->PacketBodiesBytes >= Packet->second.size())
+                {
+                    State->PacketBodiesBytes -= Packet->second.size();
+                }
+                else
+                {
+                    State->PacketBodiesBytes = 0U;
+                }
+                State->PacketBodies.erase(Packet);
+                FailSplitServerControl(State, {Prism::Fault::Code::OversizedMsg});
+                return;
+            }
+            State->PacketBodiesBytes += Data.size();
             Packet->second.insert(Packet->second.end(), Data.begin(), Data.end());
         }
     }
@@ -321,6 +368,14 @@ namespace Prism::Xhttp::Detail
                 {
                     FailSplitServerControl(State, Prism::Fault::Failure{Prism::Fault::Code::ProtocolError});
                 }
+            }
+            if (State->PacketBodiesBytes >= Packet->second.size())
+            {
+                State->PacketBodiesBytes -= Packet->second.size();
+            }
+            else
+            {
+                State->PacketBodiesBytes = 0U;
             }
             State->PacketBodies.erase(Packet);
         }
@@ -428,12 +483,12 @@ namespace Prism::Xhttp::Detail
             {
                 if (LocalClose)
                 {
-                    if (Step.ReadTerminal)
+                    if (State->Transport && Step.ReadTerminal)
                         State->Transport->NotifyReadTerminal({Prism::Fault::Code::Eof});
                     break;
                 }
                 CleanEof = !ErrorCode || CleanTlsEof;
-                if (Step.ReadTerminal)
+                if (State->Transport && Step.ReadTerminal)
                     State->Transport->NotifyReadTerminal(ReadFailure);
                 if (!CleanEof)
                 {
@@ -452,7 +507,7 @@ namespace Prism::Xhttp::Detail
             {
                 if (LocalClose)
                 {
-                    if (Step.ReadTerminal)
+                    if (State->Transport && Step.ReadTerminal)
                         State->Transport->NotifyReadTerminal({Prism::Fault::Code::Eof});
                     break;
                 }
@@ -490,7 +545,7 @@ namespace Prism::Xhttp::Detail
             if (CleanTlsEof)
             {
                 CleanEof = true;
-                if (Step.ReadTerminal)
+                if (State->Transport && Step.ReadTerminal)
                     State->Transport->NotifyReadTerminal(ReadFailure);
                 Failure = ReadFailure;
                 break;

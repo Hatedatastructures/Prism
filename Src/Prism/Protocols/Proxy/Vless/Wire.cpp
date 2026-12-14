@@ -67,7 +67,12 @@ namespace Prism::Vless
         Msg_.dst = RequestValue.Target;
         Msg_.valid = true;
         Done_ = true;
-        return std::min(Consumed, Buf_.size()) - PreviousBufferSize;
+        const auto Clamped = (std::min)(Consumed, Buf_.size());
+        if (Clamped <= PreviousBufferSize)
+        {
+            return 0U;
+        }
+        return Clamped - PreviousBufferSize;
     }
 
     auto Parser::Reset()

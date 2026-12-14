@@ -11,6 +11,8 @@ PrismAddStaticTarget(PrismOperations
         Redaction.cpp
         Routes/Json/Event.cpp
         Routes/Json/Boot.cpp
+        Routes/Readings.cpp
+        Routes/Json/Readings.cpp
         Routes/Json/Http.cpp
         Routes/Admin.cpp
         Routes/Json/Admin.cpp
@@ -35,6 +37,7 @@ PrismAddStaticTarget(PrismOperations
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/RequestAuth.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Http/Server.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Model/Admin.hpp"
+        "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Model/Readings.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Metrics.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Models.hpp"
         "${PROJECT_SOURCE_DIR}/Include/Prism/Application/Admin/Model/Command.hpp"

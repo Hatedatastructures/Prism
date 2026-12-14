@@ -88,6 +88,8 @@ namespace Prism::Vless::Xudp
             -> void;
         /** @brief 本关联独立使用的 UDP socket。 */
         Net::ip::udp::socket Socket;
+        /** @brief 缓存已打开的 socket 地址族，避免每包调用 local_endpoint()/getsockname。 */
+        std::optional<Net::ip::udp> SocketProtocol;
         /** @brief 等待解析和发送的帧队列。 */
         Queue Incoming;
         /** @brief strand 上统计待处理载荷，限制预读突发的内存占用。 */

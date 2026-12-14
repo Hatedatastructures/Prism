@@ -56,8 +56,12 @@ namespace Prism::Runtime::Detail
         std::atomic<bool> Removed{false};
         /** @brief 注册是否已提交发布；逻辑删除后该标志仍可为真。 */
         std::atomic<bool> RegistrationPublished{false};
+        /** @brief 是否已计入注册表活动会话计数。 */
+        std::atomic<bool> CountedActive{false};
         /** @brief 退休回执是否已发布；等待者通知可能仍在进行。 */
         std::atomic<bool> RetirementAcknowledged{false};
+        /** @brief 是否曾登记退休等待者，避免无等待者时争用原子指针锁。 */
+        std::atomic<bool> HasRetirementWaiters{false};
         /** @brief 注册表持有的控制器句柄，逻辑删除路径会将其清空。 */
         Prism::Executor::SpinSharedPtr<SessionControl> Control;
         /** @brief 创建退休等待通道所用的会话控制器执行器。 */

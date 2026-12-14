@@ -14,7 +14,6 @@
 #include <format>
 #include <iterator>
 #include <limits>
-#include <locale>
 #include <memory>
 #include <new>
 #include <span>
@@ -390,6 +389,15 @@ namespace Prism::Diagnose::Detail
         }
 
         /**
+         * @brief 在消费线程的本次调用内完成有界渲染，所有参数类型共用同一个实现。
+         * @param Format 由快照持有的格式文本。
+         * @param Arguments 仅在本次调用期间借用的参数。
+         * @return 自有文本和截断标记，异常由消费端处理。
+         */
+        [[nodiscard]] static auto RenderFormat(std::string_view Format, std::format_args Arguments)
+            -> RenderedMessage;
+
+        /**
          * @brief 使用捕获的参数和格式文本生成有界消息。
          * @tparam Values 已存入槽的快照元组类型。
          * @param Message 渲染期间借用的消息快照。
@@ -400,20 +408,12 @@ namespace Prism::Diagnose::Detail
             -> RenderedMessage
         {
             const auto& Captured = *std::launder(reinterpret_cast<const Values*>(Message.Arguments_.data()));
-            thread_local std::array<char, RenderBytes> Storage;
-            FormatOutput Output{Storage};
-            std::apply(
+            return std::apply(
                 [&](const auto&... Args)
                 {
-                    std::vformat_to(FormatIterator(Output), std::locale::classic(), Message.Format_,
-                        std::make_format_args(Args...));
+                    return RenderFormat(Message.Format_, std::make_format_args(Args...));
                 },
                 Captured);
-            if (Output.Truncated)
-            {
-                Output.Written = Text::FinishTruncatedUtf8(Storage);
-            }
-            return {std::string(Storage.data(), Output.Written), Output.Truncated};
         }
 
         /**

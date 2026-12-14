@@ -4,9 +4,12 @@
  */
 #include <Prism/Telemetry/Diagnostic/Context/LogMessage.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
+#include <locale>
 #include <span>
 #include <string_view>
 
@@ -23,6 +26,19 @@ namespace Prism::Diagnose::Detail
             Output_->Truncated = true;
         }
         return *this;
+    }
+
+    auto DelayMsg::RenderFormat(const std::string_view Format, const std::format_args Arguments)
+        -> RenderedMessage
+    {
+        std::array<char, RenderBytes> Storage;
+        FormatOutput Output{Storage};
+        std::vformat_to(FormatIterator(Output), std::locale::classic(), Format, Arguments);
+        if (Output.Truncated)
+        {
+            Output.Written = Text::FinishTruncatedUtf8(Storage);
+        }
+        return {std::string(Storage.data(), Output.Written), Output.Truncated};
     }
 
     auto DelayMsg::Reset() noexcept

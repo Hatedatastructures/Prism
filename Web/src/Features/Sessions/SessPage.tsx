@@ -4,6 +4,8 @@ import type { ReactNode } from 'react';
 import {
     ArrowLeft,
     ArrowRight,
+    ChartNoAxesCombined,
+    List,
     ArrowDownLeft,
     ArrowUpRight,
     Ban,
@@ -39,7 +41,8 @@ import {
     FormatTime,
     LoadMoreButton,
     MeasureValue,
-    PageHeader,
+    ShareRing,
+    WorkspacePage,
     QueryState,
     StatusBadge,
     ToneForState,
@@ -58,6 +61,8 @@ import type {
 } from '../../Services/DataSource';
 import { ReconcileSessionSnapshot, type SessionSnapshotLedger } from './SessLedger';
 import { SessionTools, type TrafficOrder } from './SessTools';
+import { SessionSummary } from './SessionSummary';
+import { TimeLink } from '../TimeLink';
 import {
     useAdminInfiniteQuery,
     useAdminMutation,
@@ -115,19 +120,31 @@ function RelationStatus(
 }
 
 export default function SessPage(): ReactNode {
+    const [Params] = useSearchParams();
+    const View = Params.get('view');
+    const Targeted = ['session', 'worker', 'account', 'protocol', 'q', 'state', 'snapshot', 'traffic_order']
+        .some(Key => Params.has(Key));
+    const WantsSummary = View === 'summary' || (!View && !Targeted);
+    return WantsSummary ? <SessionSummary /> : <SessionDirectory />;
+}
+
+/** 只有显式打开清单、筛选或会话深链接时才挂载逐条查询。 */
+function SessionDirectory(): ReactNode {
     const Services = useAdminServices(),
         Bootstrap = useBootstrapIdentity();
     const [RouteParams, SetParams] = useSearchParams();
     const Location = useLocation();
     const Navigate = useNavigate();
-    const NavigationState = Location.state as { SessionDirectorySearch?: string } | null;
+    const NavigationState = Location.state as { SessionDirectorySearch?: string; FocusSessionDirectory?: boolean } | null;
     const [LocalParams, SetLocalParams] = useState<URLSearchParams | null>(null);
     const Params = LocalParams ?? RouteParams;
     const PreviousLocation = useRef(`${Location.pathname}${Location.search}`);
     const DirectoryRef = useRef<HTMLDivElement>(null);
     const BackRef = useRef<HTMLButtonElement>(null);
-    const PreviousTarget = useRef('');
+    const PreviousTarget = useRef(NavigationState?.FocusSessionDirectory ? 'open' : '');
     const [Paused, SetPaused] = useState(false);
+    const ShowAnalysis = Params.get('view') === 'analysis' ||
+        (!Params.has('view') && !Params.has('worker') && !Params.has('account'));
     const [Ledger, SetLedger] = useState<SessionSnapshotLedger | null>(null);
     const [Action, SetAction] = useState<PendingAction | null>(null);
     useEffect(() => {
@@ -177,7 +194,7 @@ export default function SessPage(): ReactNode {
             window.scrollTo({ top: 0, behavior: 'instant' });
             BackRef.current?.focus({ preventScroll: true });
         } else {
-            DirectoryRef.current?.focus();
+            DirectoryRef.current?.focus({ preventScroll: Previous === 'open' });
         }
     }, [TargetKey]);
     const Exact = useAdminQuery(
@@ -219,7 +236,7 @@ export default function SessPage(): ReactNode {
                 ? Source.GetStreams(Selected, Page)
                 : Promise.resolve(EmptyCursorPage<StreamRecord>()),
         RelationScope,
-        { Refresh: RelationsEnabled },
+        { Enabled: RelationsEnabled && Selected?.StreamsAvailable !== false, Refresh: RelationsEnabled },
     );
     const TasksQuery = useAdminInfiniteQuery<CursorPage<TaskRecord>>(
         'session-tasks',
@@ -287,6 +304,9 @@ export default function SessPage(): ReactNode {
         Ledger?.SourceScope === SourceScope && Ledger.FilterScope === FilterScope ? Ledger.Recent : [];
     const Snapshot = Services.Mode === 'live' && Params.get('snapshot') === 'recent' ? 'recent' : 'current';
     const DisplayRows = Snapshot === 'recent' ? Recent.map(Value => Value.Session) : Filtered;
+    // 单协议的小结果集直接与清单合并，省去全圆图和重复的前几名。
+    const Compact = ShowAnalysis && DisplayRows.length > 0 && DisplayRows.length <= 3 &&
+        DisplayRows.every(Row => Row.Protocol === DisplayRows[0]?.Protocol);
     const RequestedOrder = Params.get('traffic_order');
     const Order: TrafficOrder = RequestedOrder === 'up' || RequestedOrder === 'down' ? RequestedOrder : 'loaded';
     const OrderedRows = OrderedSessions(DisplayRows, Order);
@@ -299,18 +319,25 @@ export default function SessPage(): ReactNode {
     if (SelectedProtocol !== 'all' && !Protocols.includes(SelectedProtocol)) Protocols.push(SelectedProtocol);
     Protocols.sort();
     const CommitParams = (Next: URLSearchParams, Replace = false): void => {
+        if (!Next.has('view')) Next.set('view', ShowAnalysis ? 'analysis' : 'list');
         SetLocalParams(new URLSearchParams(Next));
         SetParams(Next, Replace ? { replace: true } : undefined);
     };
+    const ClearWorker = (Next: URLSearchParams): void => {
+        Next.delete('worker');
+        Next.delete('process');
+        Next.delete('generation');
+    };
     const Update = (Key: string, Value: string): void => {
         const Next = new URLSearchParams(Params);
+        if (Key === 'worker' && !Value) ClearWorker(Next);
         if (Value && Value !== 'all') Next.set(Key, Value);
         else Next.delete(Key);
         CommitParams(Next, Key === 'q');
     };
     const ClearSessionSelection = (): void => {
         if (NavigationState?.SessionDirectorySearch !== undefined) Navigate(-1);
-        else SetParams(ClearSelection(RouteParams), { replace: true });
+        else CommitParams(ClearSelection(RouteParams), true);
     };
     const SelectSession = (Value: SessionRecord): void =>
         SetParams(IdentityParameters(Value, Params), { state: { SessionDirectorySearch: Params.toString() } });
@@ -318,39 +345,63 @@ export default function SessPage(): ReactNode {
     const CurrentActionError = Cancel.error ?? ResetStream.error ?? CancelTask.error;
     const Busy = Cancel.isPending || ResetStream.isPending || CancelTask.isPending;
     return (
-        <div className="traffic-page traffic-sessions-page">
-            <PageHeader
-                Title="连接"
-                Actions={
-                    <div className="flex flex-wrap gap-2">
-                        {Services.Mode === 'live' && (
-                            <Button
-                                type="button"
-                                variant="outline"
-                                aria-pressed={Paused}
-                                onClick={() => SetPaused(Value => !Value)}>
-                                {Paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-                                {Paused ? '继续刷新' : '暂停刷新'}
-                            </Button>
-                        )}
+        <WorkspacePage
+            ClassName="traffic-page traffic-sessions-page"
+            Title="连接"
+            Actions={
+                <div className="flex flex-wrap gap-2">
+                    {!RequestedId && (
+                        <Button type="button" variant="ghost" asChild>
+                            <TimeLink to="/sessions" state={{ FocusSessionSummary: true }}>
+                                <ArrowLeft aria-hidden="true" />
+                                返回摘要
+                            </TimeLink>
+                        </Button>
+                    )}
+                    {!RequestedId && (
                         <Button
                             type="button"
                             variant="outline"
-                            disabled={Query.isFetching}
-                            onClick={async () => {
-                                await Query.refetch();
-                                if (Selected) await Exact.refetch();
+                            aria-controls="connection-analysis"
+                            aria-expanded={ShowAnalysis}
+                            onClick={() => {
+                                const Next = new URLSearchParams(Params);
+                                Next.set('view', ShowAnalysis ? 'list' : 'analysis');
+                                CommitParams(Next, true);
+                                if (ShowAnalysis) DirectoryRef.current?.focus({ preventScroll: true });
+                                window.scrollTo({ top: 0, behavior: 'instant' });
                             }}>
-                            <RefreshCw
-                                className={Query.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}
-                                aria-hidden="true"
-                            />
-                            刷新列表
+                            {ShowAnalysis ? <List aria-hidden="true" /> : <ChartNoAxesCombined aria-hidden="true" />}
+                            {ShowAnalysis ? '查看清单' : '显示统计'}
                         </Button>
-                    </div>
-                }
-            />
-            {Paused && (
+                    )}
+                    {Services.Mode === 'live' && !RequestedId && (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            aria-pressed={Paused}
+                            onClick={() => SetPaused(Value => !Value)}>
+                            {Paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
+                            {Paused ? '继续刷新' : '暂停刷新'}
+                        </Button>
+                    )}
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={Query.isFetching}
+                        onClick={async () => {
+                            await Query.refetch();
+                            if (Selected) await Exact.refetch();
+                        }}>
+                        <RefreshCw
+                            className={Query.isFetching ? 'animate-spin motion-reduce:animate-none' : ''}
+                            aria-hidden="true"
+                        />
+                        刷新列表
+                    </Button>
+                </div>
+            }>
+            {Paused && !RequestedId && (
                 <Alert>
                     <Pause aria-hidden="true" />
                     <AlertTitle>自动刷新已暂停</AlertTitle>
@@ -358,7 +409,7 @@ export default function SessPage(): ReactNode {
                 </Alert>
             )}
             {RequestedId ? (
-                <>
+                <div className="traffic-detail-sheet prism-sheet">
                     <div className="traffic-inspector-back">
                         <Button
                             ref={BackRef}
@@ -404,7 +455,7 @@ export default function SessPage(): ReactNode {
                             TracePages={TraceQuery.data?.pages ?? []}
                             EventPages={EventsQuery.data?.pages ?? []}
                             Capabilities={
-                                Bootstrap.error || !RelationsEnabled
+                                Bootstrap.error || Bootstrap.data?.ReadOnly || !RelationsEnabled
                                     ? []
                                     : (Bootstrap.data?.Capabilities ?? [])
                             }
@@ -414,12 +465,14 @@ export default function SessPage(): ReactNode {
                             OnCancelTask={Value => CancelTask.mutateAsync(Value)}
                         />
                     </div>
-                </>
+                </div>
             ) : (
                 <>
                     <SessionTools
                         Search={Search}
                         Protocol={SelectedProtocol}
+                        Worker={Worker}
+                        Account={Account}
                         Protocols={Protocols}
                         State={State}
                         Order={Order}
@@ -429,15 +482,10 @@ export default function SessPage(): ReactNode {
                             const Next = new URLSearchParams(Params);
                             Next.delete('protocol');
                             Next.delete('state');
+                            Next.delete('account');
+                            if (Worker) ClearWorker(Next);
                             CommitParams(Next);
                         }}
-                    />
-                    <SessionOverview
-                        Sessions={Sessions}
-                        Available={!!Query.data}
-                        HasMore={!!Query.hasNextPage}
-                        Demo={Services.Mode === 'demo'}
-                        Stale={!!Query.error}
                     />
                     <Tabs
                         value={Snapshot}
@@ -448,7 +496,7 @@ export default function SessPage(): ReactNode {
                             CommitParams(Next);
                         }}>
                         <div className="traffic-snapshot-tools" hidden={Services.Mode === 'demo'}>
-                            <TabsList variant="line" aria-label="连接快照">
+                            <TabsList aria-label="连接快照">
                                 <TabsTrigger value="current">当前活动 {FormatCount(Filtered.length)}</TabsTrigger>
                                 {Services.Mode === 'live' && (
                                     <TabsTrigger value="recent">最近离开 {FormatCount(Recent.length)}</TabsTrigger>
@@ -465,79 +513,98 @@ export default function SessPage(): ReactNode {
                                 />
                             )}
                         </div>
-                        <TabsContent value={Snapshot} className="traffic-session-workspace">
-                            {(Sessions.length > 0 || DisplayRows.some(Value => Value.Traffic !== null)) && (
-                                <div className="traffic-session-analysis">
-                                    <SessionTrafficRanking Rows={DisplayRows} OnSelect={SelectSession}
-                                        Stale={!!Query.error} />
-                                    {Sessions.length > 0 && (
-                                        <SessionProtocolDistribution
-                                            Sessions={Sessions}
-                                            Selected={SelectedProtocol}
+                        <TabsContent value={Snapshot} className="traffic-session-workspace" data-compact={Compact}>
+                            <aside id="connection-analysis" className="traffic-session-overview"
+                                aria-label="连接快照分析" hidden={!ShowAnalysis}>
+                                {ShowAnalysis && (
+                                    <div className="traffic-session-analysis prism-spread">
+                                        <SessionOverview
+                                            Sessions={DisplayRows}
+                                            Recent={Snapshot === 'recent'}
+                                            Filtered={!!(Search || Account || Worker || Protocol !== 'all' || State !== 'all')}
+                                            Available={!!Query.data}
+                                            HasMore={!!Query.hasNextPage}
+                                            Demo={Services.Mode === 'demo'}
                                             Stale={!!Query.error}
-                                            OnSelect={Value => Update('protocol', Value === SelectedProtocol ? 'all' : Value)}
                                         />
-                                    )}
-                                </div>
-                            )}
-                            <div
-                                ref={DirectoryRef}
-                                role="region"
-                                aria-label="Session 连接列表"
-                                className="traffic-directory"
-                                data-mobile-master-list
-                                tabIndex={-1}>
-                                <header className="traffic-directory-header">
-                                    <h2>连接清单</h2>
-                                    <p>
-                                        {Query.data
-                                            ? `${FormatCount(DisplayRows.length)} 条匹配 · 已载入 ${FormatCount(Snapshot === 'recent' ? Recent.length : Sessions.length)} 条`
-                                            : '筛选已载入的连接'}
-                                    </p>
-                                </header>
-                                {Services.Mode === 'live' && Snapshot === 'current' && (
-                                    <p className="traffic-directory-scope" role="note">
-                                        当前接口按 ID 从早到晚分页；已结束的短连接不在活动清单中，较新的活动连接需继续载入。
-                                    </p>
+                                        {!Compact && (
+                                            <SessionTrafficRanking
+                                                Rows={DisplayRows}
+                                                OnSelect={SelectSession}
+                                                Stale={!!Query.error}
+                                            />
+                                        )}
+                                        {DisplayRows.length > 0 && (
+                                            <SessionProtocolDistribution
+                                                Sessions={DisplayRows}
+                                                Selected={SelectedProtocol}
+                                                Stale={!!Query.error}
+                                                OnSelect={Value => Update('protocol', Value === SelectedProtocol ? 'all' : Value)}
+                                            />
+                                        )}
+                                    </div>
                                 )}
-                                <div className="traffic-directory-content">
-                                    <QueryState
-                                        Pending={Query.isPending}
-                                        Error={Query.error}
-                                        Label="Session 列表"
-                                        HasData={Query.data !== undefined}
-                                        Retry={() => void Query.refetch()}
-                                        Retrying={Query.isFetching}
-                                        Children={
-                                            DisplayRows.length === 0 ? (
-                                                <EmptyState
-                                                    Title={
-                                                        Snapshot === 'recent'
-                                                            ? '本页暂无最近离开的连接'
-                                                            : '当前范围没有 Session'
-                                                    }
-                                                    Detail="调整筛选条件或载入更多分页记录。"
-                                                />
-                                            ) : (
-                                                <SessionTable
-                                                    Rows={OrderedRows}
-                                                    Order={Order}
-                                                    OnSelect={SelectSession}
-                                                    Recent={Snapshot === 'recent'}
-                                                />
-                                            )
-                                        }
-                                    />
-                                    {Snapshot === 'current' && Query.hasNextPage && (
-                                        <div className="traffic-list-footer">
-                                            <Button
-                                                variant="outline"
-                                                disabled={Query.isFetchingNextPage}
-                                                onClick={() => void Query.fetchNextPage()}>
-                                                {Query.isFetchingNextPage ? '正在载入…' : '载入更多 Session'}
-                                            </Button>
-                                        </div>
+                            </aside>
+                            <div className="prism-sheet">
+                                <div
+                                    ref={DirectoryRef}
+                                    role="region"
+                                    aria-label="Session 连接列表"
+                                    className="traffic-directory"
+                                    data-mobile-master-list
+                                    tabIndex={-1}>
+                                    <header className="traffic-directory-header">
+                                        <h2>连接清单</h2>
+                                        <p>
+                                            {Query.data
+                                                ? `${FormatCount(DisplayRows.length)} 条匹配 · 已载入 ${FormatCount(Snapshot === 'recent' ? Recent.length : Sessions.length)} 条`
+                                                : '筛选已载入的连接'}
+                                        </p>
+                                    </header>
+                                    {Services.Mode === 'live' && Snapshot === 'current' && (
+                                        <p className="traffic-directory-scope" role="note">
+                                            当前接口按 ID 从早到晚分页；已结束的短连接不在活动清单中，较新的活动连接需继续载入。
+                                        </p>
                                     )}
+                                    <div className="traffic-directory-content">
+                                        <QueryState
+                                            Pending={Query.isPending}
+                                            Error={Query.error}
+                                            Label="Session 列表"
+                                            HasData={Query.data !== undefined}
+                                            Retry={() => void Query.refetch()}
+                                            Retrying={Query.isFetching}
+                                            Children={
+                                                DisplayRows.length === 0 ? (
+                                                    <EmptyState
+                                                        Title={
+                                                            Snapshot === 'recent'
+                                                                ? '本页暂无最近离开的连接'
+                                                                : '当前范围没有 Session'
+                                                        }
+                                                        Detail="调整筛选条件或载入更多分页记录。"
+                                                    />
+                                                ) : (
+                                                    <SessionTable
+                                                        Rows={OrderedRows}
+                                                        Order={Order}
+                                                        OnSelect={SelectSession}
+                                                        Recent={Snapshot === 'recent'}
+                                                    />
+                                                )
+                                            }
+                                        />
+                                        {Snapshot === 'current' && Query.hasNextPage && (
+                                            <div className="traffic-list-footer">
+                                                <Button
+                                                    variant="outline"
+                                                    disabled={Query.isFetchingNextPage}
+                                                    onClick={() => void Query.fetchNextPage()}>
+                                                    {Query.isFetchingNextPage ? '正在载入…' : '载入更多 Session'}
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
                         </TabsContent>
@@ -575,7 +642,7 @@ export default function SessPage(): ReactNode {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-        </div>
+        </WorkspacePage>
     );
 }
 
@@ -862,7 +929,7 @@ function SessionInspector(
     const Transport = Session.Transport.toUpperCase();
     return (
         <>
-            <header className="traffic-inspector-header">
+            <header>
                 <div className="traffic-inspector-identity">
                     <div className="min-w-0">
                         <h2>{Session.Id}</h2>
@@ -886,7 +953,7 @@ function SessionInspector(
                                 <dt><Laptop aria-hidden="true" />来源</dt>
                                 <dd>{Session.SourceAddress || '来源未提供'}</dd>
                             </div>
-                            <div className="traffic-path-worker">
+                            <div>
                                 <dt><Cpu aria-hidden="true" />处理 Worker</dt>
                                 <dd>{Session.WorkerId || '未提供'}</dd>
                             </div>
@@ -909,13 +976,13 @@ function SessionInspector(
                 </div>
             </header>
             <Tabs defaultValue="summary" className="traffic-inspector-tabs">
-                <TabsList variant="line" aria-label="Session 详情视图" className="traffic-inspector-tablist">
+                <TabsList aria-label="Session 详情视图" className="traffic-inspector-tablist">
                     <TabsTrigger value="summary">概览</TabsTrigger>
                     <TabsTrigger value="trace">
                         阶段 {RelationCount(Input.TraceState, Input.Trace.length)}
                     </TabsTrigger>
                     <TabsTrigger value="streams">
-                        Streams {RelationCount(Input.StreamState, Input.Streams.length)}
+                        Streams {Session.StreamsAvailable === false ? '不适用' : RelationCount(Input.StreamState, Input.Streams.length)}
                     </TabsTrigger>
                     <TabsTrigger value="tasks">
                         Tasks {RelationCount(Input.TaskState, Input.Tasks.length)}
@@ -1021,7 +1088,9 @@ function SessionInspector(
                     </RelationView>
                 </TabsContent>
                 <TabsContent value="streams">
-                    <RelationView State={Input.StreamState} Label="Stream">
+                    {Session.StreamsAvailable === false ? (
+                        <p role="note" className="py-3 text-sm text-muted-foreground">当前会话没有独立的子流目录。</p>
+                    ) : <RelationView State={Input.StreamState} Label="Stream">
                         <ResourceList Title="Streams" Empty="当前已载入范围没有 Stream。">
                             {Input.Streams.map(Value => (
                                 <div
@@ -1067,7 +1136,7 @@ function SessionInspector(
                                 </div>
                             ))}
                         </ResourceList>
-                    </RelationView>
+                    </RelationView>}
                 </TabsContent>
                 <TabsContent value="tasks">
                     <RelationView State={Input.TaskState} Label="Task">
@@ -1273,6 +1342,8 @@ function OrderedSessions(Rows: readonly SessionRecord[], Order: TrafficOrder): r
 
 function SessionOverview(
     Input: Readonly<{
+        Recent: boolean;
+        Filtered: boolean;
         Sessions: readonly SessionRecord[];
         Available: boolean;
         HasMore: boolean;
@@ -1298,25 +1369,26 @@ function SessionOverview(
         : Summary.Reported === 0 ? '未提供计数'
         : `${FormatCount(Summary.Reported)}/${FormatCount(Sessions.length)} 有计数`;
     return (
-        <aside className="traffic-session-overview" aria-label="连接快照分析">
-            <div className="traffic-session-summary">
-                <header className="traffic-session-overview-header">
-                    <h2>连接快照</h2>
-                    <span>{Input.Stale && Available ? '上次快照' : Input.HasMore ? '还有分页' : '已载入范围'}</span>
-                </header>
-                <dl className="traffic-session-readings" aria-label="连接快照汇总">
-                    <Reading Label="已载入连接" Value={Available ? FormatCount(Sessions.length) : '—'}
-                        Detail={Available && Input.Demo
-                            ? `已结束 ${FormatCount(Sessions.length - Summary.Active - Summary.Draining)}` : undefined} />
-                    <Reading Label="活动中" Value={Available ? FormatCount(Summary.Active) : '—'}
-                        Detail={Available ? `排空中 ${FormatCount(Summary.Draining)}` : undefined} />
-                    <Reading Label="累计下行" Value={FormatBytes(Summary.Reported ? Summary.Down.toString() : null)}
-                        Detail={TrafficScope} Direction="down" />
-                    <Reading Label="累计上行" Value={FormatBytes(Summary.Reported ? Summary.Up.toString() : null)}
-                        Detail={TrafficScope} Direction="up" />
-                </dl>
-            </div>
-        </aside>
+        <section className="traffic-session-summary prism-panel">
+            <header className="traffic-session-overview-header">
+                <h2>{Input.Recent ? '离开前快照' : '连接快照'}</h2>
+                <span>
+                    {Input.Stale && Available ? '上次快照' : Input.Recent ? '本页留存' : Input.Filtered ? '已载入且匹配' : '已载入范围'}
+                    {!Input.Recent && Input.HasMore && ' · 还有分页'}
+                </span>
+            </header>
+            <dl className="traffic-session-readings" aria-label="连接快照汇总">
+                <Reading Label={Input.Recent ? '最近离开' : Input.Filtered ? '匹配连接' : '已载入连接'} Value={Available ? FormatCount(Sessions.length) : '—'}
+                    Detail={Available && Input.Demo
+                        ? `已结束 ${FormatCount(Sessions.length - Summary.Active - Summary.Draining)}` : undefined} />
+                <Reading Label={Input.Recent ? '末次活动中' : '活动中'} Value={Available ? FormatCount(Summary.Active) : '—'}
+                    Detail={Available ? `排空中 ${FormatCount(Summary.Draining)}` : undefined} />
+                <Reading Label="累计下行" Value={FormatBytes(Summary.Reported ? Summary.Down.toString() : null)}
+                    Detail={TrafficScope} Direction="down" />
+                <Reading Label="累计上行" Value={FormatBytes(Summary.Reported ? Summary.Up.toString() : null)}
+                    Detail={TrafficScope} Direction="up" />
+            </dl>
+        </section>
     );
 }
 
@@ -1335,12 +1407,12 @@ function SessionTrafficRanking(Input: Readonly<{
     if (!Counts.length) return null;
     const Limit = 5;
     return (
-        <section className="traffic-ranking" aria-label="连接传输量排行">
+        <section className="traffic-ranking prism-panel" aria-label="连接传输量排行">
             <header className="traffic-ranking-header">
                 <div className="traffic-ranking-title">
                     <h2>传输量排行</h2>
                     <p>
-                        {Input.Stale ? '上次快照' : '已载入且匹配'} · {FormatCount(Counts.length)} 条有累计计数
+                        {Input.Stale ? '上次快照 · ' : ''}{FormatCount(Counts.length)} 条匹配且有计数
                         {Counts.length > Limit && ` · 前 ${Limit} 条`}
                     </p>
                 </div>
@@ -1354,7 +1426,7 @@ function SessionTrafficRanking(Input: Readonly<{
                     <li key={IdentityKey(Session)}>
                         <button type="button" onClick={() => Input.OnSelect(Session)}
                             aria-label={`查看 ${Session.Id}，下行 ${FormatBytes(Down.toString())}，上行 ${FormatBytes(Up.toString())}`}>
-                            <span className="traffic-ranking-name">{Session.Id}</span>
+                            <span className="traffic-ranking-name" title={Session.Id}>{Session.Id}</span>
                             <span className="traffic-ranking-meter" aria-hidden="true">
                                 <i data-direction="down" style={{ width: Share(Down, Max) }} />
                                 <i data-direction="up" style={{ width: Share(Up, Max) }} />
@@ -1387,33 +1459,55 @@ function SessionProtocolDistribution(
     const Ranked = [...Counts].sort(([Left, A], [Right, B]) => B - A || Left.localeCompare(Right));
     const Main = Ranked.slice(0, 4);
     const OtherCount = Ranked.slice(4).reduce((Total, [, Count]) => Total + Count, 0);
+    const Segments = Main.map(([Label, Count], Index) => ({
+        Key: `p-${Label}`,
+        Label,
+        Count,
+        Ratio: Count / Input.Sessions.length,
+        Color: ['var(--data-blue)', 'var(--data-teal)', 'var(--data-violet)', 'var(--data-amber)'][Index]!,
+        Interactive: true,
+    }));
+    if (OtherCount > 0) Segments.push({
+        Key: 'other', Label: '其他', Count: OtherCount, Ratio: OtherCount / Input.Sessions.length,
+        Color: 'var(--plot-line-faint)', Interactive: false,
+    });
     return (
-        <section className="traffic-protocol-distribution" aria-label="协议分布">
+        <section className="traffic-protocol-distribution prism-panel" aria-label="协议分布">
             <header>
                 <h2>协议分布</h2>
-                <span>{Input.Stale ? '上次快照' : '已载入连接'}</span>
+                <span>{Input.Stale ? '上次快照' : '当前匹配'}</span>
             </header>
-            <div className="traffic-protocol-bar" aria-hidden="true">
-                {Main.map(([Label, Count], Index) => (
-                    <span key={Label} data-index={Index} style={{ flexGrow: Count }} />
-                ))}
-                {OtherCount > 0 && <span data-index="other" style={{ flexGrow: OtherCount }} />}
-            </div>
-            <ul className="traffic-protocol-keys">
-                {Main.map(([Label, Count], Index) => (
-                    <li key={Label} data-index={Index}>
-                        <button
-                            type="button"
-                            aria-pressed={Input.Selected === Label}
-                            onClick={() => Input.OnSelect(Label)}>
-                            <i aria-hidden="true" /> {Label} <span>{FormatCount(Count)}</span>
-                        </button>
-                    </li>
-                ))}
-                {OtherCount > 0 && (
-                    <li data-index="other"><span><i aria-hidden="true" /> 其他 {FormatCount(OtherCount)}</span></li>
+            <div className="traffic-protocol-visual">
+                {Segments.length > 1 && (
+                    <ShareRing Shares={Segments}>
+                        <strong>{FormatCount(Input.Sessions.length)}</strong>
+                        <span>连接</span>
+                    </ShareRing>
                 )}
-            </ul>
+                <ul className="traffic-protocol-keys">
+                    {Segments.map(({ Key, Label, Count, Color, Interactive }) => {
+                        const Content = (
+                            <>
+                                <i aria-hidden="true" style={{ background: Color }} />
+                                <span>{Label}</span>
+                                <span>{FormatCount(Count)}</span>
+                            </>
+                        );
+                        return (
+                            <li key={Key}>
+                                {Interactive ? (
+                                    <button
+                                        type="button"
+                                        aria-pressed={Input.Selected === Label}
+                                        onClick={() => Input.OnSelect(Label)}>
+                                        {Content}
+                                    </button>
+                                ) : <span>{Content}</span>}
+                            </li>
+                        );
+                    })}
+                </ul>
+            </div>
         </section>
     );
 }

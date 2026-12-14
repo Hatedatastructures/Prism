@@ -3,6 +3,26 @@
 
 namespace Prism::Tuic
 {
+    namespace
+    {
+        template <class StatePtr, class AssociationPtr>
+        auto PostFinishAssociation(const StatePtr& Self, const AssociationPtr& Value,
+            std::exception_ptr Error) noexcept
+            -> void
+        {
+            try
+            {
+                Net::post(Self->Config.Executor,
+                    [Self, Value, Error = std::move(Error)]() mutable
+                    { Self->FinishAssociation(Value, std::move(Error)); });
+            }
+            catch (...)
+            {
+                Self->RecordFailure({Prism::Fault::Code::ResourceUnavailable});
+            }
+        }
+    } // namespace
+
     auto DatagramSession::State::NotifyCancellationRetry(std::weak_ptr<State> Owner) noexcept
         -> void
     {
@@ -367,11 +387,8 @@ namespace Prism::Tuic
                 auto Self = shared_from_this();
                 Net::co_spawn(*AssociationExecutor, RunAssociation(Self, Value),
                     Net::bind_cancellation_slot(Value->Cancellation.slot(),
-                        [Self, Value](std::exception_ptr Error)
-                        {
-                            Net::post(Self->Config.Executor, [Self, Value, Error = std::move(Error)]() mutable
-                                { Self->FinishAssociation(Value, std::move(Error)); });
-                        }));
+                        [Self, Value](std::exception_ptr Error) noexcept
+                        { PostFinishAssociation(Self, Value, std::move(Error)); }));
             }
             catch (...)
             {

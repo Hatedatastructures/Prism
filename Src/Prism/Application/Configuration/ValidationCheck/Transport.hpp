@@ -47,8 +47,8 @@ namespace Prism::Application::Configuration::Validation
         const std::string& Path;
         /** @brief 本上下文拥有的 传输 选项路径。 */
         const std::string OptionsPath;
-        /** @brief 调用期间借用的秘密与能力校验选项。 */
-        const ValidationOptions& Options;
+        /** @brief 调用期间借用的秘密解析和凭据策略。 */
+        const CredentialCheck& Credentials;
     };
 
     /**
@@ -127,7 +127,7 @@ namespace Prism::Application::Configuration::Validation
             return ResultValue;
         }
         if (const auto ResultValue = ValidateSecretReference(TypedOptions.PrivateKeyRef,
-                Context.OptionsPath + ".PrivateKeyRef", Context.Options);
+                Context.OptionsPath + ".PrivateKeyRef", Context.Credentials);
             !ResultValue)
         {
             return ResultValue;
@@ -155,7 +155,7 @@ namespace Prism::Application::Configuration::Validation
                 "ShadowTls Version must be 3");
         }
         if (const auto ResultValue = ValidateSecretReference(TypedOptions.PasswordSecretRef,
-                Context.OptionsPath + ".PasswordSecretRef", Context.Options);
+                Context.OptionsPath + ".PasswordSecretRef", Context.Credentials);
             !ResultValue)
         {
             return ResultValue;
@@ -217,7 +217,7 @@ namespace Prism::Application::Configuration::Validation
             return ResultValue;
         }
         if (const auto ResultValue = ValidateSecretReference(TypedOptions.PasswordSecretRef,
-                Context.OptionsPath + ".PasswordSecretRef", Context.Options);
+                Context.OptionsPath + ".PasswordSecretRef", Context.Credentials);
             !ResultValue)
         {
             return ResultValue;
@@ -370,11 +370,11 @@ namespace Prism::Application::Configuration::Validation
      * @brief 校验单个 传输 及其实例化选项。
      * @param Carrier 调用期间借用的 carrier 配置。
      * @param Path 调用期间借用的 传输 配置路径。
-     * @param Options 调用期间借用的校验选项。
+     * @param Credentials 调用期间借用的秘密解析和凭据策略。
      * @return 校验通过时成功，否则返回首个配置错误。
      */
     [[nodiscard]] inline auto ValidateCarrier(const Prism::Contract::TransportConfig& Carrier,
-        const std::string& Path, const ValidationOptions& Options)
+        const std::string& Path, const CredentialCheck& Credentials)
         -> Result
     {
         if (IsStackProtocolBuiltin(Carrier.Builtin))
@@ -383,7 +383,7 @@ namespace Prism::Application::Configuration::Validation
                 "AnyTLS and TrustTunnel are stack protocols and cannot be carriers");
         }
 
-        const CarrierOptionsValidationContext Context{Carrier, Path, Path + ".Options", Options};
+        const CarrierOptionsValidationContext Context{Carrier, Path, Path + ".Options", Credentials};
         return std::visit([&Context](const auto& TypedOptions) -> Result
             { return ValidateCarrierOptions(TypedOptions, Context); }, Carrier.Options);
     }
@@ -391,14 +391,15 @@ namespace Prism::Application::Configuration::Validation
     /**
      * @brief 按配置顺序校验 传输 集合并登记标识。
      * @param Carriers 调用期间借用的 传输 配置集合。
-     * @param Options 调用期间借用的校验选项。
+     * @param Credentials 调用期间借用的秘密解析和凭据策略。
      * @param[in,out] Ids 调用期间借用的标识集合；成功检查的标识会写入其中。
      * @return 全部 传输 有效时成功，否则返回首个配置错误。
      */
     [[nodiscard]] inline auto ValidateCarriers(const std::vector<Prism::Contract::TransportConfig>& Carriers,
-        const ValidationOptions& Options, std::unordered_set<std::string>& Ids)
+        const CredentialCheck& Credentials, std::unordered_set<std::string>& Ids)
         -> Result
     {
+        const auto& Options = Credentials.Options;
         for (std::size_t Index = 0; Index < Carriers.size(); ++Index)
         {
             const auto& Carrier = Carriers[Index];
@@ -429,7 +430,7 @@ namespace Prism::Application::Configuration::Validation
             {
                 return ResultValue;
             }
-            if (const auto ResultValue = ValidateCarrier(Carrier, Path, Options); !ResultValue)
+            if (const auto ResultValue = ValidateCarrier(Carrier, Path, Credentials); !ResultValue)
             {
                 return ResultValue;
             }

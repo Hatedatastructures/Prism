@@ -2,6 +2,7 @@
  * @file LifecycleProp.cpp
  * @brief SessionRegistry 分片并发、IoActivity 位图槽位、SOO Strand 与 DNS 缓存/规则属性测试。
  */
+#include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Executor/IoContextOwner.hpp>
 #include <Prism/Infra/Executor/Strand.hpp>
@@ -10,6 +11,8 @@
 #include <Prism/Network/Dns/Rules.hpp>
 #include <Prism/Network/DomainName.hpp>
 #include <Prism/Network/Transport/Activity/IoActivity.hpp>
+#include <Prism/Protocols/Common/QuicState.hpp>
+#include <Prism/Protocols/Quic/Lifecycle.hpp>
 #include <Prism/Runtime/Network/ActiveTransport.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Controller.hpp>
 #include <Prism/Runtime/Session/Lifecycle/Registry.hpp>
@@ -485,5 +488,90 @@ namespace
         for (auto& W : Consumers)
             W.join();
         EXPECT_EQ(Corruptions.load(), 0);
+    }
+
+    TEST(LifecyclePropertyTest, QuicLifeRetriesTransientDrainAndReleasesOnce)
+    {
+        class RetryableQuicLife final : public Prism::Protocols::QuicLife
+        {
+        public:
+            RetryableQuicLife(Prism::Protocols::QuicPrep Input, std::atomic<int>& CloseCountValue,
+                std::atomic<int>& DrainCountValue)
+                : Prism::Protocols::QuicLife(std::move(Input)), CloseCount_(CloseCountValue),
+                  DrainCount_(DrainCountValue)
+            {
+            }
+
+            auto CloseProtocol()
+                -> void override
+            {
+                CloseCount_.fetch_add(1, std::memory_order_acq_rel);
+            }
+
+            [[nodiscard]] auto DrainProtocol()
+                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>> override
+            {
+                const int Attempt = DrainCount_.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (Attempt == 1)
+                {
+                    co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+                }
+                co_return std::expected<void, Prism::Fault::Failure>{};
+            }
+
+        private:
+            std::atomic<int>& CloseCount_;
+            std::atomic<int>& DrainCount_;
+        };
+
+        auto Owner = Prism::Executor::IoContextOwner::Create();
+        auto State = std::make_shared<Prism::Protocols::QuicState>(Owner->Io.get_executor());
+        std::atomic<int> CloseCount{0};
+        std::atomic<int> DrainCount{0};
+        std::atomic<int> ObserverCount{0};
+
+        Prism::Protocols::QuicPrep Prep{};
+        Prep.Listener.Executor = Owner->Io.get_executor();
+        Prep.Listener.ProtocolExecutor = Owner->Io.get_executor();
+        Prep.Request.OnClosed = [&]() { ObserverCount.fetch_add(1, std::memory_order_acq_rel); };
+        Prep.Lifetime = State;
+
+        auto Life = std::make_shared<RetryableQuicLife>(std::move(Prep), CloseCount, DrainCount);
+        ASSERT_TRUE(State->Track(Life));
+
+        auto RunDrain = [&](std::expected<void, Prism::Fault::Failure>& Out)
+        {
+            Owner->Io.restart();
+            Prism::Testing::RunCoro(Owner->Io,
+                [&]() -> Net::awaitable<void>
+                {
+                    Out = co_await Life->Drain();
+                    co_return;
+                }());
+        };
+
+        std::expected<void, Prism::Fault::Failure> FirstDrain;
+        RunDrain(FirstDrain);
+        ASSERT_FALSE(FirstDrain.has_value());
+        EXPECT_EQ(FirstDrain.error().Code, Prism::Fault::Code::WouldBlock);
+        EXPECT_EQ(ObserverCount.load(), 0);
+        EXPECT_FALSE(State->PendingCloseFailure().has_value());
+
+        std::expected<void, Prism::Fault::Failure> SecondDrain;
+        RunDrain(SecondDrain);
+        ASSERT_TRUE(SecondDrain.has_value());
+        EXPECT_EQ(ObserverCount.load(), 1);
+        EXPECT_EQ(DrainCount.load(), 2);
+
+        std::expected<void, Prism::Fault::Failure> ThirdDrain;
+        RunDrain(ThirdDrain);
+        ASSERT_TRUE(ThirdDrain.has_value());
+        EXPECT_EQ(ObserverCount.load(), 1);
+
+        Life.reset();
+        State->Close();
+        Owner->Io.restart();
+        Prism::Testing::RunCoro(Owner->Io,
+            []() -> Net::awaitable<void> { co_return; }());
     }
 } // namespace

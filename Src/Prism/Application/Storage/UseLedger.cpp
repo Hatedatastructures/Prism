@@ -27,7 +27,12 @@ namespace Prism::Application::Storage
         auto Updated = Account::AdvanceUsageSchedule(Previous, Request);
         if (!Updated)
             return std::unexpected(Updated.error());
-        StoreSchedule(Request.AccountKey, *Updated);
+        const bool Changed = !Previous || Previous->Current != Updated->Current ||
+            Previous->Active != Updated->Active || Previous->Pending != Updated->Pending;
+        if (Changed)
+        {
+            StoreSchedule(Request.AccountKey, *Updated);
+        }
         if (Previous && Previous->Current.Start == Updated->Current.Start &&
             Previous->Current.End != Updated->Current.End)
             UpdateCycleEnd(Request.AccountKey, Updated->Current);
@@ -158,6 +163,28 @@ namespace Prism::Application::Storage
         InsertAdjustment(Request, Snapshot);
         Transaction.Commit();
         return Snapshot;
+    }
+
+    auto UseLedger::PruneClosedReservations(const std::int64_t BeforeCycleEnd, const std::size_t Limit)
+        -> std::uint64_t
+    {
+        if (Limit == 0U)
+        {
+            return 0U;
+        }
+        Prism::Storage::Transaction Transaction(Database_);
+        auto Delete = Database_.Prepare(R"sql(DELETE FROM usage_reservation WHERE rowid IN (
+SELECT rowid FROM usage_reservation WHERE state!=0 AND cycle_end IS NOT NULL AND cycle_end<? ORDER BY cycle_end ASC LIMIT ?))sql");
+        Delete.Integer(1, BeforeCycleEnd);
+        Delete.Integer(2, static_cast<std::int64_t>(Limit));
+        Delete.Run();
+        const auto Deleted = Database_.Changes();
+        Transaction.Commit();
+        if (Deleted <= 0)
+        {
+            return 0U;
+        }
+        return static_cast<std::uint64_t>(Deleted);
     }
 
     auto UseLedger::StoreSchedule(std::string_view AccountKey, const Account::UsageSchedule& Value)

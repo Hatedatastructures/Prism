@@ -285,8 +285,7 @@ namespace Prism::Tuic
                     continue;
                 }
                 auto Packet = std::move(**Complete);
-                Output = ReceivedDatagram{Packet.AssocId, std::move(Packet.dst),
-                    DatagramPayload(Packet.payload.begin(), Packet.payload.end())};
+                Output = ReceivedDatagram{Packet.AssocId, std::move(Packet.dst), std::move(Packet.payload)};
                 co_return Prism::Fault::Failure{};
             }
         }

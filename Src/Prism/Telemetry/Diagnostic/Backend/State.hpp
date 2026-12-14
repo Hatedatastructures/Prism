@@ -326,17 +326,19 @@ namespace Prism::Diagnose::Detail
         /** @brief 消费队列并执行最终刷新的工作线程。 */
         std::thread Worker_{};
         /** @brief worker 已读取的单调队列计数；按容量取模索引槽。 */
-        std::atomic<std::uint64_t> Read_{0U};
+        alignas(64) std::atomic<std::uint64_t> Read_{0U};
         /** @brief 生产者已发布的单调队列计数；按容量取模索引槽。 */
-        std::atomic<std::uint64_t> Write_{0U};
+        alignas(64) std::atomic<std::uint64_t> Write_{0U};
         /** @brief 下一条普通消息使用的单调提交序号。 */
         std::atomic<std::uint64_t> NextSequence_{1U};
         /** @brief 重置以来观测到的队列占用高水位。 */
         std::atomic<std::size_t> QueueHighWatermark_{0U};
         /** @brief 串行化消息和控制命令的入队与发布。 */
         std::atomic_flag EnqueueGate_ = ATOMIC_FLAG_INIT;
+        /** @brief 正在等待入队门闩的停机或异常处理线程计数。 */
+        std::atomic<std::uint32_t> EnqueueWaiters_{0U};
         /** @brief 是否仍接收新消息并允许准备或发布新代次。 */
-        std::atomic<bool> Accepting_{true};
+        alignas(64) std::atomic<bool> Accepting_{true};
         /** @brief 是否已进入最终关闭且不再接收入队。 */
         std::atomic<bool> Stopping_{false};
         /** @brief 工作线程是否因未捕获异常停止。 */

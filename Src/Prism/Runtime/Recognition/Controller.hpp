@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -95,8 +96,13 @@ namespace Prism::Recognition
         /** @brief 单协程直接竞速的共享状态，防止定时器或取消通道迟到回调悬垂。 */
         struct DirectRaceState final
         {
+            /** @brief 未登记在时间轮中的哨兵槽位值。 */
+            static constexpr std::size_t InvalidWheelSlot = (std::numeric_limits<std::size_t>::max)();
+
             /** @brief 业务操作是否已结束。 */
             bool Finished{false};
+            /** @brief 当前在 CoarseRecognitionWheel 中的槽位索引，便于 O(1) 移除。 */
+            std::size_t WheelSlot{InvalidWheelSlot};
             /** @brief 先行触发的控制事件。 */
             std::optional<RecognitionControlEvent> Event;
             /** @brief 取消载体动作抛出的首个异常。 */
@@ -144,41 +150,52 @@ namespace Prism::Recognition
             std::size_t ActiveCount{0U};
             bool Armed{false};
 
+            auto OnTick(const boost::system::error_code Error) noexcept -> void
+            {
+                if (Error || !Armed)
+                    return;
+                const auto Now = RecognitionControl::Clock::now();
+                std::size_t WriteIdx = 0U;
+                for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
+                {
+                    auto Target = Entries[ReadIdx].Target.lock();
+                    if (!Target || Target->Finished)
+                    {
+                        if (Target)
+                        {
+                            Target->WheelSlot = DirectRaceState::InvalidWheelSlot;
+                        }
+                        continue;
+                    }
+                    if (Now >= Entries[ReadIdx].Deadline)
+                    {
+                        Target->WheelSlot = DirectRaceState::InvalidWheelSlot;
+                        Target->Trigger(RecognitionControlEvent::TimedOut);
+                        continue;
+                    }
+                    if (WriteIdx != ReadIdx)
+                    {
+                        Entries[WriteIdx] = std::move(Entries[ReadIdx]);
+                    }
+                    Target->WheelSlot = WriteIdx;
+                    ++WriteIdx;
+                }
+                Entries.resize(WriteIdx);
+                if (ActiveCount == 0U && Entries.empty())
+                {
+                    Armed = false;
+                    Timer.reset();
+                    return;
+                }
+                ScheduleTick();
+            }
+
             auto ScheduleTick() -> void
             {
                 if (!Timer || !Armed)
                     return;
                 Timer->expires_after(std::chrono::milliseconds(250));
-                Timer->async_wait(
-                    [this](const boost::system::error_code Error) noexcept
-                    {
-                        if (Error || !Armed)
-                            return;
-                        const auto Now = RecognitionControl::Clock::now();
-                        std::size_t WriteIdx = 0U;
-                        for (std::size_t ReadIdx = 0U; ReadIdx < Entries.size(); ++ReadIdx)
-                        {
-                            auto Target = Entries[ReadIdx].Target.lock();
-                            if (!Target || Target->Finished)
-                                continue;
-                            if (Now >= Entries[ReadIdx].Deadline)
-                            {
-                                Target->Trigger(RecognitionControlEvent::TimedOut);
-                                continue;
-                            }
-                            if (WriteIdx != ReadIdx)
-                                Entries[WriteIdx] = std::move(Entries[ReadIdx]);
-                            ++WriteIdx;
-                        }
-                        Entries.resize(WriteIdx);
-                        if (ActiveCount == 0U && Entries.empty())
-                        {
-                            Armed = false;
-                            Timer.reset();
-                            return;
-                        }
-                        ScheduleTick();
-                    });
+                Timer->async_wait([this](const boost::system::error_code Error) noexcept { OnTick(Error); });
             }
 
             [[nodiscard]] auto Register(const Net::any_io_executor& Executor,
@@ -195,6 +212,7 @@ namespace Prism::Recognition
                     Entries.clear();
                     ContextTag = Tag;
                 }
+                Target->WheelSlot = Entries.size();
                 Entries.push_back(Entry{Deadline, Target});
                 ++ActiveCount;
                 if (!Armed)
@@ -206,8 +224,23 @@ namespace Prism::Recognition
                 return true;
             }
 
-            auto Unregister() noexcept -> void
+            auto Unregister(DirectRaceState& Target) noexcept -> void
             {
+                const auto Slot = Target.WheelSlot;
+                Target.WheelSlot = DirectRaceState::InvalidWheelSlot;
+                if (Slot < Entries.size())
+                {
+                    const auto Last = Entries.size() - 1U;
+                    if (Slot != Last)
+                    {
+                        Entries[Slot] = std::move(Entries[Last]);
+                        if (auto Moved = Entries[Slot].Target.lock())
+                        {
+                            Moved->WheelSlot = Slot;
+                        }
+                    }
+                    Entries.pop_back();
+                }
                 if (ActiveCount == 0U)
                     return;
                 --ActiveCount;
@@ -307,7 +340,7 @@ namespace Prism::Recognition
             }
             Race->Finished = true;
             if (UsesWheel)
-                GetThreadRecognitionWheel().Unregister();
+                GetThreadRecognitionWheel().Unregister(*Race);
             else if (Timer)
                 (void)Timer->cancel();
             if (Request.Control.CancelChannel)

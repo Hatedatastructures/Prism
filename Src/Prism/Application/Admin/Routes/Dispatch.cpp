@@ -382,6 +382,16 @@ namespace Prism::Operations::RouteDispatch
         }
         if (Request.Method == "POST")
         {
+            if (Request.Target == "/Operations/UsageAdjustments")
+            {
+                auto Adjust = ParseAdjustment(Request.Body, Request.IdempotencyKey);
+                if (!Adjust)
+                {
+                    return std::unexpected(RouteFailure{400, "bad_usage_adjustment"});
+                }
+                Adjust->Correlation = *Correlation;
+                return RouteValue{Command{std::move(*Adjust)}};
+            }
             return MakePostRoute(Parts, *Correlation, Request.Body);
         }
         return std::unexpected(RouteFailure{405, "method_not_allowed"});

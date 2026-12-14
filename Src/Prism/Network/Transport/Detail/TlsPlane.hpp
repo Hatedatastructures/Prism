@@ -9,6 +9,7 @@
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/buffer.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/ssl/detail/engine.hpp>
@@ -19,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -308,6 +310,8 @@ namespace Prism::Transport::Detail
         bool Failed_{false};
         /** @brief 冲刷串行化：同一时刻只允许一个协程执行 FlushAggregate 的索引变更与写循环。 */
         bool FlushActive_{false};
+        /** @brief 聚合冲刷并发争用时延迟创建的事件唤醒通道，消除 100% CPU 空转。 */
+        std::optional<boost::asio::experimental::channel<void(boost::system::error_code)>> FlushWaiters_;
         /** @brief 按需升级大流量连接的叶 socket 内核缓冲至 1 MiB。 */
         auto TuneBulkBuffers() noexcept
             -> void;
@@ -396,24 +400,34 @@ namespace Prism::Transport::Detail
         {
             if (!!Cancellation.cancelled() || !DirectView_ || !DirectView_->IsDuplexValid())
                 co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
-            co_await boost::asio::post(Executor_, boost::asio::use_awaitable);
+            if (!FlushWaiters_)
+                FlushWaiters_.emplace(Executor_, 1U);
+            boost::system::error_code WaitError;
+            co_await FlushWaiters_->async_receive(
+                boost::asio::redirect_error(boost::asio::use_awaitable, WaitError));
         }
         if (!!Cancellation.cancelled())
             co_return Prism::IoResult{0, {Prism::Fault::Code::Canceled}};
         FlushActive_ = true;
 
-        /** @brief 离开冲刷作用域时清除活动标志。 */
+        /** @brief 离开冲刷作用域时清除活动标志并唤醒等待者。 */
         struct FlushGuard final
         {
             /** @brief 标记聚合冲刷是否在途的状态。 */
             bool& Active;
+            /** @brief 可选的等待通知通道。 */
+            std::optional<boost::asio::experimental::channel<void(boost::system::error_code)>>& Waiters;
 
-            /** @brief 退出冲刷作用域时清除在途标志。 */
+            /** @brief 退出冲刷作用域时清除在途标志并投递一次唤醒。 */
             ~FlushGuard()
             {
                 Active = false;
+                if (Waiters)
+                {
+                    (void)Waiters->try_send(boost::system::error_code{});
+                }
             }
-        } Guard{FlushActive_};
+        } Guard{FlushActive_, FlushWaiters_};
 
         std::size_t Sent = 0;
         while (AggregateSent_ < AggregateUsed_)

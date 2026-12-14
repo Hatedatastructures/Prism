@@ -118,23 +118,27 @@ namespace Prism::Mux
         }
 
         /**
-         * @brief 请求写方向半关闭并尽力发送 FIN。
-         * @return 等待发送尝试结束；不保证对端收到 FIN。
+         * @brief 请求写方向半关闭并发送 FIN。
+         * @return 等待发送结束并返回协议错误码；成功或已发送返回空错误。
          */
         auto Shutdown()
-            -> Net::awaitable<void>
+            -> Net::awaitable<ProtocolEc>
         {
             co_await Net::dispatch(Ex_, Net::use_awaitable);
             if (FinSent_)
             {
-                co_return;
+                co_return ProtocolEc{};
             }
-            FinSent_ = true;
-            if (Session_)
+            if (!Session_)
             {
-                co_await Session_->SendFin(Id_);
+                co_return make_error_code(Error::BrokenPipe);
             }
-            co_return;
+            const auto ErrorValue = co_await Session_->SendFin(Id_);
+            if (!ErrorValue)
+            {
+                FinSent_ = true;
+            }
+            co_return ErrorValue;
         }
 
         /**

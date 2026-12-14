@@ -1,4 +1,7 @@
-# Prism 性能与微基准测试入口。
+# Prism 功能、性能与微基准测试入口。
+AddPrismTest(Operations/Readings.cpp OperationsReadingsTest)
+target_link_libraries(OperationsReadingsTest PRIVATE PrismOperations PrismRuntime PrismAccount PrismStatistics)
+
 add_subdirectory(Protocols/Common)
 add_subdirectory(Protocols/Http/V1)
 add_subdirectory(Protocols/Http/V3)

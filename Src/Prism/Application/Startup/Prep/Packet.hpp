@@ -70,7 +70,7 @@ namespace Prism::Application::Startup::DatagramServices
             for (const auto& Binding : Previous->RetiredBindings())
             {
                 const auto AdmissionsOpen = Binding.UseState && Binding.UseState->AdmissionOpen();
-                if (Binding.Owner && (AdmissionsOpen || Binding.Owner->HasActiveAssociations()))
+                if (Binding.Owner && (AdmissionsOpen || Binding.Owner->ActiveAssociationCount().value_or(1U) != 0U))
                 {
                     Retired.push_back(Binding);
                 }
@@ -78,7 +78,7 @@ namespace Prism::Application::Startup::DatagramServices
             for (const auto& Binding : Previous->Bindings())
             {
                 const auto AdmissionsOpen = Binding.UseState && Binding.UseState->AdmissionOpen();
-                if (Binding.Owner && (AdmissionsOpen || Binding.Owner->HasActiveAssociations()))
+                if (Binding.Owner && (AdmissionsOpen || Binding.Owner->ActiveAssociationCount().value_or(1U) != 0U))
                 {
                     Retired.push_back(Binding);
                 }
@@ -189,12 +189,22 @@ namespace Prism::Application::Startup::DatagramServices
      * @param Runtime 调用期间有效的启动事务运行时状态。
      * @param 2 当前启动阶段结果；本函数不读取。
      */
-    inline auto Build(const RuntimeOwner& Runtime, const GenerationPhase::Result&)
+    inline auto Build(const RuntimeOwner& Runtime, const GenerationPhase::Result& Phase)
         -> void
     {
         Runtime->DatagramClassifier = std::make_shared<Prism::Boundary::DatagramClassifier>();
-        auto AdmissionBudget =
-            std::make_shared<Prism::Boundary::QuicBudget>(Prism::Boundary::QuicAdmissionBudgetLimits{4096});
+        std::size_t QuicCapacity = 16384U;
+        if (Phase.Generation)
+        {
+            const auto MaxConns =
+                static_cast<std::size_t>(Phase.Generation->Configuration().Runtime.MaxConnections);
+            if (MaxConns > QuicCapacity)
+            {
+                QuicCapacity = MaxConns;
+            }
+        }
+        auto AdmissionBudget = std::make_shared<Prism::Boundary::QuicBudget>(
+            Prism::Boundary::QuicAdmissionBudgetLimits{QuicCapacity});
         Runtime->QuicPacketGateway = std::make_shared<Prism::Boundary::QuicGateway>(
             Prism::Boundary::QuicPacketGatewayOptions{.AdmissionBudget = std::move(AdmissionBudget)});
         Runtime->DatagramListener =

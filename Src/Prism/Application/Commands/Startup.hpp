@@ -129,6 +129,19 @@ namespace Prism::Application::OperationsStartup
         }
         else if constexpr (std::is_same_v<ValueType, Prism::Operations::ManagementQuery>)
         {
+            if (const auto* Read = std::get_if<Prism::Operations::HistoryRead>(&Value.Value))
+            {
+                co_return OperationsManagementQueries::MakeHistory(*State, *Read, Value.Correlation);
+            }
+            if (auto* Read = std::get_if<Prism::Operations::UsageRead>(&Value.Value))
+            {
+                co_return co_await OperationsManagementQueries::ReadUsage(State, std::move(*Read),
+                    Value.Correlation);
+            }
+            if (const auto* Read = std::get_if<Prism::Operations::SearchRead>(&Value.Value))
+            {
+                co_return OperationsManagementQueries::Search(*State, *Read, Value.Correlation);
+            }
             const auto HealthResult =
                 MakeOperationsHealth(State, Prism::Operations::HealthQuery{Value.Correlation});
             const auto* Health = std::get_if<Prism::Operations::HealthSnapshot>(&HealthResult.Value);
@@ -177,6 +190,10 @@ namespace Prism::Application::OperationsStartup
         if constexpr (std::is_same_v<ValueType, Prism::Operations::ReloadCommand>)
         {
             co_return Prism::Application::OperationsReload::StartReload(State, Value, Completion);
+        }
+        else if constexpr (std::is_same_v<ValueType, Prism::Operations::AdjustCommand>)
+        {
+            co_return co_await OperationsManagementQueries::AdjustUsage(State, std::move(Value));
         }
         else if constexpr (std::is_same_v<ValueType, Prism::Operations::RevokeCommand>)
         {

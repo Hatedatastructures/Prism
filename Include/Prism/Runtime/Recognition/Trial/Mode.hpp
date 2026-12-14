@@ -86,6 +86,10 @@ namespace Prism::Recognition
             bool Indexed{false};
             /** @brief 上一轮准备是否需要更多数据。 */
             bool PreparedNeedMore{false};
+            /** @brief 是否已回退到通用异步试探路径并初始化 Active 列表。 */
+            bool AsyncFallbackInitialized{false};
+            /** @brief 跨多轮 NeedMore 复用的同步分类器过滤状态。 */
+            FastClassifyState ClassifyState{};
             /** @brief 候选索引与结构检查计划。 */
             TrialPlan Plan;
             /** @brief 路由、胜者与结果归一化逻辑。 */

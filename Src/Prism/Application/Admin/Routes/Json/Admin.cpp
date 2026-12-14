@@ -579,8 +579,18 @@ namespace Prism::Operations::HttpDetail
             {
                 return AppendTracePage(Writer, Payload);
             }
-            else
-                return AppendManagementPage(Writer, Payload, AppendOperation);
+            else if constexpr (std::is_same_v<ValueType, HistoryWindows>)
+            {
+                return AppendHistoryWindows(Writer, Payload);
+            }
+            else if constexpr (std::is_same_v<ValueType, UsageView>)
+            {
+                return AppendUsageView(Writer, Payload);
+            }
+            else if constexpr (std::is_same_v<ValueType, SearchResults>)
+            {
+                return AppendSearchResults(Writer, Payload);
+            }
         }
     } // namespace
 

@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 namespace
@@ -119,7 +120,12 @@ namespace Prism::Account::Detail
         [[nodiscard]] auto Available() const noexcept
             -> std::uint64_t
         {
-            return State_.load(std::memory_order_acquire) & Mask;
+            const auto State = State_.load(std::memory_order_acquire);
+            if (State & Closed)
+            {
+                return 0;
+            }
+            return State & Mask;
         }
 
     private:
@@ -131,7 +137,20 @@ namespace Prism::Account::Detail
         const Contract::PayloadRequest& Request) noexcept
         -> std::expected<BandwidthDecision, Fault::Failure>
     {
-        if (Gate_.test_and_set(std::memory_order_acquire))
+        bool Acquired = false;
+        for (std::size_t Spin = 0U; Spin < 64U; ++Spin)
+        {
+            if (!Gate_.test(std::memory_order_relaxed) && !Gate_.test_and_set(std::memory_order_acquire))
+            {
+                Acquired = true;
+                break;
+            }
+            if ((Spin & 15U) == 15U)
+            {
+                std::this_thread::yield();
+            }
+        }
+        if (!Acquired)
         {
             return std::unexpected(MakeFailure(FailureReason::Busy));
         }
@@ -193,7 +212,24 @@ namespace Prism::Account::Detail
     auto BandwidthBucket::Refund(const std::uint64_t Bytes) noexcept
         -> void
     {
-        if (Bytes == 0 || Gate_.test_and_set(std::memory_order_acquire))
+        if (Bytes == 0)
+        {
+            return;
+        }
+        bool Acquired = false;
+        for (std::size_t Spin = 0U; Spin < 64U; ++Spin)
+        {
+            if (!Gate_.test(std::memory_order_relaxed) && !Gate_.test_and_set(std::memory_order_acquire))
+            {
+                Acquired = true;
+                break;
+            }
+            if ((Spin & 15U) == 15U)
+            {
+                std::this_thread::yield();
+            }
+        }
+        if (!Acquired)
         {
             return;
         }
@@ -304,6 +340,14 @@ namespace Prism::Account
             {
                 Limit = Transfer.DownloadBytesPerSecond;
             }
+            if (!Limit)
+            {
+                co_return co_await AcquireCredit(Request, Policy);
+            }
+            if (*Limit == 0U)
+            {
+                co_return std::unexpected(Failure{Fault::Code::Forbidden});
+            }
             const auto Decision = Bandwidth_[Direction].TryTake(Limit, Request);
             if (!Decision || Decision->Bytes == 0)
             {
@@ -332,10 +376,6 @@ namespace Prism::Account
                 co_return std::unexpected(Granted.error());
             }
             Bandwidth_[Direction].Refund(Candidate.Bytes - Granted->Bytes());
-            if (!Limit)
-            {
-                co_return std::move(*Granted);
-            }
             const auto Bytes = Granted->Bytes();
             auto Settlement =
                 std::make_shared<DirectionSettlement>(shared_from_this(), Direction, std::move(*Granted));
@@ -354,10 +394,6 @@ namespace Prism::Account
         if (!Policy->Settings().Transfer.TrafficBytes)
         {
             return true;
-        }
-        if (*Policy->Settings().Transfer.TrafficBytes == 0)
-        {
-            return false;
         }
         const auto Credit = Credit_.load(std::memory_order_acquire);
         return (Credit && Credit->Available() != 0) || Available_.load(std::memory_order_acquire) != 0;
@@ -401,6 +437,47 @@ namespace Prism::Account
             }
             co_return Snapshot;
         }
+    }
+
+    auto XferBudget::Adjust(UsageAdjustmentRequest Request)
+        -> Net::awaitable<std::expected<void, Failure>>
+    {
+        const auto Policy = CurrentPolicy();
+        const bool Ready = Policy && Options_.Persistence && Request.Usage.AccountKey == Options_.AccountKey;
+        if (!Ready)
+        {
+            co_return std::unexpected(Failure{Fault::Code::ResourceUnavailable});
+        }
+        Gate Guard(Gate_);
+        if (!Guard.Acquired())
+        {
+            co_return std::unexpected(Failure{Fault::Code::WouldBlock});
+        }
+        const auto Cycle = co_await Resolve(Policy);
+        if (!Cycle)
+        {
+            co_return std::unexpected(Cycle.error());
+        }
+        const bool Current = Cycle->Start == Request.Usage.Cycle.Start && CurrentPolicy() == Policy;
+        if (!Current)
+        {
+            co_return std::unexpected(Failure{Fault::Code::ReplayDetected});
+        }
+        Request.Usage.Cycle = *Cycle;
+        Request.Usage.LimitBytes = Policy->Settings().Transfer.TrafficBytes;
+        const auto Usage = Request.Usage;
+        const auto Adjusted = co_await Options_.Persistence->Adjust(std::move(Request));
+        if (!Adjusted)
+        {
+            co_return std::unexpected(Adjusted.error());
+        }
+        // 同一幂等键重放时返回首次调整的快照，须以当前余额更新准入缓存。
+        const auto Latest = co_await Options_.Persistence->Read(Usage);
+        if (Latest)
+        {
+            Available_.store(Latest->RemainingBytes, std::memory_order_release);
+        }
+        co_return std::expected<void, Failure>{};
     }
 
     auto XferBudget::Flush(const bool Final)
@@ -474,10 +551,6 @@ namespace Prism::Account
         if (!Finite)
         {
             co_return Permit{Request.Bytes};
-        }
-        if (*Finite == 0)
-        {
-            co_return std::unexpected(MakeFailure(FailureReason::ByteQuota));
         }
         if (!Options_.Persistence)
         {
@@ -583,6 +656,11 @@ namespace Prism::Account
         }
         Credit_.store(std::make_shared<Detail::UsageCredit>(std::move(*Reserved)), std::memory_order_release);
         Version_.store(Policy->Version().Value(), std::memory_order_release);
+        // 整包无法使用不足的尾额。保留这段信用给小包或流，避免反复申请同一余额。
+        if (Request.Datagram && Reserved->Bytes < Request.Bytes)
+        {
+            co_return std::unexpected(MakeFailure(FailureReason::ByteQuota));
+        }
         co_return std::expected<void, Failure>{};
     }
 

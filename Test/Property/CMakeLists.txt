@@ -33,9 +33,26 @@ target_link_libraries(TransportPropertyTest PRIVATE
 AddPrismTest(LifecycleProp.cpp LifecyclePropertyTest)
 target_link_libraries(LifecyclePropertyTest PRIVATE
     PrismFoundation
+    PrismIngressContract
     PrismTransport
+    PrismProtocolsCommon
+    PrismProtocolQuic
+    PrismProtocolQuicNative
     PrismRuntime
     PrismNet
+    Threads::Threads)
+
+AddPrismTest(RecoveryProp.cpp RecoveryPropertyTest 15)
+target_include_directories(RecoveryPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(RecoveryPropertyTest PRIVATE
+    PrismApplication
+    PrismDiagnostic
+    PrismProtocolMux
+    PrismProtocolRestls
+    PrismProtocolQuicNative
+    PrismProtocolHysteria2
+    PrismProtocolTuic
+    PrismTestMemoryStream
     Threads::Threads)
 
 AddPrismTest(ConcurrencyProp.cpp ConcurrencyPropertyTest)
@@ -74,3 +91,57 @@ target_link_libraries(CompositePropertyTest PRIVATE
     PrismProtocolTrojan
     PrismProtocolShadowsocks2022
     PrismTestMemoryStream)
+
+AddPrismTest(SecurityProp.cpp SecurityPropertyTest)
+target_include_directories(SecurityPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(SecurityPropertyTest PRIVATE
+    PrismFoundation
+    PrismNetworkModel
+    PrismNet
+    PrismTransport
+    PrismConfiguration
+    PrismOperations
+    PrismComposition
+    PrismProtocolReality
+    PrismApplication)
+
+AddPrismTest(PublicNetProp.cpp PublicNetPropertyTest 30)
+target_link_libraries(PublicNetPropertyTest PRIVATE
+    PrismFoundation
+    PrismRuntime
+    Threads::Threads)
+
+AddPrismTest(QuicNetProp.cpp QuicNetPropertyTest 30)
+target_link_libraries(QuicNetPropertyTest PRIVATE
+    PrismFoundation
+    PrismIngressContract
+    PrismBoundary
+    PrismNet
+    PrismProtocolQuic
+    PrismProtocolQuicNative
+    OpenSSL::Crypto
+    OpenSSL::SSL
+    Threads::Threads)
+
+AddPrismTest(AuditProp.cpp AuditPropertyTest 30)
+target_include_directories(AuditPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(AuditPropertyTest PRIVATE
+    PrismApplication
+    PrismConfiguration
+    PrismAccount
+    PrismRuntime
+    PrismStatistics
+    PrismProtocolQuic
+    PrismProtocolQuicNative
+    PrismOperations
+    Threads::Threads)
+
+AddPrismTest(GovernProp.cpp GovernPropertyTest 30)
+target_include_directories(GovernPropertyTest PRIVATE ${PROJECT_SOURCE_DIR}/Src)
+target_link_libraries(GovernPropertyTest PRIVATE
+    PrismApplication
+    PrismFoundation
+    PrismNet
+    PrismRuntime
+    PrismStatistics
+    Threads::Threads)

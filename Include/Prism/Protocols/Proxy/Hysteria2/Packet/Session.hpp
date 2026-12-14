@@ -4,6 +4,7 @@
  */
 
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Protocols/Proxy/Hysteria2/Session/Admission.hpp>
@@ -223,6 +224,8 @@ namespace Prism::Hysteria2
 
         /** @brief 会话持有的提供者、租约、执行器及回调。 */
         Options Options_;
+        /** @brief 在已认证账户下共享的传输额度。 */
+        Prism::Contract::PayloadAccess Budget_{};
         /** @brief 会话累计计数、首个失败及结束报告元数据。 */
         DatagramSessionReport Report_;
         /** @brief 根任务和关联共享的状态；未启动或退休后可为空。 */

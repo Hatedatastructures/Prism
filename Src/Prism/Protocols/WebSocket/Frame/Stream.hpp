@@ -152,7 +152,7 @@ namespace Prism::Ws::Detail
                 RxOffset_ = 0;
                 std::size_t DirectBytes = 0;
                 std::error_code ErrorCode;
-                if (!co_await Frame_.ReadNextDataFrameInto(Buffer, DirectBytes, RxPayload_, ErrorCode))
+                if (!co_await Frame_.ReadNextDataFrameInto({Buffer, DirectBytes, RxPayload_}, ErrorCode))
                 {
                     if (ErrorCode)
                     {

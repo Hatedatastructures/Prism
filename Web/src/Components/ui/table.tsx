@@ -60,7 +60,7 @@ function Table({
                 </div>
             </div>
             {HasOverflow && (
-                <p id={HintId} className="mt-1.5 text-xs text-muted-foreground">
+                <p id={HintId} className="mt-2 text-[13px] leading-5 text-balance text-muted-foreground">
                     左右滑动表格，或聚焦后使用方向键查看其余字段。
                 </p>
             )}

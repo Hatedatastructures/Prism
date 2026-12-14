@@ -90,7 +90,7 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 
 ### 属性测试（Test/Property/）
 
-[属性测试清单](../Test/Property/CMakeLists.txt) 将历史缺陷与关键边界条件收敛为快速、确定性的随机属性检查，默认随 `PRISM_BUILD_TESTING=ON` 注册七个 GoogleTest 目标：
+[属性测试清单](../Test/Property/CMakeLists.txt) 将历史缺陷与关键边界条件收敛为快速、确定性的随机属性检查，默认随 `PRISM_BUILD_TESTING=ON` 注册以下 GoogleTest 目标。
 
 | 目标 | 源码 | 覆盖范围 |
 | --- | --- | --- |
@@ -98,9 +98,11 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 | `ProtocolCodecPropertyTest` | [`ProtocolCodecProp.cpp`](../Test/Property/ProtocolCodecProp.cpp) | VMess 认证头、Shadowsocks 2022 分段/填充/批量解密、Trojan 缓冲握手与分段、Hysteria2 流水线首部、TrustTunnel 数据报分帧、Restls 基础哈希与篡改拒绝 |
 | `TransportPropertyTest` | [`TransportProp.cpp`](../Test/Property/TransportProp.cpp) | TLS ClientHello 扩展与 fuzz 安全、ReplayIo 取消与回退、ProbeBuf 携带 EOF 保留字节、XHTTP 预绑定写队列上限与结束顺序、PrefixRelay 流前缀与尾部、ByteStream 同步快路径等价性 |
 | `LifecyclePropertyTest` | [`LifecycleProp.cpp`](../Test/Property/LifecycleProp.cpp) | SessionRegistry 分片并发、IoActivity 位图槽位饱和与排空、Strand SOO、DNS LRU 缓存与规则引擎、BytePool 多线程零泄漏、FastAllocator 多线程完整性 |
+| `RecoveryPropertyTest` | [`RecoveryProp.cpp`](../Test/Property/RecoveryProp.cpp) | 失败停机保活、H2Mux 读复位和写失败、QUIC 半关闭和空数据报通道、协议别名计数、EDNS 记录数、慢上游取消、Restls 拒绝原因、静态资源完整性、空闲回收和日志额度 |
 | `ConcurrencyPropertyTest` | [`ConcurrencyProp.cpp`](../Test/Property/ConcurrencyProp.cpp) | LeasePool 64 槽并发、RateGate 无时钟反转、CloseStore 64 分片线性化、SerialIoExecutor、GenPublish、FutexSpinMutex 与 PrepAction 无丢失唤醒 |
 | `RecognitionPropertyTest` | [`RecognitionProp.cpp`](../Test/Property/RecognitionProp.cpp) | 零拷贝 ClientHello 视图与扁平路由、SIMD/SWAR 协议门控、单端口全协议快速分类与防死锁、RFC 9001 QUIC Initial 提取与单端口多 QUIC 分流 |
 | `CompositePropertyTest` | [`CompositeProp.cpp`](../Test/Property/CompositeProp.cpp) | MuxProvider `Auto` 多模式协商、PeelChain 多层代理嵌套零拷贝剥离与 LIFO 排空、密码学证据优先于 SOCKS5 `0x05` 碰撞 |
+| `SecurityPropertyTest` | [`SecurityProp.cpp`](../Test/Property/SecurityProp.cpp) | 出站地址策略、认证限流、管理接口和配置校验 |
 
 单端口识别的属性测试在 ASan 下也断言短包判定和重复分类结果。纳秒级时延阈值在常规构建中检查。
 
@@ -129,7 +131,9 @@ ctest --test-dir build --output-on-failure -j 32 --timeout 30
 
 `PRISM_ENABLE_BENCHMARK` 默认为 `ON`，启用 `Test/Prism/Benchmark/`、`Test/Performance/` 以及 `Test/Prism/Protocols/` 下挂载的性能与微基准目标。`SingMuxFirstResponsePerf` 由 `Test/Prism/Protocols/Multiplex/CMakeLists.txt` 无条件注册。协议性能源码放在 `Test/Performance/Protocol/`，由对应协议的 `Test/Prism/Protocols/` CMake 注册；需要分配计数的目标从 `Test/TestSupport/Benchmark/` 编译共用探针。
 
-`TransferMux.LaneCompletions` 用两种分片、1/2/4 条流、正反启动顺序和两种服务端启动时机检查 24 种组合。每条流须交付全部回显、观察双向 EOF、完成排空，并向协调者发送恰好一次结束通知。`Perf_TransferPerfMux` 单独运行每条流 64 MiB、7 字节分片的五轮性能负载。
+`TransferMux.LaneCompletions` 用两种分片（含 7 字节和 257 字节）、1/2/4 条流、正反启动顺序和两种服务端启动时机检查 24 种组合。每条流须交付全部回显、观察双向 EOF、完成排空，并向协调者发送恰好一次结束通知。`Perf_TransferPerfMux` 单独运行每条流 64 MiB、16 KiB 分片的五轮性能负载。
+
+`Perf_ProtocolTransferBench` 检查所有轮次的完成状态、传输字节、哈希和普通及对齐分配采样。报告中的短 I/O 次数取决于实际读取分段。`ProtocolTransferBench.Series` 用固定样本验证完整 I/O、短 I/O、哈希不一致和分配记录缺失时的判定。
 
 `MuxPerf` 覆盖 Smux 和 Yamux；H2Mux 使用 `MuxRealRootMatrix` 中的真实 Mux root 与 HTTP/2 会话测量吞吐和分块往返延迟。历史上名为 `H2muxTransfer100MB` 和 `H2muxThroughputLatency` 的结果来自未接入生产的旧帧实现，不能代表生产 H2Mux，也不能与当前入口混合比较。
 

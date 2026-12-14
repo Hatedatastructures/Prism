@@ -111,9 +111,10 @@ namespace Prism::Network::Dns::Detail
         }
 
         /**
-         * @brief 在调用方线程通过共享锁无 strand 切换读取缓存命中。
+         * @brief 在调用方线程通过共享锁无 strand 切换读取缓存命中，并按采样频率无阻塞提升 LRU。
          * @param Name 调用期间借用的已规范化域名。
          * @return 命中返回地址列表或负缓存错误；未命中返回空值。
+         * @note 严格每次提升仅由独占 Read 路径保证；并发快读每 8 次命中尝试无阻塞 try_to_lock 提升，不阻塞尾延迟。
          */
         [[nodiscard]] auto PeekConcurrent(const std::string_view Name)
             -> std::optional<std::expected<AddrList, Prism::Fault::Failure>>
@@ -131,7 +132,15 @@ namespace Prism::Network::Dns::Detail
             {
                 return std::nullopt;
             }
-            HitCount_.fetch_add(1U, std::memory_order_relaxed);
+            const auto Hits = HitCount_.fetch_add(1U, std::memory_order_relaxed) + 1U;
+            if ((Hits & 7U) == 0U)
+            {
+                std::unique_lock PromoteLock(CacheGate_, std::try_to_lock);
+                if (PromoteLock.owns_lock())
+                {
+                    Cache_.Touch(Name, static_cast<std::uint16_t>(QType::A));
+                }
+            }
             if (Cached->empty())
             {
                 return std::expected<AddrList, Prism::Fault::Failure>{

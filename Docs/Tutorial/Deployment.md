@@ -16,9 +16,12 @@
 ## 生产环境检查
 
 - 将 `Accounts[].Credential` 中的示例值替换为 `SecretRef`，通过服务管理器的环境变量或 secret store 注入秘密。不要把生产凭据放进配置仓库、容器镜像或命令参数。
-- `change-me` 等演示凭据只允许用于回环 TCP listener。部署前确认所有监听地址、端口、防火墙规则和容器端口映射；需要远程访问时，只开放确实需要的入口。
+- 只在回环代理入口使用演示凭据。监听 TCP、UDP 或 QUIC 的非回环地址时，启动和重载都检查账户、协议和承载使用的凭据，包括 `SecretRef` 解析后的值。
+- 公网部署应保留 `Runtime.AllowPrivateOutbound: false`、进程连接上限和每源 IP 的并发、速率及认证失败封禁。确认防火墙和容器端口映射只放行需要的 TCP 或 UDP 入口。
+- 公网入口应使用带加密的协议或承载。启用原生 TLS 时，使用客户端信任且覆盖所用主机名的证书，保留 `NativeTls.MinVersion: "TLS1.2"`，或在客户端均支持时设为 `"TLS1.3"`。
+- Reality 客户端与服务器应同步系统时间。服务端会检查认证时间戳，允许前后 120 秒偏差。
 - 确认证书、私钥、日志和 `Storage.Directory` 对运行 Prism 的账户有最小必要读写权限。优先使用绝对目录，避免服务的工作目录变化导致相对路径落到意外位置。
-- 启用 Operations 前先确定 endpoint 的网络可达范围。启用静态 Web 页面还需配置 `Operations.WebDirectory` 指向包含 catalog 和资源文件的完整目录；具体步骤见[管理 API 与 Web 控制台指南](Operations.md)。
+- 保持 `Operations.Enabled: false` 和 `Operations.ExposeBootstrapToken: false`，按需要启用。管理端口只监听回环地址，部署时保持本机访问，避免通过反向代理或端口映射暴露管理查询和 Bootstrap。Web 资源目录及启用步骤见[管理 API 与 Web 控制台指南](Operations.md)。
 - 停机服务管理器应发送 `SIGTERM` 或等效正常停止信号；`TimeoutStopSec` 等等待期限应长于配置里的 `Shutdown.Timeout`，为 drain 留出时间。
 
 ## Linux systemd 示例

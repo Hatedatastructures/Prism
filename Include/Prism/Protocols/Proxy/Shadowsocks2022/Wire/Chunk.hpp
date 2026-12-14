@@ -321,7 +321,7 @@ namespace Prism::Shadowsocks2022
             Out.clear();
             if (Data.size() < AeadTagLen ||
                 !detail::ValidAeadInput(
-                    detail::AeadInput{Key_, Nonce_, Data.first(Data.size() - AeadTagLen)}))
+                    detail::AeadInput{Key(), Nonce_, Data.first(Data.size() - AeadTagLen)}))
             {
                 return 0;
             }
@@ -361,7 +361,7 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto SealRawTo(std::span<const std::uint8_t> Plain, std::span<std::uint8_t> Out)
             -> std::size_t
         {
-            if (!detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Plain}) ||
+            if (!detail::ValidAeadInput(detail::AeadInput{Key(), Nonce_, Plain}) ||
                 Plain.size() > (std::numeric_limits<std::size_t>::max)() - AeadTagLen)
                 return 0;
             const auto Needed = Plain.size() + AeadTagLen;
@@ -386,7 +386,7 @@ namespace Prism::Shadowsocks2022
             -> bool
         {
             if (Data.size() < AeadTagLen || Data.size() - AeadTagLen != Out.size() ||
-                !detail::ValidAeadInput(detail::AeadInput{Key_, Nonce_, Data.first(Out.size())}))
+                !detail::ValidAeadInput(detail::AeadInput{Key(), Nonce_, Data.first(Out.size())}))
                 return false;
             auto* Cipher = Context();
             if (!Cipher ||
@@ -403,7 +403,7 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto Key() const noexcept
             -> std::span<const std::uint8_t>
         {
-            return Key_;
+            return std::span<const std::uint8_t>(Key_.data(), KeyLen_);
         }
 
         /**
@@ -438,7 +438,7 @@ namespace Prism::Shadowsocks2022
             Out.clear();
             if (Data.size() < AeadTagLen ||
                 !detail::ValidAeadInput(
-                    detail::AeadInput{Key_, Nonce_, Data.first(Data.size() - AeadTagLen)}))
+                    detail::AeadInput{Key(), Nonce_, Data.first(Data.size() - AeadTagLen)}))
             {
                 return false;
             }
@@ -475,8 +475,10 @@ namespace Prism::Shadowsocks2022
         [[nodiscard]] auto OpenBlock(std::span<const std::uint8_t> Data, std::span<std::uint8_t> Out)
             -> bool;
 
-        /** @brief 构建与解析器拥有的会话密钥。 */
-        std::vector<std::uint8_t> Key_;
+        /** @brief 构建与解析器内联持有的会话密钥。 */
+        std::array<std::uint8_t, 32> Key_{};
+        /** @brief 有效会话密钥字节数。 */
+        std::uint8_t KeyLen_{0};
         /** @brief 下一次 AEAD 操作使用的 nonce。 */
         std::array<std::uint8_t, 12> Nonce_{};
         /** @brief 延迟创建并复用的密钥上下文。 */

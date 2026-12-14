@@ -65,6 +65,14 @@ namespace Prism::Operations
     {
         auto Result = Value;
         Result.Label = Redact(Result.Label);
+        if (Result.AccountKey)
+        {
+            Result.AccountKey = Redact(*Result.AccountKey);
+        }
+        if (Result.GroupId)
+        {
+            Result.GroupId = Redact(*Result.GroupId);
+        }
         return Result;
     }
 
@@ -242,6 +250,36 @@ namespace Prism::Operations
         }
         return Result;
     }
+
+    namespace
+    {
+        [[nodiscard]] auto Redact(const HistoryWindows& Value)
+            -> HistoryWindows
+        {
+            return Value;
+        }
+
+        [[nodiscard]] auto Redact(const UsageView& Value)
+            -> UsageView
+        {
+            auto Result = Value;
+            Result.Key = Prism::Operations::Redact(Result.Key);
+            return Result;
+        }
+
+        [[nodiscard]] auto Redact(const SearchResults& Value)
+            -> SearchResults
+        {
+            auto Result = Value;
+            for (auto& Item : Result.Items)
+            {
+                Item.Id = Prism::Operations::Redact(Item.Id);
+                Item.Label = Prism::Operations::Redact(Item.Label);
+                Item.Detail = Prism::Operations::Redact(Item.Detail);
+            }
+            return Result;
+        }
+    } // namespace
 
     [[nodiscard]] auto Redact(const ManagementPayload& Value)
         -> ManagementPayload

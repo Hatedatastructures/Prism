@@ -49,8 +49,9 @@ namespace Prism::Lifecycle
         std::shared_ptr<Prism::Executor::IoContextOwner> ContextPin;
         std::shared_ptr<Prism::Executor::ExecutorReaper> Reclaimer;
         std::atomic<SignalState*> Signal{nullptr};
-        std::atomic<std::size_t> Active{0};
-        std::atomic<bool> Sealed{false}, Blocked{false};
+        alignas(64) std::atomic<std::size_t> Active{0};
+        alignas(64) std::atomic<bool> Sealed{false};
+        std::atomic<bool> Blocked{false};
 
         /** @brief 首次有实际等待时建立通知通道；并发创建只发布一个 owner。 */
         [[nodiscard]] auto EnsureSignal() noexcept

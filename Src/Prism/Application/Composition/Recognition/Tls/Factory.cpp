@@ -113,8 +113,16 @@ namespace Prism::Composition::Recognition
             Options.Alpn, Fallback, PassesEchExtension, Options.HasNativeTlsContext});
         const auto MatchPolicy = Binding.MatchPolicy_;
         Spec.Inspect = TlsCandidateInspector{MatchPolicy};
-        Spec.SyncPrepare = detail::PrepareClientHelloSync;
-        Spec.Prepare = detail::PrepareClientHello;
+        if (AcceptPrepared)
+        {
+            Spec.SyncPrepare = detail::PrepareClientHelloSync;
+            Spec.Prepare = detail::PrepareClientHello;
+        }
+        else
+        {
+            Spec.SyncPrepare = detail::PrepareClientHelloMetaSync;
+            Spec.Prepare = detail::PrepareClientHelloMeta;
+        }
         Spec.Commit = TlsCandidateCommitter{std::move(Accept), std::move(AcceptPrepared), Options.Scheme};
         Binding.Spec = std::move(Spec);
         return Binding;

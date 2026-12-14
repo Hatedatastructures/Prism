@@ -51,6 +51,12 @@
 - `Routes` 必须保持空数组。当前非空 `Routes` 会被启动 service validation 拒绝。
 - 启用 TLS/QUIC 时确认证书、私钥和协议专属配置齐全，并指向主机上可读的文件。
 
+## 连接重置和出站拒绝
+
+- Windows 的 `system:10054` 表示对端重置连接。先区分会话日志和进程停机结果。Mux 空闲时在新帧开始前遇到零字节复位，会记录原生原因。半帧结束或仍有流活动时保留警告。检查停机时应确认进程退出码、监听端口和资源排空结果。
+- `DialFailed` 或 `MuxChildDialFailed` 带有 `OutboundPolicyDenied` 时，核对实际出站目标和 Prism 上游 DNS 的响应。ShadowTLS 和 Restls 的握手目标也受同一出站策略约束。若 DNS 将公网域名解析到 `198.18.0.0/15`，检查本机 TUN、DNS 接管和客户端的 fake-ip 配置。可在 Mihomo 使用 `redir-host`，保持服务端私网限制。
+- Windows 任务管理器的私有工作集、进程总工作集和私有提交量代表不同指标。对比时固定 worker、协议、管理站和采样配置，并分别记录启动空载、负载峰值和最后一个会话关闭后的回落值。
+
 ## SOCKS5 认证失败
 
 在[`快速开始`](Start.md)的示例中，客户端用户名为 `local`，本机演示密码为 `change-me`。更换为 `SecretRef` 后，确认变量在启动 Prism 的同一进程环境里存在，但不要输出变量值：

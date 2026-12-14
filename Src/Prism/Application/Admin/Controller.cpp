@@ -269,7 +269,8 @@ namespace Prism::Operations
     {
         return HttpServer::Options{std::move(Executor), OptionsValue.BindEndpoint, OperationsRouter,
             OptionsValue.ReadDeadline, OptionsValue.DrainTimeout, OptionsValue.Bootstrap,
-            OptionsValue.WebResources};
+            OptionsValue.WebResources, OptionsValue.MaxConnections, OptionsValue.ExposeBootstrapToken,
+            OptionsValue.Ingress};
     }
 
     auto Controller::RecordIoFailure(State& StateValue, Prism::Fault::Failure Failure) noexcept

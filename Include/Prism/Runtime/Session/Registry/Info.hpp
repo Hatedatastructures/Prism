@@ -42,6 +42,8 @@ namespace Prism::Runtime
         Prism::WorkerId Worker{};
         /** @brief 注册所属配置代次。 */
         Prism::GenerationId Generation{};
+        /** @brief 接收此会话的 TCP 监听序号，从 1 开始。 */
+        std::uint64_t IngressSlot{0};
     };
 
 } // namespace Prism::Runtime

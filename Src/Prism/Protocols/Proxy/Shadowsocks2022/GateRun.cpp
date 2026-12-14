@@ -4,6 +4,7 @@
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Binding.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Gateway.hpp>
+#include <Prism/Contracts/Ingress/Protocol.hpp>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
@@ -73,7 +74,11 @@ namespace Prism::Shadowsocks2022
         Prism::GenerationId Generation, Prism::AccountId Account)
         -> Prism::Foundation::TrafficObservation
     {
-        return {Traffic, Prism::Foundation::TrafficEvent{.Generation = Generation, .Account = Account}};
+        return {Traffic, Prism::Foundation::TrafficEvent{.Generation = Generation, .Account = Account,
+            .Protocol = static_cast<std::uint64_t>(Prism::Contract::ProtocolType::Shadowsocks),
+            .Ingress = 1U,
+            .Transport = Prism::Foundation::TrafficTransport::Udp,
+            .PayloadLayer = Prism::Foundation::TrafficPayloadLayer::Datagram}};
     }
 
     Ss2022Gateway::Ss2022Gateway(std::shared_ptr<const Prepared> Value)
@@ -82,14 +87,17 @@ namespace Prism::Shadowsocks2022
         const auto PreparedValue = State_->Value.load();
         if (PreparedValue)
         {
+            CredentialHeaderKeys_.reserve(PreparedValue->Credentials.size());
             for (const auto& Record : PreparedValue->Credentials)
             {
                 const auto Key = WireKey(Record);
+                auto KeySchedule = detail::MakeSeparateAesKey(Key, false);
+                CredentialHeaderKeys_.push_back(KeySchedule);
                 const auto Duplicate = std::ranges::any_of(HeaderDecryptKeys_,
                     [&Key](const auto& Entry) { return Entry.first == Key; });
                 if (!Duplicate)
                 {
-                    HeaderDecryptKeys_.emplace_back(Key, detail::MakeSeparateAesKey(Key, false));
+                    HeaderDecryptKeys_.emplace_back(Key, std::move(KeySchedule));
                 }
             }
         }
@@ -154,11 +162,21 @@ namespace Prism::Shadowsocks2022
         }
         const auto Bytes = std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(Packet.Payload.data()), Packet.Payload.size());
-        for (const auto& Record : Value->Credentials)
+        for (std::size_t Index = 0U; Index < Value->Credentials.size(); ++Index)
         {
+            const auto& Record = Value->Credentials[Index];
             const auto Key = WireKey(Record);
+            const detail::SeparateAesKey* HeaderKey = nullptr;
+            if (Index < CredentialHeaderKeys_.size())
+            {
+                HeaderKey = &CredentialHeaderKeys_[Index];
+            }
+            else
+            {
+                HeaderKey = HeaderKeyFor(Key);
+            }
             std::array<std::uint8_t, SessionIdLen> Session{};
-            if (!DecodeRouteKey(detail::SeparateHeaderDecodeInput<AeadKeyLen>{Key, HeaderKeyFor(Key), Bytes},
+            if (!DecodeRouteKey(detail::SeparateHeaderDecodeInput<AeadKeyLen>{Key, HeaderKey, Bytes},
                     Session))
             {
                 continue;
@@ -233,15 +251,19 @@ namespace Prism::Shadowsocks2022
         return State_->IsRetired();
     }
 
-    [[nodiscard]] auto Ss2022Gateway::HasActiveAssociations() const noexcept
-        -> bool
+    [[nodiscard]] auto Ss2022Gateway::ActiveAssociationCount() const noexcept
+        -> std::optional<std::uint64_t>
     {
         if (State_->PeerRouteSnapshotUnavailable())
         {
-            return true;
+            return std::nullopt;
         }
         const auto Routes = State_->PeerRoutes.load(std::memory_order_acquire);
-        return Routes && !Routes->empty();
+        if (Routes)
+        {
+            return Routes->size();
+        }
+        return 0U;
     }
 
     auto Ss2022Gateway::Drain()
@@ -266,14 +288,24 @@ namespace Prism::Shadowsocks2022
             return {};
         const auto Bytes = std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(Payload.data()), Payload.size());
-        for (const auto& Record : Value->Credentials)
+        for (std::size_t Index = 0U; Index < Value->Credentials.size(); ++Index)
         {
+            const auto& Record = Value->Credentials[Index];
             Parsed Result;
             Result.Credential = Record;
             const auto Key = WireKey(Record);
+            const detail::SeparateAesKey* HeaderKey = nullptr;
+            if (Index < CredentialHeaderKeys_.size())
+            {
+                HeaderKey = &CredentialHeaderKeys_[Index];
+            }
+            else
+            {
+                HeaderKey = HeaderKeyFor(Key);
+            }
             detail::UdpParseState HeaderState;
             if (detail::DecodeSeparateHeaderCached(
-                    detail::SeparateHeaderDecodeInput<>{Key, HeaderKeyFor(Key), Bytes}, HeaderState) !=
+                    detail::SeparateHeaderDecodeInput<>{Key, HeaderKey, Bytes}, HeaderState) !=
                 Prism::Error::None)
                 continue;
             Prism::Crypto::AeadContext* SessionAead = nullptr;
@@ -288,7 +320,7 @@ namespace Prism::Shadowsocks2022
             const auto ErrorValue = detail::ParseDecodedUdpPacket(
                 UdpParseInput{Key, Bytes, &Result.Target, &Result.Payload, &Result.Session, &Result.PacketId,
                     nullptr, &Type, nullptr, 0, Value->Input.Config.TimeWindow, SessionAead, DerivedSubkey,
-                    HeaderKeyFor(Key)},
+                    HeaderKey},
                 HeaderState);
             if (ErrorValue == Prism::Error::None && Type == HeaderTypeClient)
                 return Result;
@@ -406,6 +438,7 @@ namespace Prism::Shadowsocks2022
         Peer->Credential = Packet.Credential;
         Peer->ClientId = Packet.Session;
         Peer->Lease = std::move(*Auth);
+        Peer->Budget = Prism::Account::TransferFor(Peer->Lease.Binding());
         Peer->GenerationUse = std::move(GenerationUse);
         Peer->Link = std::move(*Link);
         Peer->Activity.emplace(std::move(Activity));

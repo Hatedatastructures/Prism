@@ -199,64 +199,67 @@ namespace Prism::Protocol::Common
         }
         if (!Owner)
         {
-            auto RetirePinned = [](PinnedRequest Request)
-                -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+            struct PinnedRetireRunner final
             {
-                co_await Net::this_coro::throw_if_cancelled(false);
-                co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
-                auto Capture = [&Request](const std::exception_ptr Exc) noexcept
+                [[nodiscard]] static auto Run(PinnedRequest Request)
+                    -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
                 {
-                    if (!Request.FirstException)
-                        Request.FirstException = Exc;
-                    PreserveFailure(Request.Primary, FailureFromException(Exc));
-                };
-                try
-                {
-                    if (const auto Cancel = Request.Transport->Cancel(); !Cancel)
-                        PreserveFailure(Request.Primary, Cancel.error());
-                }
-                catch (...)
-                {
-                    Capture(std::current_exception());
-                }
-                try
-                {
-                    if (const auto Close = Request.Transport->Close(); !Close)
-                        PreserveFailure(Request.Primary, Close.error());
-                }
-                catch (...)
-                {
-                    Capture(std::current_exception());
-                }
-                for (std::size_t Index = 0;; ++Index)
-                {
-                    bool Found = false;
-                    const auto Activity = ActivityAt(Request.Transport, Index, Found);
-                    if (!Found)
-                        break;
-                    if (!Activity)
+                    co_await Net::this_coro::throw_if_cancelled(false);
+                    co_await Net::this_coro::reset_cancellation_state(Net::disable_cancellation());
+                    auto Capture = [&Request](const std::exception_ptr Exc) noexcept
                     {
-                        PreserveFailure(Request.Primary, {Prism::Fault::Code::InvalidArgument});
-                        break;
-                    }
+                        if (!Request.FirstException)
+                            Request.FirstException = Exc;
+                        PreserveFailure(Request.Primary, FailureFromException(Exc));
+                    };
                     try
                     {
-                        if (const auto Drained = co_await Activity->Drain(); !Drained)
-                            PreserveFailure(Request.Primary, Drained.error());
+                        if (const auto Cancel = Request.Transport->Cancel(); !Cancel)
+                            PreserveFailure(Request.Primary, Cancel.error());
                     }
                     catch (...)
                     {
                         Capture(std::current_exception());
                     }
+                    try
+                    {
+                        if (const auto Close = Request.Transport->Close(); !Close)
+                            PreserveFailure(Request.Primary, Close.error());
+                    }
+                    catch (...)
+                    {
+                        Capture(std::current_exception());
+                    }
+                    for (std::size_t Index = 0;; ++Index)
+                    {
+                        bool Found = false;
+                        const auto Activity = ActivityAt(Request.Transport, Index, Found);
+                        if (!Found)
+                            break;
+                        if (!Activity)
+                        {
+                            PreserveFailure(Request.Primary, {Prism::Fault::Code::InvalidArgument});
+                            break;
+                        }
+                        try
+                        {
+                            if (const auto Drained = co_await Activity->Drain(); !Drained)
+                                PreserveFailure(Request.Primary, Drained.error());
+                        }
+                        catch (...)
+                        {
+                            Capture(std::current_exception());
+                        }
+                    }
+                    if (Request.FirstException)
+                        PublishFatal(Request.Transport->Executor(), Request.FirstException);
+                    co_return std::unexpected(Request.Primary);
                 }
-                if (Request.FirstException)
-                    PublishFatal(Request.Transport->Executor(), Request.FirstException);
-                co_return std::unexpected(Request.Primary);
             };
             try
             {
                 co_return co_await Net::co_spawn(
-                    Executor, RetirePinned(PinnedRequest{std::move(Transport), *ConstructionFailure,
+                    Executor, PinnedRetireRunner::Run(PinnedRequest{std::move(Transport), *ConstructionFailure,
                                   ConstructionException}),
                     Net::use_awaitable);
             }

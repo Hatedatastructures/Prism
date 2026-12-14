@@ -50,19 +50,30 @@ namespace Prism::Protocols
         std::shared_ptr<Prism::Foundation::FlowSink> Traffic{};
     };
 
+    /** @brief 准备 QUIC 接入所需的配置输入、网络服务与生命周期状态。 */
+    struct QuicAcceptPrepContext final
+    {
+        /** @brief 已准备好的配置与代际输入。 */
+        const QuicInput& Input;
+        /** @brief 已准备好的 QUIC 网络与执行器服务。 */
+        const Prism::Contract::QuicBindingServices& Network;
+        /** @brief 所属绑定的生命周期状态。 */
+        std::shared_ptr<QuicState> Lifetime;
+    };
+
     /**
      * @brief 校验 QUIC 接入请求的生命周期、代际与执行器放置，并组装 QuicPrep。
-     * @param Input 已准备好的配置与代际输入。
-     * @param Network 已准备好的 QUIC 网络与执行器服务。
-     * @param Lifetime 所属绑定的生命周期状态。
+     * @param Context 已准备好的配置、网络服务与生命周期状态。
      * @param Request 本次接入请求。
      * @return 校验与放置通过时返回组装好的 QuicPrep，否则返回 provider 错误。
      */
-    [[nodiscard]] inline auto PrepareQuicAccept(const QuicInput& Input,
-        const Prism::Contract::QuicBindingServices& Network, std::shared_ptr<QuicState> Lifetime,
+    [[nodiscard]] inline auto PrepareQuicAccept(QuicAcceptPrepContext Context,
         Prism::Contract::QuicAcceptRequest Request)
         -> std::expected<QuicPrep, Prism::Contract::ProviderFailure>
     {
+        const auto& Input = Context.Input;
+        const auto& Network = Context.Network;
+        auto Lifetime = std::move(Context.Lifetime);
         using E = Prism::Contract::ProviderError;
         if (!Lifetime || Lifetime->Closed() || !Lifetime->CanAdmit())
         {
@@ -232,6 +243,13 @@ namespace Prism::Protocols
          */
         [[nodiscard]] auto Metadata() const noexcept
             -> const Prism::Contract::RequestMetadata&;
+
+        /**
+         * @brief 向派生协议的准入 owner 移交入站认证观察入口。
+         * @return 当前观察入口；未配置或已移交时为空。
+         */
+        [[nodiscard]] auto TakeAuthenticationObserver() noexcept
+            -> Prism::Contract::QuicAuthenticationObserver;
         /**
          * @brief 记录派生协议的关闭失败。
          * @param Reason 待记录的失败；WouldBlock 表示提交仍在推进，不记录。
@@ -388,6 +406,8 @@ namespace Prism::Protocols
         boost::asio::ip::udp::endpoint Peer_;
         /** @brief 终结成功路径调用的连接关闭通知回调。 */
         std::function<void()> Observer_;
+        /** @brief 等待移交给协议准入 owner 的认证观察入口。 */
+        Prism::Contract::QuicAuthenticationObserver AuthenticationObserver_;
         /** @brief 接入请求的任务与跟踪上下文。 */
         Prism::Contract::RequestMetadata Metadata_;
         /** @brief 可选的会话流量记录服务。 */
@@ -418,6 +438,8 @@ namespace Prism::Protocols
         std::atomic<std::size_t> CloseWaiters_{0};
         /** @brief 已发布的关闭进度通知代次。 */
         std::atomic<std::uint64_t> CloseNotificationEpoch_{0};
+        /** @brief 最近一次可重试终结失败码；供 Drain 在退回 Open 时返回给调用方重试。 */
+        std::atomic<Prism::Fault::Code> LastRetryableFailure_{Prism::Fault::Code::Success};
         /** @brief 关闭链路记录的首个失败。 */
         Prism::Fault::FailState Failure_;
     };

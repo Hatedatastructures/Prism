@@ -14,7 +14,6 @@
 #include <Prism/Application/Startup/State.hpp>
 #include <Prism/Contracts/Packet/Service.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
-#include <Prism/Network/Dialer/Dialer.hpp>
 #include <Prism/Network/Dialer/Egress.hpp>
 #include <Prism/Network/Dialer/RelayService.hpp>
 #include <Prism/Network/Packet/AssociationFactory.hpp>
@@ -76,22 +75,8 @@ namespace Prism::Application::Startup::ProtocolServices
             std::chrono::milliseconds(Runtime->Generation->Configuration().Listeners.Tcp.front().Timeout);
         Runtime->Services->RelayIdleTimeout =
             std::chrono::milliseconds(Runtime->Generation->Configuration().Runtime.SessionTimeout);
-        const auto DialTimeout =
-            std::chrono::milliseconds(Runtime->Generation->Configuration().Listeners.Tcp.front().Timeout);
-        const Prism::Network::Dialer::DialOptions DialOptions{DialTimeout,
-            Runtime->Generation->Configuration().Runtime.EnableIpv6, Runtime->DnsResolver};
-        const auto Dialer =
-            std::make_shared<Prism::Network::Dialer::Dialer>(Runtime->Io.get_executor(), DialOptions);
-        Runtime->Services->Dial = [Dialer](const Prism::Network::Target& Target)
-            -> Net::awaitable<std::expected<Prism::Network::DialStream, Prism::Fault::Failure>>
-        {
-            auto Socket = co_await Dialer->Connect(Target);
-            if (!Socket)
-            {
-                co_return std::unexpected(Socket.error());
-            }
-            co_return Prism::Network::DialStream{std::move(*Socket)};
-        };
+        Runtime->Services->Dial = Assembly::MakeSessionDial(Runtime->Io.get_executor(),
+            Runtime->Generation->Configuration(), Runtime->DnsResolver);
         return {};
     }
 
@@ -104,10 +89,12 @@ namespace Prism::Application::Startup::ProtocolServices
     inline auto Bind(const std::shared_ptr<App::AppState>& Runtime, const GenerationPhase::Result& Phase)
         -> std::expected<void, StartupError>
     {
+        const auto OutboundPolicy = Prism::Network::ResolveOutboundPolicy(
+            Runtime->Generation->Configuration().Runtime.AllowPrivateOutbound);
         Prism::Contract::DatagramServices UdpOptions;
-        UdpOptions.Resolve = [Resolver = Runtime->DnsResolver](Prism::Network::Target Request)
+        UdpOptions.Resolve = [Resolver = Runtime->DnsResolver, OutboundPolicy](Prism::Network::Target Request)
             -> Net::awaitable<std::expected<Net::ip::udp::endpoint, Prism::Fault::Failure>>
-        { return Assembly::ResolveUdpTarget(Resolver, std::move(Request)); };
+        { return Assembly::ResolveUdpTarget(Resolver, std::move(Request), OutboundPolicy); };
         UdpOptions.IdleTimeout = Runtime->Services->RelayIdleTimeout;
         UdpOptions.Traffic = Runtime->Services->Traffic;
         if (!Phase.UseState)
@@ -127,17 +114,19 @@ namespace Prism::Application::Startup::ProtocolServices
             Inputs.Authentication.emplace(Protocol.Id, *Authentication);
         }
         Provider::BindingServices Services{Runtime->Io.get_executor(), UdpOptions,
-            std::make_shared<Prism::Network::UdpEgress>(Runtime->DnsResolver), {}};
+            std::make_shared<Prism::Network::UdpEgress>(Runtime->DnsResolver, OutboundPolicy), {}};
         Services.NativeTls = Runtime->Services->NativeTls;
         if (Runtime->DatagramListener)
             Services.Sender =
                 std::make_shared<Prism::Boundary::DatagramSender>(Runtime->DatagramListener->SharedSocket());
         Services.Quic.Streams = std::make_shared<Prism::Network::DialEgress>(
             Prism::Network::StreamEgressOptions{Runtime->Io.get_executor(), Runtime->DnsResolver,
-                Runtime->Services->HandshakeTimeout});
+                Runtime->Services->HandshakeTimeout, OutboundPolicy,
+                Runtime->Generation->Configuration().Runtime.EnableIpv6});
         Services.Quic.Traffic = Runtime->Services->Traffic;
         Services.Quic.Trace = Runtime->RootContext;
-        Services.Quic.Associations = std::make_shared<Prism::Network::AssocFactory>(Runtime->DnsResolver);
+        Services.Quic.Associations =
+            std::make_shared<Prism::Network::AssocFactory>(Runtime->DnsResolver, OutboundPolicy);
         if (Runtime->Process)
         {
             auto Executors = MakeQuicExecutorPool(Runtime->Process->Workers());

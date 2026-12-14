@@ -39,8 +39,6 @@ export type TrafficValue = Readonly<{
 export type MetricsTraffic = TrafficValue & Readonly<{ /** @brief 事件计数。 */ Events: UInt64Value; /** @brief 错误计数。 */ Errors: UInt64Value }>;
 /** @brief 带采样时间的流量统计。 */
 export type TrafficSample = Readonly<{ /** @brief 流量样本的采样时间。 */ Time: string; /** @brief 该对象的流量统计。 */ Traffic: MetricsTraffic }>;
-/** @brief 带采样时间的 TCP 会话数量。 */
-export type TcpSessionSample = Readonly<{ /** @brief 会话数量的采样时间。 */ Time: string; /** @brief 采样时的 TCP 会话数量。 */ Count: UInt64Value }>;
 /** @brief 按名称及可选归属汇总的毫秒延迟统计。 */
 export type LatencySummary = Readonly<{
     /** @brief 显示名称。 */
@@ -212,10 +210,12 @@ export type WorkerRecord = Readonly<{
     Accepting: boolean;
     /** @brief 活动任务数量。 */
     ActiveTasks: UInt64Value;
-    /** @brief 工作线程负载百分比；不可用时可为空。 */
+    /** @brief 工作线程占用单个逻辑核的百分比，缺少连续采样时为空。 */
     LoadPercent: number | null;
     /** @brief 丢弃的事件数量。 */
     DroppedEvents: UInt64Value;
+    /** @brief 单列的聚合失败计数，接口未提供时为空。 */
+    AggregationFailures?: UInt64Value | null;
     /** @brief 该对象的流量统计。 */
     Traffic: TrafficValue | null;
     /** @brief 队列当前深度。 */
@@ -335,6 +335,8 @@ export type SessionRecord = Readonly<{
     Draining: boolean;
     /** @brief 活动任务数量。 */
     ActiveTasks: UInt64Value | null;
+    /** @brief 会话已发布可查询的子流目录，未报告时由查询结果决定。 */
+    StreamsAvailable?: boolean;
     /** @brief 随会话记录携带的流列表；真实来源另行分页查询。 */
     Streams: readonly StreamRecord[];
     /** @brief 随会话记录携带的任务列表；真实来源另行分页查询。 */
@@ -669,6 +671,8 @@ export type BootstrapSnapshot = Readonly<{
     Incarnation: string;
     /** @brief 实例声明的能力列表。 */
     Capabilities: readonly string[];
+    /** @brief 仅取得公开元数据，本客户端不能提交管理命令。 */
+    ReadOnly?: boolean;
 }>;
 /** @brief 读取实例快照时使用的可选条件。 */
 export type BootstrapReadOptions = Readonly<{ /** @brief 是否请求重新读取实例快照。 */ Fresh?: boolean }>;
@@ -708,6 +712,8 @@ export type AccountUsage = Readonly<{
     LimitBytes: string | null;
     /** @brief 已结算用量，单位为字节。 */
     SettledBytes: string;
+    /** 本周期已追加的授权字节数，已计入总额。 */
+    AdditionalBytes?: string;
     /** @brief 已预留用量，单位为字节。 */
     ReservedBytes: string;
     /** @brief 尚未确认的占额，单位为字节。 */
@@ -723,6 +729,10 @@ export type AccountUsage = Readonly<{
 }>;
 /** @brief 基于账本修订提交的账户额度调整。 */
 export type UsageAdjustment = Readonly<{
+    /** 真实管理命令须核对实例、配置代次和周期起点。 */
+    Scope?: OperationScope;
+    GenerationId?: string;
+    CycleStart?: string;
     /** @brief 账户键。 */
     AccountKey: string;
     /** @brief 账本修订标识。 */
@@ -760,8 +770,23 @@ export type HistoryRequest = Readonly<{
     /** @brief 所查询的指标类别。 */
     Metric?: HistoryMetric;
 }>;
+export type HistoryBatchRequest = Readonly<{
+    Scope: HistoryScope;
+    Keys: readonly string[];
+    From: string;
+    To: string;
+    MaxPoints: number;
+}>;
+
+export type HistoryPair = Readonly<{
+    Traffic: HistorySnapshot;
+    Delay: HistorySnapshot;
+}>;
+
 /** @brief 一个历史时间点的流量、活动量或延迟样本。 */
 export type HistoryPoint = Readonly<{
+    /** 实际采样毫秒数。未提供时使用该窗口的分辨率。 */
+    ObservedMs?: string;
     /** @brief 采样或事件时间。 */
     Time: string;
     /** @brief 该时间点的上行字节数，可为空。 */
@@ -783,6 +808,10 @@ export type HistoryPoint = Readonly<{
 }>;
 /** @brief 历史查询的时间范围、覆盖信息、缺口和数据点。 */
 export type HistorySnapshot = Readonly<{
+    /** @brief 生成该窗口时对应的配置代次标识，缺省时省略。 */
+    Generation?: string;
+    /** @brief 响应归属的持久资源标识，缺省时省略。 */
+    Key?: string;
     /** @brief 快照采样时间。 */
     SampledAt: string;
     /** @brief 查询或缺口的起始时间。 */
@@ -987,8 +1016,6 @@ export type OverviewSnapshot = Readonly<{
     Observations: ObservationCounts;
     /** @brief 随快照提供的历史流量样本。 */
     History: readonly TrafficSample[];
-    /** @brief 随快照提供的 TCP 会话数历史。 */
-    TcpSessionHistory: readonly TcpSessionSample[];
     /** @brief 协议类型或实例的统计列表。 */
     Protocols: readonly ProtocolRecord[];
 }>;
@@ -1034,10 +1061,13 @@ export interface AdminDataSource {
     /**
      * @brief 可选：读取指定资源和时间范围的历史指标。
      * @param Request 资源、时间范围及可选指标条件。
+     * @param Signal 取消当前历史查询的可选信号。
      * @returns 历史数据点、覆盖信息和缺口。
      * @throws 能力核验、请求或解析失败时 Promise 拒绝。
      */
-    GetHistory?(Request: HistoryRequest): Promise<HistorySnapshot>;
+    GetHistory?(Request: HistoryRequest, Signal?: AbortSignal): Promise<HistorySnapshot>;
+    /** 批量读取同一类资源，响应按输入键顺序排列。 */
+    GetHistoryBatch?(Request: HistoryBatchRequest, Signal?: AbortSignal): Promise<readonly HistoryPair[]>;
     /**
      * @brief 可选：读取账户当前周期用量。
      * @param AccountKey 目标账户键。
@@ -1194,6 +1224,8 @@ export interface AdminDataSource {
      * @throws 身份变化、能力核验或服务端 HTTP 错误时 Promise 拒绝。
      */
     DrainWorker(Worker: WorkerIdentity): Promise<AdminActionResult>;
+    /** 请求指定运行实例停止接收新任务并排空退出。 */
+    DrainProcess?(Scope: OperationScope): Promise<AdminActionResult>;
     /**
      * @brief 提交账户撤销请求。
      * @param Id 目标账户标识。

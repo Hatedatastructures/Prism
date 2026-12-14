@@ -1,10 +1,6 @@
 # 性能测试包含独立程序和 GoogleTest 目标。
 # 注册为 perf 的用例可用 ctest -L '^perf$' 单独执行。
-
-if(NOT PRISM_ENABLE_BENCHMARK)
-    message(STATUS "Preview performance tests disabled (PRISM_ENABLE_BENCHMARK=OFF)")
-    return()
-endif()
+# 核心正确性回归用例（LABELS regression）即使关闭 PRISM_ENABLE_BENCHMARK 也始终启用。
 
 set(_PERF_TIMEOUT 600)
 # 无参数的 Perf_Recognition 保留既有 1000/7/10000、HTTP/VLESS 和三模式矩阵；
@@ -17,6 +13,50 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 else()
     set(_perf_compile_options)
 endif()
+
+add_executable(MultiConnLinear Transfer/Chunk/ConnLinear.cpp)
+target_compile_options(MultiConnLinear PRIVATE ${_perf_compile_options})
+target_link_libraries(MultiConnLinear PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
+add_test(NAME MultiConnLinear.Delivery COMMAND MultiConnLinear --check-delivery)
+set_tests_properties(MultiConnLinear.Delivery PROPERTIES LABELS regression TIMEOUT 30)
+
+add_executable(ProtocolTransferBench
+        Transfer/Proto/ProtoBench.cpp
+        Transfer/Proto/ProtoAlloc.cpp
+        Transfer/Chunk/ChunkBench.cpp
+        Transfer/Proto/Preflight.cpp
+        Transfer/Stats/ProtoRpt.cpp
+        Transfer/Stats/RoundBench.cpp
+        Transfer/Stats/SocksBench.cpp
+        Transfer/Stats/ProtoUtil.cpp
+        Transfer/Tls/VmessBench.cpp
+        Transfer/Proto/ProtoBench.hpp)
+target_compile_options(ProtocolTransferBench PRIVATE ${_perf_compile_options})
+target_link_libraries(ProtocolTransferBench PRIVATE
+    PrismTransport PrismProtocolSocks5 PrismProtocolVmess PrismTestSupport)
+add_test(NAME ProtocolTransferBench.Series COMMAND ProtocolTransferBench --check-series)
+set_tests_properties(ProtocolTransferBench.Series PROPERTIES LABELS regression TIMEOUT 30)
+
+# 独立真实 Mux child lane：保留 TCP transport 对照的类型边界，单独验证
+# Mux::Client/Server、StreamTx、确定性碎片和 FIN/EOF/drain。
+add_executable(TransferPerfMux Transfer/Mux/PerfMux.cpp Transfer/Mux/MuxMain.cpp Transfer/Mux/PerfMux.hpp)
+target_sources(TransferPerfMux PRIVATE Transfer/Chunk/FragIo.hpp)
+target_compile_options(TransferPerfMux PRIVATE ${_perf_compile_options})
+target_link_libraries(TransferPerfMux PRIVATE PrismTransport PrismProtocolMux PrismTestMemoryStream)
+add_test(NAME TransferMux.LaneCompletions COMMAND TransferPerfMux --check-completions)
+set_tests_properties(TransferMux.LaneCompletions PROPERTIES LABELS regression TIMEOUT 90)
+
+if(NOT PRISM_ENABLE_BENCHMARK)
+    message(STATUS "Preview performance benchmarks disabled (PRISM_ENABLE_BENCHMARK=OFF); regression probes kept")
+    return()
+endif()
+
+add_test(NAME Perf_MultiConnLinear COMMAND MultiConnLinear)
+set_tests_properties(Perf_MultiConnLinear PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
+add_test(NAME Perf_ProtocolTransferBench COMMAND ProtocolTransferBench)
+set_tests_properties(Perf_ProtocolTransferBench PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
+add_test(NAME Perf_TransferPerfMux COMMAND TransferPerfMux)
+set_tests_properties(Perf_TransferPerfMux PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
 # 协议性能目标在 Prism 测试子目录中定义，共享报告辅助头在此登记。
 foreach(_protocol_report_target IN ITEMS
@@ -93,30 +133,7 @@ if(WIN32)
         PrismFoundation PrismTransport PrismTestSupport GTest::gtest)
 endif()
 
-add_executable(MultiConnLinear Transfer/Chunk/ConnLinear.cpp)
-target_compile_options(MultiConnLinear PRIVATE ${_perf_compile_options})
-target_link_libraries(MultiConnLinear PRIVATE PrismTransport PrismProtocolVmess PrismTestSupport)
-add_test(NAME Perf_MultiConnLinear COMMAND MultiConnLinear)
-set_tests_properties(Perf_MultiConnLinear PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-add_test(NAME MultiConnLinear.Delivery COMMAND MultiConnLinear --check-delivery)
-set_tests_properties(MultiConnLinear.Delivery PROPERTIES LABELS regression TIMEOUT 30)
-
-add_executable(ProtocolTransferBench
-        Transfer/Proto/ProtoBench.cpp
-        Transfer/Proto/ProtoAlloc.cpp
-        Transfer/Chunk/ChunkBench.cpp
-        Transfer/Proto/Preflight.cpp
-        Transfer/Stats/ProtoRpt.cpp
-        Transfer/Stats/RoundBench.cpp
-        Transfer/Stats/SocksBench.cpp
-        Transfer/Stats/ProtoUtil.cpp
-        Transfer/Tls/VmessBench.cpp
-        Transfer/Proto/ProtoBench.hpp)
-target_compile_options(ProtocolTransferBench PRIVATE ${_perf_compile_options})
-target_link_libraries(ProtocolTransferBench PRIVATE
-    PrismTransport PrismProtocolSocks5 PrismProtocolVmess PrismTestSupport)
-add_test(NAME Perf_ProtocolTransferBench COMMAND ProtocolTransferBench)
-set_tests_properties(Perf_ProtocolTransferBench PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
+# 其余传输测试目标在上方声明，此段保留独立 TransferPerf 目标。
 
 add_executable(TransferPerf
         Transfer/Tls/XferPerf.cpp
@@ -133,16 +150,7 @@ target_link_libraries(TransferPerf PRIVATE PrismTransport PrismProtocolSocks5 Pr
 add_test(NAME Perf_TransferPerf COMMAND TransferPerf --io-compare)
 set_tests_properties(Perf_TransferPerf PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
 
-# 独立真实 Mux child lane：保留 TCP transport 对照的类型边界，单独验证
-# Mux::Client/Server、StreamTx、确定性碎片和 FIN/EOF/drain。
-add_executable(TransferPerfMux Transfer/Mux/PerfMux.cpp Transfer/Mux/MuxMain.cpp Transfer/Mux/PerfMux.hpp)
-target_sources(TransferPerfMux PRIVATE Transfer/Chunk/FragIo.hpp)
-target_compile_options(TransferPerfMux PRIVATE ${_perf_compile_options})
-target_link_libraries(TransferPerfMux PRIVATE PrismTransport PrismProtocolMux PrismTestMemoryStream)
-add_test(NAME Perf_TransferPerfMux COMMAND TransferPerfMux)
-set_tests_properties(Perf_TransferPerfMux PROPERTIES LABELS perf TIMEOUT ${_PERF_TIMEOUT})
-add_test(NAME TransferMux.LaneCompletions COMMAND TransferPerfMux --check-completions)
-set_tests_properties(TransferMux.LaneCompletions PROPERTIES LABELS regression TIMEOUT 90)
+# TransferPerfMux 及其 regression 检查在上方声明。
 
 add_executable(VmessDepth Protocol/Proxy/Vmess/VmessDepth.cpp)
 target_compile_options(VmessDepth PRIVATE ${_perf_compile_options})

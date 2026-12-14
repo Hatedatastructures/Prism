@@ -177,6 +177,21 @@ namespace Prism::Statistics
         Error,
     };
 
+    /** @brief 同一进程范围内的异步管理操作类型。 */
+    enum class ProcessAction : std::uint8_t
+    {
+        /** @brief 非进程操作或未记录具体动作。 */
+        None,
+        /** @brief 仅校验配置。 */
+        Validate,
+        /** @brief 仅发布运行配置。 */
+        Apply,
+        /** @brief 发布配置并持久化。 */
+        Persist,
+        /** @brief 排空并退出进程。 */
+        Drain,
+    };
+
     /**
      * @brief 只包含值和数值 ID 的详细事件。
      */
@@ -212,6 +227,8 @@ namespace Prism::Statistics
         bool Terminal{false};
         /** @brief 事件正文是否被截断。 */
         bool Truncated{false};
+        /** @brief 进程级管理操作的动作，其他事件保持 None。 */
+        ProcessAction Action{ProcessAction::None};
         /** @brief 事件正文。 */
         std::string Detail{};
         /** @brief 流或任务的父任务标识；其他事件为空。 */

@@ -243,7 +243,7 @@ namespace Prism::Operations::HttpConnection
         try
         {
             Result.Body = co_await Prism::Operations::Detail::RouteHttpDispatch::Dispatch(State, Request,
-                *Result.Delivery);
+                {*Result.Delivery, Connection->RemoteAddress});
         }
         catch (...)
         {

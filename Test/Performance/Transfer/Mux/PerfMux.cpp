@@ -20,11 +20,13 @@
 #include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -72,7 +74,26 @@ namespace TransferPerfMux
         std::exception_ptr Failure;
     };
 
-    using ServerCompletion = Net::experimental::channel<void(boost::system::error_code, ServerOutcome)>;
+    struct LaneEvent final
+    {
+        bool IsServer{false};
+        ServerOutcome Server{};
+        std::exception_ptr ClientFailure;
+    };
+
+    using LaneEventChannel = Net::experimental::channel<void(boost::system::error_code, LaneEvent)>;
+
+    struct ClientTransferCompletion final
+    {
+        std::shared_ptr<LaneEventChannel> Events;
+
+        auto operator()(std::exception_ptr Failure)
+            -> void
+        {
+            (void)Events->try_send(boost::system::error_code{},
+                LaneEvent{.IsServer = false, .Server = {}, .ClientFailure = std::move(Failure)});
+        }
+    };
 
     auto HashBytes(std::uint64_t& Hash, std::span<const std::byte> Data)
         -> void
@@ -136,7 +157,7 @@ namespace TransferPerfMux
         MuxServer* Server{nullptr};
         LaneInput Input{};
         std::uint64_t ExpectedInputHash{InitialHash};
-        std::shared_ptr<ServerCompletion> Completion;
+        std::shared_ptr<LaneEventChannel> Completion;
     };
 
     auto CloseAndDrain(std::shared_ptr<Mux::StreamTx> Stream)
@@ -218,11 +239,19 @@ namespace TransferPerfMux
             Outcome.Failure = std::current_exception();
             CleanupAfterFailure = true;
         }
-        if (CleanupAfterFailure && Stream)
+        if (CleanupAfterFailure)
         {
-            Outcome.Cleanup = co_await CloseAndDrain(Stream);
+            if (Stream)
+            {
+                Outcome.Cleanup = co_await CloseAndDrain(Stream);
+            }
+            else if (Request.Server)
+            {
+                (void)Request.Server->Close();
+            }
         }
-        (void)Request.Completion->try_send(boost::system::error_code{}, std::move(Outcome));
+        (void)Request.Completion->try_send(boost::system::error_code{},
+            LaneEvent{.IsServer = true, .Server = std::move(Outcome), .ClientFailure = {}});
     }
 
     /** @brief 保存客户端传输所需的流、通道输入和结果。 */
@@ -345,7 +374,7 @@ namespace TransferPerfMux
     /** @brief 接收服务端任务异常并通过原完成通道提交失败结果。 */
     struct ServerTransferCompletion final
     {
-        std::shared_ptr<ServerCompletion> Completion;
+        std::shared_ptr<LaneEventChannel> Completion;
 
         auto operator()(std::exception_ptr Failure)
             -> void
@@ -355,7 +384,8 @@ namespace TransferPerfMux
             ServerOutcome Outcome;
             Outcome.Failed = true;
             Outcome.Failure = std::move(Failure);
-            (void)Completion->try_send(boost::system::error_code{}, std::move(Outcome));
+            (void)Completion->try_send(boost::system::error_code{},
+                LaneEvent{.IsServer = true, .Server = std::move(Outcome), .ClientFailure = {}});
         }
     };
 
@@ -426,19 +456,29 @@ namespace TransferPerfMux
     {
         const auto Executor = co_await Net::this_coro::executor;
         auto& Result = *Request.Result;
-        const auto ServerDone = std::make_shared<ServerCompletion>(Executor, 1);
+        const auto Events = std::make_shared<LaneEventChannel>(Executor, 2);
         std::shared_ptr<Mux::StreamTx> ClientStream;
         bool ServerStarted = false;
+        bool ClientStarted = false;
         bool Failed = false;
+
+        const auto CloseLaneEndpoints = [&]()
+        {
+            if (ClientStream)
+                (void)ClientStream->Close();
+            if (Request.Client && !Request.Client->Close())
+                ++Result.Errors;
+            if (Request.Server && !Request.Server->Close())
+                ++Result.Errors;
+        };
 
         try
         {
             if (Request.ServerFirst)
             {
                 Net::co_spawn(Executor,
-                    RunServer(
-                        ServerRequest{Request.Server, Request.Input, Request.ExpectedInputHash, ServerDone}),
-                    ServerTransferCompletion{ServerDone});
+                    RunServer(ServerRequest{Request.Server, Request.Input, Request.ExpectedInputHash, Events}),
+                    ServerTransferCompletion{Events});
                 ServerStarted = true;
             }
             auto ClientHandle = co_await Request.Client->Session()->OpenStream();
@@ -450,40 +490,51 @@ namespace TransferPerfMux
             if (!ServerStarted)
             {
                 Net::co_spawn(Executor,
-                    RunServer(
-                        ServerRequest{Request.Server, Request.Input, Request.ExpectedInputHash, ServerDone}),
-                    ServerTransferCompletion{ServerDone});
+                    RunServer(ServerRequest{Request.Server, Request.Input, Request.ExpectedInputHash, Events}),
+                    ServerTransferCompletion{Events});
                 ServerStarted = true;
             }
-            co_await RunClientTransfer(ClientTransferRequest{ClientStream, Request.Input, &Result});
+            Net::co_spawn(Executor,
+                RunClientTransfer(ClientTransferRequest{ClientStream, Request.Input, &Result}),
+                ClientTransferCompletion{Events});
+            ClientStarted = true;
         }
         catch (...)
         {
             Failed = true;
             ++Result.Errors;
+            CloseLaneEndpoints();
         }
 
-        if (Failed)
+        const std::size_t ExpectedEvents =
+            static_cast<std::size_t>(ServerStarted) + static_cast<std::size_t>(ClientStarted);
+        for (std::size_t Received = 0; Received < ExpectedEvents; ++Received)
         {
-            if (!Request.Client->Close())
-                ++Result.Errors;
-            if (!Request.Server->Close())
-                ++Result.Errors;
-            if (ClientStream)
-            {
-                Result.ClientCleanup = co_await CloseAndDrain(ClientStream);
-            }
-        }
-
-        if (ServerStarted)
-        {
-            boost::system::error_code CompletionError;
-            const auto ServerValue =
-                co_await ServerDone->async_receive(Net::redirect_error(Net::use_awaitable, CompletionError));
-            if (CompletionError || ServerValue.Failed)
+            boost::system::error_code EventError;
+            auto Event = co_await Events->async_receive(Net::redirect_error(Net::use_awaitable, EventError));
+            if (EventError)
             {
                 Failed = true;
                 ++Result.Errors;
+                CloseLaneEndpoints();
+                break;
+            }
+            if (!Event.IsServer)
+            {
+                if (Event.ClientFailure)
+                {
+                    Failed = true;
+                    ++Result.Errors;
+                    CloseLaneEndpoints();
+                }
+                continue;
+            }
+            const auto& ServerValue = Event.Server;
+            if (ServerValue.Failed)
+            {
+                Failed = true;
+                ++Result.Errors;
+                CloseLaneEndpoints();
             }
             Result.ServerInputBytes = ServerValue.InputBytes;
             Result.ServerInputHash = ServerValue.InputHash;
@@ -492,6 +543,11 @@ namespace TransferPerfMux
             Result.ServerFinDrained = ServerValue.FinDrained;
             Result.ServerCleanup = ServerValue.Cleanup;
             Result.PartialIo += ServerValue.PartialIo;
+        }
+
+        if (Failed && ClientStream)
+        {
+            Result.ClientCleanup = co_await CloseAndDrain(ClientStream);
         }
 
         Result.NaturalExit = !Failed && Result.Errors == 0 && Result.ClientCleanup && Result.ServerCleanup;
@@ -568,6 +624,18 @@ namespace TransferPerfMux
                 ++Result.Errors;
         }
 
+        Net::steady_timer Deadline(Executor);
+        Deadline.expires_after(std::chrono::seconds{60});
+        Deadline.async_wait(
+            [&Client, &Server, &Result](const boost::system::error_code& Error)
+            {
+                if (Error)
+                    return;
+                ++Result.Errors;
+                (void)Client.Close();
+                (void)Server.Close();
+            });
+
         for (std::size_t Count = 0; Count < Spawned; ++Count)
         {
             const auto LaneId = co_await Completion->async_receive(Net::use_awaitable);
@@ -584,6 +652,7 @@ namespace TransferPerfMux
             Result.Errors += Result.Lanes[LaneId].Errors;
             Result.PartialIo += Result.Lanes[LaneId].PartialIo;
         }
+        Deadline.cancel();
 
         Result.PartialIo += ClientRoot->Partials() + ServerRoot->Partials();
         Result.NaturalExit = Result.Errors == 0 && Spawned == Request.LaneCount;

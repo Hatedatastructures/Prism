@@ -10,6 +10,25 @@
 
 namespace Prism::Vmess
 {
+    namespace
+    {
+        auto AppendCachedUuid(std::vector<std::array<std::uint8_t, 16>>& Target,
+            const Prism::Account::CredentialMaterial& Material)
+            -> void
+        {
+            if (Material.Credential.View().Size() != 16U)
+            {
+                return;
+            }
+            std::array<std::uint8_t, 16> Entry{};
+            for (std::size_t Index = 0; Index < Entry.size(); ++Index)
+            {
+                Entry[Index] = std::to_integer<std::uint8_t>(Material.Credential.View().Bytes()[Index]);
+            }
+            Target.push_back(Entry);
+        }
+    } // namespace
+
     [[nodiscard]] auto PrepareAccountCredential(const std::string_view Value)
         -> std::expected<Prism::Account::Credential, Prism::Contract::ProviderFailure>
     {
@@ -96,17 +115,7 @@ namespace Prism::Vmess
         (void)Request.Authentication.Credentials.ForEachCredential(Prism::Account::CredentialKind::Uuid,
             [&CachedUuids](const std::shared_ptr<const Prism::Account::AccountBinding>&,
                 const Prism::Account::CredentialMaterial& Material)
-            {
-                if (Material.Credential.View().Size() == 16U)
-                {
-                    std::array<std::uint8_t, 16> Entry{};
-                    for (std::size_t Index = 0; Index < Entry.size(); ++Index)
-                    {
-                        Entry[Index] = std::to_integer<std::uint8_t>(Material.Credential.View().Bytes()[Index]);
-                    }
-                    CachedUuids.push_back(Entry);
-                }
-            });
+            { AppendCachedUuid(CachedUuids, Material); });
         return PreparedBinding{std::move(Request.Instance), std::move(Configuration),
             Request.Authentication.Authenticator, Request.Authentication.Credentials, std::move(CachedUuids),
             std::move(Request.Datagrams), Request.Authentication.Generation,

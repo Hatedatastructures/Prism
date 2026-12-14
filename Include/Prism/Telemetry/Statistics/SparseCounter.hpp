@@ -62,6 +62,16 @@ namespace Prism::Statistics
             -> bool;
 
         /**
+         * @brief 批量写入互不重复的计数键，避免重复查找和检查。
+         * @param Keys 调用方保证互不重复的计数键。
+         * @param Deltas 与 Keys 等长的无符号增量。
+         * @return 全部写入成功返回 true；容量不足、分配失败或任意键溢出时返回 false 且不写入部分结果。
+         */
+        [[nodiscard]] auto FlushBatch(std::span<const CounterKey> Keys,
+            std::span<const std::uint64_t> Deltas) noexcept
+            -> bool;
+
+        /**
          * @brief 向计数键累加数值；键不存在时尝试创建。
          * @param Key 待更新的计数键。
          * @param Delta 要累加的数值。
@@ -210,16 +220,6 @@ namespace Prism::Statistics
          * @return 重建成功返回 true；分配失败时保留原表并返回 false。
          */
         [[nodiscard]] auto Rebuild(std::size_t Capacity) noexcept
-            -> bool;
-
-        /**
-         * @brief 批量写入互不重复的计数键，避免重复查找和检查。
-         * @param Keys 调用方保证互不重复的计数键。
-         * @param Deltas 与 Keys 等长的无符号增量。
-         * @return 全部写入成功返回 true；容量不足、分配失败或任意键溢出时返回 false 且不写入部分结果。
-         */
-        [[nodiscard]] auto FlushBatch(std::span<const CounterKey> Keys,
-            std::span<const std::uint64_t> Deltas) noexcept
             -> bool;
 
         /** @brief 允许的最大有效条目数。 */

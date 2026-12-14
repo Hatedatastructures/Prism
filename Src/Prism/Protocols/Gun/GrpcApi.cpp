@@ -1040,18 +1040,32 @@ namespace Prism::Gun::Grpc::Detail
             return;
         }
         std::vector<std::vector<std::byte>> Messages;
-        const bool Decoded = Decoder_.Feed(Data, Messages);
+        bool Decoded = Decoder_.Feed(Data, Messages);
+        constexpr std::size_t MaxRxQueueBytes = 4U * 1024U * 1024U;
+        std::size_t QueuedBytes = 0U;
+        for (const auto& Existing : RxQueue_)
+        {
+            QueuedBytes += Existing.size();
+        }
         for (auto& Message : Messages)
         {
+            std::vector<std::byte> Item;
             if (auto TunMessage = DecodeTunMessage(Message))
             {
                 TunEnvelope_ = true;
-                RxQueue_.push_back(std::move(*TunMessage));
+                Item = std::move(*TunMessage);
             }
             else
             {
-                RxQueue_.push_back(std::move(Message));
+                Item = std::move(Message);
             }
+            if (Item.size() > MaxRxQueueBytes || QueuedBytes > MaxRxQueueBytes - Item.size())
+            {
+                Decoded = false;
+                break;
+            }
+            QueuedBytes += Item.size();
+            RxQueue_.push_back(std::move(Item));
         }
         if (!Decoded)
         {

@@ -343,6 +343,22 @@ namespace Prism::Protocols
                     co_return std::unexpected(Cause);
                 }
 
+                std::optional<Prism::Contract::PayPermit> UpPermit;
+                if (Prism::Contract::RequiresPermit(Options_.Observation.Budget))
+                {
+                    auto Grant = co_await Prism::Contract::ReservePacket(Options_.Observation.Budget,
+                        Prism::Contract::PayloadDirection::Upload, Value.Payload.size());
+                    if (!Grant)
+                    {
+                        Abort(Grant.error());
+                        co_return std::unexpected(Grant.error());
+                    }
+                    if (Closed_)
+                    {
+                        co_return Result{};
+                    }
+                    UpPermit.emplace(std::move(*Grant));
+                }
                 const auto Sent = co_await Deadline_.AwaitIo(
                     Lane.Socket.async_send_to(Net::buffer(Value.Payload.data(), Value.Payload.size()),
                         Value.Target, Net::redirect_error(Net::use_awaitable, Error)),
@@ -352,6 +368,10 @@ namespace Prism::Protocols
                     const auto Cause = Sent.error();
                     Abort(Cause);
                     co_return std::unexpected(Cause);
+                }
+                if (UpPermit)
+                {
+                    UpPermit->Finish(*Sent);
                 }
                 UpBytes_ += *Sent;
                 Traffic_.Transfer(*Sent, Prism::Foundation::TrafficObservation::Direction::Upload);
@@ -405,6 +425,22 @@ namespace Prism::Protocols
                     co_return std::unexpected(Cause);
                 }
 
+                std::optional<Prism::Contract::PayPermit> DownPermit;
+                if (Prism::Contract::RequiresPermit(Options_.Observation.Budget))
+                {
+                    auto Grant = co_await Prism::Contract::ReservePacket(Options_.Observation.Budget,
+                        Prism::Contract::PayloadDirection::Download, Reply.Payload.size());
+                    if (!Grant)
+                    {
+                        Abort(Grant.error());
+                        co_return std::unexpected(Grant.error());
+                    }
+                    if (Closed_)
+                    {
+                        co_return Result{};
+                    }
+                    DownPermit.emplace(std::move(*Grant));
+                }
                 const auto Sent = co_await Deadline_.Await(Wire_.Send(Reply.Source, Reply.Payload));
                 if (!Sent)
                 {
@@ -412,6 +448,10 @@ namespace Prism::Protocols
                         co_return Result{};
                     Abort(Sent.error());
                     co_return std::unexpected(Sent.error());
+                }
+                if (DownPermit)
+                {
+                    DownPermit->Finish(Reply.Payload.size());
                 }
                 DownBytes_ += Reply.Payload.size();
                 Traffic_.Transfer(Reply.Payload.size(),

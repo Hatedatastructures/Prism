@@ -57,6 +57,13 @@ namespace Prism::Protocols
             Failure.Native == static_cast<std::error_code>(Prism::make_error_code(Prism::Error::BrokenPipe));
     }
 
+    auto DatagramFailure::IsIdleClose(const Prism::Fault::Failure Failure) noexcept
+        -> bool
+    {
+        return Failure.Succeeded() || Failure.Code == Prism::Fault::Code::Canceled ||
+            Failure.Code == Prism::Fault::Code::Eof || IsPeerClose(Failure);
+    }
+
     auto DatagramFailure::FromException(std::exception_ptr Exception) noexcept
         -> Prism::Fault::Failure
     {

@@ -165,8 +165,7 @@ namespace ProtocolTransferBench
         }
         const auto Expected = Request.Total * Request.LaneCount * Series.Rounds.size();
         Valid = Valid && Errors == 0 && Sent == Expected && Echoed == Expected && !Blocks.empty() &&
-            PartialIo > 0 && GlobalValid && ExpectedHash == ServerInputHash &&
-            ExpectedHash == ClientOutputHash;
+            GlobalValid && ExpectedHash == ServerInputHash && ExpectedHash == ClientOutputHash;
 #ifdef _WIN32
         Valid = Valid && ProcessValid;
 #endif
@@ -190,6 +189,32 @@ namespace ProtocolTransferBench
         PrintGlobalAllocationRounds(Series);
         PrintProtocolProcessMetrics(Series);
         return Valid;
+    }
+
+    auto CheckProtocolSeries()
+        -> int
+    {
+        constexpr std::size_t Total = 16;
+        ProtocolSeries Series;
+        for (auto& Round : Series.Rounds)
+        {
+            Round.WallNs = 100;
+            Round.Sent = Total;
+            Round.Echoed = Total;
+            Round.BlockSamples.push_back(100);
+            Round.GlobalAllocations = {1, 1, 16, 64};
+            Round.ProcessAvailable = true;
+            Round.Completed = true;
+        }
+        const auto CompleteIo = PrintProtocolSeries({"complete-io", Total, 1, &Series});
+        Series.Rounds.front().PartialIo = 1;
+        const auto ShortIo = PrintProtocolSeries({"short-io", Total, 1, &Series});
+        Series.Rounds.front().GlobalAllocations = {};
+        const auto MissingAllocations = PrintProtocolSeries({"no-allocations", Total, 1, &Series});
+        Series.Rounds.front().GlobalAllocations = {1, 1, 16, 64};
+        ++Series.Rounds.front().ClientOutputHash;
+        const auto WrongHash = PrintProtocolSeries({"wrong-hash", Total, 1, &Series});
+        return static_cast<int>(!CompleteIo || !ShortIo || MissingAllocations || WrongHash);
     }
 
 } // namespace ProtocolTransferBench

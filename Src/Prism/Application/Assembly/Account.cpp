@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -112,23 +113,24 @@ namespace Prism::Application::Assembly
             std::optional<std::size_t> QuicAccount;
         };
 
+        /** @brief 按组标识索引的借用策略表。 */
+        using GroupPolicyMap = std::unordered_map<std::string_view, const Prism::Account::PolicyConfig*>;
+
         /** @brief 按稳定组归属编译唯一额度、准入和流量策略。 */
-        [[nodiscard]] auto CompileAccountPolicy(const Configuration::PrismConfig& ConfigurationValue,
+        [[nodiscard]] auto CompileAccountPolicy(const GroupPolicyMap& GroupPolicies,
             const Configuration::AccountConfiguration& Account)
             -> std::expected<Prism::Account::PolicySettings, StartupError>
         {
             Prism::Account::PolicyConfig Group;
             if (Account.GroupId)
             {
-                const auto Found = std::find_if(ConfigurationValue.AccountGroups.begin(),
-                    ConfigurationValue.AccountGroups.end(),
-                    [&Account](const auto& Value) { return Value.Id == *Account.GroupId; });
-                if (Found == ConfigurationValue.AccountGroups.end())
+                const auto Found = GroupPolicies.find(*Account.GroupId);
+                if (Found == GroupPolicies.end() || !Found->second)
                 {
                     return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
                         "Accounts." + Account.Id + ".GroupId", "账户组不存在"));
                 }
-                Group = Found->Policy;
+                Group = *Found->second;
             }
             const auto Compiled = Prism::Account::CompilePolicy(Account.Policy, Group);
             if (!Compiled)
@@ -225,7 +227,15 @@ namespace Prism::Application::Assembly
             -> std::expected<std::vector<Prism::Account::AccountDefinition>, StartupError>
         {
             std::vector<Prism::Account::AccountDefinition> Definitions;
-            const auto& Accounts = Request.Generation->Configuration().Accounts;
+            const auto& Config = Request.Generation->Configuration();
+            GroupPolicyMap GroupPolicies;
+            GroupPolicies.reserve(Config.AccountGroups.size());
+            for (const auto& Group : Config.AccountGroups)
+            {
+                GroupPolicies.emplace(Group.Id, std::addressof(Group.Policy));
+            }
+            const auto& Accounts = Config.Accounts;
+            Definitions.reserve(Accounts.size());
             for (std::size_t Index = 0; Index < Accounts.size(); ++Index)
             {
                 const auto& Configured = Accounts[Index];
@@ -276,7 +286,7 @@ namespace Prism::Application::Assembly
                 }
                 auto Material = std::make_shared<const Prism::Account::AccountMaterial>(
                     Prism::Account::AccountMaterial::CreateRequest{*Id, Configured.Id, std::move(Materials)});
-                const auto Policy = CompileAccountPolicy(Request.Generation->Configuration(), Configured);
+                const auto Policy = CompileAccountPolicy(GroupPolicies, Configured);
                 if (!Policy)
                 {
                     return std::unexpected(Policy.error());
@@ -322,6 +332,25 @@ namespace Prism::Application::Assembly
         if (!Definitions)
         {
             return std::unexpected(Definitions.error());
+        }
+        const auto& Config = Request.Generation->Configuration();
+        if (Config.Operations.Enabled)
+        {
+            auto Directory = std::make_shared<AccountDirectory>();
+            for (std::size_t Index = 0; Index < Config.Accounts.size(); ++Index)
+            {
+                Directory->Accounts.emplace(Config.Accounts[Index].Id, Index);
+            }
+            for (std::size_t Index = 0; Index < Config.AccountGroups.size(); ++Index)
+            {
+                Directory->Groups.emplace(Config.AccountGroups[Index].Id, Index);
+            }
+            for (const auto& Definition : *Definitions)
+            {
+                Directory->Active.emplace(Definition.Materials->DisplayIdentity(),
+                    Definition.Materials->AccountId());
+            }
+            Result.Catalog.Directory = std::move(Directory);
         }
         auto Update = Request.Store->PrepareReplacement(*Definitions);
         if (!Update)

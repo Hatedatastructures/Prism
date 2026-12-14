@@ -12,21 +12,25 @@ test('首页的连接活动紧跟流量趋势并位于入口之前', async ({ pa
     expect((await Connections.boundingBox())!.y).toBeLessThan((await Ingress.boundingBox())!.y);
 });
 
-test('入口详情随选择更新，缺测连接不作为完整总数', async ({ page }) => {
+test('端口趋势随选择更新，缺测连接不作为完整总数', async ({ page }) => {
     await page.goto('/ingresses?source=demo');
-    await expect(page.getByText('仅 1 / 3 个 listener 提供连接数')).toBeVisible();
+    await expect(page.getByText('仅 1 / 3 个监听项提供连接数')).toBeVisible();
     await page.getByRole('button', { name: /tcp-main/ }).click();
-    await expect(page.getByRole('region', { name: 'tcp-main 入口详情', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: /UDP udp-main/ }).click();
-    await expect(page.getByRole('region', { name: 'udp-main 入口详情', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'tcp-main 端口趋势', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: /UDP 1080 udp-main/ }).click();
+    await expect(page.getByRole('region', { name: 'udp-main 端口趋势', exact: true })).toBeVisible();
     await expect(page).toHaveURL(/ingress=udp-main/);
 });
 
 test('协议清单的选择更新详情并保留数据源上下文', async ({ page }) => {
     await page.goto('/protocols?source=demo');
+    const Inspector = page.getByRole('region', { name: 'VLESS 协议趋势', exact: true });
+    const Records = page.getByRole('list', { name: '协议记录' });
+    await expect(Records.getByRole('listitem')).toHaveCount(4);
+    await expect(Records.getByRole('listitem').filter({ hasText: 'VLESS' })).toContainText('TCP Session 可关联；QUIC admission 未关联');
     await page.getByRole('button', { name: /VLESS vless/ }).click();
-    const Inspector = page.getByRole('region', { name: 'VLESS 协议详情', exact: true });
     await expect(Inspector).toContainText('TCP Session 可关联；QUIC admission 未关联');
+    await expect(Inspector.getByRole('heading', { name: 'VLESS', exact: true })).toBeVisible();
     await Inspector.getByRole('link', { name: '查看关联连接', exact: true }).click();
     await expect(page).toHaveURL(/sessions\?.*source=demo/);
     await expect(page).toHaveURL(/protocol=vless/);
@@ -35,6 +39,7 @@ test('协议清单的选择更新详情并保留数据源上下文', async ({ pa
 test('账户与 Worker 详情提供关联会话入口', async ({ page }) => {
     await page.goto('/accounts?source=demo');
     await page.getByRole('button', { name: /northstar/ }).click();
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     await expect(page.getByText('已载入 2 条关联会话', { exact: true })).toBeVisible();
     await page.getByRole('link', { name: '查看会话', exact: true }).click();
     await expect(page).toHaveURL(/sessions\?.*account=acct-northstar/);
@@ -87,13 +92,15 @@ test('配置长文档在编辑器内滚动并保持可编辑', async ({ page }) 
 });
 
 test('Session 详情的连接路径随所选记录更新', async ({ page }) => {
-    await page.goto('/sessions?source=demo');
+    await page.goto('/sessions?source=demo&view=list');
     await page.getByRole('button', { name: 'session-1001', exact: true }).click();
     const Path = page.getByRole('region', { name: '连接路径' });
     await expect(Path).toContainText('VLESS');
     await expect(Path).toContainText('203.0.113.18:443');
     await page.getByRole('button', { name: '返回连接列表', exact: true }).click();
     const Ranked = page.getByRole('region', { name: '连接传输量排行', exact: true });
+    await expect(Ranked).toHaveCount(0);
+    await page.getByRole('button', { name: '显示统计', exact: true }).click();
     await expect(Ranked.getByRole('button').first()).toHaveAccessibleName(/查看 session-1001/);
     await Ranked.getByRole('button', { name: /^查看 session-1002/ }).click();
     await expect(Path).toContainText('Trojan');

@@ -5,14 +5,10 @@
 #pragma once
 
 #include <Prism/Network/Boundary/QuicBudget.hpp>
-#include <Prism/Network/Packet/Classifier.hpp>
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
-#include <optional>
-#include <span>
 
 namespace Prism::Boundary
 {
@@ -68,20 +64,16 @@ namespace Prism::Boundary
             -> bool;
     };
 
-    /** @brief QUIC 网关的共享预算和数据包回调。 */
+    /** @brief QUIC 网关的共享预算。 */
     struct QuicPacketGatewayOptions final
     {
         /** @brief 必填；由入口 owner 创建，并复用于对应的 connection registry。 */
         std::shared_ptr<QuicBudget> AdmissionBudget;
-        /** @brief 包被接纳后同步调用的可选观察回调；包视图仅在回调期间有效。 */
-        std::function<void(const BoundaryPacketView&)> OnPacket;
-        /** @brief 直接接入处理器之后同步调用的可选分发回调；包视图仅在回调期间有效。 */
-        std::function<bool(const BoundaryPacketView&)> Dispatch;
     };
 
     /**
-     * @brief 维护 QUIC 入口就绪状态及可选的单连接接入探针。
-     * @note 对网关状态和直接路由的访问由调用方在所属执行域串行化。
+     * @brief 维护 QUIC 入口就绪状态、共享预算与关闭状态。
+     * @note 对网关状态的访问由调用方在所属执行域串行化。
      */
     class QuicGateway final
     {
@@ -109,41 +101,11 @@ namespace Prism::Boundary
         auto MarkProtocolReady() noexcept
             -> void;
 
-        /**
-         * @brief 为一对一显式接入注册唯一回调探针。
-         * @param ConnectionId 用于匹配包的连接 ID；调用期间复制。
-         * @param Handler 接纳包的回调，调用期间借用数据包。
-         * @return 注册成功返回 true；输入无效、已有探针或预算不足时返回 false。
-         * @note 生产 listener 不调用本方法；包路由唯一由 QuicRegistry 持有。
-         *       内存分配失败时异常向调用方传播。
-         */
-        [[nodiscard]] auto RegisterConnection(std::span<const std::byte> ConnectionId,
-            std::function<bool(const BoundaryPacketView&)> Handler)
-            -> bool;
-
-        /**
-         * @brief 处理直接接入连接的关闭回执并归还预约。
-         * @param ConnectionId 已关闭连接的 ID。
-         * @return 匹配直接接入连接时返回 true，否则返回 false。
-         */
-        auto OnConnectionClosed(std::span<const std::byte> ConnectionId)
-            -> bool;
-
-        /**
-         * @brief 同步借用数据包完成连接查找与接纳，不转移或修改输入所有权。
-         * @param Packet 同步借用的数据包；回调不得在调用结束后保留引用。
-         * @return 接纳成功返回 true；不匹配、关闭、排空或回调失败时返回 false。
-         * @note 观察回调失败时此前处理及接纳计数可能已经发生；调用方须在所属执行域串行调用。
-         *       直接处理和分发回调不得重入关闭或移除当前路由，避免使本次处理借用的路由失效。
-         */
-        [[nodiscard]] auto Handle(const BoundaryPacketView& Packet)
-            -> bool;
-
         /** @brief 停止直接接入和包处理；不归还已有连接预约。 */
         auto Drain() noexcept
             -> void;
 
-        /** @brief 标记网关关闭，并归还直接接入探针的预约。 */
+        /** @brief 标记网关关闭，并记录封闭就绪阶段。 */
         auto Close() noexcept
             -> void;
 
@@ -176,39 +138,8 @@ namespace Prism::Boundary
             -> QuicReadiness;
 
     private:
-        /** @brief 直接接入允许的连接 ID 最大字节数。 */
-        static constexpr std::size_t MaxConnectionIdLength = 20U;
-
-        /**
-         * @brief 显式直接接入的单条回调探针。
-         * @details 生产路由由 Registry 持有。
-         */
-        struct DirectRoute final
-        {
-            /** @brief 用于匹配包的连接 ID。 */
-            QuicCid ConnectionId;
-            /** @brief 处理匹配包的回调。 */
-            std::function<bool(const BoundaryPacketView&)> Handler;
-            /** @brief 持有直到连接关闭的准入预约。 */
-            std::shared_ptr<QuicBudget::Reservation> Admission;
-        };
-
-        /**
-         * @brief 将连接 ID 字节复制为固定容量键。
-         * @param ConnectionId 待复制的 ID 字节。
-         * @return 输入超过容量时返回空键，否则返回复制的键。
-         */
-        [[nodiscard]] static auto MakeCidKey(std::span<const std::byte> ConnectionId)
-            -> QuicCid;
-
-        /** @brief 记录处理失败并更新就绪阶段。 */
-        auto MarkBoundedFailure() noexcept
-            -> void;
-
-        /** @brief 共享预算与包回调。 */
+        /** @brief 共享预算配置。 */
         QuicPacketGatewayOptions Options_;
-        /** @brief 可选的单连接直接接入探针。 */
-        std::optional<DirectRoute> DirectRoute_;
         /** @brief 套接字就绪标记。 */
         bool SocketReady_{false};
         /** @brief 接收循环就绪标记。 */

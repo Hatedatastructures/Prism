@@ -55,6 +55,8 @@ namespace Prism::Operations
             CommandToken Token{};
             /** @brief 持久实例身份。 */
             std::string InstanceKey;
+            /** @brief 本次运行已启用资源采样。 */
+            bool HistoryEnabled{false};
         };
 
         /**
@@ -63,7 +65,8 @@ namespace Prism::Operations
          */
         explicit BootstrapIdentity(Options Value)
             : Process_(Value.Process), Incarnation_(std::move(Value.ProcessIncarnation)),
-              CommandToken_(std::move(Value.Token)), InstanceKey_(std::move(Value.InstanceKey))
+              CommandToken_(std::move(Value.Token)), InstanceKey_(std::move(Value.InstanceKey)),
+              HistoryEnabled_(Value.HistoryEnabled)
         {
         }
 
@@ -107,6 +110,16 @@ namespace Prism::Operations
             return InstanceKey_;
         }
 
+        /**
+         * @brief 查询当前运行的资源采样能力。
+         * @return 已装配统计采样时返回 true，其他情况返回 false。
+         */
+        [[nodiscard]] auto HasHistory() const noexcept
+            -> bool
+        {
+            return HistoryEnabled_;
+        }
+
     private:
         /** @brief 进程标识。 */
         Prism::ProcessId Process_{};
@@ -116,6 +129,8 @@ namespace Prism::Operations
         CommandToken CommandToken_{};
         /** @brief 保存的持久实例身份。 */
         std::string InstanceKey_;
+        /** @brief 随服务启动固定的采样开关。 */
+        bool HistoryEnabled_{false};
     };
 
     /** @brief 资源健康状态的统计枚举。 */

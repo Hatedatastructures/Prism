@@ -2,6 +2,7 @@
 if(PRISM_ENABLE_BENCHMARK)
     AddPrismPerfTest(../../../Performance/Protocol/Transport/Stream/XhttpSplitPkt.cpp XhttpSplitPacketPerf)
     target_sources(XhttpSplitPacketPerf PRIVATE
+        ../../../Performance/Protocol/Transport/Stream/XhttpPktBench.hpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/ClientConnect.cpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/SplitClient.cpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/StreamClient.cpp)
@@ -18,6 +19,7 @@ if(PRISM_ENABLE_BENCHMARK)
 
     AddPrismPerfTest(../../../Performance/Protocol/Transport/Stream/XhttpSocketPkt.cpp XhttpSplitPacketSocketPerf)
     target_sources(XhttpSplitPacketSocketPerf PRIVATE
+        ../../../Performance/Protocol/Transport/Stream/XhttpPktBench.hpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/ClientConnect.cpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/SplitClient.cpp
         ${PROJECT_SOURCE_DIR}/Test/TestSupport/Clients/Xhttp/StreamClient.cpp)

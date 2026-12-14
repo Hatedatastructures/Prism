@@ -151,6 +151,12 @@ namespace Prism::Runtime
         return Control_->CloseOnce();
     }
 
+    auto Session::SetIngressGuard(std::shared_ptr<Prism::Foundation::IngressGuard> Value) noexcept
+        -> void
+    {
+        Ingress_ = std::move(Value);
+    }
+
     auto Session::Run(Prism::SharedIoTransport Inbound)
         -> Net::awaitable<Prism::Fault::Failure>
     {
@@ -220,15 +226,10 @@ namespace Prism::Runtime
         if (DrainRunning_.exchange(true, std::memory_order_acq_rel))
             co_return Prism::Fault::Failure{Prism::Fault::Code::WouldBlock};
 
-        /** @brief 在会话排空尝试结束时释放运行标记。 */
         struct DrainLease final
         {
             std::atomic<bool>& Running;
-
-            ~DrainLease()
-            {
-                Running.store(false, std::memory_order_release);
-            }
+            ~DrainLease() { Running.store(false, std::memory_order_release); }
         } Lease{DrainRunning_};
 
         RetryableDrain_.store(false, std::memory_order_release);
@@ -253,9 +254,7 @@ namespace Prism::Runtime
                 Failure = AttemptFailures[Index];
             auto Pending = Failure;
             if (!Failure.Failed())
-            {
                 Pending = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-            }
             const bool Retryable = Owner->CanRetry();
             if (!RunFailure_.Failed())
                 RunFailure_ = Pending;
@@ -305,9 +304,7 @@ namespace Prism::Runtime
         {
             auto Failure = AdmissionDrain.Failure;
             if (!Failure.Failed())
-            {
                 Failure = Prism::Fault::Failure{Prism::Fault::Code::Blocked};
-            }
             RecordClosed(Failure);
             co_return Failure;
         }
@@ -328,17 +325,11 @@ namespace Prism::Runtime
             RecordClosed(AdmissionDrain.Failure);
             co_return AdmissionDrain.Failure;
         }
-        const auto FinalCancellationReason = Control_->CancellationReason();
         auto FinalResult = RunFailure_;
-        if (RunFailure_.Code == Prism::Fault::Code::Canceled)
+        if (RunFailure_.Code == Prism::Fault::Code::Canceled && ShutdownAtRunCompletion_ &&
+            Control_->CancellationReason() == SessionCancellationReason::Shutdown)
         {
-            if (ShutdownAtRunCompletion_)
-            {
-                if (FinalCancellationReason == SessionCancellationReason::Shutdown)
-                {
-                    FinalResult = Prism::Fault::Failure{};
-                }
-            }
+            FinalResult = Prism::Fault::Failure{};
         }
         RecordClosed(FinalResult);
         co_return FinalResult;
@@ -458,17 +449,35 @@ namespace Prism::Runtime
             Detail::RecognitionLatencyScope Measure(Services_->RecognitionLatency,
                 Prism::Foundation::RecognitionLatencySample{.Generation = Identity.Generation,
                     .Worker = Identity.WorkerId,
-                    .Session = Identity.SessionId});
+                    .Session = Identity.SessionId,
+                    .Ingress = Services_->IngressSlot});
             AdmissionError = co_await RecognitionAdmit::Run(Run);
         }
         AdmissionOwner_ = std::move(Run.DataPlane.AdmissionOwner);
+        if (Ingress_ && Ingress_->IsEnabled() && (AdmissionError.Failed() || Run.DataPlane.ProtocolAuthenticated))
+        {
+            if (Opts_.SourceAddress)
+            {
+                (void)Ingress_->RecordAuthentication(*Opts_.SourceAddress, AdmissionError.Code);
+            }
+            else
+            {
+                boost::system::error_code PeerError;
+                const auto Peer = Net::ip::make_address(Opts_.SourceIp, PeerError);
+                if (!PeerError)
+                    (void)Ingress_->RecordAuthentication(Peer, AdmissionError.Code);
+            }
+        }
         if (AdmissionError.Failed())
         {
             Run.ReleaseCarrierViews();
             co_return Prism::Fault::Failure{AdmissionError};
         }
         if (Run.DataPlane.IsStream())
+        {
+            Run.Budget = Prism::Account::TransferFor(Run.DataPlane.AccountLease.Binding());
             AccountLease_ = std::move(Run.DataPlane.AccountLease);
+        }
         const auto RelayFailure = co_await DataRelay::Run(Run);
         Run.ReleaseCarrierViews();
         co_return RelayFailure;

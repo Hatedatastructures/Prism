@@ -228,6 +228,7 @@ namespace
             Result.transport.reset();
         }
         (void)State->Writer->Close();
+        (void)State->Inbound->Close();
     }
 
     /**
@@ -245,10 +246,9 @@ namespace
         auto Writer = std::make_shared<Prism::MemStream>(std::move(WriterValue));
         auto Reader = std::make_shared<Prism::MemStream>(std::move(ReaderValue));
         auto Inbound = std::make_shared<CountingTransmission>(Reader, Output.ReadCalls);
+        auto Bytes = std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8});
         auto State = std::make_shared<PipelineExecutionState>(PipelineExecutionState{Writer, Inbound,
-            Core::Pipeline(ScenarioValue.Profile,
-                std::make_shared<Prism::Memory::BytePool>(Prism::Memory::BytePoolOptions{.BlockCount = 8})),
-            Output, ScenarioValue});
+            Core::Pipeline(ScenarioValue.Profile, Bytes), Output, ScenarioValue});
         Prism::Recognition::Perf::ResetAllocationCounters();
         std::exception_ptr Failure;
         const auto Started = std::chrono::steady_clock::now();
@@ -257,11 +257,8 @@ namespace
             [&](std::exception_ptr Error)
             {
                 Failure = std::move(Error);
-                Io.stop();
             });
         Io.run();
-        Writer->Close();
-        Inbound->Close();
         Output.ElapsedNanoseconds = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Started)
                 .count());

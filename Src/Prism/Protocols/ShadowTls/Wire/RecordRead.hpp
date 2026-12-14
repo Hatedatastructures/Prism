@@ -149,6 +149,8 @@ namespace Prism::Shadowtls::Detail
         std::size_t PendingOffset_{0};
         /** @brief 已消费的记录字节偏移。 */
         std::size_t CarryOffset_{0};
+        /** @brief Carry_ 中有效字节的结束偏移，避免每次 FillCarry 清零 65 KiB。 */
+        std::size_t CarryEnd_{0};
         /** @brief 待交付的载体读取终态。 */
         std::optional<Failure> Terminal_;
     };

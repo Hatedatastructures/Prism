@@ -9,12 +9,22 @@ import type {
 export type ResourcePoint = Readonly<{
     /** @brief 采样时间戳，以毫秒计。 */
     Time: number;
+    /** @brief 进程级 PMR 分配器的当前请求字节数。 */
+    ProcessPmrBytes: number | null;
+    /** @brief 工作线程 PMR 分配器的当前请求字节数合计。 */
+    WorkerPmrBytes: number | null;
     /** @brief PMR 当前占用字节数。 */
     PmrBytes: number | null;
     /** @brief 字节池当前占用字节数。 */
     PoolBytes: number | null;
     /** @brief 进程驻留内存字节数。 */
     RssBytes: number | null;
+    /** @brief 进程级分配器的每秒分配和释放次数。 */
+    ProcessAllocateRate: number | null;
+    ProcessReleaseRate: number | null;
+    /** @brief 同一组工作线程合计的每秒分配和释放次数。 */
+    WorkerAllocateRate: number | null;
+    WorkerReleaseRate: number | null;
     /** @brief PMR 每秒分配次数。 */
     PmrAllocateRate: number | null;
     /** @brief PMR 每秒释放次数。 */
@@ -93,6 +103,34 @@ function Rate(
     return Number.isFinite(Result) ? Result : null;
 }
 
+/** 每条工作线程先独立差分。缺少任一线程、重复编号或计数回退时，不报告全体线程速率。 */
+function PmrRates(Current: OverviewSnapshot['Memory'], Before: OverviewSnapshot['Memory'] | undefined, Elapsed: number) {
+    const Workers = Current.WorkerAllocations;
+    const Earlier = new Map(Before?.WorkerAllocations.map(Row => [Row.WorkerId, Row.Allocation]));
+    const Comparable = Workers.length && Earlier.size === Workers.length &&
+        Earlier.size === Before?.WorkerAllocations.length && new Set(Workers.map(Row => Row.WorkerId)).size === Workers.length;
+    function Rates(Key: 'AllocationCount' | 'ReleaseCount') {
+        const Process = Current.Allocations.Available && Before?.Allocations.Available
+            ? Rate(Current.Allocations[Key], Before.Allocations[Key], Elapsed) : null;
+        const Threads = Comparable ? Workers.reduce<number | null>((Sum, Row) => {
+            const Previous = Earlier.get(Row.WorkerId);
+            if (Sum === null || !Row.Allocation.Available || !Previous?.Available) return null;
+            const Value = Rate(Row.Allocation[Key], Previous[Key], Elapsed);
+            return Value === null ? null : Sum + Value;
+        }, 0) : null;
+        const ProcessOnly = !Workers.length && Before?.WorkerAllocations.length === 0;
+        const Total = ProcessOnly ? Process : Process !== null && Threads !== null ? Process + Threads : null;
+        return { Process, Threads, Total };
+    }
+    const Allocate = Rates('AllocationCount');
+    const Release = Rates('ReleaseCount');
+    return {
+        ProcessAllocateRate: Allocate.Process, ProcessReleaseRate: Release.Process,
+        WorkerAllocateRate: Allocate.Threads, WorkerReleaseRate: Release.Threads,
+        PmrAllocateRate: Allocate.Total, PmrReleaseRate: Release.Total,
+    };
+}
+
 /**
  * @brief 构造表示资源采样缺口的空图表点。
  * @param Time 缺口位置的毫秒时间戳。
@@ -101,9 +139,15 @@ function Rate(
 function Blank(Time: number): ResourcePoint {
     return {
         Time,
+        ProcessPmrBytes: null,
+        WorkerPmrBytes: null,
         PmrBytes: null,
         PoolBytes: null,
         RssBytes: null,
+        ProcessAllocateRate: null,
+        ProcessReleaseRate: null,
+        WorkerAllocateRate: null,
+        WorkerReleaseRate: null,
         PmrAllocateRate: null,
         PmrReleaseRate: null,
         PoolAllocateRate: null,
@@ -112,6 +156,40 @@ function Blank(Time: number): ResourcePoint {
         P95Ms: null,
         P99Ms: null,
     };
+}
+
+/**
+ * @brief 汇总 Process 与所有可用 Worker 的 PMR 分配快照。
+ * @param Memory 概览快照中的内存段。
+ * @return Process 可用时返回汇总后的当前字节、峰值、累计分配和释放计数，否则返回 null。
+ */
+export function SumTrackedPmr(Memory: OverviewSnapshot['Memory']): Readonly<{
+    CurrentBytes: bigint;
+    PeakBytes: bigint;
+    AllocationCount: bigint;
+    ReleaseCount: bigint;
+    WorkerBytes: bigint;
+    WorkerCount: number;
+}> | null {
+    const Base = Memory.Allocations;
+    if (!Base.Available) return null;
+    let CurrentBytes = BigInt(Base.CurrentBytes ?? '0');
+    let PeakBytes = BigInt(Base.PeakBytes ?? '0');
+    let AllocationCount = BigInt(Base.AllocationCount ?? '0');
+    let ReleaseCount = BigInt(Base.ReleaseCount ?? '0');
+    let WorkerBytes = 0n;
+    let WorkerCount = 0;
+    for (const Row of Memory.WorkerAllocations) {
+        if (!Row.Allocation.Available) continue;
+        const Cur = BigInt(Row.Allocation.CurrentBytes ?? '0');
+        CurrentBytes += Cur;
+        WorkerBytes += Cur;
+        PeakBytes += BigInt(Row.Allocation.PeakBytes ?? '0');
+        AllocationCount += BigInt(Row.Allocation.AllocationCount ?? '0');
+        ReleaseCount += BigInt(Row.Allocation.ReleaseCount ?? '0');
+        WorkerCount += 1;
+    }
+    return { CurrentBytes, PeakBytes, AllocationCount, ReleaseCount, WorkerBytes, WorkerCount };
 }
 
 /**
@@ -137,25 +215,24 @@ export function AppendResourceSample(
     const Reset = !SameScope || (PreviousSample !== undefined && Time < PreviousTime);
     const Before = Reset ? undefined : PreviousSample;
     const Elapsed = Before ? Time - PreviousTime : 0;
-    const Pmr = Snapshot.Memory.Allocations,
-        Pool = Snapshot.Memory.BytePool,
+    const { Allocations, WorkerAllocations } = Snapshot.Memory;
+    const ProcessBytes = Allocations.Available && Allocations.CurrentBytes !== null ? BigInt(Allocations.CurrentBytes) : null;
+    const WorkerBytes = new Set(WorkerAllocations.map(Row => Row.WorkerId)).size === WorkerAllocations.length
+        ? WorkerAllocations.reduce<bigint | null>((Sum, { Allocation }) =>
+            Sum !== null && Allocation.Available && Allocation.CurrentBytes !== null ? Sum + BigInt(Allocation.CurrentBytes) : null, 0n)
+        : null;
+    const Pool = Snapshot.Memory.BytePool,
         Latency = Snapshot.Latency.RecognitionAdmission;
-    const PreviousPmr = Before?.Memory.Allocations,
-        PreviousPool = Before?.Memory.BytePool;
+    const PreviousPool = Before?.Memory.BytePool;
     const Interrupted = Gap || Elapsed > 15_000;
     const Point: ResourcePoint = {
         Time,
-        PmrBytes: Numeric(Pmr.Available, Pmr.CurrentBytes),
+        ProcessPmrBytes: ProcessBytes === null ? null : Number(ProcessBytes),
+        WorkerPmrBytes: !WorkerAllocations.length || WorkerBytes === null ? null : Number(WorkerBytes),
+        PmrBytes: ProcessBytes === null || WorkerBytes === null ? null : Number(ProcessBytes + WorkerBytes),
         PoolBytes: Numeric(Pool.Available, Pool.UsedBytes),
         RssBytes: Numeric(Snapshot.Memory.ProcessAvailable, Snapshot.Memory.ProcessRssBytes),
-        PmrAllocateRate:
-            !Interrupted && Pmr.Available && PreviousPmr?.Available
-                ? Rate(Pmr.AllocationCount, PreviousPmr.AllocationCount, Elapsed)
-                : null,
-        PmrReleaseRate:
-            !Interrupted && Pmr.Available && PreviousPmr?.Available
-                ? Rate(Pmr.ReleaseCount, PreviousPmr.ReleaseCount, Elapsed)
-                : null,
+        ...PmrRates(Snapshot.Memory, Interrupted ? undefined : Before?.Memory, Elapsed),
         PoolAllocateRate:
             !Interrupted && Pool.Available && PreviousPool?.Available
                 ? Rate(Pool.AllocationCount, PreviousPool.AllocationCount, Elapsed)

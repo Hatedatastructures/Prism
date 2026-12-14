@@ -363,6 +363,8 @@ namespace Prism::Http2::Detail
         std::shared_ptr<Event> Current_;
         /** @brief 队列和当前事件保留的预算字节数。 */
         std::size_t EventBytes_{0};
+        /** @brief 上次让出执行器后已连续装配的 DATA 字节数（每 256 KiB 让出一次）。 */
+        std::size_t YieldBytes_{0};
         /** @brief 等待物理写出的 DATA 帧批次。 */
         std::vector<std::byte> Batch_;
         /** @brief 优先于 DATA 写出的控制帧批次。 */

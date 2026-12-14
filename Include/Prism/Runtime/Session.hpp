@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <Prism/Infra/Support/IngressGuard.hpp>
+
 #include <Prism/Account/Auth/Lease.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
@@ -14,12 +16,14 @@
 #include <Prism/Runtime/Session/Trace/Ring.hpp>
 
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/ip/address.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Prism::Executor
@@ -54,6 +58,8 @@ namespace Prism::Runtime
         std::string SourceIp;
         /** @brief 持有当前代次运行时快照直至会话销毁（避免每连接复制 SessionServices）。 */
         std::shared_ptr<const void> RuntimeSnapshotPin{};
+        /** @brief 已解析的入站连接来源地址，避免认证反馈时再次解析文本。 */
+        std::optional<Net::ip::address> SourceAddress{};
     };
 
     namespace SessionSupport
@@ -181,6 +187,13 @@ namespace Prism::Runtime
             -> void;
 
         /**
+         * @brief 在会话启动前设置入站认证结果的源地址守卫。
+         * @param Value 按值持有的守卫；为空时不反馈认证结果。
+         */
+        auto SetIngressGuard(std::shared_ptr<Prism::Foundation::IngressGuard> Value) noexcept
+            -> void;
+
+        /**
          * @brief 请求取消会话。
          * @return 请求成功时无值；交付失败时返回错误，不表示排空已经完成。
          */
@@ -283,6 +296,8 @@ namespace Prism::Runtime
         std::shared_ptr<SessionControl> Control_;
         /** @brief 可选的会话轨迹写入器。 */
         std::shared_ptr<SessionTraceWriter> TraceWriter_;
+        /** @brief 仅在入站准入结束时使用的可选源地址守卫。 */
+        std::shared_ptr<Prism::Foundation::IngressGuard> Ingress_;
         /** @brief 活动传输的关闭与退休 owner。 */
         std::shared_ptr<ActTrans> Active_;
         /** @brief 数据面移交的入站准入退休 owner。 */

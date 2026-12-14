@@ -217,6 +217,7 @@ namespace Prism::Boundary
             {
                 return false;
             }
+            const bool CompleteMessage = Crypto.size() >= 4U + HandshakeLen;
             const auto MessageLimit = (std::min)(Crypto.size(), 4U + HandshakeLen);
             std::size_t Offset = 4U + 2U + 32U; // type+len + legacy_version + random
             if (Offset >= MessageLimit)
@@ -252,7 +253,7 @@ namespace Prism::Boundary
             Offset += CompLen;
             if (Offset == MessageLimit)
             {
-                return true;
+                return CompleteMessage;
             }
             std::uint16_t ExtTotalLen = 0;
             if (!ReadU16Be(Crypto.first(MessageLimit), Offset, ExtTotalLen))
@@ -286,169 +287,197 @@ namespace Prism::Boundary
                 }
                 Offset += ExtLen;
             }
+            if (!CompleteMessage && Output.SniLength == 0U)
+            {
+                return false;
+            }
             return true;
         }
-        [[nodiscard]] auto DecryptInitialFrames(const std::span<const std::byte> Packet,
-            std::uint32_t& VersionOut, std::array<std::uint8_t, MaxInitialPacketBytes>& PlaintextOut,
-            std::size_t& PlainLenOut) noexcept
+
+        /**
+         * @brief 按 RFC 9000 跳过 Initial 明文中的 ACK 或 ACK_ECN 帧。
+         * @param Frames 解密后的完整帧载荷。
+         * @param[in,out] FramePos 当前偏移，成功时推进至 ACK 帧末尾。
+         * @param HasEcn 是否为携带 ECN 计数的 0x03 帧。
+         * @return 帧格式合法且完整跳过时返回 true，否则返回 false。
+         */
+        [[nodiscard]] auto SkipAckFrame(const std::span<const std::uint8_t> Frames, std::size_t& FramePos,
+            const bool HasEcn) noexcept
             -> bool
         {
-            VersionOut = 0;
-            PlainLenOut = 0;
-            if (Packet.size() < 32U || Packet.size() > MaxInitialPacketBytes)
+            constexpr std::uint64_t MaxAckRanges = 256U;
+            std::uint64_t LargestAcked = 0;
+            std::uint64_t AckDelay = 0;
+            std::uint64_t RangeCount = 0;
+            std::uint64_t FirstRange = 0;
+            if (!ReadVarInt(Frames, FramePos, LargestAcked) || !ReadVarInt(Frames, FramePos, AckDelay) ||
+                !ReadVarInt(Frames, FramePos, RangeCount) || !ReadVarInt(Frames, FramePos, FirstRange))
             {
                 return false;
             }
-            const auto Raw = std::span<const std::uint8_t>(
-                reinterpret_cast<const std::uint8_t*>(Packet.data()), Packet.size());
-            const auto FirstByte = Raw[0];
-            if ((FirstByte & 0xC0U) != 0xC0U)
+            if (RangeCount > MaxAckRanges)
             {
                 return false;
             }
+            for (std::uint64_t Index = 0; Index < RangeCount; ++Index)
+            {
+                std::uint64_t Gap = 0;
+                std::uint64_t RangeLen = 0;
+                if (!ReadVarInt(Frames, FramePos, Gap) || !ReadVarInt(Frames, FramePos, RangeLen))
+                {
+                    return false;
+                }
+            }
+            if (HasEcn)
+            {
+                std::uint64_t Ect0 = 0;
+                std::uint64_t Ect1 = 0;
+                std::uint64_t EcnCe = 0;
+                if (!ReadVarInt(Frames, FramePos, Ect0) || !ReadVarInt(Frames, FramePos, Ect1) ||
+                    !ReadVarInt(Frames, FramePos, EcnCe))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        struct InitialPlaintext final
+        {
+            std::uint32_t Version{0};
+            std::array<std::uint8_t, MaxInitialPacketBytes> Bytes{};
+            std::size_t Length{0};
+        };
 
-            std::uint32_t Version = 0;
-            if (!ReadU32Be(Raw, 1U, Version))
-            {
-                return false;
-            }
-            const auto PacketType = (FirstByte >> 4U) & 0x03U;
+        struct InitialHeaderInfo final
+        {
+            std::uint32_t Version{0};
+            std::uint8_t FirstByte{0};
             std::span<const std::uint8_t> Salt{};
             std::string_view KeyLabel{};
             std::string_view IvLabel{};
             std::string_view HpLabel{};
-            if (Version == QuicVersion1 && PacketType == 0U)
+            std::span<const std::uint8_t> Dcid{};
+            std::size_t PnOffset{0};
+            std::uint64_t PayloadLength{0};
+        };
+
+        [[nodiscard]] auto ParseInitialHeader(const std::span<const std::uint8_t> Raw,
+            InitialHeaderInfo& Info) noexcept
+            -> bool
+        {
+            Info.FirstByte = Raw[0];
+            if ((Info.FirstByte & 0xC0U) != 0xC0U || !ReadU32Be(Raw, 1U, Info.Version))
+                return false;
+            const auto PacketType = (Info.FirstByte >> 4U) & 0x03U;
+            if (Info.Version == QuicVersion1 && PacketType == 0U)
             {
-                Salt = QuicV1Salt;
-                KeyLabel = "quic key";
-                IvLabel = "quic iv";
-                HpLabel = "quic hp";
+                Info.Salt = QuicV1Salt;
+                Info.KeyLabel = "quic key";
+                Info.IvLabel = "quic iv";
+                Info.HpLabel = "quic hp";
             }
-            else if (Version == QuicVersion2 && PacketType == 1U)
+            else if (Info.Version == QuicVersion2 && PacketType == 1U)
             {
-                Salt = QuicV2Salt;
-                KeyLabel = "quicv2 key";
-                IvLabel = "quicv2 iv";
-                HpLabel = "quicv2 hp";
+                Info.Salt = QuicV2Salt;
+                Info.KeyLabel = "quicv2 key";
+                Info.IvLabel = "quicv2 iv";
+                Info.HpLabel = "quicv2 hp";
             }
             else
             {
                 return false;
             }
-
             std::size_t Offset = 5U;
             if (Offset >= Raw.size())
-            {
                 return false;
-            }
             const auto DcidLen = static_cast<std::size_t>(Raw[Offset++]);
             if (DcidLen > 20U || DcidLen > Raw.size() - Offset)
-            {
                 return false;
-            }
-            const auto Dcid = Raw.subspan(Offset, DcidLen);
+            Info.Dcid = Raw.subspan(Offset, DcidLen);
             Offset += DcidLen;
             if (Offset >= Raw.size())
-            {
                 return false;
-            }
             const auto ScidLen = static_cast<std::size_t>(Raw[Offset++]);
             if (ScidLen > 20U || ScidLen > Raw.size() - Offset)
-            {
                 return false;
-            }
             Offset += ScidLen;
-
             std::uint64_t TokenLen = 0;
             if (!ReadVarInt(Raw, Offset, TokenLen) || TokenLen > Raw.size() - Offset)
-            {
                 return false;
-            }
             Offset += static_cast<std::size_t>(TokenLen);
-
-            std::uint64_t PayloadLength = 0;
-            if (!ReadVarInt(Raw, Offset, PayloadLength) || PayloadLength < 20U ||
-                PayloadLength > Raw.size() - Offset)
-            {
+            if (!ReadVarInt(Raw, Offset, Info.PayloadLength) || Info.PayloadLength < 20U ||
+                Info.PayloadLength > Raw.size() - Offset)
                 return false;
-            }
-            const auto PnOffset = Offset;
-            const auto SampleOffset = PnOffset + 4U;
-            if (SampleOffset + 16U > Raw.size())
-            {
-                return false;
-            }
+            Info.PnOffset = Offset;
+            return Info.PnOffset + 20U <= Raw.size();
+        }
 
+        [[nodiscard]] auto DecryptInitialFrames(const std::span<const std::byte> Packet,
+            InitialPlaintext& Output) noexcept
+            -> bool
+        {
+            Output.Version = 0;
+            Output.Length = 0;
+            if (Packet.size() < 32U || Packet.size() > MaxInitialPacketBytes)
+                return false;
+            const auto Raw = std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(Packet.data()), Packet.size());
+            InitialHeaderInfo Info{};
+            if (!ParseInitialHeader(Raw, Info))
+                return false;
             std::array<std::uint8_t, Sha256Len> InitialSecret{};
             std::size_t InitialSecretLen = 0;
-            if (HKDF_extract(InitialSecret.data(), &InitialSecretLen, EVP_sha256(), Dcid.data(), Dcid.size(),
-                    Salt.data(), Salt.size()) != 1 ||
+            if (HKDF_extract(InitialSecret.data(), &InitialSecretLen, EVP_sha256(), Info.Dcid.data(),
+                    Info.Dcid.size(), Info.Salt.data(), Info.Salt.size()) != 1 ||
                 InitialSecretLen != Sha256Len)
-            {
                 return false;
-            }
-
             std::array<std::uint8_t, Sha256Len> ClientSecret{};
             std::array<std::uint8_t, Aes128KeyLen> Key{};
             std::array<std::uint8_t, Aes128IvLen> Iv{};
             std::array<std::uint8_t, Aes128KeyLen> HpKey{};
             if (!HkdfExpandLabel(InitialSecret, "client in", ClientSecret) ||
-                !HkdfExpandLabel(ClientSecret, KeyLabel, Key) ||
-                !HkdfExpandLabel(ClientSecret, IvLabel, Iv) ||
-                !HkdfExpandLabel(ClientSecret, HpLabel, HpKey))
-            {
+                !HkdfExpandLabel(ClientSecret, Info.KeyLabel, Key) ||
+                !HkdfExpandLabel(ClientSecret, Info.IvLabel, Iv) ||
+                !HkdfExpandLabel(ClientSecret, Info.HpLabel, HpKey))
                 return false;
-            }
-
             AES_KEY HpSchedule{};
             if (AES_set_encrypt_key(HpKey.data(), 128, &HpSchedule) != 0)
-            {
                 return false;
-            }
             std::array<std::uint8_t, 16> Mask{};
-            AES_encrypt(Raw.data() + SampleOffset, Mask.data(), &HpSchedule);
-
-            const auto UnmaskedFirst = static_cast<std::uint8_t>(FirstByte ^ (Mask[0] & 0x0FU));
+            AES_encrypt(Raw.data() + Info.PnOffset + 4U, Mask.data(), &HpSchedule);
+            const auto UnmaskedFirst = static_cast<std::uint8_t>(Info.FirstByte ^ (Mask[0] & 0x0FU));
             const auto PnLen = static_cast<std::size_t>(UnmaskedFirst & 0x03U) + 1U;
-            if (PnLen + Aes128TagLen > PayloadLength)
-            {
+            if (PnLen + Aes128TagLen > Info.PayloadLength)
                 return false;
-            }
-
-            std::array<std::uint8_t, MaxInitialPacketBytes> Header{};
-            const auto HeaderLen = PnOffset + PnLen;
+            std::array<std::uint8_t, MaxInitialPacketBytes> Header;
+            const auto HeaderLen = Info.PnOffset + PnLen;
             std::memcpy(Header.data(), Raw.data(), HeaderLen);
             Header[0] = UnmaskedFirst;
             std::uint64_t PacketNumber = 0;
             for (std::size_t Index = 0; Index < PnLen; ++Index)
             {
-                const auto UnmaskedByte = static_cast<std::uint8_t>(Header[PnOffset + Index] ^ Mask[1U + Index]);
-                Header[PnOffset + Index] = UnmaskedByte;
+                const auto UnmaskedByte =
+                    static_cast<std::uint8_t>(Header[Info.PnOffset + Index] ^ Mask[1U + Index]);
+                Header[Info.PnOffset + Index] = UnmaskedByte;
                 PacketNumber = (PacketNumber << 8U) | static_cast<std::uint64_t>(UnmaskedByte);
             }
-
             std::array<std::uint8_t, Aes128IvLen> Nonce = Iv;
             for (std::size_t Index = 0; Index < 8U; ++Index)
             {
                 Nonce[Aes128IvLen - 1U - Index] ^=
                     static_cast<std::uint8_t>((PacketNumber >> (8U * Index)) & 0xFFU);
             }
-
             EVP_AEAD_CTX Ctx{};
             if (EVP_AEAD_CTX_init(&Ctx, EVP_aead_aes_128_gcm(), Key.data(), Key.size(), Aes128TagLen,
                     nullptr) != 1)
-            {
                 return false;
-            }
-            const auto CipherLen = static_cast<std::size_t>(PayloadLength) - PnLen;
-            const int Ok = EVP_AEAD_CTX_open(&Ctx, PlaintextOut.data(), &PlainLenOut, PlaintextOut.size(),
+            const auto CipherLen = static_cast<std::size_t>(Info.PayloadLength) - PnLen;
+            const int Ok = EVP_AEAD_CTX_open(&Ctx, Output.Bytes.data(), &Output.Length, Output.Bytes.size(),
                 Nonce.data(), Nonce.size(), Raw.data() + HeaderLen, CipherLen, Header.data(), HeaderLen);
             EVP_AEAD_CTX_cleanup(&Ctx);
-            if (Ok != 1 || PlainLenOut == 0U)
-            {
+            if (Ok != 1 || Output.Length == 0U)
                 return false;
-            }
-            VersionOut = Version;
+            Output.Version = Info.Version;
             return true;
         }
     } // namespace
@@ -458,6 +487,64 @@ namespace Prism::Boundary
         -> bool
     {
         Output = {};
+        InitialPlaintext Plaintext{};
+        if (!DecryptInitialFrames(Packet, Plaintext))
+        {
+            return false;
+        }
+        const auto Version = Plaintext.Version;
+        const auto Frames = std::span<const std::uint8_t>(Plaintext.Bytes.data(), Plaintext.Length);
+        std::size_t FramePos = 0;
+        std::span<const std::uint8_t> FirstCrypto;
+        std::size_t CryptoFrameCount = 0;
+        while (FramePos < Frames.size())
+        {
+            const auto FrameType = Frames[FramePos++];
+            if (FrameType == 0x00U || FrameType == 0x01U)
+            {
+                continue;
+            }
+            if (FrameType == 0x02U || FrameType == 0x03U)
+            {
+                if (!SkipAckFrame(Frames, FramePos, FrameType == 0x03U))
+                {
+                    break;
+                }
+                continue;
+            }
+            if (FrameType == 0x06U)
+            {
+                std::uint64_t CryptoOffset = 0;
+                std::uint64_t CryptoLen = 0;
+                if (!ReadVarInt(Frames, FramePos, CryptoOffset) ||
+                    !ReadVarInt(Frames, FramePos, CryptoLen) ||
+                    CryptoLen > Frames.size() - FramePos)
+                {
+                    break;
+                }
+                ++CryptoFrameCount;
+                if (CryptoFrameCount == 1U && CryptoOffset == 0U)
+                {
+                    FirstCrypto = Frames.subspan(FramePos, static_cast<std::size_t>(CryptoLen));
+                }
+                FramePos += static_cast<std::size_t>(CryptoLen);
+                continue;
+            }
+            break;
+        }
+        if (CryptoFrameCount == 1U && FirstCrypto.size() >= 42U)
+        {
+            if (ParseClientHelloFromCrypto(FirstCrypto, Output))
+            {
+                Output.Version = Version;
+                return true;
+            }
+            return false;
+        }
+        if (CryptoFrameCount <= 1U)
+        {
+            return false;
+        }
         QuicInitialAssembler Assembler;
         if (!Assembler.Feed(Packet))
         {
@@ -521,19 +608,17 @@ namespace Prism::Boundary
     auto QuicInitialAssembler::Feed(const std::span<const std::byte> Packet) noexcept
         -> bool
     {
-        std::uint32_t Version = 0;
-        std::array<std::uint8_t, MaxInitialPacketBytes> Plaintext{};
-        std::size_t PlainLen = 0;
-        if (!DecryptInitialFrames(Packet, Version, Plaintext, PlainLen))
+        InitialPlaintext Plaintext{};
+        if (!DecryptInitialFrames(Packet, Plaintext))
         {
             return false;
         }
         if (Version_ == 0U)
         {
-            Version_ = Version;
+            Version_ = Plaintext.Version;
         }
 
-        const auto Frames = std::span<const std::uint8_t>(Plaintext.data(), PlainLen);
+        const auto Frames = std::span<const std::uint8_t>(Plaintext.Bytes.data(), Plaintext.Length);
         std::size_t FramePos = 0;
         bool FoundCrypto = false;
         while (FramePos < Frames.size())
@@ -541,6 +626,14 @@ namespace Prism::Boundary
             const auto FrameType = Frames[FramePos++];
             if (FrameType == 0x00U || FrameType == 0x01U)
             {
+                continue;
+            }
+            if (FrameType == 0x02U || FrameType == 0x03U)
+            {
+                if (!SkipAckFrame(Frames, FramePos, FrameType == 0x03U))
+                {
+                    break;
+                }
                 continue;
             }
             if (FrameType == 0x06U)

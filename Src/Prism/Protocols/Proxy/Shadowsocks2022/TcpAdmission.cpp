@@ -7,13 +7,20 @@
 #include <Prism/Protocols/Common/Address.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/Shadowsocks2022.hpp>
 #include <Prism/Protocols/Proxy/Shadowsocks2022/TcpAdmission.hpp>
+#include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/KeyDerive.hpp>
+#include <Prism/Protocols/Proxy/Shadowsocks2022/Wire/Request.hpp>
 #include <Prism/Protocols/Multiplex/Root/Options.hpp>
 
 #include <boost/asio/buffer.hpp>
+#include <openssl/mem.h>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "Detail/Accept.hpp"
 
@@ -46,16 +53,96 @@ namespace Prism::Shadowsocks2022
     [[nodiscard]] auto InspectTcp(const Prepared& Value, std::span<const std::byte> Bytes)
         -> Prism::Error
     {
+        constexpr std::size_t FixedTotal = 16U + FixedHdrSize;
+        if (Bytes.size() < FixedTotal)
+        {
+            if (Value.Credentials.empty())
+            {
+                return Prism::Error::BadAuth;
+            }
+            return Prism::Error::NeedMore;
+        }
+        const auto Raw =
+            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Bytes.data()), Bytes.size());
+        const auto Salt = Raw.first(16U);
+        const auto FixedCipher = Raw.subspan(16U, FixedHdrPlain + AeadTagLen);
+        const auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        const auto Window = (std::min)(Value.Input.Config.TimeWindow, MaxTimestampSkewSeconds);
+
         bool More = false;
+        std::array<std::uint8_t, 16> DerivedKey{};
+        std::array<std::uint8_t, FixedHdrPlain> FixedPlain{};
+        std::array<std::uint8_t, 512> SmallPlain{};
         for (const auto& Credential : Value.Credentials)
         {
-            Parser Candidate(WireKey(Credential));
-            std::error_code ErrorValue;
-            Candidate.Put(Net::const_buffer(Bytes.data(), Bytes.size()), ErrorValue);
-            More |= ErrorValue == Prism::make_error_code(Prism::Error::NeedMore);
-            if (!ErrorValue && Candidate.IsDone() &&
-                Candidate.IsTimestampFresh(Value.Input.Config.TimeWindow))
-                return Prism::Error::None;
+            SessionKey(WireKey(Credential), Salt, std::span<std::uint8_t>(DerivedKey));
+            ChunkCodec Codec(DerivedKey);
+            const bool FixedOk = Codec.OpenRawTo(FixedCipher, FixedPlain) &&
+                FixedPlain[0] == HeaderTypeClient;
+            OPENSSL_cleanse(DerivedKey.data(), DerivedKey.size());
+            if (!FixedOk)
+            {
+                continue;
+            }
+            FixedHeader FixedHeaderValue;
+            if (ParseFixedHeader(FixedPlain, FixedHeaderValue) != Error::None)
+            {
+                continue;
+            }
+            std::uint64_t Difference = 0;
+            if (Now >= FixedHeaderValue.TimeSec)
+            {
+                Difference = Now - FixedHeaderValue.TimeSec;
+            }
+            else
+            {
+                Difference = FixedHeaderValue.TimeSec - Now;
+            }
+            if (Difference > Window)
+            {
+                continue;
+            }
+            const auto ExpectedSize =
+                FixedTotal + static_cast<std::size_t>(FixedHeaderValue.VarLen) + AeadTagLen;
+            if (Raw.size() < ExpectedSize)
+            {
+                More = true;
+                continue;
+            }
+            const auto EncodedVar = Raw.subspan(FixedTotal, ExpectedSize - FixedTotal);
+            const auto VarPlainLen = static_cast<std::size_t>(FixedHeaderValue.VarLen);
+            std::vector<std::uint8_t> LargePlain;
+            std::span<std::uint8_t> VariablePlain;
+            if (VarPlainLen <= SmallPlain.size())
+            {
+                VariablePlain = std::span<std::uint8_t>(SmallPlain).first(VarPlainLen);
+            }
+            else
+            {
+                LargePlain.resize(VarPlainLen);
+                VariablePlain = std::span<std::uint8_t>(LargePlain);
+            }
+            if (!Codec.OpenRawTo(EncodedVar, VariablePlain))
+            {
+                continue;
+            }
+            Address Target{};
+            std::size_t Offset = 0;
+            if (ParseAddress(VariablePlain, Target, Offset) != Error::None ||
+                VariablePlain.size() - Offset < 2U)
+            {
+                continue;
+            }
+            const auto PaddingLength =
+                static_cast<std::size_t>(VariablePlain[Offset]) << 8U | VariablePlain[Offset + 1U];
+            Offset += 2U;
+            if (VariablePlain.size() - Offset < PaddingLength || VariablePlain.size() == Offset)
+            {
+                continue;
+            }
+            return Prism::Error::None;
         }
         if (More)
         {

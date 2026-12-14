@@ -61,10 +61,11 @@ namespace Prism::Recognition
             {
                 co_return std::move(State.Result);
             }
-            // 不透明候选可能反复认证；有界窗口合并输入，避免预分配完整探测预算。
+            // 不透明候选与常规明文均采用有界探测窗口，直接命中 ProbeBuf 2 KiB 内联缓冲，避免 64 KiB 零填充。
             constexpr std::size_t OpaqueWindow = 1024U;
+            constexpr std::size_t DefaultWindow = ProbeBuf::InlineCapacity;
             const auto Budget = Profile_->Budget().MaxProbeBytes;
-            auto Window = Budget;
+            auto Window = (std::min)(Budget, DefaultWindow);
             if (State.Handle.Kind() == CandidateKind::Opaque)
             {
                 Window = (std::min)(Budget, OpaqueWindow);
@@ -341,7 +342,13 @@ namespace Prism::Recognition
             co_return Result;
         }
 
-        Result.preread.assign(Buffer->Data().begin(), Buffer->Data().end());
+        const auto Data = Buffer->Data();
+        Result.ProbeBytes = Data.size();
+        if (!Data.empty())
+        {
+            Result.HasFirstByte = true;
+            Result.FirstByte = Data.front();
+        }
         auto Replay = Buffer->Replay(Inbound);
         if (!Replay)
         {
@@ -353,6 +360,16 @@ namespace Prism::Recognition
             // 尚未提交候选；把原载体交回会话 owner 负责关闭和排空。
             Result.ProbeBytes = Buffer->Size();
             Result.transport = std::move(Inbound);
+            co_return Result;
+        }
+        if (Handle.DirectReplayCommit() && Prepared.IsValid())
+        {
+            CommitResult Committed;
+            Committed.Candidate = Handle.Id();
+            Committed.Status = RecognitionStatus::Accepted;
+            Committed.Transport = std::move(*Replay);
+            NormalizeCommit(Result, Committed, Handle);
+            Result.PreparedState = Prepared.Result().PreparedIngress;
             co_return Result;
         }
         CommitContext Context;

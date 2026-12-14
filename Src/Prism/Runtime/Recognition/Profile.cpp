@@ -558,19 +558,27 @@ namespace Prism::Recognition::ProfileSupport
             return true;
         }
 
+        /** @brief 扁平路由表插入所需的键区间与目标候选。 */
+        struct FlatRouteInsert final
+        {
+            std::uint32_t Offset{0};
+            std::uint16_t Length{0};
+            CandidateId Candidate{InvalidCandidate};
+        };
+
         auto InsertFlatRoute(std::vector<FlatRouteSlot>& Table, const std::string& Pool,
-            const std::uint32_t Offset, const std::uint16_t Length, const CandidateId Candidate) noexcept
+            const FlatRouteInsert& Item) noexcept
             -> void
         {
             const auto Mask = Table.size() - 1U;
-            const auto Key = std::string_view(Pool.data() + Offset, Length);
+            const auto Key = std::string_view(Pool.data() + Item.Offset, Item.Length);
             const auto Hash = HashNormalizedHost(Key);
             auto Slot = static_cast<std::size_t>(Hash) & Mask;
             while (Table[Slot].Length != 0U)
             {
                 Slot = (Slot + 1U) & Mask;
             }
-            Table[Slot] = FlatRouteSlot{Hash, Offset, Length, Candidate};
+            Table[Slot] = FlatRouteSlot{Hash, Item.Offset, Item.Length, Item.Candidate};
         }
 
         [[nodiscard]] auto FindFlatRoute(const std::vector<FlatRouteSlot>& Table, const std::string& Pool,
@@ -640,8 +648,8 @@ namespace Prism::Recognition::ProfileSupport
                     }
                     const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
                     Index.KeyPool.append(Key);
-                    InsertFlatRoute(Index.FlatExact, Index.KeyPool, Offset,
-                        static_cast<std::uint16_t>(Key.size()), Candidate);
+                    InsertFlatRoute(Index.FlatExact, Index.KeyPool,
+                        FlatRouteInsert{Offset, static_cast<std::uint16_t>(Key.size()), Candidate});
                 }
             }
             if (!Index.Wildcards.empty())
@@ -655,8 +663,8 @@ namespace Prism::Recognition::ProfileSupport
                     }
                     const auto Offset = static_cast<std::uint32_t>(Index.KeyPool.size());
                     Index.KeyPool.append(Route.Suffix);
-                    InsertFlatRoute(Index.FlatWildcards, Index.KeyPool, Offset,
-                        static_cast<std::uint16_t>(Route.Suffix.size()), Route.Candidate);
+                    InsertFlatRoute(Index.FlatWildcards, Index.KeyPool,
+                        FlatRouteInsert{Offset, static_cast<std::uint16_t>(Route.Suffix.size()), Route.Candidate});
                 }
             }
         }

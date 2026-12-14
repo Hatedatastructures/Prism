@@ -31,38 +31,31 @@ namespace Prism::Mux
     inline auto Session<C, Memory>::FrameLoop() -> Net::awaitable<void>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
+        const auto CloseTransport = [this](const Prism::Fault::Failure& Failure)
+        {
+            Teardown(Failure);
+            if (Raw_)
+                (void)Raw_->Close();
+        };
         std::vector<std::uint8_t> Header(C::HeaderLen);
         std::vector<std::uint8_t> Payload;
 
         while (Raw_ && Raw_->IsOpen() && !SessionClosed_)
         {
-            // 读帧头。
             const auto HeaderRead = co_await ReadFrameBytes(
                 std::as_writable_bytes(std::span<std::uint8_t>(Header.data(), C::HeaderLen)));
             if (HeaderRead.Bytes != C::HeaderLen)
             {
-                auto Level = Diagnose::LogLevel::Warn;
-                if (HeaderRead.Bytes == 0U &&
-                    (HeaderRead.Failure.Code == Prism::Fault::Code::Eof ||
-                        HeaderRead.Failure.Code == Prism::Fault::Code::Canceled))
-                {
-                    Level = Diagnose::LogLevel::Debug;
-                }
+                const auto Level = FrameHeaderLogLevel(HeaderRead, Streams_.size());
                 (void)Diagnose::Detail::SubmitFormatted(
                     Diagnose::Detail::SubmitRequest{Level, &Opt_.Trace, {}, Diagnose::SubmissionKind::Ordinary},
                     "MuxFrameHeaderReadTerminal Session={} Bytes={} Expected={} FaultCode={} Native={}/{}",
                     Identity_.SessionId.Value(), HeaderRead.Bytes, C::HeaderLen,
                     Prism::Fault::Describe(HeaderRead.Failure.Code),
                     HeaderRead.Failure.Native.category().name(), HeaderRead.Failure.Native.value());
-                Teardown(HeaderRead.Failure);
-                if (Raw_)
-                {
-                    (void)Raw_->Close();
-                }
+                CloseTransport(HeaderRead.Failure);
                 co_return;
             }
-
-            // 解析帧头。
             FrameType Frame{};
             const auto ParseError = C::ParseHeader(Header, Frame);
             if (ParseError != Error::None)
@@ -73,8 +66,6 @@ namespace Prism::Mux
                 ProtocolErrorTeardown();
                 co_return;
             }
-
-            // 读负载。
             const auto Len = C::PayloadLen(Frame);
             if (Len == 0)
             {
@@ -87,11 +78,7 @@ namespace Prism::Mux
                 Dispatch(Frame, {});
                 if (HeaderRead.Failure.Failed())
                 {
-                    Teardown(HeaderRead.Failure);
-                    if (Raw_)
-                    {
-                        (void)Raw_->Close();
-                    }
+                    CloseTransport(HeaderRead.Failure);
                     co_return;
                 }
                 continue;
@@ -104,23 +91,36 @@ namespace Prism::Mux
             }
             if (HeaderRead.Failure.Failed())
             {
-                Teardown(HeaderRead.Failure);
-                if (Raw_)
-                {
-                    (void)Raw_->Close();
-                }
+                CloseTransport(HeaderRead.Failure);
                 co_return;
             }
-            Payload.resize(Len);
-            const auto PayloadRead =
-                co_await ReadFrameBytes(std::as_writable_bytes(std::span<std::uint8_t>(Payload.data(), Len)));
+            Payload.clear();
+            constexpr std::size_t ChunkBytes = 64U * 1024U;
+            Prism::IoResult PayloadRead{};
+            std::size_t ReadOffset = 0U;
+            while (ReadOffset < Len)
+            {
+                const auto Step = (std::min)(static_cast<std::size_t>(Len) - ReadOffset, ChunkBytes);
+                try
+                {
+                    Payload.resize(ReadOffset + Step);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    CloseTransport({Prism::Fault::Code::ResourceUnavailable});
+                    co_return;
+                }
+                const auto Part = co_await ReadFrameBytes(
+                    std::as_writable_bytes(std::span<std::uint8_t>(Payload.data() + ReadOffset, Step)));
+                ReadOffset += Part.Bytes;
+                PayloadRead.Bytes = ReadOffset;
+                PayloadRead.Failure = Part.Failure;
+                if (Part.Bytes != Step)
+                    break;
+            }
             if (PayloadRead.Bytes != Len)
             {
-                Teardown(PayloadRead.Failure);
-                if (Raw_)
-                {
-                    (void)Raw_->Close();
-                }
+                CloseTransport(PayloadRead.Failure);
                 co_return;
             }
             if (C::ParsePayload(Frame, Payload) != Error::None)
@@ -132,11 +132,7 @@ namespace Prism::Mux
             DispatchOwned(Frame, std::move(Payload));
             if (PayloadRead.Failure.Failed())
             {
-                Teardown(PayloadRead.Failure);
-                if (Raw_)
-                {
-                    (void)Raw_->Close();
-                }
+                CloseTransport(PayloadRead.Failure);
                 co_return;
             }
         }
@@ -250,13 +246,10 @@ namespace Prism::Mux
             break;
         case StreamEvent::Data: {
             const auto Id = C::FrameStreamId(Frame);
-            const auto It = Streams_.find(Id);
-            if (It != Streams_.end() && It->second)
+            if (const auto It = Streams_.find(Id); It != Streams_.end() && It->second)
             {
                 if (!DeliverRxOwned(It->second, std::move(Payload)))
-                {
                     ProtocolErrorTeardown();
-                }
                 return;
             }
             Dispatch(Frame, Payload);
@@ -269,8 +262,7 @@ namespace Prism::Mux
                 ForgetRejectedStream(Id);
                 break;
             }
-            const auto It = Streams_.find(Id);
-            if (It != Streams_.end() && It->second)
+            if (const auto It = Streams_.find(Id); It != Streams_.end() && It->second)
             {
                 if (It->second->IsPeerEof())
                 {
@@ -311,22 +303,14 @@ namespace Prism::Mux
     {
         if (!IsRejectedStream(StreamId))
         {
-            constexpr std::size_t MaxRejectedStreams = 1024;
-            if (RejectedStreams_.size() >= MaxRejectedStreams)
+            if (RejectedStreams_.size() >= 1024U)
             {
                 (void)Diagnose::Warn(Opt_.Trace, "MuxRejectedStreamTrackingExhausted Action=CloseSession");
                 ProtocolErrorTeardown();
                 return;
             }
-            try
-            {
-                RejectedStreams_.push_back(StreamId);
-            }
-            catch (const std::bad_alloc&)
-            {
-                ProtocolErrorTeardown();
-                return;
-            }
+            try { RejectedStreams_.push_back(StreamId); }
+            catch (const std::bad_alloc&) { ProtocolErrorTeardown(); return; }
         }
         ProtocolEc ErrorCode;
         if (!EnqueueWrite(C::BuildRst(StreamId), ErrorCode))
@@ -542,11 +526,8 @@ namespace Prism::Mux
             const auto Id = C::FrameStreamId(Frame);
             ForgetRejectedStream(Id);
             RemoveFlow(Id);
-            const auto It = Streams_.find(Id);
-            if (It != Streams_.end() && It->second)
-            {
-                It->second->OnRst(); // 唤醒挂起读（返回 0）。
-            }
+            if (const auto It = Streams_.find(Id); It != Streams_.end() && It->second)
+                It->second->OnRst();
             Streams_.erase(Id);
             break;
         }
@@ -559,20 +540,15 @@ namespace Prism::Mux
     inline auto Session<C, Memory>::AllocateId() -> std::uint32_t
     {
         if (Streams_.size() >= Opt_.MaxStreams)
-        {
             return 0;
-        }
         const bool Odd = Opt_.Role == Prism::Mux::Role::Client;
         constexpr auto MaxId = (std::numeric_limits<std::uint32_t>::max)();
         const auto FirstId = std::uint32_t{1} + static_cast<std::uint32_t>(!Odd);
         const auto ExpectedParity = static_cast<std::uint32_t>(Odd);
         if (NextId_ == 0)
-        {
             NextId_ = FirstId;
-        }
         else
         {
-            // 32 位流 ID 单调递增，耗尽前禁止无符号回绕复用旧 ID。
             if (NextId_ > MaxId - 2U)
             {
                 StreamIdExhausted_ = true;
@@ -589,11 +565,9 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    [[nodiscard]] inline auto Session<C, Memory>::IsPeerStreamId(const std::uint32_t Id) const noexcept
-        -> bool
+    [[nodiscard]] inline auto Session<C, Memory>::IsPeerStreamId(const std::uint32_t Id) const noexcept -> bool
     {
-        const bool PeerOdd = Opt_.Role == Prism::Mux::Role::Server;
-        return ((Id & 1U) != 0U) == PeerOdd;
+        return ((Id & 1U) != 0U) == (Opt_.Role == Prism::Mux::Role::Server);
     }
 
 } // namespace Prism::Mux

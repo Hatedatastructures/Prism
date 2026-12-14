@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -65,11 +66,11 @@ namespace Prism::Contract
             -> bool = 0;
 
         /**
-         * @brief 查询已建立的 association 是否需要保留在后续代次的路由快照中。
-         * @return 需要保留时为 true，否则为 false。
+         * @brief 读取已发布且仍接收流量的原生 UDP 关联数。
+         * @return 快照不可用时为空，选择下一代路由时须保留此绑定。
          */
-        [[nodiscard]] virtual auto HasActiveAssociations() const noexcept
-            -> bool = 0;
+        [[nodiscard]] virtual auto ActiveAssociationCount() const noexcept
+            -> std::optional<std::uint64_t> = 0;
 
         /**
          * @brief 按序接管已拥有包的前缀。

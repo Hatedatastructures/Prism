@@ -195,6 +195,13 @@ namespace Prism::Operations::RouteDispatch
     {
         if (Parts.SegmentCount == 2U && Parts.Segments[0] == "Operations")
         {
+            const auto Action = Parts.Segments[1];
+            const bool Reading = Action == "History" || Action == "HistoryBatch" ||
+                Action == "AccountUsage" || Action == "Search";
+            if (Reading)
+            {
+                return MakeReadingRoute(Parts, Correlation);
+            }
             if (Parts.Segments[1] == "Events")
                 return MakeEventsRead(Parts, Correlation);
             if (Parts.Segments[1] == "Overview" || Parts.Segments[1] == "Ingresses" ||

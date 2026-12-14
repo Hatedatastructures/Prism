@@ -183,20 +183,23 @@ namespace Prism::Application::Startup::BoundaryPhase
             if (auto* OnlyWorker = Runtime->Process->Workers().Find(Prism::WorkerId{1U}))
                 ListenerExecutor = OnlyWorker->Executor();
         }
-        Runtime->TcpResources = std::make_shared<Prism::Runtime::TcpRes>(ListenerExecutor,
-            Runtime->Generation->Configuration().Runtime.MaxConnections);
+        const auto& RuntimeConfig = Runtime->Generation->Configuration().Runtime;
+        Runtime->TcpResources =
+            std::make_shared<Prism::Runtime::TcpRes>(ListenerExecutor, RuntimeConfig.MaxConnections);
         Runtime->Listeners.reserve(ConfiguredListeners.size());
         for (const auto& Configured : ConfiguredListeners)
         {
             Prism::Runtime::TcpListen::Options ListenerOptions;
             ListenerOptions.Executor = ListenerExecutor;
-            ListenerOptions.Factory = BoundaryStartup::MakeSessionFactory(Configured.Id);
-            ListenerOptions.WorkerCount = Runtime->Generation->Configuration().Runtime.WorkerCount;
-            ListenerOptions.MaxConnections = Runtime->Generation->Configuration().Runtime.MaxConnections;
+            ListenerOptions.Factory = BoundaryStartup::MakeSessionFactory(
+                Configured.Id, Runtime->Listeners.size() + 1U);
+            ListenerOptions.WorkerCount = RuntimeConfig.WorkerCount;
+            ListenerOptions.MaxConnections = RuntimeConfig.MaxConnections;
             ListenerOptions.Resources = Runtime->TcpResources;
             ListenerOptions.Workers = &Runtime->Process->Workers();
             ListenerOptions.Publication = Runtime->GenerationPublisher;
             ListenerOptions.AcquireGenerationUse = BoundaryStartup::AcquireListenerGenerationUse;
+            ListenerOptions.Ingress = Runtime->IngressGuard;
             ListenerOptions.OnFailure = [WeakState](const Prism::Fault::Code) noexcept
             { OnListenerFailure(WeakState); };
             Runtime->Listeners.push_back(

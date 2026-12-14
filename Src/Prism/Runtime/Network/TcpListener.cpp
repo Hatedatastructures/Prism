@@ -70,21 +70,6 @@ namespace Prism::Runtime
         }
 
         /**
-         * @brief 获取 listener 使用的 worker 数量。
-         * @param Workers 可选的 worker 组。
-         * @return 组中的 worker 数量；没有组时返回一。
-         */
-        [[nodiscard]] auto WorkerCountOrOne(const WorkGroup* Workers) noexcept
-            -> std::size_t
-        {
-            if (Workers)
-            {
-                return Workers->Size();
-            }
-            return 1U;
-        }
-
-        /**
          * @brief 格式化会话准入时的来源地址。
          * @param Peer listener 保存的来源地址。
          * @return 未知来源返回 Unknown，其余地址按原值返回。
@@ -169,13 +154,13 @@ namespace Prism::Runtime
         }
         /**
          * @brief 返回单个 TCP 监听器并发投递的 AcceptLoop 数量。
-         * @return Windows IOCP 并发投递 4 路 AcceptEx 兼顾突发吸收与动态负载均衡，其他平台保持 1 路。
+         * @return Windows IOCP 并发投递 16 路 AcceptEx 兼顾高并发短连接突发吸收与负载均衡，其他平台保持 1 路。
          */
         [[nodiscard]] constexpr auto AcceptConcurrency() noexcept
             -> std::size_t
         {
 #if defined(_WIN32)
-            return 4U;
+            return 16U;
 #else
             return 1U;
 #endif
@@ -456,7 +441,8 @@ namespace Prism::Runtime
               Resources(std::move(Input.Resources)), OwnsResources(Input.OwnsResources),
               Publication(std::move(Input.Listener.Publication)),
               AcquireGenerationUse(std::move(Input.Listener.AcquireGenerationUse)),
-              Balancer(WorkerCountOrOne(Workers)), ConnectionQuota(std::move(Input.ConnectionQuota)),
+              Ingress(std::move(Input.Listener.Ingress)),
+              Cursor(Workers), ConnectionQuota(std::move(Input.ConnectionQuota)),
               Acceptor(Ex), AcceptCompletion(std::make_shared<Detail::ListenDone>(Ex))
         {
         }
@@ -479,8 +465,10 @@ namespace Prism::Runtime
         std::shared_ptr<GenPublish> Publication;
         /** @brief 按代次获取使用预约的回调。 */
         TcpListen::GenerationUseAcquirer AcquireGenerationUse;
-        /** @brief 轮转选择 worker 的状态。 */
-        AffinityBalancer Balancer;
+        /** @brief 可选的按源 IP 准入守卫。 */
+        std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
+        /** @brief 当前监听器的独立轮转序列，起点由共享工作线程组分配。 */
+        WorkGroup::ListenerCursor Cursor;
         /** @brief 共享的连接配额。 */
         std::shared_ptr<Detail::ConnectionGate::Quota> ConnectionQuota;
         /** @brief 接受 TCP 连接的套接字接受器。 */
@@ -504,6 +492,57 @@ namespace Prism::Runtime
         std::atomic<bool> ShutdownRunning{false};
         /** @brief 本监听器的停机尝试是否已成功结束。 */
         std::atomic<bool> ShutdownComplete{false};
+
+        struct AcceptedSocketPacket final
+        {
+            Net::ip::tcp::socket Socket;
+            std::shared_ptr<TcpListen::Lifetime> State;
+            Prism::WorkerId Worker{};
+            Prism::Foundation::GenerationPin GenerationPin;
+            std::chrono::steady_clock::time_point AcceptedMonotonic{};
+            std::chrono::system_clock::time_point AcceptedWall{};
+            Prism::Foundation::IngressLease IpLease;
+            std::optional<Net::ip::address> PeerAddress;
+        };
+
+        struct PendingWorkerAccept final
+        {
+            explicit PendingWorkerAccept(AcceptedSocketPacket PacketValue) noexcept
+                : Packet(std::move(PacketValue))
+            {
+            }
+
+            AcceptedSocketPacket Packet;
+            bool Consumed{false};
+
+            ~PendingWorkerAccept() noexcept
+            {
+                if (!Consumed && Packet.Socket.is_open())
+                {
+                    boost::system::error_code CloseError;
+                    Packet.Socket.close(CloseError);
+                }
+            }
+        };
+
+        struct IngressPeerResult final
+        {
+            bool Allowed{true};
+            Prism::Foundation::IngressLease IpLease;
+            std::optional<Net::ip::address> PeerAddress;
+        };
+
+        [[nodiscard]] static auto PrepareAndMakeRequest(AcceptedSocketPacket& Item,
+            bool RecordDispatchTiming) -> std::shared_ptr<TcpListen::AdmissionRequest>;
+        static auto CompleteAcceptedOnWorker(const std::shared_ptr<PendingWorkerAccept>& Pending) -> void;
+        [[nodiscard]] static auto DispatchWorkerAcceptWithBackpressure(
+            const std::shared_ptr<TcpListen::Lifetime>& State, Prism::WorkerId TargetWorkerId,
+            const std::shared_ptr<PendingWorkerAccept>& Pending)
+            -> Net::awaitable<WorkerDispatchResult>;
+        [[nodiscard]] static auto CheckAcceptedPeerIngress(const TcpListen::Lifetime& State,
+            Net::ip::tcp::socket& Socket) -> IngressPeerResult;
+        [[nodiscard]] static auto DispatchAcceptedDirect(AcceptedSocketPacket Item,
+            const Net::any_io_executor& TargetExecutor) -> Net::awaitable<bool>;
     };
 
     /** @brief 持有一次监听器连接准入所需的资源和状态。 */
@@ -528,6 +567,8 @@ namespace Prism::Runtime
             Prism::Foundation::GenerationPin GenerationPin;
             /** @brief 接受及投递时记录的时钟。 */
             Detail::ListenerSessionTraceTiming TraceTiming{};
+            /** @brief 已解析的入站对端 IP 地址。 */
+            std::optional<Net::ip::address> SourceAddress{};
         };
 
         /**
@@ -613,6 +654,8 @@ namespace Prism::Runtime
         Prism::Foundation::GenerationPin GenerationPin;
         /** @brief 接受及投递时记录的时钟。 */
         Detail::ListenerSessionTraceTiming TraceTiming{};
+        /** @brief 已解析的入站对端 IP 地址。 */
+        std::optional<Net::ip::address> SourceAddress{};
     };
 
     /** @brief 接收监听器接受连接协程的完成结果。 */
@@ -648,30 +691,12 @@ namespace Prism::Runtime
         bool Failed{false};
     };
 
-    AffinityBalancer::AffinityBalancer(const std::size_t WorkerCount)
-        : WorkerCount_((std::max)(WorkerCount, std::size_t{1}))
-    {
-    }
-
-    auto AffinityBalancer::Select() const noexcept
-        -> std::size_t
-    {
-        if (WorkerCount_ <= 1U)
-            return 0U;
-        return Next_.fetch_add(1U, std::memory_order_relaxed) % WorkerCount_;
-    }
-
-    auto AffinityBalancer::WorkerCount() const noexcept
-        -> std::size_t
-    {
-        return WorkerCount_;
-    }
-
     TcpListen::AdmissionRequest::AdmissionRequest(Options Input)
         : Transport(std::move(Input.Transport)), ConnectionSlot(std::move(Input.ConnectionSlot)),
           RejectionDrain(std::move(Input.RejectionDrain)), Factory(Input.State->Factory),
           State(std::move(Input.State)), Info(std::move(Input.Info)), Worker(Input.Worker),
-          GenerationPin(std::move(Input.GenerationPin)), TraceTiming(Input.TraceTiming)
+          GenerationPin(std::move(Input.GenerationPin)), TraceTiming(Input.TraceTiming),
+          SourceAddress(std::move(Input.SourceAddress))
     {
     }
 
@@ -1061,6 +1086,19 @@ namespace Prism::Runtime
             });
     }
 
+    namespace
+    {
+        [[nodiscard]] auto ListenerSlot(const Session& Owner) noexcept
+            -> std::uint64_t
+        {
+            if (const auto& Services = Owner.Services())
+            {
+                return Services->IngressSlot;
+            }
+            return 0U;
+        }
+    } // namespace
+
     auto TcpListen::StartSession(const std::shared_ptr<AdmissionRequest>& Request)
         -> void
     {
@@ -1093,7 +1131,8 @@ namespace Prism::Runtime
             {
                 SessionValue = Request->Factory(SessionAdmission{Transport, Request->Worker,
                     FormatAdmissionPeer(Request->Info.peer), Request->GenerationPin,
-                    Request->ConnectionSlot && Request->ConnectionSlot->HasGenerationUse()});
+                    Request->ConnectionSlot && Request->ConnectionSlot->HasGenerationUse(),
+                    Request->SourceAddress});
             }
             if (!SessionValue)
             {
@@ -1110,6 +1149,7 @@ namespace Prism::Runtime
                 return;
             }
             SessionOwner->SetTraceWriter(Trace);
+            SessionOwner->SetIngressGuard(Request->State->Ingress);
             auto InitialState = std::make_shared<Detail::SessionAdmissionState>();
             auto Control = SessionOwner->Control();
             if (!Control)
@@ -1138,6 +1178,7 @@ namespace Prism::Runtime
                 RejectAdmission(Request, SessionOwner);
                 return;
             }
+            Request->Info.IngressSlot = ListenerSlot(*SessionOwner);
             auto Registration =
                 Request->State->Resources->Registry().Register(std::move(Request->Info), Control);
             if (!Registration)
@@ -1228,32 +1269,231 @@ namespace Prism::Runtime
         co_return WorkerDispatchResult::WorkerUnavailable;
     }
 
+    auto TcpListen::Lifetime::PrepareAndMakeRequest(AcceptedSocketPacket& Item,
+        const bool RecordDispatchTiming)
+        -> std::shared_ptr<TcpListen::AdmissionRequest>
+    {
+        auto& ListenerState = Item.State;
+        auto Prepared = Detail::AdmitOwner::Prepare(std::move(Item.Socket),
+            {ListenerState->Ex, ListenerState->ConnectionQuota, ListenerState->Workers,
+                ListenerState->Publication, &ListenerState->AcquireGenerationUse, Item.Worker,
+                Item.PeerAddress});
+        if (!Prepared)
+            return {};
+        Prepared->ConnectionSlot->AdoptIngressLease(std::move(Item.IpLease));
+        auto [Transport, ConnectionSlot, RejectionDrain, Peer, WorkerValue, Pin, ResolvedPeer] =
+            std::move(*Prepared);
+        if (!ListenerState->Factory || ListenerState->Stopped.load(std::memory_order_acquire))
+        {
+            ConnectionSlot->ReleaseTransport();
+            RejectionDrain->Start();
+            return {};
+        }
+        const auto SessionId = Prism::Foundation::Identifier::ReserveSessionId();
+        if (!SessionId)
+        {
+            ConnectionSlot->ReleaseTransport();
+            RejectionDrain->Start();
+            return {};
+        }
+        SessionInfo Info;
+        Info.Id = SessionId.Value();
+        Info.peer = std::move(Peer);
+        Info.Worker = WorkerValue;
+        Info.Generation = Pin->Id();
+        Info.StartedAt = static_cast<std::uint64_t>(Item.AcceptedMonotonic.time_since_epoch().count());
+        const auto StartedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
+            Item.AcceptedWall.time_since_epoch())
+                                   .count();
+        if (StartedAt > 0)
+            Info.StartedAtUnixMilliseconds = static_cast<std::uint64_t>(StartedAt);
+        Detail::ListenerSessionTraceTiming Timing{Item.AcceptedWall, Item.AcceptedMonotonic};
+        if (RecordDispatchTiming)
+        {
+            Timing.DispatchWall = Item.AcceptedWall;
+            Timing.DispatchMonotonic = Item.AcceptedMonotonic;
+        }
+        return TcpListen::AdmissionRequest::Make(TcpListen::AdmissionRequest::Options{std::move(Transport),
+            std::move(ConnectionSlot), std::move(RejectionDrain), ListenerState, std::move(Info),
+            WorkerValue, std::move(Pin), Timing, std::move(ResolvedPeer)});
+    }
+
+    auto TcpListen::Lifetime::CompleteAcceptedOnWorker(const std::shared_ptr<PendingWorkerAccept>& Pending)
+        -> void
+    {
+        if (!Pending || !Pending->Packet.State)
+            return;
+        const auto& ListenerState = Pending->Packet.State;
+        if (ListenerState->Stopped.load(std::memory_order_acquire) || !ListenerState->Factory)
+            return;
+        Pending->Consumed = true;
+        if (auto Request = PrepareAndMakeRequest(Pending->Packet, true))
+            TcpListen::StartSession(Request);
+    }
+
+    auto TcpListen::Lifetime::DispatchWorkerAcceptWithBackpressure(
+        const std::shared_ptr<TcpListen::Lifetime>& State, const Prism::WorkerId TargetWorkerId,
+        const std::shared_ptr<PendingWorkerAccept>& Pending)
+        -> Net::awaitable<WorkerDispatchResult>
+    {
+        const auto GenId = Pending->Packet.GenerationPin->Id();
+        auto CompleteOnWorker = [Pending]() { CompleteAcceptedOnWorker(Pending); };
+        auto Result = WorkerDispatchResult::WorkerUnavailable;
+        try
+        {
+            Result = State->Workers->Dispatch(TargetWorkerId, GenId, CompleteOnWorker);
+            while (Result == WorkerDispatchResult::Full &&
+                !State->Stopped.load(std::memory_order_acquire))
+            {
+                std::shared_ptr<Worker::DispatchSignal> Signal;
+                try
+                {
+                    Signal = std::make_shared<Worker::DispatchSignal>(State->Ex, 1U);
+                }
+                catch (...)
+                {
+                    co_return WorkerDispatchResult::WorkerUnavailable;
+                }
+                {
+                    std::lock_guard Lock(State->PendingDispatchMutex);
+                    State->PendingDispatchSignals.push_back(Signal);
+                }
+                auto EraseSignal = [&]
+                {
+                    std::lock_guard Lock(State->PendingDispatchMutex);
+                    std::erase(State->PendingDispatchSignals, Signal);
+                };
+                if (State->Stopped.load(std::memory_order_acquire))
+                    (void)Signal->try_send(boost::system::error_code{});
+                auto* TargetWorker = State->Workers->Find(TargetWorkerId);
+                if (!TargetWorker || !TargetWorker->NotifyWhenDispatchAvailable(Signal))
+                {
+                    EraseSignal();
+                    co_return WorkerDispatchResult::WorkerUnavailable;
+                }
+                boost::system::error_code WaitError;
+                co_await Signal->async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
+                EraseSignal();
+                if (WaitError || State->Stopped.load(std::memory_order_acquire))
+                    co_return WorkerDispatchResult::WorkerUnavailable;
+                Result = State->Workers->Dispatch(TargetWorkerId, GenId, CompleteOnWorker);
+            }
+        }
+        catch (...)
+        {
+            Result = WorkerDispatchResult::WorkerUnavailable;
+        }
+        co_return Result;
+    }
+
+    auto TcpListen::Lifetime::CheckAcceptedPeerIngress(const TcpListen::Lifetime& State,
+        Net::ip::tcp::socket& Socket)
+        -> IngressPeerResult
+    {
+        IngressPeerResult Output;
+        if (!State.Ingress || !State.Ingress->IsEnabled())
+            return Output;
+        boost::system::error_code PeerError;
+        const auto Remote = Socket.remote_endpoint(PeerError);
+        if (PeerError)
+        {
+            boost::system::error_code CloseError;
+            Socket.close(CloseError);
+            Output.Allowed = false;
+            return Output;
+        }
+        Output.PeerAddress = Remote.address();
+        auto Admitted = State.Ingress->TryAdmit(*Output.PeerAddress);
+        if (!Admitted)
+        {
+            boost::system::error_code CloseError;
+            Socket.close(CloseError);
+            Output.Allowed = false;
+            return Output;
+        }
+        Output.IpLease = std::move(*Admitted);
+        return Output;
+    }
+
+    auto TcpListen::Lifetime::DispatchAcceptedDirect(AcceptedSocketPacket Item,
+        const Net::any_io_executor& TargetExecutor)
+        -> Net::awaitable<bool>
+    {
+        auto& State = Item.State;
+        if (State->Workers && Item.Worker && TargetExecutor == State->Ex)
+        {
+            if (auto Request = PrepareAndMakeRequest(Item, true))
+                TcpListen::StartSession(Request);
+            co_return !State->Stopped.load(std::memory_order_acquire);
+        }
+        if (State->Workers && Item.Worker)
+        {
+            if (State->Publication)
+                Item.GenerationPin = State->Publication->Current();
+            if (!Item.GenerationPin || !Item.GenerationPin->Id())
+            {
+                boost::system::error_code CloseError;
+                Item.Socket.close(CloseError);
+                co_return true;
+            }
+            const auto WorkerId = Item.Worker;
+            std::shared_ptr<PendingWorkerAccept> Pending;
+            try
+            {
+                Pending = std::make_shared<PendingWorkerAccept>(std::move(Item));
+            }
+            catch (...)
+            {
+                co_return true;
+            }
+            const auto Result =
+                co_await DispatchWorkerAcceptWithBackpressure(State, WorkerId, Pending);
+            co_return Result == WorkerDispatchResult::Accepted ||
+                !State->Stopped.load(std::memory_order_acquire);
+        }
+        auto Request = PrepareAndMakeRequest(Item, false);
+        if (!Request)
+            co_return !State->Stopped.load(std::memory_order_acquire);
+        if (!State->Workers)
+        {
+            TcpListen::StartSession(Request);
+            co_return true;
+        }
+        Request->TraceTiming.DispatchMonotonic = Item.AcceptedMonotonic;
+        Request->TraceTiming.DispatchWall = Item.AcceptedWall;
+        auto Result = WorkerDispatchResult::WorkerUnavailable;
+        try
+        {
+            Result = State->Workers->Dispatch(Request->Worker, Request->Generation(),
+                [Request] { TcpListen::StartSession(Request); });
+            if (Result == WorkerDispatchResult::Full)
+                Result = co_await TcpListen::DispatchWithBackpressure(Request);
+        }
+        catch (...)
+        {
+            Result = WorkerDispatchResult::WorkerUnavailable;
+        }
+        if (Result != WorkerDispatchResult::Accepted)
+        {
+            Request->Reject();
+            co_return !State->Stopped.load(std::memory_order_acquire);
+        }
+        co_return true;
+    }
+
     auto TcpListen::AcceptLoop(std::shared_ptr<TcpListen::Lifetime> State)
         -> Net::awaitable<void>
     {
         std::size_t ConsecutiveFailures = 0;
         while (true)
         {
-            Prism::WorkerId TargetWorkerId{};
+            Worker* Selected = nullptr;
             Net::any_io_executor TargetExecutor = State->Ex;
-            if (State->Workers && State->Workers->Size() != 0U)
+            if (State->Workers)
             {
-                auto Index = State->Balancer.Select();
-                const auto Count = State->Workers->Size();
-                if (Count > 1U)
-                {
-                    const auto AltIndex = (Index + 1U + (Count / 2U)) % Count;
-                    const auto* First =
-                        State->Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)});
-                    const auto* Second =
-                        State->Workers->Find(Prism::WorkerId{static_cast<std::uint64_t>(AltIndex + 1U)});
-                    if (First && Second && Second->IsAccepting() &&
-                        (!First->IsAccepting() || Second->ActiveLoad() < First->ActiveLoad()))
-                        Index = AltIndex;
-                }
-                TargetWorkerId = Prism::WorkerId{static_cast<std::uint64_t>(Index + 1U)};
-                if (const auto* TargetWorker = State->Workers->Find(TargetWorkerId))
-                    TargetExecutor = TargetWorker->Executor();
+                Selected = State->Cursor.Select();
+                if (Selected)
+                    TargetExecutor = Selected->Executor();
             }
             Net::ip::tcp::socket Socket(TargetExecutor);
             boost::system::error_code Error;
@@ -1294,274 +1534,30 @@ namespace Prism::Runtime
                     co_return;
                 continue;
             }
-            if (State->Workers && TargetWorkerId && TargetExecutor == State->Ex)
-            {
-                // 单 Worker 同线程路径：AcceptLoop 已直接运行在 Worker 0 上，免去邮箱投递与跨线程唤醒。
-                auto Prepared = Detail::AdmitOwner::Prepare(std::move(Socket),
-                    {State->Ex, State->ConnectionQuota, State->Balancer, State->Workers, State->Publication,
-                        &State->AcquireGenerationUse, TargetWorkerId});
-                if (!Prepared)
-                    continue;
-                auto [Transport, ConnectionSlot, RejectionDrain, Peer, WorkerValue, Pin] =
-                    std::move(*Prepared);
-                if (!State->Factory || State->Stopped.load(std::memory_order_acquire))
-                {
-                    ConnectionSlot->ReleaseTransport();
-                    RejectionDrain->Start();
-                    if (State->Stopped.load(std::memory_order_acquire))
-                        co_return;
-                    continue;
-                }
-                const auto SessionId = Prism::Foundation::Identifier::ReserveSessionId();
-                if (!SessionId)
-                {
-                    ConnectionSlot->ReleaseTransport();
-                    RejectionDrain->Start();
-                    continue;
-                }
-                SessionInfo Info;
-                Info.Id = SessionId.Value();
-                Info.peer = std::move(Peer);
-                Info.Worker = WorkerValue;
-                Info.Generation = Pin->Id();
-                Info.StartedAt = static_cast<std::uint64_t>(AcceptedMonotonic.time_since_epoch().count());
-                const auto StartedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    AcceptedWall.time_since_epoch())
-                                           .count();
-                Info.StartedAtUnixMilliseconds = (StartedAt > 0) ? static_cast<std::uint64_t>(StartedAt) : 0U;
-                auto Request = AdmissionRequest::Make(AdmissionRequest::Options{std::move(Transport),
-                    std::move(ConnectionSlot), std::move(RejectionDrain), State, std::move(Info), WorkerValue,
-                    std::move(Pin),
-                    Detail::ListenerSessionTraceTiming{AcceptedWall, AcceptedMonotonic, AcceptedWall,
-                        AcceptedMonotonic}});
-                if (!Request)
-                    continue;
-                StartSession(Request);
+            auto PeerIngress = TcpListen::Lifetime::CheckAcceptedPeerIngress(*State, Socket);
+            if (!PeerIngress.Allowed)
                 continue;
-            }
-            if (State->Workers && TargetWorkerId)
-            {
-                // 生产多线程路径：将 getpeername / TCP_NODELAY / MakeReliable / ConnectionDrain / AdmissionRequest
-                // 全部下沉到目标 Worker 线程执行，消除 Listener 线程热点与跨线程 SlabFree CAS 争用。
-                auto GenerationPin = State->Publication ? State->Publication->Current()
-                                                        : Prism::Foundation::GenerationPin{};
-                if (!GenerationPin || !GenerationPin->Id())
-                {
-                    boost::system::error_code CloseError;
-                    Socket.close(CloseError);
-                    continue;
-                }
-                struct PendingWorkerAccept final
-                {
-                    PendingWorkerAccept(Net::ip::tcp::socket SocketValue,
-                        std::shared_ptr<TcpListen::Lifetime> StateValue, Prism::WorkerId WorkerValue,
-                        Prism::Foundation::GenerationPin PinValue,
-                        std::chrono::steady_clock::time_point MonotonicValue,
-                        std::chrono::system_clock::time_point WallValue) noexcept
-                        : Socket(std::move(SocketValue)), State(std::move(StateValue)), Worker(WorkerValue),
-                          GenerationPin(std::move(PinValue)), AcceptedMonotonic(MonotonicValue),
-                          AcceptedWall(WallValue)
-                    {
-                    }
-
-                    Net::ip::tcp::socket Socket;
-                    std::shared_ptr<TcpListen::Lifetime> State;
-                    Prism::WorkerId Worker{};
-                    Prism::Foundation::GenerationPin GenerationPin;
-                    std::chrono::steady_clock::time_point AcceptedMonotonic{};
-                    std::chrono::system_clock::time_point AcceptedWall{};
-                    bool Consumed{false};
-
-                    ~PendingWorkerAccept() noexcept
-                    {
-                        if (!Consumed && Socket.is_open())
-                        {
-                            boost::system::error_code CloseError;
-                            Socket.close(CloseError);
-                        }
-                    }
-                };
-                std::shared_ptr<PendingWorkerAccept> Pending;
-                try
-                {
-                    Pending = std::make_shared<PendingWorkerAccept>(std::move(Socket), State, TargetWorkerId,
-                        std::move(GenerationPin), AcceptedMonotonic, AcceptedWall);
-                }
-                catch (...)
-                {
-                    boost::system::error_code CloseError;
-                    Socket.close(CloseError);
-                    continue;
-                }
-                const auto GenId = Pending->GenerationPin->Id();
-                auto CompleteOnWorker = [Pending]()
-                {
-                    if (!Pending || !Pending->State)
-                        return;
-                    auto& ListenerState = Pending->State;
-                    if (ListenerState->Stopped.load(std::memory_order_acquire) || !ListenerState->Factory)
-                        return;
-                    Pending->Consumed = true;
-                    auto Prepared = Detail::AdmitOwner::Prepare(std::move(Pending->Socket),
-                        {ListenerState->Ex, ListenerState->ConnectionQuota, ListenerState->Balancer,
-                            ListenerState->Workers, ListenerState->Publication,
-                            &ListenerState->AcquireGenerationUse, Pending->Worker});
-                    if (!Prepared)
-                        return;
-                    auto [Transport, ConnectionSlot, RejectionDrain, Peer, WorkerValue, Pin] =
-                        std::move(*Prepared);
-                    if (!ListenerState->Factory || ListenerState->Stopped.load(std::memory_order_acquire))
-                    {
-                        ConnectionSlot->ReleaseTransport();
-                        RejectionDrain->Start();
-                        return;
-                    }
-                    const auto SessionId = Prism::Foundation::Identifier::ReserveSessionId();
-                    if (!SessionId)
-                    {
-                        ConnectionSlot->ReleaseTransport();
-                        RejectionDrain->Start();
-                        return;
-                    }
-                    SessionInfo Info;
-                    Info.Id = SessionId.Value();
-                    Info.peer = std::move(Peer);
-                    Info.Worker = WorkerValue;
-                    Info.Generation = Pin->Id();
-                    Info.StartedAt =
-                        static_cast<std::uint64_t>(Pending->AcceptedMonotonic.time_since_epoch().count());
-                    const auto StartedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        Pending->AcceptedWall.time_since_epoch())
-                                               .count();
-                    Info.StartedAtUnixMilliseconds =
-                        (StartedAt > 0) ? static_cast<std::uint64_t>(StartedAt) : 0U;
-                    auto Request = AdmissionRequest::Make(AdmissionRequest::Options{std::move(Transport),
-                        std::move(ConnectionSlot), std::move(RejectionDrain), ListenerState, std::move(Info),
-                        WorkerValue, std::move(Pin),
-                        Detail::ListenerSessionTraceTiming{Pending->AcceptedWall, Pending->AcceptedMonotonic,
-                            Pending->AcceptedWall, Pending->AcceptedMonotonic}});
-                    if (!Request)
-                        return;
-                    StartSession(Request);
-                };
-                auto Result = WorkerDispatchResult::WorkerUnavailable;
-                try
-                {
-                    Result = State->Workers->Dispatch(TargetWorkerId, GenId, CompleteOnWorker);
-                    while (Result == WorkerDispatchResult::Full &&
-                        !State->Stopped.load(std::memory_order_acquire))
-                    {
-                        std::shared_ptr<Worker::DispatchSignal> Signal;
-                        try
-                        {
-                            Signal = std::make_shared<Worker::DispatchSignal>(State->Ex, 1U);
-                        }
-                        catch (...)
-                        {
-                            Result = WorkerDispatchResult::WorkerUnavailable;
-                            break;
-                        }
-                        {
-                            std::lock_guard Lock(State->PendingDispatchMutex);
-                            State->PendingDispatchSignals.push_back(Signal);
-                        }
-                        auto EraseSignal = [&]
-                        {
-                            std::lock_guard Lock(State->PendingDispatchMutex);
-                            std::erase(State->PendingDispatchSignals, Signal);
-                        };
-                        if (State->Stopped.load(std::memory_order_acquire))
-                            (void)Signal->try_send(boost::system::error_code{});
-                        auto* TargetWorker = State->Workers->Find(TargetWorkerId);
-                        if (!TargetWorker || !TargetWorker->NotifyWhenDispatchAvailable(Signal))
-                        {
-                            EraseSignal();
-                            Result = WorkerDispatchResult::WorkerUnavailable;
-                            break;
-                        }
-                        boost::system::error_code WaitError;
-                        co_await Signal->async_receive(Net::redirect_error(Net::use_awaitable, WaitError));
-                        EraseSignal();
-                        if (WaitError || State->Stopped.load(std::memory_order_acquire))
-                        {
-                            Result = WorkerDispatchResult::WorkerUnavailable;
-                            break;
-                        }
-                        Result = State->Workers->Dispatch(TargetWorkerId, GenId, CompleteOnWorker);
-                    }
-                }
-                catch (...)
-                {
-                    Result = WorkerDispatchResult::WorkerUnavailable;
-                }
-                if (Result != WorkerDispatchResult::Accepted && State->Stopped.load(std::memory_order_acquire))
-                    co_return;
-                continue;
-            }
-            auto Prepared = Detail::AdmitOwner::Prepare(std::move(Socket),
-                {State->Ex, State->ConnectionQuota, State->Balancer, State->Workers, State->Publication,
-                    &State->AcquireGenerationUse, TargetWorkerId});
-            if (!Prepared)
-                continue;
-            auto [Transport, ConnectionSlot, RejectionDrain, Peer, WorkerValue, GenerationPin] =
-                std::move(*Prepared);
-            if (!State->Factory || State->Stopped.load(std::memory_order_acquire))
-            {
-                ConnectionSlot->ReleaseTransport();
-                RejectionDrain->Start();
-                if (State->Stopped.load(std::memory_order_acquire))
-                    co_return;
-                continue;
-            }
-            const auto SessionId = Prism::Foundation::Identifier::ReserveSessionId();
-            if (!SessionId)
-            {
-                ConnectionSlot->ReleaseTransport();
-                RejectionDrain->Start();
-                continue;
-            }
-            SessionInfo Info;
-            Info.Id = SessionId.Value();
-            Info.peer = std::move(Peer);
-            Info.Worker = WorkerValue;
-            Info.Generation = GenerationPin->Id();
-            Info.StartedAt = static_cast<std::uint64_t>(AcceptedMonotonic.time_since_epoch().count());
-            const auto StartedAt =
-                std::chrono::duration_cast<std::chrono::milliseconds>(AcceptedWall.time_since_epoch()).count();
-            Info.StartedAtUnixMilliseconds = (StartedAt > 0) ? static_cast<std::uint64_t>(StartedAt) : 0U;
-            auto Request = AdmissionRequest::Make(
-                AdmissionRequest::Options{std::move(Transport), std::move(ConnectionSlot),
-                    std::move(RejectionDrain), State, std::move(Info), WorkerValue, std::move(GenerationPin),
-                    Detail::ListenerSessionTraceTiming{AcceptedWall, AcceptedMonotonic}});
-            if (!Request)
-                continue;
-            auto Result = WorkerDispatchResult::Accepted;
+            Prism::WorkerId TargetWorkerId{};
             if (State->Workers)
             {
-                Request->TraceTiming.DispatchMonotonic = AcceptedMonotonic;
-                Request->TraceTiming.DispatchWall = AcceptedWall;
-                try
+                if (!Selected || !Selected->IsAccepting())
                 {
-                    Result = State->Workers->Dispatch(WorkerValue, Request->Generation(),
-                        [Request] { StartSession(Request); });
-                    if (Result == WorkerDispatchResult::Full)
-                        Result = co_await DispatchWithBackpressure(Request);
+                    Selected = State->Cursor.Select();
+                    if (!Selected)
+                    {
+                        boost::system::error_code CloseError;
+                        Socket.close(CloseError);
+                        continue;
+                    }
+                    TargetExecutor = Selected->Executor();
                 }
-                catch (...)
-                {
-                    Result = WorkerDispatchResult::WorkerUnavailable;
-                }
+                TargetWorkerId = Selected->Id();
             }
-            if (Result != WorkerDispatchResult::Accepted)
-            {
-                Request->Reject();
-                if (State->Stopped.load(std::memory_order_acquire))
-                    co_return;
-            }
-            else if (!State->Workers)
-            {
-                StartSession(Request);
-            }
+            TcpListen::Lifetime::AcceptedSocketPacket Item{std::move(Socket), State, TargetWorkerId, {},
+                AcceptedMonotonic, AcceptedWall, std::move(PeerIngress.IpLease),
+                std::move(PeerIngress.PeerAddress)};
+            if (!co_await TcpListen::Lifetime::DispatchAcceptedDirect(std::move(Item), TargetExecutor))
+                co_return;
         }
     }
 } // namespace Prism::Runtime

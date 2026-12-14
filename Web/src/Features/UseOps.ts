@@ -30,7 +30,7 @@ export function useBootstrapIdentity(): UseQueryResult<BootstrapSnapshot, Error>
         queryKey: [...BootstrapIdentityQueryKey, Services.Mode],
         queryFn: () => Services.Data.GetBootstrap({ Fresh: true }),
         retry: false,
-        staleTime: 0,
+        staleTime: 1_000,
         refetchInterval: Services.Mode === 'live' ? 5_000 : false,
         refetchIntervalInBackground: false,
         refetchOnWindowFocus: true,
@@ -76,7 +76,7 @@ export function useAdminInfiniteQuery<Page extends CursorPage<unknown>>(
     Name: string,
     Load: (Source: AdminDataSource, PageRequestValue: PageRequest) => Promise<Page>,
     Scope: readonly unknown[] = [],
-    Options: Readonly<{ Refresh?: boolean; FilterParams?: URLSearchParams }> = {},
+    Options: Readonly<{ Enabled?: boolean; Refresh?: boolean; FilterParams?: URLSearchParams }> = {},
 ) {
     const Services = useAdminServices();
     const [RouteParams] = useSearchParams();
@@ -104,6 +104,7 @@ export function useAdminInfiniteQuery<Page extends CursorPage<unknown>>(
         : {};
     return useInfiniteQuery({
         queryKey: ['operations', Name, ...Scope, Filter],
+        enabled: Options.Enabled ?? true,
         initialPageParam: '0',
         queryFn: ({ pageParam }) => Load(Services.Data, { Cursor: pageParam, Limit: 50, ...Filter }),
         getNextPageParam: PageValue => (PageValue.HasMore ? PageValue.NextCursor : undefined),

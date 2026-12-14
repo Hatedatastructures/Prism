@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
 import { Input as TextInput } from '@/Components/ui/input';
-import { FormatBytes, FormatTime, QueryState, ProgressBar } from '../../Components/Ui';
+import { FormatBytes, FormatTime, MeasureValue, QueryState, ProgressBar } from '../../Components/Ui';
 import { ConfirmAct } from '../../Components/ConfirmAct';
 import { Fraction } from '../../Api/Analysis';
 import type { AccountRecord, AccountUsage, UsageAdjustment } from '../../Services/DataSource';
@@ -24,7 +24,7 @@ export function AcctUsage(
     const Preview = Input.OnOpenLedger !== undefined;
     const Identity = Bootstrap.error ? undefined : Bootstrap.data;
     const CanReadUsage = Identity?.Capabilities.includes('accounts.usage.read') === true;
-    const CanAdjustUsage = Identity?.Capabilities.includes('accounts.usage.adjust') === true;
+    const CanAdjustUsage = !Identity?.ReadOnly && Identity?.Capabilities.includes('accounts.usage.adjust') === true;
     const Query = useAdminQuery(
         'account-usage',
         async Source => {
@@ -35,7 +35,7 @@ export function AcctUsage(
             return Usage;
         },
         {
-            Scope: [Mode, Identity?.ProcessId, Identity?.Incarnation, AccountKey],
+            Scope: [Mode, Identity?.ProcessId, Identity?.Incarnation, Input.Account.GenerationId, AccountKey],
             Enabled: CanReadUsage && !!AccountKey,
         },
     );
@@ -47,14 +47,14 @@ export function AcctUsage(
     const [Bytes, SetBytes] = useState(''),
         [Reason, SetReason] = useState('');
     const Usage = Query.data;
-    const Valid =
-        /^(0|[1-9]\d*)$/.test(Bytes) &&
-        BigInt(Bytes || '0') > 0n &&
-        BigInt(Bytes || '0') <= 18446744073709551615n &&
-        Reason.trim().length >= 2;
+    const Amount = /^[1-9]\d{0,19}$/.test(Bytes) ? BigInt(Bytes) : 0n;
+    const Maximum = Kind === 'release_uncertain' ? BigInt(Usage?.UncertainBytes ?? 0) :
+        Usage?.LimitBytes == null ? 0n : 18446744073709551615n - BigInt(Usage.LimitBytes);
+    const Valid = Amount > 0n && Amount <= Maximum && Reason.trim().length >= 2 &&
+        new TextEncoder().encode(Reason.trim()).length <= 512 && !/[\u0000-\u001f\u007f]/.test(Reason);
     const SubmitAdjustment = async () => {
         if (
-            !CanReadUsage ||
+            !Valid || !Identity || !CanReadUsage ||
             !CanAdjustUsage ||
             !Usage?.Available ||
             !AccountKey ||
@@ -63,11 +63,18 @@ export function AcctUsage(
             throw new Error('缺少可调整的账本身份或权限，无法提交调整');
         const Result = await Adjust.mutateAsync({
             AccountKey: Usage.AccountKey,
+            GenerationId: Input.Account.GenerationId,
+            CycleStart: Usage.CycleStart,
+            Scope: { ProcessId: Identity.ProcessId, Incarnation: Identity.Incarnation },
             Revision: Usage.Revision,
             Kind,
             Bytes,
             Reason: Reason.trim(),
         });
+        if (Result.Status === 'completed') {
+            SetBytes('');
+            SetReason('');
+        }
         if (Result.Status !== 'accepted' && Result.Status !== 'running') {
             const CurrentIdentity = await Bootstrap.refetch();
             if (
@@ -80,13 +87,19 @@ export function AcctUsage(
         }
         return Result;
     };
+    if (Preview && Identity && (!CanReadUsage || !AccountKey)) return (
+        <p className="account-ledger-note" role="note">
+            {!CanReadUsage ? '当前实例未开放周期额度账本。' : '缺少账户账本标识，无法核对周期额度。'}
+        </p>
+    );
     return (
         <section
             className={`usage-section ${Preview ? 'account-quota-preview' : 'account-quota-ledger'}`}
+            data-available={!!AccountKey && CanReadUsage && (Query.isPending || Usage?.Available === true)}
             aria-label="账户周期额度">
             <header className="account-quota-heading">
                 <h3 className="account-section-title">本周期额度</h3>
-                {Input.OnOpenLedger && (
+                {Input.OnOpenLedger && CanReadUsage && AccountKey && (
                     <Button
                         type="button"
                         variant="link"
@@ -149,7 +162,7 @@ export function AcctUsage(
                     }
                 />
             )}
-            {!Preview && CanReadUsage && !!AccountKey && Usage?.Available && (
+            {CanReadUsage && !!AccountKey && Usage?.Available && (
                 <>
                     <dl className="account-ledger-facts">
                         <UsageFact
@@ -178,7 +191,13 @@ export function AcctUsage(
                             }
                         />
                     </dl>
-                    {CanAdjustUsage ? (
+                    {Usage.LimitBytes === null && (
+                        <p className="account-reading-note">当前不限额。账本只记录启用额度期间的用量，全部流量见账户累计。</p>
+                    )}
+                    {Usage.AdditionalBytes != null && BigInt(Usage.AdditionalBytes) > 0n && (
+                        <p className="account-reading-note">本周期已追加 {FormatBytes(Usage.AdditionalBytes)}，已计入总额。</p>
+                    )}
+                    {!Preview && (CanAdjustUsage ? (
                         <details className="usage-adjustment rounded-lg border">
                             <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
                                 调整本周期额度
@@ -259,11 +278,20 @@ export function AcctUsage(
                                         disabled={Adjust.isPending}
                                     />
                                 </div>
+                                {Bytes && (Amount === 0n || Amount > Maximum) && (
+                                    <p className="text-sm text-muted-foreground" role="status">
+                                        {Kind === 'release_uncertain' ? '释放量不能超过本周期的异常未结清占额。' :
+                                            Usage.LimitBytes === null ? '当前账户不限额，无需追加额度。' :
+                                            '请输入有效的正整数字节数，调整后总额不能超过 64 位无符号整数上限。'}
+                                    </p>
+                                )}
                                 <ConfirmAct
                                     Label="提交调整"
                                     Title="确认调整账户账本？"
                                     Description={`${Input.Account.Label} · ${Kind === 'add_allowance' ? '增加额度' : '释放异常占额'} ${Valid ? FormatBytes(Bytes) : ''}。使用账本修订 ${Usage.Revision}，冲突时重新读取，不覆盖并发变化。`}
                                     ConfirmLabel="确认调整"
+                                    RevisionKey={JSON.stringify([Identity?.Incarnation, Input.Account.GenerationId,
+                                        Usage.AccountKey, Usage.CycleStart, Usage.Revision])}
                                     Disabled={!Valid}
                                     Busy={Adjust.isPending}
                                     OnConfirm={SubmitAdjustment}
@@ -272,9 +300,10 @@ export function AcctUsage(
                         </details>
                     ) : (
                         <p className="text-sm text-muted-foreground">
-                            当前实例未提供额度调整能力（accounts.usage.adjust）；账本保持只读。
+                            {Identity?.ReadOnly ? '当前管理连接为只读，无法调整额度。' :
+                                '当前实例未提供额度调整能力（accounts.usage.adjust），账本保持只读。'}
                         </p>
-                    )}
+                    ))}
                 </>
             )}
             {!Preview && Adjust.data && <ActionNote Result={Adjust.data} />}
@@ -295,15 +324,15 @@ function UsageBalance({ Usage }: Readonly<{ Usage: AccountUsage }>): ReactNode {
     const PercentLabel =
         Percent === null ? '' : Percent === 0 ? (Occupied === 0n ? '0%' : '<0.01%') : `${Percent.toFixed(2)}%`;
     return (
-        <div className="account-quota-balance">
+        <div className="account-quota-balance" data-meter={Percent !== null}>
             <div className="account-quota-values">
                 <div>
                     <p>可用余额</p>
-                    <p>{Limit === null ? '不限额' : FormatBytes(Usage.RemainingBytes)}</p>
+                    <p><MeasureValue Value={Limit === null ? '不限额' : FormatBytes(Usage.RemainingBytes)} /></p>
                 </div>
                 <div>
                     <p>本周期总额</p>
-                    <p>{Limit === null ? '不限额' : FormatBytes(Usage.LimitBytes)}</p>
+                    <p><MeasureValue Value={Limit === null ? '不限额' : FormatBytes(Usage.LimitBytes)} /></p>
                 </div>
             </div>
             {Percent !== null && (
@@ -313,7 +342,7 @@ function UsageBalance({ Usage }: Readonly<{ Usage: AccountUsage }>): ReactNode {
                         <span>{PercentLabel}</span>
                     </div>
                     <ProgressBar Value={Percent} Label="额度已占用比例" />
-                    <p className="account-reading-note">已结算、在途预约及异常未结清占额</p>
+                    <span className="sr-only">已结算、在途预约及异常未结清占额</span>
                 </div>
             )}
             {Percent === null && Limit !== null && (

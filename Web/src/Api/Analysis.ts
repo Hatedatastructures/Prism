@@ -95,18 +95,23 @@ export function HistoryChartPoints(
     ResolutionMs: string,
     Gaps: readonly Readonly<{ From: string; To: string; Reason: string }>[] = [],
 ) {
-    const Seconds = Number(ResolutionMs) / 1000;
-    const Points = Items.map(Item => ({
-        Time: Date.parse(Item.Time),
-        Up: Item.UpBytes === null || Seconds <= 0 ? null : Number(BigInt(Item.UpBytes)) / Seconds,
-        Down: Item.DownBytes === null || Seconds <= 0 ? null : Number(BigInt(Item.DownBytes)) / Seconds,
-        P50: Item.P50Us === null ? null : Number(BigInt(Item.P50Us)) / 1000,
-        P95: Item.P95Us === null ? null : Number(BigInt(Item.P95Us)) / 1000,
-        P99: Item.P99Us === null ? null : Number(BigInt(Item.P99Us)) / 1000,
-        Samples: Item.SampleCount,
-        Active: Item.Active === null ? null : Number(BigInt(Item.Active)),
-    })).sort((Left, Right) => Left.Time - Right.Time);
-    const Intervals = Gaps.map(Gap => ({ From: Date.parse(Gap.From), To: Date.parse(Gap.To) }));
+    const Points = Items.map(Item => {
+        const Seconds = Number(Item.ObservedMs ?? ResolutionMs) / 1000;
+        return {
+            Time: Date.parse(Item.Time),
+            Up: Item.UpBytes === null || Seconds <= 0 ? null : Number(BigInt(Item.UpBytes)) / Seconds,
+            Down: Item.DownBytes === null || Seconds <= 0 ? null : Number(BigInt(Item.DownBytes)) / Seconds,
+            P50: Item.P50Us === null ? null : Number(BigInt(Item.P50Us)) / 1000,
+            P95: Item.P95Us === null ? null : Number(BigInt(Item.P95Us)) / 1000,
+            P99: Item.P99Us === null ? null : Number(BigInt(Item.P99Us)) / 1000,
+            Samples: Item.SampleCount,
+            Active: Item.Active === null ? null : Number(BigInt(Item.Active)),
+        };
+    }).sort((Left, Right) => Left.Time - Right.Time);
+    const Width = Number(ResolutionMs);
+    const Intervals = Gaps.map(Gap => ({ From: Date.parse(Gap.From), To: Date.parse(Gap.To) }))
+        .filter(Gap => Gap.To > Gap.From).sort((Left, Right) => Left.From - Right.From);
+    let Cursor = 0;
     const EmptyPoint = (Time: number): (typeof Points)[number] => ({
         Time,
         Up: null,
@@ -121,20 +126,19 @@ export function HistoryChartPoints(
     for (const Point of Points) {
         const Previous = Result[Result.length - 1];
         if (Previous && Point.Time > Previous.Time) {
-            const Gap = Intervals.find(Interval => Interval.From < Point.Time && Interval.To > Previous.Time);
-            if (Gap) {
+            while (Cursor < Intervals.length && Intervals[Cursor]!.To <= Previous.Time) Cursor++;
+            const Gap = Intervals[Cursor];
+            if (Gap && Gap.From < Point.Time) {
                 const Start = Math.max(Previous.Time, Gap.From),
                     End = Math.min(Point.Time, Gap.To);
                 Result.push(EmptyPoint(Start + (End - Start) / 2));
-            } else if (Seconds > 0 && Point.Time - Previous.Time > Number(ResolutionMs)) {
-                Result.push(EmptyPoint(Previous.Time + Number(ResolutionMs)));
+            } else if (Width > 0 && Point.Time - Previous.Time > Width) {
+                Result.push(EmptyPoint(Previous.Time + Width));
             }
         }
-        Result.push(
-            Intervals.some(Gap => Point.Time >= Gap.From && Point.Time < Gap.To)
-                ? EmptyPoint(Point.Time)
-                : Point,
-        );
+        while (Cursor < Intervals.length && Intervals[Cursor]!.To <= Point.Time) Cursor++;
+        const Gap = Intervals[Cursor];
+        Result.push(Gap && Gap.From <= Point.Time ? EmptyPoint(Point.Time) : Point);
     }
     return Result;
 }

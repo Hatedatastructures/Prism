@@ -7,6 +7,7 @@
 #include <Prism/Contracts/Packet/Select.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Network/Boundary/QuicGateway.hpp>
+#include <Prism/Network/Packet/Classifier.hpp>
 
 #include <atomic>
 #include <cstddef>

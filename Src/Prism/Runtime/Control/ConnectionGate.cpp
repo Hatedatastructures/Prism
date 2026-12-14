@@ -103,6 +103,12 @@ namespace Prism::Runtime::Detail
         GenerationUse_ = std::move(Value);
     }
 
+    auto ConnectionGate::Reservation::AdoptIngressLease(Prism::Foundation::IngressLease Value) noexcept
+        -> void
+    {
+        IngressLease_ = std::move(Value);
+    }
+
     auto ConnectionGate::Reservation::Release() noexcept
         -> void
     {
@@ -117,6 +123,7 @@ namespace Prism::Runtime::Detail
             WorkerReceipt_.reset();
         }
         GenerationUse_ = {};
+        IngressLease_.Release();
     }
 
     auto ConnectionGate::Reservation::RequestRetirement() noexcept

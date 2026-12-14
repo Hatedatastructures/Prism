@@ -4,11 +4,15 @@
  */
 #pragma once
 
+#include <Prism/Account/Usage/Store.hpp>
 #include <Prism/Application/Configuration/Check/Publish.hpp>
 #include <Prism/Application/Configuration/Validation/Rule.hpp>
 #include <Prism/Application/Configuration/Validation/Secret.hpp>
 #include <Prism/Infra/Support/WorkCount.hpp>
 
+#include <boost/asio/ip/address.hpp>
+
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -21,8 +25,29 @@ namespace Prism::Application::Configuration::Validation
     /** @brief 配置允许设置的 worker 数量上限。 */
     inline constexpr std::uint32_t MaxWorkerCount =
         static_cast<std::uint32_t>(Prism::Foundation::MaxWorkerCount);
-    /** @brief 进程级活动会话上限的配置上界；0 表示不限制。 */
-    inline constexpr std::uint32_t MaxConnectionsLimit = 1024U * 1024U;
+    /** @brief 进程级活动会话上限的配置上界；0 表示不限制，须与根租约双倍裕量匹配。 */
+    inline constexpr std::uint32_t MaxConnectionsLimit = Prism::Account::MaxSupportedConnections;
+    /** @brief 单源 IP 入站速率与突发容量上限。 */
+    inline constexpr std::uint32_t MaxIngressRateLimit = 10000000U;
+
+    /**
+     * @brief 检查代理入口是否包含非回环监听地址。
+     * @param Listeners 同步借用的 TCP、UDP 与 QUIC 入口配置。
+     * @return 任一地址无法确认为回环时返回 true，否则返回 false。
+     */
+    [[nodiscard]] inline auto HasNonLoopbackListener(const ListenersConfiguration& Listeners)
+        -> bool
+    {
+        const auto NonLoopback = [](const ListenerEndpoint& Endpoint)
+        {
+            boost::system::error_code Error;
+            const auto Address = boost::asio::ip::make_address(Endpoint.Address, Error);
+            return Error || !Address.is_loopback();
+        };
+        return std::ranges::any_of(Listeners.Tcp, NonLoopback) ||
+            std::ranges::any_of(Listeners.Udp, NonLoopback) ||
+            std::ranges::any_of(Listeners.Quic, NonLoopback);
+    }
 
     /**
      * @brief 校验配置 schema、运行时限额和字节池参数。
@@ -51,7 +76,27 @@ namespace Prism::Application::Configuration::Validation
         if (Configuration.Runtime.MaxConnections > MaxConnectionsLimit)
         {
             return Failure(ConfigurationErrorCode::InvalidValue, "Runtime.MaxConnections",
-                "MaxConnections must not exceed 1048576");
+                "MaxConnections must not exceed 32768");
+        }
+        if (Configuration.Runtime.MaxConnectionsPerIp > MaxConnectionsLimit)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "Runtime.MaxConnectionsPerIp",
+                "MaxConnectionsPerIp must not exceed 32768");
+        }
+        if (Configuration.Runtime.MaxAdmissionsPerIpPerSecond > MaxIngressRateLimit)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "Runtime.MaxAdmissionsPerIpPerSecond",
+                "MaxAdmissionsPerIpPerSecond must not exceed 10000000");
+        }
+        if (Configuration.Runtime.IngressBurstPerIp > MaxIngressRateLimit)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "Runtime.IngressBurstPerIp",
+                "IngressBurstPerIp must not exceed 10000000");
+        }
+        if (Configuration.Runtime.AuthBanSeconds == 0U || Configuration.Runtime.AuthBanSeconds > 86400U)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "Runtime.AuthBanSeconds",
+                "AuthBanSeconds must be between 1 and 86400");
         }
         const auto& BytePool = Configuration.Runtime.BytePool;
         if (BytePool.InitialBytes == 0U || BytePool.InitialBytes % BytePoolBlockBytes != 0U)
@@ -227,6 +272,11 @@ namespace Prism::Application::Configuration::Validation
     [[nodiscard]] inline auto ValidateNativeTls(const PrismConfig& Configuration)
         -> Result
     {
+        if (Configuration.NativeTls.MinVersion != "TLS1.2" && Configuration.NativeTls.MinVersion != "TLS1.3")
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "NativeTls.MinVersion",
+                "MinVersion must be TLS1.2 or TLS1.3");
+        }
         if (Configuration.NativeTls.Enabled &&
             (Configuration.NativeTls.CertificateFile.empty() ||
                 Configuration.NativeTls.PrivateKeyFile.empty()))
@@ -328,12 +378,12 @@ namespace Prism::Application::Configuration::Validation
     /**
      * @brief 校验账户组、账户策略、标识和凭据来源。
      * @param Configuration 调用期间借用的完整配置。
-     * @param Options 调用期间借用的秘密解析和引用检查选项。
+     * @param Check 调用期间借用的秘密解析和凭据策略。
      * @param[in,out] Ids 同步借用的全局标识集合；失败前已登记的标识会保留。
      * @return 全部有效时成功，否则返回首个策略、标识或秘密引用错误。
      */
     [[nodiscard]] inline auto ValidateAccounts(const PrismConfig& Configuration,
-        const ValidationOptions& Options, std::unordered_set<std::string>& Ids)
+        const CredentialCheck& Check, std::unordered_set<std::string>& Ids)
         -> Result
     {
         if (const auto ResultValue = ValidateAccountGroups(Configuration); !ResultValue)
@@ -358,7 +408,22 @@ namespace Prism::Application::Configuration::Validation
             if (!Account.SecretRef.empty())
             {
                 if (const auto ResultValue =
-                        ValidateSecretReference(Account.SecretRef, Path + ".SecretRef", Options);
+                        ValidateSecretReference(Account.SecretRef, Path + ".SecretRef", Check);
+                    !ResultValue)
+                {
+                    return ResultValue;
+                }
+            }
+            else if (const auto ResultValue =
+                         ValidateCredentialValue(Account.Credential, Path + ".Credential", Check);
+                     !ResultValue)
+            {
+                return ResultValue;
+            }
+            for (const auto& [Protocol, Secret] : Account.Credentials)
+            {
+                if (const auto ResultValue =
+                        ValidateCredentialValue(Secret, Path + ".Credentials." + Protocol, Check);
                     !ResultValue)
                 {
                     return ResultValue;
@@ -431,6 +496,11 @@ namespace Prism::Application::Configuration::Validation
             !ResultValue)
         {
             return ResultValue;
+        }
+        if (Configuration.Operations.MaxConnections > 4096U)
+        {
+            return Failure(ConfigurationErrorCode::InvalidValue, "Operations.MaxConnections",
+                "Operations.MaxConnections must not exceed 4096");
         }
         if (const auto ResultValue =
                 PublishCheck::ValidateTimeout(Configuration.Operations.Timeout, "Operations.Timeout");

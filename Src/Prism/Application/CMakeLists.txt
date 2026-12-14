@@ -92,6 +92,7 @@ PrismAddStaticTarget(PrismApplication
         Configuration/Check/CommandOutcome.cpp
         Commands/Telemetry/Producer.cpp
         Commands/Query/Admin.cpp
+        Commands/Query/Readings.cpp
         Commands/Telemetry/Metrics.cpp
         Commands/Query/Snapshot.cpp
         Commands/Telemetry/StreamQuery.cpp

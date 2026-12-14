@@ -11,6 +11,7 @@
 #include <Prism/Application/Admin/RequestAuth.hpp>
 #include <Prism/Application/Admin/Web/Catalog.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -85,6 +86,12 @@ namespace Prism::Operations
             std::shared_ptr<const BootstrapIdentity> Bootstrap;
             /** @brief 可选的共享只读 Web 资源目录。 */
             std::shared_ptr<const Web::Catalog> WebResources;
+            /** @brief 同时允许的最大活动 HTTP 连接数；0 表示不限。 */
+            std::size_t MaxConnections{32};
+            /** @brief 是否允许未鉴权读取 /Operations/Bootstrap 中的命令凭据。 */
+            bool ExposeBootstrapToken{false};
+            /** @brief 可选的按源 IP 限流与认证失败封禁守卫。 */
+            std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         };
 
         /**

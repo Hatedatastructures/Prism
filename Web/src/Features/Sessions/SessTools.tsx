@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/Components/ui/popover
 /** @brief 会话列表的载入顺序及流量排序选项。 */
 export type TrafficOrder = 'loaded' | 'up' | 'down';
 /** @brief 会话列表过滤器写入 URL 的参数键。 */
-type FilterKey = 'q' | 'protocol' | 'state' | 'traffic_order';
+type FilterKey = 'q' | 'protocol' | 'state' | 'traffic_order' | 'worker' | 'account';
 const States = [
     { Value: 'all', Label: '全部状态' },
     { Value: 'active', Label: '活动中' },
@@ -33,6 +33,8 @@ export function SessionTools(
     Input: Readonly<{
         Search: string;
         Protocol: string;
+        Worker: string;
+        Account: string;
         Protocols: readonly string[];
         State: string;
         Order: TrafficOrder;
@@ -46,12 +48,12 @@ export function SessionTools(
     const [OpenProtocols, SetOpenProtocols] = useState<readonly string[]>([]);
     const ProtocolActive = Input.Protocol !== 'all';
     const StateActive = Input.State !== 'all';
-    const Filters = Number(ProtocolActive) + Number(StateActive);
+    const Filters = Number(ProtocolActive) + Number(StateActive) + Number(!!Input.Worker) + Number(!!Input.Account);
     const StateOptions = Input.Demo ? States : States.slice(0, 2);
     const StateLabel = States.find(Option => Option.Value === Input.State)?.Label;
     const ProtocolOptions = [...new Set([...OpenProtocols, ...Input.Protocols])].sort();
-    const Clear = (Key: 'protocol' | 'state'): void => {
-        Input.OnChange(Key, 'all');
+    const Clear = (Key: 'protocol' | 'state' | 'account' | 'worker'): void => {
+        Input.OnChange(Key, '');
         FilterTrigger.current?.focus();
     };
     return (
@@ -62,7 +64,7 @@ export function SessionTools(
                     ClassName="traffic-session-search"
                     Value={Input.Search}
                     OnValueChange={Value => Input.OnChange('q', Value)}
-                    Placeholder="搜索连接 ID、地址或账户"
+                    Placeholder="ID、地址或账户"
                 />
                 <div className="traffic-toolbar-actions">
                     <Popover open={Open} onOpenChange={Value => {
@@ -136,6 +138,18 @@ export function SessionTools(
                 </div>
                 {Filters > 0 && (
                     <div className="traffic-active-filters" role="group" aria-label="已应用的连接筛选">
+                        {Input.Account && (
+                            <button type="button" onClick={() => Clear('account')}
+                                aria-label={`清除账户筛选 ${Input.Account}`}>
+                                <span>账户 · {Input.Account}</span><X aria-hidden="true" />
+                            </button>
+                        )}
+                        {Input.Worker && (
+                            <button type="button" onClick={() => Clear('worker')}
+                                aria-label={`清除线程筛选 ${Input.Worker}`}>
+                                <span>线程 · {Input.Worker}</span><X aria-hidden="true" />
+                            </button>
+                        )}
                         {ProtocolActive && (
                             <button type="button" onClick={() => Clear('protocol')} aria-label={`清除协议筛选 ${Input.Protocol}`}>
                                 <span>{Input.Protocol}</span><X aria-hidden="true" />

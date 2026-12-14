@@ -38,5 +38,7 @@ namespace Prism::Operations
         std::size_t ContentLength{0};
         /** @brief 是否已读取 Content-Length 字段。 */
         bool ContentLengthSeen{false};
+        /** @brief 由调用方指定的幂等键，随本次请求缓冲失效。 */
+        std::string_view IdempotencyKey{};
     };
 } // namespace Prism::Operations

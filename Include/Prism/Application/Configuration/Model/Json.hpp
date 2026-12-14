@@ -98,7 +98,7 @@ struct glz::meta<Prism::Application::Configuration::NativeTlsConfiguration>
     using T = Prism::Application::Configuration::NativeTlsConfiguration;
     /** @brief 原生 TLS 开关、证书、私钥和 ECH 选项的字段映射。 */
     static constexpr auto value = glz::object("Enabled", &T::Enabled, "CertificateFile", &T::CertificateFile,
-        "PrivateKeyFile", &T::PrivateKeyFile, "Ech", &T::Ech);
+        "PrivateKeyFile", &T::PrivateKeyFile, "MinVersion", &T::MinVersion, "Ech", &T::Ech);
 };
 
 /** @brief 映射原生 TLS 承载的证书和私钥文件路径。 */
@@ -210,7 +210,11 @@ struct glz::meta<Prism::Application::Configuration::RuntimeConfiguration>
     /** @brief worker 数量、能力、会话期限、连接上限、IPv6 及字节池字段映射。 */
     static constexpr auto value = glz::object("WorkerCount", &T::WorkerCount, "RequiredCapabilities",
         &T::RequiredCapabilities, "SessionTimeout", &T::SessionTimeout, "MaxConnections", &T::MaxConnections,
-        "EnableIpv6", &T::EnableIpv6, "BytePool", &T::BytePool);
+        "EnableIpv6", &T::EnableIpv6, "AllowPrivateOutbound", &T::AllowPrivateOutbound,
+        "MaxConnectionsPerIp", &T::MaxConnectionsPerIp, "MaxAdmissionsPerIpPerSecond",
+        &T::MaxAdmissionsPerIpPerSecond, "IngressBurstPerIp", &T::IngressBurstPerIp,
+        "AuthFailureThreshold", &T::AuthFailureThreshold, "AuthBanSeconds", &T::AuthBanSeconds,
+        "BytePool", &T::BytePool);
 };
 
 /** @brief 映射内建组件的标识、类别和能力依赖。 */
@@ -360,7 +364,8 @@ struct glz::meta<Prism::Application::Configuration::OperationsConfiguration>
     using T = Prism::Application::Configuration::OperationsConfiguration;
     /** @brief 管理服务的开关、地址、超时和 Web 目录字段映射。 */
     static constexpr auto value = glz::object("Enabled", &T::Enabled, "Endpoint", &T::Endpoint, "Timeout",
-        &T::Timeout, "WebDirectory", &T::WebDirectory);
+        &T::Timeout, "MaxConnections", &T::MaxConnections, "ExposeBootstrapToken",
+        &T::ExposeBootstrapToken, "WebDirectory", &T::WebDirectory);
 };
 
 /** @brief 映射存储目录和历史数据容量上限。 */

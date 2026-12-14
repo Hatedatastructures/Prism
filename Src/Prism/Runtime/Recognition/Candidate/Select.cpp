@@ -95,6 +95,16 @@ namespace Prism::Recognition::detail
         }
         const auto Bytes =
             std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(Data.data()), Data.size());
+        ClientHelloView View;
+        const auto Status = ParseClientHelloView(Bytes, View);
+        if (Status == Error::NeedMore)
+        {
+            return View.RequiredBytes;
+        }
+        if (Status == Error::None)
+        {
+            return 0;
+        }
         const auto Scan = ScanClientHello(Bytes);
         if (Scan.Status == Error::NeedMore)
         {

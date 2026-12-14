@@ -172,8 +172,13 @@ test('账户总览只用一行范围摘要，给主从工作区让出首屏', as
     else await expect(AccountInspector).toContainText('northstar');
 });
 
-test('账户概览首屏显示完整的关联 Session 对照', async ({ page }, TestInfo) => {
+test('打开关联 Session 后首屏显示完整的会话对照', async ({ page }, TestInfo) => {
     await OpenDemoPage(page, '/accounts?account=acct-northstar&mobile_view=detail');
+    const Activity = page.getByRole('region', { name: '账户当前活动' });
+    await expect(Activity).toContainText('活跃根连接');
+    await expect(Activity).not.toContainText('session-1001');
+    await expect(page.getByRole('table', { name: '账户关联 Session 摘要' })).toHaveCount(0);
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     const Preview = page.getByRole('table', { name: '账户关联 Session 摘要', exact: true });
     await expect(Preview.locator('thead th')).toHaveCount(5);
     await expect(Preview).toContainText('session-1001');
@@ -204,6 +209,7 @@ test('账户详情显示统计流量且与周期账本分开', async ({ page }) 
     await expect(page.getByRole('region', { name: '账户详情', exact: true })).toContainText(
         '周期账本中的已结算量分开计算',
     );
+    await page.getByRole('tab', { name: '关联 Session', exact: true }).click();
     const Sessions = page.getByRole('region', { name: '账户当前关联 Session', exact: true });
     await expect(Sessions).toContainText('session-1001');
     await expect(Sessions).toContainText('TCP / VLESS');
@@ -258,7 +264,7 @@ test('缺测方向的图例不可高亮，另一条曲线保留', async ({ page 
 });
 
 test('搜索框清除后恢复焦点并清空列表筛选', async ({ page }) => {
-    await OpenDemoPage(page, '/sessions');
+    await OpenDemoPage(page, '/sessions?view=analysis');
 
     const Search = page.getByRole('searchbox', { name: '搜索 Session', exact: true });
     await Search.fill('session-1001');
@@ -295,7 +301,7 @@ test('事件缺少操作来源身份时明确进入操作中心核对', async ({
 });
 
 test('连接筛选浮层支持键盘选择、Escape 恢复焦点并同步 URL', async ({ page }) => {
-    await OpenDemoPage(page, '/sessions');
+    await OpenDemoPage(page, '/sessions?view=analysis');
 
     const Filters = page.getByRole('group', { name: '连接筛选', exact: true });
     const Expand = Filters.getByRole('button', { name: '筛选', exact: true });
@@ -334,7 +340,7 @@ test('连接筛选浮层支持键盘选择、Escape 恢复焦点并同步 URL', 
 });
 
 test('Session 状态选项正确筛选排空中的连接', async ({ page }) => {
-    await OpenDemoPage(page, '/sessions');
+    await OpenDemoPage(page, '/sessions?view=analysis');
     await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
 
     const Filters = page.getByRole('group', { name: '连接筛选', exact: true });
@@ -364,7 +370,7 @@ test('Session 状态选项正确筛选排空中的连接', async ({ page }) => {
 
 test('浏览连接清单时顶部筛选仍可操作', async ({ page }) => {
     await page.setViewportSize({ width: page.viewportSize()!.width, height: 380 });
-    await OpenDemoPage(page, '/sessions');
+    await OpenDemoPage(page, '/sessions?view=analysis');
     const Toolbar = page.getByRole('group', { name: '连接筛选', exact: true });
     const Search = Toolbar.getByRole('searchbox', { name: '搜索 Session', exact: true });
     await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
@@ -466,7 +472,7 @@ test('资源与协议统计口径集中呈现，记录行不重复放置范围�
     await expect(WorkerRegion.getByRole('button', { name: '统计范围', exact: true })).toHaveCount(0);
 
     await OpenDemoPage(page, '/protocols');
-    const Protocols = Records(page, '协议类型运行明细表');
+    const Protocols = Records(page, '协议记录');
     await expect(Protocols).toBeVisible();
     await expect(Protocols.locator('tbody > tr, :scope > li')).toHaveCount(4);
     await expect(Protocols).toContainText('活动 Session');

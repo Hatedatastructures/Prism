@@ -69,10 +69,7 @@ namespace Prism::Http2::Detail
             }
             if (Controls_.OnGoaway)
             {
-                GoawayParams Params;
-                Params.LastStreamId = DecodeU31(Payload.first<4>());
-                Params.ErrorCode = DecodeU31(Payload.last<4>());
-                Controls_.OnGoaway(Params);
+                Controls_.OnGoaway(GoawayParams{DecodeU31(Payload.first<4>()), DecodeU32(Payload.subspan<4, 4>())});
             }
             return true;
         case FrameType::WindowUpdate:
@@ -270,10 +267,16 @@ namespace Prism::Http2::Detail
             Offset += 5;
         }
         const auto Block = Payload.subspan(Offset, BlockEnd - Offset);
+        constexpr std::size_t MaxHeaderBlockBytes = 64U * 1024U;
+        if (Block.size() > MaxHeaderBlockBytes)
+        {
+            ErrorCode = make_error_code(Error::BadLength);
+            return false;
+        }
         if ((Header.Flags & FlagEndHeaders) == 0)
         {
             PendingHeaders_ = HeaderContinuation{Header.StreamId, (Header.Flags & FlagEndStream) != 0,
-                std::vector<std::byte>(Block.begin(), Block.end())};
+                std::vector<std::byte>(Block.begin(), Block.end()), 0U};
             return true;
         }
         return FinishHeaders(HeaderEvent{Header.StreamId, (Header.Flags & FlagEndStream) != 0, Block},
@@ -290,6 +293,17 @@ namespace Prism::Http2::Detail
             ErrorCode = make_error_code(Error::ProtocolError);
             return false;
         }
+        constexpr std::size_t MaxHeaderBlockBytes = 64U * 1024U;
+        constexpr std::size_t MaxContinuationFrames = 8U;
+        if (PendingHeaders_->ContinuationCount >= MaxContinuationFrames ||
+            Payload.size() > MaxHeaderBlockBytes ||
+            PendingHeaders_->Block.size() > MaxHeaderBlockBytes - Payload.size())
+        {
+            PendingHeaders_.reset();
+            ErrorCode = make_error_code(Error::BadLength);
+            return false;
+        }
+        ++PendingHeaders_->ContinuationCount;
         PendingHeaders_->Block.insert(PendingHeaders_->Block.end(), Payload.begin(), Payload.end());
         if ((Header.Flags & FlagEndHeaders) == 0)
         {

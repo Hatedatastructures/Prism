@@ -64,6 +64,13 @@ export type OverviewDecisionInput = Readonly<{
 
 const MaximumSampleAgeMs = 20_000;
 
+/** @brief 统计窗口与接入状态共用时间有效性判定。 */
+export function SampleFreshness(SampledAt: string, NowMs: number): 'current' | 'stale' | 'invalid' {
+    const Time = Date.parse(SampledAt);
+    if (!Number.isFinite(Time) || Time > NowMs) return 'invalid';
+    return NowMs - Time > MaximumSampleAgeMs ? 'stale' : 'current';
+}
+
 /** @brief 将核心接入可用性与事件/观测完整性分开决策。 */
 export function DecideOverview(Input: OverviewDecisionInput): OverviewDecision {
     const Availability = DecideAvailability(Input);
@@ -92,8 +99,8 @@ function DecideAvailability(Input: OverviewDecisionInput): OverviewDecision['Ava
     }
 
     const Snapshot = Input.Snapshot;
-    const SampledAtMs = Date.parse(Snapshot.SampledAt);
-    if (!Number.isFinite(SampledAtMs) || SampledAtMs > Input.NowMs) {
+    const Freshness = SampleFreshness(Snapshot.SampledAt, Input.NowMs);
+    if (Freshness === 'invalid') {
         return MakeAvailability(
             'limited',
             'snapshot-invalid',
@@ -102,7 +109,7 @@ function DecideAvailability(Input: OverviewDecisionInput): OverviewDecision['Ava
             [Snapshot.SampledAt],
         );
     }
-    if (Input.NowMs - SampledAtMs > MaximumSampleAgeMs) {
+    if (Freshness === 'stale') {
         return MakeAvailability(
             'limited',
             'snapshot-stale',
@@ -154,7 +161,7 @@ function DecideAvailability(Input: OverviewDecisionInput): OverviewDecision['Ava
             'limited',
             'health-conflict',
             '运行状态需核对',
-            '实例报告的就绪信号相互矛盾，暂无法确认整体接入状态。',
+            '就绪信号相互矛盾，暂时无法确认整体接入状态。',
             HealthEvidence(Snapshot, CurrentIngresses),
             TransportPath(CurrentIngresses, KnownFailures[0] ?? ''),
         );
@@ -165,7 +172,7 @@ function DecideAvailability(Input: OverviewDecisionInput): OverviewDecision['Ava
             'limited',
             'health-conflict',
             '运行状态需核对',
-            '实例报告的就绪信号相互矛盾，暂无法确认整体接入状态。',
+            '就绪信号相互矛盾，暂时无法确认整体接入状态。',
             HealthEvidence(Snapshot, CurrentIngresses),
             '/ingresses',
         );
@@ -176,7 +183,7 @@ function DecideAvailability(Input: OverviewDecisionInput): OverviewDecision['Ava
             'limited',
             'health-conflict',
             '运行状态需核对',
-            '实例报告的就绪信号相互矛盾，暂无法确认整体接入状态。',
+            '就绪信号相互矛盾，暂时无法确认整体接入状态。',
             HealthEvidence(Snapshot, CurrentIngresses),
             '/ingresses',
         );
@@ -311,7 +318,10 @@ function HealthEvidence(Snapshot: OverviewSnapshot, Ingresses: CursorPage<Ingres
 }
 
 function TransportPath(Ingresses: CursorPage<IngressRecord> | null, Transport: string): string {
-    const Row = Ingresses?.Items.find(Value => Value.Transport.toLowerCase() === Transport.toLowerCase());
+    const Kind = Transport.toLowerCase();
+    const Rows = Ingresses?.Items.filter(Value => Value.Transport.toLowerCase() === Kind) ?? [];
+    // 多个 TCP listener 中优先定位未就绪的一条。其他传输的后续配置没有单独的运行状态。
+    const Row = Kind === 'tcp' ? Rows.find(Value => !Value.Ready) : Rows[0];
     return Row ? '/ingresses?ingress=' + encodeURIComponent(Row.Id) : '/ingresses';
 }
 
@@ -339,7 +349,7 @@ function MakeAvailability(
 function DecideObservation(Input: OverviewDecisionInput): OverviewDecision['Observation'] {
     const Reasons: string[] = [];
     if (Input.Queries.Events === 'success' && Input.Events?.Lost) {
-        Reasons.push('事件缓冲报告记录覆盖');
+        Reasons.push('部分事件记录已被覆盖');
     }
 
     const HasCurrentObservationSnapshot = Input.Queries.Overview === 'success' && Input.Snapshot !== null;

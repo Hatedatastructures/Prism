@@ -96,6 +96,15 @@ namespace Prism::Statistics
         bool Incomplete{false};
     };
 
+    /** @brief 最近完整采样间隔内的上下行速率。 */
+    struct HistoryRate final
+    {
+        /** @brief 每秒上行字节。 */
+        std::uint64_t Up{0};
+        /** @brief 每秒下行字节。 */
+        std::uint64_t Down{0};
+    };
+
     /** @brief 每条记录表示一个窗口的增量；禁止把累计计数重复相加。 */
     struct HistoryRecord final
     {
@@ -127,6 +136,8 @@ namespace Prism::Statistics
         LatencyHistogram Latency;
         /** @brief 窗口的观测质量。 */
         HistoryQuality Quality;
+        /** @brief 桶内实际采样的毫秒数，零表示未提供。 */
+        std::uint64_t ObservedMilliseconds{0};
         /** @brief 记录对应的统计指标。 */
         HistoryMetric Metric{HistoryMetric::Traffic};
     };
@@ -162,6 +173,10 @@ namespace Prism::Statistics
     /** @brief 历史查询的记录、覆盖情况和缺口。 */
     struct HistoryResult final
     {
+        /** @brief 生成结果时对应的配置代次标识。 */
+        std::uint64_t Generation{0};
+        /** @brief 请求对应的持久资源标识。 */
+        std::string Key;
         /** @brief 生成结果的时间，单位为 Unix 毫秒。 */
         std::uint64_t SampledAt{0};
         /** @brief 查询起点，单位为 Unix 毫秒。 */

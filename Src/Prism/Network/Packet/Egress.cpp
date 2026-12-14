@@ -14,6 +14,11 @@
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 
+#ifdef _WIN32
+#include <mstcpip.h>
+#include <winsock2.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -38,19 +43,20 @@ namespace Prism::Network
         std::atomic<std::size_t> Uploaded{0};
     };
 
-    UdpEgress::UdpEgress(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver)
-        : Resolver_(std::move(Resolver))
+    UdpEgress::UdpEgress(std::shared_ptr<Prism::Network::Dns::Resolver> Resolver,
+        const OutboundPolicy Policy)
+        : Resolver_(std::move(Resolver)), Policy_(Policy)
     {
     }
 
     auto UdpEgress::Exchange(Prism::Contract::DatagramExchangeRequest Request)
         -> Net::awaitable<Prism::Contract::DatagramExchangeResult>
     {
-        return ExchangeOwned(Resolver_, std::move(Request));
+        return ExchangeOwned(Resolver_, Policy_, std::move(Request));
     }
 
     auto UdpEgress::ExchangeOwned(std::shared_ptr<Prism::Network::Dns::Resolver> ResolverOwner,
-        Prism::Contract::DatagramExchangeRequest Request)
+        const OutboundPolicy Policy, Prism::Contract::DatagramExchangeRequest Request)
         -> Net::awaitable<Prism::Contract::DatagramExchangeResult>
     {
         const auto Executor = co_await Net::this_coro::executor;
@@ -61,7 +67,8 @@ namespace Prism::Network
         try
         {
             using Net::experimental::awaitable_operators::operator||;
-            auto Outcome = co_await (ExchangeCore(std::move(ResolverOwner), std::move(Request), Progress) ||
+            auto Outcome = co_await (
+                ExchangeCore(Policy, std::pair{std::move(ResolverOwner), std::move(Request)}, Progress) ||
                 Deadline.async_wait(Net::use_awaitable));
             if (Outcome.index() == 1U)
             {
@@ -88,10 +95,13 @@ namespace Prism::Network
         }
     }
 
-    auto UdpEgress::ExchangeCore(std::shared_ptr<Prism::Network::Dns::Resolver> ResolverOwner,
-        Prism::Contract::DatagramExchangeRequest Request, const std::shared_ptr<ExchangeProgress>& Progress)
+    auto UdpEgress::ExchangeCore(const OutboundPolicy Policy,
+        std::pair<std::shared_ptr<Prism::Network::Dns::Resolver>, Prism::Contract::DatagramExchangeRequest> Input,
+        const std::shared_ptr<ExchangeProgress>& Progress)
         -> Net::awaitable<Prism::Contract::DatagramExchangeResult>
     {
+        auto& ResolverOwner = Input.first;
+        auto& Request = Input.second;
         if (Request.Target.Host.Empty() || Request.Target.Port == 0U)
         {
             co_return Prism::Contract::DatagramExchangeResult{
@@ -102,6 +112,11 @@ namespace Prism::Network
         std::optional<Net::ip::address> Address;
         if (Literal)
         {
+            if (!Prism::Network::IsAllowedOutboundAddress(*Literal, Policy))
+            {
+                co_return Prism::Contract::DatagramExchangeResult{
+                    .Failure = Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}}};
+            }
             Address = *Literal;
         }
         else if (ResolverOwner)
@@ -115,11 +130,29 @@ namespace Prism::Network
             const auto Addresses = co_await ResolverOwner->AsyncResolve(Domain->View());
             if (!Addresses)
             {
+                if (Policy != Prism::Network::OutboundPolicy::AllowAll &&
+                    Addresses.error().Code == Prism::Fault::Code::Blocked)
+                {
+                    co_return Prism::Contract::DatagramExchangeResult{
+                        .Failure = Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}}};
+                }
                 co_return Prism::Contract::DatagramExchangeResult{.Failure = Addresses.error()};
             }
-            if (!Addresses->Empty())
+            std::size_t BlockedCount = 0;
+            for (const auto& Candidate : *Addresses)
             {
-                Address = (*Addresses)[0];
+                if (!Prism::Network::IsAllowedOutboundAddress(Candidate, Policy))
+                {
+                    ++BlockedCount;
+                    continue;
+                }
+                Address = Candidate;
+                break;
+            }
+            if (!Address && BlockedCount > 0U)
+            {
+                co_return Prism::Contract::DatagramExchangeResult{
+                    .Failure = Prism::Fault::Failure{Prism::Fault::Code::Forbidden, {}}};
             }
         }
         if (!Address)
@@ -138,6 +171,14 @@ namespace Prism::Network
             co_return Prism::Contract::DatagramExchangeResult{
                 .Failure = Prism::Fault::FromNative(static_cast<std::error_code>(ErrorValue))};
         }
+#ifdef _WIN32
+        {
+            BOOL ConnResetBehavior = FALSE;
+            DWORD BytesReturned = 0;
+            (void)::WSAIoctl(static_cast<SOCKET>(Socket.native_handle()), SIO_UDP_CONNRESET,
+                &ConnResetBehavior, sizeof(ConnResetBehavior), nullptr, 0, &BytesReturned, nullptr, nullptr);
+        }
+#endif
 
         Prism::Contract::DatagramExchangeResult Result;
         Result.Failure = {};

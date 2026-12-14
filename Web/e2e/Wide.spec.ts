@@ -15,12 +15,24 @@ test('宽屏工作区展示完整清单和选中对象的详细数据', async ({
             await expect(page.getByRole('region', { name: '账户详情', exact: true })).toContainText(
                 'northstar',
             );
+        } else if (Case.Path === '/workers') {
+            const Entries = Card.getByRole('list', { name: 'Worker 列表' }).getByRole('listitem');
+            await expect(Entries).toHaveCount(4);
+            await expect(Entries.first()).toContainText(Case.Column);
+            await expect(Entries.first().getByText(Case.Column, { exact: true })).toBeVisible();
+            const Compare = Card.getByRole('button', { name: '表格视图' });
+            if (await Compare.isVisible()) {
+                await Compare.click();
+                await expect(Card.getByRole('columnheader', { name: Case.Column, exact: true })).toBeVisible();
+            }
         } else if ((page.viewportSize()?.width ?? 0) >= 768) {
+            await expect(Card.getByRole('listitem')).toHaveCount(3);
+            await Card.getByRole('button', { name: '端口对照表' }).click();
             await expect(Card.getByRole('columnheader', { name: Case.Column, exact: true })).toBeVisible();
         } else {
             const Entries = Card.getByRole('list').getByRole('listitem');
             await expect(Entries).not.toHaveCount(0);
-            if (Case.Path === '/workers') await Entries.first().locator('summary').click();
+            await expect(Entries.first().locator('summary')).toHaveCount(0);
             await expect(Entries.first()).toContainText(Case.Column);
             await expect(Entries.first().getByText(Case.Column, { exact: true })).toBeVisible();
         }

@@ -6,8 +6,8 @@ namespace Prism::Operations
 {
     /** @brief 请求头的最大字节数。 */
     inline constexpr std::size_t MaxRequestHeaderBytes = 16U * 1024U;
-    /** @brief 重载请求正文的最大字节数。 */
-    inline constexpr std::size_t MaxReloadBodyBytes = 64U * 1024U;
+    /** @brief 重载请求正文的最大字节数（容纳 64 KiB 安全配置及外层 JSON 封套）。 */
+    inline constexpr std::size_t MaxReloadBodyBytes = 72U * 1024U;
     /** @brief 单个请求头和正文合计的最大字节数。 */
     inline constexpr std::size_t MaxRequestBytes = MaxRequestHeaderBytes + MaxReloadBodyBytes;
     /** @brief 在途请求可共同预约的最大字节数。 */

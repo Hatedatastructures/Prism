@@ -4,6 +4,24 @@
  */
 #include <Prism/Application/Startup/State.hpp>
 
+#include <algorithm>
+#if defined(_WIN32)
+#include <windows.h>
+#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
+#endif
+#if defined(__MINGW32__)
+#include <pthread.h>
+#endif
+#elif defined(__linux__)
+#include <pthread.h>
+#include <time.h>
+#endif
+
 namespace Prism::Application
 {
 
@@ -35,6 +53,7 @@ namespace Prism::Application
             ReleasedState = std::move(State);
         }
         ReleasedProcess.reset();
+        ReleaseIfClear();
     }
 
     auto App::AppState::FailedShutdownOwner::ReleaseIfClear() noexcept
@@ -45,13 +64,169 @@ namespace Prism::Application
         std::vector<std::shared_ptr<Prism::Executor::IoContextOwner>> ReleasedWorkers;
         {
             std::lock_guard Lock(Mutex);
-            if (!Detached || !RetireWhenClear || Retired || !Storage || Storage->HasPendingExcept(this))
+            const bool CanRelease = Detached && RetireWhenClear && Storage &&
+                !Retired.load(std::memory_order_relaxed) && !Storage->HasPendingExcept(this);
+            if (!CanRelease)
+            {
                 return;
-            Retired = true;
+            }
             ReleasedControl = std::move(Control);
             ReleasedStorage = std::move(Storage);
             ReleasedWorkers = std::move(WorkerContexts);
+            Retired.store(true, std::memory_order_release);
         }
+    }
+
+    namespace
+    {
+        [[nodiscard]] auto CurrentWallTsc() noexcept
+            -> std::optional<std::uint64_t>
+        {
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+            return static_cast<std::uint64_t>(__rdtsc());
+#else
+            return std::nullopt;
+#endif
+        }
+
+        [[nodiscard]] auto ThreadCpuCycles(std::thread& Driver) noexcept
+            -> std::optional<std::uint64_t>
+        {
+            if (!Driver.joinable())
+            {
+                return std::nullopt;
+            }
+#if defined(_WIN32)
+#if defined(__MINGW32__)
+            const HANDLE Handle = pthread_gethandle(Driver.native_handle());
+#else
+            const HANDLE Handle = Driver.native_handle();
+#endif
+            ULONG64 Cycles = 0;
+            if (!Handle || ::QueryThreadCycleTime(Handle, &Cycles) == 0)
+            {
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(Cycles);
+#else
+            return std::nullopt;
+#endif
+        }
+
+        [[nodiscard]] auto ThreadCpuNanoseconds(std::thread& Driver) noexcept
+            -> std::optional<std::uint64_t>
+        {
+            if (!Driver.joinable())
+            {
+                return std::nullopt;
+            }
+#if defined(_WIN32)
+#if defined(__MINGW32__)
+            const HANDLE Handle = pthread_gethandle(Driver.native_handle());
+#else
+            const HANDLE Handle = Driver.native_handle();
+#endif
+            FILETIME Created{};
+            FILETIME Exited{};
+            FILETIME Kernel{};
+            FILETIME User{};
+            if (!Handle || !GetThreadTimes(Handle, &Created, &Exited, &Kernel, &User))
+            {
+                return std::nullopt;
+            }
+            const auto Ticks = [](const FILETIME& Value)
+            {
+                return (static_cast<std::uint64_t>(Value.dwHighDateTime) << 32U) | Value.dwLowDateTime;
+            };
+            return (Ticks(Kernel) + Ticks(User)) * 100U;
+#elif defined(__linux__)
+            clockid_t Clock{};
+            timespec Value{};
+            if (pthread_getcpuclockid(Driver.native_handle(), &Clock) != 0 || clock_gettime(Clock, &Value) != 0)
+            {
+                return std::nullopt;
+            }
+            return static_cast<std::uint64_t>(Value.tv_sec) * 1'000'000'000U +
+                static_cast<std::uint64_t>(Value.tv_nsec);
+#else
+            return std::nullopt;
+#endif
+        }
+    } // namespace
+
+    auto App::AppState::SampleWorkerCpu() noexcept
+        -> void
+    {
+        const bool Running = WorkersStarted && WorkerCpu.size() == WorkerThreads.size() &&
+            !StopRequested.load(std::memory_order_acquire);
+        if (!Running)
+        {
+            return;
+        }
+        const auto Now = std::chrono::steady_clock::now();
+        const auto Elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Now - LastCpuSample);
+        if (Elapsed < std::chrono::milliseconds{500})
+        {
+            return;
+        }
+        const auto NowTsc = CurrentWallTsc();
+        const bool HasWallTscDelta = NowTsc && LastCpuTsc && *NowTsc > *LastCpuTsc;
+        for (std::size_t Index = 0; Index < WorkerThreads.size(); ++Index)
+        {
+            const auto Total = ThreadCpuNanoseconds(WorkerThreads[Index]);
+            const auto Cycles = ThreadCpuCycles(WorkerThreads[Index]);
+            auto& Entry = WorkerCpu[Index];
+            Entry.BasisPoints.reset();
+            const bool HasCycleDelta = HasWallTscDelta && Cycles && Entry.Cycles && *Cycles >= *Entry.Cycles;
+            const bool Continuous = Total && Entry.Nanoseconds && *Total >= *Entry.Nanoseconds;
+            if (HasCycleDelta)
+            {
+                const auto BusyCycles = *Cycles - *Entry.Cycles;
+                const auto WallCycles = *NowTsc - *LastCpuTsc;
+                const auto Ratio = static_cast<double>(BusyCycles) / static_cast<double>(WallCycles);
+                Entry.BasisPoints = static_cast<std::uint64_t>((std::min)(1.0, Ratio) * 10'000.0 + 0.5);
+            }
+            else if (Continuous)
+            {
+                const auto Busy = *Total - *Entry.Nanoseconds;
+                const auto Ratio = static_cast<double>(Busy) / static_cast<double>(Elapsed.count());
+                Entry.BasisPoints = static_cast<std::uint64_t>((std::min)(1.0, Ratio) * 10'000.0 + 0.5);
+            }
+            Entry.Nanoseconds = Total;
+            Entry.Cycles = Cycles;
+        }
+        LastCpuSample = Now;
+        LastCpuTsc = NowTsc;
+    }
+
+    auto App::AppState::StopWorkers() noexcept
+        -> void
+    {
+        if (Process)
+        {
+            Process->Stop();
+        }
+        for (auto& WorkerThread : WorkerThreads)
+        {
+            if (WorkerThread.joinable())
+            {
+                try
+                {
+                    WorkerThread.join();
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+    }
+
+    auto App::AppState::IsTcpReady() const noexcept
+        -> bool
+    {
+        return !Listeners.empty() &&
+            std::all_of(Listeners.begin(), Listeners.end(),
+                [](const auto& Listener) { return Listener && Listener->IsReady(); });
     }
 
     auto App::AppState::StartWorkers(const std::size_t WorkerCount)
@@ -84,6 +259,13 @@ namespace Prism::Application
                 });
         }
         WorkersStarted = Process && WorkerThreads.size() == ExpectedDriverCount;
+        const bool Collect = Generation && Generation->Configuration().Operations.Enabled &&
+            Generation->Configuration().Statistics.Enabled;
+        if (Collect)
+        {
+            WorkerCpu.resize(ExpectedDriverCount);
+            SampleWorkerCpu();
+        }
     }
 
     auto App::AppState::RetainFailedShutdown() noexcept
@@ -127,13 +309,9 @@ namespace Prism::Application
             if (TaskState.Active != 0U || TaskState.DrainBlocked)
                 return false;
         }
-        if (Process)
+        if (Process && Process->Workers().HasActiveTasks())
         {
-            for (const auto& Worker : Process->Workers().Snapshot())
-            {
-                if (Worker.ActiveTasks != 0U)
-                    return false;
-            }
+            return false;
         }
         return true;
     }

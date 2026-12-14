@@ -43,7 +43,7 @@ namespace Prism::Reality
         /** @brief 允许的服务端名称；空列表不限制名称。 */
         std::vector<std::string> ServerNames;
         /** @brief 允许的客户端时间戳最大偏差秒数；0 表示不限制。 */
-        std::uint64_t MaxTimeDiffSeconds{0};
+        std::uint64_t MaxTimeDiffSeconds{120U};
     };
 
     /** @brief 预读 ClientHello 后交给协议的请求；视图须保持有效至握手完成。 */
@@ -97,11 +97,30 @@ namespace Prism::Reality
     [[nodiscard]] auto Prepare(PrepRequest Request)
         -> std::expected<PreparedConfig, PrepError>;
 
+    /** @brief 认证通过的 Reality 客户端握手材料，可移交给服务端握手复用。 */
+    struct VerifiedClient final
+    {
+        /** @brief 派生得到的认证密钥。 */
+        std::array<std::uint8_t, 32> AuthKey{};
+        /** @brief 后续服务端握手回显的客户端 SessionId。 */
+        std::array<std::uint8_t, 32> SessionId{};
+    };
+
+    /**
+     * @brief 仅验证预读 ClientHello 的 Reality ShortId 与签名，不消费或关闭入站载体。
+     * @param Request 同步借用的握手材料；其中视图须在调用期间有效。
+     * @return 验证通过返回已认证材料，未通过返回 AuthFailed 等领域错误。
+     */
+    [[nodiscard]] auto VerifyPrepared(const PreparedRequest& Request)
+        -> std::expected<VerifiedClient, Prism::Fault::Failure>;
+
     /**
      * @brief 认证预读的 ClientHello 并完成服务端握手。
      * @param Request 按值传入的握手材料；其中视图须保持有效至操作完成。
+     * @param Verified 可选的预认证材料；非空时直接复用而不再重复执行客户端认证。
      * @return 等待握手完成；成功返回记录层载体，失败返回准入或握手错误。
      */
-    [[nodiscard]] auto AcceptPrepared(PreparedRequest Request)
+    [[nodiscard]] auto AcceptPrepared(PreparedRequest Request,
+        std::optional<VerifiedClient> Verified = std::nullopt)
         -> Net::awaitable<std::expected<Prism::SharedIoTransport, Prism::Fault::Failure>>;
 } // namespace Prism::Reality

@@ -231,104 +231,128 @@ namespace Prism::Hysteria2
         }
     }
 
+    namespace
+    {
+        struct InitialRequestOutcome final
+        {
+            StreamDetail::RawRequest Request;
+            std::vector<std::byte> Remainder;
+            std::optional<Prism::Fault::Failure> Terminal;
+            Prism::Fault::Code Status{Prism::Fault::Code::Success};
+        };
+
+        [[nodiscard]] auto ReadInitialStreamRequest(const std::shared_ptr<Prism::Quic::StreamProvider>& Provider)
+            -> Net::awaitable<InitialRequestOutcome>
+        {
+            InitialRequestOutcome Out;
+            std::array<std::byte, 512> FastBuf{};
+            std::size_t FastLen = 0;
+            std::vector<std::byte> LargeBuf;
+            auto Parsed = StreamDetail::ParseResult::NeedMore;
+            while (Parsed == StreamDetail::ParseResult::NeedMore)
+            {
+                std::error_code Error;
+                std::size_t Count = 0;
+                if (Out.Remainder.empty() && FastLen < FastBuf.size())
+                {
+                    const auto Dest = std::span<std::byte>(FastBuf).subspan(FastLen);
+                    Count = co_await Provider->Read(Dest, Error);
+                    if (Count > Dest.size())
+                    {
+                        Out.Status = Prism::Fault::Code::InvalidArgument;
+                        co_return Out;
+                    }
+                    if (Count != 0)
+                    {
+                        FastLen += Count;
+                        Parsed = StreamDetail::ParseRawRequest({FastBuf.data(), FastLen}, Out.Request);
+                    }
+                }
+                else
+                {
+                    if (Out.Remainder.empty() && FastLen > 0)
+                    {
+                        Out.Remainder.reserve(2048);
+                        Out.Remainder.insert(Out.Remainder.end(), FastBuf.begin(), FastBuf.begin() + FastLen);
+                        FastLen = 0;
+                    }
+                    if (LargeBuf.empty())
+                        LargeBuf.resize(16384);
+                    Count = co_await Provider->Read(LargeBuf, Error);
+                    if (Count > LargeBuf.size())
+                    {
+                        Out.Status = Prism::Fault::Code::InvalidArgument;
+                        co_return Out;
+                    }
+                    if (Count != 0)
+                    {
+                        Out.Remainder.insert(Out.Remainder.end(), LargeBuf.begin(), LargeBuf.begin() + Count);
+                        Parsed = StreamDetail::ParseRawRequest(Out.Remainder, Out.Request);
+                    }
+                }
+                const bool AnyBytes = !Out.Remainder.empty() || FastLen != 0;
+                if (Error)
+                {
+                    const auto Failure = Prism::Fault::FromNative(Error);
+                    if (Failure.Code != Prism::Fault::Code::Eof)
+                    {
+                        Out.Status = Failure.Code;
+                        co_return Out;
+                    }
+                    if (Parsed != StreamDetail::ParseResult::Ready)
+                    {
+                        Out.Status = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
+                        co_return Out;
+                    }
+                    Out.Terminal = Failure;
+                }
+                if (Count == 0)
+                {
+                    Out.Status = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
+                    co_return Out;
+                }
+            }
+            if (FastLen > 0 && Out.Remainder.empty())
+            {
+                if (FastLen > Out.Request.Consumed)
+                {
+                    Out.Remainder.assign(FastBuf.begin() + static_cast<std::ptrdiff_t>(Out.Request.Consumed),
+                        FastBuf.begin() + static_cast<std::ptrdiff_t>(FastLen));
+                }
+                Out.Request.Consumed = 0;
+            }
+            if (Parsed != StreamDetail::ParseResult::Ready)
+            {
+                Out.Status = Prism::Fault::Code::BadMessage;
+            }
+            co_return Out;
+        }
+    } // namespace
+
     auto StreamSess::Run()
         -> Net::awaitable<void>
     {
         auto Status = Prism::Fault::Code::Success;
         try
         {
-            std::vector<std::byte> Wire;
-            std::array<std::byte, 512> FastBuf{};
-            std::size_t FastLen = 0;
-            StreamDetail::RawRequest Request;
-            auto Parsed = StreamDetail::ParseResult::NeedMore;
-            std::optional<Prism::Fault::Failure> InitialReadTerminal;
+            auto Initial = co_await ReadInitialStreamRequest(Options_.Provider);
+            if (Initial.Status != Prism::Fault::Code::Success)
             {
-                std::vector<std::byte> LargeBuf;
-                while (Parsed == StreamDetail::ParseResult::NeedMore)
-                {
-                    std::error_code Error;
-                    std::size_t Count = 0;
-                    if (Wire.empty() && FastLen < FastBuf.size())
-                    {
-                        const auto Dest = std::span<std::byte>(FastBuf).subspan(FastLen);
-                        Count = co_await Options_.Provider->Read(Dest, Error);
-                        if (Count > Dest.size())
-                        {
-                            Result_ = Prism::Fault::Code::InvalidArgument;
-                            co_return;
-                        }
-                        if (Count != 0)
-                        {
-                            FastLen += Count;
-                            Parsed = StreamDetail::ParseRawRequest({FastBuf.data(), FastLen}, Request);
-                        }
-                    }
-                    else
-                    {
-                        if (Wire.empty() && FastLen > 0)
-                        {
-                            Wire.reserve(2048);
-                            Wire.insert(Wire.end(), FastBuf.begin(), FastBuf.begin() + FastLen);
-                            FastLen = 0;
-                        }
-                        if (LargeBuf.empty())
-                            LargeBuf.resize(16384);
-                        Count = co_await Options_.Provider->Read(LargeBuf, Error);
-                        if (Count > LargeBuf.size())
-                        {
-                            Result_ = Prism::Fault::Code::InvalidArgument;
-                            co_return;
-                        }
-                        if (Count != 0)
-                        {
-                            Wire.insert(Wire.end(), LargeBuf.begin(), LargeBuf.begin() + Count);
-                            Parsed = StreamDetail::ParseRawRequest(Wire, Request);
-                        }
-                    }
-                    const bool AnyBytes = !Wire.empty() || FastLen != 0;
-                    if (Error)
-                    {
-                        const auto Failure = Prism::Fault::FromNative(Error);
-                        if (Failure.Code != Prism::Fault::Code::Eof)
-                        {
-                            Result_ = Failure.Code;
-                            co_return;
-                        }
-                        if (Parsed != StreamDetail::ParseResult::Ready)
-                        {
-                            Result_ = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
-                            co_return;
-                        }
-                        InitialReadTerminal = Failure;
-                    }
-                    if (Count == 0)
-                    {
-                        Result_ = AnyBytes ? Prism::Fault::Code::BadMessage : Prism::Fault::Code::Eof;
-                        co_return;
-                    }
-                }
-            }
-            if (FastLen > 0 && Wire.empty())
-            {
-                if (FastLen > Request.Consumed)
-                {
-                    Wire.assign(FastBuf.begin() + static_cast<std::ptrdiff_t>(Request.Consumed),
-                        FastBuf.begin() + static_cast<std::ptrdiff_t>(FastLen));
-                }
-                Request.Consumed = 0;
-            }
-            if (Parsed != StreamDetail::ParseResult::Ready || !Options_.Services.Dial)
-            {
-                Result_ = (Parsed != StreamDetail::ParseResult::Ready) ? Prism::Fault::Code::BadMessage
-                                                                       : Prism::Fault::Code::NotSupported;
+                Result_ = Initial.Status;
                 co_return;
             }
-            auto Dialed = co_await Options_.Services.Dial(DialRequest{Request.Target});
+            if (!Options_.Services.Dial)
+            {
+                Result_ = Prism::Fault::Code::NotSupported;
+                co_return;
+            }
+            auto Dialed = co_await Options_.Services.Dial(DialRequest{Initial.Request.Target});
             if (!Dialed)
             {
-                Result_ = (Dialed.error().Code == Prism::Fault::Code::Success) ? Prism::Fault::Code::BadGateway
-                                                                               : Dialed.error().Code;
+                auto Code = Dialed.error().Code;
+                if (Code == Prism::Fault::Code::Success)
+                    Code = Prism::Fault::Code::BadGateway;
+                Result_ = Code;
                 co_return;
             }
             Outbound_ = std::move(*Dialed);
@@ -342,12 +366,13 @@ namespace Prism::Hysteria2
                 Result_ = Prism::Fault::Code::NotSupported;
                 co_return;
             }
-            Wire.erase(Wire.begin(), Wire.begin() + static_cast<std::ptrdiff_t>(Request.Consumed));
+            auto& Wire = Initial.Remainder;
+            Wire.erase(Wire.begin(), Wire.begin() + static_cast<std::ptrdiff_t>(Initial.Request.Consumed));
             if (Wire.empty())
                 std::vector<std::byte>{}.swap(Wire);
             const auto Relayed = co_await Options_.Services.RelayStream(StreamRelayRequest{Options_.Provider,
-                Outbound_, Request.Target, std::move(Wire), false, Options_.AccountId, Options_.Identity,
-                std::move(Options_.Lease), Options_.Metadata, std::move(InitialReadTerminal)});
+                Outbound_, Initial.Request.Target, std::move(Wire), false, Options_.AccountId,
+                Options_.Identity, std::move(Options_.Lease), Options_.Metadata, std::move(Initial.Terminal)});
             if (!Relayed)
                 Status = Relayed.error().Code;
         }

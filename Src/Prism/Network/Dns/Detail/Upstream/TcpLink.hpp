@@ -62,6 +62,12 @@ namespace Prism::Network::Dns
             const Detail::DeadlineScope<State> Scope(Connection, Deadline);
             co_await Connection->Sock.async_connect(Endpoint,
                 Net::redirect_error(Net::use_awaitable, ErrorCode));
+            if (!ErrorCode)
+            {
+                boost::system::error_code Ignore;
+                Connection->Sock.set_option(Net::ip::tcp::no_delay(true), Ignore);
+                Connection->Sock.set_option(Net::socket_base::keep_alive(true), Ignore);
+            }
             co_return Scope.Map(ErrorCode);
         }
 

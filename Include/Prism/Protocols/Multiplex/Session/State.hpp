@@ -5,9 +5,11 @@
 
 #pragma once
 
+#include <Prism/Contracts/Io/Result.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Protocols/Multiplex/Session/Session.hpp>
+#include <Prism/Telemetry/Diagnostic/LogOptions.hpp>
 
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -31,6 +33,32 @@
 
 namespace Prism::Mux
 {
+    /**
+     * @brief 按帧头的已读字节和活动流数区分空闲复位与中途断流。
+     * @param Read 本次帧头读取的字节数和终态。
+     * @param Streams 读取结束时仍由该会话持有的流数。
+     * @return 半帧或活动流复位保留警告，空闲复位记为信息，正常结束或取消记为调试。
+     */
+    [[nodiscard]] inline auto FrameHeaderLogLevel(const Prism::IoResult& Read,
+        const std::size_t Streams) noexcept
+        -> Diagnose::LogLevel
+    {
+        if (Read.Bytes != 0U)
+        {
+            return Diagnose::LogLevel::Warn;
+        }
+        const auto Code = Read.Failure.Code;
+        if (Code == Fault::Code::Eof || Code == Fault::Code::Canceled)
+        {
+            return Diagnose::LogLevel::Debug;
+        }
+        if (Code == Fault::Code::ConnectionReset && Streams == 0U)
+        {
+            return Diagnose::LogLevel::Info;
+        }
+        return Diagnose::LogLevel::Warn;
+    }
+
     /**
      * @brief 唯一 writer 队列中的帧请求。
      * @tparam C 帧构建与解析策略。
@@ -267,15 +295,14 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::SendFin(const std::uint32_t StreamId) -> Net::awaitable<void>
+    inline auto Session<C, Memory>::SendFin(const std::uint32_t StreamId) -> Net::awaitable<ProtocolEc>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
-        // 关闭路径 best-effort：写失败不阻塞半关。
-        if (Raw_ && Raw_->IsOpen())
+        if (!Raw_ || !Raw_->IsOpen())
         {
-            (void)co_await RawWrite(C::BuildFin(StreamId));
+            co_return make_error_code(Error::BrokenPipe);
         }
-        co_return;
+        co_return co_await RawWrite(C::BuildFin(StreamId), true);
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
@@ -285,7 +312,7 @@ namespace Prism::Mux
         // 重置路径 best-effort：本端已丢弃该流。
         if (Raw_ && Raw_->IsOpen())
         {
-            (void)co_await RawWrite(C::BuildRst(StreamId));
+            (void)co_await RawWrite(C::BuildRst(StreamId), true);
         }
         co_return;
     }

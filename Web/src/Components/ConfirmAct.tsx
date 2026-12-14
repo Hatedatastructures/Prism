@@ -17,6 +17,8 @@ export function ConfirmAct(
         Title: string;
         Description: string;
         ConfirmLabel: string;
+        /** 打开确认框时固定的业务版本，发生变化时须重新确认。 */
+        RevisionKey?: string;
         Disabled?: boolean;
         Busy?: boolean;
         Tone?: 'danger' | 'primary';
@@ -27,16 +29,21 @@ export function ConfirmAct(
     const [Submitting, SetSubmitting] = useState(false);
     const [Failure, SetFailure] = useState('');
     const SubmittingRef = useRef(false);
+    const [ConfirmedKey, SetConfirmedKey] = useState<string>();
+    const Changed = Open && ConfirmedKey !== Input.RevisionKey;
     const CancelButtonRef = useRef<HTMLButtonElement>(null);
 
     function HandleOpenChange(Value: boolean): void {
         if (!Value && SubmittingRef.current) return;
         SetOpen(Value);
-        if (Value) SetFailure('');
+        if (Value) {
+            SetConfirmedKey(Input.RevisionKey);
+            SetFailure('');
+        }
     }
 
     async function Confirm(): Promise<void> {
-        if (SubmittingRef.current || Input.Disabled || Input.Busy) return;
+        if (SubmittingRef.current || Input.Disabled || Input.Busy || Changed) return;
         SetFailure('');
         SubmittingRef.current = true;
         SetSubmitting(true);
@@ -90,6 +97,12 @@ export function ConfirmAct(
                     <DialogTitle>{Input.Title}</DialogTitle>
                     <DialogDescription>{Input.Description}</DialogDescription>
                 </DialogHeader>
+                {Changed && !Submitting && !Failure && (
+                    <Alert role="alert">
+                        <AlertTitle>数据已更新</AlertTitle>
+                        <AlertDescription>请返回核对最新数据，再重新确认。</AlertDescription>
+                    </Alert>
+                )}
                 {Failure && (
                     <Alert variant="destructive">
                         <AlertTitle>操作未完成</AlertTitle>
@@ -110,7 +123,7 @@ export function ConfirmAct(
                     <Button
                         variant={Input.Tone === 'danger' ? 'destructive' : 'default'}
                         onClick={() => void Confirm()}
-                        disabled={Input.Disabled || Input.Busy || Submitting}>
+                        disabled={Input.Disabled || Input.Busy || Submitting || Changed}>
                         {Submitting || Input.Busy ? '正在提交…' : Input.ConfirmLabel}
                     </Button>
                 </DialogFooter>

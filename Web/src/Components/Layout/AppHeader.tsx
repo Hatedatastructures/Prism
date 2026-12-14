@@ -1,6 +1,6 @@
 /** @file Prism 的左侧导航、手机顶栏、搜索和实例工具。 */
-import type { ReactNode } from 'react';
-import { ChevronDown, Database, Moon, Sun } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ChevronDown, Database, Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '@/Components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/Components/ui/tooltip';
@@ -30,6 +30,16 @@ const HealthLabels: Readonly<Record<InstanceHealth, string>> = {
     'sampling-failed': '采样失败',
 };
 
+const NavPreference = 'prism-show-navigation-labels';
+
+function ReadNavigationLabels(): boolean {
+    try {
+        return window.localStorage.getItem(NavPreference) === 'true';
+    } catch {
+        return false;
+    }
+}
+
 export function AppHeader(
     Input: Readonly<{
         Services: AdminServices;
@@ -41,9 +51,19 @@ export function AppHeader(
     }>,
 ): ReactNode {
     const ThemeLabel = Input.Dark ? '切换浅色主题' : '切换深色主题';
+    const [ShowLabels, SetShowLabels] = useState(ReadNavigationLabels);
+    const NavLabel = ShowLabels ? '收起侧栏' : '展开侧栏';
+    function ToggleLabels(): void {
+        SetShowLabels(!ShowLabels);
+        try {
+            window.localStorage.setItem(NavPreference, String(!ShowLabels));
+        } catch {
+            // 不允许保存偏好时，只在当前页面切换。
+        }
+    }
     return (
-        <header className="prism-chrome">
-            <div className="prism-content-width prism-chrome-inner">
+        <header className="prism-chrome" data-compact={!ShowLabels}>
+            <div className="prism-chrome-inner">
                 <MobileNavigation Search={Input.Search} />
                 <Link to={WithTime('/', Input.Search)} aria-label="Prism 首页" className="prism-brand">
                     <img src="/PrismMark.svg" alt="" width={26} height={26} />
@@ -52,18 +72,30 @@ export function AppHeader(
                 <div className="prism-search-area">
                     <ResSearch Services={Input.Services} />
                 </div>
-                <AppNavigation Search={Input.Search} />
+                <AppNavigation Search={Input.Search} Compact={!ShowLabels} />
                 <div className="prism-global-actions">
                     <SourceMenu Mode={Input.Services.Mode} Health={Input.Health} ProcessId={Input.ProcessId} />
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <Button variant="ghost" size="icon" className="prism-chrome-control"
-                                type="button" onClick={Input.OnThemeToggle} aria-label={ThemeLabel}>
-                                {Input.Dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-                            </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>{ThemeLabel}</TooltipContent>
-                    </Tooltip>
+                    <div className="prism-view-actions">
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Button variant="ghost" size="icon" className="prism-chrome-control"
+                                    type="button" onClick={Input.OnThemeToggle} aria-label={ThemeLabel}>
+                                    {Input.Dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+                                </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>{ThemeLabel}</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <Button variant="ghost" size="icon" type="button" onClick={ToggleLabels}
+                                    aria-label={NavLabel} aria-expanded={ShowLabels}
+                                    aria-controls="prism-desktop-nav" className="prism-chrome-control prism-rail-toggle">
+                                    {ShowLabels ? <PanelLeftClose aria-hidden="true" /> : <PanelLeftOpen aria-hidden="true" />}
+                                </Button>
+                            </TooltipTrigger>
+                            <TooltipContent side="right">{NavLabel}</TooltipContent>
+                        </Tooltip>
+                    </div>
                 </div>
             </div>
         </header>
@@ -83,8 +115,7 @@ function SourceMenu(Input: Readonly<{
                     className="prism-chrome-control prism-source"
                     aria-label={`数据源：${IsDemo ? '演示模式' : '真实实例'}`}>
                     <span className="prism-source-dot" aria-hidden="true" />
-                    <span className="sm:hidden">{IsDemo ? '演示' : '真实'}</span>
-                    <span className="hidden sm:inline">{IsDemo ? '演示模式' : '真实实例'}</span>
+                    <span>{IsDemo ? '演示' : '真实'}<span className="prism-source-suffix">{IsDemo ? '模式' : '实例'}</span></span>
                     <ChevronDown aria-hidden="true" />
                 </Button>
             </DropdownMenuTrigger>

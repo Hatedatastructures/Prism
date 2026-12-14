@@ -57,7 +57,8 @@ namespace Prism::Hysteria2
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
         }
-        auto Prep = Prism::Protocols::PrepareQuicAccept(Value->Input, Value->Services.Network, Lifetime_,
+        auto Prep = Prism::Protocols::PrepareQuicAccept(
+            Prism::Protocols::QuicAcceptPrepContext{Value->Input, Value->Services.Network, Lifetime_},
             std::move(Request));
         if (!Prep)
         {

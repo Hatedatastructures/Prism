@@ -20,9 +20,9 @@ namespace Prism::Boundary
         /** @brief 创建时设置的连接预约上限。 */
         QuicAdmissionBudgetLimits Limits;
         /** @brief 已计数且尚未归还的活动连接预约数。 */
-        std::atomic<std::size_t> ActiveConnections{0};
+        alignas(64) std::atomic<std::size_t> ActiveConnections{0};
         /** @brief 已记录接纳的包累计数。 */
-        std::atomic<std::size_t> AcceptedPackets{0};
+        alignas(64) std::atomic<std::size_t> AcceptedPackets{0};
     };
 
     QuicBudget::Reservation::Reservation(std::shared_ptr<QuicBudget::State> StateValue)

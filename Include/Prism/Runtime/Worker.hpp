@@ -16,6 +16,7 @@
 #include <Prism/Infra/Resource/Worker.hpp>
 #include <Prism/Infra/Support/EntityId.hpp>
 #include <Prism/Infra/Support/Lifetime.hpp>
+#include <Prism/Network/AddressPolicy.hpp>
 #include <Prism/Network/Dns/Config.hpp>
 #include <Prism/Network/Transport/Relay/BufferPool.hpp>
 #include <Prism/Runtime/AdmissionReceipt.hpp>
@@ -140,7 +141,7 @@ namespace Prism::Runtime
 
         private:
             /** @brief 成功入队的投递数。 */
-            std::atomic<std::uint64_t> DispatchAccepted_{0};
+            alignas(64) std::atomic<std::uint64_t> DispatchAccepted_{0};
             /** @brief 因队列已满拒绝的投递数。 */
             std::atomic<std::uint64_t> DispatchFull_{0};
             /** @brief 因队列关闭拒绝的投递数。 */
@@ -150,7 +151,7 @@ namespace Prism::Runtime
             /** @brief 因代次不匹配拒绝的投递数。 */
             std::atomic<std::uint64_t> DispatchGenerationRejected_{0};
             /** @brief 处理时未抛异常的命令数。 */
-            std::atomic<std::uint64_t> CommandsExecuted_{0};
+            alignas(64) std::atomic<std::uint64_t> CommandsExecuted_{0};
             /** @brief 执行失败的命令数。 */
             std::atomic<std::uint64_t> CommandsFailed_{0};
         };
@@ -254,6 +255,10 @@ namespace Prism::Runtime
             std::shared_ptr<Prism::Memory::BytePool> SharedBytes;
             /** @brief 可选的关闭资源存储。 */
             std::shared_ptr<Prism::Executor::CloseStore> Storage;
+            /** @brief 出站目标 IP 地址访问策略。 */
+            Prism::Network::OutboundPolicy Outbound{Prism::Network::OutboundPolicy::AllowAll};
+            /** @brief 是否允许使用 IPv6 拨号候选。 */
+            bool EnableIpv6{true};
         };
 
         /** @brief 使用默认选项创建工作线程。 */
@@ -535,12 +540,14 @@ namespace Prism::Runtime
         struct DispatchWaiter;
         std::shared_ptr<DispatchTarget> DispatchTarget_;
         std::atomic<std::shared_ptr<DispatchWaiter>> DispatchWaiters_{};
+        /** @brief 是否有投递容量等待者；为零时跳过 atomic<shared_ptr> 加载锁。 */
+        alignas(64) std::atomic<bool> HasDispatchWaiters_{false};
         /** @brief 是否仍接受投递和准入。 */
         std::atomic<bool> Accepting_{true};
         /** @brief 是否仍允许驱动执行上下文。 */
         std::atomic<bool> Running_{true};
         /** @brief 是否已有邮箱消费通知在途。 */
-        std::atomic<bool> DrainPosted_{false};
+        alignas(64) std::atomic<bool> DrainPosted_{false};
         /** @brief 异步停机是否已完成任务和准入排空。 */
         std::atomic<bool> ShutdownDrained_{false};
         /** @brief 是否已经开始停机。 */

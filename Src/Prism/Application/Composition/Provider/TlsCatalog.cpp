@@ -93,7 +93,8 @@ namespace Prism::Composition::Provider
         }
         else if constexpr (std::is_same_v<ValueType, RealityCarrierMaterial>)
         {
-            return Registration{{}, {}, Recognition::MakeRealityServerAccept(std::move(Value.Config))};
+            return Registration{{}, {},
+                Recognition::MakeRealityServerAccept(std::move(Value.Config), std::move(Value.Fallback))};
         }
         else if constexpr (std::is_same_v<ValueType, ShadowtlsCarrierMaterial>)
         {
@@ -274,7 +275,12 @@ namespace Prism::Composition::Provider
             return std::unexpected(Failure(Prism::Contract::ProviderError::InvalidCredential, Carrier.Id,
                 "Carriers.Reality.KeyMaterial"));
         }
-        return RealityCarrierMaterial{std::move(*Config)};
+        RealityCarrierMaterial Material{std::move(*Config), {}};
+        if (!Options->HandshakeTarget.empty() && Services.Dial)
+        {
+            Material.Fallback = Recognition::RealityFallbackOptions{Services.Dial, Options->HandshakeTarget};
+        }
+        return Material;
     }
 
     auto TlsCatalog::PrepareShadowtls(const Prism::Contract::TransportConfig& Carrier,

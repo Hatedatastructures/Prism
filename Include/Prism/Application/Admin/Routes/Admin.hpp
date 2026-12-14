@@ -13,6 +13,15 @@
 namespace Prism::Operations::RouteDispatch
 {
     /**
+     * @brief 解析资源历史、额度和搜索参数。
+     * @param Parts 借用当前请求的路径和参数。
+     * @param Correlation 请求关联标识。
+     * @return 返回拥有查询参数的路由，参数非法时返回 400。
+     */
+    [[nodiscard]] auto MakeReadingRoute(const TargetParts& Parts, Prism::RequestId Correlation)
+        -> std::expected<RouteValue, RouteFailure>;
+
+    /**
      * @brief 检查管理查询是否只含允许的参数。
      * @param Parts 同步借用的目标路径和参数。
      * @param Name 同步借用的附加参数名；event_filters 启用事件过滤参数集合。

@@ -249,7 +249,7 @@ test('账户详情保持可读宽度且连接列表各行不会相互遮挡', as
     expect(DetailBounds!.x).toBeGreaterThanOrEqual(0);
     expect(DetailBounds!.x + DetailBounds!.width).toBeLessThanOrEqual(Viewport.width + 1);
 
-    await page.goto('/sessions?source=demo');
+    await page.goto('/sessions?source=demo&view=list');
     await expect(Records(page, 'Session 列表').locator('tbody > tr, :scope > li')).toHaveCount(5);
     await page.evaluate(() => document.fonts.ready);
     const Rows = await Records(page, 'Session 列表')

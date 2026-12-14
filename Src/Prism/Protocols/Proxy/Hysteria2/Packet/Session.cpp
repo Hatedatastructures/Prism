@@ -30,6 +30,7 @@ namespace Prism::Hysteria2
     {
         Options_.Executor = Prism::Executor::MakeStrand(std::move(Options_.Executor));
         Report_.Metadata = Options_.Metadata;
+        Budget_ = Prism::Account::TransferFor(Options_.Lease.Binding());
     }
 
     DatagramSession::~DatagramSession() noexcept

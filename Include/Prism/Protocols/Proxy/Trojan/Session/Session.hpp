@@ -249,6 +249,39 @@ namespace Prism::Trojan
             co_return std::expected<void, Prism::Fault::Failure>{};
         }
 
+        [[nodiscard]] auto AuthenticateCredential(const std::string_view CredentialValue)
+            -> Net::awaitable<std::expected<void, Prism::Fault::Failure>>
+        {
+            const auto* Authenticator = AuthOwner_.get();
+            if (!Authenticator)
+                co_return std::expected<void, Prism::Fault::Failure>{};
+            auto Result = Authenticator->Authenticate(Prism::AuthenticationRequest{.AccountId = {},
+                .Identity = {},
+                .Credential = Prism::Account::CredentialView::Token(CredentialValue),
+                .Rate = {}});
+            if (!Result && Prism::Account::IsAuthenticationBusy(Result.error()))
+            {
+                auto Retry = [Owner = AuthOwner_,
+                                 Credential = std::string(CredentialValue)]() -> Prism::AuthenticationResult
+                {
+                    return Owner->Authenticate(Prism::AuthenticationRequest{
+                        .Credential = Prism::Account::CredentialView::Token(Credential)});
+                };
+                Result = co_await Prism::Account::RetryAuthentication(std::move(Retry), Result.error());
+            }
+            if (!Result)
+            {
+                if (Result.error().Code == Prism::Fault::Code::Canceled ||
+                    Prism::Account::IsAuthenticationBusy(Result.error()))
+                    co_return std::unexpected(Result.error());
+                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
+            }
+            AuthLease_ = std::move(*Result);
+            AccountId_ = AuthLease_.AccountId();
+            Identity_ = std::string(AuthLease_.Identity());
+            co_return std::expected<void, Prism::Fault::Failure>{};
+        }
+
         /**
          * @brief 服务端读取并验证请求头。
          * @param EnableTcp 是否允许 CONNECT 命令。
@@ -265,20 +298,14 @@ namespace Prism::Trojan
             std::error_code ParseError;
             const auto NeedMore = make_error_code(Error::NeedMore);
             if (!NextLayer_)
-            {
                 co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
-            }
             if (Used_ > 0)
             {
                 ParseError.clear();
-                const auto Consumed =
-                    RequestParser.Put(Net::const_buffer(Buf_.data(), Used_), ParseError);
+                const auto Consumed = RequestParser.Put(Net::const_buffer(Buf_.data(), Used_), ParseError);
                 if (ParseError && ParseError != NeedMore)
-                {
-                    const auto ParserError = static_cast<Error>(ParseError.value());
                     co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
-                }
+                        Prism::Protocol::Common::FailureFromProtocolError(static_cast<Error>(ParseError.value())));
                 if (RequestParser.IsDone())
                 {
                     const auto Remain = Used_ - Consumed;
@@ -298,27 +325,17 @@ namespace Prism::Trojan
             while (!RequestParser.IsDone())
             {
                 if (ReadTerminal_)
-                {
                     co_return std::unexpected(*ReadTerminal_);
-                }
                 const auto Read = co_await NextLayer_->ReadSome(std::as_writable_bytes(std::span(Chunk)));
                 if (Read.Bytes > Chunk.size())
-                {
                     co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::InvalidArgument});
-                }
                 if (Read.Bytes == 0)
-                {
                     co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Read));
-                }
                 ParseError.clear();
-                const auto Consumed =
-                    RequestParser.Put(Net::const_buffer(Chunk.data(), Read.Bytes), ParseError);
+                const auto Consumed = RequestParser.Put(Net::const_buffer(Chunk.data(), Read.Bytes), ParseError);
                 if (ParseError && ParseError != NeedMore)
-                {
-                    const auto ParserError = static_cast<Error>(ParseError.value());
                     co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(ParserError));
-                }
+                        Prism::Protocol::Common::FailureFromProtocolError(static_cast<Error>(ParseError.value())));
                 if (RequestParser.IsDone())
                 {
                     const auto Remain = Read.Bytes - Consumed;
@@ -329,68 +346,21 @@ namespace Prism::Trojan
                         Used_ = Remain;
                     }
                     if (Read.Failure.Failed())
-                    {
                         ReadTerminal_ = Read.Failure;
-                    }
                 }
                 else if (Read.Failure.Failed())
                 {
                     co_return std::unexpected(Prism::Protocol::Common::FailureFromIo(Read));
                 }
             }
-
             auto Parsed = RequestParser.Get();
-            const auto Cmd = Parsed.Cmd;
-            if (Cmd == Command::Mux && !EnableMux)
-            {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
-            }
-            if (Cmd == Command::Connect && !EnableTcp)
-            {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
-            }
-            if (Cmd == Command::UdpAssociate && !EnableUdp)
-            {
-                co_return std::unexpected(
-                    Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
-            }
-
-            if (const auto* Authenticator = AuthOwner_.get())
-            {
-                const auto CredentialValue = RequestParser.CredentialValue();
-                auto AuthenticationResult =
-                    Authenticator->Authenticate(Prism::AuthenticationRequest{.AccountId = {},
-                        .Identity = {},
-                        .Credential = Prism::Account::CredentialView::Token(CredentialValue),
-                        .Rate = {}});
-                if (!AuthenticationResult &&
-                    Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
-                {
-                    auto Retry = [Owner = AuthOwner_,
-                                     Credential =
-                                         std::string(CredentialValue)]() -> Prism::AuthenticationResult
-                    {
-                        return Owner->Authenticate(Prism::AuthenticationRequest{
-                            .Credential = Prism::Account::CredentialView::Token(Credential)});
-                    };
-                    AuthenticationResult = co_await Prism::Account::RetryAuthentication(std::move(Retry),
-                        AuthenticationResult.error());
-                }
-                if (!AuthenticationResult)
-                {
-                    if (AuthenticationResult.error().Code == Prism::Fault::Code::Canceled ||
-                        Prism::Account::IsAuthenticationBusy(AuthenticationResult.error()))
-                        co_return std::unexpected(AuthenticationResult.error());
-                    co_return std::unexpected(
-                        Prism::Protocol::Common::FailureFromProtocolError(Error::BadAuth));
-                }
-                AuthLease_ = std::move(*AuthenticationResult);
-                AccountId_ = AuthLease_.AccountId();
-                Identity_ = std::string(AuthLease_.Identity());
-            }
-
+            const bool Allowed = (Parsed.Cmd == Command::Mux && EnableMux) ||
+                (Parsed.Cmd == Command::Connect && EnableTcp) ||
+                (Parsed.Cmd == Command::UdpAssociate && EnableUdp);
+            if (!Allowed)
+                co_return std::unexpected(Prism::Protocol::Common::FailureFromProtocolError(Error::Unsupported));
+            if (const auto Authed = co_await AuthenticateCredential(RequestParser.CredentialValue()); !Authed)
+                co_return std::unexpected(Authed.error());
             Request_ = Parsed;
             Handshaken_ = true;
             co_return Parsed;

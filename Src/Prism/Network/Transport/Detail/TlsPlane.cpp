@@ -156,14 +156,21 @@ namespace Prism::Transport::Detail
         if (BulkBuffersTuned_ || !Leaf_)
             return;
         BulkBuffersTuned_ = true;
-#ifdef _WIN32
-        // Windows 高并发回环保持默认 64 KiB 内核缓冲，避免 64 路并发扩展到 128 MiB 冲刷 L3 缓存。
-        return;
-#else
         auto& Socket = Leaf_->NativeSocket();
+#ifdef _WIN32
+        boost::system::error_code PeerError;
+        const auto Remote = Socket.remote_endpoint(PeerError);
+        // Windows 回环保持默认 64 KiB 驻留 L3 缓存；非回环公网链路扩大至 512 KiB 解除高 RTT 带宽瓶颈。
+        if (PeerError || Remote.address().is_loopback())
+        {
+            return;
+        }
         boost::system::error_code Ignore;
-        Socket.set_option(Net::socket_base::receive_buffer_size(1024 * 1024), Ignore);
-        Socket.set_option(Net::socket_base::send_buffer_size(1024 * 1024), Ignore);
+        constexpr int WanBulkSocketBufferBytes = 512 * 1024;
+        Socket.set_option(Net::socket_base::receive_buffer_size(WanBulkSocketBufferBytes), Ignore);
+        Socket.set_option(Net::socket_base::send_buffer_size(WanBulkSocketBufferBytes), Ignore);
+#else
+        (void)Socket;
 #endif
     }
 
@@ -568,7 +575,7 @@ namespace Prism::Transport::Detail
                 if (!BulkBuffersTuned_ && TotalTransferred_ >= 65536U)
                     TuneBulkBuffers();
                 if (Accepted < Buffer.size() &&
-                    (AggregateUsed_ >= 48U * 1024U ||
+                    (AggregateUsed_ >= 112U * 1024U ||
                         AggregateCapacity_ - AggregateUsed_ < RecordLimit + RecordOverheadAllowance))
                 {
                     Prism::IoResult Flushed;
@@ -689,11 +696,23 @@ namespace Prism::Transport::Detail
         -> bool
     {
         const auto Desired = (std::min)(AggregateSize, (std::max)(SmallAggregateSize, Required));
-        if (Desired > AggregateCapacity_ && !FlushActive_ && AggregateUsed_ == 0)
+        if (Desired > AggregateCapacity_ && !FlushActive_)
         {
             std::unique_ptr<std::byte[]> Storage(new (std::nothrow) std::byte[Desired]);
             if (Storage)
             {
+                if (Aggregate_ && AggregateUsed_ > AggregateSent_)
+                {
+                    const auto Remaining = AggregateUsed_ - AggregateSent_;
+                    std::memcpy(Storage.get(), Aggregate_.get() + AggregateSent_, Remaining);
+                    AggregateSent_ = 0;
+                    AggregateUsed_ = Remaining;
+                }
+                else
+                {
+                    AggregateSent_ = 0;
+                    AggregateUsed_ = 0;
+                }
                 Aggregate_ = std::move(Storage);
                 AggregateCapacity_ = Desired;
             }

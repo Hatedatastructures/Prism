@@ -69,8 +69,12 @@ namespace Prism::Xhttp::Detail
         bool ReadySignaled{false};
         /** @brief 传输创建前暂存的上传数据。 */
         std::vector<std::vector<std::byte>> PendingUpload;
+        /** @brief 传输创建前暂存的上传字节总数。 */
+        std::size_t PendingUploadBytes{0};
         /** @brief 按流标识暂存的 Packet-up 请求体。 */
         std::map<std::int32_t, std::vector<std::byte>> PacketBodies;
+        /** @brief 暂存的 Packet-up 请求体总字节数。 */
+        std::size_t PacketBodiesBytes{0};
         /** @brief 关闭或退休过程中记录的首个失败。 */
         Prism::Fault::Failure CloseFailure;
         /** @brief 是否已经请求关闭会话。 */

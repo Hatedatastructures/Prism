@@ -292,7 +292,7 @@ namespace Prism::Transport::Detail
         const auto Generation = ++TrimGeneration;
         try
         {
-            IdleTrim->expires_after(std::chrono::seconds(5));
+            IdleTrim->expires_after(std::chrono::milliseconds{125});
             IdleTrim->async_wait(
                 [Weak = weak_from_this(), Generation](const boost::system::error_code Error)
                 {

@@ -1,6 +1,6 @@
 /** @file Loader.cpp @brief 后台资源清单验证与资源读取实现。 */
-#include <Prism/Application/Admin/Web/Catalog.hpp>
 #include <Prism/Application/Admin/Web/Loader.hpp>
+#include <Prism/Application/Admin/Web/Catalog.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Text/Hex.hpp>
 
@@ -60,30 +60,60 @@ namespace Prism::Operations::Web
             return Prism::Text::EncodeHexLower(Output);
         }
 
-        [[nodiscard]] auto LoadAsset(const std::filesystem::path& Root, const ResourceDescriptor& Descriptor)
-            -> std::expected<Resource, Prism::Fault::Failure>
+        /** @brief 用同一条读取路径验证启动清单与静态响应，校验失败不发布任何新字节。 */
+        [[nodiscard]] auto AppendAsset(const std::filesystem::path& Root,
+            const ResourceDescriptor& Descriptor, std::string& Output)
+            -> std::expected<void, Prism::Fault::Failure>
         {
-            if (!IsResourcePath(Descriptor.Path) ||
-                Descriptor.ContentType != ContentTypeFor(Descriptor.Path) || Descriptor.ContentType.empty() ||
-                Descriptor.Sha256.size() != 64 || Descriptor.Size > MaxResourceBytes ||
-                (Descriptor.Immutable && !Descriptor.Path.starts_with("assets/")))
+            const bool Valid = IsResourcePath(Descriptor.Path) && !Descriptor.ContentType.empty() &&
+                Descriptor.ContentType == ContentTypeFor(Descriptor.Path) && Descriptor.Sha256.size() == 64 &&
+                Descriptor.Size <= MaxResourceBytes &&
+                (!Descriptor.Immutable || Descriptor.Path.starts_with("assets/"));
+            if (!Valid)
+            {
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
+            }
             std::error_code Error;
             const auto Path = std::filesystem::canonical(Root / Descriptor.Path, Error);
             if (Error)
+            {
                 return std::unexpected(Prism::Fault::FromNative(Error));
+            }
             const auto Relative = Path.lexically_relative(Root);
-            if (Relative.empty() || Relative.is_absolute() || *Relative.begin() == "..")
+            const bool Inside = !Relative.empty() && !Relative.is_absolute() && *Relative.begin() != "..";
+            if (!Inside || !std::filesystem::is_regular_file(Path, Error))
+            {
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Forbidden});
-            auto Bytes = ReadFile(Path, MaxResourceBytes);
-            if (!Bytes)
-                return std::unexpected(Bytes.error());
-            if (Bytes->size() != Descriptor.Size || Digest(*Bytes) != Descriptor.Sha256)
+            }
+            std::ifstream Input(Path, std::ios::binary);
+            if (!Input)
+            {
+                return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::IoError});
+            }
+            const auto Offset = Output.size();
+            const auto Size = static_cast<std::size_t>(Descriptor.Size);
+            const auto Expected = static_cast<std::streamsize>(Size);
+            Output.resize_and_overwrite(Offset + Size,
+                [&](char* Data, std::size_t)
+                {
+                    Input.read(Data + Offset, Expected);
+                    return Offset + static_cast<std::size_t>(Input.gcount());
+                });
+            const bool Complete = Output.size() == Offset + Size && Input.peek() == EOF && !Input.bad();
+            if (!Complete || Digest(std::string_view(Output).substr(Offset)) != Descriptor.Sha256)
+            {
+                Output.resize(Offset);
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-            return Resource{Descriptor.Path, Descriptor.ContentType, Descriptor.Sha256, std::move(*Bytes),
-                Descriptor.Immutable};
+            }
+            return {};
         }
     } // namespace Detail
+
+    auto Catalog::AppendBody(const ResourceDescriptor& Asset, std::string& Output) const
+        -> bool
+    {
+        return Detail::AppendAsset(Root_, Asset, Output).has_value();
+    }
 
     /**
      * @brief 启动时只读取固定 catalog.json 及其明确列出的资源并验证全部内容。
@@ -105,27 +135,31 @@ namespace Prism::Operations::Web
         if (glz::read<Detail::StrictOptions>(Manifest, *ManifestBytes) || Manifest.Version != 1 ||
             Manifest.Assets.empty() || Manifest.Assets.size() > MaxResources)
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-        std::vector<Resource> Assets;
+        std::vector<ResourceDescriptor> Assets;
         Assets.reserve(Manifest.Assets.size());
+        std::string Scratch;
         std::size_t Total = 0;
         bool HasIndex = false;
-        for (const auto& Descriptor : Manifest.Assets)
+        for (auto& Descriptor : Manifest.Assets)
         {
             for (const auto& Existing : Assets)
                 if (Existing.Path == Descriptor.Path)
                     return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
             if (Descriptor.Size > MaxTotalBytes - Total)
                 return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
-            auto Asset = Detail::LoadAsset(Root, Descriptor);
+            Scratch.clear();
+            const auto Asset = Detail::AppendAsset(Root, Descriptor, Scratch);
             if (!Asset)
                 return std::unexpected(Asset.error());
-            Total += Asset->Body.size();
-            if (Asset->Path == "index.html")
+            Total += Scratch.size();
+            if (Descriptor.Path == "index.html")
+            {
                 HasIndex = true;
-            Assets.push_back(std::move(*Asset));
+            }
+            Assets.push_back(std::move(Descriptor));
         }
         if (!HasIndex)
             return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::BadMessage});
-        return std::make_shared<const Catalog>(std::move(Assets));
+        return std::make_shared<const Catalog>(Root, std::move(Assets));
     }
 } // namespace Prism::Operations::Web

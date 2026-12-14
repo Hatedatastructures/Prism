@@ -60,9 +60,18 @@ namespace Prism::Quic::Detail
     {
         if (Owner_)
         {
-            ++Owner_->RolledBackOutboundPackets_;
             auto* Owner = Owner_;
             Owner_ = nullptr;
+            if (!Owner->SendInFlight_ && Owner->OpenOutboundReservations_ == 1U &&
+                !Owner->Outbound_.empty() && Packet_ == &Owner->Outbound_.back())
+            {
+                Owner->ReleaseOutboundSlot(Packet_->Control);
+                Owner->Outbound_.pop_back();
+                Owner->RetireOutboundReservation();
+                Owner->WakeOutboundWriter();
+                return;
+            }
+            ++Owner->RolledBackOutboundPackets_;
             Owner->RetireOutboundReservation();
         }
     }

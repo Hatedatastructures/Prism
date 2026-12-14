@@ -78,6 +78,8 @@ namespace Prism::Hysteria2
         AlreadyAuthenticated,
         /** @brief 无法取得子流租约。 */
         StreamQuota,
+        /** @brief 账户并发、速率或流量额度已达上限。 */
+        AccountQuota,
         /** @brief 认证会话已经关闭。 */
         Closed,
         /** @brief 认证响应的状态或字段无效。 */

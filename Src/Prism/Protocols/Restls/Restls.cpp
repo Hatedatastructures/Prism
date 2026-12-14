@@ -27,7 +27,7 @@ namespace Prism::Restls
     auto Failure::Succeeded() const noexcept
         -> bool
     {
-        return Code == Prism::Error::None && !Native;
+        return Code == Prism::Fault::Code::Success && !Native;
     }
 
     auto Failure::Failed() const noexcept
@@ -39,14 +39,13 @@ namespace Prism::Restls
     auto ToFaultFailure(const Failure& Value) noexcept
         -> Prism::Fault::Failure
     {
-        const auto ErrorCode = Prism::make_error_code(Value.Code);
-        return {Prism::Fault::ToCode(ErrorCode), Value.Native};
+        return {Value.Code, Value.Native};
     }
 
     auto ProtocolFailure(const Prism::Error Code) noexcept
         -> Failure
     {
-        return {Code, {}};
+        return {Prism::Fault::ToCode(Prism::make_error_code(Code)), {}};
     }
 
     auto PreserveFirstFailure(Failure Primary, Failure Cleanup) noexcept

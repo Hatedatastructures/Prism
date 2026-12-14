@@ -121,125 +121,129 @@ namespace Prism::Account::Detail
         return Result;
     }
 
+    namespace
+    {
+        [[nodiscard]] auto AcquireRateGate(std::atomic_flag& Gate, const bool AutoNow) noexcept
+            -> bool
+        {
+            if (!Gate.test_and_set(std::memory_order_acquire))
+            {
+                return true;
+            }
+            if (!AutoNow)
+            {
+                return false;
+            }
+            for (unsigned Spin = 0U; Spin < 128U; ++Spin)
+            {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                __builtin_ia32_pause();
+#endif
+                if (!Gate.test_and_set(std::memory_order_acquire))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] auto ResolveReservationNow(RateRequest& Request, const RateView& View,
+            const std::uint64_t LastNow) noexcept
+            -> bool
+        {
+            if (Request.AutoNow)
+            {
+                auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+                if (Now == 0U)
+                {
+                    Now = 1U;
+                }
+                if (Now < LastNow)
+                {
+                    Request.Now = LastNow;
+                }
+                else
+                {
+                    Request.Now = Now;
+                }
+                return true;
+            }
+            if (Request.Now == 0U)
+            {
+                if (View.Limit != 0U)
+                {
+                    return false;
+                }
+                if (LastNow == 0U)
+                {
+                    Request.Now = 1U;
+                }
+                else
+                {
+                    Request.Now = LastNow;
+                }
+            }
+            return Request.Now >= LastNow;
+        }
+    } // namespace
+
     auto RateLedger::TryReserve(const std::shared_ptr<RateView>& View, RateRequest Request) noexcept
         -> std::expected<RateReservation, Failure>
     {
         if (!View || Request.WorkerId >= WorkerCount_)
-        {
             return std::unexpected(Failure{Code::InvalidArgument});
-        }
         if (View->WorkerSharded && Request.WorkerId >= View->WorkerCount)
-        {
             return std::unexpected(Failure{Code::InvalidArgument});
-        }
         auto Self = weak_from_this().lock();
         if (!Self)
-        {
             return std::unexpected(Failure{Code::InvalidArgument});
-        }
         if (Request.AutoNow && std::holds_alternative<UnlimitedRatePolicy>(View->Policy) &&
             !HasLimitedView_.load(std::memory_order_acquire))
         {
             if (TotalUnits_.load(std::memory_order_relaxed) > UINT64_MAX - Request.Units)
-            {
                 return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
             RateReservation Result;
             Result.Owner_ = std::move(Self);
             Result.Request_ = Request;
             Result.Locked_ = false;
             return Result;
         }
-        if (Gate_.test_and_set(std::memory_order_acquire))
-        {
-            if (!Request.AutoNow)
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-            bool Acquired = false;
-            for (unsigned Spin = 0U; Spin < 128U; ++Spin)
-            {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-                __builtin_ia32_pause();
-#endif
-                if (!Gate_.test_and_set(std::memory_order_acquire))
-                {
-                    Acquired = true;
-                    break;
-                }
-            }
-            if (!Acquired)
-            {
-                return std::unexpected(MakeFailure(FailureReason::Busy));
-            }
-        }
+        if (!AcquireRateGate(Gate_, Request.AutoNow))
+            return std::unexpected(MakeFailure(FailureReason::Busy));
         RateReservation Result;
         Result.Owner_ = std::move(Self);
         Result.Locked_ = true;
-        if (Request.AutoNow)
-        {
-            auto Now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch())
-                    .count());
-            if (Now == 0U)
-            {
-                Now = 1U;
-            }
-            Request.Now = (Now < LastNow_) ? LastNow_ : Now;
-        }
-        else if (Request.Now == 0U)
-        {
-            if (View->Limit != 0U)
-            {
-                return std::unexpected(Failure{Code::InvalidArgument});
-            }
-            Request.Now = LastNow_;
-            if (Request.Now == 0U)
-            {
-                Request.Now = 1U;
-            }
-        }
-        if (Request.Now < LastNow_)
-        {
+        if (!ResolveReservationNow(Request, *View, LastNow_))
             return std::unexpected(Failure{Code::InvalidArgument});
-        }
         LastNow_ = Request.Now;
         Result.Request_ = Request;
         for (std::size_t Index = 0U; Index < Views_.size(); ++Index)
         {
             auto Current = Views_[Index].lock();
             if (!Current)
-            {
                 continue;
-            }
             const auto Window = Request.Now / Current->WindowMilliseconds;
             Advance(Current->Global, Window);
             Advance(Current->Workers[Request.WorkerId], Window);
             if (Current->Global.Used > UINT64_MAX - Request.Units ||
                 Current->Workers[Request.WorkerId].Used > UINT64_MAX - Request.Units)
-            {
                 return std::unexpected(Failure{Code::ResourceUnavailable});
-            }
             Result.Views_[Index] = std::move(Current);
         }
         auto Used = View->Global.Used;
         if (View->WorkerSharded)
         {
             if (Request.WorkerId >= View->WorkerCount)
-            {
                 return std::unexpected(Failure{Code::InvalidArgument});
-            }
             Used = View->Workers[Request.WorkerId].Used;
         }
         if (!std::holds_alternative<UnlimitedRatePolicy>(View->Policy) &&
             (Used > View->Limit || Request.Units > View->Limit - Used))
-        {
             return std::unexpected(MakeFailure(FailureReason::RateLimited));
-        }
         if (TotalUnits_.load(std::memory_order_relaxed) > UINT64_MAX - Request.Units)
-        {
             return std::unexpected(Failure{Code::ResourceUnavailable});
-        }
         return Result;
     }
 
@@ -300,7 +304,6 @@ namespace Prism::Account::Detail
         -> void
     {
         Gate_.clear(std::memory_order_release);
-        Gate_.notify_all();
     }
 
     RateReservation::RateReservation(RateReservation&& Other) noexcept

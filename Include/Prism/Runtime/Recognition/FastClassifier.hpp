@@ -38,6 +38,19 @@ namespace Prism::Recognition
     };
 
     /**
+     * @struct FastClassifyState
+     * @brief 跨多轮 NeedMore 增量分类复用的有状态过滤掩码与密码学计数。
+     * @details 消除分片慢连接下的重复候选试探与预算重置放大。
+     */
+    struct FastClassifyState final
+    {
+        /** @brief 已在早先轮次明确拒绝的候选槽位位图。 */
+        std::uint64_t RejectedMask{0};
+        /** @brief 跨轮累计消耗的不透明密码学试探次数。 */
+        std::uint16_t CumulativeCryptoTrials{0};
+    };
+
+    /**
      * @struct FastVerdict
      * @brief 同步零分配分类输出。
      * @details ClientHello 视图借用输入字节缓冲。
@@ -145,7 +158,44 @@ namespace Prism::Recognition
             std::span<const std::byte> Data) const noexcept
             -> FastVerdict;
 
+        /**
+         * @brief 带跨轮淘汰掩码与累计试探预算的零分配同步协议分类。
+         * @param ProfileRef 调用期间借用的所属已编译 Profile。
+         * @param Data 调用期间借用的首包字节视图。
+         * @param[in,out] State 跨多轮 NeedMore 持久化的淘汰位图与密码学计数。
+         * @return 同步分类结论；遇到多记录 TLS 或异步候选时返回 FallbackToAsync。
+         */
+        [[nodiscard]] auto ClassifySync(const Profile& ProfileRef,
+            std::span<const std::byte> Data, FastClassifyState& State) const noexcept
+            -> FastVerdict;
+
     private:
+        /** @brief 单轮同步分类内部共享的探测输入与累计状态。 */
+        struct ClassifyStage final
+        {
+            const Profile& ProfileRef;
+            std::span<const std::byte> Data;
+            FastClassifyState& State;
+            FastVerdict& Verdict;
+            std::uint64_t ActiveMask{0U};
+            std::uint64_t StructuralMask{0U};
+            std::size_t StructuralCount{0U};
+            std::size_t NeedMoreCount{0U};
+            std::size_t MinNeedBytes{0U};
+        };
+
+        /** @brief 解析首包 TLS ClientHello 并按 SNI 路由收窄激活掩码。 */
+        [[nodiscard]] auto TryRouteTlsHello(ClassifyStage& Stage) const noexcept
+            -> bool;
+
+        /** @brief 对激活槽位执行结构检查并统计 NeedMore 边界。 */
+        auto InspectActiveCandidates(ClassifyStage& Stage, const ProbeSnapshot& Snapshot) const noexcept
+            -> void;
+
+        /** @brief 对通过结构检查的候选执行同步准备并裁决胜出者。 */
+        auto PrepareAndSelectWinner(ClassifyStage& Stage, const ProbeSnapshot& Snapshot) const noexcept
+            -> void;
+
         /** @brief 候选属性位标志。 */
         static constexpr std::uint8_t FlagCleartext = 1U << 0U;
         static constexpr std::uint8_t FlagOpaque = 1U << 1U;

@@ -15,7 +15,7 @@ namespace Prism::Boundary::Detail
     {
     public:
         /** @brief 接收窗口中的固定槽位数。 */
-        static constexpr std::size_t Depth{8U};
+        static constexpr std::size_t Depth{64U};
         /** @brief 每个槽位的接收缓冲容量，单位为字节。 */
         static constexpr std::size_t BufferSize{65536U};
 
@@ -50,27 +50,48 @@ namespace Prism::Boundary::Detail
         }
 
         /**
-         * @brief 查询按提交顺序位于队首的槽位。
-         * @return 队首已完成时返回 true，否则返回 false。
+         * @brief 查询是否存在已完成待交付的槽位。
+         * @return 就绪队列非空时返回 true，否则返回 false。
          */
         [[nodiscard]] auto HasReady() const noexcept
             -> bool
         {
-            return Slots_[Next_].Completed;
+            return ReadyCount_ != 0U;
         }
 
         /**
-         * @brief 查询当前队首槽位索引。
-         * @return 下一次按顺序退休的槽位索引。
+         * @brief 查询按完成顺序位于队首的槽位索引。
+         * @return 下一次交付的就绪槽位索引。
          */
         [[nodiscard]] auto NextIndex() const noexcept
             -> std::size_t
         {
-            return Next_;
+            return ReadyQueue_[ReadyHead_];
         }
 
         /**
-         * @brief 保存指定槽位的接收结果并标记完成。
+         * @brief 查询从就绪队首偏移指定位置的槽位索引。
+         * @param Offset 小于 ReadyCount() 的偏移量。
+         * @return 对应就绪槽位索引。
+         */
+        [[nodiscard]] auto ReadyIndexAt(const std::size_t Offset) const noexcept
+            -> std::size_t
+        {
+            return ReadyQueue_[(ReadyHead_ + Offset) % Depth];
+        }
+
+        /**
+         * @brief 查询当前就绪队列中的已完成槽位数。
+         * @return 当前待交付槽位数。
+         */
+        [[nodiscard]] auto ReadyCount() const noexcept
+            -> std::size_t
+        {
+            return ReadyCount_;
+        }
+
+        /**
+         * @brief 保存指定槽位的接收结果并加入完成就绪队列。
          * @param Index 小于 Depth 的槽位索引。
          * @param Error 同次接收的错误码。
          * @param Size 同次接收的字节数。
@@ -82,22 +103,36 @@ namespace Prism::Boundary::Detail
             auto& Item = Slots_[Index];
             Item.Error = Error;
             Item.Size = Size;
-            Item.Completed = true;
+            if (!Item.Completed && ReadyCount_ < Depth)
+            {
+                Item.Completed = true;
+                ReadyQueue_[(ReadyHead_ + ReadyCount_) % Depth] = Index;
+                ++ReadyCount_;
+            }
         }
 
-        /** @brief 退休当前队首并推进到下一槽位；调用方须先确认队首已完成。 */
+        /** @brief 退休当前就绪队首并推进就绪队列；调用方须先确认就绪队列非空。 */
         auto Retire() noexcept
             -> void
         {
-            // 只能退休连续前缀，复用该槽时新操作排在其他已投递操作之后。
-            Slots_[Next_].Completed = false;
-            Next_ = (Next_ + 1U) % Depth;
+            if (ReadyCount_ == 0U)
+            {
+                return;
+            }
+            const auto Index = ReadyQueue_[ReadyHead_];
+            Slots_[Index].Completed = false;
+            ReadyHead_ = (ReadyHead_ + 1U) % Depth;
+            --ReadyCount_;
         }
 
     private:
-        /** @brief 按提交顺序循环复用的拥有型槽位。 */
+        /** @brief 循环复用的拥有型接收槽位。 */
         std::array<Slot, Depth> Slots_;
-        /** @brief 下一次按顺序退休的槽位索引。 */
-        std::size_t Next_{0U};
+        /** @brief 按实际完成顺序记录的就绪槽位环形队列，消除 IOCP 乱序队头阻塞。 */
+        std::array<std::size_t, Depth> ReadyQueue_{};
+        /** @brief 就绪队列队首下标。 */
+        std::size_t ReadyHead_{0U};
+        /** @brief 就绪队列当前元素数量。 */
+        std::size_t ReadyCount_{0U};
     };
 } // namespace Prism::Boundary::Detail

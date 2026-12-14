@@ -4,6 +4,7 @@
 #include <Prism/Application/AccountIds.hpp>
 #include <Prism/Contracts/Services/Auth.hpp>
 
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -12,6 +13,17 @@
 
 namespace Prism::Application
 {
+    /** @brief 管理查询共享的配置位置和运行账户索引，随代次发布。 */
+    struct AccountDirectory final
+    {
+        /** @brief 配置账户标识及其在当前代次中的下标。 */
+        std::map<std::string, std::size_t, std::less<>> Accounts;
+        /** @brief 配置组标识及其在当前代次中的下标。 */
+        std::map<std::string, std::size_t, std::less<>> Groups;
+        /** @brief 具备认证材料的账户到进程标识的映射。 */
+        std::map<std::string, Prism::AccountId, std::less<>> Active;
+    };
+
     /** @brief 为各协议实例保存认证服务，并共享进程账户存储。 */
     struct AccountCatalog final
     {
@@ -49,6 +61,8 @@ namespace Prism::Application
 
         /** @brief 进程共享的账户存储。 */
         std::shared_ptr<Prism::Account::AccountStore> Store;
+        /** @brief 启用管理服务时预编译的只读目录。 */
+        std::shared_ptr<const AccountDirectory> Directory;
         /** @brief 进程共享的账户身份注册表。 */
         std::shared_ptr<AccountIdRegistry> Identities;
         /** @brief 未发布配置的身份预留；只在代次发布成功后提交。 */

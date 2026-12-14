@@ -54,10 +54,12 @@ namespace Prism::Diagnose::Detail
             }
             catch (...)
             {
-                while (State.EnqueueGate_.test_and_set(std::memory_order_acquire))
+                State.EnqueueWaiters_.fetch_add(1U, std::memory_order_seq_cst);
+                while (State.EnqueueGate_.test_and_set(std::memory_order_seq_cst))
                 {
                     State.EnqueueGate_.wait(true, std::memory_order_acquire);
                 }
+                State.EnqueueWaiters_.fetch_sub(1U, std::memory_order_release);
                 State.Accepting_.store(false, std::memory_order_release);
                 State.WorkerFailed_.store(true, std::memory_order_release);
                 const auto Written = State.Write_.load(std::memory_order_acquire);
@@ -69,8 +71,11 @@ namespace Prism::Diagnose::Detail
                     State.Snapshots_.Recycle(std::move(Record));
                 }
                 State.Snapshots_.Trim(0U);
-                State.EnqueueGate_.clear(std::memory_order_release);
-                State.EnqueueGate_.notify_all();
+                State.EnqueueGate_.clear(std::memory_order_seq_cst);
+                if (State.EnqueueWaiters_.load(std::memory_order_seq_cst) != 0U)
+                {
+                    State.EnqueueGate_.notify_all();
+                }
                 State.ControlChanged_.notify_all();
                 const auto Flushed = State.FlushOutputs();
                 if (!Flushed)
@@ -205,8 +210,8 @@ namespace Prism::Diagnose::Detail
             Record.Kind = Snapshot.Kind;
             Record.Sequence = Snapshot.Sequence;
             Record.TimestampMilliseconds = Snapshot.TimestampMilliseconds;
-            thread_local std::array<char, DelayMsg::RenderBytes> SafeMessage;
             const auto Message = Snapshot.Message.Render();
+            std::array<char, DelayMsg::RenderBytes> SafeMessage;
             const auto Safe = StoreFieldText(Message.Text, SafeMessage, true);
             Record.Message.assign(SafeMessage.data(), Safe.first);
             Record.MessageTruncated = Message.Truncated || Safe.second;

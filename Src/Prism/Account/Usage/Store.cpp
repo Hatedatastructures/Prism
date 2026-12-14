@@ -10,15 +10,121 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace Prism::Account
 {
+    namespace
+    {
+        /** @brief 用于账户冷装配去重的 512 字节栈位图与越界回退集。 */
+        class AccountIdDeduper final
+        {
+        public:
+            /**
+             * @brief 尝试登记一个非零账户标识，重复时返回 false。
+             * @param Id 待检查的账户标识。
+             * @return 首次出现返回 true，已登记过返回 false。
+             */
+            [[nodiscard]] auto Insert(const Prism::AccountId Id)
+                -> bool
+            {
+                const auto Value = Id.Value();
+                if (Value >= 1U && Value <= 4096U)
+                {
+                    const auto ZeroBased = static_cast<std::size_t>(Value - 1U);
+                    const auto Word = ZeroBased >> 6U;
+                    const auto Mask = std::uint64_t{1U} << (ZeroBased & 63U);
+                    if ((Bitmap_[Word] & Mask) != 0U)
+                    {
+                        return false;
+                    }
+                    Bitmap_[Word] |= Mask;
+                    return true;
+                }
+                if (std::find(Overflow_.begin(), Overflow_.end(), Id) != Overflow_.end())
+                {
+                    return false;
+                }
+                Overflow_.push_back(Id);
+                return true;
+            }
+
+            /**
+             * @brief 查询非零账户标识是否已登记。
+             * @param Id 待查询的账户标识。
+             * @return 已登记返回 true，否则返回 false。
+             */
+            [[nodiscard]] auto Contains(const Prism::AccountId Id) const noexcept
+                -> bool
+            {
+                const auto Value = Id.Value();
+                if (Value >= 1U && Value <= 4096U)
+                {
+                    const auto ZeroBased = static_cast<std::size_t>(Value - 1U);
+                    return (Bitmap_[ZeroBased >> 6U] & (std::uint64_t{1U} << (ZeroBased & 63U))) != 0U;
+                }
+                return std::find(Overflow_.begin(), Overflow_.end(), Id) != Overflow_.end();
+            }
+
+        private:
+            /** @brief 覆盖 [1, 4096] 区间账户标识的 512 字节固定位图。 */
+            std::array<std::uint64_t, 64U> Bitmap_{};
+            /** @brief 超出常规 ID 范围时的回退列表。 */
+            std::vector<Prism::AccountId> Overflow_;
+        };
+
+        /** @brief 单域凭据冲突检查的扁平链式哈希索引，避免 O(n^2) 全扫描。 */
+        struct CredentialBucketIndex final
+        {
+            /** @brief 空桶哨兵值。 */
+            static constexpr std::size_t NoEntry = (std::numeric_limits<std::size_t>::max)();
+            /** @brief 哈希桶头表，容量为 2 的幂。 */
+            std::vector<std::size_t> Heads;
+            /** @brief 指向同桶下一条目的侵入式链。 */
+            std::vector<std::size_t> Next;
+
+            /**
+             * @brief 按预期条目数初始化 2 的幂桶表。
+             * @param ExpectedCount 预期凭据条目数量。
+             */
+            auto Initialize(const std::size_t ExpectedCount)
+                -> void
+            {
+                std::size_t Buckets = 64U;
+                const std::size_t Target = ExpectedCount * 2U;
+                while (Buckets < Target && Buckets < (std::size_t{1U} << 20U))
+                {
+                    Buckets <<= 1U;
+                }
+                Heads.assign(Buckets, NoEntry);
+                Next.reserve(ExpectedCount);
+            }
+
+            /**
+             * @brief 根据凭据类型与摘要前 8 字节计算桶下标。
+             * @param Kind 凭据类型。
+             * @param Digest 32 字节摘要。
+             * @return 哈希桶下标。
+             */
+            [[nodiscard]] auto BucketFor(const CredentialKind Kind,
+                const Detail::CredentialDigest& Digest) const noexcept
+                -> std::size_t
+            {
+                std::uint64_t Head = 0U;
+                std::memcpy(&Head, Digest.data(), sizeof(Head));
+                Head ^= static_cast<std::uint64_t>(Kind) * 0x9E3779B97F4A7C15ULL;
+                return static_cast<std::size_t>(Head) & (Heads.size() - 1U);
+            }
+        };
+    } // namespace
     AccountStore::Mutation::Mutation(std::atomic_flag& Gate) noexcept : Gate_(Gate)
     {
         Acquired_ = !Gate_.test_and_set(std::memory_order_acquire);
@@ -43,7 +149,7 @@ namespace Prism::Account
         : Options_(std::move(Options)), RuntimeRegistry_(Options_.RuntimeRegistry)
     {
         if (Options_.MaxAccounts == 0U || Options_.MaxAccounts > 4096U || Options_.RootLeaseSlots == 0U ||
-            Options_.RootLeaseSlots > 65536U || Options_.MaximumCredentialBytes == 0U ||
+            Options_.RootLeaseSlots > MaxRootLeaseSlots || Options_.MaximumCredentialBytes == 0U ||
             Options_.MaximumCredentialBytes > 1024U * 1024U || Options_.WorkerCount == 0U ||
             Options_.WorkerCount > WorkerShardedRatePolicy::MaxWorkerCount || !Options_.InitialPolicyVersion)
         {
@@ -158,6 +264,7 @@ namespace Prism::Account
         const auto Base = State_->Snapshot.load(std::memory_order_acquire);
         auto Next = std::make_shared<Detail::AccountSnapshot>();
         Next->Bindings.reserve(Definitions.size());
+        AccountIdDeduper SeenIds;
         for (const auto& Definition : Definitions)
         {
             auto Built = BuildBinding(Definition, Base);
@@ -165,8 +272,7 @@ namespace Prism::Account
             {
                 return std::unexpected(Built.error());
             }
-            if (std::any_of(Next->Bindings.begin(), Next->Bindings.end(),
-                    [&Built](const auto& Binding) { return Binding->AccountId() == (*Built)->AccountId(); }))
+            if (!SeenIds.Insert((*Built)->AccountId()))
             {
                 return std::unexpected(Failure{Code::InvalidArgument});
             }
@@ -256,24 +362,32 @@ namespace Prism::Account
         std::vector<RuntimeReg::RuntimeBindingRequest> Bindings;
         try
         {
-            std::vector<Prism::AccountId> AccountIds;
-            AccountIds.reserve(Update.Next_->Bindings.size());
+            AccountIdDeduper SeenIds;
             Bindings.reserve(Update.Next_->Bindings.size() + Update.Base_->Bindings.size());
             for (const auto& Binding : Update.Next_->Bindings)
             {
-                AccountIds.push_back(Binding->AccountId());
+                (void)SeenIds.Insert(Binding->AccountId());
                 Bindings.push_back(
                     {Binding->Runtime(), std::string(Binding->Materials()->DisplayIdentity())});
             }
+            std::unordered_set<const AccountRuntime*> SeenRuntimes;
+            bool BuiltRuntimes = false;
             for (const auto& Binding : Update.Base_->Bindings)
             {
-                if (std::find(AccountIds.begin(), AccountIds.end(), Binding->AccountId()) != AccountIds.end())
+                if (SeenIds.Contains(Binding->AccountId()))
                 {
                     continue;
                 }
-                const auto Duplicate = std::find_if(Bindings.begin(), Bindings.end(),
-                    [&Binding](const auto& Request) { return Request.Runtime == Binding->Runtime(); });
-                if (Duplicate == Bindings.end())
+                if (!BuiltRuntimes)
+                {
+                    BuiltRuntimes = true;
+                    SeenRuntimes.reserve(Bindings.size() + Update.Base_->Bindings.size());
+                    for (const auto& Request : Bindings)
+                    {
+                        SeenRuntimes.insert(Request.Runtime.get());
+                    }
+                }
+                if (SeenRuntimes.insert(Binding->Runtime().get()).second)
                 {
                     Bindings.push_back(
                         {Binding->Runtime(), std::string(Binding->Materials()->DisplayIdentity())});
@@ -425,16 +539,13 @@ namespace Prism::Account
             return std::unexpected(Runtime.error());
         }
         std::shared_ptr<const RateGate> Previous;
-        for (const auto& Binding : Base->Bindings)
+        const auto TargetId = Definition.Materials->AccountId();
+        const auto Found = std::lower_bound(Base->Bindings.begin(), Base->Bindings.end(), TargetId,
+            [](const auto& Binding, const Prism::AccountId Id) { return Binding->AccountId() < Id; });
+        if (Found != Base->Bindings.end() && (*Found)->AccountId() == TargetId &&
+            (*Found)->Runtime() == *Runtime)
         {
-            if (Binding->AccountId() == Definition.Materials->AccountId())
-            {
-                if (Binding->Runtime() == *Runtime)
-                {
-                    Previous = Binding->Policy()->Rate();
-                }
-                break;
-            }
+            Previous = (*Found)->Policy()->Rate();
         }
         auto Rate = std::make_shared<const RateGate>(
             RateGate::CreateRequest{Definition.Policy.Rate, (*Runtime)->RateLedger(), std::move(Previous)});
@@ -460,6 +571,7 @@ namespace Prism::Account
         std::sort(Next->Bindings.begin(), Next->Bindings.end(),
             [](const auto& Left, const auto& Right) { return Left->AccountId() < Right->AccountId(); });
         std::array<std::shared_ptr<Detail::CredentialIndex>, 64U> Indexes;
+        std::array<CredentialBucketIndex, 64U> Buckets;
         for (std::size_t Scope = 0U; Scope < Scopes_.size(); ++Scope)
         {
             Indexes[Scope] = std::make_shared<Detail::CredentialIndex>();
@@ -480,8 +592,17 @@ namespace Prism::Account
                     return std::unexpected(Digest.error());
                 }
                 auto& Entries = Indexes[*Scope]->Entries;
-                for (const auto& Existing : Entries)
+                auto& Bucket = Buckets[*Scope];
+                if (Bucket.Heads.empty())
                 {
+                    Bucket.Initialize(Next->Bindings.size());
+                    Entries.reserve(Next->Bindings.size());
+                }
+                const auto Slot = Bucket.BucketFor(Materials[Index].Credential.Kind(), *Digest);
+                for (auto Pos = Bucket.Heads[Slot]; Pos != CredentialBucketIndex::NoEntry;
+                     Pos = Bucket.Next[Pos])
+                {
+                    const auto& Existing = Entries[Pos];
                     const auto& Other = Existing.Binding->Materials()->Credentials()[Existing.MaterialIndex];
                     if (Existing.Kind == Materials[Index].Credential.Kind() && Existing.Digest == *Digest &&
                         (Other.Identity.empty() || Materials[Index].Identity.empty() ||
@@ -491,7 +612,10 @@ namespace Prism::Account
                         return std::unexpected(Failure{Code::InvalidArgument});
                     }
                 }
+                const auto EntryIndex = Entries.size();
                 Entries.push_back({*Digest, Materials[Index].Credential.Kind(), Binding, Index});
+                Bucket.Next.push_back(Bucket.Heads[Slot]);
+                Bucket.Heads[Slot] = EntryIndex;
             }
         }
         for (std::size_t Scope = 0U; Scope < Scopes_.size(); ++Scope)

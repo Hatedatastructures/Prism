@@ -246,12 +246,10 @@ namespace Prism::Tuic::Detail
             Result.Failure = {Prism::Fault::Code::IoError};
             co_return Result;
         }
-        const auto CompletionExecutor = co_await Net::this_coro::executor;
         while (Result.Bytes < Dst.size())
         {
             const auto Remaining = Dst.size() - Result.Bytes;
             const auto Part = co_await Upstream_->ReadSome(Prism::AsBytes(Dst.subspan(Result.Bytes)));
-            co_await Net::post(CompletionExecutor, Net::use_awaitable);
             if (Part.Bytes > Remaining)
             {
                 Result.Failure = Prism::Fault::Failure{Prism::Fault::Code::IoError, Part.Failure.Native};

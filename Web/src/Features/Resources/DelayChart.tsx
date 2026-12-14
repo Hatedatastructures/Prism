@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { TimeChart } from '../../Components/TimeChart';
+import { LatencyLines, TimeChart } from '../../Components/TimeChart';
 import { FormatTime } from '../../Components/Ui';
 import type { BootstrapSnapshot, MetricsSnapshot } from '../../Services/DataSource';
 import { AppendLatencyPoint } from './DelayHist';
 import type { LatencyHistory, LatencyPoint } from './DelayHist';
-
-const Series = [
-    { Key: 'P50', Label: 'P50', Color: 'var(--plot-line)' },
-    { Key: 'P95', Label: 'P95', Color: 'var(--plot-line-soft)', Dash: '6 4' },
-    { Key: 'P99', Label: 'P99', Color: 'var(--plot-line-faint)', Dash: '2 4' },
-] as const;
 
 export function DelayChart(
     Input: Readonly<{ Metrics: MetricsSnapshot; Identity: BootstrapSnapshot; Failed: boolean }>,
@@ -43,7 +37,7 @@ export function DelayChart(
     const Current = History?.Scope === Scope ? History : null;
     const Format = (Value: number): string =>
         `${Value.toLocaleString('zh-CN', { maximumFractionDigits: 0 })} µs`;
-    const Lines = Series.map(Line => ({ ...Line, Value: (Point: LatencyPoint) => Point[Line.Key], Format }));
+    const Lines = LatencyLines.map(Line => ({ ...Line, Value: (Point: LatencyPoint) => Point[Line.Key], Format }));
     return (
         <section className="resource-explorer__metric-trend">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -56,16 +50,12 @@ export function DelayChart(
                 className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
                 role="group"
                 aria-label="延迟趋势图例">
-                {Series.map(Line => (
+                {LatencyLines.map(Line => (
                     <span key={Line.Key} className="inline-flex items-center gap-1.5">
-                        <span
-                            className="inline-block w-4 border-t-2"
-                            style={{
-                                borderColor: Line.Color,
-                                borderTopStyle: 'Dash' in Line ? 'dashed' : 'solid',
-                            }}
-                            aria-hidden="true"
-                        />
+                        <svg width="18" height="8" aria-hidden="true">
+                            <line x1="0" x2="18" y1="4" y2="4" stroke={Line.Color} strokeWidth="2"
+                                strokeDasharray={'Dash' in Line ? Line.Dash : undefined} />
+                        </svg>
                         {Line.Label}
                     </span>
                 ))}

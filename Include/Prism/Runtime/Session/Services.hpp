@@ -6,6 +6,7 @@
 
 #pragma once
 #include <Prism/Account/Auth/Port.hpp>
+#include <cstdint>
 #include <Prism/Contracts/Plane/StreamFactory.hpp>
 #include <Prism/Infra/Fault/Code.hpp>
 #include <Prism/Infra/Memory/Pool/Bytes.hpp>
@@ -95,6 +96,8 @@ namespace Prism::Runtime
         Prism::Recognition::SharedProfile Profile{};
         /** @brief 按监听器标识选择的同代识别 profile 与解析器表。 */
         std::shared_ptr<const ListenerRecognitionCatalog> ListenerProfiles{};
+        /** @brief TCP 监听配置序号，从 1 开始，零表示未归属。 */
+        std::uint64_t IngressSlot{0};
     };
 
     /** @brief 一个 listener 的识别 Profile 与 winner resolver 成对发布。 */

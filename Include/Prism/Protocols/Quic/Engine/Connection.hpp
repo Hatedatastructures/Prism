@@ -393,7 +393,7 @@ namespace Prism::Quic::Detail
     {
         if constexpr (std::is_same_v<EndpointOptions, Prism::Quic::ServerOptions>)
         {
-            return DgramInbox::Limits{Options.MaxDatagrams, 64U * 1024U};
+            return DgramInbox::Limits{Options.MaxDatagrams, 512U * 1024U};
         }
         return DgramInbox::Limits{};
     }

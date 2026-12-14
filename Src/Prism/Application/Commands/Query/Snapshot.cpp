@@ -13,6 +13,37 @@
 
 namespace Prism::Application::OperationsStartup
 {
+    namespace
+    {
+        [[nodiscard]] auto BuildSessionSnapshot(const App::AppState& State, const std::uint64_t RawId,
+            const Prism::Runtime::SessionInfo& Source)
+            -> Prism::Operations::SessionSnapshot
+        {
+            const auto& Registry = State.Listeners.front()->Registry();
+            const Prism::SessionId Id{RawId};
+            Prism::Operations::SessionSnapshot Item;
+            Item.Id = Id;
+            Item.Process = State.Process->Id();
+            Item.Account = Source.AccountId;
+            Item.Worker = Source.Worker;
+            Item.Generation = Source.Generation;
+            Item.StartedAt = Source.StartedAtUnixMilliseconds;
+            Item.Identity = Source.identity;
+            Item.SourceAddress = Source.peer;
+            Item.Protocol = std::to_string(Source.Protocol);
+            Item.Target = Source.Target;
+            Item.Active = true;
+            Item.Draining = State.Phase.load(std::memory_order_acquire) != RuntimePhase::Ready;
+            if (const auto Activity = Registry.ReadActivity(Id))
+            {
+                Item.ActiveTasks = Activity->Tasks;
+                Item.StreamsAvailable = Activity->Streams;
+            }
+            if (State.Traffic)
+                Item.Traffic = State.Traffic->Value(Prism::Statistics::Scope::Session, Id.Value());
+            return Item;
+        }
+    } // namespace
 
     [[nodiscard]] auto MakeOperationsGeneration(const std::shared_ptr<App::AppState>& State,
         const Prism::Operations::GenerationQuery& QueryValue)
@@ -48,40 +79,38 @@ namespace Prism::Application::OperationsStartup
         {
             return Prism::Operations::QueryRes::Sessions(QueryValue.Correlation, std::move(Page));
         }
-        const auto Snapshot = State->Listeners.front()->Registry().Snapshot();
-        for (const auto& [RawId, Source] : *Snapshot)
+        const auto& Registry = State->Listeners.front()->Registry();
+        const auto BuildItem = [&State](const std::uint64_t RawId,
+                                   const Prism::Runtime::SessionInfo& Source)
+        { return BuildSessionSnapshot(*State, RawId, Source); };
+        if (QueryValue.Id)
         {
-            const Prism::SessionId Id{RawId};
-            if (QueryValue.Id && QueryValue.Id != Id)
+            const auto RawId = QueryValue.Id.Value();
+            Prism::Runtime::SessionInfo Source;
+            if (RawId > QueryValue.Page.Cursor && Registry.Find(RawId, Source))
             {
-                continue;
+                if (QueryValue.Page.BoundedLimit() > 0U)
+                {
+                    Page.Items.push_back(BuildItem(RawId, Source));
+                }
+                else
+                {
+                    Page.HasMore = true;
+                }
             }
-            if (RawId <= QueryValue.Page.Cursor)
+        }
+        else
+        {
+            const auto Snapshot = Registry.Snapshot();
+            for (auto It = Snapshot->upper_bound(QueryValue.Page.Cursor); It != Snapshot->end(); ++It)
             {
-                continue;
+                if (Page.Items.size() >= QueryValue.Page.BoundedLimit())
+                {
+                    Page.HasMore = true;
+                    break;
+                }
+                Page.Items.push_back(BuildItem(It->first, It->second));
             }
-            if (Page.Items.size() >= QueryValue.Page.BoundedLimit())
-            {
-                Page.HasMore = true;
-                break;
-            }
-            Prism::Operations::SessionSnapshot Item;
-            Item.Id = Id;
-            Item.Process = State->Process->Id();
-            Item.Account = Source.AccountId;
-            Item.Worker = Source.Worker;
-            Item.Generation = Source.Generation;
-            Item.StartedAt = Source.StartedAtUnixMilliseconds;
-            Item.Identity = Source.identity;
-            Item.SourceAddress = Source.peer;
-            Item.Protocol = std::to_string(Source.Protocol);
-            Item.Target = Source.Target;
-            Item.Active = true;
-            Item.Draining = State->Phase.load(std::memory_order_acquire) != RuntimePhase::Ready;
-            Item.ActiveTasks = State->Listeners.front()->Registry().ActiveTasks(Id);
-            if (State->Traffic)
-                Item.Traffic = State->Traffic->Value(Prism::Statistics::Scope::Session, Id.Value());
-            Page.Items.push_back(std::move(Item));
         }
         if (!Page.Items.empty())
         {
@@ -94,6 +123,74 @@ namespace Prism::Application::OperationsStartup
         return Prism::Operations::QueryRes::Sessions(QueryValue.Correlation, std::move(Page));
     }
 
+    namespace
+    {
+        using Origin = Prism::Statistics::PolicyOrigin;
+        using Setting = Prism::Account::LimitConfiguration;
+        using PolicyConfig = Prism::Account::PolicyConfig;
+
+        [[nodiscard]] auto Limit(const Setting& Account, const Setting& Group,
+            const std::optional<std::uint64_t> Effective)
+            -> Prism::Statistics::LimitReading
+        {
+            if (Account.Mode != Prism::Account::LimitMode::Inherit)
+            {
+                return {Effective, Origin::Account};
+            }
+            if (Group.Mode != Prism::Account::LimitMode::Inherit)
+            {
+                return {Effective, Origin::Group};
+            }
+            return {Effective, Origin::System};
+        }
+
+        [[nodiscard]] auto ReadPolicy(const PolicyConfig& Account, const PolicyConfig& Group,
+            const Prism::Account::PolicySettings& Policy)
+            -> Prism::Statistics::PolicyReading
+        {
+            Prism::Statistics::PolicyReading Value;
+            Value.Connections = Limit(Account.Connections, Group.Connections, Policy.Quota.MaxConnections);
+            Value.Streams = Limit(Account.Streams, Group.Streams, Policy.Quota.MaxStreams);
+            Value.Traffic = Limit(Account.TrafficBytes, Group.TrafficBytes, Policy.Transfer.TrafficBytes);
+            Value.Upload = Limit(Account.UploadBytesPerSecond, Group.UploadBytesPerSecond,
+                Policy.Transfer.UploadBytesPerSecond);
+            Value.Download = Limit(Account.DownloadBytesPerSecond, Group.DownloadBytesPerSecond,
+                Policy.Transfer.DownloadBytesPerSecond);
+            std::optional<std::uint64_t> Rate;
+            if (const auto* Global = std::get_if<Prism::Account::StrictGlobalRatePolicy>(&Policy.Rate))
+            {
+                Rate = Global->LimitPerWindow;
+            }
+            Value.Admissions = Limit(Account.AdmissionsPerSecond, Group.AdmissionsPerSecond, Rate);
+            if (Account.Cycle)
+            {
+                Value.CycleOrigin = Origin::Account;
+            }
+            else if (Group.Cycle)
+            {
+                Value.CycleOrigin = Origin::Group;
+            }
+            using Kind = Prism::Account::CycleKind;
+            switch (Policy.Transfer.Cycle.Kind)
+            {
+            case Kind::Day:
+                Value.Cycle = "day";
+                break;
+            case Kind::Week:
+                Value.Cycle = "week";
+                break;
+            case Kind::Month:
+                Value.Cycle = "month";
+                break;
+            case Kind::None:
+                Value.Cycle = "none";
+                break;
+            }
+            Value.OffsetMinutes = Policy.Transfer.Cycle.OffsetMinutes;
+            return Value;
+        }
+    } // namespace
+
     [[nodiscard]] auto MakeOperationsAccount(const OperationsAccountQuerySnapshot& Snapshot,
         const std::shared_ptr<const Prism::Account::AccountBinding>& Binding)
         -> Prism::Operations::AccountSnapshot
@@ -103,14 +200,34 @@ namespace Prism::Application::OperationsStartup
         Item.Generation = Snapshot.Generation->Id();
         Item.ActiveSessions = Binding->Runtime()->ActiveConnections();
         Item.Label = std::string(Binding->Materials()->DisplayIdentity());
-        const auto& ConfiguredAccounts = Snapshot.Generation->Generation->Configuration().Accounts;
-        const auto Configured = std::find_if(ConfiguredAccounts.begin(), ConfiguredAccounts.end(),
-            [&Item](const auto& Value) { return Value.Id == Item.Label; });
-        if (Configured != ConfiguredAccounts.end())
-            Item.GroupId = Configured->GroupId;
+        Item.ActiveStreams = Binding->Runtime()->ActiveStreams();
+        const auto& Directory = Snapshot.Generation->Accounts.Directory;
+        if (Directory)
+        {
+            const auto& Config = Snapshot.Generation->Generation->Configuration();
+            const auto& Account = Config.Accounts.at(Directory->Accounts.at(Item.Label));
+            Item.GroupId = Account.GroupId;
+            PolicyConfig Group;
+            if (Item.GroupId)
+            {
+                Group = Config.AccountGroups.at(Directory->Groups.at(*Item.GroupId)).Policy;
+            }
+            Item.Policy = ReadPolicy(Account.Policy, Group, Binding->Policy()->Settings());
+        }
+        if (const auto Transfer = Binding->Runtime()->Transfer())
+        {
+            Item.AccountKey = Transfer->AccountKey();
+        }
         Item.Revoked = !Snapshot.Admission->IsAdmitted(Binding->AccountId());
-        if (Snapshot.State->Traffic)
-            Item.Traffic = Snapshot.State->Traffic->Value(Prism::Statistics::Scope::Account, Item.Id.Value());
+        if (const auto& Traffic = Snapshot.State->Traffic)
+        {
+            Item.Traffic = Traffic->Value(Prism::Statistics::Scope::Account, Item.Id.Value());
+            if (const auto Rate = Traffic->Analysis().Rate(Item.Id))
+            {
+                Item.UploadRate = Rate->Up;
+                Item.DownloadRate = Rate->Down;
+            }
+        }
         return Item;
     }
 
@@ -158,6 +275,15 @@ namespace Prism::Application::OperationsStartup
         Prism::Operations::Page<Prism::Operations::WorkerSnapshot> Page;
         if (State->Process)
         {
+            const auto CheckedAtMs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            const auto TcpReady = State->IsTcpReady();
+            const auto DatagramReady = State->DatagramListener && State->DatagramListener->IsReady();
+            const auto DatagramBound = State->DatagramListener && State->DatagramListener->IsBound();
+            const auto QuicReady = State->QuicConfigured && DatagramReady && State->Ready.QuicHandshakeReady &&
+                State->Ready.QuicProtocolReady;
             for (const auto& Source : State->Process->Snapshot())
             {
                 if (QueryValue.Id && QueryValue.Id != Source.Id)
@@ -185,15 +311,23 @@ namespace Prism::Application::OperationsStartup
                 {
                     Item.Health.Status = Prism::Operations::HealthStatus::Draining;
                 }
+                Item.Health.CheckedAt = CheckedAtMs;
                 Item.Health.Ready = Source.Running;
                 Item.Health.Active = Source.ActiveTasks;
+                Item.Health.TcpReady = TcpReady;
+                Item.Health.UdpReady = DatagramReady;
+                Item.Health.UdpSocketReady = DatagramBound;
+                Item.Health.QuicReady = QuicReady;
+                Item.Health.QuicSocketReady = State->QuicConfigured && DatagramBound;
+                Item.Health.QuicHandshakeReady = State->Ready.QuicHandshakeReady;
+                Item.Health.QuicProtocolReady = State->Ready.QuicProtocolReady;
                 Item.Running = Source.Running;
                 Item.Accepting = Source.Accepting;
                 if (State->Traffic)
                 {
                     Item.Traffic = State->Traffic->Value(Prism::Statistics::Scope::Worker, Source.Id.Value());
-                    Item.DroppedEvents =
-                        State->Traffic->Dropped(Source.Id) + State->Traffic->AggregationFailures(Source.Id);
+                    Item.DroppedEvents = State->Traffic->Dropped(Source.Id);
+                    Item.AggregationFailures = State->Traffic->AggregationFailures(Source.Id);
                 }
                 Item.ActiveTasks = Source.ActiveTasks;
                 Item.MailboxDepth = Source.MailboxSize;
@@ -208,6 +342,11 @@ namespace Prism::Application::OperationsStartup
                 Item.DispatchGenerationRejected = Source.DispatchGenerationRejected;
                 Item.CommandsExecuted = Source.CommandsExecuted;
                 Item.CommandsFailed = Source.CommandsFailed;
+                const auto Slot = Source.Id.Value() - 1U;
+                if (Slot < State->WorkerCpu.size())
+                {
+                    Item.CpuBasisPoints = State->WorkerCpu[Slot].BasisPoints;
+                }
                 Page.Items.push_back(std::move(Item));
             }
         }

@@ -4,6 +4,7 @@
 #include <Prism/Account/RuntimeRegistry.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <expected>
@@ -421,18 +422,34 @@ namespace Prism::Account
         try
         {
             Changes.reserve(Bindings.size());
+            std::array<std::uint64_t, 64U> SeenIds{};
+            std::vector<Prism::AccountId> OverflowIds;
             for (const auto& Binding : Bindings)
             {
                 if (!Binding.Runtime || Binding.StableKey.empty())
                 {
                     return std::unexpected(Failure{Code::InvalidArgument});
                 }
-                const auto Duplicate =
-                    std::find_if(Changes.begin(), Changes.end(), [&Binding](const auto& Change)
-                        { return Change.Runtime->AccountId() == Binding.Runtime->AccountId(); });
-                if (Duplicate != Changes.end())
+                const auto Id = Binding.Runtime->AccountId();
+                const auto Value = Id.Value();
+                if (Value >= 1U && Value <= 4096U)
                 {
-                    return std::unexpected(Failure{Code::InvalidArgument});
+                    const auto ZeroBased = static_cast<std::size_t>(Value - 1U);
+                    const auto Word = ZeroBased >> 6U;
+                    const auto Mask = std::uint64_t{1U} << (ZeroBased & 63U);
+                    if ((SeenIds[Word] & Mask) != 0U)
+                    {
+                        return std::unexpected(Failure{Code::InvalidArgument});
+                    }
+                    SeenIds[Word] |= Mask;
+                }
+                else
+                {
+                    if (std::find(OverflowIds.begin(), OverflowIds.end(), Id) != OverflowIds.end())
+                    {
+                        return std::unexpected(Failure{Code::InvalidArgument});
+                    }
+                    OverflowIds.push_back(Id);
                 }
                 const auto Existing = Runtimes_.find(Binding.Runtime->AccountId());
                 bool WasRegistered = false;

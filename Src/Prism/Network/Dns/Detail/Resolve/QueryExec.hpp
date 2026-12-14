@@ -69,11 +69,28 @@ namespace Prism::Network::Dns::Detail
             boost::system::error_code& Error)
             -> Net::awaitable<Net::ip::tcp::endpoint>;
 
+        /**
+         * @brief 驱逐指定上游端点的缓存条目（连接失败时调用）。
+         * @param Host 上游主机名或字面量。
+         * @param Port 上游端口。
+         */
+        auto Evict(std::string_view Host, std::uint16_t Port)
+            -> void;
+
     private:
+        /** @brief 带过期时间戳的已解析上游端点缓存项。 */
+        struct CachedEndpoint final
+        {
+            /** @brief 已解析的 TCP 端点。 */
+            Net::ip::tcp::endpoint Endpoint{};
+            /** @brief 缓存过期时刻。 */
+            std::chrono::steady_clock::time_point ExpiresAt{};
+        };
+
         /** @brief 驱动解析操作的执行域。 */
         Net::any_io_executor Ex_;
-        /** @brief 按主机和端口缓存已解析的端点。 */
-        std::unordered_map<std::string, Net::ip::tcp::endpoint> EndpointCache_;
+        /** @brief 按主机和端口缓存带 TTL 的已解析端点。 */
+        std::unordered_map<std::string, CachedEndpoint> EndpointCache_;
     };
 
     /**
@@ -90,8 +107,8 @@ namespace Prism::Network::Dns::Detail
         std::chrono::milliseconds DefaultTimeout{4000};
     };
 
-    /** @brief DNS 连接池闲置连接存活时长。 */
-    inline constexpr std::chrono::milliseconds PoolIdleTtl{30000};
+    /** @brief DNS 连接池闲置连接存活时长（10s 缩短公网 NAT 半开窗口）。 */
+    inline constexpr std::chrono::milliseconds PoolIdleTtl{10000};
 
     /**
      * @brief 从 owner 预算生成单个协议连接池预算
@@ -128,7 +145,7 @@ namespace Prism::Network::Dns::Detail
               TcpPool_(MakePoolOptions(Options, PoolIdleTtl)),
               TlsPool_(MakePoolOptions(Options, PoolIdleTtl)),
               DohPool_(MakePoolOptions(Options, PoolIdleTtl)),
-              Pool_(Prism::Memory::BytePoolOptions{.BlockCount = 4})
+              Pool_(Prism::Memory::BytePoolOptions{.BlockCount = 128})
         {
         }
 
@@ -276,6 +293,7 @@ namespace Prism::Network::Dns::Detail
             if (auto ErrorCode = co_await Link->Connect(EndpointValue, ServerValue, Deadline))
             {
                 Link->Close();
+                Endpoint_.Evict(ServerValue.Address, ServerValue.Port);
                 co_return std::unexpected(ErrorCode);
             }
             co_return Link;
@@ -296,6 +314,7 @@ namespace Prism::Network::Dns::Detail
             if (auto ErrorCode = co_await Link->Connect(EndpointValue, ServerValue, Deadline))
             {
                 Link->Close();
+                Endpoint_.Evict(ServerValue.Address, ServerValue.Port);
                 co_return std::unexpected(ErrorCode);
             }
             co_return Link;
@@ -328,6 +347,7 @@ namespace Prism::Network::Dns::Detail
             if (auto ErrorCode = co_await Link->Connect(EndpointValue, ServerValue, Deadline))
             {
                 Link->Close();
+                Endpoint_.Evict(ServerValue.Address, ServerValue.Port);
                 co_return std::unexpected(ErrorCode);
             }
             co_return Link;
@@ -529,6 +549,7 @@ namespace Prism::Network::Dns::Detail
             }
 
             auto Context = std::make_shared<Ssl::context>(Ssl::context::tls_client);
+            SSL_CTX_set_session_cache_mode(Context->native_handle(), SSL_SESS_CACHE_CLIENT);
             if (!ServerConfig.SkipCertCheck)
             {
                 Context->set_default_verify_paths();

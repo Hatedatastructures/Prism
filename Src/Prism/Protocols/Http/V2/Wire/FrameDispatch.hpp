@@ -101,6 +101,8 @@ namespace Prism::Http2::Detail
             bool EndStream{false};
             /** @brief 已复制的头块前缀，等待 CONTINUATION 补全。 */
             std::vector<std::byte> Block;
+            /** @brief 已接收的 CONTINUATION 帧计数。 */
+            std::size_t ContinuationCount{0};
         };
 
         /**

@@ -44,6 +44,7 @@ export function HomeReload(
         <>
             <Button
                 type="button"
+                variant="ghost"
                 className="overview-refresh-button"
                 data-refresh-state={State}
                 disabled={Input.Busy || State === 'pending'}

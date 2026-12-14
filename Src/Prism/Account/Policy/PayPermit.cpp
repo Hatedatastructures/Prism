@@ -42,4 +42,23 @@ namespace Prism::Contract
         Owner_.reset();
         Bytes_ = 0;
     }
+
+    auto ReservePacket(const PayloadAccess& Access, const PayloadDirection Direction, const std::uint64_t Bytes)
+        -> boost::asio::awaitable<std::expected<PayPermit, Fault::Failure>>
+    {
+        if (!Access)
+        {
+            co_return std::unexpected(Access.error());
+        }
+        if (!*Access || Bytes == 0U)
+        {
+            co_return PayPermit{Bytes};
+        }
+        auto Result = co_await (*Access)->Acquire({Bytes, Direction, true});
+        if (Result && Result->Bytes() != Bytes)
+        {
+            co_return std::unexpected(Fault::Failure{Fault::Code::Blocked});
+        }
+        co_return Result;
+    }
 } // namespace Prism::Contract

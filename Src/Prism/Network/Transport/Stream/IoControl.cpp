@@ -272,8 +272,8 @@ namespace Prism::Transport::Detail
             if (!Owner->PreserveCancelRetriesAfterClose.exchange(false, std::memory_order_acq_rel))
                 Owner->ReleaseKnownCancelFailuresAfterClose();
         }
-        Owner->Storage->Unretain(Owner.get());
         FinishRetry();
+        Owner->Storage->Unretain(Owner.get());
         Owner->WakeRetirementIfPending();
         if (WakeClosedDependents)
         {

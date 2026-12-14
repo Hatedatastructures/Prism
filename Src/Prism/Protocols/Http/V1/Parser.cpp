@@ -4,9 +4,11 @@
 
 #include <boost/asio/ip/address_v6.hpp>
 
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -45,16 +47,36 @@ namespace Prism::Http11
             return Value.size() >= Prefix.size() && Iequals(Value.substr(0, Prefix.size()), Prefix);
         }
 
+        constexpr auto MakeTokenCharTable() noexcept
+            -> std::array<std::uint8_t, 256>
+        {
+            std::array<std::uint8_t, 256> Table{};
+            for (std::size_t Byte = 'A'; Byte <= 'Z'; ++Byte)
+            {
+                Table[Byte] = 1U;
+            }
+            for (std::size_t Byte = 'a'; Byte <= 'z'; ++Byte)
+            {
+                Table[Byte] = 1U;
+            }
+            for (std::size_t Byte = '0'; Byte <= '9'; ++Byte)
+            {
+                Table[Byte] = 1U;
+            }
+            constexpr std::string_view Punctuation{"!#$%&'*+-.^_`|~"};
+            for (const auto Character : Punctuation)
+            {
+                Table[static_cast<unsigned char>(Character)] = 1U;
+            }
+            return Table;
+        }
+
+        inline constexpr auto TokenCharTable = MakeTokenCharTable();
+
         auto IsTokenChar(const char Character) noexcept
             -> bool
         {
-            const auto Byte = static_cast<unsigned char>(Character);
-            if ((Byte >= 'A' && Byte <= 'Z') || (Byte >= 'a' && Byte <= 'z') || (Byte >= '0' && Byte <= '9'))
-            {
-                return true;
-            }
-            constexpr std::string_view Punctuation{"!#$%&'*+-.^_`|~"};
-            return Punctuation.find(Character) != std::string_view::npos;
+            return TokenCharTable[static_cast<unsigned char>(Character)] != 0U;
         }
 
         [[nodiscard]] auto IsFieldValueChar(const char Character) noexcept
@@ -472,10 +494,20 @@ namespace Prism::Http11
             return 0;
         }
         int Code = 0;
+        std::size_t Digits = 0;
         for (std::size_t Index = FirstSpace + 1U;
             Index < LineEnd && std::isdigit(static_cast<unsigned char>(Raw[Index])); ++Index)
         {
+            ++Digits;
+            if (Digits > 3U)
+            {
+                return 0;
+            }
             Code = Code * 10 + (Raw[Index] - '0');
+        }
+        if (Digits != 3U || Code < 100 || Code > 999)
+        {
+            return 0;
         }
         return Code;
     }

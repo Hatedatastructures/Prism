@@ -106,7 +106,7 @@ namespace Prism::Memory::Detail
         auto ReleaseCompact(std::size_t Index, std::uint64_t Mask) noexcept
             -> void;
 
-        /** @brief 推进一次空闲维护，渐进释放长期空闲分段；可与租约并发。 */
+        /** @brief 全空闲时从本轮开始回收，仍有活动块时保留一轮复用窗口，按预算释放空闲分段。 */
         auto ReclaimIdle() noexcept
             -> void;
 
@@ -393,6 +393,8 @@ namespace Prism::Memory::Detail
         std::unique_ptr<std::atomic<std::uint64_t>[]> LastUseTicks_;
         /** @brief 串行化段增长和空闲回收的互斥锁。 */
         std::mutex Growth_;
+        /** @brief 空闲回收扫描游标，仅在持有 Growth_ 时读写。 */
+        std::size_t ReclaimCursor_{0};
         /** @brief 增长或回收前后递增的变更代次；奇数表示正在变更。 */
         std::atomic<std::uint64_t> MutationEpoch_{0};
         /** @brief 空闲维护的累计轮次。 */
@@ -401,21 +403,17 @@ namespace Prism::Memory::Detail
         std::atomic<std::size_t> AllocatedBlocks_{0};
         /** @brief 可扫描范围的末端；中间未提交空洞始终保持不可预约状态。 */
         std::atomic<std::size_t> CommittedBlocks_{0};
-        /** @brief 整块预约扫描的起始标记字提示。 */
-        std::atomic<std::uint64_t> Hint_{0};
-        /** @brief 分片预约扫描的起始块提示。 */
-        std::atomic<std::uint64_t> CompactHint_{0};
-        /** @brief 当前被整块或分片占用的物理块数。 */
-        std::atomic<std::size_t> ActiveBlocks_{0};
-        /** @brief 活动物理块数的近似高水位。 */
-        std::atomic<std::size_t> PeakUsedBlocks_{0};
         /** @brief 已分配物理块数的近似高水位。 */
         std::atomic<std::size_t> PeakCommittedBlocks_{0};
+        /** @brief 成功提交存储段的累计次数。 */
+        std::atomic<std::uint64_t> GrowthCount_{0};
+        /** @brief 当前被整块或分片占用的物理块数。 */
+        alignas(64) std::atomic<std::size_t> ActiveBlocks_{0};
+        /** @brief 活动物理块数的近似高水位。 */
+        std::atomic<std::size_t> PeakUsedBlocks_{0};
         /** @brief 物理块进入活动状态的累计次数。 */
         std::atomic<std::uint64_t> AllocationCount_{0};
         /** @brief 物理块退出活动状态的累计次数。 */
-        std::atomic<std::uint64_t> ReleaseCount_{0};
-        /** @brief 成功提交存储段的累计次数。 */
-        std::atomic<std::uint64_t> GrowthCount_{0};
+        alignas(64) std::atomic<std::uint64_t> ReleaseCount_{0};
     };
 } // namespace Prism::Memory::Detail

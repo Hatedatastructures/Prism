@@ -226,11 +226,16 @@ namespace Prism::Vmess
         }
 
         const auto CmdKey = CmdKeyFromUuid(Uuid_);
+        const auto AuthId = std::span<const std::uint8_t>(Buf_).first(16);
+        const auto Nonce8 = std::span<const std::uint8_t>(Buf_).subspan(34, 8);
         if (!LengthKnown_)
         {
-            const auto AuthId = std::span<const std::uint8_t>(Buf_).first(16);
+            if (ValidateAuthId(CmdKey, std::span<const std::uint8_t, 16>(AuthId.data(), 16)) != Error::None)
+            {
+                Ec = make_error_code(Error::BadAuth);
+                return 0;
+            }
             const auto LenEnc = std::span<const std::uint8_t>(Buf_).subspan(16, 18);
-            const auto Nonce8 = std::span<const std::uint8_t>(Buf_).subspan(34, 8);
             const auto LenKey = Kdf(CmdKey, KdfHeaderLenKey, AuthId, Nonce8);
             const auto LenIv = Kdf(CmdKey, KdfHeaderLenIv, AuthId, Nonce8);
             std::array<std::uint8_t, 16> LengthKey{};
@@ -244,6 +249,11 @@ namespace Prism::Vmess
                 return 0;
             }
             const auto Length = static_cast<std::size_t>(LenPlain[0]) << 8 | LenPlain[1];
+            if (Length < 2U)
+            {
+                Ec = make_error_code(Error::BadMessage);
+                return 0;
+            }
             Required_ = 16U + 18U + 8U + Length + 16U;
             LengthKnown_ = true;
         }
@@ -254,11 +264,15 @@ namespace Prism::Vmess
             return 0;
         }
 
-        std::vector<std::uint8_t> Body;
-        const auto Err = OpenAuthHeader(CmdKey, std::span<const std::uint8_t>(Buf_).first(Required_), Body);
-        if (Err != Error::None)
+        constexpr std::size_t BodyOffset = 16U + 18U + 8U;
+        const auto HdrKey = Kdf(CmdKey, KdfHeaderKey, AuthId, Nonce8);
+        const auto HdrIv = Kdf(CmdKey, KdfHeaderIv, AuthId, Nonce8);
+        const auto Body = detail::AesGcmOpen(detail::OpenInput{
+            std::span<const std::uint8_t>(HdrKey.data(), 16), std::span<const std::uint8_t>(HdrIv.data(), 12),
+            std::span<const std::uint8_t>(Buf_).subspan(BodyOffset, Required_ - BodyOffset), AuthId});
+        if (Body.empty())
         {
-            Ec = make_error_code(Err);
+            Ec = make_error_code(Error::BadAuth);
             return 0;
         }
         RequestHeader RequestValue{};

@@ -8,6 +8,7 @@
 #include <Prism/Infra/Executor/CloseStore.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Lifecycle/DrainFence.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Network/Transport/IoTransport.hpp>
 #include <Prism/Runtime/Worker.hpp>
 
@@ -138,6 +139,13 @@ namespace Prism::Runtime::Detail
                 -> void;
 
             /**
+             * @brief 保留源 IP 准入守卫并发租约，在预约释放时同步归还。
+             * @param Value 按值移交的准入并发租约。
+             */
+            auto AdoptIngressLease(Prism::Foundation::IngressLease Value) noexcept
+                -> void;
+
+            /**
              * @brief 查询该连接是否已取得代次预约。
              * @return 持有租约时为 true，否则为 false。
              */
@@ -248,6 +256,8 @@ namespace Prism::Runtime::Detail
             std::shared_ptr<Prism::Runtime::Worker::AdmissionReceipt> WorkerReceipt_;
             /** @brief 载体退休前持有的配置代次使用租约。 */
             Prism::Foundation::GenerationUseLease GenerationUse_;
+            /** @brief 载体退休前持有的源 IP 并发准入租约。 */
+            Prism::Foundation::IngressLease IngressLease_;
             /** @brief 配额及准入回执是否已归还。 */
             std::atomic<bool> Returned_{false};
             /** @brief 析构时是否保留预约而不自动归还。 */

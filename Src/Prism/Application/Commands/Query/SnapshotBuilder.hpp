@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -65,66 +66,6 @@ namespace Prism::Application::OperationsManagementQueries
         const Prism::Contract::ProtocolConfig& Protocol, std::string_view Transport)
         -> bool;
 
-    /** @brief 同一 generation 与 admission 发布记录下的账户只读事实。 */
-    struct ManagementAccountSnapshotContext final
-    {
-        /** @brief 借用的运行时句柄，须在本上下文使用期间有效。 */
-        const std::shared_ptr<RuntimeState>& State;
-        /** @brief 共享持有的发布代次。 */
-        std::shared_ptr<const Prism::Application::RunGenSnap> Generation;
-        /** @brief 同一发布记录的账户准入快照。 */
-        Prism::Contract::AdmissionAuth::SnapshotPin Admission;
-    };
-
-    /**
-     * @brief 从账户绑定和发布记录构造账户值快照。
-     * @tparam BindingValue 可访问账户身份、运行态和材料的绑定类型。
-     * @param Snapshot 同步借用的非空运行时、代次和准入快照。
-     * @param Binding 同步借用的有效账户绑定。
-     * @return 按值持有的账户快照。
-     */
-    template <typename BindingValue>
-    [[nodiscard]] inline auto MakeAccountValue(const ManagementAccountSnapshotContext& Snapshot,
-        const BindingValue& Binding)
-        -> Prism::Operations::AccountSnapshot
-    {
-        Prism::Operations::AccountSnapshot Item;
-        Item.Id = Binding->AccountId();
-        Item.Generation = Snapshot.Generation->Id();
-        Item.ActiveSessions = Binding->Runtime()->ActiveConnections();
-        Item.Label = std::string(Binding->Materials()->DisplayIdentity());
-        const auto& Configured = Snapshot.Generation->Generation->Configuration().Accounts;
-        const auto Entry = std::find_if(Configured.begin(), Configured.end(),
-            [&Item](const auto& Value) { return Value.Id == Item.Label; });
-        if (Entry != Configured.end())
-            Item.GroupId = Entry->GroupId;
-        Item.Revoked = !Snapshot.Admission->IsAdmitted(Item.Id);
-        if (Snapshot.State->Traffic)
-            Item.Traffic = Snapshot.State->Traffic->Value(Prism::Statistics::Scope::Account, Item.Id.Value());
-        return Item;
-    }
-
-    /** @brief 将账户绑定转换后追加到管理快照。 */
-    struct AccountSnapshotCollector final
-    {
-        /** @brief 接收账户快照的借用列表。 */
-        std::vector<Prism::Operations::AccountSnapshot>& Values;
-        /** @brief 借用的同一发布记录上下文。 */
-        const ManagementAccountSnapshotContext& Snapshot;
-
-        /**
-         * @brief 转换并追加一个账户绑定。
-         * @tparam BindingValue 账户绑定类型。
-         * @param Binding 同步借用的有效账户绑定。
-         */
-        template <typename BindingValue>
-        auto operator()(const BindingValue& Binding) const
-            -> void
-        {
-            Values.push_back(MakeAccountValue(Snapshot, Binding));
-        }
-    };
-
     /** @brief 一个传输入口的配置身份与当前运行状态。 */
     struct IngressTransportSnapshot final
     {
@@ -161,6 +102,63 @@ namespace Prism::Application::OperationsManagementQueries
         const Prism::Application::Configuration::PrismConfig& Configuration;
         /** @brief 接收结果的借用列表。 */
         std::vector<Prism::Operations::IngressSnapshot>& Values;
+        /** @brief 按协议标识索引的借用映射，避免构造期重复线性查找。 */
+        std::unordered_map<std::string_view, const Prism::Contract::ProtocolConfig*> ProtocolsById;
+        /** @brief 按载体标识索引的借用映射，避免构造期重复线性查找。 */
+        std::unordered_map<std::string_view, const Prism::Contract::TransportConfig*> CarriersById;
+
+        /**
+         * @brief 借用配置和输出列表并建立协议与载体单次哈希索引。
+         * @param ConfigValue 构造快照期间借用的配置。
+         * @param Output 构造快照期间借用的输出列表。
+         */
+        IngressSnapshotBuilder(const Prism::Application::Configuration::PrismConfig& ConfigValue,
+            std::vector<Prism::Operations::IngressSnapshot>& Output)
+            : Configuration(ConfigValue), Values(Output)
+        {
+            ProtocolsById.reserve(Configuration.Protocols.size());
+            for (const auto& Protocol : Configuration.Protocols)
+            {
+                ProtocolsById.emplace(Protocol.Id, std::addressof(Protocol));
+            }
+            CarriersById.reserve(Configuration.Carriers.size());
+            for (const auto& Carrier : Configuration.Carriers)
+            {
+                CarriersById.emplace(Carrier.Id, std::addressof(Carrier));
+            }
+        }
+
+        /**
+         * @brief 从本次构造索引查找协议配置。
+         * @param Id 调用期间借用的协议标识。
+         * @return 匹配项指针；未找到时为空。
+         */
+        [[nodiscard]] auto LookupProtocol(const std::string_view Id) const noexcept
+            -> const Prism::Contract::ProtocolConfig*
+        {
+            const auto It = ProtocolsById.find(Id);
+            if (It == ProtocolsById.end())
+            {
+                return nullptr;
+            }
+            return It->second;
+        }
+
+        /**
+         * @brief 从本次构造索引查找载体配置。
+         * @param Id 调用期间借用的载体标识。
+         * @return 匹配项指针；未找到时为空。
+         */
+        [[nodiscard]] auto LookupCarrier(const std::string_view Id) const noexcept
+            -> const Prism::Contract::TransportConfig*
+        {
+            const auto It = CarriersById.find(Id);
+            if (It == CarriersById.end())
+            {
+                return nullptr;
+            }
+            return It->second;
+        }
 
         /**
          * @brief 为一组端点追加管理快照。
@@ -213,6 +211,20 @@ namespace Prism::Application::OperationsManagementQueries
             }
         }
 
+        /** @brief 向列表追加非空且尚未出现的名称。 */
+        static auto AppendUniqueName(std::vector<std::string>& List, const std::string_view Name)
+            -> void
+        {
+            if (Name.empty())
+            {
+                return;
+            }
+            if (std::find(List.begin(), List.end(), Name) == List.end())
+            {
+                List.emplace_back(Name);
+            }
+        }
+
         /**
          * @brief 根据一个端点与运行状态追加入口快照。
          * @tparam EndpointValue 配置端点类型。
@@ -241,19 +253,19 @@ namespace Prism::Application::OperationsManagementQueries
                 {
                     for (const auto& Candidate : Definition.Candidates)
                     {
-                        const auto* Protocol = FindProtocol(Configuration, Candidate.ProtocolId);
+                        const auto* Protocol = LookupProtocol(Candidate.ProtocolId);
                         if (Protocol)
-                            Item.Protocols.push_back(Protocol->Name);
+                            AppendUniqueName(Item.Protocols, Protocol->Name);
                         if (!Candidate.CarrierId.empty())
                         {
-                            const auto* Carrier = FindCarrier(Configuration, Candidate.CarrierId);
+                            const auto* Carrier = LookupCarrier(Candidate.CarrierId);
                             if (Carrier)
                             {
-                                Item.Carriers.push_back(Carrier->Name);
+                                AppendUniqueName(Item.Carriers, Carrier->Name);
                             }
                             else
                             {
-                                Item.Carriers.push_back(Candidate.CarrierId);
+                                AppendUniqueName(Item.Carriers, Candidate.CarrierId);
                             }
                         }
                     }
@@ -263,22 +275,22 @@ namespace Prism::Application::OperationsManagementQueries
             }
             for (const auto& Binding : Configuration.ProtocolBindings)
             {
-                const auto* Protocol = FindProtocol(Configuration, Binding.ProtocolId);
+                const auto* Protocol = LookupProtocol(Binding.ProtocolId);
                 if (!Protocol || !BindingMatchesTransport(Binding, *Protocol, Runtime.Transport))
                 {
                     continue;
                 }
-                Item.Protocols.push_back(Protocol->Name);
+                AppendUniqueName(Item.Protocols, Protocol->Name);
                 if (Binding.CarrierId)
                 {
-                    const auto* Carrier = FindCarrier(Configuration, *Binding.CarrierId);
+                    const auto* Carrier = LookupCarrier(*Binding.CarrierId);
                     if (Carrier)
                     {
-                        Item.Carriers.push_back(Carrier->Name);
+                        AppendUniqueName(Item.Carriers, Carrier->Name);
                     }
                     else
                     {
-                        Item.Carriers.push_back(*Binding.CarrierId);
+                        AppendUniqueName(Item.Carriers, *Binding.CarrierId);
                     }
                 }
             }

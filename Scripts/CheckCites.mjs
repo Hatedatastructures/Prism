@@ -6,6 +6,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const dirs = ["logs", "Include/Prism", "Src/Prism"];
 if (process.argv.includes("--include-docs")) dirs.push("Docs");
@@ -44,7 +45,7 @@ try {
   deletedSet = new Set(execFileSync("git", ["ls-files", "--deleted"], { encoding: "utf8" }).split("\n").map((s) => s.trim().split(path.sep).join("/")).filter(Boolean));
 } catch { /* 非 git 环境下退役分类退化，不影响行号判定 */ }
 const isRetired = (p) => deletedSet.has(p);
-const MAIN_ROOT = process.env.PRISM_MAIN_TREE || "I:/code/Prism";
+const MAIN_ROOT = process.env.PRISM_MAIN_TREE || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 主树侧同样必须逐段大小写校核：`fs.existsSync` 在 Windows 上大小写不敏感，会把
 // 「主树只有 Protocols/」与「只有 protocols/」判成同一件事，从而把真实的错拼豁免成跨树陈述。
 // 本仓库正处于双树对账期（E-39/E-44），这个豁免若不准就直接吞掉缺陷。

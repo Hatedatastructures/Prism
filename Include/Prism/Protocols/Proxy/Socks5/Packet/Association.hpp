@@ -5,6 +5,7 @@
  */
 
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 #include <Prism/Contracts/Packet/Session.hpp>
 #include <Prism/Infra/Error.hpp>
 #include <Prism/Infra/Fault/Handling.hpp>
@@ -25,6 +26,7 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/experimental/channel.hpp>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -70,6 +72,8 @@ namespace Prism::Socks5
         Prism::Lifecycle::TaskIdentity TaskIdentity{};
         /** @brief 用于流量观察的账户标识。 */
         Prism::AccountId AccountId{};
+        /** @brief 在已认证账户下共享的传输额度。 */
+        Prism::Contract::PayloadAccess Budget{};
         /** @brief 首个有效包的实际目标（供会话请求日志使用）。 */
         std::function<void(const Address&)> OnFirstTarget{};
         /** @brief 关联结束时接收包和流量汇总的可选回调。 */
@@ -244,8 +248,29 @@ namespace Prism::Socks5
             std::vector<std::uint8_t> Wire;
         };
 
+        /** @brief 保存 UDP 全双工收发循环之间共享的同 strand 状态。 */
+        struct DuplexState final
+        {
+            /** @brief 构造共享全双工状态。 */
+            explicit DuplexState(const Net::any_io_executor& Executor)
+                : EgressReady(Executor, 1U), LastActivity(std::chrono::steady_clock::now())
+            {
+            }
+
+            /** @brief 最近一次有效入站客户端端点，供回包发送。 */
+            std::optional<Net::ip::udp::endpoint> ClientPeer;
+            /** @brief 允许回包的出站目标集合，防止伪造 UDP 注入。 */
+            std::vector<Net::ip::udp::endpoint> AllowedTargets;
+            /** @brief 通知出站接收协程 socket 已就绪的通道。 */
+            Net::experimental::channel<void(boost::system::error_code)> EgressReady;
+            /** @brief 出站 socket 协议切换代次。 */
+            std::uint64_t EgressEpoch{0};
+            /** @brief 最近一次收发活动时间，用于空闲超时判定。 */
+            std::chrono::steady_clock::time_point LastActivity;
+        };
+
         /**
-         * @brief 接收客户端包、转发载荷并回送目标响应。
+         * @brief 并发运行客户端入站转发、上游回包转发与空闲守护的全双工循环。
          * @return 等待循环结束后返回结果代码。
          * @note 超时或关闭会结束循环；TCP 控制通道由另一个协程守护。
          */
@@ -253,12 +278,36 @@ namespace Prism::Socks5
             -> Net::awaitable<Prism::Fault::Code>;
 
         /**
-         * @brief UDP 发送完成后复用输入窗口接收回包；所有借用持续到返回。
-         * @param Packet 借用的目标、载荷和客户端端点。
-         * @param[in,out] Reply 借用的回复载荷窗口和帧缓冲。
-         * @return 等待转发和回包处理结束，返回结果代码。
+         * @brief 持续读取客户端 UDP 包并异步转发至目标，不阻塞等待回包。
+         * @param State 借用至全双工循环结束的共享状态。
+         * @return 等待入站循环结束后返回结果代码。
          */
-        auto Exchange(const AcceptedDatagram& Packet, ReplyWorkspace& Reply)
+        [[nodiscard]] auto RunIngressPump(DuplexState& State)
+            -> Net::awaitable<Prism::Fault::Code>;
+
+        /**
+         * @brief 持续接收上游 UDP 回包并转发给客户端。
+         * @param State 借用至全双工循环结束的共享状态。
+         * @return 等待出站循环结束后返回结果代码。
+         */
+        [[nodiscard]] auto RunEgressPump(DuplexState& State)
+            -> Net::awaitable<Prism::Fault::Code>;
+
+        /**
+         * @brief 监测关联空闲超时并在超时时优雅结束全双工循环。
+         * @param State 借用至全双工循环结束的共享状态。
+         * @return 空闲超时返回 Success，取消返回 Canceled。
+         */
+        [[nodiscard]] auto WatchIdle(const DuplexState& State)
+            -> Net::awaitable<Prism::Fault::Code>;
+
+        /**
+         * @brief 将单条解析后的客户端 UDP 包转发至上游。
+         * @param Packet 借用的目标、载荷和客户端端点。
+         * @param State 借用至全双工循环结束的共享状态。
+         * @return 转发成功返回 Success，失败返回对应错误码。
+         */
+        [[nodiscard]] auto ForwardIngress(const AcceptedDatagram& Packet, DuplexState& State)
             -> Net::awaitable<Prism::Fault::Code>;
 
         /**

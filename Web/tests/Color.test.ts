@@ -290,6 +290,17 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
             Minimum: 4.5,
         });
     }
+    for (const Background of ['--surface', '--work-teal-tint', '--work-haze', '--work-pearl', '--work-sand']) {
+        for (const Foreground of ['--ink', '--ink-soft', '--muted', '--work-teal-ink', '--work-indigo', '--work-ocean', '--on-amber', '--success', '--warning', '--danger-text']) {
+            ContrastRequirements.push({ Foreground, Background, Minimum: 4.5 });
+        }
+        for (const Foreground of ['--focus', '--work-teal', '--work-channel']) {
+            ContrastRequirements.push({ Foreground, Background, Minimum: 3 });
+        }
+    }
+    for (const Foreground of ['--work-channel', '--work-indigo']) {
+        ContrastRequirements.push({ Foreground, Background: '--work-rest', Minimum: 3 });
+    }
     ContrastRequirements.push({ Foreground: '--muted', Background: '--warning-surface', Minimum: 4.5 });
     ContrastRequirements.push({ Foreground: '--warning', Background: '--canvas-deep', Minimum: 4.5 });
     ContrastRequirements.push({ Foreground: '--on-accent', Background: '--accent', Minimum: 4.5 });
@@ -304,6 +315,21 @@ test('浅色与深色主题的文字、状态、图表和控件颜色满足对�
         ContrastRequirements.push({ Foreground, Background: '--surface', Minimum: 4.5 });
     }
     ContrastRequirements.push({ Foreground: '--accent-dark', Background: '--accent-soft', Minimum: 4.5 });
+
+    for (const Hue of ['blue', 'teal', 'violet', 'amber']) {
+        const Tint = `--tint-${Hue}`;
+        for (const Foreground of [`--on-${Hue}`, '--ink', '--ink-soft', '--page-note']) {
+            ContrastRequirements.push({ Foreground, Background: Tint, Minimum: 4.5 });
+        }
+        for (const Background of ['--surface', '--surface-subtle', Tint]) {
+            ContrastRequirements.push({ Foreground: `--data-${Hue}`, Background, Minimum: 3 });
+        }
+        ContrastRequirements.push({ Foreground: '--focus', Background: Tint, Minimum: 3 });
+    }
+    // 目录选中项仍会显示小号状态文字和链接。
+    for (const Foreground of ['--success', '--warning', '--danger-text', '--muted', '--accent']) {
+        ContrastRequirements.push({ Foreground, Background: '--tint-blue', Minimum: 4.5 });
+    }
 
     for (const Foreground of ['--nav-ink', '--nav-muted', '--nav-brand']) {
         ContrastRequirements.push({ Foreground, Background: '--nav-bg', Minimum: 4.5 });

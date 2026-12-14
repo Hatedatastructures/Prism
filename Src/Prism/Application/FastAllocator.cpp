@@ -1,6 +1,6 @@
 /**
  * @file FastAllocator.cpp
- * @brief Windows 生产可执行程序专用的每线程无锁 64 KiB VirtualAlloc Slab 分配器。
+ * @brief Windows 生产可执行程序专用的每线程无锁 8 KiB VirtualAlloc Slab 分配器。
  * @details 为小对象提供无锁Slab分配，大对象回退系统堆。
  */
 #if defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
@@ -9,6 +9,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include <Prism/Infra/Memory/ThreadCache.hpp>
 
 #include <array>
 #include <atomic>
@@ -32,10 +34,10 @@ extern "C"
 
 namespace
 {
-    inline constexpr std::size_t SlabShift = 16U;
-    inline constexpr std::size_t SlabSize = std::size_t{1U} << SlabShift; // 64 KiB
+    inline constexpr std::size_t SlabShift = 15U;
+    inline constexpr std::size_t SlabSize = std::size_t{1U} << SlabShift; // 32 KiB
     inline constexpr std::uintptr_t SlabMask = ~(static_cast<std::uintptr_t>(SlabSize) - 1U);
-    inline constexpr std::size_t MaxSlabs = 32768U; // 2 GiB 虚拟保留区，仅按需提交物理页
+    inline constexpr std::size_t MaxSlabs = (std::size_t{2U} << 30U) / SlabSize;
     inline constexpr std::size_t ArenaBytes = MaxSlabs * SlabSize;
     inline constexpr std::size_t BitmapWords = MaxSlabs / 64U;
     inline constexpr std::size_t NumClasses = 16U;
@@ -92,7 +94,7 @@ namespace
 
     struct ThreadHeap;
 
-    /** @brief 位于每个 64 KiB 对齐 Slab 首页的 64 字节元数据头。 */
+    /** @brief 位于每个 8 KiB 对齐 Slab 首页的 64 字节元数据头。 */
     struct alignas(64) SlabHeader final
     {
         ThreadHeap* Owner{nullptr};
@@ -105,24 +107,29 @@ namespace
         std::uint16_t UsedBlocks{0U};
         std::uint8_t SizeClass{0U};
         std::uint8_t InIdleCount{0U};
+        std::uint8_t InFullList{0U};
     };
     static_assert(sizeof(SlabHeader) == 64U);
+    static_assert(SlabSize >= sizeof(SlabHeader) + MaxSmallSize);
+    static_assert(std::has_single_bit(BitmapWords));
 
     /** @brief 每线程独占的小对象分配器状态，驻留静态存储区避免 TLS 析构期悬垂。 */
     struct alignas(64) ThreadHeap final
     {
         std::atomic<bool> InUse{false};
         std::array<SlabHeader*, NumClasses> Head{};
+        std::array<SlabHeader*, NumClasses> FullHead{};
         std::array<std::uint16_t, NumClasses> IdleCount{};
     };
 
-    /** @brief 进程级 2 GiB 虚拟地址保留区与无锁 64 KiB 页槽位图。 */
+    /** @brief 进程级 2 GiB 虚拟地址保留区与无锁 32 KiB 页槽位图。 */
     struct VirtualArena final
     {
         std::atomic<std::uint32_t> InitState{0U}; // 0=未初始化 1=初始化中 2=就绪 3=失败
         std::uintptr_t Base{0U};
-        std::array<std::atomic<std::uint64_t>, BitmapWords> FreeBits{};
-        std::atomic<std::size_t> Cursor{0U};
+        alignas(64) std::atomic<std::size_t> Cursor{0U};
+        std::atomic<std::size_t> CommittedSlabs{0U};
+        alignas(64) std::array<std::atomic<std::uint64_t>, BitmapWords> FreeBits{};
 
         [[nodiscard]] auto EnsureReady() noexcept -> bool
         {
@@ -170,7 +177,7 @@ namespace
 
         [[nodiscard]] auto CommitSlab(std::uint32_t& OutSlot) noexcept -> SlabHeader*
         {
-            if (!EnsureReady())
+            if (!EnsureReady() || CommittedSlabs.load(std::memory_order_relaxed) >= MaxSlabs)
                 return nullptr;
             const auto StartWord = Cursor.fetch_add(1U, std::memory_order_relaxed) & (BitmapWords - 1U);
             for (std::size_t Pass = 0U; Pass < BitmapWords; ++Pass)
@@ -193,6 +200,7 @@ namespace
                             Word.fetch_or(Clear, std::memory_order_release);
                             return nullptr;
                         }
+                        CommittedSlabs.fetch_add(1U, std::memory_order_relaxed);
                         OutSlot = Slot;
                         return static_cast<SlabHeader*>(Committed);
                     }
@@ -208,11 +216,20 @@ namespace
             const auto Bit = std::uint64_t{1U} << (Slot & 63U);
             (void)::VirtualFree(Slab, SlabSize, MEM_DECOMMIT);
             FreeBits[WordIdx].fetch_or(Bit, std::memory_order_release);
+            CommittedSlabs.fetch_sub(1U, std::memory_order_relaxed);
         }
     };
 
     constinit VirtualArena GlobalArena{};
     constinit std::array<ThreadHeap, MaxThreadHeaps> HeapPool{};
+
+    /** @brief 在分配线程收取跨线程归还的块并释放空页，未归还的块继续由原页持有。 */
+    auto TrimCurrentHeap() noexcept
+        -> void;
+
+    /** @brief 独占接管无人持有的堆槽，排空其退出后的远端释放链并释放已空页。 */
+    auto TrimOrphanedHeaps() noexcept
+        -> void;
 
     /** @brief 线程本地句柄，线程退出时先清本地指针再归还槽位，保证零竞态零泄漏。 */
     struct TlsHeapHolder final
@@ -225,6 +242,8 @@ namespace
             Dead = true;
             if (auto* Owned = Heap)
             {
+                TrimCurrentHeap();
+                Prism::Memory::TrimThreadCache = nullptr;
                 Heap = nullptr;
                 Owned->InUse.store(false, std::memory_order_release);
             }
@@ -245,31 +264,58 @@ namespace
                 !Slot.InUse.exchange(true, std::memory_order_acquire))
             {
                 CurrentThreadHeap.Heap = &Slot;
+                Prism::Memory::TrimThreadCache = &TrimCurrentHeap;
+                Prism::Memory::TrimOrphanedCaches.store(&TrimOrphanedHeaps, std::memory_order_release);
                 return &Slot;
             }
         }
         return nullptr;
     }
 
-    auto LinkSlabFront(ThreadHeap* Heap, const std::uint8_t Class, SlabHeader* Slab) noexcept -> void
+    auto LinkSlabToList(SlabHeader*& ListHead, SlabHeader* Slab) noexcept -> void
     {
         Slab->Prev = nullptr;
-        Slab->Next = Heap->Head[Class];
-        if (Heap->Head[Class])
-            Heap->Head[Class]->Prev = Slab;
-        Heap->Head[Class] = Slab;
+        Slab->Next = ListHead;
+        if (ListHead)
+            ListHead->Prev = Slab;
+        ListHead = Slab;
     }
 
-    auto UnlinkSlab(ThreadHeap* Heap, const std::uint8_t Class, SlabHeader* Slab) noexcept -> void
+    auto UnlinkSlabFromList(SlabHeader*& ListHead, SlabHeader* Slab) noexcept -> void
     {
         if (Slab->Prev)
             Slab->Prev->Next = Slab->Next;
         else
-            Heap->Head[Class] = Slab->Next;
+            ListHead = Slab->Next;
         if (Slab->Next)
             Slab->Next->Prev = Slab->Prev;
         Slab->Prev = nullptr;
         Slab->Next = nullptr;
+    }
+
+    auto LinkSlabFront(ThreadHeap* Heap, const std::uint8_t Class, SlabHeader* Slab) noexcept -> void
+    {
+        Slab->InFullList = 0U;
+        LinkSlabToList(Heap->Head[Class], Slab);
+    }
+
+    auto LinkSlabFull(ThreadHeap* Heap, const std::uint8_t Class, SlabHeader* Slab) noexcept -> void
+    {
+        Slab->InFullList = 1U;
+        LinkSlabToList(Heap->FullHead[Class], Slab);
+    }
+
+    auto UnlinkSlab(ThreadHeap* Heap, const std::uint8_t Class, SlabHeader* Slab) noexcept -> void
+    {
+        if (Slab->InFullList != 0U)
+        {
+            UnlinkSlabFromList(Heap->FullHead[Class], Slab);
+            Slab->InFullList = 0U;
+        }
+        else
+        {
+            UnlinkSlabFromList(Heap->Head[Class], Slab);
+        }
     }
 
     auto DrainRemote(SlabHeader* Slab) noexcept -> void
@@ -282,6 +328,83 @@ namespace
             Slab->LocalFree = List;
             --Slab->UsedBlocks;
             List = Next;
+        }
+    }
+
+    auto TrimHeap(ThreadHeap* Heap) noexcept
+        -> void
+    {
+        if (!Heap)
+        {
+            return;
+        }
+        for (std::uint8_t Class = 0U; Class < NumClasses; ++Class)
+        {
+            auto* Current = Heap->Head[Class];
+            while (Current)
+            {
+                auto* Next = Current->Next;
+                if (Current->RemoteFree.load(std::memory_order_relaxed))
+                {
+                    DrainRemote(Current);
+                }
+                // 其他线程只发布归还链。只有当前独占者扣减计数，因此零计数已覆盖所有远端使用者。
+                if (Current->UsedBlocks == 0U)
+                {
+                    if (Current->InIdleCount != 0U)
+                    {
+                        --Heap->IdleCount[Class];
+                    }
+                    UnlinkSlab(Heap, Class, Current);
+                    GlobalArena.DecommitSlab(Current);
+                }
+                Current = Next;
+            }
+            Current = Heap->FullHead[Class];
+            while (Current)
+            {
+                auto* Next = Current->Next;
+                if (Current->RemoteFree.load(std::memory_order_relaxed))
+                {
+                    DrainRemote(Current);
+                    if (Current->UsedBlocks == 0U)
+                    {
+                        UnlinkSlab(Heap, Class, Current);
+                        GlobalArena.DecommitSlab(Current);
+                    }
+                    else if (Current->LocalFree)
+                    {
+                        UnlinkSlab(Heap, Class, Current);
+                        LinkSlabFront(Heap, Class, Current);
+                    }
+                }
+                Current = Next;
+            }
+        }
+    }
+
+    auto TrimCurrentHeap() noexcept
+        -> void
+    {
+        TrimHeap(CurrentThreadHeap.Heap);
+    }
+
+    auto TrimOrphanedHeaps() noexcept
+        -> void
+    {
+        auto* const Local = CurrentThreadHeap.Heap;
+        for (auto& Slot : HeapPool)
+        {
+            if (&Slot == Local || Slot.InUse.load(std::memory_order_relaxed))
+            {
+                continue;
+            }
+            if (Slot.InUse.exchange(true, std::memory_order_acquire))
+            {
+                continue;
+            }
+            TrimHeap(&Slot);
+            Slot.InUse.store(false, std::memory_order_release);
         }
     }
 
@@ -299,6 +422,7 @@ namespace
         Slab->UsedBlocks = 0U;
         Slab->SizeClass = Class;
         Slab->InIdleCount = 0U;
+        Slab->InFullList = 0U;
         Slab->RemoteFree.store(nullptr, std::memory_order_relaxed);
         auto* Base = reinterpret_cast<std::byte*>(Slab) + sizeof(SlabHeader);
         void* Head = nullptr;
@@ -331,9 +455,14 @@ namespace
                 --Heap->IdleCount[Class];
             }
             ++Slab->UsedBlocks;
+            if (!Slab->LocalFree && Slab->RemoteFree.load(std::memory_order_relaxed) == nullptr)
+            {
+                UnlinkSlab(Heap, Class, Slab);
+                LinkSlabFull(Heap, Class, Slab);
+            }
             return Ptr;
         }
-        // 慢路径 1：优先就地排空头 Slab 的跨线程释放链，命中即免去全链遍历
+        // 慢路径 1：优先就地排空头 Slab 的跨线程释放链，命中即免去遍历
         if (Slab && Slab->RemoteFree.load(std::memory_order_relaxed) != nullptr)
         {
             DrainRemote(Slab);
@@ -347,10 +476,15 @@ namespace
                     --Heap->IdleCount[Class];
                 }
                 ++Slab->UsedBlocks;
+                if (!Slab->LocalFree && Slab->RemoteFree.load(std::memory_order_relaxed) == nullptr)
+                {
+                    UnlinkSlab(Heap, Class, Slab);
+                    LinkSlabFull(Heap, Class, Slab);
+                }
                 return Ptr;
             }
         }
-        // 慢路径 2：尝试回收本档各 Slab 的跨线程释放链，并顺带释放多余完全空闲 Slab 归还物理内存
+        // 慢路径 2：扫描部分可用链，找到首个可用 Slab 立即停止；空页仅超滞回上限时释放
         auto* Cur = Slab;
         SlabHeader* Chosen = nullptr;
         while (Cur)
@@ -358,26 +492,38 @@ namespace
             auto* Next = Cur->Next;
             if (!Cur->LocalFree && Cur->RemoteFree.load(std::memory_order_relaxed) != nullptr)
                 DrainRemote(Cur);
-            if (Cur->UsedBlocks == 0U && Cur->RemoteFree.load(std::memory_order_acquire) == nullptr)
+            if (Cur->LocalFree)
             {
-                if (Chosen != nullptr && Heap->IdleCount[Class] >= MaxIdleSlabsPerClass)
-                {
-                    if (Cur->InIdleCount != 0U)
-                        --Heap->IdleCount[Class];
-                    UnlinkSlab(Heap, Class, Cur);
-                    GlobalArena.DecommitSlab(Cur);
-                    Cur = Next;
-                    continue;
-                }
-                if (Chosen != nullptr && Cur->InIdleCount == 0U)
-                {
-                    Cur->InIdleCount = 1U;
-                    ++Heap->IdleCount[Class];
-                }
-            }
-            if (!Chosen && Cur->LocalFree)
                 Chosen = Cur;
+                break;
+            }
+            UnlinkSlab(Heap, Class, Cur);
+            LinkSlabFull(Heap, Class, Cur);
             Cur = Next;
+        }
+        if (!Chosen)
+        {
+            // 仅扫描有限步满链回收跨线程归还，避免 O(S) 遍历全表
+            constexpr std::size_t MaxFullScan = 16U;
+            std::size_t Scanned = 0U;
+            auto* FullCur = Heap->FullHead[Class];
+            while (FullCur && Scanned < MaxFullScan)
+            {
+                auto* Next = FullCur->Next;
+                ++Scanned;
+                if (FullCur->RemoteFree.load(std::memory_order_relaxed) != nullptr)
+                {
+                    DrainRemote(FullCur);
+                    if (FullCur->LocalFree)
+                    {
+                        UnlinkSlab(Heap, Class, FullCur);
+                        LinkSlabFront(Heap, Class, FullCur);
+                        Chosen = FullCur;
+                        break;
+                    }
+                }
+                FullCur = Next;
+            }
         }
         if (!Chosen)
         {
@@ -398,6 +544,11 @@ namespace
             --Heap->IdleCount[Class];
         }
         ++Chosen->UsedBlocks;
+        if (!Chosen->LocalFree && Chosen->RemoteFree.load(std::memory_order_relaxed) == nullptr)
+        {
+            UnlinkSlab(Heap, Class, Chosen);
+            LinkSlabFull(Heap, Class, Chosen);
+        }
         return Ptr;
     }
 
@@ -410,12 +561,17 @@ namespace
             *static_cast<void**>(Ptr) = Slab->LocalFree;
             Slab->LocalFree = Ptr;
             --Slab->UsedBlocks;
+            const auto Class = Slab->SizeClass;
+            if (Slab->InFullList != 0U)
+            {
+                UnlinkSlab(ThisHeap, Class, Slab);
+                LinkSlabFront(ThisHeap, Class, Slab);
+            }
             if (Slab->UsedBlocks == 0U)
             {
-                const auto Class = Slab->SizeClass;
                 if (Slab->RemoteFree.load(std::memory_order_acquire) == nullptr)
                 {
-                    if (ThisHeap->IdleCount[Class] >= MaxIdleSlabsPerClass && Slab != ThisHeap->Head[Class])
+                    if (ThisHeap->IdleCount[Class] >= MaxIdleSlabsPerClass)
                     {
                         UnlinkSlab(ThisHeap, Class, Slab);
                         GlobalArena.DecommitSlab(Slab);

@@ -21,6 +21,10 @@ namespace Prism::Network
         std::shared_ptr<Prism::Network::Dns::Resolver> Resolver;
         /** @brief 单次拨号使用的总超时预算。 */
         std::chrono::milliseconds Timeout;
+        /** @brief 出站目标 IP 地址访问策略。 */
+        OutboundPolicy Outbound{OutboundPolicy::AllowAll};
+        /** @brief 是否允许使用 IPv6 拨号候选。 */
+        bool EnableIpv6{true};
     };
 
     /**

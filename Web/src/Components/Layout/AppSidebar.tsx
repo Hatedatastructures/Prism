@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Menu, X } from 'lucide-react';
 import { NavLink } from 'react-router';
 import { Button } from '@/Components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/Components/ui/tooltip';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '@/Components/ui/sheet';
 import { Navigation } from '../../App/Navigation';
 import { WithTime } from '../../Features/TimeRange';
@@ -11,20 +12,28 @@ import { WithTime } from '../../Features/TimeRange';
 type NavigationInput = Readonly<{ Search: URLSearchParams }>;
 
 export function AppNavigation(
-    { Search, OnNavigate }: NavigationInput & Readonly<{ OnNavigate?: () => void }>,
+    { Search, OnNavigate, Compact }: NavigationInput & Readonly<{ OnNavigate?: () => void; Compact?: boolean }>,
 ): ReactNode {
     return (
-        <nav className="prism-workspace-nav" aria-label="主导航">
+        <nav className="prism-workspace-nav" aria-label="主导航" id={OnNavigate ? undefined : 'prism-desktop-nav'}>
             {Navigation.map(Group => (
                 <div key={Group.Label} className="prism-nav-group" role="group" aria-label={Group.Label}>
                     <p aria-hidden="true">{Group.Label}</p>
-                    {Group.Items.map(Item => (
-                        <NavLink key={Item.Path} to={WithTime(Item.Path, Search)} end
-                            className="prism-workspace-link" onClick={OnNavigate}>
-                            <Item.Icon aria-hidden="true" />
-                            {Item.Label}
-                        </NavLink>
-                    ))}
+                    {Group.Items.map(Item => {
+                        const Link = (
+                            <NavLink key={Item.Path} to={WithTime(Item.Path, Search)} end
+                                className="prism-workspace-link" aria-label={Item.Label} onClick={OnNavigate}>
+                                <Item.Icon aria-hidden="true" />
+                                <span>{Item.Label}</span>
+                            </NavLink>
+                        );
+                        return Compact ? (
+                            <Tooltip key={Item.Path}>
+                                <TooltipTrigger asChild>{Link}</TooltipTrigger>
+                                <TooltipContent side="right" sideOffset={12}>{Item.Label}</TooltipContent>
+                            </Tooltip>
+                        ) : Link;
+                    })}
                 </div>
             ))}
         </nav>

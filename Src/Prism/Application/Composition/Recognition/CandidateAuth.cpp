@@ -8,6 +8,7 @@
 #include <Prism/Protocols/Proxy/Trojan/Wire/Credential.hpp>
 #include <Prism/Protocols/Proxy/Trojan/Wire/Request.hpp>
 #include <Prism/Protocols/Proxy/Vless/Wire/Request.hpp>
+#include <Prism/Protocols/Proxy/Vmess/Auth/Id.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Credentials.hpp>
 #include <Prism/Protocols/Proxy/Vmess/Wire/Request.hpp>
 #include <Prism/Runtime/Recognition/FastClassifier.hpp>
@@ -240,7 +241,6 @@ namespace Prism::Composition::Recognition
             {
                 return NoMatch(RequestData.Id);
             }
-            const auto Credential = Prism::Trojan::Credential(RequestData.Password);
             const std::string_view Got(reinterpret_cast<const char*>(Data.data()),
                 Prism::Trojan::CredentialLen);
             bool Authenticated = false;
@@ -252,6 +252,7 @@ namespace Prism::Composition::Recognition
             }
             else
             {
+                const auto Credential = Prism::Trojan::Credential(RequestData.Password);
                 Authenticated = Prism::ConstantTimeEqual(Got, Credential);
             }
             if (!Authenticated)
@@ -275,9 +276,20 @@ namespace Prism::Composition::Recognition
         auto InspectVmessUuid(const std::array<std::uint8_t, 16>& Uuid, const Core::ProbeSnapshot& Snapshot)
             -> VmessRequestInspection
         {
+            constexpr std::size_t MinVmessHeaderBytes = 16U + 18U + 8U + 18U;
+            const auto Data = SnapshotBytes(Snapshot);
+            if (Data.size() < MinVmessHeaderBytes)
+            {
+                return {Core::MatchState::NeedMore, std::nullopt, MinVmessHeaderBytes};
+            }
+            const auto CmdKey = Prism::Vmess::CmdKeyFromUuid(Uuid);
+            if (Prism::Vmess::ValidateAuthId(CmdKey,
+                    std::span<const std::uint8_t, 16>(Data.data(), 16U)) != Prism::Error::None)
+            {
+                return {};
+            }
             Prism::Vmess::Parser Parser(Uuid);
             std::error_code Error;
-            const auto Data = SnapshotBytes(Snapshot);
             Parser.Put(Net::const_buffer(Data.data(), Data.size()), Error);
             if (IsNeedMore(Error))
             {
@@ -326,6 +338,10 @@ namespace Prism::Composition::Recognition
             const Prism::Account::CredentialMaterial& Material) const
             -> void
         {
+            if (State.State == Core::MatchState::Authenticated)
+            {
+                return;
+            }
             if (const auto Uuid = Prism::Vmess::Credentials::CopyUuid(Material.Credential.View()))
             {
                 UpdateVmessTrial(State, InspectVmessUuid(*Uuid, Snapshot));
@@ -437,6 +453,7 @@ namespace Prism::Composition::Recognition
             Spec.Priority = Options.Priority;
             Spec.Tier = Options.Tier;
             Spec.Fallback = Options.Fallback;
+            Spec.DirectReplayCommit = true;
             Spec.Commit = CommitFor();
             return Spec;
         }

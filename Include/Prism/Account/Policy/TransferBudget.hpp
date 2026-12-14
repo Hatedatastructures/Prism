@@ -37,7 +37,7 @@ namespace Prism::Account
         };
 
         /** @brief 账户内嵌的方向桶状态；实现留在 XferBudget.cpp。 */
-        class BandwidthBucket final
+        class alignas(64) BandwidthBucket final
         {
         public:
             /**
@@ -151,7 +151,7 @@ namespace Prism::Account
 
         /**
          * @brief 按当前策略和已知信用检查准入。
-         * @return 有策略且不限流量，或限额非零且信用或账本余量非零时返回 true；否则返回 false。
+         * @return 有策略且不限流量，或信用或账本余量非零时返回 true，否则返回 false。
          */
         [[nodiscard]] auto AdmissionAllowed() const noexcept
             -> bool;
@@ -163,6 +163,15 @@ namespace Prism::Account
          */
         [[nodiscard]] auto Read()
             -> Net::awaitable<std::expected<UsageSnapshot, Failure>>;
+
+        /**
+         * @brief 核对当前周期后在持久账本上执行有修订保护的调整。
+         * @param Request 携带周期起点、预期修订、幂等键和原因，额度上限由活动策略提供。
+         * @return 等待账本提交。周期或修订不符、额度无效、存储失败时返回错误。
+         * @details 等待期间须保持本对象有效。
+         */
+        [[nodiscard]] auto Adjust(UsageAdjustmentRequest Request)
+            -> Net::awaitable<std::expected<void, Failure>>;
 
         /**
          * @brief 将当前信用的消耗量结算到持久存储。
@@ -244,13 +253,13 @@ namespace Prism::Account
         /** @brief 持久请求的进程内编号；零表示不可用。 */
         const std::uint64_t RequestNamespace_;
         /** @brief 上传和下载各自使用的带宽桶。 */
-        std::array<Detail::BandwidthBucket, 2> Bandwidth_;
+        alignas(64) std::array<Detail::BandwidthBucket, 2> Bandwidth_;
         /** @brief 当前持久预约对应的共享流量信用。 */
-        std::atomic<std::shared_ptr<Detail::UsageCredit>> Credit_;
+        alignas(64) std::atomic<std::shared_ptr<Detail::UsageCredit>> Credit_;
         /** @brief 最近发布的信用块对应的策略版本。 */
         std::atomic<std::uint64_t> Version_{0};
         /** @brief 最近读取或结算得到的账本剩余字节缓存；预约失败时清零。 */
-        std::atomic<std::uint64_t> Available_{0};
+        alignas(64) std::atomic<std::uint64_t> Available_{0};
         /** @brief 生成持久预约请求键时使用的递增序号。 */
         std::atomic<std::uint64_t> Sequence_{1};
         /** @brief 保护信用预约、读取与结算慢路径的原子门。 */

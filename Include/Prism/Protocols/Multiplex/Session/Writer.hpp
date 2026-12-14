@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 #include <utility>
@@ -102,7 +103,8 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode)
+    inline auto Session<C, Memory>::EnqueueWrite(std::vector<std::uint8_t> Frame, ProtocolEc& ErrorCode,
+        const bool AllowControlSlack)
         -> std::shared_ptr<WriteRequest>
     {
         if (SessionClosed_ || !Raw_ || !Raw_->IsOpen())
@@ -112,8 +114,21 @@ namespace Prism::Mux
         }
         if (Opt_.MaxPendingWriteBytes != 0)
         {
-            const auto Used = (std::min)(PendingWriteBytes_, Opt_.MaxPendingWriteBytes);
-            if (Frame.size() > Opt_.MaxPendingWriteBytes - Used)
+            constexpr std::size_t ControlFrameBudgetSlack{4096U};
+            auto Limit = Opt_.MaxPendingWriteBytes;
+            if (AllowControlSlack)
+            {
+                if (Limit <= (std::numeric_limits<std::size_t>::max)() - ControlFrameBudgetSlack)
+                {
+                    Limit += ControlFrameBudgetSlack;
+                }
+                else
+                {
+                    Limit = (std::numeric_limits<std::size_t>::max)();
+                }
+            }
+            const auto Used = (std::min)(PendingWriteBytes_, Limit);
+            if (Frame.size() > Limit - Used)
             {
                 ErrorCode = make_error_code(Error::BadLength);
                 return {};
@@ -131,11 +146,12 @@ namespace Prism::Mux
     }
 
     template <typename C, Prism::Memory::Restrict Memory>
-    inline auto Session<C, Memory>::RawWrite(std::vector<std::uint8_t> Frame) -> Net::awaitable<ProtocolEc>
+    inline auto Session<C, Memory>::RawWrite(std::vector<std::uint8_t> Frame, const bool AllowControlSlack)
+        -> Net::awaitable<ProtocolEc>
     {
         co_await Net::dispatch(Ex_, Net::use_awaitable);
         ProtocolEc ErrorCode;
-        auto Request = EnqueueWrite(std::move(Frame), ErrorCode);
+        auto Request = EnqueueWrite(std::move(Frame), ErrorCode, AllowControlSlack);
         if (!Request)
         {
             co_return ErrorCode;

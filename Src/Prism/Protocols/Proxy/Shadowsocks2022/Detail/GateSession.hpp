@@ -3,6 +3,7 @@
  * @brief 认证后的 SS2022 UDP 会话与出站任务。
  */
 #pragma once
+#include <Prism/Contracts/Services/PayloadBudget.hpp>
 
 #include <Prism/Protocols/Proxy/Shadowsocks2022/GateState.hpp>
 
@@ -30,6 +31,8 @@ namespace Prism::Shadowsocks2022
         Prism::Protocols::CredentialPin Credential;
         /** @brief 本会话持有的账户租约。 */
         Prism::Account::AccountLease Lease;
+        /** @brief 在已认证账户下共享的传输额度。 */
+        Prism::Contract::PayloadAccess Budget{};
         /** @brief 本会话持有的配置代次使用租约。 */
         Prism::Foundation::GenerationUseLease GenerationUse;
         /** @brief 最近一次认证包的客户端端点。 */
@@ -72,5 +75,15 @@ namespace Prism::Shadowsocks2022
         std::optional<Prism::Crypto::AeadContext> InboundAead;
         /** @brief 根据客户端会话标识派生的入站子密钥。 */
         std::vector<std::uint8_t> InboundSubkey;
+        /** @brief 尚未刷入流量统计的累计上行字节数。 */
+        std::size_t PendingUploadBytes{0};
+        /** @brief 尚未刷入流量统计的累计下行字节数。 */
+        std::size_t PendingDownloadBytes{0};
+        /** @brief 自上次刷入以来累计已转发数据包数。 */
+        std::size_t PendingTrafficPackets{0};
+        /** @brief 最近一次向流量统计刷入字节的时间点。 */
+        Clock::time_point LastTrafficFlush{};
+        /** @brief 本会话是否已完成首次字节统计上报。 */
+        bool FirstTrafficReported{false};
     };
 } // namespace Prism::Shadowsocks2022

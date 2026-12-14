@@ -14,18 +14,22 @@ import { ResolveTimeRange, TimeRanges as Ranges } from '../Api/TimeRange';
  * @brief 根据路由查询参数解析当前历史时间范围。
  * @return 时间范围、有效状态和缓存键。
  */
-export function useTimeRange() {
+export function useTimeRange(AnchorMs?: number) {
     const [Params] = useSearchParams();
     const Range = Params.get('range') ?? '15m';
     const From = Params.get('from') ?? '',
         To = Params.get('to') ?? '';
-    return useMemo(() => ResolveTimeRange({ Range, From, To, Now: Date.now() }), [Range, From, To]);
+    return useMemo(
+        () => ResolveTimeRange({ Range, From, To, Now: AnchorMs ?? Date.now() }),
+        [Range, From, To, AnchorMs],
+    );
 }
 /**
  * @brief 显示历史范围选择器或当前能力状态。
+ * @param ErrorId 多个选择器同时存在时区分各自的错误说明。
  * @return 时间范围控制组件。
  */
-export function TimeRangeControl(): ReactNode {
+export function TimeRangeControl({ ErrorId = 'time-range-error' }: Readonly<{ ErrorId?: string }>): ReactNode {
     const [Params, SetParams] = useSearchParams();
     const Services = useAdminServices();
     const Bootstrap = useBootstrapIdentity();
@@ -37,9 +41,18 @@ export function TimeRangeControl(): ReactNode {
         const Next = new URLSearchParams(Params);
         if (Value) Next.set(Key, Value);
         else Next.delete(Key);
-        if (Key === 'range' && Value === 'custom' && !Next.has('from')) {
-            Next.set('from', new Date(Date.now() - 3_600_000).toISOString());
-            Next.set('to', new Date().toISOString());
+        if (Key === 'range' && Value === 'custom' && (!Next.has('from') || !Next.has('to'))) {
+            const Now = Date.now();
+            const ParsedFrom = Next.has('from') ? Date.parse(Next.get('from') ?? '') : Number.NaN;
+            const ParsedTo = Next.has('to') ? Date.parse(Next.get('to') ?? '') : Number.NaN;
+            if (!Next.has('from')) {
+                const End = Number.isFinite(ParsedTo) ? ParsedTo : Now;
+                Next.set('from', new Date(End - 3_600_000).toISOString());
+            }
+            if (!Next.has('to')) {
+                const End = Number.isFinite(ParsedFrom) && ParsedFrom >= Now ? ParsedFrom + 3_600_000 : Now;
+                Next.set('to', new Date(End).toISOString());
+            }
         }
         SetParams(Next, { replace: true });
     }
@@ -87,7 +100,7 @@ export function TimeRangeControl(): ReactNode {
                         type="datetime-local"
                         aria-label="开始时间"
                         aria-invalid={Resolved.InvalidReason ? true : undefined}
-                        aria-describedby={Resolved.InvalidReason ? 'time-range-error' : undefined}
+                        aria-describedby={Resolved.InvalidReason ? ErrorId : undefined}
                         value={LocalValue(Params.get('from'))}
                         onChange={Event =>
                             Update(
@@ -102,7 +115,7 @@ export function TimeRangeControl(): ReactNode {
                         type="datetime-local"
                         aria-label="结束时间"
                         aria-invalid={Resolved.InvalidReason ? true : undefined}
-                        aria-describedby={Resolved.InvalidReason ? 'time-range-error' : undefined}
+                        aria-describedby={Resolved.InvalidReason ? ErrorId : undefined}
                         value={LocalValue(Params.get('to'))}
                         onChange={Event =>
                             Update('to', Event.target.value ? new Date(Event.target.value).toISOString() : '')
@@ -111,7 +124,7 @@ export function TimeRangeControl(): ReactNode {
                 </>
             )}
             {Resolved.InvalidReason && (
-                <span id="time-range-error" className="text-xs text-destructive" role="alert">
+                <span id={ErrorId} className="text-xs text-destructive" role="alert">
                     {Resolved.InvalidReason}
                 </span>
             )}
@@ -135,15 +148,18 @@ function LocalValue(Value: string | null): string {
  * @param Key 范围内的资源键。
  * @param Metric 指标名称，默认为流量。
  * @param Enabled 是否启用查询。
+ * @param Identity 资源身份，防止复用同号槽位的历史缓存。
  * @return 历史查询状态；无效范围时不发起查询，相对范围在真实模式下刷新。
  */
-export function useHistory(Scope: HistoryScope, Key = '', Metric: HistoryMetric = 'traffic', Enabled = true) {
+export function useHistory(
+    Scope: HistoryScope, Key = '', Metric: HistoryMetric = 'traffic', Enabled = true, Identity = '',
+) {
     const Services = useAdminServices(),
         Range = useTimeRange();
     return useQuery({
-        queryKey: ['operations', 'history', Scope, Key, Metric, Range.Key],
+        queryKey: ['operations', 'history', Scope, Key, Metric, Range.Key, Identity],
         enabled: Range.Valid && Enabled,
-        queryFn: () => {
+        queryFn: ({ signal }) => {
             if (!Services.Data.GetHistory)
                 throw new Error('当前数据源尚未提供窗口历史；不会用累计 P95 或演示样本代替');
             const To = Range.Fixed ? Range.To : new Date().toISOString();
@@ -155,9 +171,9 @@ export function useHistory(Scope: HistoryScope, Key = '', Metric: HistoryMetric 
                 From: Range.Fixed ? Range.From : new Date(Date.parse(To) - WindowMs).toISOString(),
                 To,
                 MaxPoints: 1200,
-            });
+            }, signal);
         },
-        refetchInterval: !Range.Fixed && Services.Mode === 'live' ? 5000 : false,
+        refetchInterval: !Range.Fixed && (Services.Mode === 'live' || Scope === 'process') ? 5000 : false,
         refetchIntervalInBackground: false,
         refetchOnWindowFocus: !Range.Fixed,
         retry: false,

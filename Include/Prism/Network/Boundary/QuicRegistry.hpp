@@ -7,6 +7,7 @@
 
 #include <Prism/Contracts/Transport/QuicConnection.hpp>
 #include <Prism/Infra/Fault/Failure.hpp>
+#include <Prism/Infra/Support/IngressGuard.hpp>
 #include <Prism/Network/Boundary/QuicBudget.hpp>
 #include <Prism/Network/Boundary/QuicTypes.hpp>
 #include <Prism/Network/Packet/Classifier.hpp>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 
 namespace Prism::Boundary
 {
@@ -70,6 +72,8 @@ namespace Prism::Boundary
             std::function<void(std::size_t)> BeforePeerMigrationIndexInsert;
             /** @brief listener 的串行 executor；空值时不自动接力关闭或接纳新 peer 的迁移候选包。 */
             Net::any_io_executor Executor;
+            /** @brief 可选的按源 IP 并发、速率与认证失败准入守卫。 */
+            std::shared_ptr<Prism::Foundation::IngressGuard> Ingress;
         };
 
         /** @brief 将一个 CID alias 绑定到现有协议租约和 peer。 */
@@ -199,6 +203,14 @@ namespace Prism::Boundary
          * @return 共享预算当前记录的活动连接数。
          */
         [[nodiscard]] auto ActiveConnectionCount() const noexcept
+            -> std::size_t;
+
+        /**
+         * @brief 按协议绑定标识读取当前活跃的 QUIC 连接数。
+         * @param BindingId 同步借用的协议绑定标识。
+         * @return 对应绑定当前保留的活跃连接数；无活跃连接时返回零。
+         */
+        [[nodiscard]] auto ActiveConnectionCountByBinding(std::string_view BindingId) const noexcept
             -> std::size_t;
 
         /**

@@ -227,7 +227,7 @@ namespace Prism::Mux::Detail
             -> void;
 
         /**
-         * @brief 查询根会话记录的终态首因。
+         * @brief 查询持久失败记录，不含已完成排空的对端读复位。
          * @return 已记录的失败；尚无失败时返回成功值。
          */
         [[nodiscard]] auto HistoricalFailure() const noexcept
@@ -256,6 +256,7 @@ namespace Prism::Mux::Detail
 
         /**
          * @brief 启动一次根会话运行，并在结束时尝试排空资源。
+         * @details 排空成功后仍向本次会话返回对端读复位及其原生错误。
          * @param Request 按值接收的根租约和运行上下文。
          * @return 重复启动、运行或排空失败时返回错误；资源是否退休由 IsRetired 查询。
          */

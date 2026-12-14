@@ -258,6 +258,8 @@ namespace Prism::Recognition
         bool InspectSatisfiesPrepare{false};
         /** @brief 配置模式是否可按当前可用窗口推进增量探测。 */
         bool UseAvailableWindow{false};
+        /** @brief 提交阶段是否只做无副作用前缀回放，可走零协程同步提交路径。 */
+        bool DirectReplayCommit{false};
         /** @brief 首次结构检查需要的最少字节数。 */
         std::size_t MinimumBytes{1};
         /** @brief 纯结构检查回调。 */

@@ -8,6 +8,7 @@
 
 #include <Prism/Infra/Fault/Failure.hpp>
 #include <Prism/Infra/Support/FlowSink.hpp>
+#include <Prism/Network/AddressPolicy.hpp>
 #include <Prism/Network/Dns/Resolver.hpp>
 #include <Prism/Network/Target.hpp>
 
@@ -144,6 +145,9 @@ namespace Prism::Network::Dialer
 
         /** @brief 可选候选连接函数；为空时使用真实 socket 连接。 */
         ConnectFn Connect{};
+
+        /** @brief 出站目标 IP 地址访问策略。 */
+        OutboundPolicy Outbound{OutboundPolicy::AllowAll};
     };
 
     /**

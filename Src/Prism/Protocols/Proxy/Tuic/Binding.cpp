@@ -69,14 +69,18 @@ namespace Prism::Tuic
             return std::unexpected(Prism::Contract::ProviderFailure{
                 Prism::Contract::ProviderError::DispatchUnavailable, {}, "Quic.Accept"});
         }
-        auto Prep = Prism::Protocols::PrepareQuicAccept(Value->Input, Value->Services.Network, Lifetime_,
+        auto Prep = Prism::Protocols::PrepareQuicAccept(
+            Prism::Protocols::QuicAcceptPrepContext{Value->Input, Value->Services.Network, Lifetime_},
             std::move(Request));
         if (!Prep)
         {
             return std::unexpected(Prep.error());
         }
         auto Owner = std::make_shared<QuicSession>(Value, std::move(*Prep));
-        Owner->Build();
+        if (const auto Built = Owner->Build(); !Built)
+        {
+            return std::unexpected(Built.error());
+        }
         if (!Lifetime_->Track(Owner))
         {
             return std::unexpected(Prism::Contract::ProviderFailure{Prism::Contract::ProviderError::Cancelled,

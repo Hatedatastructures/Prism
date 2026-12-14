@@ -75,10 +75,22 @@ namespace Prism::Vless::Xudp
     {
         FrameCompletion Completion(Root);
         FrameRead Input(Root->Inbound, Root->Borrowed.get());
+        constexpr std::size_t YieldBurstPackets = 32U;
+        std::size_t BufferedBurst = 0U;
         while (!Root->Stopping.load())
         {
             if (Input.HasBuffered())
-                co_await Net::post(Root->Executor, Net::use_awaitable);
+            {
+                if (++BufferedBurst >= YieldBurstPackets)
+                {
+                    BufferedBurst = 0U;
+                    co_await Net::post(Root->Executor, Net::use_awaitable);
+                }
+            }
+            else
+            {
+                BufferedBurst = 0U;
+            }
             if (Root->Stopping.load())
                 break;
             auto Packet = co_await ReadBufferedFrame(Input);

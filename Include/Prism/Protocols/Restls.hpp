@@ -33,8 +33,8 @@ namespace Prism::Restls
      */
     struct Failure final
     {
-        /** @brief Restls 协议或传输错误分类。 */
-        Prism::Error Code{Prism::Error::None};
+        /** @brief 协议错误在产生时映射为领域码，拨号和传输保留原分类。 */
+        Prism::Fault::Code Code{Prism::Fault::Code::Success};
         /** @brief 原生 I/O 错误原因，可为空。 */
         std::error_code Native{};
         /** @brief 失败前由底层传输完成的字节数。 */
@@ -42,14 +42,14 @@ namespace Prism::Restls
 
         /**
          * @brief 检查结果是否成功。
-         * @return 协议码为 None 且没有原生错误时返回 true，否则返回 false。
+         * @return 领域码为 Success 且没有原生错误时返回 true，否则返回 false。
          */
         [[nodiscard]] auto Succeeded() const noexcept
             -> bool;
 
         /**
          * @brief 检查结果是否包含错误。
-         * @return 协议码非 None 或存在原生错误时返回 true，否则返回 false。
+         * @return 领域码非 Success 或存在原生错误时返回 true，否则返回 false。
          */
         [[nodiscard]] auto Failed() const noexcept
             -> bool;
@@ -65,7 +65,7 @@ namespace Prism::Restls
     /**
      * @brief 将 Restls 错误转换为通用传输错误。
      * @param Value 要转换的错误及进度。
-     * @return 映射后的错误分类和原生原因；返回值不包含字节进度。
+     * @return 原始领域码和原生原因，返回值不包含字节进度。
      */
     [[nodiscard]] auto ToFaultFailure(const Failure& Value) noexcept
         -> Prism::Fault::Failure;
@@ -73,7 +73,7 @@ namespace Prism::Restls
     /**
      * @brief 根据协议码构造结果。
      * @param Code 协议错误分类。
-     * @return 包含协议码、空原生原因和零字节进度的结果。
+     * @return 包含映射后的领域码、空原生原因和零字节进度的结果。
      */
     [[nodiscard]] auto ProtocolFailure(Prism::Error Code) noexcept
         -> Failure;

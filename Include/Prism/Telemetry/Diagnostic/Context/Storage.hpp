@@ -95,12 +95,12 @@ namespace Prism::Diagnose::Detail
             -> void;
     };
 
-    /** @brief process 固定上下文池；原子位图取得和归还均有界。 */
+    /** @brief 进程上下文池，常用槽静态驻留，超过常用容量时按需分配，统一受位图限制。 */
     class ContextPool final
     {
     public:
         /** @brief 进程上下文池的固定槽位数。 */
-        static constexpr std::size_t Capacity = 4096U;
+        static constexpr std::size_t Capacity = 16384U;
         /** @brief 占用位图的 64 位原子字数。 */
         static constexpr std::size_t WordCount = Capacity / 64U;
 
@@ -109,19 +109,21 @@ namespace Prism::Diagnose::Detail
         {
             /** @brief 当前槽位持有的引用数。 */
             std::atomic<std::uint32_t> References{0U};
+            /** @brief 归还时使用的位图索引，与槽的存储地址无关。 */
+            std::uint32_t Index{0U};
             /** @brief 槽位内的上下文数据。 */
             CtxStore Value{};
         };
 
         /**
-         * @brief 尝试取得并初始化一个槽，不等待。
-         * @return 成功时返回持有一份引用的槽；容量耗尽或竞争时返回空指针。
+         * @brief 先尝试常驻槽，全部占用或竞争时从剩余额度申请临时槽。
+         * @return 成功时返回持有一份引用的槽，容量耗尽、分配失败或竞争时返回空指针。
          */
         [[nodiscard]] auto TryAcquire() noexcept
             -> Slot*;
 
         /**
-         * @brief 归还一份槽引用；最后一份引用释放时归还槽位。
+         * @brief 归还一份槽引用，最后一份引用释放时销毁临时存储并归还位图额度。
          * @param Value 本池中持有引用的槽；空指针不操作。
          */
         auto Release(Slot* Value) noexcept
@@ -135,8 +137,10 @@ namespace Prism::Diagnose::Detail
             -> ContextPool&;
 
     private:
-        /** @brief 固定容量的上下文槽位数组。 */
-        std::array<Slot, Capacity> Slots_{};
+        /** @brief 常驻八个位图字，覆盖 512 份并发上下文。 */
+        static constexpr std::size_t InlineWords = 8U;
+        /** @brief 常规负载直接使用静态槽，无需分配。 */
+        std::array<Slot, InlineWords * 64U> Slots_{};
         /** @brief 槽位占用位图；每位对应一个槽。 */
         std::array<std::atomic<std::uint64_t>, WordCount> Used_{};
         /** @brief 选择下次扫描起始位图字的递增提示。 */
@@ -152,7 +156,7 @@ namespace Prism::Diagnose::Detail
         return ProcessContextPool;
     }
 
-    /** @brief copy/move 只调整槽引用，归还不分配且无 executor 依赖。 */
+    /** @brief 复制和移动只调整槽引用，归还不分配且无执行器依赖。 */
     class ContextOwner final
     {
     public:

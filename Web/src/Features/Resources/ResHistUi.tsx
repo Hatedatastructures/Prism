@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { ChartNoAxesCombined } from 'lucide-react';
 import { Button } from '@/Components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/Components/ui/tabs';
-import { TimeChart } from '../../Components/TimeChart';
+import { LatencyLines, TimeChart } from '../../Components/TimeChart';
 import { FormatBytes, FormatTime } from '../../Components/Ui';
 import type { BootstrapSnapshot, OverviewSnapshot } from '../../Services/DataSource';
 import { AppendResourceSample } from './ResHistory';
@@ -48,35 +49,48 @@ const SampleTime = new Intl.DateTimeFormat('zh-CN', {
 const Lines: Record<ChartKind, readonly ChartLine[]> = {
     memory: [
         { Key: 'RssBytes', Label: '进程 RSS', Color: 'var(--plot-line)' },
-        { Key: 'PmrBytes', Label: 'Process PMR 请求量', Color: 'var(--plot-line-soft)', Dash: '6 4' },
-        { Key: 'PoolBytes', Label: 'BytePool 整块占用', Color: 'var(--plot-line-faint)', Dash: '2 4' },
+        { Key: 'PmrBytes', Label: 'PMR 总请求量', Color: 'var(--plot-line-soft)', Dash: '6 4' },
+        { Key: 'PoolBytes', Label: 'BytePool 占用', Color: 'var(--plot-line-faint)', Dash: '2 4' },
     ],
     pmr: [
         { Key: 'PmrAllocateRate', Label: '分配', Color: 'var(--plot-line)' },
         { Key: 'PmrReleaseRate', Label: '释放', Color: 'var(--plot-line-soft)', Dash: '6 4' },
     ],
     pool: [
-        { Key: 'PoolAllocateRate', Label: '成功租约', Color: 'var(--plot-line)' },
-        { Key: 'PoolReleaseRate', Label: '归还租约', Color: 'var(--plot-line-soft)', Dash: '6 4' },
+        { Key: 'PoolAllocateRate', Label: '租约', Color: 'var(--plot-line)' },
+        { Key: 'PoolReleaseRate', Label: '归还', Color: 'var(--plot-line-soft)', Dash: '6 4' },
     ],
-    latency: [
-        { Key: 'P50Ms', Label: 'P50', Color: 'var(--plot-line)' },
-        { Key: 'P95Ms', Label: 'P95', Color: 'var(--plot-line-soft)', Dash: '6 4' },
-        { Key: 'P99Ms', Label: 'P99', Color: 'var(--plot-line-faint)', Dash: '2 4' },
-    ],
+    latency: LatencyLines.map(Line => ({ ...Line, Key: `${Line.Key}Ms` as const })),
 };
 const Descriptions: Record<ChartKind, string> = {
     memory: '三个值覆盖范围不同，不能相加；PMR 是请求字节，BytePool 是整块预约量。',
-    pmr: '相邻快照的成功分配、释放次数之差除以实际间隔；仅覆盖 Process TrackingResource。',
-    pool: '相邻快照的成功租约及归还次数之差除以实际间隔；不包含失败的准入请求。',
+    pmr: '相邻快照的成功分配和释放次数分别按实际间隔折算。',
+    pool: 'BytePool 每秒块租约与归还速率。',
     latency: '识别准入的累计分位桶下界，单位为向下取整的整数毫秒；不是内存分配耗时。',
 };
+
+const PmrScopes = ['进程', '工作线程', '合计'] as const;
+type PmrScope = (typeof PmrScopes)[number];
+const PmrLines: Record<PmrScope, readonly ChartLine[]> = {
+    进程: [{ ...Lines.pmr[0]!, Key: 'ProcessAllocateRate' }, { ...Lines.pmr[1]!, Key: 'ProcessReleaseRate' }],
+    工作线程: [{ ...Lines.pmr[0]!, Key: 'WorkerAllocateRate' }, { ...Lines.pmr[1]!, Key: 'WorkerReleaseRate' }],
+    合计: Lines.pmr,
+};
+
+function ScopedLines(Kind: ChartKind, Scope: PmrScope): readonly ChartLine[] {
+    if (Kind === 'pmr') return PmrLines[Scope];
+    if (Kind !== 'memory' || Scope === '合计') return Lines[Kind];
+    const Key = Scope === '进程' ? 'ProcessPmrBytes' : 'WorkerPmrBytes';
+    return Lines.memory.map(Line =>
+        Line.Key === 'PmrBytes' ? { ...Line, Key, Label: `${Scope} PMR 请求量` } : Line);
+}
 
 export function ResHistUi(
     Input: Readonly<{ Snapshot: OverviewSnapshot; Bootstrap: BootstrapSnapshot; Failed: boolean }>,
 ): ReactNode {
     const [History, SetHistory] = useState<ResourceHistory | null>(null);
     const [Kind, SetKind] = useState<ChartKind>('memory');
+    const [PmrScope, SetPmrScope] = useState<PmrScope>('进程');
     const [SelectedTime, SetSelectedTime] = useState<number | null>(null);
     const Gap = useRef(false);
     const LastAccepted = useRef<{ Scope: string; Time: number } | null>(null);
@@ -133,6 +147,8 @@ export function ResHistUi(
                         <ResourceChart
                             Points={Current?.Points ?? []}
                             Kind={Value}
+                            PmrScope={PmrScope}
+                            OnScope={SetPmrScope}
                             Samples={Samples}
                             Scoped={Scope !== null}
                             ReadablePoints={ReadablePoints}
@@ -150,6 +166,8 @@ function ResourceChart(
     Input: Readonly<{
         Points: readonly ResourcePoint[];
         Kind: ChartKind;
+        PmrScope: PmrScope;
+        OnScope: (Scope: PmrScope) => void;
         Samples: number;
         Scoped: boolean;
         ReadablePoints: readonly ResourcePoint[];
@@ -157,7 +175,8 @@ function ResourceChart(
         OnSelectTime: (Time: number | null) => void;
     }>,
 ): ReactNode {
-    const ChartLines = Lines[Input.Kind];
+    const Scope = Input.PmrScope;
+    const ChartLines = ScopedLines(Input.Kind, Scope);
     const HasValues = Input.Points.some(Point => ChartLines.some(Line => Point[Line.Key] !== null));
     const Empty = !Input.Scoped
         ? '正在核对实例身份；身份不可确认时不拼接采样。'
@@ -181,25 +200,39 @@ function ResourceChart(
         ))
         : 1;
     const AxisScale = 1024 ** Math.min(4, Math.floor(Math.log2(PeakMemory) / 10));
-    const Series = ChartLines.map(Line => ({
+    const FirstReading = Input.Samples === 1 && HasValues && Input.Scoped && Input.Kind === 'memory';
+    const Series = ChartLines.map((Line, Index) => ({
         Key: Line.Key,
         Label: Line.Label,
         Color: Line.Color,
+        Area: Input.Kind === 'latency' ? Line.Key === 'P95Ms' : Index === 0,
         Value: (Point: ResourcePoint) => Point[Line.Key],
         Format,
         ...(Line.Dash ? { Dash: Line.Dash } : {}),
     }));
     return (
         <>
-            <div className="resource-explorer__chart">
+            {(Input.Kind === 'pmr' || Input.Kind === 'memory') && (
+                <div className="flex flex-wrap items-center gap-3 py-2">
+                    <span className="service-meta">PMR 范围</span>
+                    <div className="prism-options" role="group" aria-label="PMR 分配器范围">
+                        {PmrScopes.map(Value => <button type="button" key={Value} onClick={() => Input.OnScope(Value)}
+                            aria-pressed={Value === Scope}>{Value}</button>)}
+                    </div>
+                </div>
+            )}
+            <div className="resource-explorer__chart" data-snapshot={FirstReading}>
                 <div className="resource-explorer__plot">
                     {Empty ? (
-                        <p className="resource-explorer__plot-empty">{Empty}</p>
+                        <p className="resource-explorer__plot-empty">
+                            <ChartNoAxesCombined size={18} strokeWidth={1.7} aria-hidden="true" />
+                            {Empty}
+                        </p>
                     ) : (
                         <TimeChart
                             Points={Input.Points}
                             Series={Series}
-                            AriaLabel={`资源采样：${Descriptions[Input.Kind]}`}
+                            AriaLabel={`资源采样：${Descriptions[Input.Kind]}${Input.Kind === 'pmr' ? Scope : ''}`}
                             FormatTime={FormatSampleTime}
                             FormatAxisTime={Time => ShortWindow ? SubsecondAxisTime.format(Time) : FormatSampleTime(Time)}
                             FormatAxis={Format}
@@ -217,6 +250,7 @@ function ResourceChart(
                         SelectedTime={Input.SelectedTime}
                         OnSelectTime={Input.OnSelectTime}
                         Lines={ChartLines}
+                        Compare={FirstReading}
                         Format={Format}
                     />
                 )}
@@ -234,6 +268,7 @@ function SampleReadings(
         SelectedTime: number | null;
         OnSelectTime: (Time: number | null) => void;
         Lines: readonly ChartLine[];
+        Compare: boolean;
         Format: (Value: number) => string;
     }>,
 ): ReactNode {
@@ -245,20 +280,22 @@ function SampleReadings(
     const Time = SampleTime.format(Point.Time);
     const Readings = Input.Lines.map(Line => {
         const Value = Point[Line.Key];
-        return { ...Line, Reading: Value === null ? '未采集' : Input.Format(Value) };
+        return { ...Line, Value, Reading: Value === null ? '未采集' : Input.Format(Value) };
     });
+    const Maximum = Math.max(1, ...Readings.map(Line => Line.Value ?? 0));
 
     return (
         <div className="resource-explorer__sample" role="group" aria-label="采样点读数">
             <div className="resource-explorer__sample-controls">
                 <div className="resource-explorer__sample-header">
                     <span>{Following ? '最新快照' : '已选快照'}</span>
+                    {Input.Compare && <span>条长按本次最大读数缩放</span>}
                     <time dateTime={new Date(Point.Time).toISOString()}>{Time}</time>
                 </div>
                 {Input.Points.length > 1 && (
                     <div className="resource-explorer__sample-navigation">
                         <input
-                            type="range"
+                            className="prism-sample-slider" type="range"
                             min={0}
                             max={Input.Points.length - 1}
                             value={Index}
@@ -299,6 +336,11 @@ function SampleReadings(
                             <span>{Line.Label}</span>
                         </dt>
                         <dd>{Line.Reading}</dd>
+                        {Input.Compare && Line.Value !== null && (
+                            <dd className="resource-snapshot-bar" aria-hidden="true">
+                                <i style={{ background: Line.Color, width: `${Line.Value / Maximum * 100}%` }} />
+                            </dd>
+                        )}
                     </div>
                 ))}
             </dl>

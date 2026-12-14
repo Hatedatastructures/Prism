@@ -107,12 +107,20 @@ namespace Prism::Runtime::SessionSupport
         -> Prism::Text::FixedText<8U>
     {
         Prism::Text::FixedText<8U> Value;
-        if (Result.preread.empty())
+        unsigned int Byte = 0U;
+        if (Result.HasFirstByte)
+        {
+            Byte = std::to_integer<unsigned int>(Result.FirstByte);
+        }
+        else if (!Result.preread.empty())
+        {
+            Byte = std::to_integer<unsigned int>(Result.preread.front());
+        }
+        else
         {
             Value.Append("None");
             return Value;
         }
-        const auto Byte = std::to_integer<unsigned int>(Result.preread.front());
         Value.Append("0x");
         Value.PushBack(Prism::Text::HexUpperDigits[(Byte >> 4U) & 0x0FU]);
         Value.PushBack(Prism::Text::HexUpperDigits[Byte & 0x0FU]);
@@ -374,12 +382,23 @@ namespace Prism::Runtime::SessionSupport
         {
             Error = FormatErrorCode(Result.NativeError);
         }
-        else if (Result.Error)
+        else if (!TransportFailure && Result.Error)
         {
             Error = FormatErrorCode(Result.Error);
         }
         Prism::Text::FixedText<128U> Reason;
-        if (TransportFailure)
+        const bool Denied = FaultCode == Prism::Fault::Code::Forbidden;
+        if (Denied && Request.Stage == "dial")
+        {
+            Reason.Append("OutboundPolicyDenied");
+        }
+        else if (Denied && TransportFailure &&
+            (Result.Carrier.Carrier == "shadowtls" || Result.Carrier.Carrier == "restls"))
+        {
+            Reason = Prism::Text::PascalCaseValue(Result.Carrier.Carrier);
+            Reason.Append("OutboundPolicyDenied");
+        }
+        else if (TransportFailure)
         {
             Reason = Prism::Text::PascalCaseValue(ClassifyCarrierFailure(FaultCode, Result.NativeError));
         }

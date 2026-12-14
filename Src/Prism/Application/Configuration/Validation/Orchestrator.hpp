@@ -30,7 +30,9 @@ namespace Prism::Application::Configuration::Validation
          * @param Options 借用的校验选项，须活到本对象使用结束。
          */
         RefValOwn(const PrismConfig& Configuration, const ValidationOptions& Options)
-            : Configuration_(Configuration), Options_(Options), References_(RefGraph::Build(Configuration)),
+            : Configuration_(Configuration), Options_(Options),
+              Credentials_{Options, HasNonLoopbackListener(Configuration.Listeners)},
+              References_(RefGraph::Build(Configuration)),
               ProtocolDescriptors_(Configuration.Protocols.size(), nullptr)
         {
         }
@@ -61,7 +63,7 @@ namespace Prism::Application::Configuration::Validation
             {
                 return ResultValue;
             }
-            if (const auto ResultValue = ValidateCarriers(Configuration_.Carriers, Options_, Ids_);
+            if (const auto ResultValue = ValidateCarriers(Configuration_.Carriers, Credentials_, Ids_);
                 !ResultValue)
             {
                 return ResultValue;
@@ -79,7 +81,7 @@ namespace Prism::Application::Configuration::Validation
             {
                 return ResultValue;
             }
-            if (const auto ResultValue = ValidateAccounts(Configuration_, Options_, Ids_); !ResultValue)
+            if (const auto ResultValue = ValidateAccounts(Configuration_, Credentials_, Ids_); !ResultValue)
             {
                 return ResultValue;
             }
@@ -106,6 +108,11 @@ namespace Prism::Application::Configuration::Validation
                 {
                     return Failure(ConfigurationErrorCode::InvalidValue, Path,
                         "protocol Name and Builtin are required");
+                }
+                if (Protocol.Name != Protocol.Builtin)
+                {
+                    return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Name",
+                        "protocol Name must match Builtin");
                 }
                 if (IsCarrierBuiltin(Protocol.Builtin))
                 {
@@ -167,10 +174,12 @@ namespace Prism::Application::Configuration::Validation
                         return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Quic.ServerName",
                             "duplicate QUIC ServerName across shared QUIC listener");
                     }
-                    if (Protocol.Quic->MaxStreams == 0U || Protocol.Quic->MaxDatagrams == 0U)
+                    constexpr std::uint32_t MaxQuicConcurrencyLimit = 65536U;
+                    if (Protocol.Quic->MaxStreams == 0U || Protocol.Quic->MaxStreams > MaxQuicConcurrencyLimit ||
+                        Protocol.Quic->MaxDatagrams == 0U || Protocol.Quic->MaxDatagrams > MaxQuicConcurrencyLimit)
                     {
                         return Failure(ConfigurationErrorCode::InvalidValue, Path + ".Quic",
-                            "QUIC stream and datagram limits must be positive");
+                            "QUIC stream and datagram limits must be between 1 and 65536");
                     }
                     if (Protocol.Quic->HandshakeTimeoutMs == 0U)
                     {
@@ -183,7 +192,7 @@ namespace Prism::Application::Configuration::Validation
                             "QUIC idle timeout must be positive");
                     }
                     if (const auto ResultValue = ValidateSecretReference(Protocol.Quic->CredentialSecretRef,
-                            Path + ".Quic.CredentialSecretRef", Options_);
+                            Path + ".Quic.CredentialSecretRef", Credentials_);
                         !ResultValue)
                     {
                         return ResultValue;
@@ -345,6 +354,8 @@ namespace Prism::Application::Configuration::Validation
         const PrismConfig& Configuration_;
         /** @brief 本次校验借用的选项。 */
         const ValidationOptions& Options_;
+        /** @brief 适用于当前代理入口的凭据策略。 */
+        const CredentialCheck Credentials_;
         /** @brief 配置标识和引用关系快照。 */
         RefGraph References_;
         /** @brief 已登记的配置阶段标识。 */

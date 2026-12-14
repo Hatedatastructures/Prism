@@ -1,10 +1,33 @@
 import { expect, test } from '@playwright/test';
 
-test('概览显示端口、延迟覆盖与连接趋势，入口链接保留演示来源', async ({ page }) => {
+test('真实概览首次请求失败时只给出一次错误，键盘重试后保留焦点', async ({ page }) => {
+    let Attempts = 0;
+    await page.route('**/Operations/**', Route => {
+        Attempts += 1;
+        return Route.abort('connectionrefused');
+    });
+    await page.goto('/?source=live');
+    const Main = page.getByRole('main');
+    const Retry = Main.getByRole('button', { name: '重试读取', exact: true });
+    await expect(Main.getByRole('alert')).toHaveCount(1);
+    await expect(Retry).toBeEnabled();
+    const First = Attempts;
+    await Retry.press('Enter');
+    await expect.poll(() => Attempts).toBeGreaterThan(First);
+    await expect(Retry).toBeEnabled();
+    await expect(Retry).toBeFocused();
+    await expect(Main.getByRole('alert')).toHaveCount(1);
+    await expect(Main.getByRole('region', { name: '运行指标', exact: true })).toHaveCount(0);
+});
+
+test('概览显示端口、延迟覆盖与连接活动，入口链接保留演示来源', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');
     await expect(page.getByRole('heading', { name: '监听端口' })).toBeVisible();
     await expect(page.getByText('Worker 延迟：未采集 · 内存分配延迟：未采集')).toBeVisible();
     await expect(page.getByRole('heading', { name: '连接活动' })).toBeVisible();
+    await expect(page.getByText('传输完成', { exact: true })).toBeVisible();
+    await expect(page.getByText('错误占比', { exact: true })).toBeVisible();
+    await expect(page.getByRole('group', { name: /^TCP 活动 Session/ })).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: '顶部导航' })).toHaveCount(0);
     const Alerts = page.getByRole('region', { name: '近期告警', exact: true });
     await expect(Alerts.getByRole('listitem')).toHaveCount(2);
@@ -17,9 +40,31 @@ test('概览显示端口、延迟覆盖与连接趋势，入口链接保留演�
     expect(EventsHref.pathname).toBe('/events');
     expect(EventsHref.searchParams.get('source')).toBe('demo');
     expect(EventsHref.searchParams.get('range')).toBe('1h');
-    await page.getByRole('link', { name: '查看入口', exact: true }).click();
+    await page.getByRole('link', { name: '查看端口', exact: true }).click();
     await expect(page).toHaveURL(/\/ingresses\?.*source=demo/);
     expect(new URL(page.url()).searchParams.get('range')).toBe('1h');
+});
+
+test('概览中读取传输和线程统计口径，点击分流记录后保留完整身份', async ({ page }) => {
+    await page.goto('/?source=demo&range=1h');
+    const Info = page.getByRole('button', { name: '查看连接统计口径' });
+    await Info.press('Enter');
+    await expect(page.getByRole('dialog', { name: '连接统计口径' })).toContainText('包括复用子流');
+    await page.keyboard.press('Escape');
+    await expect(Info).toBeFocused();
+    const Board = page.getByRole('region', { name: '线程分流', exact: true });
+    const Explain = Board.getByRole('button', { name: '查看线程分流口径' });
+    await Explain.press('Enter');
+    await expect(page.getByRole('dialog', { name: '线程分流口径' })).toContainText('遇满后可以重试');
+    await page.keyboard.press('Escape');
+    await expect(Explain).toBeFocused();
+    await Board.getByRole('link', { name: /^worker-02/ }).click();
+    const Destination = new URL(page.url());
+    expect(Destination.pathname).toBe('/workers');
+    expect(Object.fromEntries(Destination.searchParams)).toMatchObject({
+        worker: 'worker-02', process: 'PRISM-DEMO-01', generation: '42', range: '1h', source: 'demo',
+    });
+    await expect(page.getByRole('heading', { name: 'worker-02', exact: true })).toBeVisible();
 });
 
 test('概览折叠判定依据时仍显示接入异常和不可恢复的事件缺口', async ({ page }) => {
@@ -61,6 +106,19 @@ test('概览首屏呈现主趋势，展开判定依据尊重减少动态效果',
     expect(Animation).toBe('none');
 });
 
+test('可从主图查看采样口径并用 Escape 回到信息按钮', async ({ page }) => {
+    await page.goto('/?source=demo');
+    const Chart = page.getByRole('region', { name: '流量趋势分析', exact: true });
+    const Info = Chart.getByRole('button', { name: '查看流量采样信息', exact: true });
+    const Details = page.getByRole('dialog', { name: '流量采样信息', exact: true });
+    await Info.press('Enter');
+    await expect(Details).toContainText('有效载荷速率');
+    await expect(Details).toContainText('峰值取自所选时间范围');
+    await page.keyboard.press('Escape');
+    await expect(Details).toBeHidden();
+    await expect(Info).toBeFocused();
+});
+
 test('流量图例支持键盘切换高亮并保留两条曲线', async ({ page }) => {
     await page.goto('/?source=demo');
     const Legend = page.getByRole('group', { name: '图例', exact: true });
@@ -84,7 +142,7 @@ test('流量图例支持键盘切换高亮并保留两条曲线', async ({ page 
 
 test('首页资源预览最多三条并保留载入范围和 Worker 复合身份', async ({ page }) => {
     await page.goto('/?source=demo&range=1h');
-    const Names = ['监听端口', 'Worker 调度', '账户使用', '协议使用'];
+    const Names = ['监听端口', '账户使用', '协议使用'];
     for (const Name of Names) {
         const Preview = page.getByRole('region', { name: Name, exact: true });
         await expect(Preview.getByRole('heading', { name: Name, exact: true })).toBeVisible();
@@ -98,7 +156,13 @@ test('首页资源预览最多三条并保留载入范围和 Worker 复合身份
         await expect(Preview.locator('ul > li')).toHaveCount(3);
         await expect(Preview.locator('ul')).toBeVisible();
     }
-    const Worker = page.getByRole('region', { name: 'Worker 调度', exact: true }).locator('ul a').first();
+    const Board = page.getByRole('region', { name: '线程分流', exact: true });
+    await expect(Board.getByRole('heading', { name: 'Worker 调度' })).toBeVisible();
+    await expect(Board).toContainText('接收中 2 / 4');
+    await expect(Board.locator('ul > li')).toHaveCount(4);
+    await expect(Board.locator('ul')).toBeVisible();
+    await expect(page.getByRole('region', { name: '运行资源目录' }).locator('a[href^="/workers"]')).toHaveCount(0);
+    const Worker = Board.locator('ul a').first();
     const Href = new URL((await Worker.getAttribute('href')) ?? '', page.url());
     expect(Href.searchParams.get('worker')).toBe('worker-01');
     expect(Href.searchParams.get('process')).toBe('PRISM-DEMO-01');

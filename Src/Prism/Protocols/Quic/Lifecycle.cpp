@@ -3,6 +3,7 @@
  * @brief 单条 QUIC connection 的关闭、排空和真实退休实现。
  */
 #include <Prism/Infra/Executor/Reaper.hpp>
+#include <Prism/Protocols/Common/Packet/Failure.hpp>
 #include <Prism/Protocols/Quic/Lifecycle.hpp>
 
 #include <boost/asio/co_spawn.hpp>
@@ -68,7 +69,9 @@ namespace Prism::Protocols
 
     QuicLife::QuicLife(QuicPrep Input)
         : Listener_(std::move(Input.Listener)), NativeTls_(Listener_.Tls), Peer_(Input.Request.Peer),
-          Observer_(std::move(Input.Request.OnClosed)), Metadata_(std::move(Input.Request.Metadata)),
+          Observer_(std::move(Input.Request.OnClosed)),
+          AuthenticationObserver_(std::move(Input.Request.OnAuthentication)),
+          Metadata_(std::move(Input.Request.Metadata)),
           Traffic_(std::move(Input.Traffic)), Lifetime_(Input.Lifetime),
           Generation_(std::move(Input.Generation)), GenerationUse_(std::move(Input.Request.GenerationUse)),
           Context_(Prism::Executor::IoContextOwner::Find(Listener_.Executor)),
@@ -339,6 +342,42 @@ namespace Prism::Protocols
             }
             co_return std::unexpected(CloseRequest.error());
         }
+        while (true)
+        {
+            const auto CurrentState = CloseRequest_.load(std::memory_order_acquire);
+            if (CurrentState == CloseRequestState::Completed)
+            {
+                break;
+            }
+            if (CurrentState == CloseRequestState::Failed)
+            {
+                const auto PriorFailure = Failure_.Load();
+                if (PriorFailure.Failed())
+                {
+                    co_return std::unexpected(PriorFailure);
+                }
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::Blocked});
+            }
+            if (CurrentState == CloseRequestState::Open)
+            {
+                const auto RetryCode = LastRetryableFailure_.load(std::memory_order_acquire);
+                if (RetryCode != Prism::Fault::Code::Success)
+                {
+                    co_return std::unexpected(Prism::Fault::Failure{RetryCode});
+                }
+                co_return std::unexpected(Prism::Fault::Failure{Prism::Fault::Code::WouldBlock});
+            }
+            const auto Progress = co_await WaitForCloseProgress();
+            if (!Progress)
+            {
+                const auto PriorFailure = Failure_.Load();
+                if (PriorFailure.Failed())
+                {
+                    co_return std::unexpected(PriorFailure);
+                }
+                co_return std::unexpected(Progress.error());
+            }
+        }
         const auto Drained = co_await Barrier_.Drain();
         if (!Drained)
         {
@@ -439,6 +478,12 @@ namespace Prism::Protocols
         -> const Prism::Contract::RequestMetadata&
     {
         return Metadata_;
+    }
+
+    auto QuicLife::TakeAuthenticationObserver() noexcept
+        -> Prism::Contract::QuicAuthenticationObserver
+    {
+        return std::exchange(AuthenticationObserver_, {});
     }
 
     auto QuicLife::RecordProtocolFailure(Prism::Fault::Failure Reason) noexcept
@@ -555,6 +600,7 @@ namespace Prism::Protocols
         {
             return;
         }
+        LastRetryableFailure_.store(Prism::Fault::Code::Success, std::memory_order_release);
         CloseRequest_.notify_all();
         PeerChangeHandler_.store({}, std::memory_order_release);
         NotifyCloseWaiters();
@@ -647,9 +693,18 @@ namespace Prism::Protocols
     {
         if (!Result)
         {
+            if (Prism::Protocols::DatagramFailure::IsRetryableLifecycle(Result.error()))
+            {
+                LastRetryableFailure_.store(Result.error().Code, std::memory_order_release);
+                CloseRequest_.store(CloseRequestState::Open, std::memory_order_release);
+                CloseRequest_.notify_all();
+                NotifyCloseWaiters();
+                return;
+            }
             RecordFailure(Result.error());
             CloseRequest_.store(CloseRequestState::Failed, std::memory_order_release);
             CloseRequest_.notify_all();
+            NotifyCloseWaiters();
             return;
         }
         try

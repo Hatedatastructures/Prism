@@ -740,6 +740,13 @@ namespace ProtocolTransferBench
      */
     [[nodiscard]] auto PrintProtocolSeries(const ProtocolSeriesPrintRequest& Request)
         -> bool;
+
+    /**
+     * @brief 用固定样本验证协议基准的有效性判据。
+     * @return 全部判据符合预期时返回 0，否则返回 1。
+     */
+    auto CheckProtocolSeries()
+        -> int;
     /**
      * @brief 输出五轮结果并检查传输吞吐门槛。
      * @param Name 调用期间借用的报告名称。

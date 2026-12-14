@@ -982,6 +982,35 @@ namespace Prism::Transport
         }
         if (Timeout_.count() <= 0)
         {
+            if (Buffer.empty())
+            {
+                Prism::IoTransport::PostResult(Executor(), std::move(Handler), {0, {}});
+                return;
+            }
+#ifdef _WIN32
+            static thread_local std::uint32_t SyncReadDepth = 0U;
+            if (Socket_->non_blocking() && IsRelayWorker(Executor()) && SyncReadDepth < 8U)
+            {
+                boost::system::error_code Error;
+                const auto Bytes = Socket_->read_some(Net::buffer(Buffer.data(), Buffer.size()), Error);
+                if (Bytes != 0U || !RelayNeedsAsyncIo(Error))
+                {
+                    struct DepthGuard final
+                    {
+                        std::uint32_t& Depth;
+                        ~DepthGuard() noexcept
+                        {
+                            --Depth;
+                        }
+                    };
+                    ++SyncReadDepth;
+                    DepthGuard Guard{SyncReadDepth};
+                    std::move(Handler)(
+                        IoResult{Bytes, Fault::FromNative(static_cast<std::error_code>(Error))});
+                    return;
+                }
+            }
+#endif
             Socket_->async_read_some(Net::buffer(Buffer.data(), Buffer.size()),
                 Detail::NativeCompletion(std::move(Handler)));
             return;

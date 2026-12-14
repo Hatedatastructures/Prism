@@ -8,7 +8,7 @@ import type {
     CursorPage,
     IngressRecord,
     ProtocolRecord,
-    WorkerRecord,
+    UInt64Value,
 } from '../../Services/DataSource';
 import { DecideIngressRowPresentation, PresentIngressRows } from '../Ingresses/IngressFmt';
 import { WithTime } from '../TimeRange';
@@ -27,123 +27,92 @@ type PreviewQuery<Value> = Readonly<{
 export function HomeCards(
     Input: Readonly<{
         Ingresses: PreviewQuery<IngressRecord>;
-        Workers: PreviewQuery<WorkerRecord>;
         Accounts: PreviewQuery<AccountRecord>;
         Protocols: readonly ProtocolRecord[];
         Params: URLSearchParams;
     }>,
 ): ReactNode {
     const Ingresses = PresentIngressRows(Input.Ingresses.Data?.Items ?? [])
-        .toSorted((Left, Right) => CompareId(Left.Value.Id, Right.Value.Id))
-        .slice(0, 3);
-    const Workers = (Input.Workers.Data?.Items ?? [])
         .toSorted((Left, Right) =>
-            CompareId(
-                `${Left.ProcessId}:${Left.GenerationId}:${Left.Id}`,
-                `${Right.ProcessId}:${Right.GenerationId}:${Right.Id}`,
-            ),
+            CompareBigIntDesc(Left.Value.ActiveConnections, Right.Value.ActiveConnections) ||
+            CompareId(Left.Value.Id, Right.Value.Id),
         )
         .slice(0, 3);
+    // 账户预览按身份保持位置，避免流量轮询让正在核对的链接换行。
     const Accounts = (Input.Accounts.Data?.Items ?? [])
         .toSorted((Left, Right) => CompareId(Left.Id, Right.Id))
         .slice(0, 3);
-    const Protocols = Input.Protocols.toSorted((Left, Right) => CompareId(Left.Id, Right.Id)).slice(0, 3);
+    const Protocols = Input.Protocols.toSorted((Left, Right) =>
+        CompareTrafficDesc(Left.Traffic, Right.Traffic) ||
+        CompareBigIntDesc(Left.ActiveSessions, Right.ActiveSessions) ||
+        CompareId(Left.Id, Right.Id),
+    ).slice(0, 3);
     return (
-        <div className="overview-preview-grid">
-            <section className="overview-preview-group" aria-label="入口和调度">
-                <PreviewPanel
-                    Title="监听端口"
-                    Path="/ingresses"
-                    LinkLabel="查看入口"
-                    Params={Input.Params}
-                    Count={Ingresses.length}
-                    Scope={ScopeLabel(Input.Ingresses, Ingresses.length)}
-                    Pending={Input.Ingresses.Pending}
-                    Error={Input.Ingresses.Error}>
-                    {Ingresses.length === 0 ? (
-                        <EmptyState
-                            Title="尚无入口记录"
-                            Detail="配置并发布监听后，这里会显示真实绑定能力。"
-                        />
-                    ) : (
-                        <ul className="divide-y">
-                            {Ingresses.map(Row => (
-                                <IngressPreview
-                                    key={Row.Value.Id}
-                                    Row={Row.Value}
-                                    HasRuntimeState={Row.HasRuntimeState}
-                                    Params={Input.Params}
-                                />
-                            ))}
-                        </ul>
-                    )}
-                </PreviewPanel>
-                <PreviewPanel
-                    Title="Worker 调度"
-                    Path="/workers"
-                    LinkLabel="查看全部 Worker"
-                    Params={Input.Params}
-                    Count={Workers.length}
-                    Scope={ScopeLabel(Input.Workers, Workers.length)}
-                    Pending={Input.Workers.Pending}
-                    Error={Input.Workers.Error}>
-                    {Workers.length === 0 ? (
-                        <EmptyState
-                            Title="尚无 Worker 记录"
-                            Detail="运行时返回 Worker 后会在此显示调度槽位。"
-                        />
-                    ) : (
-                        <ul className="divide-y">
-                            {Workers.map(Row => (
-                                <WorkerPreview
-                                    key={`${Row.ProcessId}-${Row.GenerationId}-${Row.Id}`}
-                                    Row={Row}
-                                    Params={Input.Params}
-                                />
-                            ))}
-                        </ul>
-                    )}
-                </PreviewPanel>
-            </section>
-            <section className="overview-preview-group" aria-label="账户和协议">
-                <PreviewPanel
-                    Title="账户使用"
-                    Path="/accounts"
-                    LinkLabel="管理账户"
-                    Params={Input.Params}
-                    Count={Accounts.length}
-                    Scope={ScopeLabel(Input.Accounts, Accounts.length)}
-                    Pending={Input.Accounts.Pending}
-                    Error={Input.Accounts.Error}>
-                    {Accounts.length === 0 ? (
-                        <EmptyState Title="尚无账户记录" Detail="配置代理账户后会在此显示其使用状态。" />
-                    ) : (
-                        <ul className="divide-y">
-                            {Accounts.map(Row => (
-                                <AccountPreview key={Row.Id} Row={Row} Params={Input.Params} />
-                            ))}
-                        </ul>
-                    )}
-                </PreviewPanel>
-                <PreviewPanel
-                    Title="协议使用"
-                    Path="/protocols"
-                    LinkLabel="查看协议"
-                    Params={Input.Params}
-                    Count={Protocols.length}
-                    Scope={`展示 ${Protocols.length} / 概览返回 ${Input.Protocols.length} 条 · 统计范围按每条记录标明`}>
-                    {Protocols.length === 0 ? (
-                        <EmptyState Title="暂无协议配置" Detail="后端返回协议配置后会显示其统计覆盖。" />
-                    ) : (
-                        <ul className="divide-y">
-                            {Protocols.map(Row => (
-                                <ProtocolPreview key={Row.Id} Row={Row} Params={Input.Params} />
-                            ))}
-                        </ul>
-                    )}
-                </PreviewPanel>
-            </section>
-        </div>
+        <section className="overview-preview-grid" aria-label="端口、账户与协议">
+            <PreviewPanel
+                Title="监听端口"
+                Path="/ingresses"
+                LinkLabel="查看端口"
+                Params={Input.Params}
+                Count={Ingresses.length}
+                Scope={ScopeLabel(Input.Ingresses, Ingresses.length)}
+                Pending={Input.Ingresses.Pending}
+                Error={Input.Ingresses.Error}>
+                {Ingresses.length === 0 ? (
+                    <EmptyState
+                        Title="尚无入口记录"
+                        Detail="配置并发布监听后，这里会显示真实绑定能力。"
+                    />
+                ) : (
+                    <ul className="divide-y">
+                        {Ingresses.map(Row => (
+                            <IngressPreview
+                                key={Row.Value.Id}
+                                Row={Row.Value}
+                                HasRuntimeState={Row.HasRuntimeState}
+                                Params={Input.Params}
+                            />
+                        ))}
+                    </ul>
+                )}
+            </PreviewPanel>
+            <PreviewPanel
+                Title="账户使用"
+                Path="/accounts"
+                LinkLabel="管理账户"
+                Params={Input.Params}
+                Count={Accounts.length}
+                Scope={ScopeLabel(Input.Accounts, Accounts.length)}
+                Pending={Input.Accounts.Pending}
+                Error={Input.Accounts.Error}>
+                {Accounts.length === 0 ? (
+                    <EmptyState Title="尚无账户记录" Detail="配置代理账户后会在此显示其使用状态。" />
+                ) : (
+                    <ul className="divide-y">
+                        {Accounts.map(Row => (
+                            <AccountPreview key={Row.Id} Row={Row} Params={Input.Params} />
+                        ))}
+                    </ul>
+                )}
+            </PreviewPanel>
+            <PreviewPanel
+                Title="协议使用"
+                Path="/protocols"
+                LinkLabel="查看协议"
+                Params={Input.Params}
+                Count={Protocols.length}
+                Scope={`按流量展示 ${Protocols.length} / ${Input.Protocols.length} 项`}>
+                {Protocols.length === 0 ? (
+                    <EmptyState Title="暂无协议配置" Detail="后端返回协议配置后会显示其统计覆盖。" />
+                ) : (
+                    <ul className="divide-y">
+                        {Protocols.map(Row => (
+                            <ProtocolPreview key={Row.Id} Row={Row} Params={Input.Params} />
+                        ))}
+                    </ul>
+                )}
+            </PreviewPanel>
+        </section>
     );
 }
 
@@ -165,7 +134,8 @@ function PreviewPanel(
     const IsPreviewVisible = Expanded || (Input.Count === 0 && !Input.Error);
     return (
         <Panel
-            ClassName="overview-preview-panel"
+            ClassName="overview-preview-panel prism-panel"
+            Variant="section"
             HeadingLevel={3}
             Title={Input.Title}
             Subtitle={Input.Scope}
@@ -191,7 +161,7 @@ function PreviewPanel(
                         <button
                             type="button"
                             aria-label={`${Expanded ? '收起' : '展开'}${Input.Title}预览`}
-                            className="overview-link overview-disclosure min-h-8 w-full justify-between lg:hidden"
+                            className="overview-link overview-disclosure min-h-8 w-full justify-between"
                             aria-expanded={Expanded}
                             aria-controls={ContentId}
                             onClick={() => SetExpanded(Value => !Value)}>
@@ -211,131 +181,103 @@ function PreviewPanel(
     );
 }
 
+/** @brief 每行首列可直达对象，状态靠右，范围和计数在次行。 */
+function PreviewRow(Input: Readonly<{
+    Name: string;
+    Path: string;
+    Meta?: string;
+    Status: ReactNode;
+    children: ReactNode;
+}>): ReactNode {
+    return (
+        <li className="overview-preview-row">
+            <div className="overview-preview-title">
+                <NavLink to={Input.Path}>{Input.Name}</NavLink>
+                {Input.Meta && <span>{Input.Meta}</span>}
+            </div>
+            <div className="overview-preview-state">{Input.Status}</div>
+            <div className="overview-preview-values">{Input.children}</div>
+        </li>
+    );
+}
+
 function IngressPreview(
-    Input: Readonly<{ Row: IngressRecord; HasRuntimeState: boolean; Params: URLSearchParams }>,
+    { Row, HasRuntimeState, Params }: Readonly<{ Row: IngressRecord; HasRuntimeState: boolean; Params: URLSearchParams }>,
 ): ReactNode {
-    const Row = Input.Row,
-        Presentation = DecideIngressRowPresentation(Row, Input.HasRuntimeState);
+    const Presentation = DecideIngressRowPresentation(Row, HasRuntimeState);
+    const Connections = HasRuntimeState && Row.ActiveConnections !== null
+        ? FormatCount(Row.ActiveConnections)
+        : '未提供';
     return (
-        <li className="space-y-2 py-3 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <NavLink
-                    className="min-w-0 font-medium hover:underline"
-                    to={WithTime(`/ingresses?ingress=${encodeURIComponent(Row.Id)}`, Input.Params)}>
-                    {Row.Transport.toUpperCase()}{' '}
-                    <span className="ml-1 break-all font-mono text-xs font-normal text-muted-foreground">
-                        {Row.Id}
-                    </span>
-                </NavLink>
-                <StatusBadge Label={Presentation.Label} Tone={Presentation.Tone} />
-            </div>
-            <div className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                <p className="break-all">
-                    配置监听 <span className="font-mono text-foreground">{Row.ConfiguredAddress}</span>
-                </p>
-                <p className="break-all">
-                    实际绑定 <span className="font-mono text-foreground">{Row.BoundAddress ?? '未提供'}</span>
-                </p>
-            </div>
-            <p className="text-xs leading-5 text-muted-foreground">{'活动连接 '}<span className="font-medium text-foreground">
-                    {Input.HasRuntimeState && Row.ActiveConnections !== null
-                        ? FormatCount(Row.ActiveConnections)
-                        : '未提供'}
-                </span>
-                <span className="mx-2">·</span>
-                {Row.Protocols.join(' · ') || '协议未提供'}
-            </p>
-        </li>
+        <PreviewRow
+            Name={Row.Transport.toUpperCase()}
+            Path={WithTime(`/ingresses?ingress=${encodeURIComponent(Row.Id)}`, Params)}
+            Meta={Row.Id}
+            Status={<StatusBadge Label={Presentation.Label} Tone={Presentation.Tone} />}>
+            {Row.ConfiguredAddress === Row.BoundAddress
+                ? <span>监听与绑定 {Row.ConfiguredAddress}</span>
+                : <><span>配置监听 {Row.ConfiguredAddress}</span>
+                    <span>实际绑定 {Row.BoundAddress ?? '未提供'}</span></>}
+            <span>活动连接 {Connections}</span>
+            <span>{Row.Protocols.join(' · ') || '协议未提供'}</span>
+        </PreviewRow>
     );
 }
 
-function WorkerPreview(Input: Readonly<{ Row: WorkerRecord; Params: URLSearchParams }>): ReactNode {
-    const Row = Input.Row;
-    const Path = `/workers?worker=${encodeURIComponent(Row.Id)}&process=${encodeURIComponent(Row.ProcessId)}&generation=${encodeURIComponent(Row.GenerationId)}`;
+function AccountPreview({ Row, Params }: Readonly<{ Row: AccountRecord; Params: URLSearchParams }>): ReactNode {
     return (
-        <li className="space-y-2 py-3 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                    <NavLink className="font-medium hover:underline" to={WithTime(Path, Input.Params)}>
-                        {Row.Name}
-                    </NavLink>
-                    <p className="break-all font-mono text-xs text-muted-foreground">
-                        {Row.Name === Row.Id
-                            ? `Generation ${Row.GenerationId}`
-                            : `${Row.Id} · G${Row.GenerationId}`}
-                    </p>
-                </div>
-                <StatusBadge
-                    Label={Row.Accepting ? '接收中' : Row.State === 'draining' ? '排空中' : '已停止'}
-                />
-            </div>
-            <p className="text-xs text-muted-foreground">
-                活动任务 <span className="font-medium text-foreground">{FormatCount(Row.ActiveTasks)}</span>
-                <span className="mx-2">·</span>{'命令邮箱 '}<span className="font-medium text-foreground">
-                    {FormatCount(Row.QueueDepth)} / {FormatCount(Row.QueueCapacity)}
-                </span>
-            </p>
-            <p className="text-xs text-muted-foreground">
-                累计派发队列满 {FormatCount(Row.DispatchFull)} · 命令失败 {FormatCount(Row.CommandsFailed)}
-            </p>
-        </li>
+        <PreviewRow
+            Name={Row.Label}
+            Path={WithTime(`/accounts?account=${encodeURIComponent(Row.Id)}`, Params)}
+            Meta={Row.GroupId ?? '未分组'}
+            Status={<StatusBadge Label={Row.Revoked ? '已撤销' : '有效'} />}>
+            <span>根连接 {FormatCount(Row.ActiveSessions)}</span>
+            <span>累计上行 {FormatBytes(Row.Traffic?.Up)}</span>
+            <span>下行 {FormatBytes(Row.Traffic?.Down)}</span>
+        </PreviewRow>
     );
 }
 
-function AccountPreview(Input: Readonly<{ Row: AccountRecord; Params: URLSearchParams }>): ReactNode {
-    const Row = Input.Row;
+function ProtocolPreview({ Row, Params }: Readonly<{ Row: ProtocolRecord; Params: URLSearchParams }>): ReactNode {
+    const Latency = Row.Latency?.Available && Row.Latency.P95Ms !== null
+        ? `${FormatCount(Row.Latency.P95Ms)} ms`
+        : '未提供';
     return (
-        <li className="space-y-2 py-3 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                    <NavLink
-                        className="font-medium hover:underline"
-                        to={WithTime(`/accounts?account=${encodeURIComponent(Row.Id)}`, Input.Params)}>
-                        {Row.Label}
-                    </NavLink>
-                    <p className="break-all text-xs text-muted-foreground">{Row.GroupId ?? '未分组'}</p>
-                </div>
-                <StatusBadge Label={Row.Revoked ? '已撤销' : '有效'} />
-            </div>
-            <p className="text-xs text-muted-foreground">
-                根连接 <span className="font-medium text-foreground">{FormatCount(Row.ActiveSessions)}</span>
-                <span className="mx-2">·</span>累计上行 {FormatBytes(Row.Traffic?.Up)}{' · 下行 '}{FormatBytes(Row.Traffic?.Down)}
-            </p>
-        </li>
-    );
-}
-
-function ProtocolPreview(Input: Readonly<{ Row: ProtocolRecord; Params: URLSearchParams }>): ReactNode {
-    const Row = Input.Row;
-    return (
-        <li className="space-y-2 py-3 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <NavLink
-                    className="font-medium hover:underline"
-                    to={WithTime(`/protocols?protocol=${encodeURIComponent(Row.Id)}`, Input.Params)}>
-                    {Row.Name}
-                </NavLink>
-                <span className="text-xs text-muted-foreground">
-                    {FormatCount(Row.ConfiguredBindings)} 个绑定
-                </span>
-            </div>
-            <p className="text-xs text-muted-foreground">{'活动 Session '}<span className="font-medium text-foreground">{FormatCount(Row.ActiveSessions)}</span>
-                <span className="mx-2">·</span>累计上行 {FormatBytes(Row.Traffic?.Up)}{' · 下行 '}{FormatBytes(Row.Traffic?.Down)}
-            </p>
-            <p className="text-xs leading-5 text-muted-foreground">
-                {Row.Coverage || '统计范围未提供'}{' · 累计 P95 '}{Row.Latency?.Available && Row.Latency.P95Ms !== null
-                    ? `${FormatCount(Row.Latency.P95Ms)} ms`
-                    : '未提供'}
-            </p>
-        </li>
+        <PreviewRow
+            Name={Row.Name}
+            Path={WithTime(`/protocols?protocol=${encodeURIComponent(Row.Id)}`, Params)}
+            Meta={`${FormatCount(Row.ConfiguredBindings)} 个绑定`}
+            Status={`活动 Session ${FormatCount(Row.ActiveSessions)}`}>
+            <span>累计上行 {FormatBytes(Row.Traffic?.Up)}</span>
+            <span>下行 {FormatBytes(Row.Traffic?.Down)}</span>
+            {Latency !== '未提供' && <span>累计 P95 {Latency}</span>}
+            {Row.Coverage && <span className="sr-only">{Row.Coverage}</span>}
+        </PreviewRow>
     );
 }
 
 function ScopeLabel<Value>(Query: PreviewQuery<Value>, Shown: number): string {
-    if (Query.Pending) return '正在核对已载入范围';
+    if (Query.Pending) return '读取中…';
     const Count = Query.Data?.Items.length;
-    if (Count === undefined) return '读取失败，载入范围未知';
-    return `${Query.Error ? '上次成功读取 · ' : ''}展示 ${Shown} / 已载入 ${Count} 条${Query.Data?.HasMore ? ' · 仍有未载入记录' : ' · 当前返回范围'}`;
+    if (Count === undefined) return '读取失败';
+    const Prefix = Query.Error ? '缓存 · ' : '';
+    const Suffix = Query.Data?.HasMore ? '+' : '';
+    return `${Prefix}展示 ${Shown} / ${Count}${Suffix} 项`;
+}
+
+function CompareTrafficDesc(
+    Left: Readonly<{ Up: UInt64Value; Down: UInt64Value }> | null | undefined,
+    Right: Readonly<{ Up: UInt64Value; Down: UInt64Value }> | null | undefined,
+): number {
+    const LeftTotal = Left ? BigInt(Left.Up) + BigInt(Left.Down) : -1n;
+    const RightTotal = Right ? BigInt(Right.Up) + BigInt(Right.Down) : -1n;
+    return LeftTotal > RightTotal ? -1 : LeftTotal < RightTotal ? 1 : 0;
+}
+
+function CompareBigIntDesc(Left: UInt64Value | null | undefined, Right: UInt64Value | null | undefined): number {
+    const LeftVal = Left !== null && Left !== undefined ? BigInt(Left) : -1n;
+    const RightVal = Right !== null && Right !== undefined ? BigInt(Right) : -1n;
+    return LeftVal > RightVal ? -1 : LeftVal < RightVal ? 1 : 0;
 }
 
 function CompareId(Left: string, Right: string): number {

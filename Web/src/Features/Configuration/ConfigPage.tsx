@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import {
+    Braces, Check, ChevronDown, ChevronUp, Columns2, FileCode2, GitCompareArrows, Maximize2, RotateCcw,
+} from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
 import { Card, CardContent } from '@/Components/ui/card';
@@ -15,7 +17,7 @@ import {
 import { Switch } from '@/Components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/Components/ui/table';
 import { Textarea } from '@/Components/ui/textarea';
-import { FormatTime, PageHeader } from '../../Components/Ui';
+import { FormatTime, WorkspacePage } from '../../Components/Ui';
 import { ParsePublicConfiguration } from '../../Api/ConfigDoc';
 import { FormatJsonDocument } from '../../Api/JsonDoc';
 import type { JsonNode } from '../../Api/JsonDoc';
@@ -153,6 +155,7 @@ export default function ConfigPage(): ReactNode {
     const [ApplyRequestBusy, SetApplyRequestBusy] = useState(false);
     const [ApplyReadbackSettledId, SetApplyReadbackSettledId] = useState('');
     const [WorkspaceView, SetWorkspaceView] = useState<ConfigurationView>('edit');
+    const [WideEditor, SetWideEditor] = useState(false);
     const EditorRegion = useRef<HTMLElement>(null);
     const EditorInput = useRef<HTMLTextAreaElement>(null);
     const DifferenceRegion = useRef<HTMLElement>(null);
@@ -343,7 +346,7 @@ export default function ConfigPage(): ReactNode {
         (ApplyRequestBusy || ApplyStillPending || ApplyReadbackPendingForAttempt);
     const ApplyOutstanding = ApplyRequestBusy || ApplyStillPending || ApplyReadbackPendingForAttempt;
     const CanEdit =
-        Baseline !== null && BaselineIsCurrent && CurrentSourceKey !== null && !DraftIsStale && !ApplyBusy;
+        !Bootstrap.data?.ReadOnly && Baseline !== null && BaselineIsCurrent && CurrentSourceKey !== null && !DraftIsStale && !ApplyBusy;
     const CanApply = Dirty && ValidatedCurrent && CanEdit && !ApplyOutstanding;
     const DraftSourceReady =
         Baseline !== null && BaselineIsCurrent && CurrentSourceKey !== null && !DraftIsStale;
@@ -921,8 +924,7 @@ export default function ConfigPage(): ReactNode {
     };
 
     return (
-        <div className="configuration-page">
-            <PageHeader Title="配置" />
+        <WorkspacePage ClassName="configuration-page" Title="配置">
             {DraftNeedsAttention && Draft && (
                 <Alert variant="destructive">
                     <AlertTitle>
@@ -1043,237 +1045,255 @@ export default function ConfigPage(): ReactNode {
                 </Card>
             )}
             {CurrentBaseline && (
-                <>
-                    <nav className="configuration-view-navigation" aria-label="配置工作区导航">
-                        <Button
-                            variant="ghost"
-                            aria-controls="configuration-editor-panel"
-                            aria-pressed={WorkspaceView === 'edit'}
-                            onClick={() => NavigateWorkspace('edit')}>
-                            编辑草稿
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            aria-controls="configuration-differences"
-                            aria-pressed={WorkspaceView === 'review'}
-                            onClick={() => NavigateWorkspace('review')}>
-                            查看差异
-                            {CanCompare && (
-                                <span className="configuration-change-count" aria-hidden="true">
-                                    {(AppliedChanges ?? Changes).length}
-                                </span>
-                            )}
-                        </Button>
-                        <Button
-                            className="configuration-publish-jump"
-                            variant="ghost"
-                            aria-controls="configuration-inspector"
-                            onClick={() => FocusWorkspaceRegion(InspectorRegion.current)}>
-                            检查与发布
-                        </Button>
-                    </nav>
-                    <section className="configuration-workspace" aria-label="配置工作区">
-                        <div className="configuration-workbench">
-                            <section
-                                id="configuration-editor-panel"
-                                className="configuration-editor-region"
-                                ref={EditorRegion}
-                                tabIndex={-1}
-                                hidden={WorkspaceView !== 'edit'}
-                                aria-label="配置草稿">
-                                <header className="configuration-file-header">
-                                    <div className="configuration-file-name">
-                                        <h2>Prism.json</h2>
-                                        <span className="configuration-draft-state" data-dirty={Dirty}>
-                                            {!DraftSourceReady ? '来源待核对' : Dirty ? '未保存草稿' : '与运行配置一致'}
+                <section
+                    className="configuration-workspace prism-spread"
+                    aria-label="配置工作区"
+                    data-wide={WideEditor}>
+                    <div className="configuration-workbench prism-panel">
+                        <nav className="configuration-view-navigation" aria-label="配置工作区导航">
+                            <div className="prism-options">
+                                <Button
+                                    variant="ghost"
+                                    aria-controls="configuration-editor-panel"
+                                    aria-pressed={WorkspaceView === 'edit'}
+                                    onClick={() => NavigateWorkspace('edit')}>
+                                    <FileCode2 aria-hidden="true" />
+                                    编辑草稿
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    aria-controls="configuration-differences"
+                                    aria-pressed={WorkspaceView === 'review'}
+                                    onClick={() => NavigateWorkspace('review')}>
+                                    <GitCompareArrows aria-hidden="true" />
+                                    查看差异
+                                    {CanCompare && (
+                                        <span className="configuration-change-count" aria-hidden="true">
+                                            {(AppliedChanges ?? Changes).length}
                                         </span>
-                                    </div>
-                                    <div className="configuration-file-toolbar" role="group" aria-label="配置编辑工具">
-                                        <Button
-                                            size="sm"
-                                            variant="ghost"
-                                            disabled={!CanEdit || !Parsed.Ok}
-                                            onClick={() => {
-                                                if (Parsed.Ok) UpdateDraftText(FormatJsonDocument(Parsed.Value));
-                                            }}>
-                                            排版 JSON
-                                        </Button>
-                                        <Button size="sm" variant="ghost" disabled={!Dirty || !CanEdit} onClick={Restore}>
-                                            还原
-                                        </Button>
-                                    </div>
-                                </header>
-                                <ConfigEdit
-                                    EditorRef={EditorInput}
-                                    Value={Text}
-                                    LineCount={LineCount}
-                                    ReadOnly={!CanEdit}
-                                    Invalid={!Parsed.Ok}
-                                    OnChange={UpdateDraftText}
-                                />
-                                <div className="configuration-editor-status">
-                                    <span>{LineCount} 行 · JSON</span>
-                                    <span>
-                                        {CanEdit ? '可编辑' : '只读'}{' · 基线 Generation '}{CurrentBaseline.Generation}
+                                    )}
+                                </Button>
+                            </div>
+                            <Button
+                                className="configuration-wide-toggle"
+                                variant="ghost"
+                                type="button"
+                                aria-pressed={WideEditor}
+                                onClick={() => SetWideEditor(Previous => !Previous)}>
+                                {WideEditor ? <Columns2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+                                宽屏编辑
+                            </Button>
+                            <Button
+                                className="configuration-publish-jump"
+                                variant="ghost"
+                                aria-controls="configuration-inspector"
+                                onClick={() => FocusWorkspaceRegion(InspectorRegion.current)}>
+                                检查与发布
+                            </Button>
+                        </nav>
+                        <section
+                            id="configuration-editor-panel"
+                            className="configuration-editor-region"
+                            ref={EditorRegion}
+                            tabIndex={-1}
+                            hidden={WorkspaceView !== 'edit'}
+                            aria-label="配置草稿">
+                            <header className="configuration-file-header">
+                                <div className="configuration-file-name">
+                                    <h2><Braces size={17} aria-hidden="true" />Prism.json</h2>
+                                    <span className="configuration-draft-state" data-dirty={Dirty}>
+                                        {!DraftSourceReady ? '来源待核对' : Dirty ? '未保存草稿' : '与运行配置一致'}
                                     </span>
                                 </div>
-                                {!Parsed.Ok && (
-                                    <div className="configuration-editor-error">
-                                        <Alert id="configuration-json-error" variant="destructive">
-                                            <AlertTitle>JSON 格式错误</AlertTitle>
-                                            <AlertDescription>{Parsed.Message}</AlertDescription>
-                                        </Alert>
-                                    </div>
-                                )}
-                            </section>
-                            <section
-                                id="configuration-differences"
-                                className="configuration-differences"
-                                aria-labelledby="configuration-difference-title"
-                                ref={DifferenceRegion}
-                                hidden={WorkspaceView !== 'review'}
-                                tabIndex={-1}>
-                                <header className="configuration-difference-heading">
-                                    <div>
-                                        <h2 id="configuration-difference-title">
-                                            {AppliedChanges ? '已应用差异' : '草稿差异'}
-                                        </h2>
-                                        {CanCompare && (
-                                            <p>
-                                                {AppliedChanges
-                                                    ? `Generation ${ApplyAttempt?.Generation} → Generation ${CurrentBaseline.Generation}`
-                                                    : `基线 Generation ${CurrentBaseline.Generation} → 当前草稿`}
-                                                {' · '}{(AppliedChanges ?? Changes).length} 项字段变更
-                                            </p>
-                                        )}
-                                    </div>
-                                    <Button size="sm" variant="ghost" onClick={() => NavigateWorkspace('edit')}>
-                                        返回编辑
-                                    </Button>
-                                </header>
-                                {!CanCompare ? (
-                                    <p className="configuration-empty-difference">
-                                        {!Parsed.Ok
-                                            ? '草稿格式有误；修正后才能比较。'
-                                            : '无法比较：当前来源或公开配置基线未核实。'}
-                                    </p>
-                                ) : (AppliedChanges ?? Changes).length === 0 ? (
-                                    <p className="configuration-empty-difference">
-                                        {AppliedChanges
-                                            ? '读回已核对，JSON 字段值无差异。'
-                                            : Dirty
-                                              ? '草稿文本已修改，JSON 字段值无差异。'
-                                              : '暂无字段差异。'}
-                                    </p>
-                                ) : WorkspaceView === 'review' ? (
-                                    <ConfigurationDifference
-                                        key={AppliedChanges ? 'applied' : 'draft'}
-                                        Changes={AppliedChanges ?? Changes}
-                                        Applied={AppliedChanges !== null}
-                                    />
-                                ) : null}
-                            </section>
-                        </div>
-                        <aside
-                            id="configuration-inspector"
-                            className="configuration-inspector"
-                            ref={InspectorRegion}
-                            tabIndex={-1}
-                            aria-label="发布检查器">
-                            <section className="configuration-publish" aria-label="配置应用状态">
-                                <header className="configuration-publish-heading">
-                                    <h2>校验与应用</h2>
-                                    <span className="configuration-reload-state" data-reloadable={CurrentBaseline.Reloadable}>
-                                        {CurrentBaseline.Reloadable ? '可重载' : '需重启'}
-                                    </span>
-                                </header>
-                                <dl className="configuration-revision" aria-label="校验范围">
-                                    <div>
-                                        <dt>草稿基线</dt>
-                                        <dd>Generation {CurrentBaseline.Generation}</dd>
-                                    </div>
-                                    <div>
-                                        <dt>来源</dt>
-                                        <dd>
-                                            {Services.Mode === 'demo' ? '演示' : '实时'} · Process {CurrentSource.Identity?.ProcessId}
-                                        </dd>
-                                    </div>
-                                    {CurrentBaseline.UpdatedAt && (
-                                        <div>
-                                            <dt>更新时间</dt>
-                                            <dd>{FormatTime(CurrentBaseline.UpdatedAt, true)}</dd>
-                                        </div>
-                                    )}
-                                </dl>
-                                <ol className="configuration-workflow" aria-label="配置应用流程">
-                                    {WorkflowSteps.map(Step => (
-                                        <li
-                                            key={Step.Number}
-                                            aria-current={ActiveStep === Step.Number ? 'step' : undefined}
-                                            data-state={Step.State}>
-                                            <strong>{Step.Title}</strong>
-                                            <span>{WorkflowStateLabels[Step.State]}</span>
-                                        </li>
-                                    ))}
-                                </ol>
-                                {ActiveStep === 3 && (
-                                    <label className="configuration-persist" htmlFor="configuration-persist">
-                                        <span className="configuration-persist-copy">
-                                            <strong>同时保存到配置文件</strong>
-                                            <span>关闭时仅发布运行配置。</span>
-                                        </span>
-                                        <Switch
-                                            id="configuration-persist"
-                                            checked={Persist}
-                                            disabled={!CanEdit}
-                                            onCheckedChange={Value => {
-                                                SetPersist(Value);
-                                                ClearCurrentApplyAttempt();
-                                            }}
-                                            aria-label="同时保存到配置文件"
-                                        />
-                                    </label>
-                                )}
-                                {(ActiveStep === 2 || ActiveStep === 3) && (
+                                <div className="configuration-file-toolbar" role="group" aria-label="配置编辑工具">
                                     <Button
-                                        ref={PublishAction}
-                                        className="configuration-publish-action"
-                                        aria-disabled={ActiveStep === 2 ? ValidationBusy : !CanApply}
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={!CanEdit || !Parsed.Ok}
                                         onClick={() => {
-                                            if (ActiveStep === 2) void ValidateDraft();
-                                            else if (CanApply) SetApplyConfirmOpen(true);
+                                            if (Parsed.Ok) UpdateDraftText(FormatJsonDocument(Parsed.Value));
                                         }}>
-                                        {ActiveStep === 2
-                                            ? ValidationBusy
-                                                ? '校验中…'
-                                                : '校验草稿'
-                                            : Persist
-                                              ? '应用并保存'
-                                              : '应用配置'}
+                                        排版 JSON
                                     </Button>
-                                )}
-                                <p className="configuration-disabled-reason" role="status">
-                                    {StepFeedback}
-                                </p>
-                                {ApplyCaution && (
-                                    <Alert variant="destructive">
-                                        <AlertTitle>需要处理</AlertTitle>
-                                        <AlertDescription>{ApplyCaution}</AlertDescription>
+                                    <Button size="sm" variant="ghost" disabled={!Dirty || !CanEdit} onClick={Restore}>
+                                        <RotateCcw aria-hidden="true" />
+                                        还原
+                                    </Button>
+                                </div>
+                            </header>
+                            <ConfigEdit
+                                EditorRef={EditorInput}
+                                Value={Text}
+                                LineCount={LineCount}
+                                ReadOnly={!CanEdit}
+                                Invalid={!Parsed.Ok}
+                                OnChange={UpdateDraftText}
+                            />
+                            <div className="configuration-editor-status">
+                                <span>{LineCount} 行 · JSON</span>
+                                <span>
+                                    {CanEdit ? '可编辑' : '只读'}{' · 基线 Generation '}{CurrentBaseline.Generation}
+                                </span>
+                            </div>
+                            {!Parsed.Ok && (
+                                <div className="configuration-editor-error">
+                                    <Alert id="configuration-json-error" variant="destructive">
+                                        <AlertTitle>JSON 格式错误</AlertTitle>
+                                        <AlertDescription>{Parsed.Message}</AlertDescription>
                                     </Alert>
-                                )}
-                                {PublishFeedback && (
-                                    <Alert variant={ApplyFailedForDraft ? 'destructive' : 'default'}>
-                                        <AlertTitle>操作反馈</AlertTitle>
-                                        <AlertDescription>{PublishFeedback}</AlertDescription>
-                                    </Alert>
-                                )}
-                                <p className="configuration-baseline-note">
-                                    已有连接继续持有其所属版本。
+                                </div>
+                            )}
+                        </section>
+                        <section
+                            id="configuration-differences"
+                            className="configuration-differences"
+                            aria-labelledby="configuration-difference-title"
+                            ref={DifferenceRegion}
+                            hidden={WorkspaceView !== 'review'}
+                            tabIndex={-1}>
+                            <header className="configuration-difference-heading">
+                                <div>
+                                    <h2 id="configuration-difference-title">
+                                        {AppliedChanges ? '已应用差异' : '草稿差异'}
+                                    </h2>
+                                    {CanCompare && (
+                                        <p>
+                                            {AppliedChanges
+                                                ? `Generation ${ApplyAttempt?.Generation} → Generation ${CurrentBaseline.Generation}`
+                                                : `基线 Generation ${CurrentBaseline.Generation} → 当前草稿`}
+                                            {' · '}{(AppliedChanges ?? Changes).length} 项字段变更
+                                        </p>
+                                    )}
+                                </div>
+                                <Button size="sm" variant="ghost" onClick={() => NavigateWorkspace('edit')}>
+                                    返回编辑
+                                </Button>
+                            </header>
+                            {!CanCompare ? (
+                                <p className="configuration-empty-difference">
+                                    {!Parsed.Ok
+                                        ? '草稿格式有误；修正后才能比较。'
+                                        : '无法比较：当前来源或公开配置基线未核实。'}
                                 </p>
-                            </section>
-                        </aside>
-                    </section>
-                </>
+                            ) : (AppliedChanges ?? Changes).length === 0 ? (
+                                <p className="configuration-empty-difference">
+                                    {AppliedChanges
+                                        ? '读回已核对，JSON 字段值无差异。'
+                                        : Dirty
+                                          ? '草稿文本已修改，JSON 字段值无差异。'
+                                          : '暂无字段差异。'}
+                                </p>
+                            ) : WorkspaceView === 'review' ? (
+                                <ConfigurationDifference
+                                    key={AppliedChanges ? 'applied' : 'draft'}
+                                    Changes={AppliedChanges ?? Changes}
+                                    Applied={AppliedChanges !== null}
+                                />
+                            ) : null}
+                        </section>
+                    </div>
+                    <aside
+                        id="configuration-inspector"
+                        className="configuration-inspector prism-panel"
+                        ref={InspectorRegion}
+                        tabIndex={-1}
+                        aria-label="发布检查器">
+                        <section className="configuration-publish" aria-label="配置应用状态">
+                            <header className="configuration-publish-heading">
+                                <h2>校验与应用</h2>
+                                <span className="configuration-reload-state" data-reloadable={CurrentBaseline.Reloadable}>
+                                    {CurrentBaseline.Reloadable ? '可重载' : '需重启'}
+                                </span>
+                            </header>
+                            <ol className="configuration-workflow" aria-label="配置应用流程">
+                                {WorkflowSteps.map(Step => (
+                                    <li
+                                        key={Step.Number}
+                                        aria-current={ActiveStep === Step.Number ? 'step' : undefined}
+                                        data-state={Step.State}>
+                                        <span className="configuration-step-number" aria-hidden="true">
+                                            {Step.State === 'complete' ? <Check size={15} /> : Step.Number}
+                                        </span>
+                                        <strong>{Step.Title}</strong>
+                                        <span>{WorkflowStateLabels[Step.State]}</span>
+                                    </li>
+                                ))}
+                            </ol>
+                            {ActiveStep === 3 && (
+                                <label className="configuration-persist" htmlFor="configuration-persist">
+                                    <span className="configuration-persist-copy">
+                                        <strong>同时保存到配置文件</strong>
+                                        <span>关闭时仅发布运行配置。</span>
+                                    </span>
+                                    <Switch
+                                        id="configuration-persist"
+                                        checked={Persist}
+                                        disabled={!CanEdit}
+                                        onCheckedChange={Value => {
+                                            SetPersist(Value);
+                                            ClearCurrentApplyAttempt();
+                                        }}
+                                        aria-label="同时保存到配置文件"
+                                    />
+                                </label>
+                            )}
+                            {(ActiveStep === 2 || ActiveStep === 3) && (
+                                <Button
+                                    ref={PublishAction}
+                                    className="configuration-publish-action"
+                                    aria-disabled={ActiveStep === 2 ? ValidationBusy : !CanApply}
+                                    onClick={() => {
+                                        if (ActiveStep === 2) void ValidateDraft();
+                                        else if (CanApply) SetApplyConfirmOpen(true);
+                                    }}>
+                                    {ActiveStep === 2
+                                        ? ValidationBusy
+                                            ? '校验中…'
+                                            : '校验草稿'
+                                        : Persist
+                                          ? '应用并保存'
+                                          : '应用配置'}
+                                </Button>
+                            )}
+                            <p className="configuration-disabled-reason" role="status">
+                                {StepFeedback}
+                            </p>
+                            {ApplyCaution && (
+                                <Alert variant="destructive">
+                                    <AlertTitle>需要处理</AlertTitle>
+                                    <AlertDescription>{ApplyCaution}</AlertDescription>
+                                </Alert>
+                            )}
+                            {PublishFeedback && (
+                                <Alert variant={ApplyFailedForDraft ? 'destructive' : 'default'}>
+                                    <AlertTitle>操作反馈</AlertTitle>
+                                    <AlertDescription>{PublishFeedback}</AlertDescription>
+                                </Alert>
+                            )}
+                            <dl className="configuration-revision" aria-label="校验范围">
+                                <div>
+                                    <dt>草稿基线</dt>
+                                    <dd>Generation {CurrentBaseline.Generation}</dd>
+                                </div>
+                                <div>
+                                    <dt>来源</dt>
+                                    <dd>
+                                        {Services.Mode === 'demo' ? '演示' : '实时'} · Process {CurrentSource.Identity?.ProcessId}
+                                    </dd>
+                                </div>
+                                {CurrentBaseline.UpdatedAt && (
+                                    <div>
+                                        <dt>更新时间</dt>
+                                        <dd>{FormatTime(CurrentBaseline.UpdatedAt, true)}</dd>
+                                    </div>
+                                )}
+                            </dl>
+                            <p className="configuration-baseline-note">
+                                已有连接继续持有其所属版本。
+                            </p>
+                        </section>
+                    </aside>
+                </section>
             )}
             {!Query.isPending && !CurrentBaseline && !Query.error && (
                 <Card>
@@ -1356,7 +1376,7 @@ export default function ConfigPage(): ReactNode {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-        </div>
+        </WorkspacePage>
     );
 }
 

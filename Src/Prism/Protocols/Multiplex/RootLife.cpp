@@ -552,6 +552,11 @@ namespace Prism::Mux::Detail
                     Result = std::unexpected(Failure);
             }
         }
+        const auto Peer = State->PeerReadFailure.Load();
+        if (Result && Peer.Failed())
+        {
+            co_return std::unexpected(Peer);
+        }
         co_return Result;
     }
 
@@ -840,7 +845,17 @@ namespace Prism::Mux::Detail
         {
             const auto Result = co_await Server->Run();
             if (!Result)
+            {
                 RecordHttp2RunFailure(State, Result.error());
+            }
+            else
+            {
+                const auto Terminal = Server->ConnectionTerminal();
+                if (Terminal.Code == Prism::Fault::Code::ConnectionReset)
+                {
+                    State->PeerReadFailure.Record(Terminal);
+                }
+            }
         }
         catch (const boost::system::system_error& Error)
         {

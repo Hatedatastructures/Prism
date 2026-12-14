@@ -37,6 +37,8 @@ namespace Prism::Tuic::detail
         Error Status{Error::None};
         /** @brief 读取帧时同时观察到的传输终态。 */
         std::optional<Prism::Fault::Failure> Terminal{};
+        /** @brief 完整合法帧中的凭据是否被明确拒绝。 */
+        bool CredentialRejected{false};
 
         /**
          * @brief 将读取终态并入认证状态。
@@ -181,9 +183,13 @@ namespace Prism::Tuic::detail
             const std::string_view ExpectedUuid(reinterpret_cast<const char*>(Session_.Uuid().data()),
                 Session_.Uuid().size());
             const auto UuidMatches = Prism::ConstantTimeEqual(GotUuid, ExpectedUuid);
-            if (ParseErr != Error::None || Consumed != Wire.size() || !UuidMatches)
+            if (ParseErr != Error::None || Consumed != Wire.size())
             {
                 co_return AuthenticationReadResult{Error::BadAuth, std::move(Terminal)};
+            }
+            if (!UuidMatches)
+            {
+                co_return AuthenticationReadResult{Error::BadAuth, std::move(Terminal), true};
             }
 
             const std::string_view GotToken(reinterpret_cast<const char*>(Frame.Token.data()),
@@ -198,7 +204,7 @@ namespace Prism::Tuic::detail
                 Expected.size());
             if (!Prism::ConstantTimeEqual(GotToken, ExpectedToken))
             {
-                co_return AuthenticationReadResult{Error::BadAuth, std::move(Terminal)};
+                co_return AuthenticationReadResult{Error::BadAuth, std::move(Terminal), true};
             }
 
             if (const auto* Authenticator = Session_.Authenticator())

@@ -195,10 +195,10 @@ namespace Prism::Runtime::Detail
         /** @brief 固定容量的环形槽位数组。 */
         std::unique_ptr<Slot[]> Slots_;
         /** @brief 消费者下一次读取的位置。 */
-        std::atomic<std::size_t> Head_{0};
+        alignas(64) std::atomic<std::size_t> Head_{0};
         /** @brief 生产者下一次预留的位置。 */
-        std::atomic<std::size_t> Tail_{0};
+        alignas(64) std::atomic<std::size_t> Tail_{0};
         /** @brief 邮箱是否已标记关闭。 */
-        std::atomic<bool> Closed_{false};
+        alignas(64) std::atomic<bool> Closed_{false};
     };
 } // namespace Prism::Runtime::Detail

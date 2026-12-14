@@ -390,42 +390,4 @@ namespace Prism::Application::ConfigurationStartup
         return ValidateConfiguredBindings(ConfigurationValue, Snapshot);
     }
 
-    /**
-     * @brief 判断凭据是否为内置示例值。
-     * @param Credential 调用期间借用的凭据文本。
-     * @return 与任一示例值相同时返回 true，否则返回 false。
-     */
-    [[nodiscard]] inline auto IsSampleCredential(const std::string_view Credential) noexcept
-        -> bool
-    {
-        return Credential == "local-token" || Credential == "password" || Credential == "change-me" ||
-            Credential == "changeme";
-    }
-
-    /**
-     * @brief 禁止非回环监听器使用内置示例凭据。
-     * @param ConfigurationValue 调用期间借用的启动配置。
-     * @param Endpoint 调用期间借用的 TCP 监听端点。
-     * @return 回环端点或无示例凭据时成功，否则返回首个凭据错误。
-     */
-    [[nodiscard]] inline auto ValidateSampleCredentials(const Configuration::PrismConfig& ConfigurationValue,
-        const Net::ip::tcp::endpoint& Endpoint)
-        -> std::expected<void, StartupError>
-    {
-        if (Endpoint.address().is_loopback())
-        {
-            return {};
-        }
-        for (const auto& Account : ConfigurationValue.Accounts)
-        {
-            if (Account.SecretRef.empty() && IsSampleCredential(Account.Credential))
-            {
-                return std::unexpected(Startup::MakeStartupError(StartupErrorCode::InvalidConfiguration,
-                    "Accounts." + Account.Id + ".Credential",
-                    "sample credentials are only allowed on a loopback TCP listener"));
-            }
-        }
-        return {};
-    }
-
 } // namespace Prism::Application::ConfigurationStartup

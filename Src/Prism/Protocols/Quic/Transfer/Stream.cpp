@@ -152,6 +152,18 @@ namespace Prism::Quic::Detail
         [[nodiscard]] static auto WaitForRetry(Context& Write, Net::cancellation_state Cancellation)
             -> Net::awaitable<std::error_code>;
 
+        /** @brief 记录单包写入循环中的共享推进状态。 */
+        struct BurstState final
+        {
+            ngtcp2_path* Path{nullptr};
+            ngtcp2_tstamp Timestamp{0};
+            std::size_t Offset{0};
+            std::size_t PacketsQueued{0};
+        };
+
+        [[nodiscard]] static auto TryWritePacket(Context& Write, BurstState& State, Attempt& Result)
+            -> bool;
+
         [[nodiscard]] static auto TryWrite(Context& Write, Net::cancellation_state Cancellation,
             std::size_t Offset)
             -> Attempt;
@@ -332,6 +344,121 @@ namespace Prism::Quic::Detail
         co_return static_cast<std::error_code>(ProgressError);
     }
 
+    auto StreamWriteOperation::TryWritePacket(Context& Write, BurstState& State, Attempt& Result)
+        -> bool
+    {
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
+            Write.State->PeerStopSending || Write.State->LocalWriteClosed)
+        {
+            if (Result.Accepted == 0U && !Result.QueuedPacket)
+            {
+                Result.Error = StreamClosedWriteFailure(*Write.State);
+            }
+            return false;
+        }
+        QuicCore::OutboundReservation Reservation{Write.Owner, false};
+        auto& Packet = Reservation.Packet();
+        ngtcp2_pkt_info PacketInfo{};
+        ngtcp2_ssize Accepted = -1;
+        ngtcp2_vec Vector{reinterpret_cast<std::uint8_t*>(Write.Data->Bytes.data() + State.Offset),
+            Write.Data->Bytes.size() - State.Offset};
+        const auto PacketLength = ngtcp2_conn_writev_stream(Write.Owner.Conn_, State.Path, &PacketInfo,
+            reinterpret_cast<std::uint8_t*>(Packet.Data.data()), Packet.Data.size(), &Accepted,
+            NGTCP2_STREAM_DATA_FLAG_NONE, Write.State->Id, &Vector, 1, State.Timestamp);
+        if (Write.Owner.Closed_ || !Write.Owner.Conn_)
+        {
+            Write.Owner.CloseOnExecutor();
+            if (Result.Accepted == 0U && !Result.QueuedPacket)
+            {
+                Result.Error = StreamClosedWriteFailure(*Write.State);
+            }
+            return false;
+        }
+        if (Write.Owner.RandomFailed_)
+        {
+            Result.Error = ToStdError(Prism::Error::IoError);
+            Write.Owner.FailOutbound(Result.Error);
+            return false;
+        }
+        if (PacketLength == NGTCP2_ERR_WRITE_MORE)
+        {
+            if (Accepted <= 0 || static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - State.Offset)
+            {
+                Result.Error = ToStdError(Prism::Error::IoError);
+                return false;
+            }
+            Result.Accepted += static_cast<std::size_t>(Accepted);
+            State.Offset += static_cast<std::size_t>(Accepted);
+            Result.WriteMore = true;
+            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
+            Write.Data->EndOffset = Write.State->SentOffset;
+            return false;
+        }
+        if (PacketLength == NGTCP2_ERR_STREAM_DATA_BLOCKED)
+        {
+            if (Result.Accepted == 0U && !Result.QueuedPacket)
+            {
+                Result.CreditBlocked = true;
+            }
+            return false;
+        }
+        if (PacketLength < 0)
+        {
+            Result.Error =
+                std::error_code{static_cast<int>(PacketLength), Prism::Quic::Detail::NgTcp2ErrorCategory()};
+            if (ngtcp2_err_is_fatal(static_cast<int>(PacketLength)))
+            {
+                Write.Owner.FailOutbound(Result.Error);
+            }
+            return false;
+        }
+        if (Accepted > 0)
+        {
+            if (static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - State.Offset)
+            {
+                Result.Error = ToStdError(Prism::Error::IoError);
+                return false;
+            }
+            Result.Accepted += static_cast<std::size_t>(Accepted);
+            State.Offset += static_cast<std::size_t>(Accepted);
+            Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
+            Write.Data->EndOffset = Write.State->SentOffset;
+        }
+        if (PacketLength > 0)
+        {
+            if (const auto Queued = Reservation.Queue(static_cast<std::size_t>(PacketLength), *State.Path);
+                !Queued)
+            {
+                Write.Owner.RecordBoundedFailure(Queued.error());
+                Result.Error = ToStdError(Prism::Error::IoError);
+                Write.Owner.FailOutbound(Result.Error);
+                return false;
+            }
+            Result.QueuedPacket = true;
+            ++State.PacketsQueued;
+            if (Write.Owner.Closed_ || !Write.Owner.Conn_)
+            {
+                if (Result.Accepted == 0U)
+                {
+                    Result.Error = StreamClosedWriteFailure(*Write.State);
+                }
+                return false;
+            }
+        }
+        if (PacketLength == 0 || Accepted <= 0)
+        {
+            if (Result.Accepted == 0U && !Result.QueuedPacket)
+            {
+                const bool NoStreamProgress = Accepted <= 0;
+                Result.CreditBlocked =
+                    NoStreamProgress && HasExhaustedStreamFlowCredit(Write.Owner.Conn_, Write.State->Id);
+                Result.RetryAfterDelay = !Result.CreditBlocked;
+            }
+            return false;
+        }
+        return true;
+    }
+
     auto StreamWriteOperation::TryWrite(Context& Write, const Net::cancellation_state Cancellation,
         const std::size_t Offset)
         -> Attempt
@@ -349,122 +476,21 @@ namespace Prism::Quic::Detail
             Result.Error = StreamClosedWriteFailure(*Write.State);
             return Result;
         }
-        constexpr std::size_t MaxPacketsPerBurst = 8U;
+        constexpr std::size_t MaxPacketsPerBurst = 16U;
         ngtcp2_path_storage PathStorage{};
         const auto Local = Write.Owner.LocalEndpoint();
-        auto* Path = MakePath(PathStorage, Local, Write.Owner.Peer_);
-        const auto CurrentNow = Now();
-        std::size_t CurrentOffset = Offset;
-        std::size_t PacketsQueued = 0U;
-        while (CurrentOffset < Write.Data->Bytes.size() && PacketsQueued < MaxPacketsPerBurst &&
+        BurstState State{MakePath(PathStorage, Local, Write.Owner.Peer_), Now(), Offset, 0U};
+        while (State.Offset < Write.Data->Bytes.size() && State.PacketsQueued < MaxPacketsPerBurst &&
             Write.Owner.OutboundDataPackets_ < QuicLimits::MaxOutboundDataPackets)
         {
-            if (Write.Owner.Closed_ || !Write.Owner.Conn_ || Write.State->Closed ||
-                Write.State->PeerStopSending || Write.State->LocalWriteClosed)
+            if (!TryWritePacket(Write, State, Result))
             {
-                if (Result.Accepted == 0U && !Result.QueuedPacket)
-                {
-                    Result.Error = StreamClosedWriteFailure(*Write.State);
-                }
-                return Result;
+                break;
             }
-            QuicCore::OutboundReservation Reservation{Write.Owner, false};
-            auto& Packet = Reservation.Packet();
-            ngtcp2_pkt_info PacketInfo{};
-            ngtcp2_ssize Accepted = -1;
-            ngtcp2_vec Vector{reinterpret_cast<std::uint8_t*>(Write.Data->Bytes.data() + CurrentOffset),
-                Write.Data->Bytes.size() - CurrentOffset};
-            const auto PacketLength = ngtcp2_conn_writev_stream(Write.Owner.Conn_, Path, &PacketInfo,
-                reinterpret_cast<std::uint8_t*>(Packet.Data.data()), Packet.Data.size(), &Accepted,
-                NGTCP2_STREAM_DATA_FLAG_NONE, Write.State->Id, &Vector, 1, CurrentNow);
-            if (Write.Owner.Closed_ || !Write.Owner.Conn_)
-            {
-                Write.Owner.CloseOnExecutor();
-                if (Result.Accepted == 0U && !Result.QueuedPacket)
-                {
-                    Result.Error = StreamClosedWriteFailure(*Write.State);
-                }
-                return Result;
-            }
-            if (Write.Owner.RandomFailed_)
-            {
-                Result.Error = ToStdError(Prism::Error::IoError);
-                Write.Owner.FailOutbound(Result.Error);
-                return Result;
-            }
-            if (PacketLength == NGTCP2_ERR_WRITE_MORE)
-            {
-                if (Accepted <= 0 || static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - CurrentOffset)
-                {
-                    Result.Error = ToStdError(Prism::Error::IoError);
-                    return Result;
-                }
-                Result.Accepted += static_cast<std::size_t>(Accepted);
-                CurrentOffset += static_cast<std::size_t>(Accepted);
-                Result.WriteMore = true;
-                Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
-                Write.Data->EndOffset = Write.State->SentOffset;
-                return Result;
-            }
-            if (PacketLength == NGTCP2_ERR_STREAM_DATA_BLOCKED)
-            {
-                if (Result.Accepted == 0U && !Result.QueuedPacket)
-                {
-                    Result.CreditBlocked = true;
-                }
-                return Result;
-            }
-            if (PacketLength < 0)
-            {
-                Result.Error =
-                    std::error_code{static_cast<int>(PacketLength), Prism::Quic::Detail::NgTcp2ErrorCategory()};
-                if (ngtcp2_err_is_fatal(static_cast<int>(PacketLength)))
-                    Write.Owner.FailOutbound(Result.Error);
-                return Result;
-            }
-            if (Accepted > 0)
-            {
-                if (static_cast<std::size_t>(Accepted) > Write.Data->Bytes.size() - CurrentOffset)
-                {
-                    Result.Error = ToStdError(Prism::Error::IoError);
-                    return Result;
-                }
-                Result.Accepted += static_cast<std::size_t>(Accepted);
-                CurrentOffset += static_cast<std::size_t>(Accepted);
-                Write.State->SentOffset += static_cast<std::uint64_t>(Accepted);
-                Write.Data->EndOffset = Write.State->SentOffset;
-            }
-            if (PacketLength > 0)
-            {
-                if (const auto Queued = Reservation.Queue(static_cast<std::size_t>(PacketLength), *Path); !Queued)
-                {
-                    Write.Owner.RecordBoundedFailure(Queued.error());
-                    Result.Error = ToStdError(Prism::Error::IoError);
-                    Write.Owner.FailOutbound(Result.Error);
-                    return Result;
-                }
-                Result.QueuedPacket = true;
-                ++PacketsQueued;
-                if (Write.Owner.Closed_ || !Write.Owner.Conn_)
-                {
-                    if (Result.Accepted == 0U)
-                    {
-                        Result.Error = StreamClosedWriteFailure(*Write.State);
-                    }
-                    return Result;
-                }
-            }
-            if (PacketLength == 0 || Accepted <= 0)
-            {
-                if (Result.Accepted == 0U && !Result.QueuedPacket)
-                {
-                    const bool NoStreamProgress = Accepted <= 0;
-                    Result.CreditBlocked =
-                        NoStreamProgress && HasExhaustedStreamFlowCredit(Write.Owner.Conn_, Write.State->Id);
-                    Result.RetryAfterDelay = !Result.CreditBlocked;
-                }
-                return Result;
-            }
+        }
+        if (State.PacketsQueued != 0U && Write.Owner.Conn_)
+        {
+            ngtcp2_conn_update_pkt_tx_time(Write.Owner.Conn_, State.Timestamp);
         }
         return Result;
     }
@@ -490,7 +516,6 @@ namespace Prism::Quic::Detail
         Context Write{Owner, State, RetainStreamData(State, std::move(Data))};
         StreamDataSubmission Submission{Write.State, Write.Data};
         std::size_t Offset = 0;
-        std::size_t RetryCount = 0;
         std::error_code ErrorCode;
         while (Offset < Write.Data->Bytes.size() && !Owner.Closed_ && Owner.Conn_ && !Write.State->Closed &&
             !Write.State->PeerStopSending)
@@ -511,8 +536,6 @@ namespace Prism::Quic::Detail
             }
             Owner.RefreshPumpTimer();
             Offset += AttemptResult.Accepted;
-            if (AttemptResult.QueuedPacket)
-                RetryCount = 0;
             if (AttemptResult.CreditBlocked)
             {
                 ErrorCode = co_await WaitForCredit(Write, Cancellation);
@@ -522,11 +545,6 @@ namespace Prism::Quic::Detail
             }
             if (AttemptResult.RetryAfterDelay)
             {
-                if (++RetryCount > 1000)
-                {
-                    ErrorCode = ToStdError(Prism::Error::IoError);
-                    break;
-                }
                 ErrorCode = co_await WaitForRetry(Write, Cancellation);
                 if (ErrorCode)
                     break;

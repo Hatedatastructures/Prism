@@ -18,6 +18,7 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Fault/Handling.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Container.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pointer.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/ThreadCache.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Metrics.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/Bytes.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/ByteState.hpp"
@@ -27,6 +28,7 @@ set(PrismFoundationHeaders
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Memory/Pool/TrackedResource.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/EntityId.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/FlowSink.hpp"
+    "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/IngressGuard.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/Lifetime.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Support/WorkCount.hpp"
     "${PROJECT_SOURCE_DIR}/Include/Prism/Infra/Crypto/AeadContext.hpp"
@@ -64,6 +66,7 @@ PrismAddStaticTarget(PrismFoundation
         Memory/Metrics.cpp
         Memory/TrackedResource.cpp
         Support/FlowSink.cpp
+        Support/IngressGuard.cpp
         Support/Lifetime.cpp
         Support/EntityId.cpp
         Crypto/AeadContext.cpp

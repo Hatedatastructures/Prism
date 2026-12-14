@@ -14,36 +14,71 @@
 
 namespace Prism::Operations::HttpDetail
 {
-    [[nodiscard]] auto SerializeBootstrap(const BootstrapIdentity& Identity)
-        -> std::optional<std::string>
+    namespace
     {
-        const auto Incarnation = Prism::Text::EncodeHexLowerArray(Identity.ProcessIncarnation());
-        const auto Token = Prism::Text::EncodeHexLowerArray(Identity.Token());
-        JsonWriter Writer(1024U);
-        if (!Writer.Append("{") || !Writer.Key("api_version") || !Writer.String("2") || !Writer.Append(",") ||
-            !Writer.Key("instance_key") || !Writer.String(Identity.InstanceKey()) || !Writer.Append(",") ||
-            !Writer.Key("process_id") || !Writer.Decimal(Identity.Process().Value()) || !Writer.Append(",") ||
-            !Writer.Key("process_incarnation") ||
-            !Writer.String(std::string_view(Incarnation.data(), Incarnation.size())) || !Writer.Append(",") ||
-            !Writer.Key("command_token") || !Writer.String(std::string_view(Token.data(), Token.size())) ||
-            !Writer.Append(",") || !Writer.Key("capabilities") || !Writer.Append("["))
+        [[nodiscard]] auto SerializeIdentityDocument(const BootstrapIdentity& Identity,
+            const bool IncludeCommandToken)
+            -> std::optional<std::string>
         {
-            return std::nullopt;
-        }
-        bool FirstCapability = true;
-        for (const auto Capability : BootstrapCapabilities)
-        {
-            if ((!FirstCapability && !Writer.Append(",")) || !Writer.String(Capability))
+            const auto Incarnation = Prism::Text::EncodeHexLowerArray(Identity.ProcessIncarnation());
+            JsonWriter Writer(1024U);
+            if (!Writer.Append("{") || !Writer.Key("api_version") || !Writer.String("2") ||
+                !Writer.Append(",") || !Writer.Key("instance_key") ||
+                !Writer.String(Identity.InstanceKey()) || !Writer.Append(",") ||
+                !Writer.Key("process_id") || !Writer.Decimal(Identity.Process().Value()) ||
+                !Writer.Append(",") || !Writer.Key("process_incarnation") ||
+                !Writer.String(std::string_view(Incarnation.data(), Incarnation.size())))
             {
                 return std::nullopt;
             }
-            FirstCapability = false;
+            if (IncludeCommandToken)
+            {
+                const auto Token = Prism::Text::EncodeHexLowerArray(Identity.Token());
+                if (!Writer.Append(",") || !Writer.Key("command_token") ||
+                    !Writer.String(std::string_view(Token.data(), Token.size())))
+                {
+                    return std::nullopt;
+                }
+            }
+            if (!Writer.Append(",") || !Writer.Key("capabilities") || !Writer.Append("["))
+            {
+                return std::nullopt;
+            }
+            bool FirstCapability = true;
+            for (const auto Capability : BootstrapCapabilities)
+            {
+                const bool MissingSamples = !Identity.HasHistory() && Capability.starts_with("history.");
+                const bool WriteOnly = Capability.ends_with(".drain") || Capability.ends_with(".cancel") ||
+                    Capability.ends_with(".reset") || Capability.ends_with(".revoke") ||
+                    Capability.ends_with(".adjust") || Capability.starts_with("configuration.reload.");
+                if (MissingSamples || (!IncludeCommandToken && WriteOnly))
+                {
+                    continue;
+                }
+                if ((!FirstCapability && !Writer.Append(",")) || !Writer.String(Capability))
+                {
+                    return std::nullopt;
+                }
+                FirstCapability = false;
+            }
+            if (!Writer.Append("]") || !Writer.Append("}") || !Writer.Good())
+            {
+                return std::nullopt;
+            }
+            return std::move(Writer).Take();
         }
-        if (!Writer.Append("]") || !Writer.Append("}") || !Writer.Good())
-        {
-            return std::nullopt;
-        }
-        return std::move(Writer).Take();
+    } // namespace
+
+    [[nodiscard]] auto SerializeBootstrap(const BootstrapIdentity& Identity)
+        -> std::optional<std::string>
+    {
+        return SerializeIdentityDocument(Identity, true);
+    }
+
+    [[nodiscard]] auto SerializeMetadata(const BootstrapIdentity& Identity)
+        -> std::optional<std::string>
+    {
+        return SerializeIdentityDocument(Identity, false);
     }
 
     [[nodiscard]] auto MakeNoStoreResponse(const int Status, std::string Body)

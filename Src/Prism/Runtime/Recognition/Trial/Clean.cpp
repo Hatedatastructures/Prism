@@ -71,7 +71,13 @@ namespace Prism::Recognition
             co_return Result;
         }
 
-        Result.preread.assign(Buffer->Data().begin(), Buffer->Data().end());
+        const auto Data = Buffer->Data();
+        Result.ProbeBytes = Data.size();
+        if (!Data.empty())
+        {
+            Result.HasFirstByte = true;
+            Result.FirstByte = Data.front();
+        }
         auto Replay = Buffer->Replay(Inbound);
         if (!Replay)
         {
@@ -83,6 +89,16 @@ namespace Prism::Recognition
             // 尚未提交候选；把原载体交回会话 owner 负责关闭和排空。
             Result.ProbeBytes = Buffer->Size();
             Result.transport = std::move(Inbound);
+            co_return Result;
+        }
+        if (Handle.DirectReplayCommit() && Prepared.IsValid())
+        {
+            CommitResult Committed;
+            Committed.Candidate = Handle.Id();
+            Committed.Status = RecognitionStatus::Accepted;
+            Committed.Transport = std::move(*Replay);
+            TrialPick::NormalizeCommit(Result, Committed, Handle);
+            Result.PreparedState = Prepared.Result().PreparedIngress;
             co_return Result;
         }
         CommitContext Context;

@@ -1,5 +1,5 @@
 import { ParsePublicConfiguration } from '../Api/ConfigDoc.ts';
-import { DemoHistory } from './DemoHist.ts';
+import { DemoHistory, DemoTransfer } from './DemoHist.ts';
 import { OperationScopeChangedError, WorkerIdentityChangedError } from './DataSource.ts';
 import type {
     AccountRecord,
@@ -205,23 +205,14 @@ function SumTraffic(
     };
 }
 
-function LastSampleRate(Direction: 'Up' | 'Down'): string | null {
-    const Previous = InitialHistory[InitialHistory.length - 2];
-    const Last = InitialHistory[InitialHistory.length - 1];
+function LastSampleRate(History: readonly TrafficSample[], Direction: 'Up' | 'Down'): string | null {
+    const Previous = History.at(-2);
+    const Last = History.at(-1);
     if (!Previous || !Last) return null;
     const Elapsed = Date.parse(Last.Time) - Date.parse(Previous.Time);
     const Delta = BigInt(String(Last.Traffic[Direction])) - BigInt(String(Previous.Traffic[Direction]));
     if (Elapsed <= 0 || Delta < 0n) return null;
     return ((Delta * 1000n) / BigInt(Elapsed)).toString();
-}
-
-function BuildTcpSessionHistory(Current: number, SampledAt: string): Array<{ Time: string; Count: string }> {
-    const Offsets = [-3, -3, -2, -2, -2, -1, -1, -1, 0, 0, 0, 0, 0];
-    const SampleTime = Date.parse(SampledAt);
-    return Offsets.map((Offset, Index) => ({
-        Time: new Date(SampleTime - (Offsets.length - Index - 1) * 5_000).toISOString(),
-        Count: String(Math.max(0, Current + Offset)),
-    }));
 }
 
 function Timestamp(MinutesAgo: number): string {
@@ -319,7 +310,7 @@ const InitialWorkers: WorkerRecord[] = [
         ActiveTasks: 0,
         DroppedEvents: 0,
         LoadPercent: null,
-        Traffic: null,
+        Traffic: { Up: 0, Down: 0 },
         QueueDepth: 0,
         QueueCapacity: 512,
         StartedTasks: 0,
@@ -653,37 +644,38 @@ const InitialIngresses: IngressRecord[] = [
     },
 ];
 
-const HistorySampledAt = Date.now();
-let TotalUpBytes = 21_300_000;
-let TotalDownBytes = 41_000_000;
-const InitialHistory: TrafficSample[] = Array.from({ length: 61 }, (_, Index) => {
-    const Progress = Index / 60;
-    const UpRate = Math.max(
-        220_000,
-        470_000 +
-            155_000 * Math.sin(Progress * Math.PI * 4.4) +
-            72_000 * Math.sin(Progress * Math.PI * 10.2 + 0.4),
-    );
-    const DownRate = Math.max(
-        340_000,
-        770_000 +
-            260_000 * Math.sin(Progress * Math.PI * 3.5 + 0.7) +
-            118_000 * Math.cos(Progress * Math.PI * 8.4),
-    );
-    if (Index > 0) {
-        TotalUpBytes += Math.round(UpRate);
-        TotalDownBytes += Math.round(DownRate);
-    }
+/** 演示进程与线程共用一条时间线。实际数据只使用服务端返回的计数。 */
+function DemoWorkerAt(Worker: WorkerRecord, Seconds: number): WorkerRecord {
+    if (!Worker.Traffic || !Worker.Running) return Worker;
+    const First = Worker.Id === 'worker-01';
+    const Factor = First ? 0.6 : Worker.Id === 'worker-02' ? 0.36 : 0.04;
+    const Wave = Math.sin(Seconds / 9) * 450_000 * (First ? 1 : Worker.Id === 'worker-02' ? -1 : 0);
+    const Transfer = DemoTransfer(Seconds);
     return {
-        Time: new Date(HistorySampledAt - (60 - Index) * 1000).toISOString(),
+        ...Worker,
         Traffic: {
-            Up: TotalUpBytes,
-            Down: TotalDownBytes,
-            Events: 0,
-            Errors: 0,
+            Up: Number(Worker.Traffic.Up) + Math.round(Transfer.Up * Factor + Wave),
+            Down: Number(Worker.Traffic.Down) + Math.round(Transfer.Down * Factor + Wave * 1.5),
         },
+        DispatchAccepted: Number(Worker.DispatchAccepted) +
+            (Worker.Accepting ? Math.floor(Seconds * (First ? 12 : 7)) : 0),
     };
-});
+}
+
+function DemoTrafficHistory(Workers: readonly WorkerRecord[], Start: number, ElapsedMs: number): TrafficSample[] {
+    const Last = Math.floor(ElapsedMs / 5000) * 5;
+    return Array.from({ length: 13 }, (_, Index) => {
+        const Seconds = Last - (12 - Index) * 5;
+        return {
+            Time: new Date(Start + Seconds * 1000).toISOString(),
+            Traffic: {
+                ...SumTraffic(Workers.map(Worker => DemoWorkerAt(Worker, Seconds).Traffic)),
+                Events: 1478 + Math.floor(Seconds * 18 + 14 * Math.sin(Seconds / 3)),
+                Errors: 4 + Math.floor(Seconds / 24),
+            },
+        };
+    });
+}
 
 const ProtocolSamples: readonly ProtocolRecord[] = [
     {
@@ -1039,7 +1031,17 @@ export class DemoSource implements AdminDataSource {
      * @return 按请求生成的演示历史快照。
      */
     public async GetHistory(Request: HistoryRequest) {
-        return DemoHistory(Request);
+        const History = DemoHistory(Request, this.MemoryStartMs);
+        const Offline = Request.Scope === 'ingress' && InitialIngresses.some(Row => Row.Id === Request.Key && !Row.Ready);
+        if (!Offline) return History;
+        // 演示中未就绪的入口在启动预览前三分钟停止上报，停止后的窗口没有速率或延迟。
+        const Cutoff = this.MemoryStartMs - 180_000;
+        return {
+            ...History,
+            Items: History.Items.map(Point => Date.parse(Point.Time) <= Cutoff ? Point : {
+                ...Point, UpBytes: null, DownBytes: null, P50Us: null, P95Us: null, P99Us: null, SampleCount: '0',
+            }),
+        };
     }
     /**
      * @brief 分页读取演示协议实例。
@@ -1161,12 +1163,13 @@ export class DemoSource implements AdminDataSource {
         const ActiveAccounts = this.Accounts.filter(
             Account => !Account.Revoked && NumberOf(Account.ActiveSessions) > 0,
         );
-        const Traffic = SumTraffic(this.Sessions.map(Session => Session.Traffic));
         const WorkersAccepting = this.Workers.filter(Worker => Worker.Running && Worker.Accepting).length;
         const TcpSessionCount = ActiveSessions.filter(Session => Session.Transport === 'tcp').length;
         const GenerationId = this.Configuration.Generation;
         const Now = new Date().toISOString();
         const ElapsedMs = Math.max(0, Date.parse(Now) - this.MemoryStartMs);
+        const History = DemoTrafficHistory(this.Workers, this.MemoryStartMs, ElapsedMs);
+        const Traffic = History.at(-1)!.Traffic;
         const PmrAllocations = 882_410 + Math.floor((ElapsedMs * 360) / 1000);
         const PmrReleases = 880_993 + Math.floor((ElapsedMs * 352) / 1000);
         const PoolOperations = Math.floor((ElapsedMs * 252) / 1000);
@@ -1204,10 +1207,10 @@ export class DemoSource implements AdminDataSource {
                 Available: true,
                 UpBytes: Traffic.Up,
                 DownBytes: Traffic.Down,
-                Events: 0,
-                Errors: 0,
-                UpBytesPerSecond: LastSampleRate('Up'),
-                DownBytesPerSecond: LastSampleRate('Down'),
+                Events: Traffic.Events,
+                Errors: Traffic.Errors,
+                UpBytesPerSecond: LastSampleRate(History, 'Up'),
+                DownBytesPerSecond: LastSampleRate(History, 'Down'),
             },
             Latency: {
                 RecognitionAdmission: {
@@ -1296,8 +1299,7 @@ export class DemoSource implements AdminDataSource {
                 ],
             },
             Observations: InitialObservations,
-            History: InitialHistory,
-            TcpSessionHistory: BuildTcpSessionHistory(TcpSessionCount, Now),
+            History,
             Protocols: ProtocolSamples.map(Protocol => ({
                 ...Protocol,
                 ActiveSessions: ActiveSessions.filter(
@@ -1322,7 +1324,8 @@ export class DemoSource implements AdminDataSource {
      * @return 演示工作线程分页。
      */
     public async GetWorkers(Page: PageRequest): Promise<CursorPage<WorkerRecord>> {
-        return PageOf(FilterPage(this.Workers, Page), Page);
+        const Seconds = Math.max(0, Date.now() - this.MemoryStartMs) / 1000;
+        return PageOf(FilterPage(this.Workers.map(Row => DemoWorkerAt(Row, Seconds)), Page), Page);
     }
 
     /**
@@ -1607,9 +1610,10 @@ export class DemoSource implements AdminDataSource {
         )
             throw new WorkerIdentityChangedError();
         if (!Worker.Running || !Worker.Accepting) return this.Reject('Worker 当前不可排空', Identity.Id);
+        const FinalCount = DemoWorkerAt(Worker, Math.max(0, Date.now() - this.MemoryStartMs) / 1000).DispatchAccepted;
         this.Workers = this.Workers.map(Value =>
             Value.Id === Identity.Id
-                ? { ...Value, State: 'draining', Health: 'draining', Accepting: false }
+                ? { ...Value, State: 'draining', Health: 'draining', Accepting: false, DispatchAccepted: FinalCount }
                 : Value,
         );
         return this.Record(

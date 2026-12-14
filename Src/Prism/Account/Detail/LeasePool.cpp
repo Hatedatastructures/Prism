@@ -2,6 +2,7 @@
  * @brief 账户 root lease 槽池的获取、归还与关闭实现。
  */
 #include <Prism/Account/Detail/LeasePool.hpp>
+#include <Prism/Account/Usage/Store.hpp>
 
 #include <atomic>
 #include <bit>
@@ -144,7 +145,7 @@ namespace Prism::Account::Detail
     auto LeasePool::CheckedCapacity(const std::size_t Capacity)
         -> std::size_t
     {
-        if (Capacity == 0U || Capacity > 65536U)
+        if (Capacity == 0U || Capacity > MaxRootLeaseSlots)
         {
             throw std::invalid_argument("invalid account root lease capacity");
         }

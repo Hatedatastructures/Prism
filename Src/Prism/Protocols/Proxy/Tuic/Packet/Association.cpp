@@ -1,5 +1,6 @@
 /** @file Association.cpp @brief TUIC UDP association 收发任务与排空实现。 */
 #include <Prism/Protocols/Proxy/Tuic/Detail/PacketState.hpp>
+#include <optional>
 
 namespace Prism::Tuic
 {
@@ -123,6 +124,23 @@ namespace Prism::Tuic
                 Self->QueueAssociationFailure(Target.error(), false);
                 continue;
             }
+            std::optional<Prism::Contract::PayPermit> UpPermit;
+            if (Prism::Contract::RequiresPermit(Self->Config.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Self->Config.Budget,
+                    Prism::Contract::PayloadDirection::Upload, Packet.Payload.size());
+                if (!Grant)
+                {
+                    Self->AsyncDroppedDatagrams.fetch_add(1, std::memory_order_relaxed);
+                    Self->QueueAssociationFailure(Grant.error(), false);
+                    continue;
+                }
+                if (Value->Closing.load(std::memory_order_acquire))
+                {
+                    co_return;
+                }
+                UpPermit.emplace(std::move(*Grant));
+            }
             Prism::Contract::DatagramSendResult Sent;
             try
             {
@@ -138,6 +156,10 @@ namespace Prism::Tuic
                 Self->AsyncDroppedDatagrams.fetch_add(1, std::memory_order_relaxed);
                 Self->QueueAssociationFailure({Prism::Fault::Code::InvalidArgument}, true);
                 co_return;
+            }
+            if (UpPermit)
+            {
+                UpPermit->Finish(Sent.Bytes);
             }
             Self->AsyncUploadedBytes.fetch_add(Sent.Bytes, std::memory_order_relaxed);
             Self->RequestReportFlush();
@@ -407,6 +429,23 @@ namespace Prism::Tuic
                 co_return;
             }
             const auto Size = ReplyValue.Payload.size();
+            std::optional<Prism::Contract::PayPermit> DownPermit;
+            if (Prism::Contract::RequiresPermit(Self->Config.Budget))
+            {
+                auto Grant = co_await Prism::Contract::ReservePacket(Self->Config.Budget,
+                    Prism::Contract::PayloadDirection::Download, Size);
+                if (!Grant)
+                {
+                    Self->AsyncDroppedDatagrams.fetch_add(1, std::memory_order_relaxed);
+                    Self->QueueAssociationFailure(Grant.error(), false);
+                    continue;
+                }
+                if (Value->Closing.load(std::memory_order_acquire))
+                {
+                    co_return;
+                }
+                DownPermit.emplace(std::move(*Grant));
+            }
             ReplyDelivery Result;
             try
             {
@@ -426,10 +465,25 @@ namespace Prism::Tuic
             if (Result.Failure.Failed())
             {
                 Self->AsyncDroppedDatagrams.fetch_add(1, std::memory_order_relaxed);
+                const bool IsRecoverableDrop =
+                    Result.Failure.Code == Prism::Fault::Code::ResourceUnavailable ||
+                    Result.Failure.Code == Prism::Fault::Code::WouldBlock ||
+                    Result.Failure.Code == Prism::Fault::Code::OversizedMsg ||
+                    Result.Failure.Code == Prism::Fault::Code::Timeout ||
+                    Result.Failure.Code == Prism::Fault::Code::IoError;
+                if (IsRecoverableDrop && !Value->Closing.load(std::memory_order_acquire))
+                {
+                    Self->RequestReportFlush();
+                    continue;
+                }
                 if (!Value->Closing.load(std::memory_order_acquire) ||
                     Result.Failure.Code != Prism::Fault::Code::Canceled)
                     Self->QueueAssociationFailure(Result.Failure, true);
                 co_return;
+            }
+            if (DownPermit)
+            {
+                DownPermit->Finish(Size);
             }
             Self->AsyncDownloadedBytes.fetch_add(Size, std::memory_order_relaxed);
             Self->RequestReportFlush();

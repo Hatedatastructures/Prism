@@ -168,7 +168,7 @@ namespace Prism::Composition::Recognition
             {
                 const auto Failure = Prism::Restls::ToFaultFailure(ServerResult.error());
                 Result.Code = Failure.Code;
-                Result.NativeError = ServerResult.error().Native;
+                Result.NativeError = Failure.Native;
                 co_return Result;
             }
             Result.Transport = std::move(*ServerResult);

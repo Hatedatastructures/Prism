@@ -122,6 +122,7 @@ namespace Prism::Quic::Detail
             CloseOnExecutor();
             return;
         }
+        PumpTimer_.Initialize();
         if (!StartTrackedLoop(LoopKind::Pump))
         {
             RecordBoundedFailure({Prism::Fault::Code::Blocked});
@@ -218,6 +219,7 @@ namespace Prism::Quic::Detail
         Datagram_.reset();
         ReceiveNotify_.cancel();
         ReceiveProducerNotify_.cancel();
+        PumpTimer_.Reset();
         ReceiveIngress_.Seal();
         ReceiveIngress_.Clear();
         while (!Streams_.empty())
@@ -260,7 +262,7 @@ namespace Prism::Quic::Detail
                 return false;
             }
             Accepted = ReceiveIngress_.Push(From, Data);
-            if (Accepted)
+            if (Accepted && !ReceiveWakePending_.exchange(true, std::memory_order_seq_cst))
             {
                 try
                 {
@@ -268,6 +270,7 @@ namespace Prism::Quic::Detail
                 }
                 catch (...)
                 {
+                    ReceiveWakePending_.store(false, std::memory_order_release);
                 }
             }
         }
@@ -298,24 +301,48 @@ namespace Prism::Quic::Detail
     auto QuicCore::RunIngressReceiveLoop()
         -> Net::awaitable<void>
     {
+        OwnedIngressPacket Packet;
         while (!Closed_)
         {
             // 每轮先清空 queue 再等待 buffered token；空检查与等待之间的 produce 仍会留下唤醒。
-            OwnedIngressPacket Packet;
+            constexpr std::size_t BurstLimit = 32U;
+            std::size_t BurstCount = 0U;
+            bool HasDeferredFlush = false;
             while (!Closed_ && ReceiveIngress_.Pop(Packet))
             {
                 EmitLifecycle(Prism::Quic::ServerLifecycleStage::PacketReceived,
                     static_cast<std::int64_t>(Packet.Payload.size()));
-                const auto Result = DecodeAndRead(Packet.Peer, Packet.Payload);
+                const bool DeferFlush = HandshakeSignaled_;
+                const auto Result = DecodeAndRead(Packet.Peer, Packet.Payload, DeferFlush);
                 if (Result == DecodeResult::Fatal)
                 {
                     SignalHandshake(false);
                     CloseOnExecutor();
                     break;
                 }
+                if (DeferFlush)
+                {
+                    HasDeferredFlush = true;
+                    ++BurstCount;
+                    if (BurstCount >= BurstLimit)
+                    {
+                        FlushAfterReceiveBurst();
+                        HasDeferredFlush = false;
+                        BurstCount = 0U;
+                    }
+                }
+            }
+            if (HasDeferredFlush && !Closed_)
+            {
+                FlushAfterReceiveBurst();
             }
             if (Closed_)
                 break;
+            ReceiveWakePending_.store(false, std::memory_order_seq_cst);
+            if (ReceiveIngress_.Size() != 0U)
+            {
+                continue;
+            }
 
             boost::system::error_code ReceiveError;
             co_await ReceiveNotify_.async_receive(Net::redirect_error(Net::use_awaitable, ReceiveError));
@@ -527,13 +554,7 @@ namespace Prism::Quic::Detail
     {
         if (Closed_ || !FlushPending_)
             return;
-        try
-        {
-            (void)PumpTimer_.cancel();
-        }
-        catch (...)
-        { /* pump 原有计时仍会推动待刷控制帧。 */
-        }
+        PumpTimer_.Cancel();
     }
 
     auto QuicCore::FinishCloseOnExecutor()
@@ -590,7 +611,7 @@ namespace Prism::Quic::Detail
             ReleaseSocketToken(Socket_, SocketToken_);
             SocketToken_.reset();
         }
-        PumpTimer_.cancel();
+        PumpTimer_.Cancel();
         IncomingNotify_.cancel();
         IncomingUnidirectionalNotify_.cancel();
         HandshakeNotify_.cancel();

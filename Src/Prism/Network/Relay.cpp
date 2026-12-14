@@ -289,6 +289,33 @@ namespace Prism::Network::Relay
                 return false;
             }
 
+            /** @brief 是否需要监视空闲或提交尚未到达批量阈值的字节。 */
+            [[nodiscard]] auto NeedsTick() const noexcept
+                -> bool
+            {
+                return Input.IdleTimeout.count() > 0 || Input.Observation.Sink;
+            }
+
+            /**
+             * @brief 复用现有定时器，空闲检查优先于统计刷新。
+             * @return 下一个工作域唤醒时间。
+             */
+            [[nodiscard]] auto NextTick() const noexcept
+                -> std::chrono::steady_clock::time_point
+            {
+                const auto Timeout = LastActivity + Input.IdleTimeout;
+                if (!Input.Observation.Sink)
+                {
+                    return Timeout;
+                }
+                const auto Progress = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                if (Input.IdleTimeout.count() <= 0)
+                {
+                    return Progress;
+                }
+                return (std::min)(Timeout, Progress);
+            }
+
             auto Touch() noexcept
                 -> void
             {
@@ -420,7 +447,7 @@ namespace Prism::Network::Relay
             bool Closed{false};
             bool MemoryConstrained{false};
             std::array<bool, 2> FirstTransferReported{};
-            std::array<std::uint64_t, 2> PendingTraffic{0, 0};
+            std::array<std::size_t, 2> PendingTraffic{0, 0};
 
         private:
             /** @brief 按共享池的预约块观察值限制缓冲，并用滞回避免边界抖动。 */
@@ -482,6 +509,67 @@ namespace Prism::Network::Relay
             co_return co_await Owner->Destination(Direction)->WriteShutdown();
         }
 
+        [[nodiscard]] auto ReadDirect(RelayState& Owner, const std::size_t Direction, bool& Suspended)
+            -> Net::awaitable<IoResult>
+        {
+            const auto Buffer = Owner.Buffers[Direction].WritableBytes();
+            const auto Cancellation = co_await Net::this_coro::cancellation_state;
+            const auto Immediate = Owner.TryRead(Direction, Buffer, !!Cancellation.cancelled());
+            if (Immediate)
+            {
+                co_return *Immediate;
+            }
+            Suspended = true;
+            co_return co_await Owner.Direct[Direction]->Read(Buffer);
+        }
+
+        [[nodiscard]] auto ReadChunk(RelayState& Owner, const std::size_t Direction, bool& Suspended)
+            -> Net::awaitable<IoResult>
+        {
+            const auto Buffer = Owner.Buffers[Direction].WritableBytes();
+            if (Owner.Fast[Direction])
+            {
+                return Owner.Fast[Direction]->ReadSome(Buffer);
+            }
+            if (Owner.Direct[Direction])
+            {
+                return ReadDirect(Owner, Direction, Suspended);
+            }
+            return Owner.Source(Direction)->ReadSome(Buffer);
+        }
+
+        [[nodiscard]] auto ReserveWrite(RelayState& Owner, const std::size_t Direction,
+            const std::size_t Bytes)
+            -> Net::awaitable<std::optional<Contract::PayPermit>>
+        {
+            auto Way = Contract::PayloadDirection::Upload;
+            if (Direction != 0U)
+            {
+                Way = Contract::PayloadDirection::Download;
+            }
+            auto Grant = co_await (*Owner.Input.Budget)->Acquire({Bytes, Way, false});
+            if (!Grant)
+            {
+                Owner.Record(Direction, Grant.error());
+                Owner.Close();
+                co_return std::nullopt;
+            }
+            const bool Stopped = Owner.Closed || (Owner.Input.IsCancelled && Owner.Input.IsCancelled());
+            if (Stopped)
+            {
+                Owner.Record(Direction, {Fault::Code::Canceled});
+                Owner.Close();
+                co_return std::nullopt;
+            }
+            if (Grant->Bytes() == 0U || Grant->Bytes() > Bytes)
+            {
+                Owner.Record(Direction, {Fault::Code::InvalidArgument});
+                Owner.Close();
+                co_return std::nullopt;
+            }
+            co_return std::move(*Grant);
+        }
+
         [[nodiscard]] auto Pump(const std::shared_ptr<RelayState> Owner, const std::size_t Direction)
             -> Net::awaitable<void>
         {
@@ -507,34 +595,24 @@ namespace Prism::Network::Relay
                 if (!Owner->PrepareReadBuffer(Direction))
                     break;
                 const auto Buffer = Owner->Buffers[Direction].WritableBytes();
-                IoResult Part;
-                if (Owner->Fast[Direction])
-                {
-                    Part = co_await Owner->Fast[Direction]->ReadSome(Buffer);
-                }
-                else if (Owner->Direct[Direction])
-                {
-                    const auto Cancellation = co_await Net::this_coro::cancellation_state;
-                    const auto Immediate = Owner->TryRead(Direction, Buffer, !!Cancellation.cancelled());
-                    if (Immediate)
-                        Part = *Immediate;
-                    else
-                    {
-                        Part = co_await Owner->Direct[Direction]->Read(Buffer);
-                        Suspended = true;
-                    }
-                }
-                else
-                {
-                    Part = co_await Owner->Source(Direction)->ReadSome(Buffer);
-                }
+                const auto Part = co_await ReadChunk(*Owner, Direction, Suspended);
                 if (!Owner->AcceptRead(Direction, Part, Buffer.size()))
                     break;
                 Owner->TryImmediateRead[Direction] = Part.Bytes != 0;
                 std::size_t Written = 0;
                 while (Written < Part.Bytes)
                 {
-                    const auto Window = Buffer.subspan(Written, Part.Bytes - Written);
+                    auto Window = Buffer.subspan(Written, Part.Bytes - Written);
+                    std::optional<Contract::PayPermit> Permit;
+                    if (*Owner->Input.Budget)
+                    {
+                        Permit = co_await ReserveWrite(*Owner, Direction, Window.size());
+                        if (!Permit)
+                        {
+                            break;
+                        }
+                        Window = Window.first(static_cast<std::size_t>(Permit->Bytes()));
+                    }
                     const auto Destination = 1U - Direction;
                     IoResult Sent;
                     bool ImmediateWrite = false;
@@ -563,7 +641,11 @@ namespace Prism::Network::Relay
                     {
                         Sent = co_await Owner->Destination(Direction)->WriteSome(Window);
                     }
-                    if (!Owner->CommitWrite(Direction, Part.Bytes - Written, Sent))
+                    if (Permit)
+                    {
+                        Permit->Finish(Sent.Bytes);
+                    }
+                    if (!Owner->CommitWrite(Direction, Window.size(), Sent))
                         break;
                     Written += Sent.Bytes;
                     if (ImmediateWrite)
@@ -611,7 +693,7 @@ namespace Prism::Network::Relay
             co_await Net::this_coro::throw_if_cancelled(false);
             while (!Owner->Closed && Owner->Completed != 2)
             {
-                Owner->Idle.expires_at(Owner->LastActivity + Owner->Input.IdleTimeout);
+                Owner->Idle.expires_at(Owner->NextTick());
                 boost::system::error_code Error;
                 co_await Owner->Idle.async_wait(Net::redirect_error(Net::use_awaitable, Error));
                 if (Error == Net::error::operation_aborted)
@@ -629,6 +711,11 @@ namespace Prism::Network::Relay
                 }
                 else
                 {
+                    Owner->Input.Observation.PublishProgress(Owner->PendingTraffic);
+                    if (Owner->Input.IdleTimeout.count() <= 0)
+                    {
+                        continue;
+                    }
                     if (std::exchange(Owner->ActivitySeen, false))
                     {
                         Owner->LastActivity = std::chrono::steady_clock::now();
@@ -1077,7 +1164,7 @@ namespace Prism::Network::Relay
                     break;
                 }
             }
-            if (!Owner->Closed && co_await RunByteRelay(Owner))
+            if (!Owner->Closed && !*Owner->Input.Budget && co_await RunByteRelay(Owner))
                 co_return std::move(Owner->Output);
             ReleaseNonDirectSessions(Owner);
             Owner->InitIdleClock();
@@ -1110,7 +1197,7 @@ namespace Prism::Network::Relay
                     Owner->Buffers[Direction] = std::move(*Storage);
                 }
                 using Net::experimental::awaitable_operators::operator&&;
-                if (!Owner->Closed && Owner->Input.IdleTimeout.count() > 0)
+                if (!Owner->Closed && Owner->NeedsTick())
                     co_await (Pump(Owner, 0) && Pump(Owner, 1) && WaitIdle(Owner));
                 else if (!Owner->Closed)
                     co_await (Pump(Owner, 0) && Pump(Owner, 1));
@@ -1283,6 +1370,10 @@ namespace Prism::Network::Relay
             co_await Net::this_coro::throw_if_cancelled(false);
             if (Input.SetupFailure.Failed())
                 co_return co_await RejectSetup(Input, Input.SetupFailure);
+            if (!Input.Budget)
+            {
+                co_return co_await RejectSetup(Input, Input.Budget.error());
+            }
             const bool Raw = HasRawOutbound(Input);
             Fault::Failure SetupFailure;
             try
@@ -1426,12 +1517,19 @@ namespace Prism::Network
                 .Session = Request.Metadata.TaskIdentity.SessionId,
                 .Stream = Request.Metadata.TaskIdentity.StreamId,
                 .Task = Request.Metadata.TaskIdentity.TaskId,
-                .Account = Request.AccountId}};
+                .Account = Request.AccountId,
+                .Protocol = static_cast<std::uint64_t>(Request.Protocol)}};
+        if (Request.Protocol != Prism::Contract::ProtocolType::Unknown)
+        {
+            Observation.Owner.Ingress = 1U;
+            Observation.Owner.Transport = Prism::Foundation::TrafficTransport::Quic;
+        }
         Observation.Transfer(Request.InitialUploadBytes,
             Prism::Foundation::TrafficObservation::Direction::Upload);
-        const auto Result =
-            co_await Prism::Network::Relay::Run({std::move(Request.Inbound), std::move(Request.Outbound),
-                Options.BufferSize, Options.IdleTimeout, Observation, Options.Bytes});
+        Prism::Network::Relay::Request Relay{std::move(Request.Inbound), std::move(Request.Outbound),
+            Options.BufferSize, Options.IdleTimeout, Observation, Options.Bytes};
+        Relay.Budget = Prism::Account::TransferFor(Request.Lease.Binding());
+        const auto Result = co_await Prism::Network::Relay::Run(std::move(Relay));
         Observation.Complete(Result.Failure);
         if (Result.Failure.Failed())
             co_return std::unexpected(Result.Failure);

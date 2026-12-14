@@ -88,11 +88,11 @@ namespace Prism::Shadowsocks2022
             -> bool;
 
         /**
-         * @brief 查询是否存在活动关联。
-         * @return 路由快照非空或快照暂不可用时返回 true，否则返回 false。
+         * @brief 读取原生 UDP 的已发布对端路由数量。
+         * @return 没有活动路由时为零，路由快照发布失败时为空。
          */
-        [[nodiscard]] auto HasActiveAssociations() const noexcept
-            -> bool override;
+        [[nodiscard]] auto ActiveAssociationCount() const noexcept
+            -> std::optional<std::uint64_t> override;
 
         /**
          * @brief 请求关闭并等待网关资源排空。
@@ -184,6 +184,8 @@ namespace Prism::Shadowsocks2022
          */
         [[nodiscard]] auto HeaderKeyFor(std::span<const std::uint8_t> Key) const
             -> const detail::SeparateAesKey*;
+        /** @brief 按凭据槽位一一对齐预建的分离头解密轮密钥缓存，O(1) 直索引。 */
+        std::vector<detail::SeparateAesKey> CredentialHeaderKeys_;
         /** @brief 按凭据预建的分离头解密轮密钥缓存。 */
         std::vector<std::pair<std::array<std::uint8_t, 16>, detail::SeparateAesKey>> HeaderDecryptKeys_;
         /** @brief 共享持有的网关关联与退休状态。 */

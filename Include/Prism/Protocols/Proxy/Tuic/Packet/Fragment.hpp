@@ -20,8 +20,8 @@
 
 namespace Prism::Tuic::Detail
 {
-    /** @brief 启用帧长限制时的包帧大小上限。 */
-    inline constexpr std::size_t MaxDatagramFrameSize{1200};
+    /** @brief 启用帧长限制时的安全包帧大小上限，兼容 1280 MTU 路径。 */
+    inline constexpr std::size_t MaxDatagramFrameSize{1152};
     /** @brief 构建目标地址的最大字节数。 */
     inline constexpr std::size_t MaxAddressWireSize{1U + 1U + 0xFFU + 2U};
     /** @brief 发送计划允许的 UDP 载荷上限。 */

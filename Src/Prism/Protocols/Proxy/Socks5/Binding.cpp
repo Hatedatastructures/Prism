@@ -264,7 +264,8 @@ namespace Prism::Socks5
                     .Identity = Plane.Identity,
                     .DisplayIdentity = Plane.DisplayIdentity,
                     .Protocol = Plane.Protocol,
-                    .AccountId = Plane.AccountId}};
+                    .AccountId = Plane.AccountId,
+                    .Budget = Prism::Account::TransferFor(Plane.AccountLease.Binding())}};
             std::shared_ptr<UdpAssoc> Association;
             Prism::Fault::Failure BindFailure;
             std::exception_ptr BindException;
@@ -369,6 +370,7 @@ namespace Prism::Socks5
         Options.Traffic = std::move(Binding.Services.Traffic);
         Options.TaskIdentity = Binding.Observation.Request.TaskIdentity;
         Options.AccountId = Binding.Observation.AccountId;
+        Options.Budget = std::move(Binding.Observation.Budget);
         Options.OnFirstTarget = [Observation = Binding.Observation](const Address& Target)
         {
             const auto Value = Prism::Protocol::Common::ToNetworkTarget(Target);

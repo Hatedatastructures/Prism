@@ -1,7 +1,7 @@
 /** @file 操作目录与结果核验共享连续工作面。 */
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
+import { CircleAlert, CircleCheck, Clock3, ExternalLink, History, RefreshCw, Timer, TriangleAlert } from 'lucide-react';
 import { NavLink, useSearchParams } from 'react-router';
 import { Alert, AlertDescription, AlertTitle } from '@/Components/ui/alert';
 import { Button } from '@/Components/ui/button';
@@ -12,19 +12,26 @@ import {
     EmptyState,
     FormatTime,
     MobileMasterBack,
-    PageHeader,
+    WorkspacePage,
     QueryState,
     useMobileMasterFocus,
 } from '../../Components/Ui';
 import type { OperationRecord, OperationScope } from '../../Services/DataSource';
-import { OperationPresentation } from './OpPresent';
-import { useAdminInfiniteQuery, useAdminQuery, useBootstrapIdentity } from '../UseOps';
+import { ConfirmAct } from '../../Components/ConfirmAct';
+import { ActionNote } from '../ActionNote';
+import { OperationDetail, OperationPresentation, OperationTitle } from './OpPresent';
+import { useAdminInfiniteQuery, useAdminQuery, useBootstrapIdentity, useAdminMutation } from '../UseOps';
 
 export default function OpsPage(): ReactNode {
     const [Params, SetParams] = useSearchParams();
-    const [MobileView, SetMobileView] = useState<'list' | 'detail'>(() =>
-        Params.has('operation') ? 'detail' : 'list',
-    );
+    const MobileView = Params.get('mobile_view') === 'list'
+        ? 'list'
+        : Params.has('operation') ? 'detail' : 'list';
+    const ReturnToDirectory = (): void => {
+        const Next = new URLSearchParams(Params);
+        Next.set('mobile_view', 'list');
+        SetParams(Next, { replace: true });
+    };
     const [Search, SetSearch] = useState('');
     useMobileMasterFocus(MobileView);
     const Bootstrap = useBootstrapIdentity();
@@ -53,13 +60,13 @@ export default function OpsPage(): ReactNode {
     const Operations = Query.data?.pages.flatMap(Page => Page.Items) ?? [];
     const SearchTerm = Search.trim().toLocaleLowerCase();
     const VisibleOperations = Operations.filter(Value =>
-        `${Value.Name} ${Value.Target ?? ''} ${Value.Id}`.toLocaleLowerCase().includes(SearchTerm),
+        `${Value.Name} ${OperationTitle(Value.Name)} ${Value.Target ?? ''} ${Value.Id}`.toLocaleLowerCase().includes(SearchTerm),
     );
     const Selected =
         RouteId && ScopeMatches
             ? (Operations.find(Value => Value.Id === RouteId) ?? null)
             : !RouteId
-              ? (Operations[0] ?? null)
+              ? (VisibleOperations[0] ?? null)
               : null;
     const Status = useAdminQuery(
         'operation-status',
@@ -72,39 +79,42 @@ export default function OpsPage(): ReactNode {
             Scope: [Selected?.Id ?? '', CurrentScope?.ProcessId ?? '', CurrentScope?.Incarnation ?? ''],
         },
     );
-    const Detail = (Status.data?.Id === Selected?.Id ? Status.data : Selected) ?? null;
+    const Detail = OperationDetail(Selected, Status.data);
     const SetOperation = (Value: OperationRecord): void => {
         if (!CurrentScope) return;
         const Next = new URLSearchParams(Params);
         Next.set('operation', Value.Id);
+        Next.delete('mobile_view');
         Next.set('process', CurrentScope.ProcessId);
         Next.set('incarnation', CurrentScope.Incarnation);
         SetParams(Next);
-        SetMobileView('detail');
     };
     const Refresh = (): void => {
-        void Promise.all([Bootstrap.refetch(), Query.refetch(), Status.refetch()]);
+        void Promise.all([
+            Bootstrap.refetch(),
+            Query.refetch(),
+            ...(Selected && CurrentScope && ScopeMatches ? [Status.refetch()] : []),
+        ]);
     };
     const Completed = Operations.filter(Value => Value.State === 'completed').length,
         Running = Operations.filter(Value => Value.State === 'accepted' || Value.State === 'running').length,
         Failed = Operations.filter(Value =>
-            ['failed', 'rejected', 'timed_out', 'blocked', 'conflict', 'invalid'].includes(Value.State),
+            ['failed', 'rejected', 'timed_out', 'blocked', 'conflict', 'invalid', 'unavailable', 'interrupted'].includes(Value.State),
         ).length;
     return (
-        <div className="access-page" data-mobile-view={MobileView}>
-            <PageHeader
-                Title="操作中心"
-                Description="核对管理命令的目标与真实结果；受理不等于执行完成。"
-                Actions={
-                    <Button
-                        variant="outline"
-                        disabled={Query.isFetching || Bootstrap.isFetching}
-                        onClick={Refresh}>
-                        <RefreshCw className={Query.isFetching ? 'animate-spin' : ''} aria-hidden="true" />
-                        刷新操作
-                    </Button>
-                }
-            />
+        <WorkspacePage
+            ClassName="access-page operations-console"
+            MobileView={MobileView}
+            Title="操作中心"
+            Actions={
+                <Button
+                    variant="outline"
+                    disabled={Query.isFetching || Bootstrap.isFetching}
+                    onClick={Refresh}>
+                    <RefreshCw className={Query.isFetching ? 'animate-spin' : ''} aria-hidden="true" />
+                    刷新操作
+                </Button>
+            }>
             {!CurrentScope && (
                 <Alert variant="destructive">
                     <CircleAlert aria-hidden="true" />
@@ -123,32 +133,11 @@ export default function OpsPage(): ReactNode {
                     </AlertDescription>
                 </Alert>
             )}
-            <section className="access-toolbar" aria-label="操作检索">
-                <SearchField
-                    Label="搜索操作"
-                    Value={Search}
-                    OnValueChange={SetSearch}
-                    Placeholder="搜索已载入的命令、目标或操作 ID"
-                    ClassName="access-toolbar-search"
-                />
-            </section>
-            <section aria-label="操作状态汇总" className="access-summary">
-                <dl className="access-summary-values">
-                    <Summary
-                        Label="已载入"
-                        Value={CurrentScope && Query.data ? String(Operations.length) : '—'}
-                    />
-                    <Summary Label="已完成" Value={CurrentScope && Query.data ? String(Completed) : '—'} />
-                    <Summary Label="进行中" Value={CurrentScope && Query.data ? String(Running) : '—'} />
-                    <Summary Label="失败 / 拒绝" Value={CurrentScope && Query.data ? String(Failed) : '—'} />
-                </dl>
-                <p className="access-summary-scope">当前实例已载入范围</p>
-            </section>
-            <div className="access-workspace">
+            <div className="access-workspace prism-spread">
                 <section
                     role="region"
                     aria-label="操作目录"
-                    className={`access-directory ${MobileView === 'detail' ? 'hidden md:block' : ''}`}
+                    className={`access-directory prism-panel ${MobileView === 'detail' ? 'hidden md:block' : ''}`}
                     data-mobile-master-list
                     tabIndex={-1}>
                     <header className="access-directory-header">
@@ -158,6 +147,15 @@ export default function OpsPage(): ReactNode {
                             {!SearchTerm && Query.hasNextPage ? '+' : ''}
                         </span>
                     </header>
+                    <section className="access-toolbar" aria-label="操作检索">
+                        <SearchField
+                            Label="搜索操作"
+                            Value={Search}
+                            OnValueChange={SetSearch}
+                            Placeholder="命令、目标或操作 ID"
+                            ClassName="access-toolbar-search"
+                        />
+                    </section>
                     <QueryState
                         Pending={Bootstrap.isPending || Query.isPending}
                         Error={Bootstrap.error ?? Query.error}
@@ -200,10 +198,13 @@ export default function OpsPage(): ReactNode {
                 <section
                     role="region"
                     aria-label="操作详情"
-                    className={`access-detail ${MobileView === 'list' ? 'hidden md:block' : ''}`}>
+                    className={`access-detail prism-panel ${MobileView === 'list' ? 'hidden md:block' : ''}`}>
                     <div className="access-mobile-back md:hidden">
-                        <MobileMasterBack Label="返回操作目录" OnClick={() => SetMobileView('list')} />
+                        <MobileMasterBack Label="返回操作目录" OnClick={ReturnToDirectory} />
                     </div>
+                    {Selected && !VisibleOperations.includes(Selected) && (
+                        <p className="access-outside-filter" role="status">当前操作不在搜索结果中，仍显示所选操作。</p>
+                    )}
                     <OperationInspector
                         Value={Detail}
                         Pending={!!Selected && Status.isPending}
@@ -216,9 +217,54 @@ export default function OpsPage(): ReactNode {
                         }}
                     />
                 </section>
+                <section aria-label="操作状态汇总" className="access-summary prism-panel">
+                    <dl className="access-summary-values">
+                        <Summary
+                            Label="已载入"
+                            Value={CurrentScope && Query.data ? String(Operations.length) : '—'}
+                        />
+                        <Summary Label="已完成" Value={CurrentScope && Query.data ? String(Completed) : '—'} />
+                        <Summary Label="进行中" Value={CurrentScope && Query.data ? String(Running) : '—'} />
+                        <Summary Label="失败 / 拒绝" Value={CurrentScope && Query.data ? String(Failed) : '—'} />
+                    </dl>
+                    <p className="access-summary-scope">当前实例已载入范围</p>
+                </section>
             </div>
-        </div>
+            {CurrentScope && ScopeMatches && Bootstrap.data && !Bootstrap.error &&
+                !Bootstrap.data.ReadOnly && Bootstrap.data.Capabilities.includes('process.drain') && (
+                    <DrainControl key={CurrentScope.Incarnation} Scope={CurrentScope} />
+                )}
+        </WorkspacePage>
     );
+}
+
+function DrainControl({ Scope }: Readonly<{ Scope: OperationScope }>): ReactNode {
+    const Drain = useAdminMutation(async (Source, Target: OperationScope) => {
+        if (!Source.DrainProcess) throw new Error('当前实例不支持进程排空。');
+        return Source.DrainProcess(Target);
+    });
+    const Sent = Drain.data && ['accepted', 'running', 'unknown', 'completed'].includes(Drain.data.Status ?? '');
+    return (
+        <details className="prism-panel p-4 text-sm">
+            <summary className="cursor-pointer font-medium">进程维护</summary>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-muted-foreground">停止全部端口接入，排空后退出当前 Prism 进程。管理页面将失去连接。</p>
+                <ConfirmAct Label="排空并退出" Title="排空全部工作线程并退出进程？"
+                    Description={`目标进程 ${Scope.ProcessId} · 实例 ${Scope.Incarnation.slice(0, 8)}。操作影响全部端口和账户。恢复服务需要重新启动 Prism。`}
+                    ConfirmLabel="确认排空并退出" Tone="danger" Busy={Drain.isPending} Disabled={!!Sent}
+                    OnConfirm={() => Drain.mutateAsync(Scope)} />
+            </div>
+            {Drain.data && <ActionNote Result={Drain.data} />}
+        </details>
+    );
+}
+
+function OperationIcon({ Value }: Readonly<{ Value: OperationRecord }>): ReactNode {
+    const State = OperationPresentation(Value.State);
+    const Icon = State.Tone === 'good' ? CircleCheck : State.Tone === 'danger' ? CircleAlert :
+        State.Tone === 'warning' ? TriangleAlert : Value.State === 'running' ? Timer :
+        Value.State === 'accepted' ? Clock3 : History;
+    return <span className="operation-symbol" data-tone={State.Tone} aria-hidden="true"><Icon /></span>;
 }
 
 function OperationList(
@@ -236,12 +282,13 @@ function OperationList(
                     <li key={Value.Id} className="access-operation-entry">
                         <button
                             type="button"
-                            aria-label={`${Value.Name} ${Value.Id}`}
+                            aria-label={`${OperationTitle(Value.Name)} ${Value.Id}`}
                             aria-pressed={Input.Selected?.Id === Value.Id}
                             onClick={() => Input.OnSelect(Value)}
                             className="access-directory-entry">
+                            <OperationIcon Value={Value} />
                             <span className="access-directory-title">
-                                <span className="access-directory-name">{Value.Name}</span>
+                                <span className="access-directory-name">{OperationTitle(Value.Name)}</span>
                                 <Badge ClassName="access-inline-status" Tone={State.Tone} Dot>
                                     {State.Label}
                                 </Badge>
@@ -304,13 +351,14 @@ function OperationInspector(
     return (
         <div className="access-inspector">
             <header className="access-inspector-header">
-                <div className="min-w-0">
-                    <h2 className="access-object-title">{Value.Name}</h2>
+                <div className="access-record-heading">
+                    <OperationIcon Value={Value} />
+                    <h2 className="access-object-title">{OperationTitle(Value.Name)}</h2>
                     <p className="access-identity">操作 ID · {Value.Id}</p>
                 </div>
             </header>
             <Tabs defaultValue="result" className="min-w-0">
-                <TabsList variant="line" className="access-tabs">
+                <TabsList className="access-tabs">
                     <TabsTrigger className="flex-none" value="result">
                         结果
                     </TabsTrigger>
@@ -319,7 +367,7 @@ function OperationInspector(
                     </TabsTrigger>
                 </TabsList>
                 <TabsContent value="result" className="access-tab-content access-operation-result">
-                    <section className="access-operation-outcome" aria-label="操作结果">
+                    <section className="access-operation-outcome" data-result={Value.State} data-tone={State.Tone} aria-label="操作结果">
                         <div className="access-operation-reading">
                             <div className="access-operation-heading">
                                 <div>

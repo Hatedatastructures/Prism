@@ -16,13 +16,41 @@
 
 namespace Prism::Account
 {
+    /** @brief 默认根租约槽位数量。 */
+    inline constexpr std::size_t DefaultRootLeaseSlots{16384U};
+    /** @brief 根租约池允许的最大槽位数量。 */
+    inline constexpr std::size_t MaxRootLeaseSlots{65536U};
+    /** @brief 与双倍根租约裕量匹配的单进程最大连接数上限。 */
+    inline constexpr std::uint32_t MaxSupportedConnections{
+        static_cast<std::uint32_t>(MaxRootLeaseSlots / 2U)};
+
+    /**
+     * @brief 计算与进程连接上限一致的根租约槽位数量。
+     * @param MaxConnections 配置的进程级最大连接数；0 表示使用默认根槽容量。
+     * @return 处于默认下界与池上限之间的根租约槽位数。
+     */
+    [[nodiscard]] constexpr auto ComputeRootLeaseSlots(const std::uint32_t MaxConnections) noexcept
+        -> std::size_t
+    {
+        const auto Scaled = static_cast<std::size_t>(MaxConnections) * 2U;
+        if (Scaled <= DefaultRootLeaseSlots)
+        {
+            return DefaultRootLeaseSlots;
+        }
+        if (Scaled > MaxRootLeaseSlots)
+        {
+            return MaxRootLeaseSlots;
+        }
+        return Scaled;
+    }
+
     /** @brief 配置账户存储的容量、运行时注册表和封存行为。 */
     struct StoreOptions final
     {
         /** @brief 允许保存的账户数量上限。 */
         std::size_t MaxAccounts{4096U};
         /** @brief 根租约池的槽位数量。 */
-        std::size_t RootLeaseSlots{4096U};
+        std::size_t RootLeaseSlots{DefaultRootLeaseSlots};
         /** @brief 单条凭据或身份文本的字节数上限。 */
         std::size_t MaximumCredentialBytes{64U * 1024U};
         /** @brief 用于速率策略分片的工作线程数；应用装配时填写实际数量。 */

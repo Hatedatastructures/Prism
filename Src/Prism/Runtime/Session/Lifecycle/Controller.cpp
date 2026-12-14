@@ -445,7 +445,10 @@ namespace Prism::Runtime
             Snapshot = Bound->Tasks->Stats();
         return {Snapshot.Started, Snapshot.Completed, Snapshot.Active, Value->CancelRequests.load(),
             Value->ErrorCalls.load(), Value->CloseCalls.load(),
-            Value->Blocked.load() || Snapshot.DrainBlocked, Value->CloseDispatchFailed.load()};
+            Value->Blocked.load() || Snapshot.DrainBlocked, Value->CloseDispatchFailed.load(),
+            Value->SessionRootStarted.load(std::memory_order_acquire) &&
+                Value->HasParentIdentity.load(std::memory_order_acquire),
+            Value->HasStreamCatalog.load(std::memory_order_acquire)};
     }
 
     auto SessionControl::EmitMetrics(const std::shared_ptr<State>& Value)

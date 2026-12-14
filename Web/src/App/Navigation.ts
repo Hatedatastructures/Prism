@@ -1,5 +1,4 @@
 import {
-    ArrowLeftRight,
     ChartLine,
     ContactRound,
     Cpu,
@@ -29,7 +28,6 @@ export const Navigation: readonly PrismNavGroup[] = [
         Label: '运行监测',
         Items: [
             { Path: '/', Label: '运行概览', Description: '流量与运行状态', Icon: LayoutGrid },
-            { Path: '/sessions', Label: '连接', Description: 'Session 追踪、端点与传输阶段', Icon: ArrowLeftRight },
             { Path: '/events', Label: '事件', Description: '事件流、日志与关联资源', Icon: Logs },
             { Path: '/resources', Label: '资源', Description: '资源分析、内存采样与诊断', Icon: ChartLine },
         ],
@@ -37,9 +35,9 @@ export const Navigation: readonly PrismNavGroup[] = [
     {
         Label: '代理运行',
         Items: [
-            { Path: '/ingresses', Label: '代理入口', Description: '监听、绑定与承载能力', Icon: Plug2 },
-            { Path: '/protocols', Label: '协议', Description: '协议分析、类型与统计覆盖', Icon: Layers2 },
-            { Path: '/workers', Label: '工作线程', Description: 'Worker 派发与接收状态', Icon: Cpu },
+            { Path: '/ingresses', Label: '端口', Description: '代理入口、监听地址与绑定状态', Icon: Plug2 },
+            { Path: '/protocols', Label: '协议', Description: '协议流量占比、速率与准入延迟', Icon: Layers2 },
+            { Path: '/workers', Label: '工作线程', Description: 'Worker 运行状态、线程 CPU 与命令队列', Icon: Cpu },
         ],
     },
     {

@@ -159,6 +159,7 @@ namespace Prism::Vless
         Options.Services = std::move(Binding.Services);
         Options.TaskIdentity = Binding.Observation.Request.TaskIdentity;
         Options.AccountId = Binding.Observation.AccountId;
+        Options.Budget = std::move(Binding.Observation.Budget);
         Options.OnFirstTarget = [Observation = Binding.Observation](const Address& AddressValue)
         {
             const auto Value = Prism::Protocol::Common::ToNetworkTarget(AddressValue);
@@ -230,12 +231,14 @@ namespace Prism::Vless
                 }
                 return std::move(Created->Plane);
             }
+            DatagramBinding.Observation.Budget = Prism::Account::TransferFor(Plane.AccountLease.Binding());
             auto Root = std::make_shared<Xudp::RootSession>(Connection, std::move(DatagramBinding),
                 std::move(Input.UseState));
             Plane.Root = Prism::Contract::MuxRootDataPlane{Connection, std::move(Root)};
         }
         else if (Request.Cmd == Command::Udp)
         {
+            DatagramBinding.Observation.Budget = Prism::Account::TransferFor(Plane.AccountLease.Binding());
             Plane.Root = Prism::Contract::DatagramDataPlane{Connection,
                 MakeDatagramSession(Connection, Request.Target, std::move(DatagramBinding))};
         }

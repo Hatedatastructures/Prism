@@ -95,15 +95,15 @@ namespace Prism::Reality::Detail
     [[nodiscard]] inline auto TlsStream::DecodeAvailableRecords(std::span<std::byte> Buffer)
         -> std::optional<Prism::IoResult>
     {
-        const auto CarryAvail = [&]() -> std::size_t { return ReadCarry_.size() - ReadCarryOffset_; };
+        const auto CarryAvail = [&]() -> std::size_t { return ReadCarryEnd_ - ReadCarryOffset_; };
         const auto CarryData = [&]() -> const std::uint8_t* { return ReadCarry_.data() + ReadCarryOffset_; };
         const auto ConsumeCarry = [&](std::size_t Count)
         {
             ReadCarryOffset_ += Count;
-            if (ReadCarryOffset_ == ReadCarry_.size())
+            if (ReadCarryOffset_ == ReadCarryEnd_)
             {
-                ReadCarry_.clear();
                 ReadCarryOffset_ = 0;
+                ReadCarryEnd_ = 0;
             }
         };
 
@@ -154,8 +154,8 @@ namespace Prism::Reality::Detail
                     Code = Prism::Fault::Code::Eof;
                     PendingTerminal_ = Prism::Fault::Failure{Code};
                     // alert 已结束读向；同批其后的密文不能再交付。
-                    ReadCarry_.clear();
                     ReadCarryOffset_ = 0;
+                    ReadCarryEnd_ = 0;
                 }
                 else if (Plaintext.ContentType == 0x16)
                 {
@@ -168,9 +168,9 @@ namespace Prism::Reality::Detail
                 Filled += Plaintext.Data.size();
                 continue;
             }
-            // 调用方缓冲放不下整条 record：明文已在 scratch，交给分段交付。
-            Pending_.assign(ReadPlaintext_.data(),
-                ReadPlaintext_.data() + static_cast<std::ptrdiff_t>(Plaintext.Data.size()));
+            // 调用方缓冲放不下整条 record：O(1) 交换明文 scratch 与 Pending_，免除整块 memcpy。
+            ReadPlaintext_.resize(Plaintext.Data.size());
+            Pending_.swap(ReadPlaintext_);
             PendingOffset_ = 0;
             break;
         }
@@ -220,25 +220,14 @@ namespace Prism::Reality::Detail
                     co_return Prism::IoResult{0, *PendingTerminal_};
                 }
 
-                // carry 不足一条完整 record：压实后追加读取，容量按四张最大 record。
-                constexpr std::size_t BatchCapacity = 4U * (5U + 16U + MaxTlsContentLength + 1U);
-                if (ReadCarryOffset_ != 0U)
-                {
-                    const auto Remaining = ReadCarry_.size() - ReadCarryOffset_;
-                    std::memmove(ReadCarry_.data(), ReadCarry_.data() + ReadCarryOffset_, Remaining);
-                    ReadCarry_.resize(Remaining);
-                    ReadCarryOffset_ = 0;
-                }
-                const auto Room = BatchCapacity - ReadCarry_.size();
+                // carry 不足一条完整 record：压实后复用预留空闲容量补读，不重复清零。
+                const auto SocketView = PrepareReadCarrySlot();
+                const auto Room = SocketView.size();
                 if (Room == 0U)
                 {
                     co_return Prism::IoResult{0,
                         Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadLength))};
                 }
-                const auto WriteBase = ReadCarry_.size();
-                ReadCarry_.resize(WriteBase + Room);
-                const auto SocketView =
-                    std::span<std::byte>(reinterpret_cast<std::byte*>(ReadCarry_.data() + WriteBase), Room);
                 IoResult Chunk;
                 if (Fast)
                 {
@@ -252,7 +241,7 @@ namespace Prism::Reality::Detail
                 {
                     co_return Prism::IoResult{0, {Prism::Fault::Code::InvalidArgument}};
                 }
-                ReadCarry_.resize(WriteBase + Chunk.Bytes);
+                ReadCarryEnd_ += Chunk.Bytes;
                 if (Chunk.Failure.Failed())
                 {
                     PendingTerminal_ = Chunk.Failure;
@@ -260,7 +249,7 @@ namespace Prism::Reality::Detail
                 }
                 if (Chunk.Bytes == 0)
                 {
-                    if (ReadCarry_.empty())
+                    if (ReadCarryOffset_ == ReadCarryEnd_)
                     {
                         co_return Prism::IoResult{0, {Prism::Fault::Code::WouldBlock}};
                     }
@@ -388,27 +377,37 @@ namespace Prism::Reality::Detail
             Prism::IoTransport::PostResult(Executor(), std::move(Handler), {0, *PendingTerminal_});
             return;
         }
-        constexpr std::size_t BatchCapacity = 4U * (5U + 16U + MaxTlsContentLength + 1U);
-        if (ReadCarryOffset_ != 0U)
-        {
-            const auto Remaining = ReadCarry_.size() - ReadCarryOffset_;
-            std::memmove(ReadCarry_.data(), ReadCarry_.data() + ReadCarryOffset_, Remaining);
-            ReadCarry_.resize(Remaining);
-            ReadCarryOffset_ = 0;
-        }
-        const auto Room = BatchCapacity - ReadCarry_.size();
+        const auto SocketView = PrepareReadCarrySlot();
+        const auto Room = SocketView.size();
         if (Room == 0U)
         {
             Prism::IoTransport::PostResult(Executor(), std::move(Handler),
                 {0, Prism::Fault::FromNative(Prism::make_error_code(Prism::Error::BadLength))});
             return;
         }
-        const auto WriteBase = ReadCarry_.size();
-        ReadCarry_.resize(WriteBase + Room);
-        const auto SocketView =
-            std::span<std::byte>(reinterpret_cast<std::byte*>(ReadCarry_.data() + WriteBase), Room);
         NextLayer_->ReadSome(SocketView,
-            ReadCallback(std::move(Owner), Buffer, WriteBase, Room, std::move(Handler)));
+            ReadCallback(std::move(Owner), ReadSpan{Buffer, Room}, std::move(Handler)));
+    }
+
+    inline auto TlsStream::PrepareReadCarrySlot()
+        -> std::span<std::byte>
+    {
+        if (ReadCarry_.size() < ReadBatchCapacity)
+        {
+            ReadCarry_.resize(ReadBatchCapacity);
+        }
+        if (ReadCarryOffset_ != 0U)
+        {
+            const auto Remaining = ReadCarryEnd_ - ReadCarryOffset_;
+            if (Remaining > 0U)
+            {
+                std::memmove(ReadCarry_.data(), ReadCarry_.data() + ReadCarryOffset_, Remaining);
+            }
+            ReadCarryOffset_ = 0;
+            ReadCarryEnd_ = Remaining;
+        }
+        const auto Room = ReadBatchCapacity - ReadCarryEnd_;
+        return std::span<std::byte>(reinterpret_cast<std::byte*>(ReadCarry_.data() + ReadCarryEnd_), Room);
     }
 
     inline auto TlsStream::ReadCallback::operator()(Prism::IoResult Chunk)
@@ -417,17 +416,16 @@ namespace Prism::Reality::Detail
         auto Owner = std::move(Owner_);
         if (Chunk.Bytes > Room_)
         {
-            Owner->ReadCarry_.resize(WriteBase_);
             Prism::IoTransport::PostResult(Owner->Executor(), std::move(Handler_),
                 {0, {Prism::Fault::Code::InvalidArgument}});
             return;
         }
-        Owner->ReadCarry_.resize(WriteBase_ + Chunk.Bytes);
+        Owner->ReadCarryEnd_ += Chunk.Bytes;
         if (Chunk.Failure.Failed())
         {
             Owner->PendingTerminal_ = Chunk.Failure;
         }
-        else if (Chunk.Bytes == 0U && Owner->ReadCarry_.empty())
+        else if (Chunk.Bytes == 0U && Owner->ReadCarryOffset_ == Owner->ReadCarryEnd_)
         {
             Prism::IoTransport::PostResult(Owner->Executor(), std::move(Handler_),
                 {0, {Prism::Fault::Code::WouldBlock}});
@@ -482,18 +480,18 @@ namespace Prism::Reality::Detail
             PlainOffset += ChunkLen;
             WireOffset += Sealed;
         }
-        DriveWrite(std::static_pointer_cast<TlsStream>(IoTransport::shared_from_this()), TotalPlain, 0U,
-            WireOffset, std::move(Handler));
+        DriveWrite(std::static_pointer_cast<TlsStream>(IoTransport::shared_from_this()),
+            WriteProgress{TotalPlain, 0U, WireOffset}, std::move(Handler));
     }
 
-    inline auto TlsStream::DriveWrite(std::shared_ptr<TlsStream> Owner, std::size_t PlainBytes,
-        std::size_t WireOffset, std::size_t WireTotal, Completion Handler)
+    inline auto TlsStream::DriveWrite(std::shared_ptr<TlsStream> Owner, const WriteProgress Progress,
+        Completion Handler)
         -> void
     {
         const auto WireSpan = std::span<const std::byte>(
-            reinterpret_cast<const std::byte*>(WriteRecord_.data()) + WireOffset, WireTotal - WireOffset);
-        NextLayer_->WriteSome(WireSpan,
-            WriteCallback(std::move(Owner), PlainBytes, WireOffset, WireTotal, std::move(Handler)));
+            reinterpret_cast<const std::byte*>(WriteRecord_.data()) + Progress.WireOffset,
+            Progress.WireTotal - Progress.WireOffset);
+        NextLayer_->WriteSome(WireSpan, WriteCallback(std::move(Owner), Progress, std::move(Handler)));
     }
 
     inline auto TlsStream::WriteCallback::operator()(Prism::IoResult Piece)
@@ -527,6 +525,7 @@ namespace Prism::Reality::Detail
             return;
         }
         auto* Self = Owner.get();
-        Self->DriveWrite(std::move(Owner), PlainBytes_, NextOffset, WireTotal_, std::move(Handler_));
+        Self->DriveWrite(std::move(Owner), WriteProgress{PlainBytes_, NextOffset, WireTotal_},
+            std::move(Handler_));
     }
 } // namespace Prism::Reality::Detail

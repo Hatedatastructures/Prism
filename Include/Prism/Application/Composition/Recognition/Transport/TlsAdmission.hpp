@@ -6,6 +6,7 @@
 #pragma once
 
 #include <Prism/Application/Composition/Recognition/Transport/TlsModel.hpp>
+#include <Prism/Network/Dialer/Stream.hpp>
 #include <Prism/Protocols/Gun/Gun.hpp>
 #include <Prism/Protocols/Reality.hpp>
 #include <Prism/Protocols/ShadowTls.hpp>
@@ -17,6 +18,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 
 namespace Prism::Composition::Recognition
@@ -103,14 +106,25 @@ namespace Prism::Composition::Recognition
     [[nodiscard]] auto MakeGunServerAccept(GunServerAcceptOptions Options)
         -> CarrierAcceptFn;
 
+    /** @brief Reality 认证失败时向伪装站点透传原始握手的回落选项。 */
+    struct RealityFallbackOptions final
+    {
+        /** @brief 解析并拨号伪装目标端点的异步回调。 */
+        Prism::Network::DialStreamFn Dial;
+        /** @brief 伪装目标站点主机与端口文本。 */
+        std::string HandshakeTarget;
+    };
+
     /**
      * @brief 创建使用已准备 ClientHello 的 Reality 接入回调。
      * @param Config 按值接收并由回调持有的 Reality 配置。
+     * @param Fallback 可选伪装回落目标与拨号回调；非空时在认证失败时透传原始握手。
      * @return 接入回调；输入或预处理特征无效时返回故障并尝试退休入站载体。
      * @note 非空 PreparedState 须指向 ClientHelloFeatures；后续握手委托 Reality owner。
      * @note 调用所得协程完成前，须保持被调用的回调对象有效。
      */
-    [[nodiscard]] auto MakeRealityServerAccept(Prism::Reality::PreparedConfig Config)
+    [[nodiscard]] auto MakeRealityServerAccept(Prism::Reality::PreparedConfig Config,
+        std::optional<RealityFallbackOptions> Fallback = std::nullopt)
         -> CarrierAcceptPreparedFn;
 
     /**

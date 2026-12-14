@@ -64,6 +64,22 @@ namespace Prism::Network::Dns
         return EntryValue.Ips;
     }
 
+    auto Cache::Touch(const std::string_view Domain, const std::uint16_t QTypeValue) noexcept
+        -> void
+    {
+        const auto It = Index_.find(CacheKeyView{Domain, QTypeValue});
+        if (It == Index_.end())
+        {
+            return;
+        }
+        const Entry& EntryValue = Slots_[It->second];
+        if (std::chrono::steady_clock::now() >= EntryValue.Expire && Options_.Policy == StalePolicy::Discard)
+        {
+            return;
+        }
+        Promote(It->second);
+    }
+
     auto Cache::Put(const PutInput& Input)
         -> void
     {
@@ -83,6 +99,10 @@ namespace Prism::Network::Dns
     auto Cache::PutNegative(const std::string& Domain, const std::uint16_t QTypeValue)
         -> void
     {
+        if (Options_.NegativeTtl <= std::chrono::seconds::zero())
+        {
+            return;
+        }
         PutInput Input;
         Input.Domain = Domain;
         Input.QType = QTypeValue;

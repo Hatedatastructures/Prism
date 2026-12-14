@@ -268,6 +268,17 @@ namespace Prism::Recognition
         }
 
         /**
+         * @brief 查询候选是否支持零协程同步前缀回放提交。
+         * @return 声明启用时为 true；未启用或句柄无效时为 false。
+         */
+        [[nodiscard]] auto DirectReplayCommit() const noexcept
+            -> bool
+        {
+            const auto* Candidate = Resolve();
+            return Candidate && Candidate->DirectReplayCommit;
+        }
+
+        /**
          * @brief 查询是否设置提交回调。
          * @return 已设置时为 true；未设置或句柄无效时为 false。
          */
